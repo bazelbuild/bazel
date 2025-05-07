@@ -332,6 +332,10 @@ public class RemoteActionFileSystem extends FileSystem {
     remoteOutputTree.injectFile(path, metadata);
   }
 
+  void injectEmptyRemoteDirectory(PathFragment path) throws IOException {
+    remoteOutputTree.createDirectoryAndParents(path);
+  }
+
   @Override
   public String getFileSystemType(PathFragment path) {
     return "remoteActionFS";
