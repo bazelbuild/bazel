@@ -113,6 +113,7 @@ import com.google.devtools.build.lib.remote.merkletree.MerkleTree;
 import com.google.devtools.build.lib.remote.merkletree.MerkleTreeComputer;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.remote.options.RemoteOptions.ConcurrentChangesCheckLevel;
+import com.google.devtools.build.lib.remote.options.RemoteOutErrMode;
 import com.google.devtools.build.lib.remote.salt.CacheSalt;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
@@ -1450,18 +1451,35 @@ public class RemoteExecutionService {
     }
 
     FileOutErr outErr = action.getSpawnExecutionContext().getFileOutErr();
-
-    // Always download the action stdout/stderr, except for stdout that was redirected into an
-    // output above (in which case it must not be reported as regular action stdout).
     FileOutErr tmpOutErr = outErr.childOutErr();
-    List<ListenableFuture<Void>> outErrDownloads =
-        combinedCache.downloadOutErr(
-            context,
-            result.actionResult,
-            tmpOutErr,
-            /* downloadStdout= */ context.getSpawn().getStdout() == null);
-    for (ListenableFuture<Void> future : outErrDownloads) {
-      downloadsBuilder.add(transform(future, (v) -> null, directExecutor()));
+
+    boolean downloadOutErr = false;
+    if (remoteOptions.getRemoteOutErrMode() == RemoteOutErrMode.ALL) {
+      downloadOutErr = true;
+    } else if (!result.success()) {
+      // Failed actions always have their stdout and stderr downloaded
+      downloadOutErr = true;
+    } else if (remoteOptions.getRemoteOutErrMode() == RemoteOutErrMode.UNCACHED) {
+      if (!result.cacheHit()) {
+        downloadOutErr = true;
+      }
+    }
+    if ("TestRunner".equals(action.getSpawn().getMnemonic())) {
+      // Test actions always have their stdout and stderr downloaded (for `test.xml` generation)
+      downloadOutErr = true;
+    }
+
+    if (downloadOutErr) {
+      // Stdout redirected into an output above must not be reported as regular action stdout.
+      List<ListenableFuture<Void>> outErrDownloads =
+          combinedCache.downloadOutErr(
+              context,
+              result.actionResult,
+              tmpOutErr,
+              /* downloadStdout= */ context.getSpawn().getStdout() == null);
+      for (ListenableFuture<Void> future : outErrDownloads) {
+        downloadsBuilder.add(transform(future, (v) -> null, directExecutor()));
+      }
     }
 
     ImmutableList<ListenableFuture<FileMetadata>> downloads = downloadsBuilder.build();
