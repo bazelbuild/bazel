@@ -64,6 +64,8 @@ is_absolute "$TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR" ||
 is_absolute "$TEST_SRCDIR" || TEST_SRCDIR="$PWD/$TEST_SRCDIR"
 is_absolute "$TEST_TMPDIR" || TEST_TMPDIR="$PWD/$TEST_TMPDIR"
 export TMPDIR="$TEST_TMPDIR"
+export TEMP="$TEST_TMPDIR"
+export TMP="$TEST_TMPDIR"
 # Bazel sets HOME to the (possibly relative) value of TEST_TMPDIR by default.
 # Users can override it via --test_env=HOME=... or --test_env=HOME and unset it
 # via --test_env==HOME, in which case it is left alone.
