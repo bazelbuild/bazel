@@ -32,6 +32,7 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildConfigurationEvent;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.CommandLines;
+import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.ParamFileInfo;
@@ -56,6 +57,7 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -683,6 +685,55 @@ public final class SpawnActionTest extends BuildViewTestCase {
         .isEqualTo(
             new UnmappedArgumentsResult.Available(
                 ImmutableList.of("/bin/tool", "--out", destinationArtifact.getExecPathString())));
+  }
+
+  @Test
+  public void testSetTimeout_addsToExecutionInfo() {
+    SpawnAction action =
+        builder()
+            .addOutput(destinationArtifact)
+            .setExecutable(PathFragment.create("/bin/cp"))
+            .setTimeout(Duration.ofSeconds(300))
+            .setMnemonic("Dummy")
+            .build(nullOwnerWithTargetConfig(), targetConfig);
+    assertThat(action.getExecutionInfo()).containsEntry(ExecutionRequirements.TIMEOUT, "300");
+  }
+
+  @Test
+  public void testSetTimeout_zeroDoesNotAddToExecutionInfo() {
+    SpawnAction action =
+        builder()
+            .addOutput(destinationArtifact)
+            .setExecutable(PathFragment.create("/bin/cp"))
+            .setTimeout(Duration.ZERO)
+            .setMnemonic("Dummy")
+            .build(nullOwnerWithTargetConfig(), targetConfig);
+    assertThat(action.getExecutionInfo()).doesNotContainKey(ExecutionRequirements.TIMEOUT);
+  }
+
+  @Test
+  public void testSetTimeout_nullDoesNotAddToExecutionInfo() {
+    SpawnAction action =
+        builder()
+            .addOutput(destinationArtifact)
+            .setExecutable(PathFragment.create("/bin/cp"))
+            .setTimeout(null)
+            .setMnemonic("Dummy")
+            .build(nullOwnerWithTargetConfig(), targetConfig);
+    assertThat(action.getExecutionInfo()).doesNotContainKey(ExecutionRequirements.TIMEOUT);
+  }
+
+  @Test
+  public void testSetTimeout_overridesExistingTimeout() {
+    SpawnAction action =
+        builder()
+            .addOutput(destinationArtifact)
+            .setExecutable(PathFragment.create("/bin/cp"))
+            .setExecutionInfo(ImmutableMap.of(ExecutionRequirements.TIMEOUT, "100"))
+            .setTimeout(Duration.ofSeconds(300))
+            .setMnemonic("Dummy")
+            .build(nullOwnerWithTargetConfig(), targetConfig);
+    assertThat(action.getExecutionInfo()).containsEntry(ExecutionRequirements.TIMEOUT, "300");
   }
 
   private ActionOwner nullOwnerWithTargetConfig() {
