@@ -119,8 +119,12 @@ function do_git_repository_test() {
   local commit_hash="$1"
   local strip_prefix=""
   local shallow_since=""
-  [ $# -eq 2 ] && strip_prefix="strip_prefix=\"$2\","
-  [ $# -eq 3 ] && shallow_since="shallow_since=\"$3\","
+  local add_prefix=""
+  local add_prefix_path=""
+  local add_prefix_dir=""
+  [ $# -ge 2 ] && [ -n "${2:-}" ] && strip_prefix="strip_prefix=\"$2\","
+  [ $# -ge 3 ] && [ -n "${3:-}" ] && shallow_since="shallow_since=\"$3\","
+  [ $# -ge 4 ] && [ -n "${4:-}" ] && add_prefix="add_prefix=\"$4\"," && add_prefix_path="${4}" && add_prefix_dir="${4}/"
   # Create a workspace that clones the repository at the first commit.
   cat >> MODULE.bazel <<EOF
 git_repository = use_repo_rule('@bazel_tools//tools/build_defs/repo:git.bzl', 'git_repository')
@@ -129,6 +133,7 @@ git_repository(
     remote = "$pluto_repo_dir",
     commit = "$commit_hash",
     $strip_prefix
+    $add_prefix
     $shallow_since
 )
 EOF
@@ -140,13 +145,13 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 sh_binary(
     name = "planet-info",
     srcs = ["planet_info.sh"],
-    data = ["@pluto//:pluto"],
+    data = ["@pluto//${add_prefix_path}:pluto"],
 )
 EOF
 
   cat > planets/planet_info.sh <<EOF
 #!/bin/sh
-cat ../+git_repository+pluto/info
+cat ../+git_repository+pluto/${add_prefix_dir}info
 EOF
   chmod +x planets/planet_info.sh
 
@@ -154,18 +159,42 @@ EOF
     || echo "Expected build/run to succeed"
   expect_log "Pluto is a dwarf planet"
 
-  git_repos_count=$(find $(bazel info output_base)/external/+git_repository+pluto -type d -name .git | wc -l)
-  assert_equals $git_repos_count 0
+  git_repos_count=$(find -L $(bazel info output_base)/external/+git_repository+pluto -type d -name .git | wc -l)
+  assert_equals 0 $git_repos_count
 }
 
 function test_git_repository() {
   do_git_repository_test "52f9a3f87a2dd17ae0e5847bbae9734f09354afd"
 }
 
+function test_git_repository_add_prefix() {
+  do_git_repository_test "52f9a3f87a2dd17ae0e5847bbae9734f09354afd" "" "" "add/a/prefix"
+}
+
+function test_git_repository_add_prefix_prevent_uproot() {
+      cat >> MODULE.bazel <<EOF
+git_repository = use_repo_rule('@bazel_tools//tools/build_defs/repo:git.bzl', 'git_repository')
+git_repository(
+    name = "pluto",
+    remote = "does-not-matter",
+    tag = "1-build",
+    add_prefix = "../uplevel/attempt",
+)
+EOF
+  bazel build @pluto >& $TEST_log && fail "Build succeeded"
+  expect_log "escaped the base directory"
+}
+
 function test_git_repository_strip_prefix() {
   # This commit has the files in a subdirectory named 'pluto'
   # so we strip_prefix and the build should still work.
   do_git_repository_test "dbf9236251a9ea01b7a2eb563ca8e911060fc97c" "pluto"
+}
+
+function test_git_repository_add_and_strip_prefix() {
+  # Same as above, this commit has a 'pluto' subdirectory. The added prefix
+  # 'subfolder' is added, and the 'pluto' prefix is stripped.
+  do_git_repository_test "dbf9236251a9ea01b7a2eb563ca8e911060fc97c" "pluto" "" "subfolder"
 }
 
 function test_git_repository_shallow_since() {
@@ -185,6 +214,10 @@ function test_new_git_repository_with_build_file_strip_prefix_default_branch() {
   do_new_git_repository_test "" "build_file" "pluto"
 }
 
+function test_new_git_repository_with_build_file_add_prefix() {
+  do_new_git_repository_test "0-initial" "build_file" "" "add/prefix"
+}
+
 function test_new_git_repository_with_build_file_content() {
   do_new_git_repository_test "0-initial" "build_file_content"
 }
@@ -195,6 +228,10 @@ function test_new_git_repository_with_build_file_content_strip_prefix() {
 
 function test_new_git_repository_with_build_file_content_strip_prefix_default_branch() {
   do_new_git_repository_test "" "build_file_content" "pluto"
+}
+
+function test_new_git_repository_with_build_file_content_add_prefix() {
+  do_new_git_repository_test "0-initial" "build_file_content" "" "add/prefix"
 }
 
 # Test cloning a Git repository using the new_git_repository rule.
@@ -228,8 +265,11 @@ function test_new_git_repository_with_build_file_content_strip_prefix_default_br
 function do_new_git_repository_test() {
   local pluto_repo_dir=$(get_pluto_repo)
   local strip_prefix=""
+  local add_prefix=""
+  local add_prefix_path=""
   local tag=""
-  [ $# -eq 3 ] && strip_prefix="strip_prefix=\"$3\","
+  [ $# -ge 3 ] && [ -n "${3:-}" ] && strip_prefix="strip_prefix=\"$3\","
+  [ $# -ge 4 ] && [ -n "${4:-}" ] && add_prefix="add_prefix=\"$4\"," && add_prefix_path="$4/"
   [ "$1" != "" ] && tag="tag = \"$1\","
 
   # Create a workspace that clones the repository at the first commit.
@@ -243,6 +283,7 @@ new_git_repository(
     $tag
     build_file = "//:pluto.BUILD",
     $strip_prefix
+    $add_prefix
 )
 EOF
 
@@ -252,7 +293,7 @@ EOF
     cat > pluto.BUILD <<EOF
 filegroup(
     name = "pluto",
-    srcs = ["info"],
+    srcs = ["${add_prefix_path}info"],
     visibility = ["//visibility:public"],
 )
 EOF
@@ -264,10 +305,11 @@ new_git_repository(
     remote = "$pluto_repo_dir",
     $tag
     $strip_prefix
+    $add_prefix
     build_file_content = """
 filegroup(
     name = "pluto",
-    srcs = ["info"],
+    srcs = ["${add_prefix_path}info"],
     visibility = ["//visibility:public"],
 )"""
 )
@@ -288,7 +330,7 @@ EOF
 
   cat > planets/planet_info.sh <<EOF
 #!/bin/sh
-cat ../+new_git_repository+pluto/info
+cat ../+new_git_repository+pluto/${add_prefix_path}info
 EOF
   chmod +x planets/planet_info.sh
 
@@ -300,8 +342,8 @@ EOF
       expect_log "Pluto is a dwarf planet"
   fi
 
-  git_repos_count=$(find $(bazel info output_base)/external/+new_git_repository+pluto -type d -name .git | wc -l)
-  assert_equals $git_repos_count 0
+  git_repos_count=$(find -L $(bazel info output_base)/external/+new_git_repository+pluto -type d -name .git | wc -l)
+  assert_equals 0 $git_repos_count
 }
 
 # Test cloning a Git repository that has a submodule using the
