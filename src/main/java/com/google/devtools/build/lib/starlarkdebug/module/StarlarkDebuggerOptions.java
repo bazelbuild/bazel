@@ -45,6 +45,17 @@ public final class StarlarkDebuggerOptions extends OptionsBase {
   public int debugServerPort;
 
   @Option(
+      name = "experimental_skylark_debug_server_address",
+      defaultValue = "127.0.0.1",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.EXECUTION},
+      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
+      help =
+          "The address on which the Starlark debug server will listen for connections,"
+              + " defaults to local loopback.")
+  public String debugServerAddress;
+
+  @Option(
       name = "experimental_skylark_debug_verbose_logging",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
