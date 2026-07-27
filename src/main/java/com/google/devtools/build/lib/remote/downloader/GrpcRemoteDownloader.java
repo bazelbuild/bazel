@@ -24,6 +24,7 @@ import build.bazel.remote.execution.v2.DigestFunction;
 import build.bazel.remote.execution.v2.RequestMetadata;
 import com.google.auth.Credentials;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Ascii;
 import com.google.common.base.Strings;
 import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
 import com.google.devtools.build.lib.bazel.repository.downloader.Downloader;
@@ -301,6 +302,12 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
     }
 
     for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+      if (!remoteDownloaderPropagateCredentials
+          && (Ascii.equalsIgnoreCase(entry.getKey(), "Authorization")
+              || Ascii.equalsIgnoreCase(entry.getKey(), "Proxy-Authorization")
+              || Ascii.equalsIgnoreCase(entry.getKey(), "Cookie"))) {
+        continue;
+      }
       // https://www.rfc-editor.org/rfc/rfc9110.html#name-field-order permits
       // merging the field-values with a comma.
       requestBuilder.addQualifiers(
