@@ -113,12 +113,12 @@ import com.google.devtools.build.lib.remote.merkletree.MerkleTree;
 import com.google.devtools.build.lib.remote.merkletree.MerkleTreeComputer;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.remote.options.RemoteOptions.ConcurrentChangesCheckLevel;
-import com.google.devtools.build.lib.remote.options.RemoteOutErrMode;
 import com.google.devtools.build.lib.remote.salt.CacheSalt;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.remote.util.Utils;
 import com.google.devtools.build.lib.remote.util.Utils.InMemoryOutput;
+import com.google.devtools.build.lib.remote.util.Utils.UndownloadedOutErrMetadata;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteExecution;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
@@ -176,6 +176,9 @@ public class RemoteExecutionService {
 
   private static final Comparator<String> PROTO_STRING_COMPARATOR =
       comparing(StringEncoding::unicodeToInternal);
+
+  // Mirrors TestRunnerAction.MNEMONIC, which isn't visible from this package.
+  private static final String TEST_RUNNER_MNEMONIC = "TestRunner";
 
   private final Reporter reporter;
   private final boolean verboseFailures;
@@ -1303,6 +1306,77 @@ public class RemoteExecutionService {
         files.buildOrThrow(), ImmutableMap.copyOf(symlinkMap), directories.buildOrThrow());
   }
 
+  /** Which of a spawn's stdout and stderr {@link #downloadOutputs} writes to the local outErr. */
+  private record OutErrDownloads(boolean stdout, boolean stderr) {}
+
+  /**
+   * Decides which of the spawn's stdout and stderr to write locally.
+   *
+   * <p>Under {@code --remote_download_stdouterr}, a stream is only left in the CAS when the build
+   * event stream can still reference it there. Otherwise it is written locally, which costs no
+   * remote transfer:
+   *
+   * <ul>
+   *   <li>Disk cache hits, since the blob may be missing from the remote CAS.
+   *   <li>Streams without a digest, i.e. inlined into the action result (or empty).
+   *   <li>Streams an earlier spawn of the same action already wrote to, so the local file isn't
+   *       left holding only part of the action's output.
+   * </ul>
+   *
+   * <p>The result is the same whether called before or after {@link #downloadOutputs}, since a
+   * stream that is left in the CAS is never written locally.
+   */
+  private OutErrDownloads outErrDownloads(RemoteAction action, RemoteActionResult result) {
+    // Stdout redirected into a declared output is not action stdout.
+    boolean hasStdout = action.getSpawn().getStdout() == null;
+    if (alwaysDownloadOutErr(action, result) || CachedActionResult.DISK_CACHE_NAME.equals(result.cacheName())) {
+      return new OutErrDownloads(hasStdout, /* stderr= */ true);
+    }
+    ActionResult actionResult = result.actionResult;
+    FileOutErr outErr = action.getSpawnExecutionContext().getFileOutErr();
+    return new OutErrDownloads(
+        hasStdout && (!actionResult.hasStdoutDigest() || outErr.hasRecordedStdout()),
+        !actionResult.hasStderrDigest() || outErr.hasRecordedStderr());
+  }
+
+  private boolean alwaysDownloadOutErr(RemoteAction action, RemoteActionResult result) {
+    if (TEST_RUNNER_MNEMONIC.equals(action.getSpawn().getMnemonic())) {
+      // Test actions always have their stdout and stderr downloaded (for `test.xml` generation).
+      return true;
+    }
+    if (!result.success()) {
+      // Failed actions always have their stdout and stderr downloaded.
+      return true;
+    }
+    return switch (remoteOptions.getRemoteOutErrMode()) {
+      case ALL -> true;
+      case UNCACHED -> !result.cacheHit();
+      case FAILED -> false;
+    };
+  }
+
+  /**
+   * Returns metadata for the stdout and stderr that {@link #downloadOutputs} left in the remote
+   * CAS, so that consumers such as the build event stream can still reference them.
+   */
+  public UndownloadedOutErrMetadata getUndownloadedOutErrMetadata(
+      RemoteAction action, RemoteActionResult result) {
+    OutErrDownloads downloads = outErrDownloads(action, result);
+    ActionResult actionResult = result.actionResult;
+    // A stream that isn't downloaded has a digest (see outErrDownloads), unless it is stdout
+    // redirected into a declared output.
+    return new UndownloadedOutErrMetadata(
+        !downloads.stdout() && action.getSpawn().getStdout() == null
+            ? remoteFileMetadata(actionResult.getStdoutDigest())
+            : null,
+        !downloads.stderr() ? remoteFileMetadata(actionResult.getStderrDigest()) : null);
+  }
+
+  private static FileArtifactValue remoteFileMetadata(Digest digest) {
+    return FileArtifactValue.createForRemoteFile(
+        DigestUtil.toBinaryDigest(digest), digest.getSizeBytes(), /* locationIndex= */ 0);
+  }
+
   /**
    * Downloads the outputs of a remotely executed action and injects their metadata.
    *
@@ -1453,33 +1527,15 @@ public class RemoteExecutionService {
     FileOutErr outErr = action.getSpawnExecutionContext().getFileOutErr();
     FileOutErr tmpOutErr = outErr.childOutErr();
 
-    boolean downloadOutErr = false;
-    if (remoteOptions.getRemoteOutErrMode() == RemoteOutErrMode.ALL) {
-      downloadOutErr = true;
-    } else if (!result.success()) {
-      // Failed actions always have their stdout and stderr downloaded
-      downloadOutErr = true;
-    } else if (remoteOptions.getRemoteOutErrMode() == RemoteOutErrMode.UNCACHED) {
-      if (!result.cacheHit()) {
-        downloadOutErr = true;
-      }
-    }
-    if ("TestRunner".equals(action.getSpawn().getMnemonic())) {
-      // Test actions always have their stdout and stderr downloaded (for `test.xml` generation)
-      downloadOutErr = true;
-    }
-
-    if (downloadOutErr) {
-      // Stdout redirected into an output above must not be reported as regular action stdout.
-      List<ListenableFuture<Void>> outErrDownloads =
-          combinedCache.downloadOutErr(
-              context,
-              result.actionResult,
-              tmpOutErr,
-              /* downloadStdout= */ context.getSpawn().getStdout() == null);
-      for (ListenableFuture<Void> future : outErrDownloads) {
-        downloadsBuilder.add(transform(future, (v) -> null, directExecutor()));
-      }
+    OutErrDownloads outErrDownloads = outErrDownloads(action, result);
+    for (ListenableFuture<Void> future :
+        combinedCache.downloadOutErr(
+            context,
+            result.actionResult,
+            tmpOutErr,
+            outErrDownloads.stdout(),
+            outErrDownloads.stderr())) {
+      downloadsBuilder.add(transform(future, (v) -> null, directExecutor()));
     }
 
     ImmutableList<ListenableFuture<FileMetadata>> downloads = downloadsBuilder.build();

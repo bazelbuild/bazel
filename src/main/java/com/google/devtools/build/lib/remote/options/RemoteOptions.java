@@ -703,6 +703,10 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
           - `failed`: Only download if the action failed.
           - `uncached`: Only download if the action was not cached.
           - `all`: The default, always download.
+
+          Streams that are not downloaded are still referenced by the build event stream through
+          their remote CAS entries. Streams that need no remote transfer, such as disk cache hits
+          and output inlined into the action result, are always written locally.
           """
   )
   public abstract RemoteOutErrMode getRemoteOutErrMode();
