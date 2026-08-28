@@ -93,6 +93,25 @@ DIST_ARCHIVE_ARTIFACTS = {
     for file, integrity in _ASYNC_PROFILER_FILES.items()
 }
 
+# Protobuf's prebuilt protoc repositories are reproducible custom repository
+# rules, so their downloads are not recorded in MODULE.bazel.lock. Keep these
+# in sync with @com_google_protobuf//bazel/private/oss/toolchains/prebuilt:
+# tool_integrity.bzl.
+PROTOBUF_PREBUILT_PROTOC_ARTIFACTS = {
+    "https://github.com/protocolbuffers/protobuf/releases/download/v36.0/{}".format(filename): integrity
+    for filename, integrity in {
+        "protoc-36.0-linux-aarch_64.zip": "sha256-SgDsXiVtIKPerdnnfVbaCsBMcjZ8PJWfbQjhEKNoQAo=",
+        "protoc-36.0-linux-ppcle_64.zip": "sha256-m9kVTFA5KMiki2td7oyCiBxlDXU/ZEr3XhFW66sMHfI=",
+        "protoc-36.0-linux-s390_64.zip": "sha256-J1VrKC4z1uBDANBe1MOL+F5aktcIDv7dXEH9As+eP1s=",
+        "protoc-36.0-linux-x86_32.zip": "sha256-YPwdOCy7rQZYR2Hhvxp55O7vozqGZ6rVpBhOTTHEXds=",
+        "protoc-36.0-linux-x86_64.zip": "sha256-vIIRznYL1D7iHdwUXW2duu6rriBSZ6edkFSiQONn1LQ=",
+        "protoc-36.0-osx-aarch_64.zip": "sha256-trxK/cuIASS/NChR0FFVtuPZtuZhI22HucYUJQ0mrgA=",
+        "protoc-36.0-osx-x86_64.zip": "sha256-KEfZUuzRxGZ2muPKMZyc00w2E1QuujNdybAsSVN/bHA=",
+        "protoc-36.0-win32.zip": "sha256-ULkE/gmYDrRNVmdV62W0aToN6sMJmOozI8aQHZVA5g0=",
+        "protoc-36.0-win64.zip": "sha256-UQ+yNppHIK20V3g3aMXhSBoOETfZ52lEeN/puP5EXcE=",
+    }.items()
+}
+
 ##################################################################################
 #
 # Make sure all URLs below are mirrored to https://mirror.bazel.build
