@@ -41,7 +41,7 @@ java_library(
             "LeaseService.java",
             "Scrubber.java",
             "Store.java",
-            "SubtreeMaterializer.java",
+            "LazyMaterializer.java",
         ],
     ),
     exports = [
@@ -59,7 +59,7 @@ java_library(
         ":remote_output_checker",
         ":scrubber",
         ":store",
-        ":subtree_materializer",
+        ":lazy_materializer",
         "//src/main/java/com/google/devtools/build/lib:build-request-options",
         "//src/main/java/com/google/devtools/build/lib:runtime",
         "//src/main/java/com/google/devtools/build/lib:runtime/command_line_path_factory",
@@ -256,7 +256,7 @@ java_library(
     srcs = ["AbstractActionInputPrefetcher.java"],
     deps = [
         ":remote_output_checker",
-        ":subtree_materializer",
+        ":lazy_materializer",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:action_output_directory_helper",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
@@ -279,10 +279,14 @@ java_library(
 )
 
 java_library(
-    name = "subtree_materializer",
-    srcs = ["SubtreeMaterializer.java"],
+    name = "lazy_materializer",
+    srcs = ["LazyMaterializer.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/main/java/net/starlark/java/syntax",
+        "//third_party:jsr305",
     ],
 )
 
