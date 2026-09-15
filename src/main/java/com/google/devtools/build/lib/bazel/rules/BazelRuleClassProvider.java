@@ -100,6 +100,7 @@ public class BazelRuleClassProvider {
           .put(OS.WINDOWS, PathFragment.create("C:/msys64/usr/bin/bash.exe"))
           .put(OS.FREEBSD, PathFragment.create("/usr/local/bin/bash"))
           .put(OS.OPENBSD, PathFragment.create("/usr/local/bin/bash"))
+          .put(OS.NETBSD, PathFragment.create("/usr/pkg/bin/bash"))
           .put(OS.LINUX, FALLBACK_SHELL)
           .put(OS.DARWIN, FALLBACK_SHELL)
           .put(OS.UNKNOWN, FALLBACK_SHELL)
@@ -355,9 +356,13 @@ public class BazelRuleClassProvider {
     // On the BSDs system package manager binaries, and importantly bash, end
     // up in /usr/local/bin, so we need to include that in the default PATH. On
     // other Unix platforms we want to exclude /usr/local/bin which commonly
-    // holds user installed tools making things less hermetic.
+    // holds user installed tools making things less hermetic. NetBSD's
+    // packages (pkgsrc) install into /usr/pkg/bin instead, and /usr/local/bin
+    // is left to the user there.
     if (os == OS.FREEBSD || os == OS.OPENBSD) {
       return "/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin";
+    } else if (os == OS.NETBSD) {
+      return "/bin:/usr/bin:/sbin:/usr/sbin:/usr/pkg/bin";
     } else if (os != OS.WINDOWS) {
       return "/bin:/usr/bin:/sbin:/usr/sbin";
     }
