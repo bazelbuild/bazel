@@ -47,7 +47,6 @@ expected_modules=(
   googletest
   jsoncpp
   libxml2
-  nlohmann_json
   package_metadata
   platforms
   protobuf
@@ -72,7 +71,7 @@ expected_modules=(
 
 function test_verify_lock_file() {
   rm -f MODULE.bazel
-  touch MODULE.bazel
+  touch BUILD MODULE.bazel
   echo 'common --incompatible_use_plus_in_repo_names' > .bazelrc
   echo "Running: bazel mod deps --lockfile_mode=update to generate the lockfile."
   bazel mod deps --lockfile_mode=update
@@ -84,6 +83,7 @@ function test_verify_lock_file() {
 
   # Verify MODULE.tools with --check_direct_dependencies=error
   echo "Running: bazel mod deps --check_direct_dependencies for MODULE.tools"
+  ln -s "$(bazel info install_base)/embedded_tools/tools" tools
   cp $(rlocation io_bazel/src/MODULE.tools) MODULE.bazel
   sed -i.bak '/module(name = "bazel_tools")/d' MODULE.bazel
   bazel mod deps --check_direct_dependencies=error || fail "Please update MODULE.tools to match the resolved versions."
