@@ -19,6 +19,7 @@ import static com.google.devtools.build.lib.runtime.BlazeOptionHandler.BAD_OPTIO
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
@@ -26,6 +27,7 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.TestOptions;
+import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -135,8 +137,138 @@ public final class FlagAliasTest {
             "build", "--rc_source=/somewhere/.blazerc", "--flag_alias=foo=//bar", "--nofoo");
     DetailedExitCode unused =
         optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.hasErrors()).isFalse();
+    assertThat(parser.getSkippedArgs()).containsExactly("--no//bar");
+  }
+
+  @Test
+  public void useAliasWithNoBooleanSyntaxAndValue() {
+    ImmutableList<String> args =
+        ImmutableList.of(
+            "build", "--rc_source=/somewhere/.blazerc", "--flag_alias=foo=//bar", "--nofoo=1");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
     assertThat(eventHandler.getEvents())
-        .contains(Event.error("--nofoo :: Unrecognized option: --nofoo").withTag(BAD_OPTION_TAG));
+        .contains(
+            Event.error("--nofoo=1 :: Unexpected value after boolean option: --nofoo=1")
+                .withTag(BAD_OPTION_TAG));
+  }
+
+  @Test
+  public void useNegatedAliasNameForSameFlag() {
+    ImmutableList<String> args =
+        ImmutableList.of(
+            "build",
+            "--rc_source=/somewhere/.blazerc",
+            "--flag_alias=foo=//bar",
+            "--flag_alias=nofoo=//bar");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.getEvents())
+        .contains(
+            Event.error(
+                    "--flag_alias=nofoo=//bar :: Aliases foo and nofoo both map to //bar, so"
+                        + " --nofoo would set it to true rather than false. --flag_alias=foo=//bar"
+                        + " alone supports both --foo and --nofoo.")
+                .withTag(BAD_OPTION_TAG));
+  }
+
+  @Test
+  public void useNegatedAliasWithNegatedStarlarkFlag_nextToPositiveAlias() {
+    ImmutableList<String> args =
+        ImmutableList.of(
+            "build",
+            "--rc_source=/somewhere/.blazerc",
+            "--flag_alias=foo=//bar",
+            "--flag_alias=nofoo=no//bar",
+            "--foo",
+            "--nofoo");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.hasErrors()).isFalse();
+    assertThat(parser.getSkippedArgs()).containsExactly("--//bar", "--no//bar").inOrder();
+  }
+
+  @Test
+  public void exactAliasTakesPrecedenceOverNoBooleanSyntax() {
+    ImmutableList<String> args =
+        ImmutableList.of(
+            "build",
+            "--rc_source=/somewhere/.blazerc",
+            "--flag_alias=thing=//bar",
+            "--flag_alias=nothing=//baz",
+            "--nothing");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.hasErrors()).isFalse();
+    assertThat(parser.getSkippedArgs()).containsExactly("--//baz");
+  }
+
+  @Test
+  public void useNegatedAliasWithNegatedStarlarkFlag() {
+    ImmutableList<String> args =
+        ImmutableList.of(
+            "build", "--rc_source=/somewhere/.blazerc", "--flag_alias=nofoo=no//bar", "--nofoo");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.hasErrors()).isFalse();
+    assertThat(parser.getSkippedArgs()).containsExactly("--no//bar");
+    assertThat(parser.getOptions(CoreOptions.class).getCommandLineFlagAliases())
+        .containsExactly(Map.entry("foo", Label.parseCanonicalUnchecked("//bar")));
+  }
+
+  @Test
+  public void useNegatedAliasWithNegatedExternalStarlarkFlag() {
+    ImmutableList<String> args =
+        ImmutableList.of(
+            "build",
+            "--rc_source=/somewhere/.blazerc",
+            "--flag_alias=nofoo=no@repo//bar:baz",
+            "--nofoo");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.hasErrors()).isFalse();
+    assertThat(parser.getSkippedArgs()).containsExactly("--no@repo//bar:baz");
+    assertThat(parser.getOptions(CoreOptions.class).getCommandLineFlagAliases())
+        .containsExactly(Map.entry("foo", Label.parseCanonicalUnchecked("@repo//bar:baz")));
+  }
+
+  @Test
+  public void useNegatedAliasWithNegatedStarlarkFlag_alsoAliasesPositiveForm() {
+    ImmutableList<String> args =
+        ImmutableList.of(
+            "build", "--rc_source=/somewhere/.blazerc", "--flag_alias=nofoo=no//bar", "--foo");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.hasErrors()).isFalse();
+    assertThat(parser.getSkippedArgs()).containsExactly("--//bar");
+  }
+
+  @Test
+  public void useNonNegatedAliasWithNegatedStarlarkFlag() {
+    ImmutableList<String> args =
+        ImmutableList.of("build", "--rc_source=/somewhere/.blazerc", "--flag_alias=foo=no//bar");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.getEvents())
+        .contains(
+            Event.error(
+                "While parsing option --flag_alias=foo=no//bar: --flag_alias cannot invert a"
+                    + " boolean Starlark build setting. Use --flag_alias=foo=//bar instead, which"
+                    + " supports both --foo and --nofoo."));
+  }
+
+  @Test
+  public void useBareNoAliasWithNegatedStarlarkFlag() {
+    ImmutableList<String> args =
+        ImmutableList.of("build", "--rc_source=/somewhere/.blazerc", "--flag_alias=no=no//bar");
+    DetailedExitCode unused =
+        optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
+    assertThat(eventHandler.getEvents())
+        .contains(
+            Event.error(
+                "While parsing option --flag_alias=no=no//bar: no is not a valid alias name for"
+                    + " the negated form of a Starlark build setting."));
   }
 
   @Test

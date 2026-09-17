@@ -425,6 +425,38 @@ public class CoreOptionConverters {
             "--" + BLAZE_ALIASING_FLAG + " only supports Starlark build settings.", cmdLineAlias);
       }
 
+      // --flag_alias=nofoo=no//pkg:flag predates support for --no<alias> and is accepted as an
+      // equivalent spelling of --flag_alias=foo=//pkg:flag, matching the treatment in
+      // OptionsParserImpl. Any other alias name would invert the flag, which aliases can't
+      // express.
+      if (longForm.startsWith("no")) {
+        if (!shortForm.startsWith("no")) {
+          throw new OptionsParsingException(
+              "--"
+                  + BLAZE_ALIASING_FLAG
+                  + " cannot invert a boolean Starlark build setting. Use --"
+                  + BLAZE_ALIASING_FLAG
+                  + "="
+                  + shortForm
+                  + "="
+                  + longForm.substring(2)
+                  + " instead, which supports both --"
+                  + shortForm
+                  + " and --no"
+                  + shortForm
+                  + ".",
+              cmdLineAlias);
+        }
+        if (shortForm.length() == 2) {
+          throw new OptionsParsingException(
+              shortForm
+                  + " is not a valid alias name for the negated form of a Starlark build setting.",
+              cmdLineAlias);
+        }
+        shortForm = shortForm.substring(2);
+        longForm = longForm.substring(2);
+      }
+
       return Maps.immutableEntry(shortForm, convertOptionsLabel(longForm, conversionContext));
     }
 

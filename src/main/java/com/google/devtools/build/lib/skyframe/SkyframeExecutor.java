@@ -103,6 +103,7 @@ import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.WorkspaceStatusAction;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.FlagAliasConverter;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.ExecutionTransitionFactory;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
@@ -2031,17 +2032,25 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     RepoContext mainRepoContext =
         RepoContext.of(RepositoryName.MAIN, mainRepositoryMappingValue.repositoryMapping());
 
-    ImmutableMap<String, Label> flagAliasMappings =
-        args.stream()
-            .filter(arg -> arg.startsWith("--flag_alias="))
-            .map(arg -> arg.substring("--flag_alias=".length()).split("="))
-            .collect(
-                ImmutableMap.toImmutableMap(
-                    pair -> pair[0], pair -> Label.parseCanonicalUnchecked(pair[1])));
+    ImmutableMap.Builder<String, Label> flagAliasMappings = ImmutableMap.builder();
+    FlagAliasConverter flagAliasConverter = new FlagAliasConverter();
+    for (String arg : args) {
+      if (!arg.startsWith("--flag_alias=")) {
+        continue;
+      }
+      try {
+        flagAliasMappings.put(
+            flagAliasConverter.convert(
+                arg.substring("--flag_alias=".length()),
+                mainRepositoryMappingValue.repositoryMapping()));
+      } catch (OptionsParsingException e) {
+        throw new InvalidConfigurationException(Code.INVALID_BUILD_OPTIONS, e);
+      }
+    }
     // Parse the options.
     PackageContext rootPackage = mainRepoContext.rootPackage();
     ParsedFlagsValue.Key parsedFlagsKey =
-        ParsedFlagsValue.Key.create(args, rootPackage, flagAliasMappings);
+        ParsedFlagsValue.Key.create(args, rootPackage, flagAliasMappings.buildKeepingLast());
     EvaluationResult<SkyValue> result =
         evaluateSkyKeys(eventHandler, ImmutableList.of(parsedFlagsKey));
     if (result.hasError()) {

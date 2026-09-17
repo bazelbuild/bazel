@@ -987,7 +987,8 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
       help =
           """
           Sets a shorthand name for a Starlark flag. It takes a single key-value pair in the form
-          `{key}={value}` as an argument.
+          `{key}={value}` as an argument, e.g. `--flag_alias=foo=//pkg:flag` makes `--foo`,
+          `--foo=<value>` and, if the flag is boolean, `--nofoo` available.
           """)
   public abstract List<Map.Entry<String, Label>> getCommandLineFlagAliases();
 

@@ -721,8 +721,41 @@ class OptionsParserImpl {
       if (aliasFlag != null && parsedOption.getCommandLineForm().startsWith("--" + aliasFlag)) {
         List<String> alias =
             Splitter.on('=').limit(2).splitToList(parsedOption.getUnconvertedValue());
-
-        flagAliasMappings.put(alias.get(0), alias.get(1));
+        String name = alias.get(0);
+        String target = alias.get(1);
+        // --flag_alias=nofoo=no//pkg:flag predates support for --no<alias> and is accepted as an
+        // equivalent spelling of --flag_alias=foo=//pkg:flag.
+        if (name.startsWith("no")
+            && name.length() > 2
+            && target.startsWith("no")
+            && containsSkippedPrefix("--" + target)) {
+          name = name.substring(2);
+          target = target.substring(2);
+        }
+        // Reject a second alias that would make --no<alias> set the flag instead of negating it.
+        String positive = null;
+        if (name.startsWith("no") && target.equals(flagAliasMappings.get(name.substring(2)))) {
+          positive = name.substring(2);
+        } else if (target.equals(flagAliasMappings.get("no" + name))) {
+          positive = name;
+        }
+        if (positive != null) {
+          throw new OptionsParsingException(
+              String.format(
+                  "Aliases %s and no%s both map to %s, so --no%s would set it to true rather than"
+                      + " false. --%s=%s=%s alone supports both --%s and --no%s.",
+                  positive,
+                  positive,
+                  target,
+                  positive,
+                  aliasFlag,
+                  positive,
+                  target,
+                  positive,
+                  positive),
+              parsedOption.getCommandLineForm());
+        }
+        flagAliasMappings.put(name, target);
       }
     }
 
@@ -957,13 +990,18 @@ class OptionsParserImpl {
    * <pre>
    *   swapShorthandAlias("-c") returns "-c"
    *   swapShorthandAlias("--foo") returns "--bar"
+   *   swapShorthandAlias("--foo=1") returns "--bar=1"
+   *   swapShorthandAlias("--nofoo") returns "--nobar"
    *   swapShorthandAlias("--baz") returns "--baz"
    * </pre>
    *
-   * This method returns immediately when aliasFlag is not set via the builder, which is an implicit
-   * disabling of the aliasing functionality.
+   * <p>As for native options, an alias whose name starts with "no" takes precedence over the
+   * negated form of another alias.
+   *
+   * <p>This method returns immediately when aliasFlag is not set via the builder, which is an
+   * implicit disabling of the aliasing functionality.
    */
-  private String swapShorthandAlias(String arg) {
+  private String swapShorthandAlias(String arg) throws OptionsParsingException {
     if (aliasFlag == null || !arg.startsWith("--")) {
       return arg;
     }
@@ -973,35 +1011,23 @@ class OptionsParserImpl {
     // Extracts the <arg> from '--<arg>=<value>' and '--<arg> <value>' formats on the command line
     String actualArg = (equalSign != -1) ? arg.substring(2, equalSign) : arg.substring(2);
 
-    if (flagAliasMappings.containsKey(actualArg)) {
-      String alias = flagAliasMappings.get(actualArg);
+    String alias = flagAliasMappings.get(actualArg);
+    if (alias != null) {
       return (equalSign != -1) ? "--" + alias + arg.substring(equalSign) : "--" + alias;
     }
 
-    // If a valid alias is not found, check for unsupported --no<alias> flag semantics.
-    // If a native option is aliased and being used in this case, a deprecation
-    // warning will be added to notify the user that this usage is unsupported.
+    // Mirror the --no<flag> syntax of boolean options for aliases.
     if (!actualArg.startsWith("no")) {
-      // If the arg does not start with "no", then the deprecation warning does not apply.
       return arg;
     }
-    String nameWithoutNo = actualArg.substring(2);
-    OptionDefinition def = optionsData.getOptionDefinitionFromName(nameWithoutNo);
-    // Only consider adding the deprecation warning if a native option is being aliased.
-    if (!flagAliasMappings.containsKey(nameWithoutNo) || def == null) {
+    alias = flagAliasMappings.get(actualArg.substring(2));
+    if (alias == null) {
       return arg;
     }
-
-    maybeAddDeprecationWarning(def, PriorityCategory.COMMAND_LINE);
-    // Only add the general deprecation warning if one wasn't already added for the specific flag.
-    // E.g. a specific deprecationWarning on the option definition.
-    if (def.getDeprecationWarning().isEmpty()) {
-      warnings.add(
-          String.format(
-              "Flag --no%s is deprecated. Use --%s=false instead.", nameWithoutNo, nameWithoutNo));
+    if (equalSign != -1) {
+      throw new OptionsParsingException("Unexpected value after boolean option: " + arg, arg);
     }
-
-    return arg;
+    return "--no" + alias;
   }
 
   private boolean containsSkippedPrefix(String arg) {
