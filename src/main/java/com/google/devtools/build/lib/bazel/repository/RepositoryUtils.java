@@ -128,6 +128,13 @@ public class RepositoryUtils {
     // in a repo retrieved from the cache.
     boolean symlinkTargetsSpelledExactly = true;
     var directoryEntries = new HashMap<Path, ImmutableSet<String>>();
+    // Without support for symlinks to files, which is optional on Windows, only symlinks to
+    // directories can be created when a repo is materialized from the remote repo contents cache.
+    // Note that tools run by repo rules can presumably create these symlinks even if Bazel itself
+    // doesn't.
+    boolean fileSymlinksSupported =
+        repoDir.getFileSystem().supportsSymbolicLinksNatively(repoDir.asFragment());
+    boolean symlinksCanBeMaterialized = true;
     try {
       Collection<Path> symlinks = FileSystemUtils.traverseTree(repoDir, Path::isSymbolicLink);
       Path workspaceSymlinkUnderExternal = externalRepoRoot.getChild(WORKSPACE_SYMLINK_NAME);
@@ -135,6 +142,9 @@ public class RepositoryUtils {
         FileSystemUtils.ensureSymbolicLink(workspaceSymlinkUnderExternal, workspace);
       }
       for (Path symlink : symlinks) {
+        if (!fileSymlinksSupported && !symlink.isDirectory()) {
+          symlinksCanBeMaterialized = false;
+        }
         PathFragment target = symlink.readSymbolicLink();
         PathFragment originalTarget = target;
         if (!isSpelledExactly(repoDir, symlink, target, directoryEntries)) {
@@ -226,7 +236,8 @@ public class RepositoryUtils {
           String.format("Failed to rewrite symlinks under %s: %s", repoDir, e.getMessage()), e);
     }
     return new ReplantSymlinksResult(
-        portableSymlinksOnly, symlinksResolveWithinRepo && symlinkTargetsSpelledExactly);
+        portableSymlinksOnly,
+        symlinksResolveWithinRepo && symlinkTargetsSpelledExactly && symlinksCanBeMaterialized);
   }
 
   /**
