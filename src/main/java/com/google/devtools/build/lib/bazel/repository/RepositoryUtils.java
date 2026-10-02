@@ -131,7 +131,8 @@ public class RepositoryUtils {
     boolean portableSymlinksOnly = true;
     // TODO(#30160): Repos with symlinks pointing out of the repo are currently excluded from the
     // remote repo contents cache since cross-FS resolution of symlinks proved tricky to get right.
-    boolean symlinksResolveWithinRepo = true;
+    // The root of a repo can itself be such a symlink, e.g. to a directory in the main repo.
+    boolean symlinksResolveWithinRepo = !repoDir.isSymbolicLink();
     // The contents of a repo retrieved from the remote repo contents cache are served from memory,
     // where a name only matches a directory entry with the exact same spelling. On disk, a symlink
     // can also resolve if its target is spelled differently, e.g. with different case on a
