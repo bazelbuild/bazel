@@ -275,6 +275,12 @@ record PlatformKeys(
         .orElse(null);
   }
 
+  /** Returns whether the given platform satisfies the execution constraints. */
+  boolean satisfiesExecConstraints(ConfiguredTargetKey platformKey) {
+    Label label = platformInfo(platformKey).label();
+    return executionPlatformKeys.stream().anyMatch(key -> label.equals(key.getLabel()));
+  }
+
   @Nullable
   PlatformInfo targetPlatformInfo() {
     return platformInfo(targetPlatformKey);
