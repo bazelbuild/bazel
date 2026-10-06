@@ -14,10 +14,13 @@
 
 package com.google.devtools.build.lib.skyframe.toolchains;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
+import com.google.common.collect.Collections2;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSetMultimap;
 import com.google.common.collect.ImmutableTable;
@@ -32,6 +35,7 @@ import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
 import com.google.devtools.build.lib.analysis.RuleContext.PrerequisiteValidationContext;
 import com.google.devtools.build.lib.analysis.RuleContext.PrerequisiteValidator;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.config.CommonOptions;
 import com.google.devtools.build.lib.analysis.config.ConfigMatchingProvider;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
 import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
@@ -70,6 +74,10 @@ import javax.annotation.Nullable;
 /**
  * {@link SkyFunction} that returns all registered toolchains available for toolchain resolution in
  * a given target configuration.
+ *
+ * <p>Most toolchain declarations are analyzed once without a configuration by {@link
+ * ToolchainDeclarationsFunction}. This function only analyzes the remaining declarations and the
+ * {@code target_settings} of all declarations in the target configuration.
  */
 public class RegisteredToolchainsFunction implements SkyFunction {
 
@@ -90,8 +98,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
       return null;
     }
 
-    // Expand the registered toolchains. This is shared by all configurations with the same
-    // --extra_toolchains.
+    // Expand the registered toolchains and get the configuration-independent declarations. This
+    // is shared by all configurations with the same --extra_toolchains and no-config configuration.
     ToolchainDeclarationsValue declarations;
     try {
       declarations =
@@ -99,7 +107,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
               env.getValueOrThrow(
                   ToolchainDeclarationsValue.Key.create(
                       configuration.getFragment(PlatformConfiguration.class).getExtraToolchains(),
-                      key.restrictToModule()),
+                      key.restrictToModule(),
+                      CommonOptions.noConfigOptions(configuration.getOptions())),
                   InvalidToolchainLabelException.class);
     } catch (InvalidToolchainLabelException e) {
       throw new RegisteredToolchainsFunctionException(e, Transience.PERSISTENT);
@@ -108,15 +117,28 @@ public class RegisteredToolchainsFunction implements SkyFunction {
       return null;
     }
 
-    // Load the configured target for each, and get the declared toolchain providers.
+    // Analyze the remaining declarations in this configuration.
+    ImmutableMap<Label, DeclaredToolchainInfo> configIndependentToolchains =
+        declarations.configIndependentToolchains();
     ImmutableSetMultimap.Builder<Label, Label> toolchainResolutionFlags =
         ImmutableSetMultimap.builder();
-    ImmutableList<DeclaredToolchainInfo> registeredToolchains =
+    Map<Label, DeclaredToolchainInfo> configDependentToolchains =
         configureRegisteredToolchains(
-            env, configuration, declarations.labels(), toolchainResolutionFlags);
-    if (env.valuesMissing()) {
+            env,
+            key.getConfigurationKey(),
+            Collections2.filter(
+                declarations.labels(), label -> !configIndependentToolchains.containsKey(label)),
+            toolchainResolutionFlags);
+    if (configDependentToolchains == null) {
       return null;
     }
+    ImmutableList<DeclaredToolchainInfo> registeredToolchains =
+        declarations.labels().stream()
+            .map(
+                label ->
+                    configIndependentToolchains.getOrDefault(
+                        label, configDependentToolchains.get(label)))
+            .collect(toImmutableList());
 
     // Analyze the target settings in this configuration. These are typically shared by many
     // toolchains.
@@ -374,17 +396,17 @@ public class RegisteredToolchainsFunction implements SkyFunction {
   }
 
   /**
-   * Configures the {@code toolchain} targets in {@code labels} and returns their {@link
-   * DeclaredToolchainInfo}s.
+   * Analyzes the given toolchain targets in the given configuration and returns their {@link
+   * DeclaredToolchainInfo}s, or {@code null} if Skyframe values are missing.
    *
    * <p>Also adds to {@code toolchainResolutionFlags}, keyed by toolchain type, the Starlark flags
-   * each {@code toolchain} target requires. These are the flags read by {@code select()}s, but not
-   * those read by the {@code target_settings}, which aren't dependencies of the target.
+   * each toolchain target requires. These are the flags read by {@code select()}s, but not those
+   * read by the {@code target_settings}, which aren't dependencies of the target.
    */
   @Nullable
-  private static ImmutableList<DeclaredToolchainInfo> configureRegisteredToolchains(
+  static Map<Label, DeclaredToolchainInfo> configureRegisteredToolchains(
       Environment env,
-      BuildConfigurationValue configuration,
+      BuildConfigurationKey configurationKey,
       Collection<Label> labels,
       ImmutableSetMultimap.Builder<Label, Label> toolchainResolutionFlags)
       throws InterruptedException, RegisteredToolchainsFunctionException {
@@ -394,12 +416,12 @@ public class RegisteredToolchainsFunction implements SkyFunction {
                 label ->
                     ConfiguredTargetKey.builder()
                         .setLabel(label)
-                        .setConfiguration(configuration)
+                        .setConfigurationKey(configurationKey)
                         .build())
             .collect(toImmutableSet());
 
     SkyframeLookupResult values = env.getValuesAndExceptions(keys);
-    ImmutableList.Builder<DeclaredToolchainInfo> toolchains = new ImmutableList.Builder<>();
+    Map<Label, DeclaredToolchainInfo> toolchains = new HashMap<>();
     boolean valuesMissing = false;
     for (ActionLookupKey key : keys) {
       Label toolchainLabel = key.getLabel();
@@ -416,7 +438,7 @@ public class RegisteredToolchainsFunction implements SkyFunction {
           throw new RegisteredToolchainsFunctionException(
               new InvalidToolchainLabelException(toolchainLabel), Transience.PERSISTENT);
         }
-        toolchains.add(toolchainInfo);
+        toolchains.put(toolchainLabel, toolchainInfo);
         addRequiredStarlarkFlags(toolchainInfo, target, toolchainResolutionFlags);
       } catch (ConfiguredValueCreationException e) {
         throw new RegisteredToolchainsFunctionException(
@@ -427,7 +449,7 @@ public class RegisteredToolchainsFunction implements SkyFunction {
     if (valuesMissing) {
       return null;
     }
-    return toolchains.build();
+    return toolchains;
   }
 
   /**

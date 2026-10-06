@@ -22,21 +22,27 @@ import static com.google.devtools.build.skyframe.EvaluationResultSubjectFactory.
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.testing.EqualsTester;
+import com.google.devtools.build.lib.analysis.config.BuildOptions;
+import com.google.devtools.build.lib.analysis.config.CommonOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
+import com.google.devtools.build.lib.analysis.platform.ConstraintSettingInfo;
 import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
 import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.rules.platform.ToolchainTestCase;
+import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyKey;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.util.stream.Collectors;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Tests for {@link RegisteredToolchainsFunction} and {@link RegisteredToolchainsValue}. */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
   @Test
@@ -1050,6 +1056,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
         .contains(Label.parseCanonicalUnchecked("//:root_toolchain_impl"));
   }
 
+  private BuildConfigurationKey noConfigKey() {
+    return BuildConfigurationKey.create(CommonOptions.noConfigOptions(targetConfig.getOptions()));
+  }
+
   private void writeOptimizedToolchain(String extraAttrs) throws Exception {
     scratch.file(
         "extra/BUILD",
@@ -1060,6 +1070,57 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
             name = "optimized",
             values = {"compilation_mode": "opt"},
         )
+
+        alias(
+            name = "type_alias",
+            actual = "//toolchain:test_toolchain",
+        )
+
+        alias(
+            name = "type_alias_chain",
+            actual = ":type_alias",
+        )
+
+        alias(
+            name = "linux_alias",
+            actual = "//constraints:linux",
+        )
+
+        alias(
+            name = "configurable_alias",
+            actual = select({
+                ":optimized": ":type_alias",
+                "//conditions:default": ":other_type",
+            }),
+        )
+
+        alias(
+            name = "configurable_alias_chain",
+            actual = ":configurable_alias",
+        )
+
+        alias(
+            name = "restricted_alias",
+            actual = ":type_alias",
+            target_compatible_with = [":optimized"],
+        )
+
+        alias(
+            name = "cyclic_alias",
+            actual = ":cyclic_alias_chain",
+        )
+
+        alias(
+            name = "cyclic_alias_chain",
+            actual = ":cyclic_alias",
+        )
+
+        alias(
+            name = "missing_package_alias",
+            actual = "//does_not_exist:value",
+        )
+
+        toolchain_type(name = "other_type")
 
         config_setting(
             name = "debug",
@@ -1117,6 +1178,195 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
   }
 
   @Test
+  public void targetSettings_toolchainAnalyzedWithoutConfiguration() throws Exception {
+    writeOptimizedToolchain(
+        """
+        toolchain_type = "//toolchain:test_toolchain",
+        target_settings = [":optimized"],
+        """);
+
+    assertToolchainLabels(requestToolchains("-c", "opt"))
+        .contains(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
+    var fastbuild = requestToolchains("-c", "fastbuild");
+    assertToolchainLabels(fastbuild)
+        .doesNotContain(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
+    assertThat(fastbuild.rejectedToolchains())
+        .containsCell(
+            testToolchainTypeLabel,
+            Label.parseCanonicalUnchecked("//extra:extra_toolchain"),
+            "mismatching target_settings: optimized");
+
+    assertThat(getKnownConfigurations("//extra:extra_toolchain")).containsExactly(noConfigKey());
+    assertThat(getKnownConfigurations("//extra:optimized")).doesNotContain(noConfigKey());
+  }
+
+  @Test
+  public void toolchainAnalyzedWithoutConfiguration_inheritsCheckVisibility() throws Exception {
+    scratch.file(
+        "private/BUILD",
+        """
+        constraint_setting(name = "setting")
+
+        constraint_value(
+            name = "value",
+            constraint_setting = ":setting",
+            visibility = ["//visibility:private"],
+        )
+        """);
+    writeOptimizedToolchain(
+        """
+        toolchain_type = "//toolchain:test_toolchain",
+        target_compatible_with = ["//private:value"],
+        """);
+
+    assertToolchainLabels(requestToolchains("--nocheck_visibility"))
+        .contains(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
+
+    assertThat(getKnownConfigurations("//extra:extra_toolchain")).containsExactly(noConfigKey());
+  }
+
+  @Test
+  public void toolchainAnalyzedWithoutConfiguration_changedConstraintSettingDefault()
+      throws Exception {
+    scratch.file(
+        "defaults/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+
+        constraint_setting(
+            name = "setting",
+            default_constraint_value = ":a",
+        )
+
+        constraint_value(
+            name = "a",
+            constraint_setting = ":setting",
+        )
+
+        constraint_value(
+            name = "b",
+            constraint_setting = ":setting",
+        )
+        """);
+    writeOptimizedToolchain(
+        """
+        toolchain_type = "//toolchain:test_toolchain",
+        target_compatible_with = ["//defaults:a"],
+        """);
+
+    assertThat(getTargetConstraintSettingDefault(requestToolchains("-c", "fastbuild")))
+        .isEqualTo(Label.parseCanonicalUnchecked("//defaults:a"));
+
+    // Constraint settings are compared by label only, but a different configuration still has to
+    // observe the changed default. Keep the existing configurations so that only the targets in
+    // the changed package are analyzed again.
+    scratch.overwriteFile(
+        "defaults/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+
+        constraint_setting(
+            name = "setting",
+            default_constraint_value = ":b",
+        )
+
+        constraint_value(
+            name = "a",
+            constraint_setting = ":setting",
+        )
+
+        constraint_value(
+            name = "b",
+            constraint_setting = ":setting",
+        )
+        """);
+    invalidatePackages(/* alsoConfigs= */ false);
+
+    BuildOptions otherOptions = targetConfig.getOptions().clone();
+    otherOptions.get(CoreOptions.class).setStampBinaries(true);
+    SkyKey otherKey =
+        RegisteredToolchainsValue.key(
+            BuildConfigurationKey.create(otherOptions),
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(otherKey);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(getTargetConstraintSettingDefault(result.get(otherKey)))
+        .isEqualTo(Label.parseCanonicalUnchecked("//defaults:b"));
+  }
+
+  @Test
+  public void targetSettings_select_toolchainAnalyzedPerConfiguration() throws Exception {
+    writeOptimizedToolchain(
+        """
+        toolchain_type = "//toolchain:test_toolchain",
+        target_settings = select({
+            ":optimized": [":optimized"],
+            "//conditions:default": [],
+        }),
+        """);
+
+    assertToolchainLabels(requestToolchains("-c", "opt"))
+        .contains(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
+    assertToolchainLabels(requestToolchains("-c", "fastbuild"))
+        .contains(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
+
+    assertThat(getKnownConfigurations("//extra:extra_toolchain")).doesNotContain(noConfigKey());
+    assertThat(getKnownConfigurations("//extra:extra_toolchain")).hasSize(2);
+  }
+
+  @Test
+  public void aliasedDeps_toolchainAnalyzedWithoutConfiguration() throws Exception {
+    writeOptimizedToolchain(
+        """
+        toolchain_type = ":type_alias_chain",
+        exec_compatible_with = [":linux_alias"],
+        target_compatible_with = [":linux_alias"],
+        """);
+
+    for (String mode : ImmutableList.of("opt", "fastbuild")) {
+      DeclaredToolchainInfo toolchain = getExtraToolchain(requestToolchains("-c", mode));
+      assertThat(toolchain.toolchainType().typeLabel()).isEqualTo(testToolchainTypeLabel);
+      ConstraintSettingInfo setting =
+          getOnlyElement(toolchain.targetConstraints().constraintSettings());
+      assertThat(toolchain.targetConstraints().get(setting).label())
+          .isEqualTo(Label.parseCanonicalUnchecked("//constraints:linux"));
+      assertThat(toolchain.execConstraints()).isEqualTo(toolchain.targetConstraints());
+    }
+
+    assertThat(getKnownConfigurations("//extra:extra_toolchain")).containsExactly(noConfigKey());
+    assertThat(getKnownConfigurations("//extra:type_alias")).containsExactly(noConfigKey());
+    assertThat(getKnownConfigurations("//extra:linux_alias")).containsExactly(noConfigKey());
+  }
+
+  @Test
+  public void configurableAlias_toolchainAnalyzedPerConfiguration(
+      @TestParameter({"configurable_alias", "configurable_alias_chain", "restricted_alias"})
+          String type)
+      throws Exception {
+    writeOptimizedToolchain("toolchain_type = ':%s',".formatted(type));
+
+    assertToolchainLabels(requestToolchains("-c", "opt"))
+        .contains(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
+
+    assertThat(getKnownConfigurations("//extra:extra_toolchain")).contains(targetConfigKey);
+    assertThat(getKnownConfigurations("//extra:extra_toolchain")).doesNotContain(noConfigKey());
+  }
+
+  @Test
+  public void cyclicAlias() throws Exception {
+    writeOptimizedToolchain("toolchain_type = ':cyclic_alias',");
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain");
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).hasCycleInfoThat().isNotEmpty();
+  }
+
+  @Test
   public void targetSettings_configurableAlias() throws Exception {
     writeOptimizedToolchain(
         """
@@ -1132,6 +1382,35 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
         .contains(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
     assertToolchainLabels(requestToolchains("-c", "dbg", "--strip=never"))
         .doesNotContain(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
+
+    assertThat(getKnownConfigurations("//extra:extra_toolchain")).containsExactly(noConfigKey());
+    assertThat(getKnownConfigurations("//extra:optimized_or_stripped"))
+        .doesNotContain(noConfigKey());
+  }
+
+  @Test
+  public void constraintInMissingPackage(
+      @TestParameter({"//does_not_exist:value", ":missing_package_alias"}) String constraint)
+      throws Exception {
+    writeOptimizedToolchain(
+        """
+        toolchain_type = "//toolchain:test_toolchain",
+        target_compatible_with = ["%s"],
+        """
+            .formatted(constraint));
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain");
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+    assertThatEvaluationResult(requestToolchainsFromSkyframe(key))
+        .hasErrorEntryForKeyThat(key)
+        .hasExceptionThat()
+        .hasMessageThat()
+        .containsMatch(
+            "invalid registered toolchain '//extra:extra_toolchain':\\s+no such package"
+                + " 'does_not_exist'");
   }
 
   @Test
