@@ -236,6 +236,18 @@ public class BlazeServerStartupOptions extends OptionsBase {
   public boolean shutdownOnLowSysMem;
 
   @Option(
+      name = "delete_output_base_on_shutdown",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.LOSES_INCREMENTAL_STATE, OptionEffectTag.BAZEL_MONITORING},
+      help =
+          "If true, the server will delete its output base directory upon shutting down (whether"
+              + " via explicit shutdown, idle timeout, low memory, or batch mode completion). Only"
+              + " supported on local filesystems; network filesystems (such as NFS) are not"
+              + " supported.")
+  public boolean deleteOutputBaseOnShutdown;
+
+  @Option(
       name = "redact_client_env",
       allowMultiple = true,
       defaultValue = "null",

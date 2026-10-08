@@ -45,7 +45,9 @@ import com.google.devtools.build.lib.bugreport.Crash;
 import com.google.devtools.build.lib.bugreport.CrashContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
+import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.buildtool.CommandPrecompleteEvent;
+import com.google.devtools.build.lib.buildtool.OutputDirectoryLinksUtils;
 import com.google.devtools.build.lib.buildtool.buildevent.ProfilerStartedEvent;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.clock.Clock;
@@ -89,6 +91,7 @@ import com.google.devtools.build.lib.server.InstallBaseGarbageCollectorIdleTask;
 import com.google.devtools.build.lib.server.PidFileWatcher;
 import com.google.devtools.build.lib.server.ShutdownHooks;
 import com.google.devtools.build.lib.server.signal.InterruptSignalHandler;
+import com.google.devtools.build.lib.shell.CommandException;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.CustomExitCodePublisher;
 import com.google.devtools.build.lib.util.CustomFailureDetailPublisher;
@@ -99,6 +102,7 @@ import com.google.devtools.build.lib.util.FileSystemLock;
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.LoggingUtil;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.util.TestType;
@@ -123,7 +127,10 @@ import com.google.devtools.common.options.OptionsProvider;
 import com.google.devtools.common.options.TriState;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.protobuf.ByteString;
+import java.io.Closeable;
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
@@ -147,6 +154,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.logging.Handler;
+import java.util.logging.LogManager;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import javax.annotation.Nullable;
@@ -210,6 +218,9 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
 
   private final CgroupsInfo cgroupsInfo;
 
+  private final boolean deleteOutputBaseOnShutdown;
+  @Nullable private volatile String lastSymlinkPrefix = null;
+
   private BlazeRuntime(
       FileSystem fileSystem,
       QueryEnvironmentFactory queryEnvironmentFactory,
@@ -234,7 +245,8 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       BuildEventArtifactUploaderFactoryMap buildEventArtifactUploaderFactoryMap,
       RepositoryRemoteHelpersFactory repositoryRemoteHelpersFactory,
       InstrumentationOutputFactory instrumentationOutputFactory,
-      FileSystemLock installBaseLock) {
+      FileSystemLock installBaseLock,
+      boolean deleteOutputBaseOnShutdown) {
     // Server state
     this.fileSystem = fileSystem;
     this.blazeModules = blazeModules;
@@ -265,6 +277,7 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     this.repositoryRemoteHelpersFactory = repositoryRemoteHelpersFactory;
     this.instrumentationOutputFactory = instrumentationOutputFactory;
     this.installBaseLock = installBaseLock;
+    this.deleteOutputBaseOnShutdown = deleteOutputBaseOnShutdown;
     this.cgroupsInfo = VirtualCgroup.getInstance().cgroupsInfo();
   }
 
@@ -635,6 +648,13 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
    */
   void beforeCommand(CommandEnvironment env, CommonCommandOptions options) {
     this.env = env;
+    BuildRequestOptions buildRequestOptions =
+        env.getOptions().getOptions(BuildRequestOptions.class);
+    if (buildRequestOptions != null) {
+      this.lastSymlinkPrefix = buildRequestOptions.getSymlinkPrefix(productName);
+    } else if (this.lastSymlinkPrefix == null) {
+      this.lastSymlinkPrefix = productName + "-";
+    }
     if (options.memoryProfilePath != null) {
       Path memoryProfilePath = env.getWorkingDirectory().getRelative(options.memoryProfilePath);
       MemoryProfiler.instance()
@@ -1109,6 +1129,10 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       return e.getExitCode().getNumericExitCode();
     }
 
+    if (runtime.deleteOutputBaseOnShutdown) {
+      ShutdownHooks.createAndRegister().runLastAtExit(runtime::deleteOutputBase);
+    }
+
     ImmutableList.Builder<Pair<String, String>> startupOptionsFromCommandLine =
         ImmutableList.builder();
     for (String option : commandLineOptions.getStartupArgs()) {
@@ -1220,6 +1244,9 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
 
       ShutdownHooks shutdownHooks = ShutdownHooks.createAndRegister();
       shutdownHooks.cleanupPidFile(pidFile, pidFileWatcher);
+      if (runtime.deleteOutputBaseOnShutdown) {
+        shutdownHooks.runLastAtExit(runtime::deleteOutputBase);
+      }
 
       BlazeCommandDispatcher dispatcher = new BlazeCommandDispatcher(runtime, serverPid);
       BlazeServerStartupOptions startupOptions =
@@ -1766,6 +1793,11 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
         queryRuntimeHelperFactory = QueryRuntimeHelper.StdoutQueryRuntimeHelperFactory.INSTANCE;
       }
 
+      BlazeServerStartupOptions serverStartupOptions =
+          startupOptionsProvider.getOptions(BlazeServerStartupOptions.class);
+      boolean deleteOutputBaseOnShutdown =
+          serverStartupOptions != null && serverStartupOptions.deleteOutputBaseOnShutdown;
+
       BlazeRuntime runtime =
           new BlazeRuntime(
               fileSystem,
@@ -1791,7 +1823,8 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
               serverBuilder.getBuildEventArtifactUploaderMap(),
               serverBuilder.getRepositoryHelpersFactory(),
               serverBuilder.createInstrumentationOutputFactory(),
-              installBaseLock);
+              installBaseLock,
+              deleteOutputBaseOnShutdown);
       AutoProfiler.setClock(runtime.getClock());
       BugReport.setRuntime(runtime);
       return runtime;
@@ -1948,5 +1981,119 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
 
   private static String internalBytesToPlatformString(ByteString bytes) {
     return StringEncoding.internalToPlatform(bytes.toString(ISO_8859_1));
+  }
+
+  @VisibleForTesting
+  void deleteOutputBase() {
+    if (workspace == null) {
+      return;
+    }
+    Path outputBase = workspace.getDirectories().getOutputBase();
+    Path parentDir = outputBase.getParentDirectory();
+    if (parentDir == null) {
+      logger.atSevere().log(
+          "Output base %s has no parent directory (is root); refusing to delete.", outputBase);
+      return;
+    }
+
+    logger.atInfo().log("Starting deletion of output base on shutdown: %s", outputBase);
+
+    // 1. Remove workspace convenience symlinks (blaze-bin, blaze-out, etc.).
+    String symlinkPrefix = lastSymlinkPrefix;
+    Path workspaceDir = workspace.getWorkspace();
+    if (symlinkPrefix != null && workspaceDir != null) {
+      OutputDirectoryLinksUtils.removeOutputDirectoryLinks(
+          ruleClassProvider.getSymlinkDefinitions(),
+          workspaceDir,
+          event -> logger.atWarning().log("%s", event.getMessage()),
+          symlinkPrefix);
+    }
+
+    boolean isWindows = OS.getCurrent() == OS.WINDOWS;
+    if (isWindows && !TestType.isInTest()) {
+      closeOpenOutputBaseHandles();
+    }
+
+    // 2. Atomic rename and platform-specific deletion
+    Path tempPath = null;
+    try {
+      tempPath = AsyncDirectoryCleaner.moveToTempDirectory(outputBase);
+    } catch (IOException e) {
+      // Occurs if output_base is a mount point (EBUSY) or across filesystems (EXDEV)
+      logger.atWarning().withCause(e).log(
+          "Atomic rename failed for output base %s. Falling back to in-place deletion.",
+          outputBase);
+    }
+
+    boolean renamed = tempPath != null;
+    Path targetToDelete = renamed ? tempPath : outputBase;
+
+    // 3. Deletion dispatch: Daemonize (Linux/macOS) vs Synchronous fallback (Windows / mount
+    // points)
+    if (renamed && !isWindows) {
+      Path daemonize =
+          workspace.getBinTools() != null
+              ? workspace.getBinTools().getEmbeddedPath("daemonize")
+              : null;
+      if (daemonize != null && daemonize.exists()) {
+        try {
+          AsyncDirectoryCleaner.spawnDaemonizedDeletion(
+              daemonize, tempPath.getParentDirectory(), tempPath.getBaseName(), System.getenv());
+          return;
+        } catch (CommandException e) {
+          logger.atWarning().withCause(e).log(
+              "Failed to spawn daemonized deletion, falling back to sync");
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          logger.atWarning().withCause(e).log(
+              "Interrupted while spawning daemonized deletion, falling back to sync");
+        }
+      }
+    }
+
+    // Fallback: Synchronous deletion
+    try {
+      targetToDelete.deleteTreesBelow();
+      try {
+        targetToDelete.delete();
+      } catch (IOException e) {
+        logger.atWarning().withCause(e).log(
+            "Failed to delete output base root directory %s", targetToDelete);
+      }
+    } catch (IOException e) {
+      logger.atSevere().withCause(e).log("Failed to synchronously delete %s", targetToDelete);
+    }
+  }
+
+  private static void closeOpenOutputBaseHandles() {
+    try {
+      LogManager.getLogManager().reset();
+    } catch (RuntimeException e) {
+      // Ignored.
+    }
+    try {
+      if (FileDescriptor.out.valid()) {
+        new FileOutputStream(FileDescriptor.out).close();
+      }
+    } catch (IOException e) {
+      // Ignored.
+    }
+    try {
+      if (FileDescriptor.err.valid()) {
+        new FileOutputStream(FileDescriptor.err).close();
+      }
+    } catch (IOException e) {
+      // Ignored.
+    }
+    try {
+      ((Closeable) System.class.getField("out").get(null)).close();
+    } catch (Exception e) {
+      // Ignored.
+    }
+    try {
+      ((Closeable) System.class.getField("err").get(null)).close();
+    } catch (Exception e) {
+      // Ignored.
+    }
   }
 }
