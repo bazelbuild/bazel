@@ -749,12 +749,23 @@ public final class MerkleTreeComputer {
         default -> {
           // The input is not represented by a known subtype of ActionInput. Bare ActionInputs
           // arise from exploded source directories, repository rules or tests.
-          var inputPath = resolveInputPath(input, artifactPathResolver);
-          // The path of a PathActionInput in the input root isn't an exec path.
-          var digest =
-              input instanceof PathActionInput
-                  ? digestUtil.compute(inputPath, inputPath.stat())
-                  : digestUtil.compute(input.getExecPath(), inputPath, inputPath.stat());
+          // A helper spawn can register metadata for a captured log. Reuse it for that exact
+          // input instead of reading the same file again. PathActionInput paths are not exec paths.
+          var metadata =
+              !(input instanceof PathActionInput)
+                      && metadataProvider.getInput(input.getExecPath()) == input
+                  ? metadataProvider.getInputMetadata(input)
+                  : null;
+          Digest digest;
+          if (metadata != null && metadata.getType() == FileStateType.REGULAR_FILE) {
+            digest = DigestUtil.buildDigest(metadata.getDigest(), metadata.getSize());
+          } else {
+            var inputPath = resolveInputPath(input, artifactPathResolver);
+            digest =
+                input instanceof PathActionInput
+                    ? digestUtil.compute(inputPath, inputPath.stat())
+                    : digestUtil.compute(input.getExecPath(), inputPath, inputPath.stat());
+          }
           addFile(currentDirectory, name, digest, nodeProperties);
           if (blobPolicy != BlobPolicy.DISCARD && digest.getSizeBytes() != 0) {
             blobs.putIfAbsent(digest, input);

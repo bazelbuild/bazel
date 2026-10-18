@@ -1839,6 +1839,7 @@ EOF
     > "$TEST_TMPDIR/out.txt" || fail "out.txt not found in outputs.zip"
   assert_contains 'undeclared output' "$TEST_TMPDIR/out.txt"
   assert_contains 'testcase name="pkg/test"' bazel-testlogs/pkg/test/test.xml
+  assert_contains 'Hello from data.txt' bazel-testlogs/pkg/test/test.xml
 
   bazel test -c opt \
     --disk_cache=$cache_dir \
@@ -1849,11 +1850,13 @@ EOF
     --test_output=all \
     //pkg:test &> $TEST_log || fail "test failed unexpectedly"
   expect_log 'Hello from data.txt'
-  expect_log '[0-9] disk cache hit'
+  # Both the test and its XML helper must reuse their cached results.
+  expect_log '2 disk cache hit'
   unzip -p bazel-testlogs/pkg/test/test.outputs/outputs.zip out.txt \
     > "$TEST_TMPDIR/out.txt" || fail "out.txt not found in outputs.zip"
   assert_contains 'undeclared output' "$TEST_TMPDIR/out.txt"
   assert_contains 'testcase name="pkg/test"' bazel-testlogs/pkg/test/test.xml
+  assert_contains 'Hello from data.txt' bazel-testlogs/pkg/test/test.xml
 }
 
 
