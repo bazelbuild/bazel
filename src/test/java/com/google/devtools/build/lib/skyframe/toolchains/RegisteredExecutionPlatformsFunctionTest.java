@@ -20,14 +20,17 @@ import static com.google.devtools.build.skyframe.EvaluationResultSubjectFactory.
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.testing.EqualsTester;
 import com.google.common.truth.IterableSubject;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.platform.ConstraintCollection;
+import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.rules.platform.ToolchainTestCase;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
+import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
 import com.google.devtools.build.skyframe.EvaluationResult;
@@ -444,6 +447,7 @@ public class RegisteredExecutionPlatformsFunctionTest extends ToolchainTestCase 
 
   @Test
   public void testRegisteredExecutionPlatforms_bzlmod() throws Exception {
+    setBuildLanguageOptions("--noincompatible_restrict_non_root_registrations");
     scratch.overwriteFile(
         "MODULE.bazel",
         """
@@ -524,6 +528,88 @@ public class RegisteredExecutionPlatformsFunctionTest extends ToolchainTestCase 
             Label.parseCanonical("@@ccc+//:plat"),
             Label.parseCanonical("@@eee+//:plat"),
             Label.parseCanonical("@@ddd+//:plat"))
+        .inOrder();
+  }
+
+  @Test
+  public void testRegisteredExecutionPlatforms_bzlmod_restrictNonRootRegistrations()
+      throws Exception {
+    setBuildLanguageOptions("--incompatible_restrict_non_root_registrations");
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        register_execution_platforms("//:plat")
+        bazel_dep(name = "bbb", version = "1.0")
+        """);
+    registry.addModule(
+        createModuleKey("bbb", "1.0"),
+        """
+        module(name = "bbb", version = "1.0")
+        register_execution_platforms("//:plat")
+        """);
+    scratch.file(moduleRoot.getRelative("bbb+1.0").getRelative("REPO.bazel").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("bbb+1.0").getRelative("BUILD").getPathString(),
+        """
+        platform(name = "plat")
+        """);
+    scratch.overwriteFile(
+        "BUILD",
+        """
+        platform(name = "plat")
+        """);
+    invalidatePackages();
+
+    SkyKey executionPlatformsKey =
+        RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
+    EvaluationResult<RegisteredExecutionPlatformsValue> result =
+        requestExecutionPlatformsFromSkyframe(executionPlatformsKey);
+    assertThatEvaluationResult(result).hasNoError();
+    assertExecutionPlatformLabels(result.get(executionPlatformsKey))
+        .containsExactly(Label.parseCanonical("//:plat"));
+  }
+
+  @Test
+  public void testRegisteredExecutionPlatforms_bzlmod_restrictNonRootRegistrations_injectedModule()
+      throws Exception {
+    // The package loading checks don't know about injected modules.
+    initializeSkyframeExecutor(/* doPackageLoadingChecks= */ false);
+    setBuildLanguageOptions("--incompatible_restrict_non_root_registrations");
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        register_execution_platforms("//:plat")
+        """);
+    scratch.overwriteFile(
+        "BUILD",
+        """
+        platform(name = "plat")
+        """);
+    scratch.file(
+        moduleRoot.getRelative("ccc").getRelative("MODULE.bazel").getPathString(),
+        """
+        module(name = "ccc")
+        register_execution_platforms("//:plat")
+        """);
+    scratch.file(
+        moduleRoot.getRelative("ccc").getRelative("BUILD").getPathString(),
+        """
+        platform(name = "plat")
+        """);
+    skyframeExecutor.injectExtraPrecomputedValues(
+        ImmutableList.of(
+            PrecomputedValue.injected(
+                ModuleFileFunction.INJECTED_MODULES,
+                ImmutableMap.of("ccc", moduleRoot.getRelative("ccc").asFragment()))));
+    invalidatePackages();
+
+    SkyKey executionPlatformsKey =
+        RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
+    EvaluationResult<RegisteredExecutionPlatformsValue> result =
+        requestExecutionPlatformsFromSkyframe(executionPlatformsKey);
+    assertThatEvaluationResult(result).hasNoError();
+    assertExecutionPlatformLabels(result.get(executionPlatformsKey))
+        .containsExactly(Label.parseCanonical("//:plat"), Label.parseCanonical("@@ccc+//:plat"))
         .inOrder();
   }
 

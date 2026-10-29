@@ -19,6 +19,7 @@ import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableBiMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableTable;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -43,14 +44,16 @@ public abstract class BazelDepGraphValue implements SkyValue {
       ImmutableList<AbridgedModule> abridgedModules,
       ImmutableTable<ModuleExtensionId, ModuleKey, ModuleExtensionUsage> extensionUsagesTable,
       ImmutableMap<ModuleExtensionId, String> extensionUniqueNames,
-      ImmutableTable<ModuleExtensionId, String, RepositoryName> repoOverrides) {
+      ImmutableTable<ModuleExtensionId, String, RepositoryName> repoOverrides,
+      ImmutableSet<ModuleKey> injectedModules) {
     return new AutoValue_BazelDepGraphValue(
         depGraph,
         ImmutableBiMap.copyOf(canonicalRepoNameLookup),
         abridgedModules,
         extensionUsagesTable,
         ImmutableBiMap.copyOf(extensionUniqueNames),
-        repoOverrides);
+        repoOverrides,
+        injectedModules);
   }
 
   public static BazelDepGraphValue createEmptyDepGraph() {
@@ -76,7 +79,8 @@ public abstract class BazelDepGraphValue implements SkyValue {
         ImmutableList.of(),
         ImmutableTable.of(),
         ImmutableMap.of(),
-        ImmutableTable.of());
+        ImmutableTable.of(),
+        ImmutableSet.of());
   }
 
   /**
@@ -129,6 +133,9 @@ public abstract class BazelDepGraphValue implements SkyValue {
    * canonical name of the repo that should override it (if any).
    */
   public abstract ImmutableTable<ModuleExtensionId, String, RepositoryName> getRepoOverrides();
+
+  /** The keys of the modules added with {@code --inject_module}. */
+  public abstract ImmutableSet<ModuleKey> getInjectedModules();
 
   /**
    * Returns the full {@link RepositoryMapping} for the given module, including repos from Bazel
