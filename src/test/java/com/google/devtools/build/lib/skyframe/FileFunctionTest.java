@@ -496,6 +496,35 @@ public class FileFunctionTest {
   }
 
   @Test
+  public void testRepoLinkedIntoRepoContentsCache() throws Exception {
+    repoContentsCachePath = fs.getPath("/repo_contents_cache");
+    Path firstEntry = repoContentsCachePath.getRelative("hash/uuid1");
+    Path secondEntry = repoContentsCachePath.getRelative("hash/uuid2");
+    file(firstEntry.getRelative("dir/file").getPathString(), "contents");
+    file(secondEntry.getRelative("dir/file").getPathString(), "contents");
+    Path repoLink = symlink("/output_base/external/repo", firstEntry.getPathString());
+    RootedPath repo = rootedPath("/output_base/external/repo");
+    RootedPath dir = rootedPath("/output_base/external/repo/dir");
+    RootedPath file = rootedPath("/output_base/external/repo/dir/file");
+
+    MemoizingEvaluator evaluator = makeEvaluator();
+    FileValue fileValue = valueForRootedPathHelper(file, evaluator);
+    assertThat(fileValue.isFile()).isTrue();
+    assertThat(fileValue.realRootedPath(file)).isEqualTo(file);
+    assertThat(valueForRootedPathHelper(repo, evaluator).isSymlink()).isFalse();
+    assertThat(filesSeen(evaluator))
+        .containsExactly(
+            rootedPath("/output_base"), rootedPath("/output_base/external"), repo, dir, file);
+
+    repoLink.delete();
+    repoLink.createSymbolicLink(secondEntry.asFragment());
+    differencer.invalidate(
+        ImmutableList.of(
+            FileStateValue.key(repo), FileStateValue.key(dir), FileStateValue.key(file)));
+    assertThat(valueForRootedPathHelper(file, evaluator)).isEqualTo(fileValue);
+  }
+
+  @Test
   public void testSymlinkAsAncestor() throws Exception {
     file("a/b/c/d");
     symlink("f", "a/b/c");
