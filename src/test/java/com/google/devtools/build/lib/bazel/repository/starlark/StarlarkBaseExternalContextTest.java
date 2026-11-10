@@ -14,9 +14,12 @@
 
 package com.google.devtools.build.lib.bazel.repository.starlark;
 
+import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.fail;
 
 import com.google.devtools.build.lib.bazel.repository.decompressor.DecompressorValue;
+import com.google.devtools.build.lib.vfs.PathFragment;
+import net.starlark.java.syntax.Location;
 import org.apache.commons.lang3.text.WordUtils;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -62,5 +65,34 @@ public class StarlarkBaseExternalContextTest {
               """,
               expected, observed, copyPasteCode));
     }
+  }
+
+  @Test
+  public void shortenLocation_relativizesAgainstWorkspaceOrOutputBase() {
+    var workspace = PathFragment.create("/workspace");
+    var outputBase = PathFragment.create("/output_base");
+
+    assertThat(
+            StarlarkBaseExternalContext.shortenLocation(
+                Location.fromFileLineColumn("/workspace/pkg/defs.bzl", 2, 41),
+                workspace,
+                outputBase))
+        .isEqualTo("pkg/defs.bzl:2:41");
+    assertThat(
+            StarlarkBaseExternalContext.shortenLocation(
+                Location.fromFileLineColumn("/output_base/external/+ext+foo/repo.bzl", 12, 34),
+                workspace,
+                outputBase))
+        .isEqualTo("external/+ext+foo/repo.bzl:12:34");
+    assertThat(
+            StarlarkBaseExternalContext.shortenLocation(
+                Location.fromFileLineColumn("/elsewhere/defs.bzl", 1, 2), workspace, outputBase))
+        .isEqualTo("/elsewhere/defs.bzl:1:2");
+    assertThat(
+            StarlarkBaseExternalContext.shortenLocation(
+                Location.fromFileLineColumn("/workspace/defs.bzl", 1, 2),
+                /* workspace= */ null,
+                outputBase))
+        .isEqualTo("/workspace/defs.bzl:1:2");
   }
 }
