@@ -790,6 +790,16 @@ public class Path implements Comparable<Path>, FileType.HasFileType {
   }
 
   /**
+   * Same as {@link #getDigest()}, but for a file whose size is already known.
+   *
+   * @param size the size of the file, usually from a recent stat. Implementations may digest only
+   *     this many bytes.
+   */
+  public byte[] getDigest(long size) throws IOException {
+    return fileSystem.getDigest(asFragment(), size);
+  }
+
+  /**
    * Opens the file denoted by this path, following symbolic links, for reading, and returns an
    * input stream to it.
    *

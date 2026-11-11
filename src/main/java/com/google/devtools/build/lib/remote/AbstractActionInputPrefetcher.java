@@ -285,7 +285,7 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
 
     byte[] digest = path.getFastDigest();
     if (digest == null) {
-      digest = path.getDigest();
+      digest = path.getDigest(stat.getSize());
     }
     if (!Arrays.equals(digest, metadata.getDigest())) {
       return true;

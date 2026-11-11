@@ -18,6 +18,7 @@ import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.Pair;
@@ -104,13 +105,18 @@ public final class DirectoryTreeDigestFunction implements SkyFunction {
         FileValue fileValue = rootedPathAndFileValue.getSecond();
         fp.addInt(fileValue.realFileStateValue().getType().ordinal());
         if (fileValue.isFile()) {
-          byte[] digest = fileValue.realFileStateValue().getDigest();
+          FileStateValue fileStateValue = fileValue.realFileStateValue();
+          byte[] digest = fileStateValue.getDigest();
           if (digest == null) {
             // Fast digest not available, or it would have been in the FileValue.
             // On a UTF-8 host, a file read via java.nio can replace invalid filename bytes with
             // U+FFFD. If another file has the resulting name, we accept that a change to the
             // original file may be missed instead of refetching the repository on every command.
-            digest = fileValue.realRootedPath(direntRootedPath).asPath().getDigest();
+            digest =
+                fileValue
+                    .realRootedPath(direntRootedPath)
+                    .asPath()
+                    .getDigest(fileStateValue.getSize());
           }
           fp.addBytes(digest);
         }
