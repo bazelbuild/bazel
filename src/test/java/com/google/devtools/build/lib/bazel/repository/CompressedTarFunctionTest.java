@@ -164,7 +164,6 @@ public class CompressedTarFunctionTest {
     assertThat(innerDir.getRelative("renamedFile").exists()).isTrue();
   }
 
-
   @Test
   public void decompressTarWithSymlinkSharingStripPrefix() throws Exception {
     // Creates the example archive described in https://github.com/bazelbuild/bazel/issues/30015.
@@ -460,5 +459,76 @@ public class CompressedTarFunctionTest {
     assertThat(thrown)
         .hasMessageThat()
         .contains("Tar entries cannot refer to files outside of their directory");
+  }
+
+  @Test
+  public void testDecompressTarWithHardLinkOutsideDestination() throws Exception {
+    FileSystem fs = FileSystems.getNativeFileSystem();
+    File outsideFile = new File(folder.newFolder("outside"), "foo.txt");
+    Files.writeString(outsideFile.toPath(), "original");
+    File tarGzFile = folder.newFile("hardlink_outside.tar.gz");
+    try (FileOutputStream fos = new FileOutputStream(tarGzFile);
+        GzipCompressorOutputStream gzos = new GzipCompressorOutputStream(fos);
+        TarArchiveOutputStream tos = new TarArchiveOutputStream(gzos)) {
+      // A hard link to a file outside of the destination directory...
+      TarArchiveEntry link = new TarArchiveEntry("link", TarArchiveEntry.LF_LINK);
+      link.setLinkName("../outside/foo.txt");
+      tos.putArchiveEntry(link);
+      tos.closeArchiveEntry();
+
+      // ...followed by a regular file of the same name, which would be written through the link.
+      TarArchiveEntry regularFile = new TarArchiveEntry("link");
+      byte[] regularFileContents = "overwritten".getBytes(UTF_8);
+      regularFile.setSize(regularFileContents.length);
+      tos.putArchiveEntry(regularFile);
+      tos.write(regularFileContents);
+      tos.closeArchiveEntry();
+    }
+    Path tarGzPath = fs.getPath(tarGzFile.getAbsolutePath());
+
+    DecompressorDescriptor descriptor =
+        DecompressorDescriptor.builder()
+            .setArchivePath(tarGzPath)
+            .setDestinationPath(tarGzPath.getParentDirectory().getRelative("out"))
+            .build();
+    IOException thrown = assertThrows(IOException.class, () -> decompress(descriptor));
+    assertThat(thrown)
+        .hasMessageThat()
+        .contains("Tar entries cannot refer to files outside of their directory");
+    assertThat(Files.readString(outsideFile.toPath())).isEqualTo("original");
+  }
+
+  @Test
+  public void testDecompressTarWithHardLinkWithUpLevelReferenceInsideDestination()
+      throws Exception {
+    FileSystem fs = FileSystems.getNativeFileSystem();
+    File tarGzFile = folder.newFile("hardlink.tar.gz");
+    try (FileOutputStream fos = new FileOutputStream(tarGzFile);
+        GzipCompressorOutputStream gzos = new GzipCompressorOutputStream(fos);
+        TarArchiveOutputStream tos = new TarArchiveOutputStream(gzos)) {
+      TarArchiveEntry regularFile = new TarArchiveEntry("file");
+      byte[] regularFileContents = "hello".getBytes(UTF_8);
+      regularFile.setSize(regularFileContents.length);
+      tos.putArchiveEntry(regularFile);
+      tos.write(regularFileContents);
+      tos.closeArchiveEntry();
+
+      // The link target contains an up-level reference, but doesn't escape the destination.
+      TarArchiveEntry link = new TarArchiveEntry("link", TarArchiveEntry.LF_LINK);
+      link.setLinkName("dir/../file");
+      tos.putArchiveEntry(link);
+      tos.closeArchiveEntry();
+    }
+    Path tarGzPath = fs.getPath(tarGzFile.getAbsolutePath());
+
+    DecompressorDescriptor descriptor =
+        DecompressorDescriptor.builder()
+            .setArchivePath(tarGzPath)
+            .setDestinationPath(tarGzPath.getParentDirectory().getRelative("out"))
+            .build();
+    Path outputDir = decompress(descriptor);
+
+    assertThat(Files.readString(java.nio.file.Paths.get(outputDir.getRelative("link").toString())))
+        .isEqualTo("hello");
   }
 }
