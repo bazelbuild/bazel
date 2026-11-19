@@ -87,6 +87,16 @@ java_test(
 )
 
 java_test(
+    name = "ObjectToIntMapTest",
+    srcs = ["ObjectToIntMapTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/collect:object_to_int_map",
+        "//third_party:junit4",
+        "//third_party:truth",
+    ],
+)
+
+java_test(
     name = "SimpleTargetPatternMatcherTest",
     srcs = ["SimpleTargetPatternMatcherTest.java"],
     deps = [
