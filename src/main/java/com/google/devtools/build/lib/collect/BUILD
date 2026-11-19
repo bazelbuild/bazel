@@ -86,6 +86,15 @@ java_library(
 )
 
 java_library(
+    name = "object_to_int_map",
+    srcs = ["ObjectToIntMap.java"],
+    deps = [
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+    ],
+)
+
+java_library(
     name = "path_fragment_prefix_trie",
     srcs = ["PathFragmentPrefixTrie.java"],
     deps = [
