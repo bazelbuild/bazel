@@ -228,6 +228,54 @@ public class CompactPersistentActionCacheTest {
   }
 
   @Test
+  public void testSchedulingDepDiscoveredInputPathsRoundTrip() throws IOException {
+    Artifact direct1 = ActionsTestUtil.createArtifact(artifactRoot, "direct1.pcm");
+    Artifact direct2 = ActionsTestUtil.createArtifact(artifactRoot, "direct2.pcm");
+    Artifact sched1 = ActionsTestUtil.createArtifact(artifactRoot, "sched1.h");
+    Artifact sched2 = ActionsTestUtil.createArtifact(artifactRoot, "sched2.h");
+    FileArtifactValue metadata = createRemoteMetadata(direct1, "content");
+
+    cache.put(
+        "partitioned",
+        builder("partitioned", /* discoversInputs= */ true)
+            .addInputFile(direct2, metadata, /* saveExecPath= */ true, /* isSchedulingDep= */ false)
+            .addInputFile(sched2, metadata, /* saveExecPath= */ true, /* isSchedulingDep= */ true)
+            .addInputFile(direct1, metadata, /* saveExecPath= */ true, /* isSchedulingDep= */ false)
+            .addInputFile(sched1, metadata, /* saveExecPath= */ true, /* isSchedulingDep= */ true)
+            .build());
+
+    ActionCache.Entry beforeSave = cache.get("partitioned");
+    assertThat(beforeSave.getDirectDiscoveredInputPaths())
+        .containsExactly(direct1.getExecPathString(), direct2.getExecPathString());
+    assertThat(beforeSave.getSchedulingDepDiscoveredInputPaths())
+        .containsExactly(sched1.getExecPathString(), sched2.getExecPathString());
+    assertThat(beforeSave.getDiscoveredInputPaths())
+        .containsExactly(
+            direct1.getExecPathString(),
+            direct2.getExecPathString(),
+            sched1.getExecPathString(),
+            sched2.getExecPathString());
+
+    cache.save();
+    CompactPersistentActionCache newCache =
+        CompactPersistentActionCache.create(
+            cacheRoot, corruptedCacheRoot, tmpDir, clock, eventHandler);
+    verify(eventHandler, never()).handle(any());
+
+    ActionCache.Entry afterReload = newCache.get("partitioned");
+    assertThat(afterReload.getDirectDiscoveredInputPaths())
+        .containsExactly(direct1.getExecPathString(), direct2.getExecPathString());
+    assertThat(afterReload.getSchedulingDepDiscoveredInputPaths())
+        .containsExactly(sched1.getExecPathString(), sched2.getExecPathString());
+    assertThat(afterReload.getDiscoveredInputPaths())
+        .containsExactly(
+            direct1.getExecPathString(),
+            direct2.getExecPathString(),
+            sched1.getExecPathString(),
+            sched2.getExecPathString());
+  }
+
+  @Test
   public void testIncrementalSave() throws IOException {
     for (int i = 0; i < 300; i++) {
       putKey(Integer.toString(i));
