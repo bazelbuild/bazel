@@ -65,6 +65,9 @@ final class NativePosixFiles {
    */
   static native void link(String oldpath, String newpath) throws NativePosixFilesException;
 
+  /** Native wrapper around macOS clonefile(2). */
+  static native void clonefile(String source, String target) throws NativePosixFilesException;
+
   /** How stat() and lstat() should handle errors. */
   static final class StatErrorHandling {
     private final char code;
