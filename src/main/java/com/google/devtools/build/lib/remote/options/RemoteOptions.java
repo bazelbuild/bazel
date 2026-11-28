@@ -205,6 +205,19 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
   public abstract boolean getRemoteDownloaderPropagateCredentials();
 
   @Option(
+      name = "experimental_remote_downloader_bzlmod",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.REMOTE,
+      effectTags = {OptionEffectTag.UNKNOWN},
+      help =
+          "Whether to route Bzlmod registry downloads (e.g., MODULE.bazel, source.json,"
+              + " bazel_registry.json, metadata.json) through the remote downloader configured by"
+              + " --remote_downloader instead of direct HTTP requests.")
+  public abstract boolean getExperimentalRemoteDownloaderBzlmod();
+
+  public abstract void setExperimentalRemoteDownloaderBzlmod(boolean value);
+
+  @Option(
       name = "remote_header",
       converter = Converters.AssignmentConverter.class,
       defaultValue = "null",
