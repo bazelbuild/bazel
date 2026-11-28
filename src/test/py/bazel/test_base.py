@@ -504,8 +504,11 @@ class TestBase(absltest.TestCase):
         rstrip,
     )
 
-  def StartRemoteWorker(self):
+  def StartRemoteWorker(self, extra_args=None):
     """Runs a "local remote worker" to run remote builds and tests on.
+
+    Args:
+      extra_args: [str]; additional flags to pass to the worker.
 
     Returns:
       int: port that the local remote worker runs on.
@@ -542,7 +545,8 @@ class TestBase(absltest.TestCase):
             # length restrictions.
             '--work_path=' + worker_path,
             '--cas_path=' + self._cas_path,
-        ],
+        ]
+        + (extra_args or []),
         stdout=self._worker_stdout,
         stderr=self._worker_stderr,
         cwd=self._test_cwd,

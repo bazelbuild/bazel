@@ -258,6 +258,80 @@ class RemoteRepoContentsCacheRewindingTest(
         'Found transient remote cache error, retrying the build...', stderr
     )
 
+  def testLostRemoteFile_noServerIntegrityCheck_materializedByOtherRepoRule(
+      self,
+  ):
+    # Regression test for https://github.com/bazelbuild/bazel/issues/30218:
+    # A remote cache that doesn't check the integrity of action results serves
+    # the cache entry of a repo whose files it has lost. rctx.path on a label
+    # materializes the entire repo, which can't recover from a lost file, so
+    # the repo has to be fetched again instead of being retrieved from the
+    # cache.
+    self.StopRemoteWorker()
+    self._worker_port = self.StartRemoteWorker(
+        ['--noaction_cache_integrity_check']
+    )
+    self.ScratchFile('.bazelrc', self.BazelrcLines())
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+            'reader = use_repo_rule("//:reader.bzl", "reader")',
+            'reader(name = "reader")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("data.txt", "lost data")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    # Not reproducible, so it runs again after every expunge.
+    self.ScratchFile(
+        'reader.bzl',
+        [
+            'def _reader_impl(rctx):',
+            '  path = rctx.path(Label("@my_repo//:data.txt"))',
+            '  print("READ: " + rctx.read(path))',
+            '  rctx.file("BUILD", "filegroup(name=\'reader\')")',
+            'reader = repository_rule(_reader_impl)',
+        ],
+    )
+    repo_dir = self.RepoDir('my_repo')
+
+    # First fetch: not cached
+    _, _, stderr = self.RunBazel(['build', '@reader'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn('READ: lost data', stderr)
+
+    # After expunging: cached, but data.txt has been lost.
+    self.RunBazel(['clean', '--expunge'])
+    self.DeleteCasEntry(b'lost data')
+    _, _, stderr = self.RunBazel(['build', '@reader'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn('READ: lost data', stderr)
+    self.assertNotIn('Failed to materialize remote repo', stderr)
+    self.assertNotIn(
+        'Found transient remote cache error, retrying the build...', stderr
+    )
+    self.assertTrue(os.path.exists(os.path.join(repo_dir, 'data.txt')))
+
+    # The fetch uploaded data.txt again, so the cache entry is usable.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@reader'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('JUST FETCHED', stderr)
+    self.assertIn('READ: lost data', stderr)
+
   def testLostRemoteFile_remoteExecutionUpload(self):
     # Regression test for a crash when a file in a remotely cached repo has
     # been evicted after the analysis phase and this is only noticed while
