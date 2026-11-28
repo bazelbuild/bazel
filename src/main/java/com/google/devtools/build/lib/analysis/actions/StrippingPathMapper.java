@@ -454,7 +454,12 @@ public final class StrippingPathMapper implements PathMapper {
     }
   }
 
-  private static PathFragment strip(PathFragment execPath) {
+  /**
+   * Strips the configuration segment from a derived output {@code execPath} (e.g. {@code
+   * bazel-out/k8-opt/bin/foo -> bazel-out/cfg/bin/foo}). Callers must ensure {@code execPath} is a
+   * derived artifact exec path with a configuration segment.
+   */
+  public static PathFragment strip(PathFragment execPath) {
     int configIndex = getConfigSegmentIndex(execPath);
     return execPath
         .subFragment(0, configIndex)

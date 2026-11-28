@@ -23,11 +23,14 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
+import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.analysis.RuleContext;
 import com.google.devtools.build.lib.analysis.actions.CustomCommandLine;
+import com.google.devtools.build.lib.analysis.actions.PathMappers;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.StrictDepsMode;
+import com.google.devtools.build.lib.analysis.config.CoreOptions.OutputPathsMode;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -154,42 +157,80 @@ public final class JavaCompileActionBuilder {
             .getActionEnvironment()
             .withAdditionalFixedVariables(utf8Environment);
 
-    return new JavaCompileAction(
-        /* mnemonic= */ MNEMONIC,
-        /* insertDependencies= */ false,
-        /* owner= */ ruleContext.getActionOwner(execGroup),
-        /* tools= */ tools,
-        /* progressMessage= */ new JavaCompileProgressMessage(
-            /* output= */ outputs.output(),
-            /* sourceFiles= */ sourceFiles,
-            /* sourceJars= */ sourceJars,
-            /* plugins= */ plugins),
-        /* mandatoryInputs= */ mandatoryInputs,
-        /* transitiveInputs= */ classpathEntries,
-        /* directJars= */ directJars,
-        /* outputs= */ allOutputs(),
-        /* env= */ actionEnvironment,
-        /* executionInfo= */ executionInfo,
-        /* executableLine= */ executableLine,
-        /* flagLine= */ buildParamFileContents(javacOpts),
-        /* extraCommandLineArgs= */ extraCommandLineArgs,
-        /* configuration= */ ruleContext.getConfiguration(),
-        /* dependencyArtifacts= */ compileTimeDependencyArtifacts,
-        /* additionalArtifactsForPathMapping= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-        /* outputDepsProto= */ outputs.depsProto(),
-        /* classpathMode= */ classpathMode);
+    ActionOwner actionOwner = ruleContext.getActionOwner(execGroup);
+    ImmutableMap<String, String> effectiveExecutionInfo =
+        ActionAnalysisMetadata.mergeMaps(
+            actionOwner.getExecProperties(),
+            ruleContext.getConfiguration().modifiedExecutionInfo(executionInfo, MNEMONIC));
+    boolean stripPaths =
+        PathMappers.getEffectiveOutputPathsMode(
+                PathMappers.getOutputPathsMode(ruleContext.getConfiguration()),
+                MNEMONIC,
+                effectiveExecutionInfo)
+            == OutputPathsMode.STRIP;
+    boolean needsJdepsUnmapping =
+        outputs.depsProto() != null
+            && (stripPaths
+                || ruleContext
+                    .getFragment(JavaConfiguration.class)
+                    .experimentalTurbineOutputRootRelativePath());
+    Artifact spawnOutputDepsProto =
+        needsJdepsUnmapping
+            ? UnmapJdepsAction.createRawJdepsArtifact(ruleContext, outputs.depsProto())
+            : outputs.depsProto();
+
+    JavaCompileAction compileAction =
+        new JavaCompileAction(
+            /* mnemonic= */ MNEMONIC,
+            /* insertDependencies= */ false,
+            /* cacheRawJdeps= */ false,
+            /* owner= */ actionOwner,
+            /* tools= */ tools,
+            /* progressMessage= */ new JavaCompileProgressMessage(
+                /* output= */ outputs.output(),
+                /* sourceFiles= */ sourceFiles,
+                /* sourceJars= */ sourceJars,
+                /* plugins= */ plugins),
+            /* mandatoryInputs= */ mandatoryInputs,
+            /* transitiveInputs= */ classpathEntries,
+            /* directJars= */ directJars,
+            /* outputs= */ allOutputs(spawnOutputDepsProto),
+            /* env= */ actionEnvironment,
+            /* executionInfo= */ executionInfo,
+            /* executableLine= */ executableLine,
+            /* flagLine= */ buildParamFileContents(javacOpts, spawnOutputDepsProto),
+            /* extraCommandLineArgs= */ extraCommandLineArgs,
+            /* configuration= */ ruleContext.getConfiguration(),
+            /* dependencyArtifacts= */ compileTimeDependencyArtifacts,
+            /* additionalArtifactsForPathMapping= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            /* outputDepsProto= */ spawnOutputDepsProto,
+            /* classpathMode= */ classpathMode);
+
+    if (needsJdepsUnmapping) {
+      ruleContext.registerAction(
+          new UnmapJdepsAction(
+              actionOwner,
+              spawnOutputDepsProto,
+              outputs.depsProto(),
+              compileAction.getInputs(),
+              NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+              stripPaths,
+              /* insertDependencies= */ false));
+    }
+    return compileAction;
   }
 
-  private ImmutableSet<Artifact> allOutputs() {
+  private ImmutableSet<Artifact> allOutputs(@Nullable Artifact spawnOutputDepsProto) {
     ImmutableSet.Builder<Artifact> result =
         ImmutableSet.<Artifact>builder().add(outputs.output()).addAll(additionalOutputs);
-    Stream.of(outputs.depsProto(), outputs.nativeHeader(), genSourceOutput, manifestOutput)
+    Stream.of(spawnOutputDepsProto, outputs.nativeHeader(), genSourceOutput, manifestOutput)
         .filter(Objects::nonNull)
         .forEachOrdered(result::add);
     return result.build();
   }
 
-  private CustomCommandLine buildParamFileContents(ImmutableList<String> javacOpts)
+  private CustomCommandLine buildParamFileContents(
+      ImmutableList<String> javacOpts, @Nullable Artifact spawnOutputDepsProto)
       throws RuleErrorException, InterruptedException {
 
     CustomCommandLine.Builder result = CustomCommandLine.builder();
@@ -201,7 +242,7 @@ public final class JavaCompileActionBuilder {
     if (compressJar) {
       result.add("--compress_jar");
     }
-    result.addExecPath("--output_deps_proto", outputs.depsProto());
+    result.addExecPath("--output_deps_proto", spawnOutputDepsProto);
     result.addExecPaths("--bootclasspath", bootClassPath.bootclasspath());
     if (bootClassPath.systemPath().isPresent()) {
       result.addPath("--system", bootClassPath.systemPath().get());

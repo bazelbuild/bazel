@@ -38,8 +38,10 @@ import com.google.devtools.build.lib.actions.ResourceSetOrBuilder;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.analysis.RuleContext;
 import com.google.devtools.build.lib.analysis.actions.CustomCommandLine;
+import com.google.devtools.build.lib.analysis.actions.PathMappers;
 import com.google.devtools.build.lib.analysis.actions.SpawnAction;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.StrictDepsMode;
+import com.google.devtools.build.lib.analysis.config.CoreOptions.OutputPathsMode;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -83,6 +85,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
   private static final String PROGRESS_MESSAGE_PREFIX = "Compiling Java headers";
 
   private final boolean insertDependencies;
+  private final boolean cacheRawJdeps;
   private final boolean inMemoryJdeps;
   private final NestedSet<Artifact> additionalArtifactsForPathMapping;
 
@@ -98,6 +101,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
       CharSequence progressMessage,
       String mnemonic,
       boolean insertDependencies,
+      boolean cacheRawJdeps,
       boolean inMemoryJdeps,
       NestedSet<Artifact> additionalArtifactsForPathMapping) {
     super(
@@ -112,6 +116,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
         progressMessage,
         mnemonic);
     this.insertDependencies = insertDependencies;
+    this.cacheRawJdeps = cacheRawJdeps;
     this.inMemoryJdeps = inMemoryJdeps;
     this.additionalArtifactsForPathMapping = additionalArtifactsForPathMapping;
   }
@@ -137,34 +142,24 @@ public final class JavaHeaderCompileAction extends SpawnAction {
   @Override
   protected void afterExecute(
       ActionExecutionContext context, List<SpawnResult> spawnResults, PathMapper pathMapper) {
+    JavaCompileActionContext javaContext = context.getContext(JavaCompileActionContext.class);
+    if (javaContext == null) {
+      return;
+    }
     // The first entry represents the successful execution, see SpawnStrategy#exec
     SpawnResult spawnResult = spawnResults.get(0);
     Artifact outputDepsProto = Iterables.get(getOutputs(), 1);
-    try {
-      Deps.Dependencies fullOutputDeps =
-          JavaCompileAction.createFullOutputDeps(
-              spawnResult,
-              outputDepsProto,
-              getInputs(),
-              getAdditionalArtifactsForPathMapping(),
-              context,
-              pathMapper);
-      JavaCompileActionContext javaContext = context.getContext(JavaCompileActionContext.class);
-      if (insertDependencies && javaContext != null) {
-        javaContext.insertDependencies(outputDepsProto, fullOutputDeps);
+    if (insertDependencies
+        || (cacheRawJdeps && spawnResult.getInMemoryOutput(outputDepsProto) != null)) {
+      try {
+        Deps.Dependencies executorJdeps =
+            JavaCompileAction.readExecutorJdeps(spawnResult, outputDepsProto, context);
+        javaContext.insertDependencies(outputDepsProto, executorJdeps);
+      } catch (IOException e) {
+        // Left empty. If we cannot read the .jdeps file now, we will read it later or throw an
+        // appropriate error then.
       }
-    } catch (IOException e) {
-      // Left empty. If we cannot read the .jdeps file now, we will read it later or throw an
-      // appropriate error then.
     }
-  }
-
-  @Override
-  public boolean mayModifySpawnOutputsAfterExecution() {
-    // Causes of spawn output modification after execution:
-    // - In-place rewriting of .jdeps files with --experimental_output_paths=strip.
-    // TODO: Use separate files as action and spawn output to avoid in-place modification.
-    return true;
   }
 
   public static Builder newBuilder(RuleContext ruleContext) {
@@ -476,10 +471,48 @@ public final class JavaHeaderCompileAction extends SpawnAction {
               /* sourceJars= */ sourceJars,
               /* plugins= */ plugins);
 
+      ActionOwner actionOwner =
+          ruleContext.useAutoExecGroups()
+              ? ruleContext.getActionOwner(execGroup)
+              : ruleContext.getActionOwner();
+
+      ImmutableMap.Builder<String, String> executionInfo = ImmutableMap.builder();
+      executionInfo.putAll(
+          ruleContext
+              .getConfiguration()
+              .modifiedExecutionInfo(
+                  ImmutableMap.of(ExecutionRequirements.SUPPORTS_PATH_MAPPING, "1"),
+                  JavaCompileActionBuilder.MNEMONIC));
+      executionInfo.putAll(
+          TargetUtils.getExecutionInfo(
+              ruleContext.getRule(), ruleContext.isAllowTagsPropagation()));
+      int cpuReservation = javaConfiguration.experimentalTurbineCpuReservation();
+      if (cpuReservation > 1) {
+        executionInfo.put("cpu:" + cpuReservation, "");
+      }
+      ImmutableMap<String, String> baseExecutionInfo = executionInfo.buildKeepingLast();
+      String effectiveMnemonic = useDirectClasspath ? DIRECT_CLASSPATH_MNEMONIC : MNEMONIC;
+      ImmutableMap<String, String> effectiveExecutionInfo =
+          ruleContext
+              .getConfiguration()
+              .modifiedExecutionInfo(baseExecutionInfo, effectiveMnemonic);
+      boolean stripPaths =
+          PathMappers.getEffectiveOutputPathsMode(
+                  PathMappers.getOutputPathsMode(ruleContext.getConfiguration()),
+                  effectiveMnemonic,
+                  mergeMaps(actionOwner.getExecProperties(), effectiveExecutionInfo))
+              == OutputPathsMode.STRIP;
+      boolean needsJdepsUnmapping =
+          stripPaths || javaConfiguration.experimentalTurbineOutputRootRelativePath();
+      Artifact spawnOutputDepsProto =
+          needsJdepsUnmapping
+              ? UnmapJdepsAction.createRawJdepsArtifact(ruleContext, outputDepsProto)
+              : outputDepsProto;
+
       ImmutableSet.Builder<Artifact> outputs =
           ImmutableSet.<Artifact>builder()
               .add(outputJar)
-              .add(outputDepsProto)
+              .add(spawnOutputDepsProto)
               .addAll(additionalOutputs);
       Stream.of(gensrcOutputJar, resourceOutputJar, manifestOutput, headerCompilationOutputJar)
           .filter(Objects::nonNull)
@@ -512,7 +545,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
               .addExecPath("--gensrc_output", gensrcOutputJar)
               .addExecPath("--resource_output", resourceOutputJar)
               .addExecPath("--output_manifest_proto", manifestOutput)
-              .addExecPath("--output_deps", outputDepsProto)
+              .addExecPath("--output_deps", spawnOutputDepsProto)
               .addExecPaths("--bootclasspath", bootclasspathEntries)
               .addExecPaths("--sources", sourceFiles)
               .addExecPaths("--source_jars", sourceJars)
@@ -544,26 +577,6 @@ public final class JavaHeaderCompileAction extends SpawnAction {
 
       commandLine.add("--experimental_fix_deps_tool", fixDepsTool);
 
-      ImmutableMap.Builder<String, String> executionInfo = ImmutableMap.builder();
-      executionInfo.putAll(
-          ruleContext
-              .getConfiguration()
-              .modifiedExecutionInfo(
-                  ImmutableMap.of(ExecutionRequirements.SUPPORTS_PATH_MAPPING, "1"),
-                  JavaCompileActionBuilder.MNEMONIC));
-      executionInfo.putAll(
-          TargetUtils.getExecutionInfo(
-              ruleContext.getRule(), ruleContext.isAllowTagsPropagation()));
-      int cpuReservation = javaConfiguration.experimentalTurbineCpuReservation();
-      if (cpuReservation > 1) {
-        executionInfo.put("cpu:" + cpuReservation, "");
-      }
-
-      ActionOwner actionOwner =
-          ruleContext.useAutoExecGroups()
-              ? ruleContext.getActionOwner(execGroup)
-              : ruleContext.getActionOwner();
-
       if (useDirectClasspath) {
         NestedSet<Artifact> classpath;
         NestedSet<Artifact> additionalArtifactsForPathMapping;
@@ -588,6 +601,9 @@ public final class JavaHeaderCompileAction extends SpawnAction {
 
         NestedSet<Artifact> allInputs = mandatoryInputsBuilder.build();
         CustomCommandLine executableLine = headerCompiler.getCommandLine();
+        boolean shouldInsertDeps =
+            classpathMode == JavaClasspathMode.BAZEL
+                || classpathMode == JavaClasspathMode.BAZEL_NO_FALLBACK;
 
         ruleContext.registerAction(
             new JavaHeaderCompileAction(
@@ -601,19 +617,24 @@ public final class JavaHeaderCompileAction extends SpawnAction {
                     .addCommandLine(commandLine.build(), PARAM_FILE_INFO)
                     .build(),
                 /* env= */ actionEnvironment,
-                /* executionInfo= */ ruleContext
-                    .getConfiguration()
-                    .modifiedExecutionInfo(
-                        executionInfo.buildKeepingLast(), DIRECT_CLASSPATH_MNEMONIC),
+                /* executionInfo= */ effectiveExecutionInfo,
                 /* progressMessage= */ progressMessage,
                 /* mnemonic= */ DIRECT_CLASSPATH_MNEMONIC,
-                // If classPathMode == BAZEL, also make sure to inject the dependencies to be
-                // available to downstream actions. Else just do enough work to locally create the
-                // full .jdeps from the .stripped .jdeps produced on the executor.
-                /* insertDependencies= */ classpathMode == JavaClasspathMode.BAZEL
-                    || classpathMode == JavaClasspathMode.BAZEL_NO_FALLBACK,
+                /* insertDependencies= */ !needsJdepsUnmapping && shouldInsertDeps,
+                /* cacheRawJdeps= */ needsJdepsUnmapping && shouldInsertDeps,
                 javaConfiguration.inmemoryJdepsFiles(),
                 additionalArtifactsForPathMapping));
+        if (needsJdepsUnmapping) {
+          ruleContext.registerAction(
+              new UnmapJdepsAction(
+                  actionOwner,
+                  spawnOutputDepsProto,
+                  outputDepsProto,
+                  allInputs,
+                  additionalArtifactsForPathMapping,
+                  stripPaths,
+                  shouldInsertDeps));
+        }
         return;
       }
 
@@ -643,10 +664,11 @@ public final class JavaHeaderCompileAction extends SpawnAction {
 
       CustomCommandLine executableLine = headerCompiler.getCommandLine();
 
-      ruleContext.registerAction(
+      JavaCompileAction compileAction =
           new JavaCompileAction(
               /* mnemonic= */ MNEMONIC,
-              /* insertDependencies= */ true,
+              /* insertDependencies= */ !needsJdepsUnmapping,
+              /* cacheRawJdeps= */ needsJdepsUnmapping,
               /* owner= */ actionOwner,
               /* tools= */ toolsJars,
               /* progressMessage= */ progressMessage,
@@ -655,7 +677,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
               /* directJars= */ directJars,
               /* outputs= */ outputs.build(),
               /* env= */ actionEnvironment,
-              /* executionInfo= */ executionInfo.buildKeepingLast(),
+              /* executionInfo= */ baseExecutionInfo,
               /* executableLine= */ executableLine,
               /* flagLine= */ commandLine.build(),
               /* extraCommandLineArgs= */ ImmutableList.of(),
@@ -663,8 +685,20 @@ public final class JavaHeaderCompileAction extends SpawnAction {
               /* dependencyArtifacts= */ compileTimeDependencyArtifacts,
               /* additionalArtifactsForPathMapping= */ NestedSetBuilder.emptySet(
                   Order.STABLE_ORDER),
-              /* outputDepsProto= */ outputDepsProto,
-              /* classpathMode= */ classpathMode));
+              /* outputDepsProto= */ spawnOutputDepsProto,
+              /* classpathMode= */ classpathMode);
+      ruleContext.registerAction(compileAction);
+      if (needsJdepsUnmapping) {
+        ruleContext.registerAction(
+            new UnmapJdepsAction(
+                actionOwner,
+                spawnOutputDepsProto,
+                outputDepsProto,
+                compileAction.getInputs(),
+                NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+                stripPaths,
+                /* insertDependencies= */ true));
+      }
     }
 
     private static class JavaHeaderCompileProgressMessage extends ProgressMessage {

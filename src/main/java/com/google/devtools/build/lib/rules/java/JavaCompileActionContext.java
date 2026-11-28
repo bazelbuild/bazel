@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import javax.annotation.Nullable;
 
 /** Context for compiling Java files. */
 public class JavaCompileActionContext implements ActionContext {
@@ -110,6 +111,16 @@ public class JavaCompileActionContext implements ActionContext {
     }
     cache.putIfAbsent(jdepsFile, deps);
     return deps;
+  }
+
+  @Nullable
+  Deps.Dependencies getDependencies(Artifact jdepsFile) {
+    return cache.get(jdepsFile);
+  }
+
+  @Nullable
+  Deps.Dependencies consumeDependencies(Artifact jdepsFile) {
+    return cache.remove(jdepsFile);
   }
 
   void insertDependencies(Artifact jdepsFile, Deps.Dependencies dependencies) {

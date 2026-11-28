@@ -29,16 +29,20 @@ import com.google.common.util.concurrent.Futures;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionInputMap;
+import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.CommandAction;
+import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.LostInputsActionExecutionException;
 import com.google.devtools.build.lib.actions.PathMapper;
-import com.google.devtools.build.lib.actions.SpawnResult;
-import com.google.devtools.build.lib.actions.SpawnResult.Status;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
+import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.actions.CustomCommandLine;
+import com.google.devtools.build.lib.analysis.actions.StrippingPathMapper;
+import com.google.devtools.build.lib.analysis.config.CoreOptions.OutputPathsMode;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
@@ -48,6 +52,8 @@ import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.testutil.MoreAsserts;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.util.DeterministicWriter;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
@@ -55,7 +61,9 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.view.proto.Deps;
 import com.google.devtools.build.lib.view.proto.Deps.Dependency.Kind;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -484,15 +492,13 @@ public final class JavaCompileActionBuilderTest extends BuildViewTestCase {
   }
 
   @Test
-  public void createFullOutputDeps_resolvesRootRelativePaths() throws Exception {
+  public void unmapJdeps_resolvesRootRelativeAndStrippedPaths() throws Exception {
     FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
     Path execRoot = fs.getPath("/exec");
     ArtifactRoot outputRoot =
         ArtifactRoot.asDerivedRoot(
             execRoot, RootType.OUTPUT, PathFragment.create("blaze-out/k8-opt/bin"));
 
-    Artifact outputDepsProto =
-        ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/liba.jdeps");
     Artifact depRootRelative =
         ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/libb-hjar.jar");
     Artifact depMapped =
@@ -502,14 +508,7 @@ public final class JavaCompileActionBuilderTest extends BuildViewTestCase {
     Artifact depAdditionalTransitive =
         ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/libe-hjar.jar");
 
-    PathMapper pathMapper =
-        execPath -> {
-          if (execPath.startsWith(PathFragment.create("blaze-out/k8-opt/bin"))) {
-            return PathFragment.create("blaze-out/cfg/bin")
-                .getRelative(execPath.relativeTo(PathFragment.create("blaze-out/k8-opt/bin")));
-          }
-          return execPath;
-        };
+    String strippedDepMapped = StrippingPathMapper.strip(depMapped.getExecPath()).getPathString();
 
     Deps.Dependencies executorJdeps =
         Deps.Dependencies.newBuilder()
@@ -520,7 +519,7 @@ public final class JavaCompileActionBuilderTest extends BuildViewTestCase {
             .addDependency(
                 Deps.Dependency.newBuilder()
                     .setKind(Kind.EXPLICIT)
-                    .setPath(pathMapper.getMappedExecPathString(depMapped)))
+                    .setPath(strippedDepMapped))
             .addDependency(
                 Deps.Dependency.newBuilder()
                     .setKind(Kind.EXPLICIT)
@@ -531,25 +530,12 @@ public final class JavaCompileActionBuilderTest extends BuildViewTestCase {
                     .setPath(depAdditionalTransitive.getRootRelativePath().getPathString()))
             .build();
 
-    SpawnResult spawnResult =
-        new SpawnResult.Builder()
-            .setStatus(Status.SUCCESS)
-            .setRunnerName("test")
-            .setInMemoryOutput(outputDepsProto, executorJdeps.toByteString())
-            .build();
-
-    ActionExecutionContext actionExecutionContext = mock(ActionExecutionContext.class);
-    when(actionExecutionContext.getInputPath(outputDepsProto))
-        .thenReturn(fs.getPath("/nonexistent"));
-
     Deps.Dependencies fullOutputDeps =
-        JavaCompileAction.createFullOutputDeps(
-            spawnResult,
-            outputDepsProto,
+        UnmapJdepsAction.unmapJdeps(
+            executorJdeps,
             NestedSetBuilder.create(Order.STABLE_ORDER, depRootRelative, depMapped, depUnmapped),
             NestedSetBuilder.create(Order.STABLE_ORDER, depAdditionalTransitive),
-            actionExecutionContext,
-            pathMapper);
+            /* stripPaths= */ true);
 
     assertThat(fullOutputDeps.getDependencyList().stream().map(Deps.Dependency::getPath).toList())
         .containsExactly(
@@ -559,24 +545,228 @@ public final class JavaCompileActionBuilderTest extends BuildViewTestCase {
             depAdditionalTransitive.getExecPathString())
         .inOrder();
 
-    Deps.Dependencies noopMapperFullOutputDeps =
-        JavaCompileAction.createFullOutputDeps(
-            spawnResult,
-            outputDepsProto,
+    Deps.Dependencies unstrippedOutputDeps =
+        UnmapJdepsAction.unmapJdeps(
+            executorJdeps,
             NestedSetBuilder.create(Order.STABLE_ORDER, depRootRelative, depMapped, depUnmapped),
             NestedSetBuilder.create(Order.STABLE_ORDER, depAdditionalTransitive),
-            actionExecutionContext,
-            PathMapper.NOOP);
+            /* stripPaths= */ false);
 
     assertThat(
-            noopMapperFullOutputDeps.getDependencyList().stream()
+            unstrippedOutputDeps.getDependencyList().stream()
                 .map(Deps.Dependency::getPath)
                 .toList())
         .containsExactly(
             depRootRelative.getExecPathString(),
-            pathMapper.getMappedExecPathString(depMapped),
+            strippedDepMapped,
             depUnmapped.getExecPathString(),
             depAdditionalTransitive.getExecPathString())
         .inOrder();
+  }
+
+  @Test
+  public void pathStripping_createsUnmapJdepsActionForJavacAndTurbine() throws Exception {
+    useConfiguration("--experimental_output_paths=strip");
+    scratch.file(
+        "java/com/google/test/BUILD",
+        """
+        load("@rules_java//java:defs.bzl", "java_library")
+        java_library(
+            name = "a",
+            srcs = ["A.java"],
+        )
+        java_library(
+            name = "b",
+            srcs = ["B.java"],
+            deps = [":a"],
+        )
+        java_library(
+            name = "b-raw",
+            srcs = ["BRaw.java"],
+        )
+        """);
+
+    ConfiguredTarget targetB = getConfiguredTarget("//java/com/google/test:b");
+    assertThat(getConfiguredTarget("//java/com/google/test:b-raw")).isNotNull();
+
+    Artifact jdeps = getBinArtifact("libb.jdeps", targetB);
+    Action jdepsAction = getGeneratingAction(jdeps);
+    assertThat(jdepsAction).isInstanceOf(UnmapJdepsAction.class);
+    assertThat(jdepsAction.getMnemonic()).isEqualTo(UnmapJdepsAction.MNEMONIC);
+
+    Artifact rawJdeps = jdepsAction.getInputs().toList().stream().collect(onlyElement());
+    assertThat(rawJdeps.getFilename()).isEqualTo("libb.jdeps.raw");
+    Action javacAction = getGeneratingAction(rawJdeps);
+    assertThat(javacAction).isInstanceOf(JavaCompileAction.class);
+    assertThat(getJavacArguments((JavaCompileAction) javacAction))
+        .containsAtLeast("--output_deps_proto", rawJdeps.getExecPathString())
+        .inOrder();
+
+    Artifact hjarJdeps = getBinArtifact("libb-hjar.jdeps", targetB);
+    Action hjarJdepsAction = getGeneratingAction(hjarJdeps);
+    assertThat(hjarJdepsAction).isInstanceOf(UnmapJdepsAction.class);
+
+    Artifact rawHjarJdeps = hjarJdepsAction.getInputs().toList().stream().collect(onlyElement());
+    assertThat(rawHjarJdeps.getFilename()).isEqualTo("libb-hjar.jdeps.raw");
+    Action turbineAction = getGeneratingAction(rawHjarJdeps);
+    assertThat(turbineAction).isInstanceOf(JavaHeaderCompileAction.class);
+    assertThat(turbineAction.mayModifySpawnOutputsAfterExecution()).isFalse();
+  }
+
+  @Test
+  public void noPathStripping_doesNotCreateUnmapJdepsAction() throws Exception {
+    useConfiguration("--experimental_output_paths=off");
+    scratch.file(
+        "java/com/google/test/BUILD",
+        """
+        load("@rules_java//java:defs.bzl", "java_library")
+        java_library(
+            name = "a",
+            srcs = ["A.java"],
+        )
+        java_library(
+            name = "b",
+            srcs = ["B.java"],
+            deps = [":a"],
+        )
+        """);
+
+    ConfiguredTarget targetB = getConfiguredTarget("//java/com/google/test:b");
+    assertThat(getGeneratingAction(getBinArtifact("libb.jdeps", targetB)))
+        .isInstanceOf(JavaCompileAction.class);
+    assertThat(getGeneratingAction(getBinArtifact("libb-hjar.jdeps", targetB)))
+        .isInstanceOf(JavaHeaderCompileAction.class);
+  }
+
+  @Test
+  public void unmapJdepsAction_readsReadOnlyRawJdepsAndConsumesCachedDeps() throws Exception {
+    FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    Path execRoot = fs.getPath("/exec");
+    ArtifactRoot outputRoot =
+        ArtifactRoot.asDerivedRoot(
+            execRoot, RootType.OUTPUT, PathFragment.create("blaze-out/k8-opt/bin"));
+
+    Artifact rawJdeps =
+        ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/liba.jdeps.raw");
+    Artifact outputJdeps =
+        ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/liba.jdeps");
+    Artifact depMapped =
+        ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/libb-hjar.jar");
+    Artifact depRootRelative =
+        ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/libc-hjar.jar");
+
+    Deps.Dependencies strippedDeps =
+        Deps.Dependencies.newBuilder()
+            .addDependency(
+                Deps.Dependency.newBuilder()
+                    .setKind(Kind.EXPLICIT)
+                    .setPath("blaze-out/cfg/bin/java/com/google/test/libb-hjar.jar"))
+            .addDependency(
+                Deps.Dependency.newBuilder()
+                    .setKind(Kind.EXPLICIT)
+                    .setPath("java/com/google/test/libc-hjar.jar"))
+            .build();
+
+    Path rawPath = rawJdeps.getPath();
+    rawPath.getParentDirectory().createDirectoryAndParents();
+    try (OutputStream out = rawPath.getOutputStream()) {
+      strippedDeps.writeTo(out);
+    }
+    rawPath.setWritable(false);
+
+    UnmapJdepsAction action =
+        new UnmapJdepsAction(
+            ActionsTestUtil.NULL_ACTION_OWNER,
+            rawJdeps,
+            outputJdeps,
+            NestedSetBuilder.create(Order.STABLE_ORDER, depMapped),
+            NestedSetBuilder.create(Order.STABLE_ORDER, depRootRelative),
+            /* stripPaths= */ true,
+            /* insertDependencies= */ true);
+
+    JavaCompileActionContext javaContext = new JavaCompileActionContext();
+    ActionExecutionContext ctx = mock(ActionExecutionContext.class);
+    when(ctx.getContext(JavaCompileActionContext.class)).thenReturn(javaContext);
+    when(ctx.getInputPath(rawJdeps)).thenReturn(rawPath);
+
+    DeterministicWriter writer = action.newDeterministicWriter(ctx);
+    ByteArrayOutputStream outBytes = new ByteArrayOutputStream();
+    writer.writeTo(outBytes);
+
+    Deps.Dependencies unmapped = Deps.Dependencies.parseFrom(outBytes.toByteArray());
+    assertThat(unmapped.getDependencyList().stream().map(Deps.Dependency::getPath).toList())
+        .containsExactly(depMapped.getExecPathString(), depRootRelative.getExecPathString())
+        .inOrder();
+    assertThat(rawPath.isWritable()).isFalse();
+    assertThat(javaContext.getDependencies(outputJdeps)).isEqualTo(unmapped);
+
+    // Verify cached raw jdeps avoids disk reads and is evicted once consumed.
+    JavaCompileActionContext cachedContext = new JavaCompileActionContext();
+    cachedContext.insertDependencies(rawJdeps, strippedDeps);
+    ActionExecutionContext cachedCtx = mock(ActionExecutionContext.class);
+    when(cachedCtx.getContext(JavaCompileActionContext.class)).thenReturn(cachedContext);
+    when(cachedCtx.getInputPath(rawJdeps)).thenReturn(fs.getPath("/nonexistent"));
+
+    DeterministicWriter cachedWriter = action.newDeterministicWriter(cachedCtx);
+    ByteArrayOutputStream cachedOut = new ByteArrayOutputStream();
+    cachedWriter.writeTo(cachedOut);
+    assertThat(Deps.Dependencies.parseFrom(cachedOut.toByteArray())).isEqualTo(unmapped);
+    assertThat(cachedContext.getDependencies(rawJdeps)).isNull();
+    assertThat(cachedContext.getDependencies(outputJdeps)).isEqualTo(unmapped);
+  }
+
+  @Test
+  public void jdepsPathReplacingCommandLine_rewritesExactAndEqualsFlagsWithoutPrefixCorruption()
+      throws Exception {
+    FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    Path execRoot = fs.getPath("/exec");
+    ArtifactRoot outputRoot =
+        ArtifactRoot.asDerivedRoot(
+            execRoot, RootType.OUTPUT, PathFragment.create("blaze-out/k8-opt/bin"));
+    Artifact outputDepsProto =
+        ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/liba.jdeps");
+    Artifact rawOutputDepsProto =
+        ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/liba.jdeps.raw");
+    Artifact otherArtifact =
+        ActionsTestUtil.createArtifact(outputRoot, "java/com/google/test/liba.jar");
+
+    CommandLine delegate =
+        CustomCommandLine.builder()
+            .addExecPath("--output", otherArtifact)
+            .addExecPath("--output_deps_proto", outputDepsProto)
+            .addFormatted("--output_deps=%s", outputDepsProto.getExecPathString())
+            .addFormatted("--other=%s.meta", outputDepsProto.getExecPathString())
+            .build();
+    CommandLine wrapped =
+        new JavaStarlarkCommon.JdepsPathReplacingCommandLine(
+            delegate, outputDepsProto, rawOutputDepsProto);
+
+    assertThat(wrapped.arguments())
+        .containsExactly(
+            "--output",
+            "blaze-out/k8-opt/bin/java/com/google/test/liba.jar",
+            "--output_deps_proto",
+            "blaze-out/k8-opt/bin/java/com/google/test/liba.jdeps.raw",
+            "--output_deps=blaze-out/k8-opt/bin/java/com/google/test/liba.jdeps.raw",
+            "--other=blaze-out/k8-opt/bin/java/com/google/test/liba.jdeps.meta")
+        .inOrder();
+
+    PathMapper strippingMapper = StrippingPathMapper::strip;
+    assertThat(wrapped.expand(null, strippingMapper).arguments(strippingMapper))
+        .containsExactly(
+            "--output",
+            "blaze-out/cfg/bin/java/com/google/test/liba.jar",
+            "--output_deps_proto",
+            "blaze-out/cfg/bin/java/com/google/test/liba.jdeps.raw",
+            "--output_deps=blaze-out/k8-opt/bin/java/com/google/test/liba.jdeps.raw",
+            "--other=blaze-out/k8-opt/bin/java/com/google/test/liba.jdeps.meta")
+        .inOrder();
+
+    ActionKeyContext keyContext = new ActionKeyContext();
+    Fingerprint fpOriginal = new Fingerprint();
+    delegate.addToFingerprint(keyContext, null, OutputPathsMode.STRIP, fpOriginal);
+    Fingerprint fpWrapped = new Fingerprint();
+    wrapped.addToFingerprint(keyContext, null, OutputPathsMode.STRIP, fpWrapped);
+    assertThat(fpWrapped.hexDigestAndReset()).isNotEqualTo(fpOriginal.hexDigestAndReset());
   }
 }

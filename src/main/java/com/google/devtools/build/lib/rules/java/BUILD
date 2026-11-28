@@ -37,6 +37,7 @@ java_library(
         "JavaUtil.java",
         "ResourceJarActionBuilder.java",
         "StarlarkInfoWrapper.java",
+        "UnmapJdepsAction.java",
     ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",
@@ -58,6 +59,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis:rule_error_consumer",
         "//src/main/java/com/google/devtools/build/lib/analysis:starlark/args",
         "//src/main/java/com/google/devtools/build/lib/analysis:transitive_info_collection",
+        "//src/main/java/com/google/devtools/build/lib/analysis/actions:abstract_file_write_action",
         "//src/main/java/com/google/devtools/build/lib/analysis/actions:custom_command_line",
         "//src/main/java/com/google/devtools/build/lib/analysis/actions:lazy_write_paths_file_action",
         "//src/main/java/com/google/devtools/build/lib/analysis/actions:path_mappers",
@@ -92,6 +94,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/starlarkbuildapi/java",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
+        "//src/main/java/com/google/devtools/build/lib/util:deterministic_writer",
         "//src/main/java/com/google/devtools/build/lib/util:filetype",
         "//src/main/java/com/google/devtools/build/lib/util:shell_escaper",
         "//src/main/java/com/google/devtools/build/lib/vfs",

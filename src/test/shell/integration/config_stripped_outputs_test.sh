@@ -175,12 +175,38 @@ java_library(name='d', srcs=['D.java'])
 EOF
 }
 
+function write_jdeps_aspect() {
+  local -r pkg="$1"
+  mkdir -p "$pkg"
+  cat > "$pkg/jdeps_aspect.bzl" <<'EOF'
+load("@rules_java//java/common:java_info.bzl", "JavaInfo")
+
+def _jdeps_aspect_impl(target, ctx):
+    files = []
+    if JavaInfo in target:
+        for out in target[JavaInfo].java_outputs:
+            if out.jdeps:
+                files.append(out.jdeps)
+    return [OutputGroupInfo(jdeps = depset(files, transitive = [
+        dep[OutputGroupInfo].jdeps
+        for dep in getattr(ctx.rule.attr, "deps", [])
+        if OutputGroupInfo in dep and hasattr(dep[OutputGroupInfo], "jdeps")
+    ]))]
+
+jdeps_aspect = aspect(implementation = _jdeps_aspect_impl, attr_aspects = ["deps"])
+EOF
+  touch "$pkg/BUILD"
+}
+
 function test_inmemory_jdeps_support() {
   local -r pkg="${FUNCNAME[0]}"
   write_java_classpath_reduction_files "$pkg"
 
   bazel clean
+  write_jdeps_aspect "$pkg"
   bazel build --experimental_output_paths=strip \
+    --aspects=//"$pkg":jdeps_aspect.bzl%jdeps_aspect \
+    --output_groups=default,jdeps \
     //"$pkg"/java/hello:a -s 2>"$TEST_log" \
     || fail "Expected success"
 
@@ -310,7 +336,10 @@ public class BaseLib {
 EOF
 
   bazel clean
+  write_jdeps_aspect "$pkg"
   bazel build --experimental_output_paths=strip \
+    --aspects=//"$pkg":jdeps_aspect.bzl%jdeps_aspect \
+    --output_groups=default,jdeps \
     //$pkg/java:Main -s 2>"$TEST_log" \
     || fail "Expected success"
 
@@ -365,7 +394,10 @@ java_library(name='c', srcs=['C.java'], deps = [':d'])
 java_library(name='d', srcs=['D.java'])
 EOF
 
+  write_jdeps_aspect "$pkg"
   bazel build --experimental_output_paths=strip \
+    --aspects=//"$pkg":jdeps_aspect.bzl%jdeps_aspect \
+    --output_groups=default,jdeps \
     //"$pkg"/java/hello:a -s 2>"$TEST_log" \
     || fail "Expected success"
 

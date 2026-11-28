@@ -25,16 +25,26 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Interner;
 import com.google.common.collect.Iterables;
+import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
+import com.google.devtools.build.lib.actions.ActionKeyContext;
+import com.google.devtools.build.lib.actions.ActionOwner;
+import com.google.devtools.build.lib.actions.ArgChunk;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.CommandLine;
+import com.google.devtools.build.lib.actions.CommandLineExpansionException;
+import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.Expander;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
 import com.google.devtools.build.lib.analysis.RuleContext;
 import com.google.devtools.build.lib.analysis.actions.CustomCommandLine;
+import com.google.devtools.build.lib.analysis.actions.PathMappers;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.StrictDepsMode;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions.OutputPathsMode;
 import com.google.devtools.build.lib.analysis.configuredtargets.AbstractConfiguredTarget;
 import com.google.devtools.build.lib.analysis.configuredtargets.MergedConfiguredTarget;
 import com.google.devtools.build.lib.analysis.platform.ConstraintValueInfo;
@@ -64,6 +74,8 @@ import com.google.devtools.build.lib.rules.cpp.CppFileTypes;
 import com.google.devtools.build.lib.rules.java.JavaConfiguration.JavaClasspathMode;
 import com.google.devtools.build.lib.starlarkbuildapi.core.ProviderApi;
 import com.google.devtools.build.lib.starlarkbuildapi.java.JavaCommonApi;
+import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
@@ -594,11 +606,63 @@ public class JavaStarlarkCommon
             ? Depset.cast(dependencyArtifacts, Artifact.class, "dependency_artifacts")
             : NestedSetBuilder.emptySet(Order.STABLE_ORDER);
     NestedSet<Artifact> tools = toolsBuilder.build();
-    ruleContext.registerAction(
+    ActionOwner actionOwner = ruleContext.getActionOwner(execGroup);
+    ImmutableList<Artifact> declaredOutputs =
+        Sequence.cast(outputs, Artifact.class, "outputs").getImmutableList();
+    ImmutableMap<String, String> effectiveExecutionInfo =
+        ActionAnalysisMetadata.mergeMaps(
+            actionOwner.getExecProperties(),
+            configuration.modifiedExecutionInfo(executionRequirements, mnemonic));
+    boolean stripPaths =
+        PathMappers.getEffectiveOutputPathsMode(
+                PathMappers.getOutputPathsMode(configuration), mnemonic, effectiveExecutionInfo)
+            == OutputPathsMode.STRIP;
+    boolean needsJdepsUnmapping =
+        outputDepsProtoArtifact != null
+            && declaredOutputs.contains(outputDepsProtoArtifact)
+            && (stripPaths
+                || configuration
+                    .getFragment(JavaConfiguration.class)
+                    .experimentalTurbineOutputRootRelativePath());
+
+    Artifact spawnOutputDepsProto = outputDepsProtoArtifact;
+    ImmutableSet<Artifact> spawnOutputs;
+    ImmutableList<CommandLine> extraCommandLines = extraCommandLineArgs.build();
+    if (needsJdepsUnmapping) {
+      spawnOutputDepsProto =
+          UnmapJdepsAction.createRawJdepsArtifact(ruleContext, outputDepsProtoArtifact);
+      ImmutableSet.Builder<Artifact> spawnOutputsBuilder = ImmutableSet.builder();
+      for (Artifact output : declaredOutputs) {
+        spawnOutputsBuilder.add(
+            output.equals(outputDepsProtoArtifact) ? spawnOutputDepsProto : output);
+      }
+      spawnOutputs = spawnOutputsBuilder.build();
+      if (flagLine != CommandLine.empty()) {
+        flagLine =
+            new JdepsPathReplacingCommandLine(
+                flagLine, outputDepsProtoArtifact, spawnOutputDepsProto);
+      }
+      if (!extraCommandLines.isEmpty()) {
+        Artifact finalSpawnOutputDepsProto = spawnOutputDepsProto;
+        extraCommandLines =
+            extraCommandLines.stream()
+                .map(
+                    cl ->
+                        (CommandLine)
+                            new JdepsPathReplacingCommandLine(
+                                cl, outputDepsProtoArtifact, finalSpawnOutputDepsProto))
+                .collect(toImmutableList());
+      }
+    } else {
+      spawnOutputs = ImmutableSet.copyOf(declaredOutputs);
+    }
+
+    JavaCompileAction compileAction =
         new JavaCompileAction(
             /* mnemonic= */ mnemonic,
-            /* insertDependencies= */ insertDependencies,
-            /* owner= */ ruleContext.getActionOwner(execGroup),
+            /* insertDependencies= */ insertDependencies && !needsJdepsUnmapping,
+            /* cacheRawJdeps= */ needsJdepsUnmapping && insertDependencies,
+            /* owner= */ actionOwner,
             /* tools= */ tools,
             /* progressMessage= */ progressMessage.contains("%{")
                 ? progressMessageInterner.intern(progressMessage)
@@ -606,18 +670,130 @@ public class JavaStarlarkCommon
             /* mandatoryInputs= */ mandatoryInputsBuilder.addTransitive(tools).build(),
             /* transitiveInputs= */ transitiveInputsSet,
             /* directJars= */ directJarsSet,
-            /* outputs= */ ImmutableSet.copyOf(
-                Sequence.cast(outputs, Artifact.class, "outputs").getImmutableList()),
+            /* outputs= */ spawnOutputs,
             /* env= */ actionEnvironment,
             /* executionInfo= */ executionRequirements,
             /* executableLine= */ executableLine,
             /* flagLine= */ flagLine,
-            /* extraCommandLineArgs= */ extraCommandLineArgs.build(),
+            /* extraCommandLineArgs= */ extraCommandLines,
             /* configuration= */ configuration,
             /* dependencyArtifacts= */ dependencyArtifactsSet,
             /* additionalArtifactsForPathMapping= */ additionalArtifactsForPathMapping,
-            /* outputDepsProto= */ outputDepsProtoArtifact,
-            /* classpathMode= */ classpathMode));
+            /* outputDepsProto= */ spawnOutputDepsProto,
+            /* classpathMode= */ classpathMode);
+    ruleContext.registerAction(compileAction);
+    if (needsJdepsUnmapping) {
+      ruleContext.registerAction(
+          new UnmapJdepsAction(
+              actionOwner,
+              spawnOutputDepsProto,
+              outputDepsProtoArtifact,
+              compileAction.getInputs(),
+              additionalArtifactsForPathMapping,
+              stripPaths,
+              insertDependencies));
+    }
+  }
+
+  /**
+   * Wraps a {@link CommandLine} to redirect the action's {@code outputDepsProto} path to the
+   * intermediate raw {@code .jdeps} artifact consumed by {@link UnmapJdepsAction}.
+   */
+  @VisibleForTesting
+  static final class JdepsPathReplacingCommandLine extends CommandLine {
+    private final CommandLine delegate;
+    private final PathFragment originalPath;
+    private final PathFragment rawPath;
+
+    JdepsPathReplacingCommandLine(
+        CommandLine delegate, Artifact outputDepsProto, Artifact rawOutputDepsProto) {
+      this.delegate = delegate;
+      this.originalPath = outputDepsProto.getExecPath();
+      this.rawPath = rawOutputDepsProto.getExecPath();
+    }
+
+    @Override
+    public ArgChunk expand() throws CommandLineExpansionException, InterruptedException {
+      return wrap(delegate.expand());
+    }
+
+    @Override
+    public ArgChunk expand(InputMetadataProvider inputMetadataProvider, PathMapper pathMapper)
+        throws CommandLineExpansionException, InterruptedException {
+      return wrap(delegate.expand(inputMetadataProvider, pathMapper));
+    }
+
+    @Override
+    public Iterable<String> arguments()
+        throws CommandLineExpansionException, InterruptedException {
+      return replaceAll(delegate.arguments(), PathMapper.NOOP);
+    }
+
+    @Override
+    public Iterable<String> arguments(
+        InputMetadataProvider inputMetadataProvider, PathMapper pathMapper)
+        throws CommandLineExpansionException, InterruptedException {
+      return replaceAll(delegate.arguments(inputMetadataProvider, pathMapper), pathMapper);
+    }
+
+    @Override
+    public void addToFingerprint(
+        ActionKeyContext actionKeyContext,
+        @Nullable InputMetadataProvider inputMetadataProvider,
+        CoreOptions.OutputPathsMode effectiveOutputPathsMode,
+        Fingerprint fingerprint)
+        throws CommandLineExpansionException, InterruptedException {
+      delegate.addToFingerprint(
+          actionKeyContext, inputMetadataProvider, effectiveOutputPathsMode, fingerprint);
+      PathMapper pathMapper = PathMapper.forActionKey(effectiveOutputPathsMode);
+      fingerprint.addPath(pathMapper.map(rawPath));
+    }
+
+    private ArgChunk wrap(ArgChunk chunk) {
+      return new ArgChunk() {
+        @Override
+        public Iterable<String> arguments(PathMapper pathMapper) {
+          return replaceAll(chunk.arguments(pathMapper), pathMapper);
+        }
+
+        @Override
+        public int totalArgLength(PathMapper pathMapper) {
+          int total = 0;
+          for (String arg : arguments(pathMapper)) {
+            total += arg.length() + 1;
+          }
+          return total;
+        }
+      };
+    }
+
+    private Iterable<String> replaceAll(Iterable<String> args, PathMapper pathMapper) {
+      String fromMapped = pathMapper.map(originalPath).getPathString();
+      String toMapped = pathMapper.map(rawPath).getPathString();
+      String eqFromMapped = "=" + fromMapped;
+      String fromUnmapped = originalPath.getPathString();
+      String toUnmapped = rawPath.getPathString();
+      String eqFromUnmapped = "=" + fromUnmapped;
+      return Iterables.transform(
+          args,
+          arg -> {
+            if (arg.equals(fromMapped)) {
+              return toMapped;
+            }
+            if (arg.endsWith(eqFromMapped)) {
+              return arg.substring(0, arg.length() - fromMapped.length()) + toMapped;
+            }
+            if (!fromUnmapped.equals(fromMapped)) {
+              if (arg.equals(fromUnmapped)) {
+                return toUnmapped;
+              }
+              if (arg.endsWith(eqFromUnmapped)) {
+                return arg.substring(0, arg.length() - fromUnmapped.length()) + toUnmapped;
+              }
+            }
+            return arg;
+          });
+    }
   }
 
   private record ExecutableLineKey(Object executable, ImmutableList<String> args) {}

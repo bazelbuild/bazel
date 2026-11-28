@@ -78,7 +78,6 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OnDemandString;
 import com.google.devtools.build.lib.util.ShellEscaper;
-import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.view.proto.Deps;
 import com.google.protobuf.ByteString;
@@ -86,7 +85,6 @@ import com.google.protobuf.ExtensionRegistry;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -114,6 +112,7 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
   private final NestedSet<Artifact> tools;
   private final String mnemonic;
   private final boolean insertDependencies;
+  private final boolean cacheRawJdeps;
   private final ActionEnvironment env;
   private final ImmutableMap<String, String> executionInfo;
   private final CommandLine executableLine;
@@ -150,10 +149,55 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
       NestedSet<Artifact> additionalArtifactsForPathMapping,
       @Nullable Artifact outputDepsProto,
       JavaClasspathMode classpathMode) {
+    this(
+        mnemonic,
+        insertDependencies,
+        /* cacheRawJdeps= */ false,
+        owner,
+        tools,
+        progressMessage,
+        mandatoryInputs,
+        transitiveInputs,
+        directJars,
+        outputs,
+        env,
+        executionInfo,
+        executableLine,
+        flagLine,
+        extraCommandLineArgs,
+        configuration,
+        dependencyArtifacts,
+        additionalArtifactsForPathMapping,
+        outputDepsProto,
+        classpathMode);
+  }
+
+  public JavaCompileAction(
+      String mnemonic,
+      boolean insertDependencies,
+      boolean cacheRawJdeps,
+      ActionOwner owner,
+      NestedSet<Artifact> tools,
+      CharSequence progressMessage,
+      NestedSet<Artifact> mandatoryInputs,
+      NestedSet<Artifact> transitiveInputs,
+      NestedSet<Artifact> directJars,
+      ImmutableSet<Artifact> outputs,
+      ActionEnvironment env,
+      ImmutableMap<String, String> executionInfo,
+      CommandLine executableLine,
+      CommandLine flagLine,
+      ImmutableList<CommandLine> extraCommandLineArgs,
+      BuildConfigurationValue configuration,
+      NestedSet<Artifact> dependencyArtifacts,
+      NestedSet<Artifact> additionalArtifactsForPathMapping,
+      @Nullable Artifact outputDepsProto,
+      JavaClasspathMode classpathMode) {
     super(owner, allInputs(mandatoryInputs, transitiveInputs, dependencyArtifacts), outputs);
     this.tools = tools;
     this.mnemonic = mnemonic;
     this.insertDependencies = insertDependencies;
+    this.cacheRawJdeps = cacheRawJdeps;
     this.env = env;
     this.executionInfo =
         executionInfoInterner.intern(configuration.modifiedExecutionInfo(executionInfo, mnemonic));
@@ -478,19 +522,15 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
       if (outputDepsProto != null) {
         JavaCompileActionContext javaContext =
             actionExecutionContext.getContext(JavaCompileActionContext.class);
-        if ((insertDependencies && javaContext != null) || !spawn.getPathMapper().isNoop()) {
+        if (javaContext != null
+            && (insertDependencies
+                || (cacheRawJdeps
+                    && primaryResults.getFirst().getInMemoryOutput(outputDepsProto) != null))) {
           try {
-            Deps.Dependencies fullOutputDeps =
-                createFullOutputDeps(
-                    primaryResults.getFirst(),
-                    outputDepsProto,
-                    getInputs(),
-                    getAdditionalArtifactsForPathMapping(),
-                    actionExecutionContext,
-                    spawn.getPathMapper());
-            if (insertDependencies && javaContext != null) {
-              javaContext.insertDependencies(outputDepsProto, fullOutputDeps);
-            }
+            Deps.Dependencies executorJdeps =
+                readExecutorJdeps(
+                    primaryResults.getFirst(), outputDepsProto, actionExecutionContext);
+            javaContext.insertDependencies(outputDepsProto, executorJdeps);
           } catch (IOException e) {
             // Left empty. If we cannot read the .jdeps file now, we will read it later or throw an
             // appropriate error then.
@@ -501,14 +541,14 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
     }
 
     Deps.Dependencies dependencies =
-        readFullOutputDeps(primaryResults, actionExecutionContext, spawn.getPathMapper());
-
-    if (insertDependencies) {
-      actionExecutionContext
-          .getContext(JavaCompileActionContext.class)
-          .insertDependencies(outputDepsProto, dependencies);
-    }
-    if (!dependencies.getRequiresReducedClasspathFallback()) {
+        readExecutorJdepsOrThrow(primaryResults, actionExecutionContext);
+    if (classpathMode != JavaClasspathMode.BAZEL
+        || !dependencies.getRequiresReducedClasspathFallback()) {
+      JavaCompileActionContext javaContext =
+          actionExecutionContext.getContext(JavaCompileActionContext.class);
+      if (javaContext != null && (insertDependencies || cacheRawJdeps)) {
+        javaContext.insertDependencies(outputDepsProto, dependencies);
+      }
       return ActionResult.create(primaryResults);
     }
 
@@ -554,18 +594,14 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
       throw ActionExecutionException.fromExecException(e, this);
     }
 
-    if (insertDependencies) {
-      actionExecutionContext
-          .getContext(JavaCompileActionContext.class)
-          .insertDependencies(
-              outputDepsProto,
-              readFullOutputDeps(fallbackResults, actionExecutionContext, spawn.getPathMapper()));
-    } else if (!spawn.getPathMapper().isNoop()) {
-      // As a side effect, readFullOutputDeps rewrites the on-disk .jdeps file from mapped to
-      // unmapped paths. To make path mapping fully transparent to consumers of this action's
-      // output, we ensure that the file always contains unmapped paths.
-      var unused =
-          readFullOutputDeps(fallbackResults, actionExecutionContext, spawn.getPathMapper());
+    JavaCompileActionContext javaContext =
+        actionExecutionContext.getContext(JavaCompileActionContext.class);
+    if (javaContext != null
+        && (insertDependencies
+            || (cacheRawJdeps
+                && fallbackResults.getFirst().getInMemoryOutput(outputDepsProto) != null))) {
+      javaContext.insertDependencies(
+          outputDepsProto, readExecutorJdepsOrThrow(fallbackResults, actionExecutionContext));
     }
     return ActionResult.create(
         ImmutableList.copyOf(Iterables.concat(primaryResults, fallbackResults)));
@@ -827,125 +863,12 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
 
   @Override
   public boolean mayModifySpawnOutputsAfterExecution() {
-    // Causes of spawn output modification after execution:
-    // - Fallback to the full classpath with --experimental_java_classpath=bazel.
-    // - In-place rewriting of .jdeps files with --experimental_output_paths=strip.
-    return true;
+    // Fallback to the full classpath with --experimental_java_classpath=bazel deletes reduced
+    // action outputs and re-executes the spawn.
+    return classpathMode == JavaClasspathMode.BAZEL;
   }
 
-  /**
-   * Locally rewrites a .jdeps file to replace missing config prefixes.
-   *
-   * <p>For example: {@code bazel-out/bin/foo/foo.jar -> bazel-out/x86-fastbuild/bin/foo/foo.jar}.
-   *
-   * <p>The executor may strip config prefixes from actions (i.e. remove {@code /x86-fastbuild/} or
-   * equivalent from all input and output paths, command lines, and input file contents). This
-   * provides better caching for actions that don't vary by --cpu or --compilation_mode. The full
-   * paths must be re-created in Bazel's output tree to keep correct builds. For example, if an
-   * otherwise cacheable action's input file *contents* differ across CPUs (like a CPU-dependent
-   * generated source file), Bazel needs to maintain distinct paths for each instance. These paths
-   * are chosen in Bazel's analysis phase, before it's possible to input contents. So all actions in
-   * the output tree must conservatively keep full paths.
-   *
-   * <p>So this method's ultimate purpose is to translate the executor-optimized version of a .jdeps
-   * to the original Bazel-safe version.
-   *
-   * <p>If the executor doesn't strip config prefixes (i.e. config stripping isn't turned on as a
-   * feature), this is a trivial copy.
-   *
-   * <p>If config stripping is on, this method won't work with {@link
-   * JavaConfiguration.JavaClasspathMode#JAVABUILDER}. That mode causes downstream Java compilations
-   * to read this .jdeps on the executor. Since this method replaces config prefixes, the .jdeps
-   * entries won't match the executor's stripped paths. This works best with {@link
-   * JavaConfiguration.JavaClasspathMode#BAZEL}, where Bazel directly processes the .jdeps on the
-   * local filesystem. Those paths match.
-   *
-   * @param spawnResult the executor action that created the possibly stripped .jdeps output
-   * @param outputDepsProto path to the .jdeps output
-   * @param actionInputs all inputs to the current action
-   * @param additionalArtifactsForPathMapping any additional artifacts that may be referenced in the
-   *     .jdeps file by path
-   * @param actionExecutionContext the action execution context
-   * @return the full deps proto (also written to disk to satisfy the action's declared output)
-   */
-  static Deps.Dependencies createFullOutputDeps(
-      SpawnResult spawnResult,
-      Artifact outputDepsProto,
-      NestedSet<Artifact> actionInputs,
-      NestedSet<Artifact> additionalArtifactsForPathMapping,
-      ActionExecutionContext actionExecutionContext,
-      PathMapper pathMapper)
-      throws IOException {
-
-    Deps.Dependencies executorJdeps =
-        readExecutorJdeps(spawnResult, outputDepsProto, actionExecutionContext);
-
-    // No paths to rewrite.
-    if (executorJdeps.getDependencyCount() == 0) {
-      return executorJdeps;
-    }
-
-    // For each of the action's generated inputs, revert its mapped or root-relative path back to
-    // its original path.
-    HashMap<String, PathFragment> mappedToOriginalPath = new HashMap<>();
-    HashMap<PathFragment, PathFragment> rootRelativeToOriginalPath = new HashMap<>();
-    for (Artifact actionInput :
-        Iterables.concat(actionInputs.toList(), additionalArtifactsForPathMapping.toList())) {
-      if (actionInput.isSourceArtifact()) {
-        continue;
-      }
-      rootRelativeToOriginalPath.put(actionInput.getRootRelativePath(), actionInput.getExecPath());
-      if (pathMapper.isNoop()) {
-        continue;
-      }
-      String mappedPath = pathMapper.getMappedExecPathString(actionInput);
-      PathFragment previousPath = mappedToOriginalPath.put(mappedPath, actionInput.getExecPath());
-      if (previousPath != null && !previousPath.equals(actionInput.getExecPath())) {
-        // Multiple inputs from different configs map to the same path. This is allowed when they
-        // have identical content (checked by StrippingPathMapper.isPathStrippable). Pick any
-        // original path for jdeps rewriting.
-        mappedToOriginalPath.put(mappedPath, previousPath);
-      }
-    }
-
-    // Rewrite the .jdeps proto with full paths.
-    boolean modified = false;
-    Deps.Dependencies.Builder fullDepsBuilder = Deps.Dependencies.newBuilder(executorJdeps);
-    for (Deps.Dependency.Builder dep : fullDepsBuilder.getDependencyBuilderList()) {
-      PathFragment pathOnExecutor = PathFragment.create(dep.getPath());
-      PathFragment originalPath = rootRelativeToOriginalPath.get(pathOnExecutor);
-      if (originalPath == null && !pathMapper.isNoop()) {
-        originalPath = mappedToOriginalPath.get(pathOnExecutor.getPathString());
-      }
-      if (originalPath != null && !originalPath.equals(pathOnExecutor)) {
-        dep.setPath(originalPath.getPathString());
-        modified = true;
-      }
-    }
-    if (!modified) {
-      return executorJdeps;
-    }
-    Deps.Dependencies fullOutputDeps = fullDepsBuilder.build();
-
-    // Write the updated proto back to the filesystem. If the executor produced in-memory-only
-    // outputs (see getInMemoryOutput above), the filesystem version doesn't exist and we can skip
-    // this. Note that in-memory and filesystem outputs aren't necessarily mutually exclusive.
-    Path fsPath = actionExecutionContext.getInputPath(outputDepsProto);
-    if (fsPath.exists()) {
-      // Make sure to clear the output store cache if it has an entry from before the rewrite.
-      actionExecutionContext
-          .getOutputMetadataStore()
-          .resetOutputs(ImmutableList.of(outputDepsProto));
-      fsPath.setWritable(true);
-      try (var outputStream = fsPath.getOutputStream()) {
-        fullOutputDeps.writeTo(outputStream);
-      }
-    }
-
-    return fullOutputDeps;
-  }
-
-  private static Deps.Dependencies readExecutorJdeps(
+  static Deps.Dependencies readExecutorJdeps(
       SpawnResult spawnResult,
       Artifact outputDepsProto,
       ActionExecutionContext actionExecutionContext)
@@ -959,23 +882,12 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
     }
   }
 
-  /** Reads the full {@code .jdeps} output from the given spawn results. */
-  private Deps.Dependencies readFullOutputDeps(
-      List<SpawnResult> results,
-      ActionExecutionContext actionExecutionContext,
-      PathMapper pathMapper)
+  private Deps.Dependencies readExecutorJdepsOrThrow(
+      List<SpawnResult> results, ActionExecutionContext actionExecutionContext)
       throws ActionExecutionException {
-    // SpawnStrategy guarantees that the first list entry exists and corresponds to the executed
-    // spawn (subsequent entries may come from tree artifact management or retries).
     SpawnResult result = results.getFirst();
     try {
-      return createFullOutputDeps(
-          result,
-          outputDepsProto,
-          getInputs(),
-          getAdditionalArtifactsForPathMapping(),
-          actionExecutionContext,
-          pathMapper);
+      return readExecutorJdeps(result, outputDepsProto, actionExecutionContext);
     } catch (IOException e) {
       throw ActionExecutionException.fromExecException(
           new EnvironmentalExecException(
