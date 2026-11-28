@@ -53,4 +53,20 @@ public interface Downloader {
       Optional<String> type,
       String context)
       throws IOException, InterruptedException;
+
+  /**
+   * Downloads the contents of the first of the given URLs that succeeds and returns the bytes in
+   * memory.
+   *
+   * <p>If none of the URLs exist (e.g. HTTP 404 or gRPC {@code NOT_FOUND}), implementations should
+   * throw {@link java.io.FileNotFoundException} so Bzlmod registry callers can distinguish missing
+   * optional registry files from other download failures.
+   */
+  byte[] downloadAndRead(
+      List<URI> urls,
+      Credentials credentials,
+      Optional<Checksum> checksum,
+      ExtendedEventHandler eventHandler,
+      Map<String, String> clientEnv)
+      throws IOException, InterruptedException;
 }

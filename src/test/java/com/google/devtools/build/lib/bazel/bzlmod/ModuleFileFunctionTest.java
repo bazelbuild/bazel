@@ -2746,7 +2746,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
     setUpEvaluator(
         ImmutableMap.of(),
         new RegistryFactoryImpl(Suppliers.ofInstance(ImmutableMap.of()), rootDirectory),
-        new DownloadManager(downloadCache, httpDownloader, httpDownloader, reporter));
+        new DownloadManager(downloadCache, httpDownloader, reporter));
     ModuleFileFunction.REGISTRIES.set(differencer, registries);
   }
 }

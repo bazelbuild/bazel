@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.remote.downloader;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
@@ -54,8 +55,11 @@ import com.google.protobuf.util.Timestamps;
 import com.google.rpc.Code;
 import io.grpc.CallCredentials;
 import io.grpc.Channel;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.protobuf.StatusProto;
+import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.URI;
@@ -143,6 +147,17 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
     channel.release();
   }
 
+  @FunctionalInterface
+  private interface BlobReader<T> {
+    T read(RemoteActionExecutionContext context, Digest blobDigest)
+        throws IOException, InterruptedException;
+  }
+
+  @FunctionalInterface
+  private interface FallbackDownload<T> {
+    T download() throws IOException, InterruptedException;
+  }
+
   @Override
   public void download(
       List<URI> urls,
@@ -156,20 +171,94 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
       Optional<String> type,
       String context)
       throws IOException, InterruptedException {
+    fetchBlob(
+        urls,
+        headers,
+        credentials,
+        checksum,
+        canonicalId,
+        eventHandler,
+        context,
+        (remoteActionExecutionContext, blobDigest) -> {
+          HttpDownloader.stageAndRename(
+              destination,
+              tempDestination -> {
+                try (OutputStream out = newOutputStream(tempDestination, checksum)) {
+                  getFromFuture(
+                      cacheClient.downloadBlob(remoteActionExecutionContext, blobDigest, out));
+                } catch (OutputDigestMismatchException e) {
+                  e.setOutputPath(destination.getPathString());
+                  throw e;
+                }
+              });
+          return null;
+        },
+        () -> {
+          httpDownloader.download(
+              urls,
+              headers,
+              credentials,
+              checksum,
+              canonicalId,
+              destination,
+              eventHandler,
+              clientEnv,
+              type,
+              context);
+          return null;
+        });
+  }
+
+  @Override
+  public byte[] downloadAndRead(
+      List<URI> urls,
+      Credentials credentials,
+      Optional<Checksum> checksum,
+      ExtendedEventHandler eventHandler,
+      Map<String, String> clientEnv)
+      throws IOException, InterruptedException {
+    if (!options.getExperimentalRemoteDownloaderBzlmod()) {
+      return httpDownloader.downloadAndRead(urls, credentials, checksum, eventHandler, clientEnv);
+    }
+    checkArgument(!urls.isEmpty(), "Cannot download from an empty list of URLs");
+    return fetchBlob(
+        urls,
+        Map.of(),
+        credentials,
+        checksum,
+        /* canonicalId= */ "",
+        eventHandler,
+        /* context= */ "Bazel module fetching",
+        (remoteActionExecutionContext, blobDigest) -> {
+          ByteArrayOutputStream baos = new ByteArrayOutputStream();
+          try (OutputStream out =
+              checksum.isPresent() ? new HashOutputStream(baos, checksum.get()) : baos) {
+            getFromFuture(
+                cacheClient.downloadBlob(remoteActionExecutionContext, blobDigest, out));
+          } catch (OutputDigestMismatchException e) {
+            e.setOutputPath(urls.getFirst().toString());
+            throw e;
+          }
+          return baos.toByteArray();
+        },
+        () ->
+            httpDownloader.downloadAndRead(urls, credentials, checksum, eventHandler, clientEnv));
+  }
+
+  private <T> T fetchBlob(
+      List<URI> urls,
+      Map<String, List<String>> headers,
+      Credentials credentials,
+      Optional<Checksum> checksum,
+      String canonicalId,
+      ExtendedEventHandler eventHandler,
+      String context,
+      BlobReader<T> blobReader,
+      FallbackDownload<T> fallback)
+      throws IOException, InterruptedException {
     // file: URLs can't use the gRPC downloader.
     if (urls.stream().anyMatch(url -> Objects.equals(url.getScheme(), "file"))) {
-      httpDownloader.download(
-          urls,
-          headers,
-          credentials,
-          checksum,
-          canonicalId,
-          destination,
-          eventHandler,
-          clientEnv,
-          type,
-          context);
-      return;
+      return fallback.download();
     }
     RequestMetadata metadata =
         TracingMetadataUtils.buildMetadata(
@@ -205,53 +294,37 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
       if (!response.getUri().isEmpty()) {
         eventUri = response.getUri();
       }
-      if (response.getStatus().getCode() == Code.OK_VALUE) {
-        eventHandler.post(new FetchEvent(eventUri, FetchId.Downloader.GRPC, /* success= */ true));
-      } else {
+      if (response.getStatus().getCode() != Code.OK_VALUE) {
         throw StatusProto.toStatusRuntimeException(response.getStatus());
       }
       final Digest blobDigest = response.getBlobDigest();
 
+      T result;
       try (var span =
           Profiler.instance().profile(ProfilerTask.REMOTE_NETWORK, "Remote Asset CAS read")) {
-        var unused =
-            retrier.execute(() -> {
-              HttpDownloader.stageAndRename(
-                  destination,
-                  tempDestination -> {
-                    try (OutputStream out = newOutputStream(tempDestination, checksum)) {
-                      getFromFuture(
-                          cacheClient.downloadBlob(remoteActionExecutionContext, blobDigest, out));
-                    } catch (OutputDigestMismatchException e) {
-                      e.setOutputPath(destination.getPathString());
-                      throw e;
-                    }
-                  });
-              return null;
-            });
+        result = retrier.execute(() -> blobReader.read(remoteActionExecutionContext, blobDigest));
       }
-
+      eventHandler.post(new FetchEvent(eventUri, FetchId.Downloader.GRPC, /* success= */ true));
+      return result;
     } catch (StatusRuntimeException | IOException e) {
       eventHandler.post(new FetchEvent(eventUri, FetchId.Downloader.GRPC, /* success= */ false));
       if (!remoteDownloaderLocalFallback) {
-        if (e instanceof StatusRuntimeException) {
-          throw new IOException(unicodeToInternal(e.toString()), e);
+        if (e instanceof StatusRuntimeException sre) {
+          // Translate gRPC NOT_FOUND to FileNotFoundException so callers such as Bzlmod's
+          // IndexRegistry can distinguish missing optional files from other download failures.
+          if (sre.getStatus().getCode() == Status.Code.NOT_FOUND) {
+            FileNotFoundException fnfe =
+                new FileNotFoundException(unicodeToInternal(sre.toString()));
+            fnfe.initCause(sre);
+            throw fnfe;
+          }
+          throw new IOException(unicodeToInternal(sre.toString()), sre);
         }
         throw e;
       }
       eventHandler.handle(
           Event.warn("Remote Cache: " + Utils.grpcAwareErrorMessage(e, verboseFailures)));
-      httpDownloader.download(
-          urls,
-          headers,
-          credentials,
-          checksum,
-          canonicalId,
-          destination,
-          eventHandler,
-          clientEnv,
-          type,
-          context);
+      return fallback.download();
     }
   }
 
