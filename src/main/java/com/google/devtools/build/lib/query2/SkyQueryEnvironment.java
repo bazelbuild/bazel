@@ -40,7 +40,6 @@ import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
-import com.google.devtools.build.lib.analysis.config.ToolchainTypeRequirement;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
@@ -59,6 +58,7 @@ import com.google.devtools.build.lib.io.InconsistentFilesystemException;
 import com.google.devtools.build.lib.packages.BuildFileContainsErrorsException;
 import com.google.devtools.build.lib.packages.DependencyFilter;
 import com.google.devtools.build.lib.packages.LabelPrinter;
+import com.google.devtools.build.lib.packages.LabelVisitationUtils;
 import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.NoSuchThingException;
@@ -166,8 +166,6 @@ public class SkyQueryEnvironment extends AbstractBlazeQueryEnvironment<Target>
   protected final PathFragment parserPrefix;
   protected final PathPackageLocator pkgPath;
   protected final int queryEvaluationParallelismLevel;
-  private final boolean visibilityDepsAreAllowed;
-  private final boolean toolchainTypeDepsAreAllowed;
 
   // The following fields are set in the #beforeEvaluateQuery method.
   protected MultisetSemaphore<PackageIdentifier> packageSemaphore;
@@ -239,13 +237,6 @@ public class SkyQueryEnvironment extends AbstractBlazeQueryEnvironment<Target>
     this.mainRepoTargetParser = mainRepoTargetParser;
     this.parserPrefix = parserPrefix;
     this.queryEvaluationParallelismLevel = queryEvaluationParallelismLevel;
-    // In #getAllowedDeps we have special treatment of deps entailed by the `visibility` attribute.
-    // Since this attribute is of the NODEP type, that means we need a special implementation of
-    // NO_NODEP_DEPS.
-    this.visibilityDepsAreAllowed = !settings.contains(Setting.NO_NODEP_DEPS);
-    // The "toolchains" parameter of rule definition should be treated as an implicit dep despite
-    // not being represented by an attribute.
-    this.toolchainTypeDepsAreAllowed = !settings.contains(Setting.NO_IMPLICIT_DEPS);
   }
 
   @Override
@@ -562,23 +553,9 @@ public class SkyQueryEnvironment extends AbstractBlazeQueryEnvironment<Target>
   }
 
   private Set<Label> getAllowedDeps(Rule rule) {
-    Set<Label> allowedLabels = new HashSet<>(rule.getTransitions(dependencyFilter).values());
-    if (visibilityDepsAreAllowed) {
-      // Rule#getTransitions only visits the labels of attribute values, so that means it doesn't
-      // know about deps from the labels of the rule's package's default_visibility or
-      // transitive_visibility. Therefore, we need to explicitly handle that here.
-      Iterables.addAll(allowedLabels, rule.getVisibilityDependencyLabels());
-      Label transitiveVisibility = rule.getTransitiveVisibility();
-      if (transitiveVisibility != null) {
-        allowedLabels.add(transitiveVisibility);
-      }
-    }
-    if (toolchainTypeDepsAreAllowed) {
-      for (ToolchainTypeRequirement toolchainTypeRequirement :
-          rule.getRuleClassObject().getToolchainTypes()) {
-        allowedLabels.add(toolchainTypeRequirement.toolchainType());
-      }
-    }
+    Set<Label> allowedLabels = new HashSet<>();
+    LabelVisitationUtils.visitTarget(
+        rule, dependencyFilter, (fromTarget, attribute, toLabel) -> allowedLabels.add(toLabel));
     // We should add deps from aspects, otherwise they are going to be filtered out.
     allowedLabels.addAll(rule.getAspectLabelsSuperset(dependencyFilter));
     return allowedLabels;
