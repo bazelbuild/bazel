@@ -14,8 +14,16 @@
 
 package com.google.devtools.build.lib.skyframe.serialization;
 
+import static com.google.common.truth.Truth.assertThat;
+
+import com.google.devtools.build.lib.cmdline.IgnoredSubdirectories;
+import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
+import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Root;
+import java.lang.reflect.Modifier;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -29,5 +37,42 @@ public class RepositoryNameCodecTest {
             RepositoryName.create(RepositoryName.MAIN.getName()),
             RepositoryName.create("externalandshouldntexistinthisworkspace"))
         .runTests();
+  }
+
+  @Test
+  public void getSerializationLayout() throws Exception {
+    assertThat(serializationLayout(RepositoryName.repositoryNameCodec()))
+        .isEqualTo(ObjectCodec.SerializationLayout.AUTO_CODEC);
+    assertThat(serializationLayout(PathFragment.pathFragmentCodec()))
+        .isEqualTo(ObjectCodec.SerializationLayout.AUTO_CODEC);
+    assertThat(serializationLayout(PackageIdentifier.packageIdentifierCodec()))
+        .isEqualTo(ObjectCodec.SerializationLayout.AUTO_CODEC);
+    assertThat(serializationLayout(Label.labelCodec()))
+        .isEqualTo(ObjectCodec.SerializationLayout.AUTO_CODEC);
+    assertThat(serializationLayout(IgnoredSubdirectories.ignoredSubdirectoriesCodec()))
+        .isEqualTo(ObjectCodec.SerializationLayout.AUTO_CODEC);
+
+    assertThat(serializationLayout(PackageIdentifier.deferredCodec()))
+        .isEqualTo(ObjectCodec.SerializationLayout.OTHER);
+    assertThat(serializationLayout(Label.deferredCodec()))
+        .isEqualTo(ObjectCodec.SerializationLayout.OTHER);
+    assertThat(serializationLayout(Root.rootCodec()))
+        .isEqualTo(ObjectCodec.SerializationLayout.OTHER);
+
+    assertThat(
+            Modifier.isTransient(RepositoryName.class.getDeclaredField("hashCode").getModifiers()))
+        .isTrue();
+    assertThat(
+            Modifier.isTransient(
+                PackageIdentifier.class.getDeclaredField("hashCode").getModifiers()))
+        .isTrue();
+    assertThat(
+            Modifier.isTransient(
+                IgnoredSubdirectories.class.getDeclaredField("splitPatterns").getModifiers()))
+        .isTrue();
+  }
+
+  private static ObjectCodec.SerializationLayout serializationLayout(ObjectCodec<?> codec) {
+    return codec.getSerializationLayout();
   }
 }

@@ -43,16 +43,19 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
 
   private final Class<?> type;
   private final FieldHandler[] handlers;
+  private final SerializationLayout serializationLayout;
 
   @SuppressWarnings("AvoidObjectArrays") // less overhead
-  private DynamicCodec(Class<?> type, FieldHandler[] handlers) {
+  private DynamicCodec(
+      Class<?> type, FieldHandler[] handlers, SerializationLayout serializationLayout) {
     this.type = type;
     this.handlers = handlers;
+    this.serializationLayout = serializationLayout;
   }
 
   /** Creates a codec instance for {@code type}. */
   public static DynamicCodec create(Class<?> type) {
-    return new DynamicCodec(type, getFieldHandlers(type));
+    return new DynamicCodec(type, getFieldHandlers(type), SerializationLayout.DYNAMIC_CODEC);
   }
 
   /** Creates a codec instance with custom handlers for specified fields. */
@@ -69,12 +72,20 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
                 override.getKey(), type));
       }
     }
-    return new DynamicCodec(type, handlers.values().toArray(FieldHandler[]::new));
+    return new DynamicCodec(
+        type,
+        handlers.values().toArray(FieldHandler[]::new),
+        overrides.isEmpty() ? SerializationLayout.DYNAMIC_CODEC : SerializationLayout.OTHER);
   }
 
   @Override
   public Class<?> getEncodedClass() {
     return type;
+  }
+
+  @Override
+  public SerializationLayout getSerializationLayout() {
+    return serializationLayout;
   }
 
   @Override

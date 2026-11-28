@@ -556,5 +556,36 @@ public final class DynamicCodecTest {
             new CustomHandlerExample("a", null), new CustomHandlerExample("b ", NOT_SERIALIZABLE))
         .addCodec(customCodec)
         .runTests();
+    assertThat(customCodec.getSerializationLayout())
+        .isEqualTo(ObjectCodec.SerializationLayout.OTHER);
+  }
+
+  @Test
+  public void getSerializationLayout() {
+    assertThat(DynamicCodec.create(SimpleExample.class).getSerializationLayout())
+        .isEqualTo(ObjectCodec.SerializationLayout.DYNAMIC_CODEC);
+    assertThat(
+            DynamicCodec.createWithOverrides(CustomHandlerExample.class, ImmutableMap.of())
+                .getSerializationLayout())
+        .isEqualTo(ObjectCodec.SerializationLayout.DYNAMIC_CODEC);
+
+    ObjectCodec<Object> customObjectCodec =
+        new ObjectCodec<>() {
+          @Override
+          public Class<?> getEncodedClass() {
+            return Object.class;
+          }
+
+          @Override
+          public void serialize(
+              SerializationContext context, Object obj, CodedOutputStream codedOut) {}
+
+          @Override
+          public Object deserialize(DeserializationContext context, CodedInputStream codedIn) {
+            return new Object();
+          }
+        };
+    assertThat(customObjectCodec.getSerializationLayout())
+        .isEqualTo(ObjectCodec.SerializationLayout.OTHER);
   }
 }

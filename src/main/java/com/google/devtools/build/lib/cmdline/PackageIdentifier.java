@@ -128,7 +128,9 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
    * Precomputed hash code. Hash/equality is based on repository and pkgName. Note that due to weak
    * interning, x.equals(y) usually implies x==y.
    */
-  private final int hashCode;
+  // Marked transient because PackageIdentifierLeafCodec omits this derived field when serializing
+  // in AUTO_CODEC layout.
+  private final transient int hashCode;
 
   private PackageIdentifier(RepositoryName repository, PathFragment pkgName) {
     this.repository = Preconditions.checkNotNull(repository);
@@ -344,6 +346,11 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
     @Override
     public Class<PackageIdentifier> getEncodedClass() {
       return PackageIdentifier.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override

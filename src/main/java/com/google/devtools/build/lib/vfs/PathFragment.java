@@ -1008,6 +1008,11 @@ public abstract sealed class PathFragment
     }
 
     @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
+    }
+
+    @Override
     public void serialize(
         LeafSerializationContext context, PathFragment obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
