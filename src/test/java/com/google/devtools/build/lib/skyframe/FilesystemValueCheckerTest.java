@@ -1552,6 +1552,10 @@ public final class FilesystemValueCheckerTest {
     }
 
     assertThat(dirtyActionsForSymlink(output, metadata, CHECK_TTL)).hasSize(1);
+    if (invalidation == RemoteSymlinkInvalidation.PREVIOUSLY_MATERIALIZED) {
+      assertThat(metadata.wasMaterializedAsToplevelOutput()).isFalse();
+      assertThat(dirtyActionsForSymlink(output, metadata, CHECK_TTL)).isEmpty();
+    }
   }
 
   private Collection<SkyKey> dirtyActionsForSymlink(

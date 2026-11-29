@@ -563,9 +563,13 @@ public class FilesystemValueChecker {
       }
       return false;
     } catch (IOException e) {
-      if (e instanceof FileNotFoundException
-          && canTrustDanglingSymlink(file, lastKnownData, outputChecker)) {
-        return false;
+      if (e instanceof FileNotFoundException) {
+        if (canTrustDanglingSymlink(file, lastKnownData, outputChecker)) {
+          return false;
+        }
+        if (lastKnownData.isRemote() && lastKnownData.wasMaterializedAsToplevelOutput()) {
+          lastKnownData.setMaterializedAsToplevelOutput(false);
+        }
       }
       // This is an unexpected failure getting a digest or symlink target.
       modifiedOutputsReceiver.reportModifiedOutputFile(/* maybeModifiedTime= */ -1, file);
@@ -593,12 +597,15 @@ public class FilesystemValueChecker {
       }
       // The terminal remote target may be absent, but changing an existing parent
       // into a symlink must not redirect the recorded canonical destination.
-      Path parent = target.getParentDirectory();
-      FileStatus parentStat;
-      while ((parentStat = parent.statIfFound(Symlinks.NOFOLLOW)) == null) {
-        parent = parent.getParentDirectory();
+      for (Path parent = target.getParentDirectory();
+          parent != null;
+          parent = parent.getParentDirectory()) {
+        FileStatus parentStat = parent.statIfFound(Symlinks.NOFOLLOW);
+        if (parentStat != null) {
+          return parentStat.isDirectory() && parent.resolveSymbolicLinks().equals(parent);
+        }
       }
-      return parentStat.isDirectory() && parent.resolveSymbolicLinks().equals(parent);
+      return false;
     } catch (IOException e) {
       return false;
     }
