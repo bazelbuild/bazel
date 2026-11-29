@@ -65,12 +65,14 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
   @Test
   public void onlyRequestedTypeIsConfigured() throws Exception {
     scratch.file(
+        "types/BUILD",
+        "toolchain_type(name = 'other_type', visibility = ['//visibility:public'])");
+    scratch.file(
         "extra/BUILD",
         """
-        toolchain_type(name = "other_type")
         toolchain(
             name = "other_toolchain",
-            toolchain_type = ":other_type",
+            toolchain_type = "//types:other_type",
             toolchain = ":other_impl",
         )
         """);
@@ -86,7 +88,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     SkyKey otherKey =
         RegisteredToolchainsValue.key(
             targetConfigKey,
-            Label.parseCanonicalUnchecked("//extra:other_type"),
+            Label.parseCanonicalUnchecked("//types:other_type"),
             /* debug= */ false);
     result = requestToolchainsFromSkyframe(otherKey);
     assertThatEvaluationResult(result).hasNoError();
