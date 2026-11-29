@@ -137,7 +137,7 @@ public final class TransitiveHashes {
       boolean batchDirectRuleHashes)
       throws InterruptedException {
     return compute(
-        roots, evaluator, progress, reportFailureImpact, batchDirectRuleHashes, null, false);
+        roots, evaluator, progress, reportFailureImpact, batchDirectRuleHashes, null, false, null);
   }
 
   /** Writes optional direct hashes and the dependency graph from the same computation. */
@@ -148,7 +148,8 @@ public final class TransitiveHashes {
       boolean reportFailureImpact,
       boolean batchDirectRuleHashes,
       @Nullable Path provenance,
-      boolean includeEdges)
+      boolean includeEdges,
+      @Nullable byte[] configurationDigest)
       throws InterruptedException {
     long discoveryStart = System.nanoTime();
     Map<Label, State<Label>> graph = CompactHashMap.createWithExpectedSize(roots.size());
@@ -244,10 +245,22 @@ public final class TransitiveHashes {
     long assembleStart = System.nanoTime();
     ImmutableMap.Builder<Label, ByteString> rootHashes =
         ImmutableMap.builderWithExpectedSize(roots.size());
+    // Configuration is an invocation input, not a dependency edge. Apply it only to emitted
+    // hashes so Skyframe can reuse the direct hashes and provenance across configurations.
+    var configuredHash = configurationDigest == null ? null : new Fingerprint();
+    byte[] digest = configuredHash == null ? null : new byte[configuredHash.getDigestLength()];
     for (Label root : rootSet) {
       State<Label> state = graph.get(root);
       if (state.hash != null) {
-        rootHashes.put(root, ByteString.copyFrom(state.hash));
+        if (configuredHash == null) {
+          rootHashes.put(root, ByteString.copyFrom(state.hash));
+        } else {
+          configuredHash
+              .addBytes(configurationDigest)
+              .addBytes(state.hash)
+              .digestAndReset(digest, 0, digest.length);
+          rootHashes.put(root, ByteString.copyFrom(digest));
+        }
       } else if (failureImpact != null) {
         failureImpact.record(state.failures);
       }

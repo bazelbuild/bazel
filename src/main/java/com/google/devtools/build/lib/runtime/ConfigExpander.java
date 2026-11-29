@@ -19,6 +19,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.ListMultimap;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.common.options.OpaqueOptionsData;
 import com.google.devtools.common.options.OptionDefinition;
@@ -97,7 +98,8 @@ final class ConfigExpander {
       List<String> commandsToParse,
       Consumer<String> rcFileNotesConsumer,
       OptionsParser optionsParser,
-      @Nullable OpaqueOptionsData fallbackData)
+      @Nullable OpaqueOptionsData fallbackData,
+      @Nullable Fingerprint queryRcOptions)
       throws OptionsParsingException {
     // Tracks whether the expansion of an option added to the values accumulated by the parser.
     Map<ParsedOptionDescription, Boolean> expansionAccumulatedValues = new HashMap<>();
@@ -122,6 +124,7 @@ final class ConfigExpander {
                 configValueToExpand,
                 rcFileNotesConsumer,
                 fallbackData);
+        addToQueryRcDigest(queryRcOptions, expansion);
         int unparsedArgs = countUnparsedArgs(optionsParser);
         var ignoredArgs =
             optionsParser.parseArgsAsExpansionOfOption(
@@ -153,6 +156,15 @@ final class ConfigExpander {
               fallbackData);
       ParsedOptionDescription optionToExpand =
           Iterables.getOnlyElement(enablePlatformSpecificConfigDescription.getCanonicalInstances());
+      if (queryRcOptions != null) {
+        // The parser applies this expansion at the priority of --enable_platform_specific_config.
+        long precedingConfigs =
+            expansionAccumulatedValues.keySet().stream()
+                .filter(config -> config.getPriority().compareTo(optionToExpand.getPriority()) < 0)
+                .count();
+        queryRcOptions.addString("platform-config").addLong(precedingConfigs);
+        addToQueryRcDigest(queryRcOptions, expansion);
+      }
       int unparsedArgs = countUnparsedArgs(optionsParser);
       var ignoredArgs =
           optionsParser.parseArgsAsExpansionOfOption(
@@ -210,6 +222,16 @@ final class ConfigExpander {
                   "The following configs were expanded more than once: %s. For repeatable flags, "
                       + "repeats are counted twice and may lead to unexpected behavior.",
                   duplicateConfigs)));
+    }
+  }
+
+  private static void addToQueryRcDigest(
+      @Nullable Fingerprint digest, List<ArgAndFallbackData> expansion) {
+    if (digest != null) {
+      digest.addString("config").addInt(expansion.size());
+      for (var arg : expansion) {
+        digest.addString(arg.arg);
+      }
     }
   }
 

@@ -56,6 +56,8 @@ public abstract class QueryOptions extends CommonQueryOptions {
           "If set, prints each target in the query result followed by a hash of the target and"
               + " its transitive dependencies (attribute values, rule definitions, source file"
               + " contents and the toolchains registered for the toolchain types it uses)."
+              + " Each hash includes the rc arguments resolved for query, including active"
+              + " --config expansions."
               + " With --output=streamed_proto, each length-delimited Target contains its raw"
               + " transitive_hash when available."
               + " With --output=streamed_jsonproto, each JSON record contains the usual target"
@@ -64,8 +66,8 @@ public abstract class QueryOptions extends CommonQueryOptions {
               + " Two targets with equal hashes are expected to build"
               + " the same, given the same Bazel version, build options and host. Edits inside"
               + " fetched external repos that don't cause a refetch, --extra_toolchains and"
-              + " build options are not taken into account; use cquery"
-              + " --experimental_generate_hashes for the latter two.")
+              + " build-only options are excluded. Use cquery --experimental_generate_hashes for"
+              + " configured target hashes.")
   public abstract boolean getGenerateHashes();
 
   @Option(

@@ -43,6 +43,7 @@ import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -114,6 +115,7 @@ public final class BlazeOptionHandler {
 
   private final BlazeRuntime runtime;
   private final OptionsParser optionsParser;
+  @Nullable private final Fingerprint queryRcOptions;
   private final BlazeWorkspace workspace;
   private final BlazeCommand command;
   private final Command commandAnnotation;
@@ -133,6 +135,10 @@ public final class BlazeOptionHandler {
     this.command = command;
     this.commandAnnotation = commandAnnotation;
     this.optionsParser = optionsParser;
+    this.queryRcOptions =
+        commandAnnotation.name().equals("query")
+            ? new Fingerprint().addString("query-rc-options-v1")
+            : null;
     this.invocationPolicy = invocationPolicy;
     this.allOptionsClasses =
         runtime.getCommandMap().values().stream()
@@ -152,6 +158,11 @@ public final class BlazeOptionHandler {
    */
   OptionsParsingResult getOptionsResult() {
     return optionsParser;
+  }
+
+  @Nullable
+  byte[] finishQueryRcOptionsDigest() {
+    return queryRcOptions == null ? null : queryRcOptions.digestAndReset();
   }
 
   public List<String> getRcfileNotes() {
@@ -223,6 +234,11 @@ public final class BlazeOptionHandler {
     for (String commandToParse : getCommandNamesToParse(commandAnnotation)) {
       // Get all args defined for this command (or "common"), grouped by rc chunk.
       for (RcChunkOfArgs rcArgs : commandToRcArgs.get(commandToParse)) {
+        if (queryRcOptions != null && !rcArgs.getRcFile().equals("client")) {
+          for (String arg : rcArgs.getArgs()) {
+            queryRcOptions.addString(commandToParse).addString(arg);
+          }
+        }
         if (!rcArgs.getArgs().isEmpty()) {
           String inherited = commandToParse.equals(commandAnnotation.name()) ? "" : "Inherited ";
           String source =
@@ -669,7 +685,8 @@ public final class BlazeOptionHandler {
         getCommandNamesToParse(commandAnnotation),
         rcfileNotes::add,
         optionsParser,
-        OptionsParser.getFallbackOptionsData(allOptionsClasses));
+        OptionsParser.getFallbackOptionsData(allOptionsClasses),
+        queryRcOptions);
   }
 
   private static List<String> getCommandNamesToParse(Command commandAnnotation) {

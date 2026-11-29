@@ -306,6 +306,7 @@ public final class QueryCommand extends QueryEnvironmentBasedCommand {
     EvaluationContext orderedEvaluationContext =
         evaluationContext.builder().setOrderedRootResults(true).build();
     Stopwatch skyframeTime = Stopwatch.createUnstarted();
+    byte[] configurationDigest = env.getQueryRcOptionsDigest();
     TransitiveHashes.Result result =
         TransitiveHashes.compute(
             labels,
@@ -326,12 +327,17 @@ public final class QueryCommand extends QueryEnvironmentBasedCommand {
             queryOptions.getQueryHashFailureImpact(),
             queryOptions.getQueryBatchDirectRuleHashes(),
             getHashProvenancePath(env, queryOptions),
-            "1".equals(env.getClientEnv().get("BAZEL_QUERY_HASH_PROVENANCE_EDGES")));
+            "1".equals(env.getClientEnv().get("BAZEL_QUERY_HASH_PROVENANCE_EDGES")),
+            configurationDigest);
     CountingOutputStream binary = null;
     if (catalog instanceof StreamedProtoOutputFormatter) {
       binary = new CountingOutputStream(out);
       out = binary;
     }
+    env.getReporter()
+        .handle(
+            Event.info(
+                "Query build configuration digest: " + HEX_FORMAT.formatHex(configurationDigest)));
     String lineTerminator = queryOptions.getLineTerminator();
     long writeStart = System.nanoTime();
     if (catalog != null) {
