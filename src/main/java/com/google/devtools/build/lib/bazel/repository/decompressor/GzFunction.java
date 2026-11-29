@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.bazel.repository.decompressor;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+
 import com.google.devtools.build.lib.bazel.repository.decompressor.DecompressorValue.Decompressor;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -48,6 +50,8 @@ public class GzFunction extends CompressedFunction {
   @Override
   protected void setFileAttributes(InputStream in, Path uncompressedFile) throws IOException {
     GzipParameters metaData = ((GzipCompressorInputStream) in).getMetaData();
-    uncompressedFile.setLastModifiedTimeNanos(metaData.getModificationTime() * 1_000_000L);
+    // Commons Compress 1.26.1 and 1.27.1 expose gzip MTIME in milliseconds.
+    // GzipParameters.getModificationTime() returns seconds starting with 1.28.0.
+    uncompressedFile.setLastModifiedTimeNanos(MILLISECONDS.toNanos(metaData.getModificationTime()));
   }
 }
