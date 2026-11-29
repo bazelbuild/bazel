@@ -334,8 +334,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
       if (shouldPrefetch(filePath)) {
         filesToPrefetch.accept(filePath);
       }
-      // Cached files are readable but cannot be modified by other repo rules.
-      fs.injectFileInExistingDirectory(
+      fs.injectRepositoryFile(
           filePath,
           // Using the *WithMaterializationData variant ensures that the file benefits from the
           // FileContentsProxy optimization to avoid widespread invalidation when it is
@@ -347,7 +346,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
               /* locationIndex= */ 1,
               expirationTime,
               /* inMemoryOutput= */ false),
-          file.getIsExecutable() ? 0555 : 0444);
+          file.getIsExecutable());
     }
     for (var symlink : dir.getSymlinksList()) {
       String name = unicodeToInternal(symlink.getName());
@@ -971,6 +970,13 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
 
     RemoteExternalFileSystem(DigestHashFunction hashFunction) {
       super(hashFunction);
+    }
+
+    private void injectRepositoryFile(
+        PathFragment path, FileArtifactValue metadata, boolean executable) throws IOException {
+      var inode = injectFileInExistingDirectory(path, metadata);
+      // Cached files are readable but cannot be modified by other repository rules.
+      chmod(inode, executable ? 0555 : 0444);
     }
 
     private RemoteActionExecutionContext makeRemoteContext(PathFragment relativePath) {
