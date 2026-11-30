@@ -3,7 +3,7 @@ load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rust//rust:defs.bzl", "rust_shared_library")
-load(":rust_ffi.bzl", "RUST_FFI_DEPS")
+load(":rust_ffi.bzl", "RUST_FFI_DEPS", "RUST_TEST_FFI_DEPS")
 
 copy_file(
     name = "copy_link_jni_md_header",
@@ -108,6 +108,37 @@ rust_shared_library(
     }),
     visibility = ["//src/main/java/com/google/devtools/build/lib/jni:__pkg__"],
     deps = RUST_FFI_DEPS,
+)
+
+write_file(
+    name = "rust_test_ffi_rs",
+    testonly = True,
+    out = "rust_test_ffi.rs",
+    content = [
+        "extern crate {} as _;".format(dep.rsplit(":", 1)[1].replace("-", "_"))
+        for dep in RUST_FFI_DEPS + RUST_TEST_FFI_DEPS
+    ] + [""],
+)
+
+# Test-only superset of :rust_ffi that links RUST_TEST_FFI_DEPS into the same
+# cdylib so test helpers share the process-wide TrackingAllocator and Rust
+# statics with production crates without shipping test code in :rust_ffi.
+rust_shared_library(
+    name = "rust_test_ffi",
+    testonly = True,
+    srcs = [":rust_test_ffi_rs"],
+    cc_runtime_linkage = "static",
+    rustc_flags = select({
+        # System libraries omitted from rules_rs v0.2.4's msvc stdlib_linkflags.
+        "//src/conditions:windows_msvc_like": [
+            "-lkernel32",
+            "-lntdll",
+            "-lsynchronization",
+        ],
+        "//conditions:default": [],
+    }),
+    visibility = ["//src/main/java/com/google/devtools/build/lib/jni:__pkg__"],
+    deps = RUST_FFI_DEPS + RUST_TEST_FFI_DEPS,
 )
 
 cc_binary(

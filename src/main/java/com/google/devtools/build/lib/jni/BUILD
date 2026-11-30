@@ -35,3 +35,16 @@ java_library(
         "//third_party:jsr305",
     ],
 )
+
+# Test-only superset of //src/main/native:rust_ffi adding RUST_TEST_FFI_DEPS to
+# the test classpath. JniLoader prefers it over rust_ffi when present.
+java_library(
+    name = "rust_test_ffi",
+    testonly = True,
+    resources = [
+        "//src/main/native:rust_test_ffi",
+    ],
+    visibility = [
+        "//src/test/java/com/google/devtools/build/lib/skymetal:__pkg__",
+    ],
+)

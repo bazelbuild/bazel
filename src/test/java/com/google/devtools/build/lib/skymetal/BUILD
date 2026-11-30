@@ -1,5 +1,5 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load("@rules_java//java:defs.bzl", "java_binary", "java_test")
+load("@rules_java//java:defs.bzl", "java_binary", "java_library", "java_test")
 load("@rules_rust//rust:defs.bzl", "rust_library")
 
 package(
@@ -101,12 +101,24 @@ java_test(
     ],
 )
 
+java_library(
+    name = "tracking_allocator_test_utils",
+    srcs = ["TrackingAllocatorTestUtils.java"],
+    runtime_deps = [
+        "//src/main/java/com/google/devtools/build/lib/jni:rust_test_ffi",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skymetal:skymetal_bridge",
+    ],
+)
+
 java_test(
     name = "TrackingAllocatorTest",
     size = "small",
     srcs = ["TrackingAllocatorTest.java"],
     jvm_flags = ["--enable-native-access=ALL-UNNAMED"],
     deps = [
+        ":tracking_allocator_test_utils",
         "//src/main/java/com/google/devtools/build/lib/skymetal:tracking_allocator",
         "//third_party/java/junit",
         "//third_party/java/truth",

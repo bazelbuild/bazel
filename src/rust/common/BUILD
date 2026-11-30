@@ -23,6 +23,13 @@ rust_library(
     alwayslink = True,
 )
 
+rust_library(
+    name = "tracking_allocator_test_ffi",
+    testonly = True,
+    srcs = ["tracking_allocator_test_ffi.rs"],
+    alwayslink = True,
+)
+
 rust_test(
     name = "tracking_allocator_test",
     srcs = ["tracking_allocator_test.rs"],

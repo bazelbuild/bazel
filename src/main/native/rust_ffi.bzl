@@ -23,3 +23,9 @@ RUST_FFI_DEPS = [
     "//src/rust/common:tracking_allocator_ffi",
     "//src/rust/platform:sleep_prevention_ffi",
 ]
+
+# Test-only Rust FFI crates linked alongside RUST_FFI_DEPS in the test native
+# bundle (never shipped in production Blaze/Bazel binaries).
+RUST_TEST_FFI_DEPS = [
+    "//src/rust/common:tracking_allocator_test_ffi",
+]
