@@ -304,19 +304,20 @@ public class CommandLinesTest {
   }
 
   @Test
-  public void expand_windowsShortCommandLine_keepsArgumentsInline() throws Exception {
+  public void expand_windowsShortCommandLine_keepsArgumentsInline(
+      @TestParameter WindowsExecutable executable) throws Exception {
     CommandLines commandLines =
-        executableWithArgs("tools/tool.exe", ImmutableList.of("--foo", "--bar"));
+        executableWithArgs(executable.path, ImmutableList.of("--foo", "--bar"));
 
     ExpandedCommandLines expanded =
         commandLines.expand(
             inputMetadataProvider,
             execPath,
-            DEFAULT_LIMITS.forWindows(EXEC_ROOT),
+            DEFAULT_LIMITS.forWindows(EXEC_ROOT, /* comSpec= */ null),
             PathMapper.NOOP,
             0);
 
-    assertThat(expanded.arguments()).containsExactly("tools/tool.exe", "--foo", "--bar").inOrder();
+    assertThat(expanded.arguments()).containsExactly(executable.path, "--foo", "--bar").inOrder();
     assertThat(expanded.getParamFiles()).isEmpty();
   }
 
@@ -376,23 +377,60 @@ public class CommandLinesTest {
     assertThat(expanded.getParamFiles().get(1).getArguments()).containsExactly("c", "d").inOrder();
   }
 
+  enum WindowsExecutable {
+    EXE("tools/tool.exe", /* runsInCmd= */ false),
+    BATCH_FILE("tools/wrapper.bat", /* runsInCmd= */ true),
+    UPPERCASE_CMD_FILE("tools/WRAPPER.CMD", /* runsInCmd= */ true),
+    CMD_EXE("C:\\Windows\\System32\\cmd.exe", /* runsInCmd= */ true);
+
+    private final String path;
+    private final boolean runsInCmd;
+
+    WindowsExecutable(String path, boolean runsInCmd) {
+      this.path = path;
+      this.runsInCmd = runsInCmd;
+    }
+  }
+
   @Test
-  public void expand_windowsBatchFile_movesArgumentsIntoParamFile(
-      @TestParameter({"tools/wrapper.bat", "tools/WRAPPER.CMD", "C:\\Windows\\System32\\cmd.exe"})
-          String executable)
+  public void expand_windowsExecutable_determinesLimit(@TestParameter WindowsExecutable executable)
       throws Exception {
-    CommandLines commandLines = executableWithArgs(executable, ImmutableList.of("--foo"));
+    // 15000 characters if quoting tripled the length of every argument, which only exceeds the
+    // limit of cmd.exe.
+    CommandLines commandLines =
+        executableWithArgs(
+            executable.path, ImmutableList.copyOf(Collections.nCopies(500, "aaaaaaaaa")));
 
     ExpandedCommandLines expanded =
         commandLines.expand(
             inputMetadataProvider,
             execPath,
-            DEFAULT_LIMITS.forWindows(EXEC_ROOT),
+            DEFAULT_LIMITS.forWindows(EXEC_ROOT, /* comSpec= */ null),
             PathMapper.NOOP,
             0);
 
-    assertThat(expanded.arguments()).containsExactly(executable, "@output.txt-0.params").inOrder();
-    assertThat(expanded.getParamFiles()).hasSize(1);
+    assertThat(expanded.getParamFiles()).hasSize(executable.runsInCmd ? 1 : 0);
+  }
+
+  @Test
+  public void expand_windowsBatchFile_comSpecCountsTowardsLimit(@TestParameter boolean longComSpec)
+      throws Exception {
+    // 6000 characters if quoting tripled the length of every argument.
+    CommandLines commandLines =
+        executableWithArgs(
+            "tools/wrapper.bat", ImmutableList.copyOf(Collections.nCopies(200, "aaaaaaaaa")));
+    String comSpec =
+        longComSpec ? "C:\\" + "x".repeat(3000) + "\\cmd.exe" : "C:\\Windows\\system32\\cmd.exe";
+
+    ExpandedCommandLines expanded =
+        commandLines.expand(
+            inputMetadataProvider,
+            execPath,
+            DEFAULT_LIMITS.forWindows(EXEC_ROOT, comSpec),
+            PathMapper.NOOP,
+            0);
+
+    assertThat(expanded.getParamFiles()).hasSize(longComSpec ? 1 : 0);
   }
 
   enum WindowsExecRoot {
