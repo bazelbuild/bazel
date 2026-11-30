@@ -195,13 +195,18 @@ static bool Contains(const wstring& s, const WCHAR* substr) {
   return s.find(substr) != wstring::npos;
 }
 
-static bool IsBatchFile(const wstring& path) {
-  if (path.size() < 4) {
+bool IsBatchFile(const wstring& path) {
+  size_t len = path.size();
+  while (len > 0 && (path[len - 1] == L' ' || path[len - 1] == L'.')) {
+    --len;
+  }
+  if (len < 4) {
     return false;
   }
-  const wchar_t* ext = path.c_str() + (path.size() - 4);
+  const wchar_t* ext = path.c_str() + (len - 4);
   return CompareStringOrdinal(ext, 4, L".bat", 4, TRUE) == CSTR_EQUAL ||
-         CompareStringOrdinal(ext, 4, L".cmd", 4, TRUE) == CSTR_EQUAL;
+         CompareStringOrdinal(ext, 4, L".cmd", 4, TRUE) == CSTR_EQUAL ||
+         CompareStringOrdinal(ext, 4, L".btm", 4, TRUE) == CSTR_EQUAL;
 }
 
 wstring AsShortPath(wstring path, wstring* result) {
