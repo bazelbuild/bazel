@@ -13,10 +13,11 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization;
 
+import com.github.luben.zstd.ZstdCompressCtx;
+import com.github.luben.zstd.ZstdException;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.bugreport.BugReporter;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.ByteArrayInputStream;
@@ -95,7 +96,6 @@ public final class ChunkedValueSerialization {
    */
   public static ChunkingResult maybeCompressAndChunk(
       byte[] uncompressedBytes,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       Consumer<WriteStatus> writeStatusSink) {
     int currentChunkSize = getChunkSize();
@@ -104,9 +104,10 @@ public final class ChunkedValueSerialization {
 
     if (uncompressedBytes.length > compressionThreshold) {
       byte[] compressed = null;
-      try {
-        compressed = compressionService.compressZstd(uncompressedBytes, DEFAULT_ZSTD_LEVEL);
-      } catch (IOException e) {
+      try (ZstdCompressCtx context = new ZstdCompressCtx()) {
+        context.setLevel(DEFAULT_ZSTD_LEVEL);
+        compressed = context.compress(uncompressedBytes);
+      } catch (ZstdException e) {
         BugReporter.defaultInstance().sendBugReport(e);
         // Fall back to uncompressed.
         compressed = null;

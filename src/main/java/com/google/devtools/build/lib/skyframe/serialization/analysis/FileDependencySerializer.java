@@ -32,6 +32,8 @@ import static com.google.devtools.build.lib.vfs.RootedPath.toRootedPath;
 import static java.lang.Math.max;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Function;
 import com.google.common.collect.ImmutableList;
@@ -42,7 +44,6 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider.BundledFileSystem;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.QuiescingFutureTask;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeFutures;
@@ -173,7 +174,6 @@ final class FileDependencySerializer {
           .reversed()
           .thenComparing(NodeInvalidationDataInfo::cacheKey);
 
-  private final CompressionService compressionService;
   private final LongVersionGetter versionGetter;
   private final InMemoryGraph graph;
   private final KeyValueWriter writer;
@@ -215,7 +215,6 @@ final class FileDependencySerializer {
   FileDependencySerializer(
       LongVersionGetter versionGetter,
       InMemoryGraph graph,
-      CompressionService compressionService,
       KeyValueWriter writer,
       SafeExecutor executor,
       @Nullable ProfileCollector profileCollector,
@@ -224,7 +223,6 @@ final class FileDependencySerializer {
     this.versionGetter = versionGetter;
     this.graph = graph;
     this.writer = writer;
-    this.compressionService = compressionService;
     this.executor = executor;
     this.counters = new Counters();
     this.profileCollector = profileCollector;
@@ -873,12 +871,12 @@ final class FileDependencySerializer {
     return future.completeWith(task);
   }
 
-  OutputStream getCompressedOutputStream(OutputStream outputStream) throws IOException {
+  static OutputStream getCompressedOutputStream(OutputStream outputStream) throws IOException {
     // The default level and the fastest level (-7) results in 35% and 19% wall time overhead when
     // not using a threshold to compress, the default level provided a 2x better compression. Since
     // we do use a threshold and there is no wall time regression, we favor the better compression
     // ratio.
-    return compressionService.newZstdOutputStream(outputStream);
+    return new ZstdOutputStreamNoFinalizer(outputStream, RecyclingBufferPool.INSTANCE);
   }
 
   /**
@@ -1309,7 +1307,7 @@ final class FileDependencySerializer {
       try {
         MagicBytes.writeMagicBytes(outputStream);
         try (OutputStream compressedBytesStream =
-            compressionService.newZstdOutputStream(outputStream)) {
+            FileDependencySerializer.getCompressedOutputStream(outputStream)) {
           compressedBytesStream.write(nodeBytes);
         }
       } catch (IOException e) {

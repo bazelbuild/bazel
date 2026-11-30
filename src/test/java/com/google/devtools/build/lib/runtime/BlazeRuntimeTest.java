@@ -29,7 +29,6 @@ import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.RunfilesTreeUpdater;
 import com.google.devtools.build.lib.profiler.JsonProfile;
@@ -276,7 +275,6 @@ public class BlazeRuntimeTest {
               .setProductName("foo product")
               .setServerDirectories(serverDirectories)
               .setStartupOptionsProvider(mock(OptionsParsingResult.class))
-              .addBlazeService(new CompressionServiceImpl())
               .setForcedGcAction(gcLatch::countDown);
       BlazeRuntime runtime = builder.build();
       CommandEnvironment env = createCommandEnvironment(runtime);
@@ -312,7 +310,6 @@ public class BlazeRuntimeTest {
             .setProductName("foo product")
             .setServerDirectories(serverDirectories)
             .setStartupOptionsProvider(mock(OptionsParsingResult.class))
-            .addBlazeService(new CompressionServiceImpl())
             .setForcedGcAction(gcLatch::countDown);
     BlazeRuntime runtime = builder.build();
     BlazeWorkspace workspace =
@@ -683,8 +680,7 @@ public class BlazeRuntimeTest {
             .setFileSystem(fs)
             .setProductName("foo product")
             .setServerDirectories(directories)
-            .setStartupOptionsProvider(mock(OptionsParsingResult.class))
-            .addBlazeService(new CompressionServiceImpl());
+            .setStartupOptionsProvider(mock(OptionsParsingResult.class));
     for (var module : modules) {
       builder.addBlazeModule(module);
     }

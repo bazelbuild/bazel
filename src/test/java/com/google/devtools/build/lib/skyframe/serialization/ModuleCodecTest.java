@@ -22,8 +22,6 @@ import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.skyframe.BzlLoadValue;
@@ -44,7 +42,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public class ModuleCodecTest extends BuildViewTestCase {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   @Test
   public void testDynamicCodec() throws Exception {
@@ -104,7 +101,6 @@ public class ModuleCodecTest extends BuildViewTestCase {
     var deserialized =
         RoundTripping.roundTripWithSkyframe(
             new ObjectCodecs().withCodecOverridesForTesting(ImmutableList.of(moduleCodec())),
-            COMPRESSION_SERVICE,
             FingerprintValueService.createForTesting(),
             this::getDoneValue,
             module);

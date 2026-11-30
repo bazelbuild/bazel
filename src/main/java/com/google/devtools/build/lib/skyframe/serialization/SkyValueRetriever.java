@@ -24,7 +24,6 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.clock.BlazeClock;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.LookupAbandonedException;
 import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.StateEvictedException;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.FileOpNodeMemoizingLookup;
@@ -52,7 +51,6 @@ public final class SkyValueRetriever {
   private static final NoCachedData CACHE_SATURATED_RESULT =
       new NoCachedData(MissReason.MISS_REASON_CACHE_SATURATED);
 
-  private final CompressionService compressionService;
   private final FingerprintValueService fingerprintValueService;
   private final ObjectCodecs codecs;
   private final FrontierNodeVersion frontierNodeVersion;
@@ -60,13 +58,11 @@ public final class SkyValueRetriever {
   private final SkycacheChannelStateAdvisor channelStateAdvisor;
 
   public SkyValueRetriever(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       ObjectCodecs codecs,
       FrontierNodeVersion frontierNodeVersion,
       @Nullable FileOpNodeMemoizingLookup fileOpNodes,
       SkycacheChannelStateAdvisor channelStateAdvisor) {
-    this.compressionService = compressionService;
     this.fingerprintValueService = fingerprintValueService;
     this.codecs = codecs;
     this.frontierNodeVersion = frontierNodeVersion;
@@ -378,7 +374,6 @@ public final class SkyValueRetriever {
             try {
               cacheKey =
                   FingerprintValueService.computeFingerprint(
-                      compressionService,
                       fingerprintValueService,
                       this.codecs,
                       key,
@@ -422,7 +417,6 @@ public final class SkyValueRetriever {
             try {
               value =
                   codecs.deserializeWithSkyframe(
-                      compressionService,
                       fingerprintValueService,
                       CodedInputStream.newInstance(result.value()));
             } catch (SerializationException e) {

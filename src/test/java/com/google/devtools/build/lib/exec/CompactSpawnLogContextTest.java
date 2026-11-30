@@ -43,7 +43,6 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.exec.Protos.ExecLogEntry;
 import com.google.devtools.build.lib.exec.Protos.File;
 import com.google.devtools.build.lib.exec.Protos.SpawnExec;
@@ -429,7 +428,6 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
             Options.getDefaults(RemoteOptions.class),
             DigestHashFunction.SHA256,
             SyscallCache.NO_CACHE,
-            new CompressionServiceImpl(),
             UUID.fromString("00000000-0000-0000-0000-000000000000"),
             storedEventHandler,
             /* logSpawnPredicate= */ s -> true,
@@ -1044,7 +1042,6 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
         remoteOptions,
         DigestHashFunction.SHA256,
         SyscallCache.NO_CACHE,
-        new CompressionServiceImpl(),
         UUID.fromString("00000000-0000-0000-0000-000000000000"),
         storedEventHandler,
         logSpawnPredicate,

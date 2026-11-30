@@ -36,7 +36,6 @@ import com.google.devtools.build.lib.analysis.configuredtargets.InputFileConfigu
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.UploadPhaseTimings;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.profiler.Profiler;
@@ -113,8 +112,6 @@ public final class FrontierSerializer {
       return Optional.empty();
     }
 
-    CompressionService compressionService = writerDeps.getCompressionService();
-
     FingerprintValueService fingerprintValueService = writerDeps.getFingerprintValueService();
     if (fingerprintValueService == null) {
       return Optional.of(
@@ -168,7 +165,6 @@ public final class FrontierSerializer {
             codecs,
             frontierVersion,
             selectedKeys,
-            compressionService,
             fingerprintValueService,
             fileInvalidationWriter,
             shouldDiscardMemory,

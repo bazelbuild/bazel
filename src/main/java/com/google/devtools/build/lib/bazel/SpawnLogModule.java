@@ -25,7 +25,6 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.CompactSpawnLogContext;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
@@ -183,11 +182,6 @@ public final class SpawnLogModule extends BlazeModule {
 
       checkNotNull(displayName);
 
-      CompressionService compressionService =
-          checkNotNull(
-              env.getRuntime().getBlazeService(CompressionService.class),
-              "expected CompressionService to be available");
-
       XattrProvider xattrProvider = getOutputServiceAwareXattrProvider(env);
       if (executionOptions.getExecutionLogCompactFile() != null) {
         spawnLogContext =
@@ -198,7 +192,6 @@ public final class SpawnLogModule extends BlazeModule {
                 env.getOptions().getOptions(RemoteOptions.class),
                 env.getRuntime().getFileSystem().getDigestFunction(),
                 xattrProvider,
-                compressionService,
                 env.getCommandId(),
                 env.getReporter(),
                 logSpawnPredicate,

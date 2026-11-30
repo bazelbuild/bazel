@@ -29,8 +29,6 @@ import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import com.google.devtools.build.lib.packages.Package.Metadata;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
@@ -87,7 +85,6 @@ import org.mockito.junit.MockitoRule;
 @RunWith(JUnit4.class)
 public final class SelectedEntrySerializerTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   @Rule public final MockitoRule mocks = MockitoJUnit.rule();
 
@@ -294,7 +291,6 @@ public final class SelectedEntrySerializerTest {
         codecs,
         FrontierNodeVersion.CONSTANT_FOR_TESTING,
         ImmutableSet.copyOf(keysToSerialize),
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         invalidationStore,
         shouldDiscardMemory,
@@ -404,7 +400,6 @@ public final class SelectedEntrySerializerTest {
             codecs,
             FrontierNodeVersion.CONSTANT_FOR_TESTING,
             ImmutableSet.of(targetKey),
-            COMPRESSION_SERVICE,
             customFingerprintValueService,
             invalidationStore,
             /* shouldDiscardMemory= */ true,
@@ -464,7 +459,6 @@ public final class SelectedEntrySerializerTest {
             codecs,
             FrontierNodeVersion.CONSTANT_FOR_TESTING,
             ImmutableSet.of(targetKey),
-            COMPRESSION_SERVICE,
             customFingerprintValueService,
             invalidationStore,
             /* shouldDiscardMemory= */ true,

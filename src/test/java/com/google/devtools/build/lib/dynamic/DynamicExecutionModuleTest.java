@@ -26,7 +26,6 @@ import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.ExecutionPolicy;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
@@ -196,7 +195,6 @@ public class DynamicExecutionModuleTest {
             .setProductName(TestConstants.PRODUCT_NAME)
             .setServerDirectories(serverDirectories)
             .setStartupOptionsProvider(mock(OptionsParsingResult.class))
-            .addBlazeService(new CompressionServiceImpl())
             .build();
     BinTools binTools = BinTools.forUnitTesting(execDir, ImmutableList.of());
     blazeRuntime.initWorkspace(

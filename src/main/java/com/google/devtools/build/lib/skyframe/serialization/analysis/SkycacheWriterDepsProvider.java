@@ -13,16 +13,12 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.skyframe.serialization.KeyValueWriter;
 import java.util.concurrent.ExecutionException;
 import javax.annotation.Nullable;
 
 /** Functionality needed to serialize and write values to the remote analysis cache. */
 public interface SkycacheWriterDepsProvider extends SkycacheCommonDepsProvider {
-  /** Returns the {@link CompressionService} implementation. */
-  CompressionService getCompressionService();
-
   String getSerializedFrontierProfile();
 
   /** Returns the destination for file invalidation data when uploading. */
