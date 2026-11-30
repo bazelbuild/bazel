@@ -1916,6 +1916,8 @@ class RemoteRepoContentsCacheTest(
     # First fetch: not cached
     _, _, stderr = self.RunBazel(['build', target])
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    # The symlinks replanted before uploading the repo must still resolve.
+    assert_symlinks_reproduced()
 
     # After expunging: the repo is a remote cache hit and is not fully
     # materialized, but the no-cache action still runs locally and must be able
