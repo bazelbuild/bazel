@@ -67,17 +67,6 @@ rules_rust.patch(
         # TODO: Remove once https://github.com/bazelbuild/bazel/pull/30789 is
         # merged and included in `.bazelversion`.
         "//third_party:rules_rs_0.2.4_path_mapping.patch",
-        # Compiles Windows Rust proc-macros for MSVC (matching MSVC-hosted
-        # rustc.exe) while Windows host/exec builds use MinGW/gnullvm.
-        # TODO: Remove once Windows host builds use MSVC ABI
-        # (https://github.com/bazelbuild/bazel/pull/32811) or rules_rs supports
-        # a windows-gnullvm exec toolchain.
-        "//third_party:rules_rs_0.2.4_proc_macro_platform.patch",
-        # Declares `lib*.dll.a` instead of `*.dll.lib` as the Windows GNU/gnullvm
-        # cdylib import library output to match rustc's `--out-implib=`.
-        # TODO: Remove once rules_rs picks up a rules_rust fix or Windows builds
-        # switch to the MSVC ABI (https://github.com/bazelbuild/bazel/pull/32811).
-        "//third_party:rules_rs_0.2.4_cdylib_windows_gnu_implib.patch",
     ],
     strip = 1,
 )
@@ -90,6 +79,16 @@ rust = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchain
 rust.toolchain(
     name = "rs",
     edition = "2024",
+    # Match .bazelrc's static MSVC CRT (/MT) flags so rustc links against
+    # libcmt.lib instead of msvcrt.lib on Windows MSVC targets.
+    extra_exec_rustc_flags = {
+        "aarch64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
+        "x86_64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
+    },
+    extra_rustc_flags = {
+        "aarch64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
+        "x86_64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
+    },
     version = "1.100.0",
 )
 use_repo(rust, "rs")
@@ -127,14 +126,39 @@ single_version_override(
     module_name = "abseil-cpp",
     patch_strip = 1,
     patches = [
-        # Makes abseil link its Windows system libraries (dbghelp, bcrypt) with
-        # -l<lib> when it is built with MinGW clang.
-        # TODO: Remove once abseil is updated to a release that includes
-        # https://github.com/abseil/abseil-cpp/commit/583556e932.
-        "//third_party:abseil-cpp-mingw-clang.patch",
         # Fixes the build with --features=use_header_modules.
         "//third_party:abseil-cpp-randen-header-modules.patch",
     ],
+)
+
+# Use GAS syntax assembly files under clang-cl, because hermetic-llvm's
+# clang-cl cannot assemble MASM .asm files.
+# TODO: Remove once llvm is updated to a version that includes
+# https://github.com/hermeticbuild/hermetic-llvm/pull/980.
+single_version_override(
+    module_name = "blake3",
+    patch_strip = 1,
+    patches = ["//third_party:blake3-clang-cl-asm.patch"],
+)
+
+# Add clang-cl to WABT_CXXOPTS select() and detect _MSC_VER before __clang__.
+# TODO: Remove once wabt is updated to 1.0.37.bcr.2
+# (https://github.com/bazelbuild/bazel-central-registry/pull/12129).
+single_version_override(
+    module_name = "wabt",
+    patch_strip = 1,
+    patches = ["//third_party:wabt-clang-cl.patch"],
+)
+
+# Defer the MSVC license check error to execution time so analysis-only targets
+# on Linux/macOS (e.g. //:bazel-distfile.zip) do not fail when the EULA env var
+# is unset.
+# TODO: Remove once windows_support includes
+# https://github.com/hermeticbuild/windows_support/pull/25.
+single_version_override(
+    module_name = "windows_support",
+    patch_strip = 1,
+    patches = ["//third_party:windows_support_0.4.1_lazy_msvc_eula.patch"],
 )
 
 # Drops the -pthread copt of re2, which changes a language option and thus
@@ -167,13 +191,18 @@ single_version_override(
     version = "2.2.0",
 )
 
-# TODO: Remove once upstream rules_rs defers host cargo errors on non-Tier-1
-# host architectures during module extension evaluation.
 single_version_override(
     module_name = "rules_rs",
     patch_strip = 1,
     patches = [
+        # TODO: Remove once upstream rules_rs defers host cargo errors on
+        # non-Tier-1 host architectures during module extension evaluation.
         "//third_party:rules_rs_0.2.4_host_cargo.patch",
+        # Use bundled rust-lld on Windows MSVC so rustc does not pass link.exe
+        # flags to clang-cl.
+        # TODO: Remove once llvm fixes
+        # https://github.com/hermeticbuild/hermetic-llvm/issues/910.
+        "//third_party:rules_rs_0.2.4_windows_msvc.patch",
     ],
     version = "0.2.4",
 )
@@ -212,9 +241,9 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//third_party:protobuf.patch",
-        # Fixes the build of a protobuf tool with MinGW clang.
-        # TODO: Remove once protobuf is updated to a version with this fix.
-        "//third_party:protobuf-mingw-setmode.patch",
+        # Avoid LLVM 23 AArch64 Windows SEH backend crash on upb's inline asm
+        # in upb/wire/internal/encoder.c (encode_longvarint).
+        "//third_party:protobuf-upb-win-arm64.patch",
     ],
     version = "36.2",
 )
@@ -500,14 +529,12 @@ use_repo(
     "remotejdk27_win_toolchain_config_repo",
 )
 
-# `local_config_cc` is required by `--extra_toolchains=@local_config_cc//:cc-toolchain-arm64_windows`
-# and the Windows MSVC proc-macro C++ toolchains (`//:windows_*_msvc_cc_toolchain`).
 # `local_config_cc_toolchains` is required only to build the Turbine native
 # image and bootstrap Rust toolchain with MSVC on Windows, see
 # //src/java_tools/buildjar/java/com/google/devtools/build/java/turbine:native_image.bzl
 # and //src/test/shell/bazel:bootstrap_rust_toolchain.bzl.
 cc_configure = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
-use_repo(cc_configure, "local_config_cc", "local_config_cc_toolchains")
+use_repo(cc_configure, "local_config_cc_toolchains")
 
 # The hermetic macOS SDK used by the LLVM toolchains only ships a minimal set
 # of frameworks by default. Bazel's native code additionally needs CoreServices
@@ -640,7 +667,6 @@ crate.from_cargo(
         "aarch64-pc-windows-msvc",
         "aarch64-unknown-linux-gnu",
         "x86_64-apple-darwin",
-        "x86_64-pc-windows-gnullvm",
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu",
     ],
