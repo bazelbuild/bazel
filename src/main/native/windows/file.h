@@ -114,7 +114,6 @@ struct CreateSymlinkResult {
   enum {
     kSuccess = 0,
     kError = 1,
-    kTargetIsDirectory = 2,
   };
 };
 
@@ -176,13 +175,14 @@ int CreateJunction(const wstring& junction_name, const wstring& junction_target,
                    wstring* error);
 
 // Creates a symlink at `symlink_name`, pointing to `symlink_target`.
+// A relative `symlink_target` is stored as is.
 // Returns CreateSymlinkResult::kSuccess if could create the symlink.
-// If the target is a directory, this function will return
-// CreateSymlinkResult::kTargetIsDirectory since a junction is preferred
-// instead. When the function returns CreateSymlinkResult::kError and `error`
-// is non-null then `error` receives an error message.
+// The caller must set `is_directory` to the target's type, or its expected type
+// if the target does not exist yet. When the function returns
+// CreateSymlinkResult::kError and `error` is non-null then `error` receives an
+// error message.
 int CreateSymlink(const wstring& symlink_name, const wstring& symlink_target,
-                  wstring* error);
+                  bool is_directory, wstring* error);
 
 // Reads the symlink or junction into 'result'.
 // Returns a value from 'ReadSymlinkOrJunctionResult'.

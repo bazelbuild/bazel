@@ -89,6 +89,8 @@ public class WindowsFileSystem extends JavaIoFileSystem {
     FileStatus stat = statIfFound(targetPath, /* followSymlinks= */ true);
     boolean existingFile = stat != null && stat.isFile();
     boolean existingDirectory = stat != null && stat.isDirectory();
+    // Prefer the existing target's type over the hint for dangling links.
+    boolean directory = existingDirectory || (!existingFile && type == SymlinkTargetType.DIRECTORY);
 
     try {
       Path link = getNioPath(linkPath);
@@ -97,11 +99,8 @@ public class WindowsFileSystem extends JavaIoFileSystem {
       if (!createSymbolicLinks && existingFile) {
         // If symlinks aren't enabled and the target is an existing file, fall back to a copy.
         Files.copy(target, link);
-      } else if (createSymbolicLinks
-          && (existingFile || (!existingDirectory && type != SymlinkTargetType.DIRECTORY))) {
-        // If symlinks are enabled and the target is not an existing or future directory, create a
-        // symlink.
-        WindowsFileOperations.createSymlink(link.toString(), target.toString());
+      } else if (createSymbolicLinks && !directory) {
+        WindowsFileOperations.createSymlink(link.toString(), target.toString(), directory);
       } else {
         // Otherwise, create a junction.
         WindowsFileOperations.createJunction(link.toString(), target.toString());
