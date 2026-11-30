@@ -592,20 +592,19 @@ public final class JavaHeaderCompileAction extends SpawnAction {
           ruleContext
               .getConfiguration()
               .modifiedExecutionInfo(executionInfo.buildKeepingLast(), mnemonic);
+      ActionOwner actionOwner =
+          ruleContext.useAutoExecGroups()
+              ? ruleContext.getActionOwner(execGroup)
+              : ruleContext.getActionOwner();
       boolean separateSpawnOutputDepsProto =
           JavaCompileAction.hasSeparateSpawnOutputDepsProto(
-              ruleContext.getConfiguration(), mnemonic, effectiveExecutionInfo);
+              ruleContext.getConfiguration(), mnemonic, actionOwner, effectiveExecutionInfo);
       commandLine.addFormattedExecPath(
           "--output_deps",
           separateSpawnOutputDepsProto
               ? JavaCompileAction.SEPARATE_SPAWN_OUTPUT_DEPS_PROTO_FORMAT
               : "%s",
           outputDepsProto);
-
-      ActionOwner actionOwner =
-          ruleContext.useAutoExecGroups()
-              ? ruleContext.getActionOwner(execGroup)
-              : ruleContext.getActionOwner();
 
       if (useDirectClasspath) {
         NestedSet<Artifact> classpath;

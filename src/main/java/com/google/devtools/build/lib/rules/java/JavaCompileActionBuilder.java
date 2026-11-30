@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
+import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.analysis.RuleContext;
@@ -154,15 +155,17 @@ public final class JavaCompileActionBuilder {
             .getActionEnvironment()
             .withAdditionalFixedVariables(utf8Environment);
 
+    ActionOwner owner = ruleContext.getActionOwner(execGroup);
     boolean separateSpawnOutputDepsProto =
         JavaCompileAction.hasSeparateSpawnOutputDepsProto(
             ruleContext.getConfiguration(),
             MNEMONIC,
+            owner,
             ruleContext.getConfiguration().modifiedExecutionInfo(executionInfo, MNEMONIC));
     return new JavaCompileAction(
         /* mnemonic= */ MNEMONIC,
         /* insertDependencies= */ false,
-        /* owner= */ ruleContext.getActionOwner(execGroup),
+        /* owner= */ owner,
         /* tools= */ tools,
         /* progressMessage= */ new JavaCompileProgressMessage(
             /* output= */ outputs.output(),

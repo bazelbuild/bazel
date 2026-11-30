@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.rules.java;
 
 import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.rules.java.JavaCompileActionTestHelper.getDirectJars;
 import static com.google.devtools.build.lib.rules.java.JavaCompileActionTestHelper.getJavacArguments;
 import static org.junit.Assert.assertThrows;
@@ -371,45 +372,86 @@ public final class JavaCompileActionBuilderTest extends BuildViewTestCase {
   }
 
   @Test
-  public void createJvmCompileAction_addsOutputDepsProtoFlag() throws Exception {
-    scratch.file("bazel_internal/test_rules/BUILD");
+  public void outputDepsProto_withPathMappingDisabledByExecProperties_writtenBySpawn()
+      throws Exception {
+    useConfiguration("--java_header_compilation=true", "--experimental_output_paths=strip");
     scratch.file(
-        "bazel_internal/test_rules/rule.bzl",
+        "java/com/google/test/BUILD",
         """
-        internal_common = java_common.internal_DO_NOT_USE()
-        def _my_rule_impl(ctx):
-            output = ctx.actions.declare_file(ctx.label.name + ".jar")
-            jdeps = ctx.actions.declare_file(ctx.label.name + ".jdeps")
-            args = ctx.actions.args()
-            args.add("--output", output)
-            internal_common.create_jvm_compile_action(
-                ctx,
-                outputs = [output, jdeps],
-                mandatory_inputs = depset(),
-                transitive_inputs = depset(),
-                direct_jars = depset(),
-                executable = "/bin/compiler",
-                arguments = [args],
-                mnemonic = "MyCompile",
-                progress_message = "Compiling",
-                execution_requirements = {"supports-path-mapping": "1"},
-                toolchain = None,
-                output_deps_proto = jdeps,
-                output_deps_proto_flag = "--deps",
-                dependency_artifacts = depset(),
-            )
-            return [DefaultInfo(files = depset([output]))]
-
-        my_rule = rule(
-            implementation = _my_rule_impl,
-            fragments = ["java"],
+        load("@rules_java//java:defs.bzl", "java_library")
+        java_library(
+            name = "a",
+            srcs = ["A.java"],
+            deps = [":b"],
+            exec_properties = {"local": "1"},
+        )
+        java_library(
+            name = "b",
+            srcs = ["b.java"],
+            exec_properties = {"local": "1"},
         )
         """);
+    var compileAction =
+        (JavaCompileAction) getGeneratingActionForLabel("//java/com/google/test:liba.jar");
+    var turbineAction = getTurbineAction(compileAction);
+
+    // Javac and Turbine support path mapping, but the "local" exec property disables it.
+    assertThat(compileAction.getExecutionInfo()).containsKey("local");
+    assertThat(getJavacArguments(compileAction))
+        .containsAtLeast(
+            "--output_deps_proto", getOutputDepsProto(compileAction).getExecPathString())
+        .inOrder();
+    assertThat(turbineAction.getExecutionInfo()).containsKey("local");
+    assertThat(paramFileArgsForAction(turbineAction))
+        .containsAtLeast("--output_deps", getOutputDepsProto(turbineAction).getExecPathString())
+        .inOrder();
+  }
+
+  @Test
+  public void mayModifySpawnOutputsAfterExecution_onlyWithReducedClasspathFallback()
+      throws Exception {
+    scratch.file(
+        "java/com/google/test/BUILD",
+        """
+        load("@rules_java//java:defs.bzl", "java_library")
+        java_library(
+            name = "a",
+            srcs = ["A.java"],
+            deps = [":b"],
+        )
+        java_library(
+            name = "b",
+            srcs = ["b.java"],
+        )
+        """);
+
+    useConfiguration("--experimental_java_classpath=bazel");
+    assertThat(
+            getGeneratingActionForLabel("//java/com/google/test:liba.jar")
+                .mayModifySpawnOutputsAfterExecution())
+        .isTrue();
+
+    for (String classpathMode : ImmutableList.of("bazel_no_fallback", "javabuilder", "off")) {
+      useConfiguration("--experimental_java_classpath=" + classpathMode);
+      assertWithMessage(classpathMode)
+          .that(
+              getGeneratingActionForLabel("//java/com/google/test:liba.jar")
+                  .mayModifySpawnOutputsAfterExecution())
+          .isFalse();
+    }
+  }
+
+  @Test
+  public void createJvmCompileAction_addsOutputDepsProtoFlag() throws Exception {
+    writeJvmCompileRule();
     scratch.file(
         "java/com/google/test/BUILD",
         """
         load("//bazel_internal/test_rules:rule.bzl", "my_rule")
-        my_rule(name = "a")
+        my_rule(
+            name = "a",
+            execution_requirements = {"supports-path-mapping": "1"},
+        )
         """);
 
     var compileAction =
@@ -437,6 +479,75 @@ public final class JavaCompileActionBuilderTest extends BuildViewTestCase {
             "--deps",
             pathMapper.getMappedExecPathString(getOutputDepsProto(compileAction)) + ".unstripped")
         .inOrder();
+  }
+
+  @Test
+  public void createJvmCompileAction_pathMappingEnabledByExecProperties() throws Exception {
+    writeJvmCompileRule();
+    scratch.file(
+        "java/com/google/test/BUILD",
+        """
+        load("//bazel_internal/test_rules:rule.bzl", "my_rule")
+        my_rule(
+            name = "a",
+            exec_properties = {"supports-path-mapping": "1"},
+        )
+        """);
+
+    useConfiguration("--experimental_output_paths=strip");
+    var compileAction =
+        (JavaCompileAction)
+            getGeneratingAction(
+                getBinArtifact("a.jar", getConfiguredTarget("//java/com/google/test:a")));
+    var pathMapper =
+        PathMappers.create(
+            compileAction,
+            PathMappers.getOutputPathsMode(targetConfig),
+            /* isStarlarkAction= */ false,
+            /* inputMetadataProvider= */ null);
+    assertThat(pathMapper.isNoop()).isFalse();
+    assertThat(compileAction.getCommandLines().allArguments(pathMapper))
+        .containsAtLeast(
+            "--deps",
+            pathMapper.getMappedExecPathString(getOutputDepsProto(compileAction)) + ".unstripped")
+        .inOrder();
+  }
+
+  private void writeJvmCompileRule() throws Exception {
+    scratch.file("bazel_internal/test_rules/BUILD");
+    scratch.file(
+        "bazel_internal/test_rules/rule.bzl",
+        """
+        internal_common = java_common.internal_DO_NOT_USE()
+        def _my_rule_impl(ctx):
+            output = ctx.actions.declare_file(ctx.label.name + ".jar")
+            jdeps = ctx.actions.declare_file(ctx.label.name + ".jdeps")
+            args = ctx.actions.args()
+            args.add("--output", output)
+            internal_common.create_jvm_compile_action(
+                ctx,
+                outputs = [output, jdeps],
+                mandatory_inputs = depset(),
+                transitive_inputs = depset(),
+                direct_jars = depset(),
+                executable = "/bin/compiler",
+                arguments = [args],
+                mnemonic = "MyCompile",
+                progress_message = "Compiling",
+                execution_requirements = ctx.attr.execution_requirements,
+                toolchain = None,
+                output_deps_proto = jdeps,
+                output_deps_proto_flag = "--deps",
+                dependency_artifacts = depset(),
+            )
+            return [DefaultInfo(files = depset([output]))]
+
+        my_rule = rule(
+            implementation = _my_rule_impl,
+            attrs = {"execution_requirements": attr.string_dict()},
+            fragments = ["java"],
+        )
+        """);
   }
 
   private static Artifact getOutputDepsProto(Action action) {

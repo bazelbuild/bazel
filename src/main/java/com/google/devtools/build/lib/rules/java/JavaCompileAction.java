@@ -865,7 +865,7 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
   public boolean mayModifySpawnOutputsAfterExecution() {
     // Falling back to the full classpath with --experimental_java_classpath=bazel overwrites the
     // outputs of the reduced classpath spawn.
-    return true;
+    return classpathMode == JavaClasspathMode.BAZEL;
   }
 
   @Override
@@ -882,24 +882,34 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
         ? null
         : getSpawnOutputDepsProto(
             outputDepsProto,
-            hasSeparateSpawnOutputDepsProto(configuration, getMnemonic(), executionInfo));
+            hasSeparateSpawnOutputDepsProto(
+                configuration, getMnemonic(), getOwner(), executionInfo));
   }
 
   /**
    * Returns whether the spawn of a Java compilation action writes its .jdeps output to a separate
    * file, from which the action writes the declared output with original paths restored.
    *
+   * @param owner the owner of the action, whose exec properties are part of the action's execution
+   *     info
    * @param executionInfo the execution info after applying {@code --modify_execution_info}
    */
   static boolean hasSeparateSpawnOutputDepsProto(
-      BuildConfigurationValue configuration, String mnemonic, Map<String, String> executionInfo) {
+      BuildConfigurationValue configuration,
+      String mnemonic,
+      ActionOwner owner,
+      ImmutableMap<String, String> executionInfo) {
     // Header jars built with root-relative paths result in root-relative paths in the .jdeps files
     // of all actions that consume them.
     return configuration
             .getFragment(JavaConfiguration.class)
             .experimentalTurbineOutputRootRelativePath()
         || PathMappers.getEffectiveOutputPathsMode(
-                PathMappers.getOutputPathsMode(configuration), mnemonic, executionInfo)
+                PathMappers.getOutputPathsMode(configuration),
+                mnemonic,
+                // Must agree with the execution info seen by PathMappers#create, which includes
+                // the exec properties (see ActionAnalysisMetadata#getExecutionInfo).
+                mergeMaps(owner.getExecProperties(), executionInfo))
             != CoreOptions.OutputPathsMode.OFF;
   }
 
