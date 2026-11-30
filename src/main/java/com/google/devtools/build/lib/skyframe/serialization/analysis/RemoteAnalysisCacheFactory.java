@@ -14,7 +14,6 @@
 
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
-import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Strings.nullToEmpty;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.util.concurrent.Futures.getDone;
@@ -37,7 +36,6 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.FragmentOptions;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeFutures;
 import com.google.devtools.build.lib.events.Event;
@@ -91,7 +89,7 @@ public final class RemoteAnalysisCacheFactory {
     if (options == null
         || !env.getCommand().buildPhase().executes()
         || options.getMode() == RemoteAnalysisCacheMode.OFF) {
-      RemoteAnalysisCacheDeps disabledDeps = RemoteAnalysisCacheDeps.createDisabled();
+      SkycacheDeps disabledDeps = SkycacheDeps.createDisabled();
       return new AnalysisDeps(
           RemoteAnalysisCacheManager.createDisabled(), disabledDeps, disabledDeps);
     }
@@ -173,11 +171,6 @@ public final class RemoteAnalysisCacheFactory {
 
     // Create various objects we need
 
-    var compressionService =
-        checkNotNull(
-            env.getRuntime().getBlazeService(CompressionService.class),
-            "expected CompressionService to be available");
-
     RemoteAnalysisCachingServicesSupplier servicesSupplier =
         env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
     try {
@@ -220,14 +213,13 @@ public final class RemoteAnalysisCacheFactory {
     // Create the return values
 
     var deps =
-        new RemoteAnalysisCacheDeps(
+        new SkycacheDeps(
             env.getReporter(),
             options.getMode(),
             options.getAnalysisCacheBailOnMissingFingerprint(),
             servicesSupplier,
             env.getRemoteAnalysisCachingEventListener(),
             objectCodecs,
-            compressionService,
             frontierNodeVersion,
             options.getSerializedFrontierProfile(),
             options.getSkycacheAnalysisOnly(),
@@ -245,7 +237,6 @@ public final class RemoteAnalysisCacheFactory {
             frontierNodeVersion,
             untrimmedConfigurationChecksum,
             objectCodecs,
-            compressionService,
             deps.getFingerprintValueServiceFuture(),
             servicesSupplier.getAnalysisCacheClient(),
             env.getRemoteAnalysisCachingEventListener(),
@@ -278,8 +269,8 @@ public final class RemoteAnalysisCacheFactory {
                         + " specified). Falling back to local evaluation."));
         return new AnalysisDeps(
             RemoteAnalysisCacheManager.createDisabled(),
-            RemoteAnalysisCacheDeps.createDisabled(),
-            RemoteAnalysisCacheDeps.createDisabled());
+            SkycacheDeps.createDisabled(),
+            SkycacheDeps.createDisabled());
       }
     } else if (!options.getMode().serializesValues()) {
       throw new IllegalStateException("Unknown RemoteAnalysisCacheMode: " + options.getMode());
@@ -352,7 +343,6 @@ public final class RemoteAnalysisCacheFactory {
       FrontierNodeVersion frontierNodeVersion,
       String untrimmedConfigurationChecksum,
       ListenableFuture<? extends ObjectCodecs> objectCodecs,
-      CompressionService compressionService,
       ListenableFuture<? extends FingerprintValueService> fingerprintValueService,
       ListenableFuture<? extends RemoteAnalysisCacheClient> analysisCacheClient,
       RemoteAnalysisCachingEventListener eventListener,
@@ -366,7 +356,6 @@ public final class RemoteAnalysisCacheFactory {
             new AnalysisCacheInvalidator(
                 getDone(analysisCacheClient),
                 getDone(objectCodecs),
-                compressionService,
                 getDone(fingerprintValueService),
                 frontierNodeVersion,
                 clientId,

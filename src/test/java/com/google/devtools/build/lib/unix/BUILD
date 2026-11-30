@@ -23,6 +23,7 @@ java_library(
         "no_windows",
     ],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/unix:native_posix_files",
         "//src/main/java/com/google/devtools/build/lib/unix:procmeminfo_parser",
@@ -38,7 +39,6 @@ java_library(
         "//third_party/java/guava:concurrent",
         "//third_party/java/guava:testing",
         "//third_party/java/junit",
-        "//third_party/java/mockito",
         "//third_party/java/testparameterinjector",
         "//third_party/java/truth",
     ],

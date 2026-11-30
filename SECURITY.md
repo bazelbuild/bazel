@@ -1,5 +1,9 @@
 # Security Policy
 
+## Threat Model
+
+See [THREAT_MODEL.md](THREAT_MODEL.md).
+
 ## Reporting a Vulnerability
 
 Please use https://g.co/vulnz to report security vulnerabilities.

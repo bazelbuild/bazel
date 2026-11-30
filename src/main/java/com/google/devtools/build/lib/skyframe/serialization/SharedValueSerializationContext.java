@@ -27,7 +27,6 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.bugreport.BugReporter;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.QuiescingFuture;
 import com.google.devtools.build.lib.concurrent.QuiescingFutureTask;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses.WriteStatusBuilder;
@@ -102,7 +101,6 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
   /** Size of serialized shared value after which we will compress the node. */
   public static final int COMPRESSION_THRESHOLD_IN_BYTES = 1024;
 
-  protected final CompressionService compressionService;
 
   final FingerprintValueService fingerprintValueService;
 
@@ -127,12 +125,10 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
   static SharedValueSerializationContext createForTesting(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService) {
     return create(
         codecRegistry,
         dependencies,
-        compressionService,
         fingerprintValueService,
         /* profileCollector= */ null);
   }
@@ -140,10 +136,8 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
   private SharedValueSerializationContext(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService) {
     super(codecRegistry, dependencies);
-    this.compressionService = compressionService;
     this.fingerprintValueService = fingerprintValueService;
   }
 
@@ -158,7 +152,6 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
   static SerializationResult<ByteString> serializeToResult(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       @Nullable Object subject)
       throws SerializationException {
@@ -167,7 +160,6 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
             create(
                 codecRegistry,
                 dependencies,
-                compressionService,
                 fingerprintValueService,
                 /* profileCollector= */ null),
             subject);
@@ -178,7 +170,6 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
   static AsyncSerializationTask serializeToResultAsync(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       @Nullable Object subject,
       @Nullable ProfileCollector profileCollector) {
@@ -186,7 +177,6 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
         create(
             codecRegistry,
             dependencies,
-            compressionService,
             fingerprintValueService,
             profileCollector),
         subject);
@@ -324,7 +314,7 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
       int uncompressedLength = childBytes.length;
       ChunkedValueSerialization.ChunkingResult chunkingResult =
           ChunkedValueSerialization.maybeCompressAndChunk(
-              childBytes, compressionService, fingerprintValueService, childWriteStatuses::add);
+              childBytes, fingerprintValueService, childWriteStatuses::add);
       childBytes = chunkingResult.serializedBytes();
       int childBytesCount = chunkingResult.bytesToUpload();
       if (childRecorder != null && childBytesCount != uncompressedLength) {
@@ -444,7 +434,7 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
       int uncompressedLength = childBytes.length;
       ChunkedValueSerialization.ChunkingResult chunkingResult =
           ChunkedValueSerialization.maybeCompressAndChunk(
-              childBytes, compressionService, fingerprintValueService, childWriteStatuses::add);
+              childBytes, fingerprintValueService, childWriteStatuses::add);
       byte[] maybeCompressedBytes = chunkingResult.serializedBytes();
       int childBytesCount = chunkingResult.bytesToUpload();
       if (childRecorder != null && childBytesCount != uncompressedLength) {
@@ -722,18 +712,13 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
   private static SharedValueSerializationContext create(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       @Nullable ProfileCollector profileCollector) {
     return profileCollector == null
         ? new SharedValueSerializationContextImpl(
-            codecRegistry, dependencies, compressionService, fingerprintValueService)
+            codecRegistry, dependencies, fingerprintValueService)
         : new SharedValueSerializationProfilingContext(
-            codecRegistry,
-            dependencies,
-            compressionService,
-            fingerprintValueService,
-            profileCollector);
+            codecRegistry, dependencies, fingerprintValueService, profileCollector);
   }
 
   private static final class SharedValueSerializationContextImpl
@@ -741,15 +726,14 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
     private SharedValueSerializationContextImpl(
         ObjectCodecRegistry codecRegistry,
         ImmutableClassToInstanceMap<Object> dependencies,
-        CompressionService compressionService,
         FingerprintValueService fingerprintValueService) {
-      super(codecRegistry, dependencies, compressionService, fingerprintValueService);
+      super(codecRegistry, dependencies, fingerprintValueService);
     }
 
     @Override
     public SharedValueSerializationContext getFreshContext() {
       return new SharedValueSerializationContextImpl(
-          getCodecRegistry(), getDependencies(), compressionService, fingerprintValueService);
+          getCodecRegistry(), getDependencies(), fingerprintValueService);
     }
 
     @Override
@@ -766,10 +750,9 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
     private SharedValueSerializationProfilingContext(
         ObjectCodecRegistry codecRegistry,
         ImmutableClassToInstanceMap<Object> dependencies,
-        CompressionService compressionService,
         FingerprintValueService fingerprintValueService,
         ProfileCollector profileCollector) {
-      super(codecRegistry, dependencies, compressionService, fingerprintValueService);
+      super(codecRegistry, dependencies, fingerprintValueService);
       this.profileRecorder = new ProfileRecorder(profileCollector);
     }
 
@@ -778,7 +761,6 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
       return new SharedValueSerializationProfilingContext(
           getCodecRegistry(),
           getDependencies(),
-          compressionService,
           fingerprintValueService,
           profileRecorder.getProfileCollector());
     }

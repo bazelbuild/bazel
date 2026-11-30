@@ -39,8 +39,6 @@ import com.google.common.util.concurrent.AbstractFuture;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.bugreport.BugReporter;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.DeserializationContext;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
@@ -84,7 +82,6 @@ import org.mockito.ArgumentCaptor;
 @RunWith(JUnit4.class)
 public final class NestedSetCodecTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   @Test
   public void testAutoCodecedCodec() throws Exception {
@@ -127,13 +124,9 @@ public final class NestedSetCodecTest {
 
     ObjectCodecs serializer = createCodecs(createStore(fingerprintValueStore));
     ByteString serializedBase =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, base)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, base).getObject();
     ByteString serializedTop =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, top)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, top).getObject();
 
     // When deserializing top, we should perform 2 reads, one for each array in [[a, b], c].
     // Deliberately recreates the store to avoid getting a cached value.
@@ -175,9 +168,7 @@ public final class NestedSetCodecTest {
 
     NestedSet<?> serialized = NestedSetBuilder.create(Order.STABLE_ORDER, "a", "b");
     ByteString result =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, serialized)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, serialized).getObject();
     Object deserialized = deserializer.deserializeMemoized(result);
 
     assertThat(deserialized).isInstanceOf(NestedSet.class);
@@ -207,8 +198,7 @@ public final class NestedSetCodecTest {
 
     NestedSet<?> serialized = NestedSetBuilder.create(Order.STABLE_ORDER, "a", "b");
     SerializationResult<ByteString> result =
-        codecs.serializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, serialized);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, serialized);
     Future<?> futureToBlockWritesOn = result.getFutureToBlockWritesOn();
     Exception thrown = assertThrows(ExecutionException.class, futureToBlockWritesOn::get);
     assertThat(thrown).hasCauseThat().isSameInstanceAs(e);
@@ -237,12 +227,9 @@ public final class NestedSetCodecTest {
 
     NestedSet<?> serialized = NestedSetBuilder.create(Order.STABLE_ORDER, "a", "b");
     ByteString result =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, serialized)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, serialized).getObject();
     Object deserialized =
-        deserializer.deserializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, result);
+        deserializer.deserializeMemoizedAndBlocking(fingerprintValueService, result);
 
     assertThat(deserialized).isInstanceOf(NestedSet.class);
     Exception thrown = assertThrows(RuntimeException.class, ((NestedSet<?>) deserialized)::toList);
@@ -276,8 +263,7 @@ public final class NestedSetCodecTest {
             NestedSetBuilder.create(Order.STABLE_ORDER, "c", "d"));
 
     SerializationResult<ByteString> result =
-        objectCodecs.serializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, nestedNestedSet);
+        objectCodecs.serializeMemoizedAndBlocking(fingerprintValueService, nestedNestedSet);
     outerWrite.markSuccess();
     assertThat(result.getFutureToBlockWritesOn().isDone()).isFalse();
     innerWrite.markSuccess();
@@ -315,11 +301,9 @@ public final class NestedSetCodecTest {
             NestedSetBuilder.create(Order.STABLE_ORDER, "e", "f"));
 
     SerializationResult<ByteString> result1 =
-        objectCodecs.serializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, nestedNestedSet1);
+        objectCodecs.serializeMemoizedAndBlocking(fingerprintValueService, nestedNestedSet1);
     SerializationResult<ByteString> result2 =
-        objectCodecs.serializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, nestedNestedSet2);
+        objectCodecs.serializeMemoizedAndBlocking(fingerprintValueService, nestedNestedSet2);
     outerWrite.markSuccess();
     assertThat(result1.getFutureToBlockWritesOn().isDone()).isFalse();
     assertThat(result2.getFutureToBlockWritesOn().isDone()).isFalse();
@@ -369,8 +353,7 @@ public final class NestedSetCodecTest {
         nestedSetStore
             .computeFingerprintAndStore(
                 (Object[]) set.getChildren(),
-                objectCodecs.getSharedValueSerializationContextForTesting(
-                    COMPRESSION_SERVICE, fingerprintValueService))
+                objectCodecs.getSharedValueSerializationContextForTesting(fingerprintValueService))
             .fingerprint();
     verify(nestedSetFingerprintValueStore, times(3)).put(fingerprintCaptor.capture(), any());
     doReturn(subset1Future)
@@ -387,7 +370,7 @@ public final class NestedSetCodecTest {
             nestedSetStore.getContentsAndDeserialize(
                 fingerprint,
                 objectCodecs.getSharedValueDeserializationContextForTesting(
-                    COMPRESSION_SERVICE, fingerprintValueService));
+                    fingerprintValueService));
     // At this point, we expect deserializationFuture to be waiting on both of the underlying
     // fetches, which should have both been started.
     assertThat(deserializationFuture.isDone()).isFalse();
@@ -459,7 +442,6 @@ public final class NestedSetCodecTest {
     SerializationContext serializationContext =
         new ObjectCodecs()
             .getSharedValueSerializationContextForTesting(
-                COMPRESSION_SERVICE,
                 FingerprintValueService.createForTesting(fingerprintValueStore));
     Object[] contents = {"contents"};
     // NestedSet serialization of a `contents` Object[] performs the following steps in sequence.
@@ -509,7 +491,7 @@ public final class NestedSetCodecTest {
     SerializationContext serializationContext =
         createCodecs(store)
             .getSharedValueSerializationContextForTesting(
-                COMPRESSION_SERVICE, FingerprintValueService.createForTesting());
+                FingerprintValueService.createForTesting());
 
     var bottomReadFuture = new SettableWriteStatus();
     var middleReadFuture = new SettableWriteStatus();
@@ -614,24 +596,18 @@ public final class NestedSetCodecTest {
         codecs.withDependencyOverridesForTesting(
             ImmutableClassToInstanceMap.of(Color.class, Color.RED));
     ByteString redSerialized =
-        redCodecs
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, redStuff)
-            .getObject();
+        redCodecs.serializeMemoizedAndBlocking(fingerprintValueService, redStuff).getObject();
     ObjectCodecs blueCodecs =
         codecs.withDependencyOverridesForTesting(
             ImmutableClassToInstanceMap.of(Color.class, Color.BLUE));
     ByteString blueSerialized =
-        blueCodecs
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, blueStuff)
-            .getObject();
+        blueCodecs.serializeMemoizedAndBlocking(fingerprintValueService, blueStuff).getObject();
     assertThat(redSerialized).isEqualTo(blueSerialized);
 
     Object redDeserialized =
-        redCodecs.deserializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, redSerialized);
+        redCodecs.deserializeMemoizedAndBlocking(fingerprintValueService, redSerialized);
     Object blueDeserialized =
-        blueCodecs.deserializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, blueSerialized);
+        blueCodecs.deserializeMemoizedAndBlocking(fingerprintValueService, blueSerialized);
     assertThat(redDeserialized).isSameInstanceAs(redStuff);
     assertThat(blueDeserialized).isSameInstanceAs(blueStuff);
 
@@ -640,8 +616,7 @@ public final class NestedSetCodecTest {
         codecs.withDependencyOverridesForTesting(
             ImmutableClassToInstanceMap.of(Color.class, Color.GREEN));
     Object greenDeserialized =
-        greenCodecs.deserializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, redSerialized);
+        greenCodecs.deserializeMemoizedAndBlocking(fingerprintValueService, redSerialized);
     assertThat(greenDeserialized).isInstanceOf(NestedSet.class);
     assertThat(((NestedSet<?>) greenDeserialized).toList())
         .isEqualTo(Lists.transform(stuff, thing -> ColorfulThing.of(thing, Color.GREEN)));
@@ -671,9 +646,7 @@ public final class NestedSetCodecTest {
         FingerprintValueService.createForTesting(fingerprintValueStore);
     ObjectCodecs serializer = createCodecs(createStore(fingerprintValueStore));
     ByteString serializedBase =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, base)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, base).getObject();
 
     Object deserialized = deserializer.deserializeMemoized(serializedBase);
     assertThat(deserialized).isInstanceOf(NestedSet.class);
@@ -720,10 +693,7 @@ public final class NestedSetCodecTest {
     // EqualsWrapper(materializedSet) has children = Object[], hashCode = targetHashCode.
     FingerprintValueService fingerprintValueService = FingerprintValueService.createForTesting();
     ByteString serializedBytes =
-        codecs
-            .serializeMemoizedAndBlocking(
-                COMPRESSION_SERVICE, fingerprintValueService, materializedSet)
-            .getObject();
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, materializedSet).getObject();
 
     // 2. Deserialize. This will call intern(order, depth, mockFuture).
     // It creates A = NestedSet.withFuture(mockFuture).
@@ -741,8 +711,7 @@ public final class NestedSetCodecTest {
     // (Object[] vs cancelled future).
     // We expect this to not throw CancellationException and return false (unequal).
     Object deserialized =
-        codecs.deserializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, serializedBytes);
+        codecs.deserializeMemoizedAndBlocking(fingerprintValueService, serializedBytes);
 
     // It should not be the same instance as materializedSet because the future was cancelled (so
     // they are not equal).
@@ -775,9 +744,7 @@ public final class NestedSetCodecTest {
         FingerprintValueService.createForTesting(fingerprintValueStore);
     ObjectCodecs serializer = createCodecs(createStore(fingerprintValueStore));
     ByteString serialized =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, set)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, set).getObject();
 
     ObjectCodecs deserializer = createCodecs(createStore(fingerprintValueStore));
     NestedSet<?> deserializedSet = (NestedSet<?>) deserializer.deserializeMemoized(serialized);
@@ -822,13 +789,9 @@ public final class NestedSetCodecTest {
 
     ObjectCodecs serializer = createCodecs(createStore(fingerprintValueStore));
     ByteString serializedClean =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, cleanParent)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, cleanParent).getObject();
     ByteString serializedDup =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, dupParent)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, dupParent).getObject();
     assertThat(serializedDup).isEqualTo(serializedClean);
 
     // Deserializing from storage in a fresh store yields the deduplicated array and identical list.
@@ -862,8 +825,7 @@ public final class NestedSetCodecTest {
     NestedSetStore store = createStore(fingerprintValueStore);
     ObjectCodecs serializer = createCodecs(store);
     SerializationContext serializationContext =
-        serializer.getSharedValueSerializationContextForTesting(
-            COMPRESSION_SERVICE, fingerprintValueService);
+        serializer.getSharedValueSerializationContextForTesting(fingerprintValueService);
 
     PutOperation childPut =
         store.computeFingerprintAndStore((Object[]) childFresh.getChildren(), serializationContext);
@@ -883,18 +845,14 @@ public final class NestedSetCodecTest {
     Object cachedContents =
         store.getContentsAndDeserialize(
             childPut.fingerprint(),
-            serializer.getSharedValueDeserializationContextForTesting(
-                COMPRESSION_SERVICE, fingerprintValueService));
+            serializer.getSharedValueDeserializationContextForTesting(fingerprintValueService));
     assertThat(cachedContents).isInstanceOf(Object[].class);
     assertThat((Object[]) cachedContents).asList().containsExactly("a", "b").inOrder();
 
     // Round-tripping through a fresh store yields a valid NestedSet whose array has length >= 2
     // and can safely be nested inside another NestedSetBuilder.
     ByteString serializedParent =
-        serializer
-            .serializeMemoizedAndBlocking(
-                COMPRESSION_SERVICE, fingerprintValueService, dupOnlyParent)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, dupOnlyParent).getObject();
     ObjectCodecs deserializer = createCodecs(createStore(fingerprintValueStore));
     @SuppressWarnings("unchecked") // Serialized as NestedSet<String> above.
     NestedSet<String> deserializedParent =
@@ -931,9 +889,7 @@ public final class NestedSetCodecTest {
 
       ObjectCodecs serializer = createCodecs(createStore(fingerprintValueStore));
       ByteString serialized =
-          serializer
-              .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, parent)
-              .getObject();
+          serializer.serializeMemoizedAndBlocking(fingerprintValueService, parent).getObject();
 
       ObjectCodecs deserializer = createCodecs(createStore(fingerprintValueStore));
       @SuppressWarnings("unchecked") // Serialized as NestedSet<String> above.
@@ -952,9 +908,7 @@ public final class NestedSetCodecTest {
       throws Exception {
     ObjectCodecs serializer = createCodecs(createStore(fingerprintValueStore));
     ByteString serialized =
-        serializer
-            .serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, set)
-            .getObject();
+        serializer.serializeMemoizedAndBlocking(fingerprintValueService, set).getObject();
     ObjectCodecs deserializer = createCodecs(createStore(fingerprintValueStore));
     return (NestedSet<T>) deserializer.deserializeMemoized(serialized);
   }

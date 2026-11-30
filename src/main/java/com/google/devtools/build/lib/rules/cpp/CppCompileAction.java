@@ -205,8 +205,8 @@ public class CppCompileAction extends AbstractAction
 
   /**
    * Used modules that are not transitively used through other topLevelModules. This field can be
-   * written and read concurrently, please use {@link #getTopLevelModules} and {@link
-   * #setTopLevelModules} for accessing it.
+   * written and read concurrently, please use {@link #getTopLevelModules}, {@link
+   * #setTopLevelModules}, and {@link #setTopLevelModulesIfNull} for accessing it.
    *
    * <p>We choose synchronized methods over {@code AtomicReference} to avoid the memory overhead.
    */
@@ -573,6 +573,12 @@ public class CppCompileAction extends AbstractAction
 
   private synchronized void setTopLevelModules(NestedSet<Artifact> value) {
     this.topLevelModules = value;
+  }
+
+  private synchronized void setTopLevelModulesIfNull(NestedSet<Artifact> value) {
+    if (this.topLevelModules == null) {
+      this.topLevelModules = value;
+    }
   }
 
   private synchronized NestedSet<Artifact> getTopLevelModules() {
@@ -2030,8 +2036,9 @@ public class CppCompileAction extends AbstractAction
       if (requiredModules == null) {
         return null;
       }
-      // Update state used when forming the command line.
-      setTopLevelModules(requiredModules.topLevel());
+      // Update the state that shadowing actions use to form their command line (getArguments()),
+      // unless discoverInputs() has already populated topLevelModules for this compile action.
+      setTopLevelModulesIfNull(requiredModules.topLevel());
 
       // Note that we do not update discoveredModules here even though it would allow to avoid
       // waste by sharing work with action execution (see discoverInputs).

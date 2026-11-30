@@ -40,8 +40,6 @@ import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.InvalidationLookupMetrics;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.concurrent.safeexecutor.RejectionHandlingRunnable;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
@@ -80,7 +78,6 @@ import org.mockito.junit.MockitoRule;
 @RunWith(TestParameterInjector.class)
 public final class AnalysisCacheInvalidatorTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
   private static final String UNTRIMMED_CHECKSUM = "untrimmed_checksum";
 
   @Rule public final MockitoRule mocks = MockitoJUnit.rule();
@@ -100,7 +97,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -124,7 +120,7 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey key = new TrivialKey("hit_key");
     PackedFingerprint fingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, key, frontierNodeVersion);
+            fingerprintService, objectCodecs, key, frontierNodeVersion);
 
     // Simulate a cache hit by returning a non-empty response.
     when(mockAnalysisCacheClient.lookup(fingerprint.toBytes()))
@@ -137,7 +133,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -161,7 +156,7 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey key = new TrivialKey("miss_key");
     PackedFingerprint fingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, key, frontierNodeVersion);
+            fingerprintService, objectCodecs, key, frontierNodeVersion);
 
     // Simulate a cache miss by returning an empty response.
     when(mockAnalysisCacheClient.lookup(fingerprint.toBytes()))
@@ -173,7 +168,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -199,10 +193,10 @@ public final class AnalysisCacheInvalidatorTest {
 
     PackedFingerprint hitFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, hitKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, hitKey, frontierNodeVersion);
     PackedFingerprint missFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, missKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, missKey, frontierNodeVersion);
 
     // Simulate a cache hit _and_ miss for looking up multiple keys.
     when(mockAnalysisCacheClient.lookup(hitFingerprint.toBytes()))
@@ -219,7 +213,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -265,7 +258,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             currentVersion,
             baseClientId,
@@ -312,7 +304,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             currentVersion,
             baseClientId,
@@ -376,7 +367,7 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey key = new TrivialKey("key");
     PackedFingerprint packedFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, key, frontierNodeVersion);
+            fingerprintService, objectCodecs, key, frontierNodeVersion);
     when(mockAnalysisCacheClient.lookup(packedFingerprint.toBytes()))
         .thenReturn(
             immediateFuture(
@@ -386,7 +377,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             testCase.currentClientId,
@@ -413,7 +403,7 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey key = new TrivialKey("timeout_key");
     PackedFingerprint fingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, key, frontierNodeVersion);
+            fingerprintService, objectCodecs, key, frontierNodeVersion);
 
     SettableFuture<LookupResult> neverCompletes = SettableFuture.create();
     when(mockAnalysisCacheClient.lookup(fingerprint.toBytes())).thenReturn(neverCompletes);
@@ -422,7 +412,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -456,10 +445,10 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey key2 = new TrivialKey("hit_key2");
     PackedFingerprint fp1 =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, key1, frontierNodeVersion);
+            fingerprintService, objectCodecs, key1, frontierNodeVersion);
     PackedFingerprint fp2 =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, key2, frontierNodeVersion);
+            fingerprintService, objectCodecs, key2, frontierNodeVersion);
 
     when(mockAnalysisCacheClient.lookup(fp1.toBytes()))
         .thenReturn(
@@ -476,7 +465,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             frontierNodeVersion,
             baseClientId,
@@ -506,10 +494,10 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey missKey = new TrivialKey("miss_key_metrics");
     PackedFingerprint hitFp =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, hitKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, hitKey, frontierNodeVersion);
     PackedFingerprint missFp =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, missKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, missKey, frontierNodeVersion);
 
     when(mockAnalysisCacheClient.lookup(hitFp.toBytes()))
         .thenReturn(
@@ -525,7 +513,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             frontierNodeVersion,
             baseClientId,
@@ -555,10 +542,10 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey key2 = new TrivialKey("miss_key2");
     PackedFingerprint fp1 =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, key1, frontierNodeVersion);
+            fingerprintService, objectCodecs, key1, frontierNodeVersion);
     PackedFingerprint fp2 =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, key2, frontierNodeVersion);
+            fingerprintService, objectCodecs, key2, frontierNodeVersion);
 
     when(mockAnalysisCacheClient.lookup(fp1.toBytes()))
         .thenReturn(
@@ -573,7 +560,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             frontierNodeVersion,
             baseClientId,
@@ -604,10 +590,10 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey pendingKey = new TrivialKey("pending_key");
     PackedFingerprint errorFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, errorKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, errorKey, frontierNodeVersion);
     PackedFingerprint pendingFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, pendingKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, pendingKey, frontierNodeVersion);
 
     SettableFuture<LookupResult> pendingLookupFuture = SettableFuture.create();
     when(mockAnalysisCacheClient.lookup(errorFingerprint.toBytes()))
@@ -619,7 +605,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -653,7 +638,7 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey pendingKey = new TrivialKey("interrupted_key");
     PackedFingerprint pendingFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, pendingKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, pendingKey, frontierNodeVersion);
 
     SettableFuture<LookupResult> pendingLookupFuture = SettableFuture.create();
     when(mockAnalysisCacheClient.lookup(pendingFingerprint.toBytes()))
@@ -667,7 +652,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -697,7 +681,7 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey rejectedKey = new TrivialKey("rejected_batch_key");
     PackedFingerprint pendingFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, pendingKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, pendingKey, frontierNodeVersion);
 
     SettableFuture<LookupResult> pendingLookupFuture = SettableFuture.create();
     when(mockAnalysisCacheClient.lookup(pendingFingerprint.toBytes()))
@@ -722,7 +706,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -758,10 +741,9 @@ public final class AnalysisCacheInvalidatorTest {
     TrivialKey throwingKey = new TrivialKey("throwing_key");
     PackedFingerprint pendingFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, pendingKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, pendingKey, frontierNodeVersion);
     PackedFingerprint throwingFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE,
             fingerprintService,
             objectCodecs,
             throwingKey,
@@ -777,7 +759,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -844,7 +825,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -888,7 +868,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -921,10 +900,10 @@ public final class AnalysisCacheInvalidatorTest {
 
     PackedFingerprint hitFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, hitKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, hitKey, frontierNodeVersion);
     PackedFingerprint missFingerprint =
         FingerprintValueService.computeFingerprint(
-            COMPRESSION_SERVICE, fingerprintService, objectCodecs, missKey, frontierNodeVersion);
+            fingerprintService, objectCodecs, missKey, frontierNodeVersion);
 
     when(mockAnalysisCacheClient.lookup(hitFingerprint.toBytes()))
         .thenReturn(
@@ -940,7 +919,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,
@@ -965,7 +943,6 @@ public final class AnalysisCacheInvalidatorTest {
         new AnalysisCacheInvalidator(
             mockAnalysisCacheClient,
             objectCodecs,
-            COMPRESSION_SERVICE,
             fingerprintService,
             /* currentVersion= */ frontierNodeVersion,
             baseClientId,

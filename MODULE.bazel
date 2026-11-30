@@ -58,14 +58,37 @@ cc_compatibility_proxy = use_extension("@rules_cc//cc:extensions.bzl", "compatib
 use_repo(cc_compatibility_proxy, "cc_compatibility_proxy")
 
 rules_rust = use_extension("@rules_rs//rs:rules_rust.bzl", "rules_rust")
+rules_rust.patch(
+    patches = [
+        # rules_rust advertises `supports-path-mapping` on Rust linking actions
+        # and relies on https://github.com/bazelbuild/bazel/pull/30789 for
+        # `cc_common` path mapping; without it, `@llvm`'s generated runtime
+        # linker paths stay unstripped under `--experimental_output_paths=strip`.
+        # TODO: Remove once https://github.com/bazelbuild/bazel/pull/30789 is
+        # merged and included in `.bazelversion`.
+        "//third_party:rules_rs_0.2.4_path_mapping.patch",
+    ],
+    strip = 1,
+)
 use_repo(rules_rust, "rules_rust")
 
 rust = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+
 # Keep the repo name short so generated sysroot `.rlib` paths stay under Windows's
 # 260-character MAX_PATH limit (with output-dir overrides in .bazelrc).
 rust.toolchain(
     name = "rs",
     edition = "2024",
+    # Match .bazelrc's static MSVC CRT (/MT) flags so rustc links against
+    # libcmt.lib instead of msvcrt.lib on Windows MSVC targets.
+    extra_exec_rustc_flags = {
+        "aarch64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
+        "x86_64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
+    },
+    extra_rustc_flags = {
+        "aarch64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
+        "x86_64-pc-windows-msvc": ["-Ctarget-feature=+crt-static"],
+    },
     version = "1.100.0",
 )
 use_repo(rust, "rs")
@@ -103,14 +126,30 @@ single_version_override(
     module_name = "abseil-cpp",
     patch_strip = 1,
     patches = [
-        # Makes abseil link its Windows system libraries (dbghelp, bcrypt) with
-        # -l<lib> when it is built with MinGW clang.
-        # TODO: Remove once abseil is updated to a release that includes
-        # https://github.com/abseil/abseil-cpp/commit/583556e932.
-        "//third_party:abseil-cpp-mingw-clang.patch",
         # Fixes the build with --features=use_header_modules.
         "//third_party:abseil-cpp-randen-header-modules.patch",
     ],
+)
+
+# Use GAS syntax assembly files under clang-cl, because hermetic-llvm's
+# clang-cl cannot assemble MASM .asm files.
+# TODO: Remove once llvm is updated to a version that includes
+# https://github.com/hermeticbuild/hermetic-llvm/pull/980.
+single_version_override(
+    module_name = "blake3",
+    patch_strip = 1,
+    patches = ["//third_party:blake3-clang-cl-asm.patch"],
+)
+
+# Defer the MSVC license check error to execution time so analysis-only targets
+# on Linux/macOS (e.g. //:bazel-distfile.zip) do not fail when the EULA env var
+# is unset.
+# TODO: Remove once windows_support includes
+# https://github.com/hermeticbuild/windows_support/pull/25.
+single_version_override(
+    module_name = "windows_support",
+    patch_strip = 1,
+    patches = ["//third_party:windows_support_0.4.1_lazy_msvc_eula.patch"],
 )
 
 # Drops the -pthread copt of re2, which changes a language option and thus
@@ -143,13 +182,18 @@ single_version_override(
     version = "2.2.0",
 )
 
-# TODO: Remove once upstream rules_rs defers host cargo errors on non-Tier-1
-# host architectures during module extension evaluation.
 single_version_override(
     module_name = "rules_rs",
     patch_strip = 1,
     patches = [
+        # TODO: Remove once upstream rules_rs defers host cargo errors on
+        # non-Tier-1 host architectures during module extension evaluation.
         "//third_party:rules_rs_0.2.4_host_cargo.patch",
+        # Use bundled rust-lld on Windows MSVC so rustc does not pass link.exe
+        # flags to clang-cl.
+        # TODO: Remove once llvm fixes
+        # https://github.com/hermeticbuild/hermetic-llvm/issues/910.
+        "//third_party:rules_rs_0.2.4_windows_msvc.patch",
     ],
     version = "0.2.4",
 )
@@ -188,9 +232,9 @@ single_version_override(
     patch_strip = 1,
     patches = [
         "//third_party:protobuf.patch",
-        # Fixes the build of a protobuf tool with MinGW clang.
-        # TODO: Remove once protobuf is updated to a version with this fix.
-        "//third_party:protobuf-mingw-setmode.patch",
+        # Avoid LLVM 23 AArch64 Windows SEH backend crash on upb's inline asm
+        # in upb/wire/internal/encoder.c (encode_longvarint).
+        "//third_party:protobuf-upb-win-arm64.patch",
     ],
     version = "36.2",
 )
@@ -261,8 +305,8 @@ maven.install(
         "io.netty:netty-codec-compression:4.2.19.Final",
         "io.netty:netty-codec-http:4.2.19.Final",
         "io.netty:netty-codec-http2:4.2.19.Final",
-        "io.netty:netty-common:4.2.19.Final",
         "io.netty:netty-codec-socks:4.2.19.Final",
+        "io.netty:netty-common:4.2.19.Final",
         "io.netty:netty-handler:4.2.19.Final",
         "io.netty:netty-handler-proxy:4.2.19.Final",
         "io.netty:netty-resolver:4.2.19.Final",
@@ -476,14 +520,12 @@ use_repo(
     "remotejdk27_win_toolchain_config_repo",
 )
 
-# `local_config_cc` is required only by
-# `--extra_toolchains=@local_config_cc//:cc-toolchain-arm64_windows` from .bazelrc.
 # `local_config_cc_toolchains` is required only to build the Turbine native
 # image and bootstrap Rust toolchain with MSVC on Windows, see
 # //src/java_tools/buildjar/java/com/google/devtools/build/java/turbine:native_image.bzl
 # and //src/test/shell/bazel:bootstrap_rust_toolchain.bzl.
 cc_configure = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
-use_repo(cc_configure, "local_config_cc", "local_config_cc_toolchains")
+use_repo(cc_configure, "local_config_cc_toolchains")
 
 # The hermetic macOS SDK used by the LLVM toolchains only ships a minimal set
 # of frameworks by default. Bazel's native code additionally needs CoreServices
@@ -572,7 +614,7 @@ use_repo(
 
 bazel_dep(name = "bazel_ci_rules", version = "2.1.2")
 bazel_dep(name = "rules_fuzzing", version = "0.8.0")
-bazel_dep(name = "wabt", version = "1.0.37.bcr.1")
+bazel_dep(name = "wabt", version = "1.0.37.bcr.2")
 
 rbe = use_extension("@bazel_ci_rules//:rbe_config.bzl", "rbe_config_extension")
 rbe.config(
@@ -616,7 +658,6 @@ crate.from_cargo(
         "aarch64-pc-windows-msvc",
         "aarch64-unknown-linux-gnu",
         "x86_64-apple-darwin",
-        "x86_64-pc-windows-gnullvm",
         "x86_64-pc-windows-msvc",
         "x86_64-unknown-linux-gnu",
     ],

@@ -101,6 +101,22 @@ java_test(
     ],
 )
 
+java_test(
+    name = "XcodeLocalEnvProviderTest",
+    srcs = ["XcodeLocalEnvProviderTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/exec:bin_tools",
+        "//src/main/java/com/google/devtools/build/lib/exec/local",
+        "//src/main/java/com/google/devtools/build/lib/shell",
+        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs/inmemoryfs",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
 test_suite(
     name = "ExecLocalTests",
     tests = [
@@ -108,5 +124,6 @@ test_suite(
         ":LocalSpawnRunnerTest",
         ":PosixLocalEnvProviderTest",
         ":WindowsLocalEnvProviderTest",
+        ":XcodeLocalEnvProviderTest",
     ],
 )

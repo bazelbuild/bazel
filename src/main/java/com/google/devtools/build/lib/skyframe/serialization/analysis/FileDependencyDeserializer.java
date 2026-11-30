@@ -26,12 +26,13 @@ import static com.google.protobuf.ExtensionRegistry.getEmptyRegistry;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import com.google.common.base.Function;
 import com.google.common.base.Functions;
 import com.google.common.util.concurrent.AsyncFunction;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.QuiescingFuture;
 import com.google.devtools.build.lib.concurrent.SettableFutureKeyedValue;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
@@ -93,7 +94,6 @@ final class FileDependencyDeserializer {
   static final FileDependencies ROOT_FILE = FileDependencies.builder("").build();
 
   private final SafeExecutor executor;
-  private final CompressionService compressionService;
   private final Fingerprinter fingerprinter;
 
   /**
@@ -151,10 +151,8 @@ final class FileDependencyDeserializer {
               FutureNestedDependencies.class,
               FileDependencyDeserializer.this::populateFutureNestedDependencies);
 
-  FileDependencyDeserializer(
-      SafeExecutor executor, CompressionService compressionService, Fingerprinter fingerprinter) {
+  FileDependencyDeserializer(SafeExecutor executor, Fingerprinter fingerprinter) {
     this.executor = executor;
-    this.compressionService = compressionService;
     this.fingerprinter = fingerprinter;
   }
 
@@ -603,7 +601,7 @@ final class FileDependencyDeserializer {
           ByteArrayInputStream byteArrayInputStream =
               new ByteArrayInputStream(bytes, 2, bytes.length - 2);
           try (InputStream zstdStream =
-              compressionService.newZstdInputStream(byteArrayInputStream)) {
+              new ZstdInputStreamNoFinalizer(byteArrayInputStream, RecyclingBufferPool.INSTANCE)) {
             return parseNestedNode(CodedInputStream.newInstance(zstdStream));
           }
         }

@@ -1,3 +1,23 @@
+## Release 11.0.0-pre.20261117.1 (2026-11-30)
+
+```
+Baseline: 19a00038636e68d1cf7e5da0d09fd8a3f2bbdc35
+```
+
+Important changes:
+
+  - Document that target names allow spaces, backticks, and non-ASCII
+    characters.
+  - Workspace-independent commands such as `version` work outside a
+    workspace with `--downloader_config` set.
+  - Buffered stdout/stderr is now reported to the Build Event
+    Protocol at least once per second, so BES frontends show
+    up-to-date console output while long-running actions execute.
+  - Add the `--redact_client_env` startup flag to redact additional
+    client environment variables from the server log.
+
+This release contains contributions from many people at Google, as well as Armando Montanez, Chuck Grindel, David Zbarsky, Dmitry Spikhalsky, Fabian Meumertzheim, Fabian Meumertzheim, Tamir Duberstein.
+
 ## Release 11.0.0-pre.20261114.1 (2026-11-19)
 
 ```

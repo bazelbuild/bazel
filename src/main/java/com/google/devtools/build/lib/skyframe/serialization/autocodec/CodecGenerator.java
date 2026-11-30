@@ -13,15 +13,20 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.Initializers.initializeCodecClassBuilder;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.Initializers.initializeSerializeMethodBuilder;
+import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.getClassLineage;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.getErasure;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodec;
+import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
+import java.lang.invoke.MethodHandles;
 import java.util.List;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.ExecutableElement;
@@ -30,6 +35,9 @@ import javax.lang.model.element.TypeElement;
 /** Defines an abstract strategy for generating {@link ObjectCodec} implementations. */
 // TODO(b/297857068): migrate other types to this class.
 abstract class CodecGenerator {
+  /** Prefix for static-initializer variables holding {@link MethodHandles.Lookup} instances. */
+  static final String LOOKUP_NAME = "lookup";
+
   final ProcessingEnvironment env;
 
   CodecGenerator(ProcessingEnvironment env) {
@@ -47,25 +55,33 @@ abstract class CodecGenerator {
     performAdditionalCodecInitialization(
         classBuilder, encodedType, instantiator, annotation, fieldGenerators);
 
-    MethodSpec.Builder constructor = initializeConstructor(encodedType, fieldGenerators);
+    ImmutableSet<Integer> classLevelsNeedingLookups =
+        fieldGenerators.stream()
+            .filter(g -> g.getGetterName() == null)
+            .map(FieldGenerator::getHierarchyLevel)
+            .collect(toImmutableSet());
+    CodeBlock.Builder staticInitializer = CodeBlock.builder();
+    if (!classLevelsNeedingLookups.isEmpty()) {
+      initializeStaticInitializer(staticInitializer, encodedType, classLevelsNeedingLookups);
+    }
     MethodSpec.Builder serialize = initializeSerializeMethodBuilder(encodedType, annotation, env);
     MethodSpec.Builder deserialize = initializeDeserializeMethod(encodedTypeName);
 
     for (FieldGenerator generator : fieldGenerators) {
-      generator.generateHandleMember(classBuilder, constructor);
-      generator.generateAdditionalMemberVariables(classBuilder);
-      generator.generateConstructorCode(constructor);
+      generator.generateStaticHandles(classBuilder, staticInitializer);
+      generator.generateAuxiliaryStaticMembers(classBuilder, staticInitializer);
       generator.generateSerializeCode(serialize);
       generator.generateDeserializeCode(deserialize);
     }
 
-    addImplementationToEndOfMethods(constructor, deserialize, fieldGenerators);
+    if (!classLevelsNeedingLookups.isEmpty()) {
+      finishStaticInitializer(staticInitializer);
+      classBuilder.addStaticBlock(staticInitializer.build());
+    }
 
-    return classBuilder
-        .addMethod(constructor.build())
-        .addMethod(serialize.build())
-        .addMethod(deserialize.build())
-        .build();
+    finishDeserializeMethod(deserialize, fieldGenerators);
+
+    return classBuilder.addMethod(serialize.build()).addMethod(deserialize.build()).build();
   }
 
   /** Creates {@link FieldGenerator} instances that generate code for serialized fields. */
@@ -84,32 +100,47 @@ abstract class CodecGenerator {
       AutoCodecAnnotation annotation,
       List<? extends FieldGenerator> fieldGenerators);
 
-  abstract void generateConstructorPreamble(
-      TypeElement encodedType,
-      ImmutableList<FieldGenerator> fieldGenerators,
-      MethodSpec.Builder constructor);
-
   /** Initializes the method that performs deserialization work. */
   abstract MethodSpec.Builder initializeDeserializeMethod(TypeName typeName);
 
-  /** Adds field-independent code at the end of methods after per-field code is added. */
-  abstract void addImplementationToEndOfMethods(
-      MethodSpec.Builder constructor,
-      MethodSpec.Builder deserialize,
-      ImmutableList<FieldGenerator> fieldGenerators);
+  /**
+   * Adds field-independent code at the end of the deserialization method after per-field code is
+   * added.
+   */
+  abstract void finishDeserializeMethod(
+      MethodSpec.Builder deserialize, ImmutableList<FieldGenerator> fieldGenerators);
 
-  /** Initializes the (mostly) field-independent parts of the constructor. */
-  private final MethodSpec.Builder initializeConstructor(
-      TypeElement encodedType, ImmutableList<FieldGenerator> fieldGenerators) {
-    MethodSpec.Builder constructor = MethodSpec.constructorBuilder();
-    generateConstructorPreamble(encodedType, fieldGenerators, constructor);
-
-    if (fieldGenerators.stream().anyMatch(g -> g.getGetterName() == null)) {
-      // If there are any fields not retrieved by getters, the per-field section of the constructor
-      // will perform reflective operations to obtain handles to the variables. These are enclosed
-      // in a common try-catch block.
-      constructor.beginControlFlow("try");
+  /** Initializes the (mostly) field-independent parts of the static initializer. */
+  private void initializeStaticInitializer(
+      CodeBlock.Builder staticInitializer,
+      TypeElement encodedType,
+      ImmutableSet<Integer> classLevelsNeedingLookups) {
+    // The per-field section of the static initializer performs reflective operations to obtain
+    // handles to the variables. These are enclosed in a common try-catch block.
+    staticInitializer.beginControlFlow("try");
+    // Adds static-initializer-scoped MethodHandles.Lookup variables named `LOOKUP_NAME<N>`, where
+    // <N> is the hierarchy level of the lookup, for each hierarchy level accessed via VarHandle.
+    ImmutableList<TypeElement> lineage = getClassLineage(encodedType, env);
+    for (int level : classLevelsNeedingLookups) {
+      staticInitializer.addStatement(
+          "$T $L = $T.privateLookupIn($T.class, $T.lookup())",
+          MethodHandles.Lookup.class,
+          LOOKUP_NAME + level,
+          MethodHandles.class,
+          getErasure(lineage.get(level), env),
+          MethodHandles.class);
     }
-    return constructor;
+  }
+
+  /** Closes the common try-catch block opened by {@link #initializeStaticInitializer}. */
+  private static void finishStaticInitializer(CodeBlock.Builder staticInitializer) {
+    // There are fields not retrieved by getters. The per-field section of the static initializer
+    // performs reflective operations to obtain handles to the variables. These are enclosed in a
+    // common try-catch block.
+    staticInitializer
+        .nextControlFlow(
+            "catch ($T|$T e)", NoSuchFieldException.class, IllegalAccessException.class)
+        .addStatement("throw new $T(e)", AssertionError.class)
+        .endControlFlow();
   }
 }

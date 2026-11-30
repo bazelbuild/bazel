@@ -27,7 +27,6 @@ import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.bazel.rules.BazelRulesModule;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.lib.testutil.Scratch;
@@ -85,7 +84,6 @@ public class BlazeWorkspaceTest {
             .setFileSystem(scratch.getFileSystem())
             .setServerDirectories(serverDirectories)
             .setClock(clock)
-            .addBlazeService(new CompressionServiceImpl())
             .addBlazeModule(new BazelRulesModule())
             .setEventBusExceptionHandler(exceptionHandler)
             .setStartupOptionsProvider(

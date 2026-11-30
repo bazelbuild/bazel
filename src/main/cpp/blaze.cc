@@ -565,10 +565,6 @@ static void StartServerAndConnect(
 }
 
 static bool IsVolatileArg(const string &arg) {
-  // TODO(ccalvarin) when --batch is gone and the startup_options field in the
-  // gRPC message is always set, there is no reason for client options that are
-  // not used at server startup to be part of the startup command line. The
-  // server command line difference logic can be simplified then.
   static const std::set<string> volatile_startup_options = {
       "--option_sources=", "--max_idle_secs=", "--connect_timeout_secs=",
       "--local_startup_timeout_secs=", "--client_debug=", "--preemptible=",

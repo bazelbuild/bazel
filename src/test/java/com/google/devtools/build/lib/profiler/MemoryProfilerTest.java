@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.profiler;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -23,7 +24,10 @@ import static org.mockito.Mockito.when;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.profiler.MemoryProfiler.MemoryProfileStableHeapParameters;
 import com.google.devtools.build.lib.profiler.MemoryProfiler.Sleeper;
+import com.google.devtools.build.lib.skymetal.SkymetalMemory;
+import com.google.devtools.build.lib.skymetal.TrackingAllocatorTestUtils;
 import com.google.devtools.common.options.OptionsParsingException;
+import java.io.ByteArrayOutputStream;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
 import java.time.Duration;
@@ -214,6 +218,54 @@ public class MemoryProfilerTest {
     profiler.start(ByteStreams.nullOutputStream());
     profiler.markPhase(ProfilePhase.FINISH);
     assertThat(awaitCalled.get()).isFalse();
+  }
+
+  @Test
+  public void markPhase_recordsRustHeapPerPhaseAndAtFinish() throws Exception {
+    MemoryProfiler profiler = MemoryProfiler.instance();
+    profiler.setStableMemoryParameters(
+        new MemoryProfileStableHeapParameters.Converter().convert("1,10"), FILLER_PATTERN);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    profiler.start(out);
+
+    long baseline = SkymetalMemory.getUsedBytes();
+    try (var initAlloc = TrackingAllocatorTestUtils.allocate(32_768)) {
+      profiler.markPhase(ProfilePhase.ANALYZE);
+      assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(0L);
+
+      long expectedAfterInit = baseline + initAlloc.size();
+      try (var finishAlloc = TrackingAllocatorTestUtils.allocate(65_536)) {
+        profiler.markPhase(ProfilePhase.FINISH);
+
+        long expectedAtFinish = expectedAfterInit + finishAlloc.size();
+        assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(expectedAtFinish);
+        assertThat(out.toString(UTF_8).lines().toList())
+            .containsAtLeast(
+                ProfilePhase.INIT.description + ":rust-heap:used:" + expectedAfterInit,
+                ProfilePhase.ANALYZE.description + ":rust-heap:used:" + expectedAtFinish)
+            .inOrder();
+      }
+    }
+
+    profiler.stop();
+    assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(0L);
+  }
+
+  @Test
+  public void start_resetsRustHeapUsedMemoryAtFinish() throws Exception {
+    MemoryProfiler profiler = MemoryProfiler.instance();
+    profiler.setStableMemoryParameters(
+        new MemoryProfileStableHeapParameters.Converter().convert("1,10"), FILLER_PATTERN);
+    profiler.start(ByteStreams.nullOutputStream());
+
+    long baseline = SkymetalMemory.getUsedBytes();
+    try (var alloc = TrackingAllocatorTestUtils.allocate(65_536)) {
+      profiler.markPhase(ProfilePhase.FINISH);
+      assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(baseline + alloc.size());
+    }
+
+    profiler.start(ByteStreams.nullOutputStream());
+    assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(0L);
   }
 
   private static class RecordingSleeper implements Sleeper {

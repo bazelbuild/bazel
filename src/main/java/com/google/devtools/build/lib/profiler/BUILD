@@ -17,7 +17,6 @@ java_library(
         "LocalResourceUsageCollectors.java",
     ],
     deps = [
-        ":counter_series_task_impl",
         ":network_metrics_collector",
         ":profiler",
         "//src/main/java/com/google/devtools/build/lib/actions",
@@ -51,6 +50,7 @@ java_library(
     deps = [
         ":profiler",
         "//src/main/java/com/google/devtools/build/lib/bugreport",
+        "//src/main/java/com/google/devtools/build/lib/skymetal:skymetal_memory",
         "//src/main/java/com/google/devtools/build/lib/util:heap_offset_helper",
         "//src/main/java/com/google/devtools/build/lib/util:pair",
         "//src/main/java/com/google/devtools/common/options",
@@ -60,75 +60,35 @@ java_library(
     ],
 )
 
-# Profiler interface and helper classes. Available in both the SC and the LC.
 java_library(
     name = "profiler",
     srcs = [
         "AsyncProfiler.java",
         "CounterSeriesCollector.java",
         "CounterSeriesTask.java",
-        "ProfilePhase.java",
-        "Profiler.java",
-        "ProfilerTask.java",
-        "SilentCloseable.java",
-        "SlimProfileConfiguration.java",
-        "SlowTask.java",
-        "StatRecorder.java",
-        "TimeSeries.java",
-        "TraceProfilerService.java",
-    ],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/clock",
-        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_service",
-        "//src/main/java/com/google/devtools/common/options",
-        "//third_party/java/error_prone:annotations",
-        "//third_party/java/guava:concurrent",
-        "//third_party/java/jsr305_annotations",
-    ],
-)
-
-java_library(
-    name = "counter_series_task_impl",
-    srcs = ["CounterSeriesTaskImpl.java"],
-    deps = [
-        ":profiler",
-        "//third_party/java/jsr305_annotations",
-    ],
-)
-
-java_library(
-    name = "slow_task_impl",
-    srcs = ["SlowTaskImpl.java"],
-    deps = [
-        ":profiler",
-    ],
-)
-
-# SC only
-java_library(
-    name = "profiler_impl",
-    srcs = [
         "CounterSeriesTraceData.java",
         "JsonTraceFileWriter.java",
         "MetricData.java",
         "PredicateBasedStatRecorder.java",
+        "ProfilePhase.java",
+        "Profiler.java",
+        "ProfilerTask.java",
         "ResourceCollector.java",
+        "SilentCloseable.java",
         "SingleStatRecorder.java",
+        "SlimProfileConfiguration.java",
+        "SlowTask.java",
+        "StatRecorder.java",
         "TaskData.java",
         "ThreadMetadata.java",
-        "TimeSeriesImpl.java",
+        "TimeSeries.java",
         "TraceData.java",
-        "TraceProfilerServiceImpl.java",
     ],
     deps = [
-        ":counter_series_task_impl",
-        ":profiler",
-        ":slow_task_impl",
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_version_info",
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/collect:extrema",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
-        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_service",
         "//src/main/java/com/google/devtools/common/options",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/gson",

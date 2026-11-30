@@ -265,7 +265,6 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
               + " repeated. Adds to Bazel's built-in heuristic for credential-like names.")
   public abstract List<String> getRedactClientEnv();
 
-  @Deprecated
   @Option(
       name = "batch",
       defaultValue = "false",
@@ -274,12 +273,14 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
         OptionEffectTag.LOSES_INCREMENTAL_STATE,
         OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION
       },
-      metadataTags = {OptionMetadataTag.DEPRECATED},
       help =
-          "If set, Bazel will be run as just a client process without a server, instead of in "
-              + "the standard client/server mode. This is deprecated and will be removed, please "
-              + "prefer shutting down the server explicitly if you wish to avoid lingering "
-              + "servers.")
+          "If set, Bazel runs as a single-command process rather than starting or reusing a"
+              + " persistent background server, and shuts down any running server in the same"
+              + " output base first. Useful for single-shot invocations where no background"
+              + " process may outlive the command (such as ephemeral containers). Substantially"
+              + " slower across repeated commands because JVM warmup and in-memory caches are"
+              + " discarded; prefer --nokeep_state_after_build for state isolation or"
+              + " --max_idle_secs for multi-command scripts.")
   public abstract boolean getBatch();
 
   @Option(

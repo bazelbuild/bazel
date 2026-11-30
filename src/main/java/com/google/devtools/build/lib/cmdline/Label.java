@@ -860,6 +860,11 @@ public final class Label
     }
 
     @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
+    }
+
+    @Override
     public void serialize(LeafSerializationContext context, Label obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
       context.serializeLeaf(obj.getPackageIdentifier(), packageIdentifierCodec(), codedOut);

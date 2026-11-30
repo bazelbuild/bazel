@@ -24,7 +24,6 @@ import com.google.common.eventbus.EventBus;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
@@ -52,11 +51,11 @@ import javax.annotation.Nullable;
 /**
  * Implementation of remote analysis cache functionality that is needed for reading and writing.
  *
- * <p>The parts that are needed for maintenance of Skyframe, etc. are in {@link
- * RemoteAnalysisCacheManager}.
+ * <p>This single concrete class currently backs both the reader ({@link
+ * SkycacheReaderDepsProvider}) and writer ({@link SkycacheWriterDepsProvider}) views. Build-level
+ * lifecycle coordination lives in {@link RemoteAnalysisCacheManager}.
  */
-public class RemoteAnalysisCacheDeps
-    implements SerializationDependenciesProvider, RemoteAnalysisCacheReaderDepsProvider {
+public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderDepsProvider {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   private static final long CLIENT_LOOKUP_TIMEOUT_SEC = 20L;
@@ -70,7 +69,6 @@ public class RemoteAnalysisCacheDeps
   private final boolean emitUploadedEvents;
 
   private final ListenableFuture<ObjectCodecs> objectCodecs;
-  private final CompressionService compressionService;
   @Nullable private final ListenableFuture<FingerprintValueService> fingerprintValueServiceFuture;
   private final LazyResolver<FingerprintValueService> fingerprintValueService;
   private final LazyResolver<? extends RemoteAnalysisCacheClient> analysisCacheClient;
@@ -90,18 +88,17 @@ public class RemoteAnalysisCacheDeps
   private final AtomicBoolean sawCacheHit = new AtomicBoolean();
   private final ExtendedEventHandler eventHandler;
 
-  public static RemoteAnalysisCacheDeps createDisabled() {
-    return new RemoteAnalysisCacheDeps();
+  public static SkycacheDeps createDisabled() {
+    return new SkycacheDeps();
   }
 
-  RemoteAnalysisCacheDeps(
+  SkycacheDeps(
       ExtendedEventHandler eventHandler,
       RemoteAnalysisCacheMode mode,
       boolean bailOutOnMissingFingerprint,
       RemoteAnalysisCachingServicesSupplier servicesSupplier,
       RemoteAnalysisCachingEventListener listener,
       ListenableFuture<ObjectCodecs> objectCodecs,
-      CompressionService compressionService,
       FrontierNodeVersion frontierNodeVersion,
       String serializedFrontierProfile,
       boolean skycacheAnalysisOnly,
@@ -122,8 +119,6 @@ public class RemoteAnalysisCacheDeps
     this.listener = listener;
 
     this.frontierNodeVersion = frontierNodeVersion;
-
-    this.compressionService = compressionService;
 
     this.fingerprintValueServiceFuture =
         servicesSupplier.getFingerprintValueStore() == null
@@ -150,7 +145,7 @@ public class RemoteAnalysisCacheDeps
     this.versionGetter = versionGetter;
   }
 
-  private RemoteAnalysisCacheDeps() {
+  private SkycacheDeps() {
     this.mode = RemoteAnalysisCacheMode.OFF;
     this.bailOutOnMissingFingerprint = false;
     this.skycacheAnalysisOnly = false;
@@ -160,7 +155,6 @@ public class RemoteAnalysisCacheDeps
     this.objectCodecs = null;
     this.listener = null;
     this.frontierNodeVersion = null;
-    this.compressionService = null;
     this.fingerprintValueServiceFuture = null;
     this.fingerprintValueService = new LazyResolver<>(null, "");
     this.analysisCacheClient = new LazyResolver<>(null, "");
@@ -215,13 +209,6 @@ public class RemoteAnalysisCacheDeps
     } catch (ExecutionException e) {
       throw new IllegalStateException("Failed to initialize ObjectCodecs", e);
     }
-  }
-
-  @Nullable
-  @Override
-  public CompressionService getCompressionService() {
-    checkEnabled();
-    return compressionService;
   }
 
   @Nullable
@@ -296,7 +283,6 @@ public class RemoteAnalysisCacheDeps
       if (skyValueRetriever == null) {
         skyValueRetriever =
             new SkyValueRetriever(
-                compressionService,
                 fingerprintValueService,
                 codecs,
                 frontierNodeVersion,
@@ -326,7 +312,6 @@ public class RemoteAnalysisCacheDeps
       if (skycacheUploadClient == null) {
         skycacheUploadClient =
             new SkycacheUploadClient(
-                compressionService,
                 fingerprintValueService,
                 codecs,
                 frontierNodeVersion,

@@ -75,16 +75,22 @@ function test_memory_profiling() {
     --memory_profile="$mp_dat" foo:all >/dev/null 2>"$TEST_log" ||
       { fail "Expected successful build"; return 1; }
   cat "$mp_dat" >> "$TEST_log"
-  assert_equals "8" "$(awk -F: '/Evaluate target patterns/ { print $4 }' "$mp_dat" \
+  assert_equals "9" "$(awk -F: '/Evaluate target patterns/ { print $4 }' "$mp_dat" \
     | tr -d '\r' | grep -cE '^-?[0-9]+$')" || \
       { fail "Expected successful parsing"; return 1; }
   assert_equals "1" "$(awk -F: '/Evaluate target patterns:heap:used/ { print $4 }' \
     "$mp_dat" | tr -d '\r' | grep -cE '^[0-9]+$')" || \
       { fail "Expected successful parsing"; return 1; }
-  assert_equals "8" "$(awk -F: '/Build artifacts/ { print $4 }' "$mp_dat" \
+  assert_equals "1" "$(awk -F: '/Evaluate target patterns:rust-heap:used/ { print $4 }' \
+    "$mp_dat" | tr -d '\r' | grep -cE '^[0-9]+$')" || \
+      { fail "Expected successful parsing"; return 1; }
+  assert_equals "9" "$(awk -F: '/Build artifacts/ { print $4 }' "$mp_dat" \
     | tr -d '\r' | grep -cE '^-?[0-9]+$')" || \
       { fail "Expected successful parsing"; return 1; }
   assert_equals "1" "$(awk -F: '/Build artifacts:non-heap:commited/ \
+    { print $4 }' "$mp_dat" | tr -d '\r' | grep -cE '^[0-9]+$')" || \
+      { fail "Expected successful parsing"; return 1; }
+  assert_equals "1" "$(awk -F: '/Build artifacts:rust-heap:used/ \
     { print $4 }' "$mp_dat" | tr -d '\r' | grep -cE '^[0-9]+$')" || \
       { fail "Expected successful parsing"; return 1; }
 }
@@ -97,16 +103,22 @@ function test_memory_profiling_skymeld() {
     --memory_profile="$mp_dat" foo:all >/dev/null 2>"$TEST_log" ||
       { fail "Expected successful build"; return 1; }
   cat "$mp_dat" >> "$TEST_log"
-  assert_equals "8" "$(awk -F: '/Evaluate target patterns/ { print $4 }' "$mp_dat" \
+  assert_equals "9" "$(awk -F: '/Evaluate target patterns/ { print $4 }' "$mp_dat" \
     | tr -d '\r' | grep -cE '^-?[0-9]+$')" || \
       { fail "Expected successful parsing"; return 1; }
   assert_equals "1" "$(awk -F: '/Evaluate target patterns:heap:used/ { print $4 }' \
     "$mp_dat" | tr -d '\r' | grep -cE '^[0-9]+$')" || \
       { fail "Expected successful parsing"; return 1; }
-  assert_equals "8" "$(awk -F: '/Load, analyze dependencies and build artifacts/ { print $4 }' "$mp_dat" \
+  assert_equals "1" "$(awk -F: '/Evaluate target patterns:rust-heap:used/ { print $4 }' \
+    "$mp_dat" | tr -d '\r' | grep -cE '^[0-9]+$')" || \
+      { fail "Expected successful parsing"; return 1; }
+  assert_equals "9" "$(awk -F: '/Load, analyze dependencies and build artifacts/ { print $4 }' "$mp_dat" \
     | tr -d '\r' | grep -cE '^-?[0-9]+$')" || \
       { fail "Expected successful parsing"; return 1; }
   assert_equals "1" "$(awk -F: '/Load, analyze dependencies and build artifacts:non-heap:commited/ \
+    { print $4 }' "$mp_dat" | tr -d '\r' | grep -cE '^[0-9]+$')" || \
+      { fail "Expected successful parsing"; return 1; }
+  assert_equals "1" "$(awk -F: '/Load, analyze dependencies and build artifacts:rust-heap:used/ \
     { print $4 }' "$mp_dat" | tr -d '\r' | grep -cE '^[0-9]+$')" || \
       { fail "Expected successful parsing"; return 1; }
 }

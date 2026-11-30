@@ -19,14 +19,11 @@ import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInterna
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import com.google.common.util.concurrent.Uninterruptibles;
+import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
-import com.google.devtools.build.lib.profiler.TraceProfilerService;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
@@ -44,6 +41,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.EnumSet;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
@@ -185,7 +184,7 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
   @Test
   public void testTransferToWorksWhenCallingThreadHasInterruptBitSet(
       @TestParameter boolean profiling) throws Throwable {
-    try (var m = new MaybeWithMockProfiler(profiling)) {
+    try (var m = new MaybeWithProfiler(profiling)) {
       Path src = absolutize("src");
       Path dst = absolutize("dst");
 
@@ -224,7 +223,7 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
 
   @Test
   public void testInputStreamIsFileInputStream(@TestParameter boolean profiling) throws Exception {
-    try (var m = new MaybeWithMockProfiler(profiling);
+    try (var m = new MaybeWithProfiler(profiling);
         InputStream in = xFile.getInputStream()) {
       assertThat(in).isInstanceOf(FileInputStream.class);
     }
@@ -233,29 +232,42 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
   @Test
   public void testOutputStreamIsFileOutputStream(@TestParameter boolean profiling)
       throws Exception {
-    try (var m = new MaybeWithMockProfiler(profiling);
+    try (var m = new MaybeWithProfiler(profiling);
         OutputStream out = xFile.getOutputStream()) {
       assertThat(out).isInstanceOf(FileOutputStream.class);
     }
   }
 
-  private static class MaybeWithMockProfiler implements AutoCloseable {
+  private static class MaybeWithProfiler implements AutoCloseable {
     private final boolean enabled;
 
-    MaybeWithMockProfiler(boolean enabled) {
+    MaybeWithProfiler(boolean enabled) throws IOException {
       if (enabled) {
-        TraceProfilerService mock = mock(TraceProfilerService.class);
-        when(mock.isActive()).thenReturn(true);
-        when(mock.isProfiling(any(ProfilerTask.class))).thenReturn(true);
-        Profiler.setTraceProfilerService(mock);
+        Profiler.instance()
+            .start(
+                EnumSet.allOf(ProfilerTask.class),
+                /* stream= */ null,
+                /* format= */ null,
+                /* outputBase= */ "",
+                UUID.randomUUID(),
+                /* recordAllDurations= */ false,
+                BlazeClock.instance(),
+                BlazeClock.nanoTime(),
+                /* slimProfile= */ false,
+                /* slimProfileSizeLimit= */ -1,
+                /* includePrimaryOutput= */ false,
+                /* includeTargetLabel= */ false,
+                /* includeConfiguration= */ false,
+                /* collectTaskHistograms= */ false);
       }
       this.enabled = enabled;
     }
 
     @Override
-    public void close() {
+    public void close() throws IOException {
       if (enabled) {
-        Profiler.setTraceProfilerService(null);
+        Profiler.instance().stop();
+        Profiler.instance().clear();
       }
     }
   }

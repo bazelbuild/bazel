@@ -34,7 +34,6 @@ import com.google.devtools.build.lib.actions.ActionLookupSummaryKey;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.InvalidationLookupMetrics;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.safeexecutor.RejectionHandlingRunnable;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.events.Event;
@@ -74,7 +73,6 @@ public final class AnalysisCacheInvalidator {
 
   private final RemoteAnalysisCacheClient analysisCacheClient;
   private final ObjectCodecs codecs;
-  private final CompressionService compressionService;
   private final FingerprintValueService fingerprintService;
   private final ExtendedEventHandler eventHandler;
   private final RemoteAnalysisCachingEventListener eventListener;
@@ -86,7 +84,6 @@ public final class AnalysisCacheInvalidator {
   public AnalysisCacheInvalidator(
       RemoteAnalysisCacheClient analysisCacheClient,
       ObjectCodecs objectCodecs,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       FrontierNodeVersion currentVersion,
       ClientId currentClientId,
@@ -96,7 +93,6 @@ public final class AnalysisCacheInvalidator {
       SafeExecutor executor) {
     this.analysisCacheClient = checkNotNull(analysisCacheClient, "analysisCacheClient");
     this.codecs = checkNotNull(objectCodecs, "objectCodecs");
-    this.compressionService = checkNotNull(compressionService, "compressionService");
     this.fingerprintService = checkNotNull(fingerprintValueService, "fingerprintValueService");
     this.currentVersion = checkNotNull(currentVersion, "currentVersion");
     this.currentClientId = checkNotNull(currentClientId, "currentClientId");
@@ -254,7 +250,7 @@ public final class AnalysisCacheInvalidator {
   private ListenableFuture<Optional<SkyKey>> submitInvalidationLookup(SkyKey key) {
     // 1. Serialize the key
     AsyncSerializationTask serializeKeyTask =
-        codecs.serializeMemoizedAsync(compressionService, fingerprintService, key, null);
+        codecs.serializeMemoizedAsync(fingerprintService, key, null);
     serializeKeyTask.run();
 
     // 2. Compute the fingerprint from the serialized blob

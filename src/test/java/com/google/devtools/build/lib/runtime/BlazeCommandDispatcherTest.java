@@ -149,12 +149,8 @@ public final class BlazeCommandDispatcherTest {
   @After
   public void stopProfilers() throws Exception {
     // Needs to be done because we are simulating crashes but keeping the jvm alive.
-    try {
-      Profiler.instance().stop();
-      MemoryProfiler.instance().stop();
-    } finally {
-      Profiler.setTraceProfilerService(null);
-    }
+    Profiler.instance().stop();
+    MemoryProfiler.instance().stop();
   }
 
   /** Options for {@link FooCommand}. */

@@ -59,7 +59,8 @@ class Initializers {
                     .addMember("value", "$S", "removal")
                     .build())
             .addMethod(defineGetEncodedClassMethod(encodedType, env))
-            .addMethod(defineAutoRegisterMethod(annotation));
+            .addMethod(defineAutoRegisterMethod(annotation))
+            .addMethod(defineGetSerializationLayoutMethod());
     builder.addMethod(
         defineGetMemoizationEqualityMethod(encodedType, annotation.memoizationEquality(), env));
     return builder;
@@ -109,6 +110,20 @@ class Initializers {
         .addAnnotation(Override.class)
         .returns(TypeName.BOOLEAN)
         .addStatement("return $L", annotation.autoRegister())
+        .build();
+  }
+
+  private static MethodSpec defineGetSerializationLayoutMethod() {
+    ClassName serializationLayout =
+        ClassName.get(
+            "com.google.devtools.build.lib.skyframe.serialization",
+            "ObjectCodec",
+            "SerializationLayout");
+    return MethodSpec.methodBuilder("getSerializationLayout")
+        .addModifiers(Modifier.PUBLIC)
+        .addAnnotation(Override.class)
+        .returns(serializationLayout)
+        .addStatement("return $T.AUTO_CODEC", serializationLayout)
         .build();
   }
 

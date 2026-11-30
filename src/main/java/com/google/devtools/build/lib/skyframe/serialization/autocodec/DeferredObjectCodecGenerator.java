@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_TYPE_NAME;
-import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.CONSTRUCTOR_LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.makeGetterName;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.makeSetterName;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.findRelationWithGenerics;
@@ -44,7 +43,6 @@ import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.TypeVariableName;
 import com.squareup.javapoet.WildcardTypeName;
 import java.io.IOException;
-import java.lang.invoke.MethodHandles;
 import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nullable;
@@ -121,32 +119,6 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
     }
   }
 
-  @Override
-  void generateConstructorPreamble(
-      TypeElement encodedType,
-      ImmutableList<FieldGenerator> fieldGenerators,
-      MethodSpec.Builder constructor) {
-    // Adds constructor-scoped MethodHandles.Lookup variables named `CONSTRUCTOR_LOOKUP_NAME<N>`.
-    // <N> is the hierarchy level of the lookup.
-    ImmutableList<TypeElement> lineage = getClassLineage(encodedType, env);
-    for (int i = 0; i < lineage.size(); i++) {
-      constructor.addStatement("$T $L", MethodHandles.Lookup.class, CONSTRUCTOR_LOOKUP_NAME + i);
-    }
-    constructor.beginControlFlow("try");
-    for (int i = 0; i < lineage.size(); i++) {
-      constructor.addStatement(
-          "$L = $T.privateLookupIn($T.class, $T.lookup())",
-          CONSTRUCTOR_LOOKUP_NAME + i,
-          MethodHandles.class,
-          getErasure(lineage.get(i), env),
-          MethodHandles.class);
-    }
-    constructor
-        .nextControlFlow("catch ($T e)", IllegalAccessException.class)
-        .addStatement("throw new $T(e)", IllegalStateException.class)
-        .endControlFlow();
-  }
-
   /** Initializes the {@link DeferredObjectCodec#deserializeDeferred} method. */
   @Override
   MethodSpec.Builder initializeDeserializeMethod(TypeName typeName) {
@@ -162,20 +134,8 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
   }
 
   @Override
-  void addImplementationToEndOfMethods(
-      MethodSpec.Builder constructor,
-      MethodSpec.Builder deserialize,
-      ImmutableList<FieldGenerator> fieldGenerators) {
-    if (fieldGenerators.stream().anyMatch(g -> g.getGetterName() == null)) {
-      // There are fields not retrieved by getters. The per-field section of the constructor
-      // performs reflective operations to obtain handles to the variables. These are enclosed in a
-      // common try-catch block.
-      constructor
-          .nextControlFlow(
-              "catch ($T|$T e)", NoSuchFieldException.class, IllegalAccessException.class)
-          .addStatement("throw new $T(e)", AssertionError.class)
-          .endControlFlow();
-    }
+  void finishDeserializeMethod(
+      MethodSpec.Builder deserialize, ImmutableList<FieldGenerator> unusedFieldGenerators) {
     deserialize.addStatement("return $L", BUILDER_NAME);
   }
 

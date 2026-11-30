@@ -1,5 +1,5 @@
-; Blake3MessageDigest calls these functions through java.lang.foreign, but
-; blake3.h only marks them as dllexport when building blake3 as a DLL.
+; Blake3MessageDigest calls these functions through java.lang.foreign, so they
+; must be explicitly exported from windows_jni.dll.
 EXPORTS
     blake3_hasher_init
     blake3_hasher_update
