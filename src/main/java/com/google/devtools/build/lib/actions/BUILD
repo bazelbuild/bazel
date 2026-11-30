@@ -651,6 +651,11 @@ java_library(
 java_library(
     name = "commandline_limits",
     srcs = ["CommandLineLimits.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/guava:base",
+        "//third_party/java/jsr305_annotations",
+    ],
 )
 
 java_library(
