@@ -35,7 +35,6 @@ import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
 import com.google.devtools.common.options.OptionsBase;
-import com.google.devtools.common.options.OptionsClass;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -43,8 +42,7 @@ import java.util.Map;
 /** Module which registers the strategy options for Bazel. */
 public class BazelStrategyModule extends BlazeModule {
   /** Strategy options that only exist in Bazel. */
-  @OptionsClass
-  public abstract static class Options extends OptionsBase {
+  public static class Options extends OptionsBase {
     @Option(
         name = "file_write_strategy",
         defaultValue = "local",
@@ -59,7 +57,7 @@ public class BazelStrategyModule extends BlazeModule {
                 + " --remote_download_regex. If there is no disk cache and Bazel isn't allowed to"
                 + " upload to the remote cache, the file is only kept off disk if the remote cache"
                 + " already contains its contents.")
-    public abstract String getFileWriteStrategy();
+    public String fileWriteStrategy;
 
     @Option(
         name = "template_expansion_strategy",
@@ -70,7 +68,7 @@ public class BazelStrategyModule extends BlazeModule {
             "Specifies which strategy to use for template expansion actions such as"
                 + " ctx.actions.expand_template. 'local' writes the expanded template to disk."
                 + " 'remote' keeps it off disk in the same way as --file_write_strategy=remote.")
-    public abstract String getTemplateExpansionStrategy();
+    public String templateExpansionStrategy;
   }
 
   @Override
@@ -89,8 +87,8 @@ public class BazelStrategyModule extends BlazeModule {
     registryBuilder
         .restrictTo(CppIncludeExtractionContext.class, "")
         .restrictTo(CppIncludeScanningContext.class, "")
-        .restrictTo(FileWriteActionContext.class, options.getFileWriteStrategy())
-        .restrictTo(TemplateExpansionContext.class, options.getTemplateExpansionStrategy())
+        .restrictTo(FileWriteActionContext.class, options.fileWriteStrategy)
+        .restrictTo(TemplateExpansionContext.class, options.templateExpansionStrategy)
         .restrictTo(SpawnCache.class, "");
   }
 

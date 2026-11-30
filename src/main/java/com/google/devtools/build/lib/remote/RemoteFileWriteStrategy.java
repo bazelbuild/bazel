@@ -13,7 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote;
 
-import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
+import static com.google.devtools.build.lib.remote.util.Utils.getFromFuture;
 
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.RequestMetadata;
@@ -110,7 +110,7 @@ public final class RemoteFileWriteStrategy implements FileWriteActionContext {
     }
 
     actionExecutionContext.getEventHandler().post(new RunningActionEvent(action, "remote"));
-    try (var _ = Profiler.instance().profile("RemoteFileWriteStrategy.writeOutputToFile")) {
+    try (var profile = Profiler.instance().profile("RemoteFileWriteStrategy.writeOutputToFile")) {
       Digest digest;
       try {
         digest = digestUtil.compute(deterministicWriter);

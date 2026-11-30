@@ -259,11 +259,11 @@ final class RemoteActionContextProvider {
             digestUtil,
             env.getBuildRequestId(),
             env.getCommandId().toString(),
-            remoteOptions.getRemoteCacheTtl(),
+            remoteOptions.remoteCacheTtl,
             // Remote execution uploads action inputs regardless of the setting for local results.
             /* remoteUploadEnabled= */ remoteExecutor != null
-                || remoteOptions.getRemoteUploadLocalResults(),
-            executionOptions.getVerboseFailures());
+                || remoteOptions.remoteUploadLocalResults,
+            executionOptions.verboseFailures);
 
     registryBuilder.register(FileWriteActionContext.class, remoteFileWriteStrategy, "remote");
     registryBuilder.register(FileWriteActionContext.class, localFileWriteStrategy, "local");
