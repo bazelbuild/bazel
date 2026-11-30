@@ -74,6 +74,7 @@ import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.ParamFileActionInput;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnResult;
@@ -130,6 +131,7 @@ import com.google.devtools.build.lib.vfs.OsPathPolicy;
 import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.worker.WorkerKey;
 import com.google.devtools.build.lib.worker.WorkerOptions;
@@ -1000,7 +1002,8 @@ public class RemoteExecutionService {
     }
   }
 
-  private void createSymlinks(Iterable<SymlinkMetadata> symlinks) throws IOException {
+  private void createSymlinks(Iterable<SymlinkMetadata> symlinks, SymlinkTargetTypes targetTypes)
+      throws IOException {
     for (SymlinkMetadata symlink : symlinks) {
       // Ensure the symlink is materialized inside the exec root. The local path is derived from an
       // ActionResult output symlink path via execRoot.getRelative(...), which returns an absolute
@@ -1023,16 +1026,134 @@ public class RemoteExecutionService {
       // must first delete the preexisting empty directory. Since this is rare (and in the future
       // BwoB may no longer eagerly create these directories), we don't delete the directory
       // beforehand.
+      SymlinkTargetType targetType = targetTypes.get(symlink);
       try {
-        symlink.path().createSymbolicLink(symlink.target());
+        symlink.path().createSymbolicLink(symlink.target(), targetType);
       } catch (IOException e) {
         if (!symlink.path().isDirectory(Symlinks.NOFOLLOW)) {
           throw e;
         }
         // Retry after deleting the directory.
         symlink.path().delete();
-        symlink.path().createSymbolicLink(symlink.target());
+        symlink.path().createSymbolicLink(symlink.target(), targetType);
       }
+    }
+  }
+
+  /**
+   * Determines the types of symlink targets from the outputs and inputs of an action rather than
+   * from the local file system, where the targets may not exist (yet).
+   */
+  private static final class SymlinkTargetTypes {
+    private final ActionResultMetadata metadata;
+    private final Iterable<SymlinkMetadata> allSymlinks;
+    private final Path execRoot;
+    private final InputMetadataProvider inputMetadataProvider;
+    // Only built once a symlink without a type reported by the server is encountered.
+    private Map<Path, SymlinkMetadata> symlinks;
+    private Set<Path> files;
+    private Set<Path> directories;
+
+    SymlinkTargetTypes(
+        ActionResultMetadata metadata,
+        Iterable<SymlinkMetadata> symlinks,
+        Path execRoot,
+        InputMetadataProvider inputMetadataProvider) {
+      this.metadata = metadata;
+      this.allSymlinks = symlinks;
+      this.execRoot = execRoot;
+      this.inputMetadataProvider = inputMetadataProvider;
+    }
+
+    private void maybeIndex() {
+      if (symlinks != null) {
+        return;
+      }
+      symlinks = new HashMap<>();
+      files = new HashSet<>();
+      directories = new HashSet<>();
+      for (SymlinkMetadata symlink : allSymlinks) {
+        symlinks.put(symlink.path(), symlink);
+        addParentDirectories(symlink.path());
+      }
+      for (FileMetadata file : metadata.files()) {
+        files.add(file.path());
+        addParentDirectories(file.path());
+      }
+      for (Entry<Path, DirectoryMetadata> entry : metadata.directories()) {
+        directories.add(entry.getKey());
+        addParentDirectories(entry.getKey());
+        for (FileMetadata file : entry.getValue().files()) {
+          files.add(file.path());
+          addParentDirectories(file.path());
+        }
+      }
+    }
+
+    private void addParentDirectories(Path path) {
+      for (Path dir = path.getParentDirectory();
+          dir != null && dir.startsWith(execRoot) && directories.add(dir);
+          dir = dir.getParentDirectory()) {}
+    }
+
+    SymlinkTargetType get(SymlinkMetadata symlink) {
+      if (symlink.targetType() != SymlinkTargetType.UNSPECIFIED) {
+        return symlink.targetType();
+      }
+      maybeIndex();
+      Path current = symlink.path().getParentDirectory().getRelative(symlink.target());
+      for (int i = 0; i < FileSystem.MAX_SYMLINKS; i++) {
+        if (files.contains(current)) {
+          return SymlinkTargetType.FILE;
+        }
+        if (directories.contains(current)) {
+          return SymlinkTargetType.DIRECTORY;
+        }
+        Path linkPath = current;
+        while (linkPath != null && !symlinks.containsKey(linkPath)) {
+          linkPath = linkPath.getParentDirectory();
+        }
+        if (linkPath == null) {
+          return getInputTargetType(current);
+        }
+        SymlinkMetadata link = symlinks.get(linkPath);
+        if (linkPath.equals(current) && link.targetType() != SymlinkTargetType.UNSPECIFIED) {
+          return link.targetType();
+        }
+        current =
+            linkPath
+                .getParentDirectory()
+                .getRelative(link.target())
+                .getRelative(current.relativeTo(linkPath));
+      }
+      return SymlinkTargetType.UNSPECIFIED;
+    }
+
+    private SymlinkTargetType getInputTargetType(Path path) {
+      if (!path.startsWith(execRoot)) {
+        return SymlinkTargetType.UNSPECIFIED;
+      }
+      ActionInput input = inputMetadataProvider.getInput(path.relativeTo(execRoot));
+      if (input == null) {
+        return SymlinkTargetType.UNSPECIFIED;
+      }
+      if (input.isDirectory()) {
+        return SymlinkTargetType.DIRECTORY;
+      }
+      FileArtifactValue inputMetadata;
+      try {
+        inputMetadata = inputMetadataProvider.getInputMetadata(input);
+      } catch (IOException e) {
+        return SymlinkTargetType.UNSPECIFIED;
+      }
+      if (inputMetadata == null) {
+        return SymlinkTargetType.UNSPECIFIED;
+      }
+      return switch (inputMetadata.getType()) {
+        case REGULAR_FILE -> SymlinkTargetType.FILE;
+        case DIRECTORY -> SymlinkTargetType.DIRECTORY;
+        default -> SymlinkTargetType.UNSPECIFIED;
+      };
     }
   }
 
@@ -1042,10 +1163,12 @@ public class RemoteExecutionService {
     static class SymlinkMetadata {
       private final Path path;
       private final PathFragment target;
+      private final SymlinkTargetType targetType;
 
-      private SymlinkMetadata(Path path, PathFragment target) {
+      private SymlinkMetadata(Path path, PathFragment target, SymlinkTargetType targetType) {
         this.path = path;
         this.target = target;
+        this.targetType = targetType;
       }
 
       public Path path() {
@@ -1054,6 +1177,11 @@ public class RemoteExecutionService {
 
       public PathFragment target() {
         return target;
+      }
+
+      /** The type of the target as reported by the server, if any. */
+      public SymlinkTargetType targetType() {
+        return targetType;
       }
     }
 
@@ -1169,7 +1297,8 @@ public class RemoteExecutionService {
       symlinksBuilder.add(
           new SymlinkMetadata(
               parent.getRelative(name),
-              PathFragment.create(unicodeToInternal(symlink.getTarget()))));
+              PathFragment.create(unicodeToInternal(symlink.getTarget())),
+              SymlinkTargetType.UNSPECIFIED));
     }
 
     for (DirectoryNode directoryNode : dir.getDirectoriesList()) {
@@ -1274,28 +1403,33 @@ public class RemoteExecutionService {
     }
 
     var symlinkMap = new HashMap<Path, SymlinkMetadata>();
-    var outputSymlinks =
-        Iterables.concat(
+    var outputSymlinksByTargetType =
+        ImmutableMap.of(
+            SymlinkTargetType.FILE,
             result.getOutputFileSymlinksList(),
+            SymlinkTargetType.DIRECTORY,
             result.getOutputDirectorySymlinksList(),
+            SymlinkTargetType.UNSPECIFIED,
             result.getOutputSymlinksList());
-    for (var symlink : outputSymlinks) {
-      var localPath =
-          remotePathResolver.outputPathToLocalPath(unicodeToInternal(symlink.getPath()));
-      var target = PathFragment.create(unicodeToInternal(symlink.getTarget()));
-      var existingMetadata = symlinkMap.get(localPath);
-      if (existingMetadata != null) {
-        if (!target.equals(existingMetadata.target())) {
-          throw new IOException(
-              String.format(
-                  "Symlink path collision: '%s' is mapped to both '%s' and '%s'. Action Result"
-                      + " should not contain multiple targets for the same symlink.",
-                  localPath, existingMetadata.target(), target));
+    for (var outputSymlinks : outputSymlinksByTargetType.entrySet()) {
+      for (var symlink : outputSymlinks.getValue()) {
+        var localPath =
+            remotePathResolver.outputPathToLocalPath(unicodeToInternal(symlink.getPath()));
+        var target = PathFragment.create(unicodeToInternal(symlink.getTarget()));
+        var existingMetadata = symlinkMap.get(localPath);
+        if (existingMetadata != null) {
+          if (!target.equals(existingMetadata.target())) {
+            throw new IOException(
+                String.format(
+                    "Symlink path collision: '%s' is mapped to both '%s' and '%s'. Action Result"
+                        + " should not contain multiple targets for the same symlink.",
+                    localPath, existingMetadata.target(), target));
+          }
+          continue;
         }
-        continue;
-      }
 
-      symlinkMap.put(localPath, new SymlinkMetadata(localPath, target));
+        symlinkMap.put(localPath, new SymlinkMetadata(localPath, target, outputSymlinks.getKey()));
+      }
     }
 
     return new ActionResultMetadata(
@@ -1516,7 +1650,13 @@ public class RemoteExecutionService {
 
     // Create the symbolic links after all downloads are finished, because dangling symlinks
     // might not be supported on all platforms.
-    createSymlinks(symlinks);
+    createSymlinks(
+        symlinks,
+        new SymlinkTargetTypes(
+            metadata,
+            symlinks,
+            execRoot,
+            action.getSpawnExecutionContext().getInputMetadataProvider()));
 
     if (result.success()) {
       // Check that all mandatory outputs are created.
