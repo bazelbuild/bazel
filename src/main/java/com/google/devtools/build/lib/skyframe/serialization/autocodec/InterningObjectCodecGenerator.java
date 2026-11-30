@@ -26,7 +26,6 @@ import com.google.devtools.build.lib.skyframe.serialization.SerializationExcepti
 import com.google.devtools.build.lib.unsafe.UnsafeProvider;
 import com.google.protobuf.CodedInputStream;
 import com.squareup.javapoet.ClassName;
-import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeName;
@@ -104,16 +103,6 @@ final class InterningObjectCodecGenerator extends CodecGenerator {
             .build());
   }
 
-  @Override
-  void generateStaticInitializerPreamble(
-      TypeElement encodedType,
-      ImmutableList<FieldGenerator> fieldGenerators,
-      CodeBlock.Builder staticInitializer) {
-    // No Lookup preamble needed: unlike DeferredObjectCodecGenerator (which creates VarHandles via
-    // privateLookupIn), InterningObjectCodecFieldGenerators initializes Unsafe field offsets
-    // directly via Class.getDeclaredField in the static initializer.
-  }
-
   /** Initializes the {@link InterningObjectCodec#deserializeInterned} method. */
   @Override
   MethodSpec.Builder initializeDeserializeMethod(TypeName typeName) {
@@ -138,16 +127,8 @@ final class InterningObjectCodecGenerator extends CodecGenerator {
   }
 
   @Override
-  void addImplementationToEndOfMethods(
-      CodeBlock.Builder staticInitializer,
-      MethodSpec.Builder deserialize,
-      ImmutableList<FieldGenerator> fieldGenerators) {
-    if (!fieldGenerators.isEmpty()) {
-      staticInitializer
-          .nextControlFlow("catch ($T e)", NoSuchFieldException.class)
-          .addStatement("throw new $T(e)", AssertionError.class)
-          .endControlFlow();
-    }
+  void finishDeserializeMethod(
+      MethodSpec.Builder deserialize, ImmutableList<FieldGenerator> unusedFieldGenerators) {
     deserialize.addStatement("return instance");
   }
 }

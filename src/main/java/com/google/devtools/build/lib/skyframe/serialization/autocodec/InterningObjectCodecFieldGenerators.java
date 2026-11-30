@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 
+import static com.google.devtools.build.lib.skyframe.serialization.autocodec.CodecGenerator.LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.getErasure;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.resolveBaseArrayComponentType;
 
@@ -26,6 +27,7 @@ import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.WildcardTypeName;
+import java.lang.invoke.VarHandle;
 import java.lang.reflect.Field;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.Modifier;
@@ -91,7 +93,7 @@ abstract class InterningObjectCodecFieldGenerators {
     };
   }
 
-  /** Implementation that uses field offsets as handles. */
+  /** Implementation that reads fields via {@link VarHandle} and writes them via field offsets. */
   private abstract static class OffsetFieldGenerator extends FieldGenerator {
     private OffsetFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
       super(
@@ -111,8 +113,10 @@ abstract class InterningObjectCodecFieldGenerators {
     }
 
     @Override
-    final void generateStaticHandle(
+    final void generateStaticHandles(
         TypeSpec.Builder classBuilder, CodeBlock.Builder staticInitializer) {
+      classBuilder.addField(
+          VarHandle.class, getHandleName(), Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL);
       classBuilder.addField(
           long.class, getOffsetName(), Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL);
       staticInitializer
@@ -122,6 +126,11 @@ abstract class InterningObjectCodecFieldGenerators {
               getFieldLocalName(),
               getParentName(),
               getParameterName())
+          .addStatement(
+              "$L = $L.unreflectVarHandle($L)",
+              getHandleName(),
+              LOOKUP_NAME + getHierarchyLevel(),
+              getFieldLocalName())
           .addStatement(
               "$L = $T.unsafe().objectFieldOffset($L)",
               getOffsetName(),
@@ -177,12 +186,11 @@ abstract class InterningObjectCodecFieldGenerators {
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
       serialize.addStatement(
-          "$T.$L.serialize(context, codedOut, $L, $T.unsafe().getObject(obj, $L))",
+          "$T.$L.serialize(context, codedOut, $L, $L.get(obj))",
           ArrayProcessor.class,
           processorName,
           getTypeMemberName(),
-          UnsafeProvider.class,
-          getOffsetName());
+          getHandleName());
     }
 
     @Override
@@ -214,12 +222,7 @@ abstract class InterningObjectCodecFieldGenerators {
     void generateSerializeCode(MethodSpec.Builder serialize) {
       String objName = getNamePrefix() + "_obj";
       serialize
-          .addStatement(
-              "$T $L = $T.unsafe().getObject(obj, $L)",
-              Object.class,
-              objName,
-              UnsafeProvider.class,
-              getOffsetName())
+          .addStatement("$T $L = $L.get(obj)", Object.class, objName, getHandleName())
           .beginControlFlow("if ($L == null)", objName)
           .addStatement("codedOut.writeInt32NoTag(0)")
           .nextControlFlow("else")
@@ -265,12 +268,7 @@ abstract class InterningObjectCodecFieldGenerators {
     void generateSerializeCode(MethodSpec.Builder serialize) {
       String arrName = getNamePrefix() + "_arr";
       serialize
-          .addStatement(
-              "$T $L = $T.unsafe().getObject(obj, $L)",
-              Object.class,
-              arrName,
-              UnsafeProvider.class,
-              getOffsetName())
+          .addStatement("$T $L = $L.get(obj)", Object.class, arrName, getHandleName())
           .beginControlFlow("if ($L == null)", arrName)
           .addStatement("codedOut.writeInt32NoTag(0)")
           .nextControlFlow("else")
@@ -310,10 +308,7 @@ abstract class InterningObjectCodecFieldGenerators {
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeBoolNoTag($T.unsafe().getBoolean(obj, $L))",
-          UnsafeProvider.class,
-          getOffsetName());
+      serialize.addStatement("codedOut.writeBoolNoTag((boolean) $L.get(obj))", getHandleName());
     }
 
     @Override
@@ -332,10 +327,7 @@ abstract class InterningObjectCodecFieldGenerators {
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeRawByte($T.unsafe().getByte(obj, $L))",
-          UnsafeProvider.class,
-          getOffsetName());
+      serialize.addStatement("codedOut.writeRawByte((byte) $L.get(obj))", getHandleName());
     }
 
     @Override
@@ -355,10 +347,7 @@ abstract class InterningObjectCodecFieldGenerators {
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
       serialize.addStatement(
-          "$T.writeChar(codedOut, $T.unsafe().getChar(obj, $L))",
-          CodecHelpers.class,
-          UnsafeProvider.class,
-          getOffsetName());
+          "$T.writeChar(codedOut, (char) $L.get(obj))", CodecHelpers.class, getHandleName());
     }
 
     @Override
@@ -378,10 +367,7 @@ abstract class InterningObjectCodecFieldGenerators {
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeDoubleNoTag($T.unsafe().getDouble(obj, $L))",
-          UnsafeProvider.class,
-          getOffsetName());
+      serialize.addStatement("codedOut.writeDoubleNoTag((double) $L.get(obj))", getHandleName());
     }
 
     @Override
@@ -400,10 +386,7 @@ abstract class InterningObjectCodecFieldGenerators {
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeFloatNoTag($T.unsafe().getFloat(obj, $L))",
-          UnsafeProvider.class,
-          getOffsetName());
+      serialize.addStatement("codedOut.writeFloatNoTag((float) $L.get(obj))", getHandleName());
     }
 
     @Override
@@ -422,10 +405,7 @@ abstract class InterningObjectCodecFieldGenerators {
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeInt32NoTag($T.unsafe().getInt(obj, $L))",
-          UnsafeProvider.class,
-          getOffsetName());
+      serialize.addStatement("codedOut.writeInt32NoTag((int) $L.get(obj))", getHandleName());
     }
 
     @Override
@@ -444,10 +424,7 @@ abstract class InterningObjectCodecFieldGenerators {
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeInt64NoTag($T.unsafe().getLong(obj, $L))",
-          UnsafeProvider.class,
-          getOffsetName());
+      serialize.addStatement("codedOut.writeInt64NoTag((long) $L.get(obj))", getHandleName());
     }
 
     @Override
@@ -467,10 +444,7 @@ abstract class InterningObjectCodecFieldGenerators {
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
       serialize.addStatement(
-          "$T.writeShort(codedOut, $T.unsafe().getShort(obj, $L))",
-          CodecHelpers.class,
-          UnsafeProvider.class,
-          getOffsetName());
+          "$T.writeShort(codedOut, (short) $L.get(obj))", CodecHelpers.class, getHandleName());
     }
 
     @Override
@@ -490,10 +464,7 @@ abstract class InterningObjectCodecFieldGenerators {
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "context.serialize($T.unsafe().getObject(obj, $L), codedOut)",
-          UnsafeProvider.class,
-          getOffsetName());
+      serialize.addStatement("context.serialize($L.get(obj), codedOut)", getHandleName());
     }
 
     @Override

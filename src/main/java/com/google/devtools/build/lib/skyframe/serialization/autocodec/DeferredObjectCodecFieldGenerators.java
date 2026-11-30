@@ -14,9 +14,9 @@
 package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.devtools.build.lib.skyframe.serialization.autocodec.CodecGenerator.LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_TYPE_NAME;
-import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.makeSetterName;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.getErasure;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.resolveBaseArrayComponentType;
@@ -191,7 +191,7 @@ abstract class DeferredObjectCodecFieldGenerators {
     }
 
     @Override
-    final void generateStaticHandle(
+    final void generateStaticHandles(
         TypeSpec.Builder classBuilder, CodeBlock.Builder staticInitializer) {
       switch (accessor) {
         case GetterName unused -> {} // Using a getter. No VarHandle needed.

@@ -16,16 +16,12 @@ package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 import static com.google.devtools.build.lib.util.StringUtilities.capitalize;
 
 import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec;
-import java.lang.invoke.MethodHandles;
 import javax.lang.model.element.Name;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.TypeKind;
 
 /** Common {@link DeferredObjectCodec} building constants and helper methods. */
 final class DeferredObjectCodecConstants {
-  /** Prefix for static-initializer variables holding {@link MethodHandles.Lookup} instances. */
-  static final String LOOKUP_NAME = "lookup";
-
   /** Class name for the codec's {@link DeferredObjectCodec.DeferredValue} implementation. */
   static final String BUILDER_TYPE_NAME = "Builder";
 

@@ -14,10 +14,8 @@
 package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_TYPE_NAME;
-import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.makeGetterName;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.makeSetterName;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.findRelationWithGenerics;
@@ -36,7 +34,6 @@ import com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperat
 import com.google.protobuf.CodedInputStream;
 import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ClassName;
-import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.FieldSpec;
 import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.ParameterSpec;
@@ -46,7 +43,6 @@ import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.TypeVariableName;
 import com.squareup.javapoet.WildcardTypeName;
 import java.io.IOException;
-import java.lang.invoke.MethodHandles;
 import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nullable;
@@ -123,30 +119,6 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
     }
   }
 
-  @Override
-  void generateStaticInitializerPreamble(
-      TypeElement encodedType,
-      ImmutableList<FieldGenerator> fieldGenerators,
-      CodeBlock.Builder staticInitializer) {
-    // Adds static-initializer-scoped MethodHandles.Lookup variables named `LOOKUP_NAME<N>`, where
-    // <N> is the hierarchy level of the lookup, for each hierarchy level accessed via VarHandle.
-    ImmutableSet<Integer> levels =
-        fieldGenerators.stream()
-            .filter(g -> g.getGetterName() == null)
-            .map(FieldGenerator::getHierarchyLevel)
-            .collect(toImmutableSet());
-    ImmutableList<TypeElement> lineage = getClassLineage(encodedType, env);
-    for (int level : levels) {
-      staticInitializer.addStatement(
-          "$T $L = $T.privateLookupIn($T.class, $T.lookup())",
-          MethodHandles.Lookup.class,
-          LOOKUP_NAME + level,
-          MethodHandles.class,
-          getErasure(lineage.get(level), env),
-          MethodHandles.class);
-    }
-  }
-
   /** Initializes the {@link DeferredObjectCodec#deserializeDeferred} method. */
   @Override
   MethodSpec.Builder initializeDeserializeMethod(TypeName typeName) {
@@ -162,20 +134,8 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
   }
 
   @Override
-  void addImplementationToEndOfMethods(
-      CodeBlock.Builder staticInitializer,
-      MethodSpec.Builder deserialize,
-      ImmutableList<FieldGenerator> fieldGenerators) {
-    if (fieldGenerators.stream().anyMatch(g -> g.getGetterName() == null)) {
-      // There are fields not retrieved by getters. The per-field section of the static initializer
-      // performs reflective operations to obtain handles to the variables. These are enclosed in a
-      // common try-catch block.
-      staticInitializer
-          .nextControlFlow(
-              "catch ($T|$T e)", NoSuchFieldException.class, IllegalAccessException.class)
-          .addStatement("throw new $T(e)", AssertionError.class)
-          .endControlFlow();
-    }
+  void finishDeserializeMethod(
+      MethodSpec.Builder deserialize, ImmutableList<FieldGenerator> unusedFieldGenerators) {
     deserialize.addStatement("return $L", BUILDER_NAME);
   }
 
