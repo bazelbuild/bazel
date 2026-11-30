@@ -37,6 +37,7 @@ java_test(
 java_test(
     name = "MetricsCollectorTest",
     srcs = ["MetricsCollectorTest.java"],
+    jvm_flags = ["--enable-native-access=ALL-UNNAMED"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_data",

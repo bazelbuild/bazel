@@ -29,6 +29,14 @@ java_library(
 )
 
 java_library(
+    name = "skymetal_memory",
+    srcs = ["SkymetalMemory.java"],
+    deps = [
+        ":tracking_allocator",
+    ],
+)
+
+java_library(
     name = "tracking_allocator",
     srcs = ["TrackingAllocator.java"],
     deps = [
