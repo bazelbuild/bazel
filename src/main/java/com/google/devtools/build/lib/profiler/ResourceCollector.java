@@ -175,7 +175,7 @@ public class ResourceCollector {
       }
       var series =
           timeSeries.computeIfAbsent(
-              type, unused -> Profiler.instance().createTimeSeries(Duration.ZERO, BUCKET_DURATION));
+              type, unused -> new TimeSeries(Duration.ZERO, BUCKET_DURATION));
       series.addRange(previousElapsed, nextElapsed, value);
     }
   }

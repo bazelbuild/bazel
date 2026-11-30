@@ -15,10 +15,11 @@ package com.google.devtools.build.lib.profiler;
 
 /** A task that was very slow. */
 @SuppressWarnings("GoodTime")
-public interface SlowTask extends Comparable<SlowTask> {
-  long durationNanos();
+public record SlowTask(long durationNanos, String description, ProfilerTask type)
+    implements Comparable<SlowTask> {
 
-  String description();
-
-  ProfilerTask type();
+  @Override
+  public int compareTo(SlowTask other) {
+    return Long.compare(durationNanos(), other.durationNanos());
+  }
 }

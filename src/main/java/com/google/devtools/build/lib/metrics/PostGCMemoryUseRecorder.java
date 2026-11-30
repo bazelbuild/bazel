@@ -316,12 +316,8 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
     }
   }
 
-  private record PostGcHeapUsageTask(
-      String laneName, String seriesName, @Nullable CounterSeriesTask.Color color)
-      implements CounterSeriesTask {}
-
   private static final CounterSeriesTask POST_GC_HEAP_USAGE =
-      new PostGcHeapUsageTask(
+      new CounterSeriesTask(
           "Memory usage (Bazel, post-GC)", "post-GC heap", CounterSeriesTask.Color.GENERIC_WORK);
 
   private static final class PostGcHeapUsageCollector implements CounterSeriesCollector {

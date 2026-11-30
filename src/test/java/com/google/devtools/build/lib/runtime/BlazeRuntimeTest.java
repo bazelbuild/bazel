@@ -18,7 +18,6 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_OP_COMMAND_EXTENSION_REPORTER;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
-import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -33,9 +32,9 @@ import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.RunfilesTreeUpdater;
+import com.google.devtools.build.lib.profiler.JsonProfile;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
-import com.google.devtools.build.lib.profiler.TraceProfilerService;
 import com.google.devtools.build.lib.runtime.BlazeWorkspace.ActionCacheGarbageCollectorIdleTask;
 import com.google.devtools.build.lib.runtime.commands.InfoCommand;
 import com.google.devtools.build.lib.runtime.commands.VersionCommand;
@@ -63,9 +62,13 @@ import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.BytesValue;
 import com.google.protobuf.StringValue;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
@@ -248,8 +251,23 @@ public class BlazeRuntimeTest {
 
   @Test
   public void forcedGc_runsDuringCommandAndStopsAfterCommand() throws Exception {
-    TraceProfilerService mockProfiler = mock(TraceProfilerService.class);
-    Profiler.setTraceProfilerService(mockProfiler);
+    ByteArrayOutputStream profileOut = new ByteArrayOutputStream();
+    Profiler.instance()
+        .start(
+            EnumSet.of(ProfilerTask.MANUAL_GC),
+            profileOut,
+            Profiler.Format.JSON_TRACE_FILE_FORMAT,
+            "dummy_output_base",
+            UUID.randomUUID(),
+            /* recordAllDurations= */ true,
+            clock,
+            clock.nanoTime(),
+            /* slimProfile= */ false,
+            /* slimProfileSizeLimit= */ -1,
+            /* includePrimaryOutput= */ false,
+            /* includeTargetLabel= */ false,
+            /* includeConfiguration= */ false,
+            /* collectTaskHistograms= */ false);
     try {
       CountDownLatch gcLatch = new CountDownLatch(1);
       var builder =
@@ -272,9 +290,16 @@ public class BlazeRuntimeTest {
       var _ =
           runtime.afterCommand(
               /* forceKeepStateForTesting= */ false, env, BlazeCommandResult.success());
-      verify(mockProfiler, atLeastOnce()).profile(ProfilerTask.MANUAL_GC, "forced GC");
+      JsonProfile jsonProfile = new JsonProfile(new ByteArrayInputStream(profileOut.toByteArray()));
+      assertThat(
+              jsonProfile.getTraceEvents().stream()
+                  .anyMatch(e ->
+                      ProfilerTask.MANUAL_GC.description.equals(e.category())
+                          && "forced GC".equals(e.name())))
+          .isTrue();
     } finally {
-      Profiler.setTraceProfilerService(null);
+      Profiler.instance().stop();
+      Profiler.instance().clear();
     }
   }
 

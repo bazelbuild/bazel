@@ -86,7 +86,6 @@ public final class ThreadDumpModuleTest {
       Profiler.instance().stop();
       MemoryProfiler.instance().stop();
     } finally {
-      Profiler.setTraceProfilerService(null);
       BugReport.maybePropagateLastCrashIfInTest();
     }
   }
