@@ -318,12 +318,56 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
         .collect(toImmutableList());
   }
 
+  /** Checks that {@code path} and all of its ancestors resolve within {@code workingDirectory}. */
   protected void checkInOutputDirectory(String operation, StarlarkPath path)
       throws RepositoryFunctionException {
-    if (!path.getPath().startsWith(workingDirectory)) {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ true);
+  }
+
+  /**
+   * Checks that {@code path} is lexically within {@code workingDirectory} and all of its proper
+   * ancestors resolve within {@code workingDirectory}. Only safe for operations that replace or
+   * create {@code path} itself without following a symlink at the leaf.
+   */
+  protected void checkInOutputDirectoryAllowingLeafSymlink(String operation, StarlarkPath path)
+      throws RepositoryFunctionException {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ false);
+  }
+
+  private void checkInOutputDirectory(String operation, StarlarkPath path, boolean checkLeaf)
+      throws RepositoryFunctionException {
+    Path filePath = path.getPath();
+    if (!filePath.startsWith(workingDirectory)) {
       throw new RepositoryFunctionException(
           Starlark.errorf(
               "Cannot %s outside of the repository directory for path %s", operation, path),
+          Transience.PERSISTENT);
+    }
+    if (filePath.equals(workingDirectory)) {
+      return;
+    }
+    try {
+      Path realWorkingDirectory = null;
+      for (Path ancestor = checkLeaf ? filePath : filePath.getParentDirectory();
+          !ancestor.equals(workingDirectory);
+          ancestor = ancestor.getParentDirectory()) {
+        if (ancestor.isSymbolicLink()) {
+          if (realWorkingDirectory == null) {
+            realWorkingDirectory = workingDirectory.resolveSymbolicLinks();
+          }
+          Path resolved = ancestor.resolveSymbolicLinks();
+          if (!resolved.startsWith(realWorkingDirectory)) {
+            throw new RepositoryFunctionException(
+                Starlark.errorf(
+                    "Cannot %s outside of the repository directory for path %s (resolves to %s)",
+                    operation, path, resolved),
+                Transience.PERSISTENT);
+          }
+        }
+      }
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(
+          Starlark.errorf("Cannot resolve path %s during %s: %s", path, operation, e.getMessage()),
           Transience.PERSISTENT);
     }
   }
@@ -845,8 +889,11 @@ When <code>sha256</code> or <code>integrity</code> is user specified, setting an
     env.getListener().post(w);
 
     try {
-      checkInOutputDirectory("write", outputPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", outputPath);
       makeDirectories(outputPath.getPath());
+      if (!outputPath.getPath().equals(workingDirectory) && outputPath.getPath().isSymbolicLink()) {
+        outputPath.getPath().delete();
+      }
     } catch (IOException e) {
       download =
           new PendingDownload(
@@ -1520,7 +1567,7 @@ Strip the given number of leading components from file paths on extraction. Only
             thread.getCallerLocation());
     env.getListener().post(w);
     try {
-      checkInOutputDirectory("write", p);
+      checkInOutputDirectoryAllowingLeafSymlink("write", p);
       makeDirectories(p.getPath());
       p.getPath().delete();
       try (OutputStream stream = p.getPath().getOutputStream()) {
@@ -1620,7 +1667,7 @@ Strip the given number of leading components from file paths on extraction. Only
       maybeWatch(srcPath, ShouldWatch.fromString(watchSrc));
     }
     try {
-      checkInOutputDirectory("write", dstPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", dstPath);
       makeDirectories(dstPath.getPath());
       if (isDir) {
         createCopyDirectory(dstPath.getPath());

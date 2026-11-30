@@ -1025,4 +1025,90 @@ public final class StarlarkRepositoryContextTest {
                         RepositoryName.MAIN, PathFragment.create("foo"))),
                 originalDigest));
   }
+
+  @Test
+  public void testCreateFileThroughEscapingDirSymlinkFails() throws Exception {
+    setUpRepo("test");
+    Path outsideDir = scratch.dir("/outside");
+    outputDirectory.getRelative("evil").createSymbolicLink(outsideDir);
+
+    RepositoryFunctionException ex =
+        assertThrows(
+            RepositoryFunctionException.class,
+            () -> context.createFile("evil/pwn", "payload", true, true, thread));
+    assertThat(ex)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("Cannot write outside of the repository directory");
+    assertThat(outsideDir.getRelative("pwn").exists()).isFalse();
+
+    outputDirectory
+        .getRelative("dangling")
+        .createSymbolicLink(PathFragment.create("/does/not/exist"));
+    RepositoryFunctionException danglingEx =
+        assertThrows(
+            RepositoryFunctionException.class,
+            () -> context.createFile("dangling/pwn", "payload", true, true, thread));
+    assertThat(danglingEx).hasCauseThat().hasMessageThat().contains("Cannot resolve path");
+  }
+
+  @Test
+  public void testCreateFileWithAllowedSymlinksSucceeds() throws Exception {
+    setUpRepo("test");
+    Path danglingFileLink = outputDirectory.getRelative("BUILD.bazel");
+    danglingFileLink.createSymbolicLink(PathFragment.create("/does/not/exist/BAD"));
+    context.createFile("BUILD.bazel", "new content", false, true, thread);
+    assertThat(danglingFileLink.isSymbolicLink()).isFalse();
+    testOutputFile(danglingFileLink, "new content");
+
+    scratch.dir("/outputDir/sub");
+    outputDirectory.getRelative("link").createSymbolicLink(PathFragment.create("sub"));
+    context.createFile("link/foo", "hello", false, true, thread);
+    testOutputFile(outputDirectory.getRelative("sub/foo"), "hello");
+  }
+
+  @Test
+  public void testDownloadUnlinksLeafSymlink() throws Exception {
+    setUpRepo("test");
+    Path outsideFile = scratch.file("/outside/target", "original");
+    Path link = outputDirectory.getRelative("link");
+    link.createSymbolicLink(outsideFile);
+
+    var unused =
+        context.download(
+            "http://localhost/file",
+            "link",
+            /* sha256= */ "",
+            /* executable= */ false,
+            /* allowFail= */ false,
+            /* canonicalId= */ "",
+            /* authUnchecked= */ Dict.empty(),
+            /* headersUnchecked= */ Dict.empty(),
+            /* integrity= */ "",
+            /* block= */ false,
+            thread);
+
+    assertThat(link.exists(Symlinks.NOFOLLOW)).isFalse();
+    testOutputFile(outsideFile, "original\n");
+  }
+
+  @Test
+  public void testPatchInEscapingSymlinkDirectoryFails() throws Exception {
+    setUpRepo("test");
+    Path outsideDir = scratch.dir("/outside");
+    Path outsideFile = scratch.file("/outside/foo", "line one");
+    outputDirectory.getRelative("evil").createSymbolicLink(outsideDir);
+    StarlarkPath patchFile = context.getPath("my.patch", thread);
+    context.createFile(patchFile, "--- foo\n+++ foo\n" + ONE_LINE_PATCH, false, true, thread);
+
+    RepositoryFunctionException ex =
+        assertThrows(
+            RepositoryFunctionException.class,
+            () -> context.patch(patchFile, StarlarkInt.of(0), "evil", "auto", thread));
+    assertThat(ex)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("Cannot write outside of the repository directory");
+    testOutputFile(outsideFile, "line one\n");
+  }
 }

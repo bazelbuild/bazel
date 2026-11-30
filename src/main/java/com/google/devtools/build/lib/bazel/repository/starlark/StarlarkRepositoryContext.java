@@ -247,7 +247,7 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
             thread.getCallerLocation());
     env.getListener().post(w);
     try {
-      checkInOutputDirectory("write", linkPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", linkPath);
       makeDirectories(linkPath.getPath());
       linkPath.getPath().createSymbolicLink(targetPath.getPath());
       if (!linkPath
@@ -358,7 +358,7 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
     }
     maybeWatch(t, ShouldWatch.fromString(watchTemplate));
     try {
-      checkInOutputDirectory("write", p);
+      checkInOutputDirectoryAllowingLeafSymlink("write", p);
       makeDirectories(p.getPath());
       // Read and write files as raw bytes by using the Latin-1 encoding, which matches the encoding
       // used by Bazel for strings.
@@ -475,8 +475,8 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
             thread.getCallerLocation());
     env.getListener().post(w);
     try {
-      checkInOutputDirectory("write", srcPath);
-      checkInOutputDirectory("write", dstPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", srcPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", dstPath);
       if (dstPath.exists()) {
         throw new RepositoryFunctionException(
             new IOException("Could not rename " + srcPath + " to " + dstPath + ": already exists"),
