@@ -26,6 +26,7 @@ import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.WildcardTypeName;
+import java.lang.reflect.Field;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
@@ -97,21 +98,35 @@ abstract class InterningObjectCodecFieldGenerators {
           variable.getSimpleName(),
           variable.asType(),
           typeName,
-          ClassName.get(((TypeElement) variable.getEnclosingElement())),
+          ClassName.get((TypeElement) variable.getEnclosingElement()),
           hierarchyLevel);
+    }
+
+    final String getFieldLocalName() {
+      return getNamePrefix() + "_field";
+    }
+
+    final String getOffsetName() {
+      return getNamePrefix() + "_offset";
     }
 
     @Override
     final void generateStaticHandle(
         TypeSpec.Builder classBuilder, CodeBlock.Builder staticInitializer) {
       classBuilder.addField(
-          long.class, getHandleName(), Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL);
-      staticInitializer.addStatement(
-          "$L = $T.unsafe().objectFieldOffset($T.class.getDeclaredField(\"$L\"))",
-          getHandleName(),
-          UnsafeProvider.class,
-          getParentName(),
-          getParameterName());
+          long.class, getOffsetName(), Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL);
+      staticInitializer
+          .addStatement(
+              "$T $L = $T.class.getDeclaredField($S)",
+              Field.class,
+              getFieldLocalName(),
+              getParentName(),
+              getParameterName())
+          .addStatement(
+              "$L = $T.unsafe().objectFieldOffset($L)",
+              getOffsetName(),
+              UnsafeProvider.class,
+              getFieldLocalName());
     }
   }
 
@@ -156,11 +171,7 @@ abstract class InterningObjectCodecFieldGenerators {
           Modifier.PRIVATE,
           Modifier.STATIC,
           Modifier.FINAL);
-      staticInitializer.addStatement(
-          "$L = $T.class.getDeclaredField(\"$L\").getType()",
-          getTypeMemberName(),
-          getParentName(),
-          getParameterName());
+      staticInitializer.addStatement("$L = $L.getType()", getTypeMemberName(), getFieldLocalName());
     }
 
     @Override
@@ -171,7 +182,7 @@ abstract class InterningObjectCodecFieldGenerators {
           processorName,
           getTypeMemberName(),
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -179,7 +190,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putObject(instance, $L, $T.$L.deserialize(context, codedIn, $L))",
           UnsafeProvider.class,
-          getHandleName(),
+          getOffsetName(),
           ArrayProcessor.class,
           processorName,
           getTypeMemberName());
@@ -208,7 +219,7 @@ abstract class InterningObjectCodecFieldGenerators {
               Object.class,
               objName,
               UnsafeProvider.class,
-              getHandleName())
+              getOffsetName())
           .beginControlFlow("if ($L == null)", objName)
           .addStatement("codedOut.writeInt32NoTag(0)")
           .nextControlFlow("else")
@@ -230,7 +241,7 @@ abstract class InterningObjectCodecFieldGenerators {
           .addStatement(
               "$T.unsafe().putObject(instance, $L, $T.$L.deserializeArrayData(codedIn, $L))",
               UnsafeProvider.class,
-              getHandleName(),
+              getOffsetName(),
               ArrayProcessor.class,
               getProcessorName(),
               lengthName)
@@ -259,7 +270,7 @@ abstract class InterningObjectCodecFieldGenerators {
               Object.class,
               arrName,
               UnsafeProvider.class,
-              getHandleName())
+              getOffsetName())
           .beginControlFlow("if ($L == null)", arrName)
           .addStatement("codedOut.writeInt32NoTag(0)")
           .nextControlFlow("else")
@@ -281,7 +292,7 @@ abstract class InterningObjectCodecFieldGenerators {
           .addStatement(
               "$T.unsafe().putObject(instance, $L, $L)",
               UnsafeProvider.class,
-              getHandleName(),
+              getOffsetName(),
               arrName)
           .addStatement(
               "$T.deserializeObjectArray(context, codedIn, $L, $L)",
@@ -302,7 +313,7 @@ abstract class InterningObjectCodecFieldGenerators {
       serialize.addStatement(
           "codedOut.writeBoolNoTag($T.unsafe().getBoolean(obj, $L))",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -310,7 +321,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putBoolean(instance, $L, codedIn.readBool())",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
   }
 
@@ -324,7 +335,7 @@ abstract class InterningObjectCodecFieldGenerators {
       serialize.addStatement(
           "codedOut.writeRawByte($T.unsafe().getByte(obj, $L))",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -332,7 +343,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putByte(instance, $L, codedIn.readRawByte())",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
   }
 
@@ -347,7 +358,7 @@ abstract class InterningObjectCodecFieldGenerators {
           "$T.writeChar(codedOut, $T.unsafe().getChar(obj, $L))",
           CodecHelpers.class,
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -355,7 +366,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putChar(instance, $L, $T.readChar(codedIn))",
           UnsafeProvider.class,
-          getHandleName(),
+          getOffsetName(),
           CodecHelpers.class);
     }
   }
@@ -370,7 +381,7 @@ abstract class InterningObjectCodecFieldGenerators {
       serialize.addStatement(
           "codedOut.writeDoubleNoTag($T.unsafe().getDouble(obj, $L))",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -378,7 +389,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putDouble(instance, $L, codedIn.readDouble())",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
   }
 
@@ -392,7 +403,7 @@ abstract class InterningObjectCodecFieldGenerators {
       serialize.addStatement(
           "codedOut.writeFloatNoTag($T.unsafe().getFloat(obj, $L))",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -400,7 +411,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putFloat(instance, $L, codedIn.readFloat())",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
   }
 
@@ -414,7 +425,7 @@ abstract class InterningObjectCodecFieldGenerators {
       serialize.addStatement(
           "codedOut.writeInt32NoTag($T.unsafe().getInt(obj, $L))",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -422,7 +433,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putInt(instance, $L, codedIn.readInt32())",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
   }
 
@@ -436,7 +447,7 @@ abstract class InterningObjectCodecFieldGenerators {
       serialize.addStatement(
           "codedOut.writeInt64NoTag($T.unsafe().getLong(obj, $L))",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -444,7 +455,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putLong(instance, $L, codedIn.readInt64())",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
   }
 
@@ -459,7 +470,7 @@ abstract class InterningObjectCodecFieldGenerators {
           "$T.writeShort(codedOut, $T.unsafe().getShort(obj, $L))",
           CodecHelpers.class,
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
@@ -467,7 +478,7 @@ abstract class InterningObjectCodecFieldGenerators {
       deserialize.addStatement(
           "$T.unsafe().putShort(instance, $L, $T.readShort(codedIn))",
           UnsafeProvider.class,
-          getHandleName(),
+          getOffsetName(),
           CodecHelpers.class);
     }
   }
@@ -482,12 +493,12 @@ abstract class InterningObjectCodecFieldGenerators {
       serialize.addStatement(
           "context.serialize($T.unsafe().getObject(obj, $L), codedOut)",
           UnsafeProvider.class,
-          getHandleName());
+          getOffsetName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
-      deserialize.addStatement("context.deserialize(codedIn, instance, $L)", getHandleName());
+      deserialize.addStatement("context.deserialize(codedIn, instance, $L)", getOffsetName());
     }
   }
 }
