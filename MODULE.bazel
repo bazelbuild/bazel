@@ -141,15 +141,6 @@ single_version_override(
     patches = ["//third_party:blake3-clang-cl-asm.patch"],
 )
 
-# Add clang-cl to WABT_CXXOPTS select() and detect _MSC_VER before __clang__.
-# TODO: Remove once wabt is updated to 1.0.37.bcr.2
-# (https://github.com/bazelbuild/bazel-central-registry/pull/12129).
-single_version_override(
-    module_name = "wabt",
-    patch_strip = 1,
-    patches = ["//third_party:wabt-clang-cl.patch"],
-)
-
 # Defer the MSVC license check error to execution time so analysis-only targets
 # on Linux/macOS (e.g. //:bazel-distfile.zip) do not fail when the EULA env var
 # is unset.
@@ -623,7 +614,7 @@ use_repo(
 
 bazel_dep(name = "bazel_ci_rules", version = "2.1.2")
 bazel_dep(name = "rules_fuzzing", version = "0.8.0")
-bazel_dep(name = "wabt", version = "1.0.37.bcr.1")
+bazel_dep(name = "wabt", version = "1.0.37.bcr.2")
 
 rbe = use_extension("@bazel_ci_rules//:rbe_config.bzl", "rbe_config_extension")
 rbe.config(
