@@ -139,9 +139,12 @@ LINK_FLAGS=()
 # Rust 1.90+ enables self-contained rust-lld by default on x86_64-unknown-linux-gnu,
 # which requires <sysroot>/lib/rustlib/<triple>/bin/gcc-ld/. That directory is not
 # always staged in hermetic sandboxes (e.g. RBE) or distro rustc packages, so fall
-# back to the host C compiler's default linker when supported.
-if [[ "${PLATFORM}" != "windows" && "${PLATFORM}" != "darwin" ]] \
-    && [[ "$("${RUSTC_BIN}" -C help 2>/dev/null || true)" == *"linker-features"* ]]; then
+# back to the host C compiler's default linker. `-C linker-features=-lld` is only
+# stable on some targets and `-C help` lists it regardless, so probe the flag itself.
+if "${RUSTC_BIN}" \
+    ${RUSTC_SYSROOT_ARGS[@]+"${RUSTC_SYSROOT_ARGS[@]}"} \
+    --print=sysroot \
+    -C linker-features=-lld >/dev/null 2>&1; then
   LINK_FLAGS+=(-C linker-features=-lld)
 fi
 
