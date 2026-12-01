@@ -66,6 +66,18 @@ public abstract class Node {
   // It is shared by all nodes from the same file.
   final FileLocations locs;
 
+  // Expressions store the kind of the expression in the low KIND_BITS bits of an int and, for some
+  // node classes, an offset into the input in the remaining bits, which limits the input length.
+  static final int KIND_BITS = 5;
+  static final int KIND_MASK = (1 << KIND_BITS) - 1;
+  static final int MAX_INPUT_LENGTH = (1 << (Integer.SIZE - KIND_BITS)) - 1;
+
+  static int packKindAndOffset(int kind, int offset) {
+    Preconditions.checkArgument(
+        offset >= 0 && offset <= MAX_INPUT_LENGTH, "offset out of range: %s", offset);
+    return offset << KIND_BITS | kind;
+  }
+
   Node(FileLocations locs) {
     this.locs = Preconditions.checkNotNull(locs);
   }

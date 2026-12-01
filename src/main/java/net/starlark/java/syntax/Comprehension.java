@@ -112,7 +112,6 @@ public final class Comprehension extends Expression {
   }
 
   private final boolean isDict; // {k: v for vars in iterable}
-  private final int lbracketOffset;
   private final Node body; // Expression or DictExpression.Entry
   private final ImmutableList<Clause> clauses;
   private final int rbracketOffset;
@@ -124,9 +123,8 @@ public final class Comprehension extends Expression {
       Node body,
       ImmutableList<Clause> clauses,
       int rbracketOffset) {
-    super(locs);
+    super(locs, lbracketOffset);
     this.isDict = isDict;
-    this.lbracketOffset = lbracketOffset;
     this.body = body;
     this.clauses = clauses;
     this.rbracketOffset = rbracketOffset;
@@ -150,7 +148,7 @@ public final class Comprehension extends Expression {
 
   @Override
   public int getStartOffset() {
-    return lbracketOffset;
+    return packedOffset();
   }
 
   @Override

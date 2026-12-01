@@ -36,7 +36,6 @@ import net.starlark.java.syntax.ConditionalExpression;
 import net.starlark.java.syntax.DefStatement;
 import net.starlark.java.syntax.DictExpression;
 import net.starlark.java.syntax.DotExpression;
-import net.starlark.java.syntax.Ellipsis;
 import net.starlark.java.syntax.Expression;
 import net.starlark.java.syntax.ExpressionStatement;
 import net.starlark.java.syntax.FloatLiteral;
@@ -46,7 +45,6 @@ import net.starlark.java.syntax.Identifier;
 import net.starlark.java.syntax.IfStatement;
 import net.starlark.java.syntax.IndexExpression;
 import net.starlark.java.syntax.IntLiteral;
-import net.starlark.java.syntax.IsInstanceExpression;
 import net.starlark.java.syntax.LambdaExpression;
 import net.starlark.java.syntax.ListExpression;
 import net.starlark.java.syntax.LoadStatement;
@@ -59,7 +57,6 @@ import net.starlark.java.syntax.Statement;
 import net.starlark.java.syntax.StringLiteral;
 import net.starlark.java.syntax.TokenKind;
 import net.starlark.java.syntax.TypeAliasStatement;
-import net.starlark.java.syntax.TypeApplication;
 import net.starlark.java.syntax.TypeConstructor;
 import net.starlark.java.syntax.TypeTable;
 import net.starlark.java.syntax.Types.CallableType;
@@ -380,31 +377,37 @@ final class Eval {
       throw new EvalException("Starlark computation cancelled: too many steps");
     }
 
-    return switch (st) {
-      case AssignmentStatement assignStmt -> {
-        execAssignment(fr, assignStmt);
-        yield TokenKind.PASS;
-      }
-      case ExpressionStatement exprStmt -> {
-        eval(fr, exprStmt.getExpression());
-        yield TokenKind.PASS;
-      }
-      case FlowStatement flowStmt -> flowStmt.getFlowKind();
-      case ForStatement forStmt -> execFor(fr, forStmt);
-      case DefStatement def -> {
-        StarlarkFunction fn = newFunction(fr, def.getResolvedFunction());
-        assignIdentifier(fr, def.getIdentifier(), fn);
-        yield TokenKind.PASS;
-      }
-      case IfStatement ifStmt -> execIf(fr, ifStmt);
-      case LoadStatement loadStmt -> {
-        execLoad(fr, loadStmt);
-        yield TokenKind.PASS;
-      }
-      case ReturnStatement returnStmt -> execReturn(fr, returnStmt);
-      case TypeAliasStatement typeAliasStmt -> execTypeAlias(fr, typeAliasStmt);
-      case VarStatement _ -> TokenKind.PASS;
-    };
+    // Plain instanceof checks in order of decreasing frequency, as a pattern switch compiles to a
+    // chain of type checks that computes a case index, followed by a second switch on that index.
+    // Unlike expressions, statements don't store their kind, as that would add a field to
+    // ExpressionStatement.
+    if (st instanceof ExpressionStatement exprStmt) {
+      eval(fr, exprStmt.getExpression());
+      return TokenKind.PASS;
+    } else if (st instanceof AssignmentStatement assignStmt) {
+      execAssignment(fr, assignStmt);
+      return TokenKind.PASS;
+    } else if (st instanceof IfStatement ifStmt) {
+      return execIf(fr, ifStmt);
+    } else if (st instanceof ReturnStatement returnStmt) {
+      return execReturn(fr, returnStmt);
+    } else if (st instanceof ForStatement forStmt) {
+      return execFor(fr, forStmt);
+    } else if (st instanceof FlowStatement flowStmt) {
+      return flowStmt.getFlowKind();
+    } else if (st instanceof DefStatement def) {
+      StarlarkFunction fn = newFunction(fr, def.getResolvedFunction());
+      assignIdentifier(fr, def.getIdentifier(), fn);
+      return TokenKind.PASS;
+    } else if (st instanceof LoadStatement loadStmt) {
+      execLoad(fr, loadStmt);
+      return TokenKind.PASS;
+    } else if (st instanceof TypeAliasStatement typeAliasStmt) {
+      return execTypeAlias(fr, typeAliasStmt);
+    } else if (st instanceof VarStatement) {
+      return TokenKind.PASS;
+    }
+    throw new IllegalStateException("unexpected statement: " + st.getClass().getSimpleName());
   }
 
   /**
@@ -413,23 +416,25 @@ final class Eval {
    */
   private static void assign(StarlarkThread.Frame fr, Expression lhs, Object value)
       throws EvalException, InterruptedException {
-    switch (lhs) {
-      case Identifier ident -> {
+    switch (lhs.kind()) {
+      case Expression.IDENTIFIER -> {
         // x = ...
-        assignIdentifier(fr, ident, value);
+        assignIdentifier(fr, (Identifier) lhs, value);
       }
-      case IndexExpression index -> {
+      case Expression.INDEX -> {
         // x[i] = ...
+        IndexExpression index = (IndexExpression) lhs;
         Object object = eval(fr, index.getObject());
         Object key = eval(fr, index.getKey());
         EvalUtils.setIndex(object, key, value);
       }
-      case ListExpression list -> {
+      case Expression.LIST_EXPR -> {
         // a, b, c = ...
-        assignSequence(fr, list.getElements(), value);
+        assignSequence(fr, ((ListExpression) lhs).getElements(), value);
       }
-      case DotExpression dot -> {
+      case Expression.DOT -> {
         // x.f = ...
+        DotExpression dot = (DotExpression) lhs;
         Object object = eval(fr, dot.getObject());
         String field = dot.getField().getName();
         try {
@@ -629,25 +634,29 @@ final class Eval {
     // to reduce the stack usage during recursion, which is
     // especially important in practice for deeply nested a+...+z
     // expressions; see b/153764542.
-    return switch (expr) {
-      case BinaryOperatorExpression binop -> evalBinaryOperator(fr, binop);
-      case Comprehension comp -> evalComprehension(fr, comp);
-      case ConditionalExpression cond -> evalConditional(fr, cond);
-      case DictExpression dict -> evalDict(fr, dict);
-      case DotExpression dot -> evalDot(fr, dot);
-      case CallExpression call -> evalCall(fr, call);
-      case CastExpression cast -> eval(fr, cast.getValue());
-      case IsInstanceExpression _ -> {
+    //
+    // A switch on the kind is much cheaper than a pattern switch over the subclasses of Expression,
+    // which compiles to a chain of type checks that computes a case index, followed by a second
+    // switch on that index.
+    return switch (expr.kind()) {
+      case Expression.BINARY_OPERATOR -> evalBinaryOperator(fr, (BinaryOperatorExpression) expr);
+      case Expression.COMPREHENSION -> evalComprehension(fr, (Comprehension) expr);
+      case Expression.CONDITIONAL -> evalConditional(fr, (ConditionalExpression) expr);
+      case Expression.DICT_EXPR -> evalDict(fr, (DictExpression) expr);
+      case Expression.DOT -> evalDot(fr, (DotExpression) expr);
+      case Expression.CALL -> evalCall(fr, (CallExpression) expr);
+      case Expression.CAST -> eval(fr, ((CastExpression) expr).getValue());
+      case Expression.ISINSTANCE -> {
         fr.setErrorLocation(expr.getStartLocation());
         throw new EvalException("isinstance() is not yet supported");
       }
-      case Identifier id -> evalIdentifier(fr, id);
-      case IndexExpression index -> evalIndex(fr, index);
-      case IntLiteral intLit -> {
+      case Expression.IDENTIFIER -> evalIdentifier(fr, (Identifier) expr);
+      case Expression.INDEX -> evalIndex(fr, (IndexExpression) expr);
+      case Expression.INT_LITERAL -> {
         // TODO(adonovan): opt: avoid allocation by saving
         // the StarlarkInt in the IntLiteral (a temporary hack
         // until we use a compiled representation).
-        Number n = intLit.getValue();
+        Number n = ((IntLiteral) expr).getValue();
         if (n instanceof Integer nInt) {
           yield StarlarkInt.of(nInt);
         } else if (n instanceof Long nLong) {
@@ -656,17 +665,18 @@ final class Eval {
           yield StarlarkInt.of((BigInteger) n);
         }
       }
-      case FloatLiteral floatLit -> StarlarkFloat.of(floatLit.getValue());
-      case LambdaExpression lambda -> newFunction(fr, lambda.getResolvedFunction());
-      case ListExpression list -> evalList(fr, list);
-      case SliceExpression slice -> evalSlice(fr, slice);
-      case StringLiteral str -> str.getValue();
-      case UnaryOperatorExpression unop -> evalUnaryOperator(fr, unop);
+      case Expression.FLOAT_LITERAL -> StarlarkFloat.of(((FloatLiteral) expr).getValue());
+      case Expression.LAMBDA -> newFunction(fr, ((LambdaExpression) expr).getResolvedFunction());
+      case Expression.LIST_EXPR -> evalList(fr, (ListExpression) expr);
+      case Expression.SLICE -> evalSlice(fr, (SliceExpression) expr);
+      case Expression.STRING_LITERAL -> ((StringLiteral) expr).getValue();
+      case Expression.UNARY_OPERATOR -> evalUnaryOperator(fr, (UnaryOperatorExpression) expr);
       // Ellipsis and TypeApplication only appear in type expressions and should be unreachable from
       // evaluated code.
-      case Ellipsis _, TypeApplication _ ->
+      case Expression.ELLIPSIS, Expression.TYPE_APPLICATION ->
           throw new IllegalArgumentException(
               "unexpected expression: " + expr.getClass().getSimpleName());
+      default -> throw new IllegalStateException("unexpected expression kind: " + expr.kind());
     };
   }
 

@@ -94,10 +94,20 @@ final class Lexer {
   // Errors are appended to errors.
   Lexer(ParserInput input, List<SyntaxError> errors, FileOptions options) {
     this.locs = FileLocations.create(input.getContent(), input.getFile());
-    this.buffer = input.getContent();
-    this.pos = 0;
     this.errors = errors;
     this.options = options;
+    char[] content = input.getContent();
+    if (content.length > Node.MAX_INPUT_LENGTH) {
+      // Expressions store some of their offsets in fewer than 32 bits.
+      error(
+          String.format(
+              "input of %d characters exceeds the maximum length of %d characters",
+              content.length, Node.MAX_INPUT_LENGTH),
+          0);
+      content = new char[0];
+    }
+    this.buffer = content;
+    this.pos = 0;
     this.checkIndentation = true;
     this.dents = 0;
     this.lineOnlyWhitespaceOrComments = true;

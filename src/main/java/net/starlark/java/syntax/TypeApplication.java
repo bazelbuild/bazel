@@ -22,17 +22,15 @@ public final class TypeApplication extends Expression {
 
   private final Identifier constructor;
   private final ImmutableList<Expression> arguments;
-  private final int rbracketOffset;
 
   TypeApplication(
       FileLocations locs,
       Identifier constructor,
       ImmutableList<Expression> arguments,
       int rbracketOffset) {
-    super(locs);
+    super(locs, rbracketOffset);
     this.constructor = Preconditions.checkNotNull(constructor);
     this.arguments = arguments;
-    this.rbracketOffset = rbracketOffset;
   }
 
   /** Returns the type constructor. */
@@ -52,7 +50,7 @@ public final class TypeApplication extends Expression {
 
   @Override
   public int getEndOffset() {
-    return rbracketOffset + 1;
+    return packedOffset() + 1;
   }
 
   @Override

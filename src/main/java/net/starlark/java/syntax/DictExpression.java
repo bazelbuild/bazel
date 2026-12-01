@@ -61,20 +61,18 @@ public final class DictExpression extends Expression {
     }
   }
 
-  private final int lbraceOffset;
   private final ImmutableList<Entry> entries;
   private final int rbraceOffset;
 
   DictExpression(FileLocations locs, int lbraceOffset, List<Entry> entries, int rbraceOffset) {
-    super(locs);
-    this.lbraceOffset = lbraceOffset;
+    super(locs, lbraceOffset);
     this.entries = ImmutableList.copyOf(entries);
     this.rbraceOffset = rbraceOffset;
   }
 
   @Override
   public int getStartOffset() {
-    return lbraceOffset;
+    return packedOffset();
   }
 
   @Override

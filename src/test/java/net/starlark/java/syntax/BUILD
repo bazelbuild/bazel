@@ -27,6 +27,7 @@ java_library(
 java_library(
     name = "SyntaxTests_lib",
     srcs = [
+        "ExpressionKindTest.java",
         "FileLocationsTest.java",
         "LValueBoundNamesTest.java",
         "LexerTest.java",

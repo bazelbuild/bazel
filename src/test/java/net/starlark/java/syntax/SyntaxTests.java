@@ -19,6 +19,7 @@ import org.junit.runners.Suite;
 /** SyntaxTests tests the syntax package (Starlark frontend). */
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
+  ExpressionKindTest.class,
   FileLocationsTest.class,
   LexerTest.class,
   LocationTest.class,
