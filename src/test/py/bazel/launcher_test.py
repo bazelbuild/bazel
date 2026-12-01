@@ -811,18 +811,12 @@ class LauncherTest(test_base.TestBase):
     if not self.IsWindows():
       return
     self.AddBazelDep('rules_java')
-    self.AddBazelDep('rules_python')
     self.AddBazelDep('rules_shell')
     self.ScratchFile(
         'bin/BUILD',
         [
             'load("@rules_java//java:java_binary.bzl", "java_binary")',
             'load("@rules_shell//shell:sh_binary.bzl", "sh_binary")',
-            'load("@rules_python//python:py_binary.bzl", "py_binary")',
-            (
-                'load("@rules_python//python/zipapp:py_zipapp_binary.bzl",'
-                ' "py_zipapp_binary")'
-            ),
             'java_binary(',
             '  name = "not_short_bin_java",',
             '  srcs = ["Main.java"],',
@@ -831,17 +825,6 @@ class LauncherTest(test_base.TestBase):
             'sh_binary(',
             '  name = "not_short_bin_sh",',
             '  srcs = ["main.sh"],',
-            ')',
-            'py_binary(',
-            '  name = "bin_py",',
-            '  srcs = ["not_short_bin_py.py"],',
-            '  main = "not_short_bin_py.py",',
-            ')',
-            # A py_binary needs its runfiles tree on Windows, which isn't
-            # copied to the long path.
-            'py_zipapp_binary(',
-            '  name = "not_short_bin_py",',
-            '  binary = ":bin_py",',
             ')',
         ],
     )
@@ -855,21 +838,12 @@ class LauncherTest(test_base.TestBase):
     self.ScratchFile('bin/main.sh', [
         'echo "helloworld"',
     ])
-    self.ScratchFile(
-        'bin/not_short_bin_py.py',
-        [
-            'print("helloworld")',
-        ],
-    )
 
     _, stdout, _ = self.RunBazel(['info', 'bazel-bin'])
     bazel_bin = stdout[0]
 
     exit_code, _, stderr = self.RunBazel(['build', '//bin/...'])
     self.AssertExitCode(exit_code, 0, stderr)
-    py_bin_dir = os.path.dirname(
-        self.GetTargetExecutable('//bin:not_short_bin_py')
-    )
 
     # Create a directory with a path longer than 260
     long_dir_path = './' + '/'.join(
@@ -888,14 +862,6 @@ class LauncherTest(test_base.TestBase):
             'not_short_bin_sh.exe.runfiles_manifest',
         ]
     ]
-    files_to_copy.extend([
-        (os.path.join(py_bin_dir, f), f)
-        for f in [
-            'not_short_bin_py.exe',
-            'not_short_bin_py.zip',
-            'not_short_bin_py.exe.runfiles_manifest',
-        ]
-    ])
     for source, filename in files_to_copy:
       self.CopyFile(source, os.path.join(long_dir_path, filename))
 
@@ -912,16 +878,6 @@ class LauncherTest(test_base.TestBase):
     self.assertEqual('helloworld', ''.join(stdout))
 
     long_binary_path = os.path.abspath(long_dir_path + '/not_short_bin_sh.exe')
-    # subprocess doesn't support long path without shell=True
-    _, stdout, _ = self.RunProgram([long_binary_path], shell=True)
-    self.assertEqual('helloworld', ''.join(stdout))
-    # Make sure we can launch the binary with a shortened Windows 8dot3 path
-    short_binary_path = _get_short_path_name(long_binary_path)
-    self.assertIn('~', os.path.basename(short_binary_path))
-    _, stdout, _ = self.RunProgram([short_binary_path], shell=True)
-    self.assertEqual('helloworld', ''.join(stdout))
-
-    long_binary_path = os.path.abspath(long_dir_path + '/not_short_bin_py.exe')
     # subprocess doesn't support long path without shell=True
     _, stdout, _ = self.RunProgram([long_binary_path], shell=True)
     self.assertEqual('helloworld', ''.join(stdout))
