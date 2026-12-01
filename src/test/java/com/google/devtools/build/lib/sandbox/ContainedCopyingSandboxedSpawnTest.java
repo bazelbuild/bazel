@@ -278,6 +278,22 @@ public class ContainedCopyingSandboxedSpawnTest {
   }
 
   @Test
+  public void rejectsAbsoluteDirectorySymlinkToHostWorkspace() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path tree = workspace.getRelative("tree");
+    tree.createDirectory();
+    tree.getRelative("link").createSymbolicLink(workspace.asFragment());
+
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () ->
+                spawn(ImmutableMap.of(PathFragment.create("tree"), tree), ImmutableMap.of())
+                    .createFileSystem());
+    assertThat(e).hasMessageThat().contains("escapes execroot");
+  }
+
+  @Test
   public void validatesClonedDirectoryEvenIfSourceAppearsToBeAFile() throws Exception {
     Path source = workspace.getRelative("input");
     FileSystemUtils.writeContent(source, "original".getBytes(UTF_8));
