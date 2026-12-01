@@ -171,7 +171,11 @@ java_test(
 java_test(
     name = "CcNameContainsSlashTest",
     srcs = ["CcNameContainsSlashTest.java"],
-    tags = ["no_windows"],
+    # BazelMockCcSupport only provides a real C++ toolchain on Linux.
+    tags = [
+        "no_macos",
+        "no_windows",
+    ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/test/java/com/google/devtools/build/lib/buildtool/util",
@@ -464,7 +468,11 @@ java_test(
 java_test(
     name = "LinkDynamicBugTest",
     srcs = ["LinkDynamicBugTest.java"],
-    tags = ["no_windows"],
+    # BazelMockCcSupport only provides a real C++ toolchain on Linux.
+    tags = [
+        "no_macos",
+        "no_windows",
+    ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/util/io:out-err",
@@ -479,7 +487,11 @@ java_test(
     timeout = "long",
     srcs = ["LinkStaticLinkSharedTest.java"],
     shard_count = 9,
-    tags = ["no_windows"],
+    # BazelMockCcSupport only provides a real C++ toolchain on Linux.
+    tags = [
+        "no_macos",
+        "no_windows",
+    ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/vfs",
