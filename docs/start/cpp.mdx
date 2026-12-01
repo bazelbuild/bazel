@@ -110,6 +110,8 @@ also point to other targets.
 Take a look at the `BUILD` file in the `cpp-tutorial/stage1/main` directory:
 
 ```bazel
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
 cc_binary(
     name = "hello-world",
     srcs = ["hello-world.cc"],
@@ -120,6 +122,9 @@ In our example, the `hello-world` target instantiates Bazel's built-in
 [`cc_binary` rule](https://bazel.build/reference/be/c-cpp#cc_binary). The rule
 tells Bazel to build a self-contained executable binary from the
 `hello-world.cc` source file with no dependencies.
+
+The `load()` statement at the top of the file makes the `cc_binary` rule
+available. `load()` must appear before any other statement in a `BUILD` file.
 
 ### Summary: getting started {#summary-getting-started}
 
