@@ -36,10 +36,13 @@ import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Kind;
 import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Tool;
 import com.google.devtools.common.options.Options;
 import com.google.protobuf.ByteString;
@@ -63,6 +66,7 @@ import org.junit.runners.JUnit4;
 public final class ClonePrivateToolProofStoreTest {
   private static final PathFragment NAME = PathFragment.create("mapped/tool");
   private static final Label TARGET = Label.parseCanonicalUnchecked("//pkg:target");
+  private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
 
   private Path execRoot;
   private ClonePrivateToolProofStore store;
@@ -70,8 +74,10 @@ public final class ClonePrivateToolProofStoreTest {
 
   @Before
   public void setUp() throws Exception {
-    UnixFileSystem fs =
-        new UnixFileSystem(DigestHashFunction.SHA256, "");
+    FileSystem fs =
+        WINDOWS
+            ? new JavaIoFileSystem(DigestHashFunction.SHA256)
+            : new UnixFileSystem(DigestHashFunction.SHA256, "");
     execRoot =
         fs.getPath(
                 Files.createTempDirectory(
@@ -87,6 +93,21 @@ public final class ClonePrivateToolProofStoreTest {
     Path source = execRoot.getRelative("bin/tool");
     source.getParentDirectory().createDirectoryAndParents();
     FileSystemUtils.writeContent(source, contents.getBytes(UTF_8));
+    if (WINDOWS) {
+      // Cold capture requires Unix inode and mode attributes; exercise the store with a detached
+      // manifest on Windows while keeping real cold capture on Unix.
+      WarmToolProof stub = mock(WarmToolProof.class);
+      when(stub.matchesExecRoot(execRoot)).thenReturn(true);
+      when(stub.snapshot())
+          .thenReturn(
+              new ToolBootstrapSnapshot(
+                  Map.of(
+                      NAME,
+                      new Tool(
+                          Kind.FILE, tool.getExecPath(), null, ByteString.copyFrom(source.getDigest())))));
+      when(stub.selectionKey()).thenReturn("tool-" + contents);
+      return stub;
+    }
     InputMetadataProvider metadata = mock(InputMetadataProvider.class);
     when(metadata.getInputMetadata(tool))
         .thenReturn(

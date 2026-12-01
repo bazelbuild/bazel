@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.worker;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -33,6 +34,7 @@ import com.google.devtools.build.lib.worker.WorkerTestUtils.TestWorker;
 import com.google.devtools.common.options.Options;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -131,6 +133,12 @@ public final class DarwinCloneWorkerResponseTest {
     }
   }
 
+  private static Process startShell(String command) throws IOException {
+    assumeTrue(
+        "requires a POSIX /bin/sh", File.separatorChar == '/' && new File("/bin/sh").canExecute());
+    return new ProcessBuilder("/bin/sh", "-c", command).start();
+  }
+
   @Test
   public void readsBoundedReplyWithoutWaitingForAvailable() throws Exception {
     ByteArrayOutputStream framed = new ByteArrayOutputStream();
@@ -227,7 +235,7 @@ public final class DarwinCloneWorkerResponseTest {
 
   @Test
   public void interruptingRealPipeReadTerminatesWorker() throws Exception {
-    Process process = new ProcessBuilder("/bin/sh", "-c", "trap '' TERM; exec sleep 30").start();
+    Process process = startShell("trap '' TERM; exec sleep 30");
     CountDownLatch readStarted = new CountDownLatch(1);
     TestWorker worker = worker(new RealPipeSubprocess(process, readStarted));
     var executor = Executors.newSingleThreadExecutor();
@@ -257,7 +265,7 @@ public final class DarwinCloneWorkerResponseTest {
 
   @Test
   public void interruptingBlockedRealPipeWriteTerminatesWorker() throws Exception {
-    Process process = new ProcessBuilder("/bin/sh", "-c", "trap '' TERM; exec sleep 30").start();
+    Process process = startShell("trap '' TERM; exec sleep 30");
     TestWorker worker = worker(new RealPipeSubprocess(process, new CountDownLatch(1)));
     var executor = Executors.newSingleThreadExecutor();
     CountDownLatch started = new CountDownLatch(1);
@@ -309,8 +317,7 @@ public final class DarwinCloneWorkerResponseTest {
 
   @Test
   public void exitedWorkerWithInheritedStdoutDoesNotHoldResponseRead() throws Exception {
-    Process process =
-        new ProcessBuilder("/bin/sh", "-c", "read start; sleep 3 & exit 0").start();
+    Process process = startShell("read start; sleep 3 & exit 0");
     CountDownLatch readStarted = new CountDownLatch(1);
     TestWorker worker = worker(new RealPipeSubprocess(process, readStarted));
     var executor = Executors.newSingleThreadExecutor();

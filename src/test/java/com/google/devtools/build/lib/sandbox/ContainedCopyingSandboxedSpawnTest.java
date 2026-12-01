@@ -213,7 +213,7 @@ public class ContainedCopyingSandboxedSpawnTest {
     }
     Path tree = workspace.getRelative("tree");
     tree.createDirectory();
-    tree.getRelative("escape").createSymbolicLink(workspace.asFragment());
+    tree.getRelative("escape").createSymbolicLink(PathFragment.create("../../workspace"));
     files.put(PathFragment.create("tree"), tree);
 
     IOException e =
@@ -267,7 +267,7 @@ public class ContainedCopyingSandboxedSpawnTest {
   public void rejectsDirectorySymlinkEscapingExecroot() throws Exception {
     Path tree = workspace.getRelative("tree");
     tree.createDirectory();
-    tree.getRelative("link").createSymbolicLink(workspace.asFragment());
+    tree.getRelative("link").createSymbolicLink(PathFragment.create("../../workspace"));
     IOException e =
         assertThrows(
             IOException.class,
@@ -300,7 +300,7 @@ public class ContainedCopyingSandboxedSpawnTest {
           @Override
           protected void cloneFile(Path ignoredSource, Path target) throws IOException {
             target.createDirectory();
-            target.getRelative("escape").createSymbolicLink(workspace.asFragment());
+            target.getRelative("escape").createSymbolicLink(PathFragment.create("../../workspace"));
           }
 
           @Override

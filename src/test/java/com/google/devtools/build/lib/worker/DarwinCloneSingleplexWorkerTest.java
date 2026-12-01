@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.worker.WorkerProtocol.ClonePrivateFallbackReason;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
 import com.google.protobuf.ByteString;
+import java.io.File;
 import java.io.IOException;
 import java.util.Set;
 import org.junit.Test;
@@ -198,7 +199,7 @@ public final class DarwinCloneSingleplexWorkerTest {
             "--out-file=" + output, source), Set.of(source, config), outputs)).isTrue();
     assertThat(DarwinCloneSingleplexWorker.safeRequestArgument(
         "--input=src/part\\name..draft.ts", Set.of("src/part\\name..draft.ts"), outputs))
-        .isTrue();
+        .isEqualTo(File.separatorChar != '\\');
   }
 
   @Test
