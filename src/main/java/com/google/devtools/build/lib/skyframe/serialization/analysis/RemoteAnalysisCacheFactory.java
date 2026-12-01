@@ -59,6 +59,7 @@ import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.skyframe.serialization.PlatformConfigurationProvider;
 import com.google.devtools.build.lib.skyframe.serialization.SkycacheMetadataParams;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.LongVersionClientId;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.SnapshotClientId;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheManager.AnalysisDeps;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -88,7 +89,8 @@ public final class RemoteAnalysisCacheFactory {
     var options = env.getOptions().getOptions(RemoteAnalysisCachingOptions.class);
     if (options == null
         || !env.getCommand().buildPhase().executes()
-        || options.getMode() == RemoteAnalysisCacheMode.OFF) {
+        || options.getMode() == RemoteAnalysisCacheMode.OFF
+        || isDisabledForSnapshotWorkspace(env, options)) {
       SkycacheDeps disabledDeps = SkycacheDeps.createDisabled();
       return new AnalysisDeps(
           RemoteAnalysisCacheManager.createDisabled(), disabledDeps, disabledDeps);
@@ -278,6 +280,29 @@ public final class RemoteAnalysisCacheFactory {
 
     env.getRemoteAnalysisCachingEventListener().recordSkyValueVersion(frontierNodeVersion);
     return new AnalysisDeps(manager, deps, deps);
+  }
+
+  /**
+   * Returns true if the workspace is identified by a snapshot of its state and {@code
+   * --noskycache_in_snapshot_workspaces} was passed.
+   */
+  private static boolean isDisabledForSnapshotWorkspace(
+      CommandEnvironment env, RemoteAnalysisCachingOptions options) {
+    if (options.getSkycacheInSnapshotWorkspaces()) {
+      return false;
+    }
+    var workspaceInfoFromDiff = env.getWorkspaceInfoFromDiff();
+    if (workspaceInfoFromDiff == null) {
+      return false;
+    }
+    if (!(workspaceInfoFromDiff.getSnapshot().orElse(null) instanceof SnapshotClientId snapshot)) {
+      return false;
+    }
+    logger.atInfo().log(
+        "Skycache is disabled by --noskycache_in_snapshot_workspaces: workspace"
+            + " snapshot is %s",
+        snapshot);
+    return true;
   }
 
   private static ObjectCodecs initAnalysisObjectCodecs(

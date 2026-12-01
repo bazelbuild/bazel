@@ -176,6 +176,17 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
   public abstract boolean getInteractiveMessages();
 
   @Option(
+      name = "skycache_in_snapshot_workspaces",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "If false, Skycache is disabled for builds in workspaces that report a snapshot of their"
+              + " state, as opposed to workspaces identified only by the version they are synced"
+              + " to. Has no effect in workspaces without snapshots.")
+  public abstract boolean getSkycacheInSnapshotWorkspaces();
+
+  @Option(
       name = "experimental_skycache_check_nested_set_owner",
       defaultValue = "true",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
