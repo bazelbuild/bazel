@@ -107,7 +107,47 @@ public final class DarwinCloneWorkerReadOnlyPolicyTest {
     assertThat(read(policy)).contains("(deny process-fork)");
   }
 
+  @Test
+  public void noForkPolicyPreventsBackgroundAndForegroundChildren() throws Exception {
+    Path background = out.getChild("background-child");
+    Path foreground = out.getChild("foreground-child");
+    writePolicy();
+    runWorker(
+        "(printf child > \"$1\") & wait; "
+            + "/bin/sh -c 'printf child > \"$1\"' sh \"$2\"",
+        background.getPathString(), foreground.getPathString());
+    assertThat(read(background)).isEqualTo("child");
+    assertThat(read(foreground)).isEqualTo("child");
+
+    background.delete();
+    foreground.delete();
+    policy.delete();
+    DarwinCloneWorkerSandboxPolicy.writeReadOnlyInputs(
+        policy, worker, host, /* hostWorkspace= */ null,
+        inputs, tools, out, tmp, logs, execroot, executable, stdout, stderr,
+        /* denyFork= */ true);
+    Path marker = out.getChild("worker-alive");
+    runWorker("printf alive > \"$1\"", marker.getPathString());
+    assertThat(read(marker)).isEqualTo("alive");
+    assertThat(runWorkerExitCode("(printf escaped > \"$1\") & wait", background.getPathString()))
+        .isNotEqualTo(0);
+    assertThat(runWorkerExitCode(
+            "if /bin/sh -c 'printf escaped > \"$1\"' sh \"$1\" 2>/dev/null; "
+                + "then exit 0; else exit 41; fi",
+            foreground.getPathString()))
+        .isNotEqualTo(0);
+    assertThat(background.exists()).isFalse();
+    assertThat(foreground.exists()).isFalse();
+  }
+
   private void runWorker(String script, String... args) throws Exception {
+    int exitCode = runWorkerExitCode(script, args);
+    assertWithMessage("Seatbelt stderr: %s", FileSystemUtils.readContent(stderr, UTF_8))
+        .that(exitCode)
+        .isEqualTo(0);
+  }
+
+  private int runWorkerExitCode(String script, String... args) throws Exception {
     String[] command = new String[7 + args.length];
     command[0] = "/usr/bin/sandbox-exec";
     command[1] = "-f";
@@ -123,10 +163,7 @@ public final class DarwinCloneWorkerReadOnlyPolicyTest {
             .redirectOutput(stdout.getPathFile())
             .redirectError(stderr.getPathFile())
             .start();
-    int exitCode = process.waitFor();
-    assertWithMessage("Seatbelt stderr: %s", FileSystemUtils.readContent(stderr, UTF_8))
-        .that(exitCode)
-        .isEqualTo(0);
+    return process.waitFor();
   }
 
   private static String read(Path file) throws IOException {

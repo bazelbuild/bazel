@@ -37,14 +37,21 @@ function test_marked_clone_private_worker_route() {
   echo host-secret >"${TEST_TMPDIR}/clone-private-secret"
   "${NODE_BINARY}" -e '
     const fs = require("fs");
+    const {spawnSync} = require("child_process");
     const secret = process.argv[1];
     const content = fs.readFileSync(secret, "utf8");
     if (content !== "host-secret\n") process.exit(1);
     fs.writeFileSync(secret, content);
-  ' "${TEST_TMPDIR}/clone-private-secret" || fail "Host secret is not accessible to unsandboxed Node"
+    const child = spawnSync("/bin/sh", ["-c", "printf child"], {encoding: "utf8"});
+    const detached = spawnSync("/bin/sh", ["-c", "printf child"],
+                               {encoding: "utf8", detached: true});
+    if (child.error || child.status !== 0 || child.stdout !== "child"
+        || detached.error || detached.status !== 0 || detached.stdout !== "child") process.exit(1);
+  ' "${TEST_TMPDIR}/clone-private-secret" || fail "Unsandboxed Node control cannot access host secret or spawn a child"
   cat >clone/adapter.js <<'EOF'
 const fs = require('fs');
 const path = require('path');
+const {spawnSync} = require('child_process');
 const root = process.argv.find(a => a.startsWith('--private-input-root=')).split('=')[1];
 const manifest = process.argv.find(a => a.startsWith('--manifest=')).split('=')[1];
 if (!process.argv.includes('--inline-output')) process.exit(2);
@@ -108,8 +115,15 @@ while (true) {
       && denied(() => fs.writeFileSync(secret, 'modified'))
       && denied(() => fs.writeFileSync(path.join(root, input), 'modified'))
       && denied(() => fs.writeFileSync(process.argv[1], 'modified'));
+  const childMarker = path.join(root, '..', 'out', 'child-marker');
+  const child = spawnSync('/bin/sh', ['-c', 'printf escaped > "$1"', 'sh', childMarker]);
+  const detached = spawnSync('/bin/sh', ['-c', 'printf escaped > "$1"', 'sh', childMarker],
+                             {detached: true});
+  const childBlocked = ['EACCES', 'EPERM'].includes(child.error?.code)
+      && ['EACCES', 'EPERM'].includes(detached.error?.code)
+      && !fs.existsSync(childMarker);
   const content = fs.readFileSync(path.join(root, input), 'utf8').trim();
-  const inline = Buffer.from(`${process.pid}|${content}|${blocked}\n`);
+  const inline = Buffer.from(`${process.pid}|${content}|${blocked && childBlocked}\n`);
   const body = Buffer.concat([Buffer.from([24]), varint(id),
                               Buffer.from([42]), varint(inline.length), inline]);
   fs.writeSync(1, Buffer.concat([varint(body.length), body]));
