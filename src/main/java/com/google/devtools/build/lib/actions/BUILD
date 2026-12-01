@@ -314,7 +314,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib:full_access",
     ],
     deps = [
-        ":action_input",
         ":action_input_map",
         ":action_input_prefetcher",
         ":artifacts",
@@ -611,7 +610,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:filetype",
         "//src/main/java/com/google/devtools/build/lib/util:hash_codes",
-        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:execution_phase_skykey",
@@ -1087,7 +1085,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:var_int",
         "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//third_party/java/jsr305_annotations",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
     ],
 )
 
