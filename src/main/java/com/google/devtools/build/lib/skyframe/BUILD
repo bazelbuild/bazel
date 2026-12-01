@@ -3362,6 +3362,7 @@ java_library(
 java_library(
     name = "transitive_target_counter",
     srcs = [
+        "AnalysisGraphRecorder.java",
         "SkyframeTransitiveTargetCounter.java",
         "TransitiveClosureCounter.java",
     ],

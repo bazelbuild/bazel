@@ -104,6 +104,24 @@ public final class ObjectToIntMapTest {
   }
 
   @Test
+  public void putUnsynchronized_sameAsPut() {
+    ObjectToIntMap<Key> map = new ObjectToIntMap<>();
+    int n = 10_000;
+    for (int i = 0; i < n; i++) {
+      map.putUnsynchronized(clusteredKey(i), i);
+    }
+    map.putUnsynchronized(clusteredKey(7), 70);
+
+    assertThat(map.size()).isEqualTo(n);
+    for (int i = 0; i < n; i++) {
+      assertThat(map.get(clusteredKey(i))).isEqualTo(i == 7 ? 70 : i);
+    }
+    assertThat(map.get(clusteredKey(n))).isEqualTo(-1);
+    Key key = clusteredKey(0);
+    assertThrows(IllegalArgumentException.class, () -> map.putUnsynchronized(key, -1));
+  }
+
+  @Test
   public void collidingHashCodes() {
     ObjectToIntMap<Key> map = new ObjectToIntMap<>();
     for (int i = 0; i < 1000; i++) {

@@ -152,8 +152,9 @@ public final class ObjectToIntMap<K> {
 
   /**
    * Like {@link #get}, but without taking the lock of the shard, which avoids contention when many
-   * threads look keys up. Only safe once the map is not modified anymore, and only if all
-   * modifications happen-before the call.
+   * threads look keys up, or the cost of locking when only one thread uses the map. Only safe if
+   * all modifications happen-before the call, e.g. because the map is not modified anymore or
+   * because all accesses are on the same thread.
    */
   public int getUnsynchronized(K key) {
     long h = hash(key);
@@ -195,18 +196,34 @@ public final class ObjectToIntMap<K> {
     long h = hash(key);
     Shard<K> shard = shards[shard(h)];
     synchronized (shard) {
-      int i = probe(shard, key, h);
-      if (i >= 0) {
-        shard.values[i] = value;
-      } else {
-        insertAt(shard, ~i, key, h, value);
-      }
+      putInShard(shard, key, h, value);
+    }
+  }
+
+  /**
+   * Like {@link #put}, but without taking the lock of the shard. Only safe if no other thread
+   * accesses the map concurrently and all other accesses happen-before or happen-after the call,
+   * e.g. because all accesses are on the same thread.
+   */
+  public void putUnsynchronized(K key, int value) {
+    checkArgument(value >= 0, value);
+    long h = hash(key);
+    putInShard(shards[shard(h)], key, h, value);
+  }
+
+  /** Maps {@code key} to {@code value} in {@code shard}. Holds the lock, if needed. */
+  private static <K> void putInShard(Shard<K> shard, K key, long h, int value) {
+    int i = probe(shard, key, h);
+    if (i >= 0) {
+      shard.values[i] = value;
+    } else {
+      insertAt(shard, ~i, key, h, value);
     }
   }
 
   /**
    * Inserts {@code key}, which is absent, at {@code slot}, the free slot returned by {@link #probe}
-   * for {@code shard}, unless the shard has to grow first. Holds the lock.
+   * for {@code shard}, unless the shard has to grow first. Holds the lock, if needed.
    */
   private static <K> void insertAt(Shard<K> shard, int slot, K key, long h, int value) {
     if (shard.size >= shard.limit) {
@@ -218,7 +235,10 @@ public final class ObjectToIntMap<K> {
     shard.size++;
   }
 
-  /** Replaces {@code shard}'s arrays with larger ones and rehashes its entries. Holds the lock. */
+  /**
+   * Replaces {@code shard}'s arrays with larger ones and rehashes its entries. Holds the lock, if
+   * needed.
+   */
   private static <K> void grow(Shard<K> shard) {
     K[] oldKeys = shard.keys;
     int[] oldValues = shard.values;
