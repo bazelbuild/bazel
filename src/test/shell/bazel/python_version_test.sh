@@ -451,12 +451,12 @@ local_path_override(
 EOF
   add_rules_python "MODULE.bazel"
 
-  # Avoids a symlink to the nonexistent interpreter, which Windows can't create.
-  bazel build \
+  # The allowlist is checked during analysis. Building would create a symlink to
+  # the nonexistent interpreter, which fails on Windows.
+  bazel build --nobuild \
     --extra_toolchains=//:py_toolchain \
     --incompatible_python_disallow_native_rules \
     --python_native_rules_allowlist=//:allowed \
-    --@rules_python//python/config_settings:venvs_use_declare_symlink=no \
     //:bin &> $TEST_log || fail "build failed"
 
 }
