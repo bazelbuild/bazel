@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.sandbox;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
@@ -24,6 +25,7 @@ import com.google.devtools.build.lib.unix.DarwinCloneFiles;
 import com.google.devtools.build.lib.unix.DarwinCloneFiles.Stat;
 import com.google.devtools.build.lib.unix.NativePosixFilesException;
 import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
@@ -33,10 +35,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -57,7 +61,9 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
       Collections.synchronizedMap(new HashMap<>());
   private final Map<PathFragment, SourceStamp> retainedSources = new HashMap<>();
   @Nullable private CloneSnapshot snapshot;
+  @Nullable private Set<Path> declaredOutputSourcePaths;
   private final boolean trackForReuse;
+  private final boolean restrictOutputLinksToStagedOutputs;
   private final String mnemonic;
   @Nullable private final Label targetLabel;
 
@@ -73,6 +79,44 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
       @Nullable Path statisticsPath,
       String mnemonic,
       @Nullable Label targetLabel) {
+    this(
+        sandboxPath, sandboxExecRoot, arguments, environment, inputs, outputs, writableDirs,
+        treeDeleter, statisticsPath, mnemonic, targetLabel, /* allowStash= */ true);
+  }
+
+  ContainedCopyingSandboxedSpawn(
+      Path sandboxPath,
+      Path sandboxExecRoot,
+      ImmutableList<String> arguments,
+      ImmutableMap<String, String> environment,
+      SandboxInputs inputs,
+      SandboxOutputs outputs,
+      Set<Path> writableDirs,
+      TreeDeleter treeDeleter,
+      @Nullable Path statisticsPath,
+      String mnemonic,
+      @Nullable Label targetLabel,
+      boolean allowStash) {
+    this(
+        sandboxPath, sandboxExecRoot, arguments, environment, inputs, outputs, writableDirs,
+        treeDeleter, statisticsPath, mnemonic, targetLabel, allowStash,
+        /* restrictOutputLinksToStagedOutputs= */ false);
+  }
+
+  ContainedCopyingSandboxedSpawn(
+      Path sandboxPath,
+      Path sandboxExecRoot,
+      ImmutableList<String> arguments,
+      ImmutableMap<String, String> environment,
+      SandboxInputs inputs,
+      SandboxOutputs outputs,
+      Set<Path> writableDirs,
+      TreeDeleter treeDeleter,
+      @Nullable Path statisticsPath,
+      String mnemonic,
+      @Nullable Label targetLabel,
+      boolean allowStash,
+      boolean restrictOutputLinksToStagedOutputs) {
     super(
         sandboxPath,
         sandboxExecRoot,
@@ -88,7 +132,429 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
         mnemonic);
     this.mnemonic = mnemonic;
     this.targetLabel = targetLabel;
-    this.trackForReuse = SandboxStash.gotInstance() && SandboxStash.useInMemoryStashes();
+    this.restrictOutputLinksToStagedOutputs = restrictOutputLinksToStagedOutputs;
+    this.trackForReuse =
+        allowStash && SandboxStash.gotInstance() && SandboxStash.useInMemoryStashes();
+  }
+
+  static void deleteClonePrivateExecroot(Path workerRoot) throws IOException {
+    try {
+      deleteClonedPath(workerRoot.getPathString(), "execroot");
+    } catch (NativePosixFilesException e) {
+      throw new IOException(e.getMessage(), e);
+    }
+  }
+
+  private static native void deleteClonedPath(String sandboxRoot, String relative)
+      throws NativePosixFilesException;
+
+  private static native boolean moveClonedOutput(
+      String sandboxExecRoot, String sourceRelative, String hostExecRoot, String targetRelative)
+      throws NativePosixFilesException;
+
+  private static native boolean movePromotedOutput(
+      String hostExecRoot, String sourceRelative, String stageRoot, String targetRelative)
+      throws NativePosixFilesException;
+
+  @Override
+  public void copyOutputs(Path execRoot) throws IOException, InterruptedException {
+    String sourceRoot = sandboxExecRoot.getPathString();
+    Path physicalExecRoot = execRoot.resolveSymbolicLinks();
+    // The action may write inside sandboxPath; its sibling is outside the action's allowed tree.
+    Path stageRoot =
+        sandboxPath.getParentDirectory().getChild(".bazel-clone-output-stage-" + UUID.randomUUID());
+    List<Map.Entry<PathFragment, PathFragment>> staged = new ArrayList<>();
+    stageRoot.createDirectory();
+    Throwable failure = null;
+    try {
+      copyStagedOutputs(sourceRoot, physicalExecRoot, stageRoot, staged);
+    } catch (IOException | InterruptedException | RuntimeException | Error e) {
+      failure = e;
+      for (var output : staged) {
+        try {
+          moveClonedOutput(
+              stageRoot.getPathString(),
+              output.getKey().getPathString(),
+              sourceRoot,
+              output.getValue().getPathString());
+        } catch (NativePosixFilesException restoreFailure) {
+          e.addSuppressed(restoreFailure);
+        }
+      }
+      throw e;
+    } finally {
+      try {
+        deleteClonedPath(stageRoot.getParentDirectory().getPathString(), stageRoot.getBaseName());
+      } catch (NativePosixFilesException e) {
+        IOException cleanupFailure = new IOException("Could not clean up staged cloned outputs", e);
+        if (failure != null) {
+          failure.addSuppressed(cleanupFailure);
+        } else {
+          throw cleanupFailure;
+        }
+      }
+    }
+  }
+
+  private void copyStagedOutputs(
+      String sourceRoot,
+      Path physicalExecRoot,
+      Path stageRoot,
+      List<Map.Entry<PathFragment, PathFragment>> staged)
+      throws IOException, InterruptedException {
+    String targetRoot = physicalExecRoot.getPathString();
+    for (var output : Iterables.concat(outputs.files().entrySet(), outputs.dirs().entrySet())) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException("Interrupted staging cloned sandbox outputs");
+      }
+      // The native helper rejects symlinked parents and unsupported node types.
+      try {
+        if (moveClonedOutput(
+            sourceRoot,
+            output.getValue().getPathString(),
+            stageRoot.getPathString(),
+            output.getKey().getPathString())) {
+          staged.add(output);
+        }
+      } catch (NativePosixFilesException e) {
+        throw new IOException(e.getMessage(), e);
+      }
+    }
+    Set<PathFragment> stagedOutputs = new HashSet<>();
+    for (var output : staged) {
+      stagedOutputs.add(output.getKey());
+    }
+    for (var output : staged) {
+      PathFragment path = output.getKey();
+      validateStagedOutput(
+          stageRoot.getRelative(path),
+          physicalExecRoot.getRelative(path),
+          physicalExecRoot,
+          stageRoot,
+          stagedOutputs);
+    }
+
+    List<PathFragment> promoted = new ArrayList<>();
+    Map<PathFragment, PathFragment> previous = new LinkedHashMap<>();
+    PathFragment backupRoot = null;
+    try {
+      for (var output : staged) {
+        PathFragment path = output.getKey();
+        if (Thread.interrupted()) {
+          throw new InterruptedException("Interrupted moving cloned sandbox outputs");
+        }
+        if (backupRoot == null) {
+          // The native move creates this under the physical, denied host root via mkdirat.
+          backupRoot = PathFragment.create(".bazel-clone-output-backup-" + UUID.randomUUID());
+        }
+        PathFragment backup = backupRoot.getChild(Integer.toString(previous.size()));
+        if (moveClonedOutput(
+            targetRoot,
+            path.getPathString(),
+            targetRoot,
+            backup.getPathString())) {
+          previous.put(path, backup);
+        }
+        if (moveClonedOutput(
+            stageRoot.getPathString(),
+            path.getPathString(),
+            targetRoot,
+            path.getPathString())) {
+          promoted.add(path);
+        } else {
+          throw new IOException("Staged cloned sandbox output disappeared: " + path);
+        }
+      }
+    } catch (NativePosixFilesException | IOException | InterruptedException failure) {
+      boolean restored = true;
+      Set<PathFragment> notMoved = new HashSet<>();
+      for (int i = promoted.size() - 1; i >= 0; i--) {
+        PathFragment path = promoted.get(i);
+        try {
+          if (!movePromotedOutput(
+              targetRoot,
+              path.getPathString(),
+              stageRoot.getPathString(),
+              ".rollback-" + UUID.randomUUID())) {
+            failure.addSuppressed(new IOException("Promoted cloned output disappeared: " + path));
+            notMoved.add(path);
+            restored = false;
+          }
+        } catch (NativePosixFilesException moveFailure) {
+          failure.addSuppressed(moveFailure);
+          notMoved.add(path);
+          restored = false;
+        }
+      }
+      List<Map.Entry<PathFragment, PathFragment>> backups = new ArrayList<>(previous.entrySet());
+      for (int i = backups.size() - 1; i >= 0; i--) {
+        var backup = backups.get(i);
+        if (notMoved.stream()
+            .anyMatch(
+                path ->
+                    path.startsWith(backup.getKey()) || backup.getKey().startsWith(path))) {
+          // A failed move must not cause restoration to replace the unvalidated output.
+          continue;
+        }
+        try {
+          if (!moveClonedOutput(
+              targetRoot,
+              backup.getValue().getPathString(),
+              targetRoot,
+              backup.getKey().getPathString())) {
+            failure.addSuppressed(
+                new IOException("Cloned output backup disappeared: " + backup.getValue()));
+            restored = false;
+          }
+        } catch (NativePosixFilesException restoreFailure) {
+          failure.addSuppressed(restoreFailure);
+          restored = false;
+        }
+      }
+      if (restored && backupRoot != null) {
+        try {
+          deleteClonedPath(targetRoot, backupRoot.getPathString());
+        } catch (NativePosixFilesException cleanupFailure) {
+          failure.addSuppressed(cleanupFailure);
+        }
+      } else if (backupRoot != null) {
+        failure.addSuppressed(
+            new IOException(
+                "Cloned output backups retained at " + physicalExecRoot.getRelative(backupRoot)));
+      }
+      if (failure instanceof NativePosixFilesException e) {
+        throw new IOException(e.getMessage(), e);
+      }
+      if (failure instanceof InterruptedException e) {
+        throw e;
+      }
+      throw (IOException) failure;
+    }
+    if (backupRoot != null) {
+      try {
+        deleteClonedPath(targetRoot, backupRoot.getPathString());
+      } catch (NativePosixFilesException e) {
+        throw new IOException("Could not clean up cloned output backups", e);
+      }
+    }
+  }
+
+  private void validateStagedOutput(
+      Path path,
+      Path destination,
+      Path execRoot,
+      Path stageRoot,
+      Set<PathFragment> stagedOutputs)
+      throws IOException, InterruptedException {
+    if (Thread.interrupted()) {
+      throw new InterruptedException("Interrupted checking cloned sandbox outputs");
+    }
+    FileStatus stat = path.statIfFound(Symlinks.NOFOLLOW);
+    if (stat == null) {
+      throw new IOException("Cloned sandbox output disappeared: " + path);
+    }
+    if (stat.isSymbolicLink()) {
+      if (!isDeclaredOutputLink(path, destination, execRoot, stageRoot, stagedOutputs)) {
+        throw new IOException("Cloned sandbox output symlink has undeclared target: " + path);
+      }
+    } else if (stat.isDirectory()) {
+      for (Dirent child : path.readdir(Symlinks.NOFOLLOW)) {
+        validateStagedOutput(
+            path.getChild(child.getName()),
+            destination.getChild(child.getName()),
+            execRoot,
+            stageRoot,
+            stagedOutputs);
+      }
+    } else if (!stat.isFile()) {
+      throw new IOException("Unsupported cloned sandbox output: " + path);
+    }
+  }
+
+  boolean isDeclaredOutputLink(
+      Path link,
+      Path destination,
+      Path execRoot,
+      Path stageRoot,
+      Set<PathFragment> stagedOutputs)
+      throws IOException {
+    String target = readLink(link);
+    PathFragment fragment = PathFragment.create(target);
+    Path spelled =
+        fragment.isAbsolute()
+            ? execRoot.getFileSystem().getPath(fragment)
+            : destination.getParentDirectory().getRelative(fragment);
+    StagedLinkResolution resolution =
+        resolveStagedLink(
+            target, destination.getParentDirectory(), execRoot, stageRoot, stagedOutputs);
+    if (resolution == null) {
+      return false;
+    }
+    if (restrictOutputLinksToStagedOutputs) {
+      if (resolution.missing() || !resolution.path().startsWith(execRoot)) {
+        return false;
+      }
+      PathFragment relative = resolution.path().relativeTo(execRoot);
+      for (PathFragment stagedOutput : stagedOutputs) {
+        if (relative.equals(stagedOutput)
+            || (outputs.dirs().containsKey(stagedOutput) && relative.startsWith(stagedOutput))) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (resolution.missing()) {
+      return isDeclaredMissingOutputLink(resolution.path(), execRoot, stagedOutputs);
+    }
+    Path resolved = resolution.path();
+    if (resolved.startsWith(execRoot)) {
+      PathFragment relative = resolved.relativeTo(execRoot);
+      if (inputs.getFiles().get(relative) != null
+          || inputs.getSymlinks().get(relative) != null
+          || stagedOutputs.contains(relative)) {
+        return true;
+      }
+      for (PathFragment parent = relative.getParentDirectory();
+          parent != null && !parent.isEmpty();
+          parent = parent.getParentDirectory()) {
+        if (stagedOutputs.contains(parent) && outputs.dirs().containsKey(parent)) {
+          return true;
+        }
+        Path directory = inputs.getFiles().get(parent);
+        if (directory != null && directory.isDirectory()) {
+          return true;
+        }
+      }
+    }
+
+    if (spelled.startsWith(execRoot)) {
+      PathFragment relative = spelled.relativeTo(execRoot);
+      Path declaredSource = inputs.getFiles().get(relative);
+      if (declaredSource != null && declaredSource.resolveSymbolicLinks().equals(resolved)) {
+        return true;
+      }
+      for (PathFragment parent = relative.getParentDirectory();
+          parent != null && !parent.isEmpty();
+          parent = parent.getParentDirectory()) {
+        Path directory = inputs.getFiles().get(parent);
+        if (directory != null
+            && directory.isDirectory()
+            && resolved.startsWith(directory.resolveSymbolicLinks())) {
+          return true;
+        }
+      }
+    }
+    if (declaredOutputSourcePaths == null) {
+      declaredOutputSourcePaths = new HashSet<>(inputs.getFiles().values());
+    }
+    Set<Path> declaredSources = declaredOutputSourcePaths;
+    if (declaredSources.contains(spelled) && spelled.resolveSymbolicLinks().equals(resolved)) {
+      return true;
+    }
+    for (Path parent = spelled.getParentDirectory();
+        parent != null;
+        parent = parent.getParentDirectory()) {
+      if (declaredSources.contains(parent)
+          && parent.isDirectory()
+          && resolved.startsWith(parent.resolveSymbolicLinks())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean isDeclaredMissingOutputLink(
+      Path current, Path execRoot, Set<PathFragment> stagedOutputs) {
+    if (!current.startsWith(execRoot)) {
+      return false;
+    }
+    PathFragment relative = current.relativeTo(execRoot);
+    if (outputs.files().containsKey(relative)) {
+      return !stagedOutputs.contains(relative);
+    }
+    for (PathFragment parent = relative.getParentDirectory();
+        parent != null && !parent.isEmpty();
+        parent = parent.getParentDirectory()) {
+      if (outputs.dirs().containsKey(parent) && stagedOutputs.contains(parent)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private record StagedLinkResolution(Path path, boolean missing) {}
+
+  @Nullable
+  private StagedLinkResolution resolveStagedLink(
+      String target,
+      Path parent,
+      Path execRoot,
+      Path stageRoot,
+      Set<PathFragment> stagedOutputs)
+      throws IOException {
+    ArrayDeque<String> remaining = new ArrayDeque<>();
+    addSegments(remaining, target);
+    Path current =
+        target.startsWith("/")
+            ? execRoot.getFileSystem().getPath(PathFragment.create("/"))
+            : parent;
+    int links = 0;
+    while (!remaining.isEmpty()) {
+      String segment = remaining.removeFirst();
+      if (segment.isEmpty() || segment.equals(".")) {
+        continue;
+      }
+      current = segment.equals("..") ? current.getParentDirectory() : current.getChild(segment);
+      if (current == null) {
+        return null;
+      }
+      Path actual = current;
+      if (current.startsWith(execRoot)) {
+        PathFragment relative = current.relativeTo(execRoot);
+        for (PathFragment output : stagedOutputs) {
+          if (relative.startsWith(output)) {
+            actual = stageRoot.getRelative(relative);
+            break;
+          }
+        }
+        if (outputs.files().containsKey(relative) && !stagedOutputs.contains(relative)) {
+          if (current.statIfFound(Symlinks.NOFOLLOW) != null) {
+            return null;
+          }
+          return remaining.isEmpty() ? new StagedLinkResolution(current, true) : null;
+        }
+      }
+      FileStatus stat = actual.statIfFound(Symlinks.NOFOLLOW);
+      if (stat == null) {
+        if (current.startsWith(execRoot)) {
+          PathFragment relative = current.relativeTo(execRoot);
+          boolean outputAncestor =
+              stagedOutputs.stream().anyMatch(output -> output.startsWith(relative))
+                  || outputs.files().keySet().stream().anyMatch(output -> output.startsWith(relative));
+          if (outputAncestor && !remaining.isEmpty()) {
+            continue;
+          }
+        }
+        return remaining.isEmpty() ? new StagedLinkResolution(current, true) : null;
+      }
+      if (stat.isSymbolicLink()) {
+        if (++links > 40) {
+          throw new IOException("Too many cloned output symlinks resolving " + parent);
+        }
+        String next = readLink(actual);
+        ArrayDeque<String> prefix = new ArrayDeque<>();
+        addSegments(prefix, next);
+        prefix.addAll(remaining);
+        remaining = prefix;
+        current =
+            next.startsWith("/")
+                ? execRoot.getFileSystem().getPath(PathFragment.create("/"))
+                : current.getParentDirectory();
+      } else if (!remaining.isEmpty() && !stat.isDirectory()) {
+        return null;
+      }
+    }
+    return new StagedLinkResolution(current, false);
   }
 
   /** In-memory metadata for the inputs actually cloned into a stash. */

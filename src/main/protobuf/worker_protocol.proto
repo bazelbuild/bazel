@@ -97,4 +97,18 @@ message WorkResponse {
   // received a cancel request, it doesn't matter if it replies with a regular
   // WorkResponse or with one where was_cancelled = true.
   bool was_cancelled = 4;
+
+  // Optional bytes for an explicitly negotiated, single-file clone-private worker response.
+  // Absence differs from a present, empty file. This is not diagnostic output or an output path.
+  optional bytes inline_output = 5;
+
+  // Only the negotiated clone-private worker may request a contained CLI retry. This is not
+  // an output path or a retry instruction for ordinary worker failures; absence means NONE.
+  ClonePrivateFallbackReason clone_private_fallback_reason = 6;
+}
+
+enum ClonePrivateFallbackReason {
+  NONE = 0;
+  UNSUPPORTED_CONFIG = 1;
+  OUTPUT_TOO_LARGE = 2;
 }

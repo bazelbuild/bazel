@@ -72,6 +72,7 @@ public final class SandboxModule extends BlazeModule {
           SandboxStash.SANDBOX_STASH_BASE,
           SandboxStash.CLONE_SANDBOX_STASH_BASE,
           SandboxStash.TEMPORARY_SANDBOX_STASH_BASE,
+          DarwinSandboxedSpawnRunner.LEGACY_DECLARED_TOOL_CACHE_BASE,
           AsynchronousTreeDeleter.MOVED_TRASH_DIR);
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
@@ -287,6 +288,15 @@ public final class SandboxModule extends BlazeModule {
               + " --noexperimental_use_hermetic_linux_sandbox.");
     }
     boolean darwinSandboxSupported = DarwinSandboxedSpawnRunner.isSupported(cmdEnv);
+    checkDarwinCloneSupport(
+        options.getExperimentalDarwinSandboxCloneInputs()
+            || options.getExperimentalDarwinSandboxClonePrivateWorkers(),
+        darwinSandboxSupported);
+    if (options.getExperimentalDarwinSandboxCloneInputs()) {
+      builder.guardDarwinCloneExecution();
+    } else if (options.getExperimentalDarwinSandboxClonePrivateWorkers()) {
+      builder.guardMarkedDarwinCloneWorkers();
+    }
 
     ExecutionOptions executionOptions =
         checkNotNull(cmdEnv.getOptions().getOptions(ExecutionOptions.class));
@@ -364,6 +374,16 @@ public final class SandboxModule extends BlazeModule {
       // This makes the "sandboxed" strategy the default Spawn strategy, unless it is
       // overridden by a later BlazeModule.
       builder.setDefaultStrategies(ImmutableList.of("sandboxed"));
+    }
+  }
+
+  static void checkDarwinCloneSupport(boolean cloneInputs, boolean darwinSandboxSupported)
+      throws IOException {
+    if (cloneInputs && !darwinSandboxSupported) {
+      throw new IOException(
+          "--experimental_darwin_sandbox_clone_inputs or"
+              + " --experimental_darwin_sandbox_clone_private_workers requires a supported Darwin"
+              + " sandbox; refusing to fall back to processwrapper-sandbox");
     }
   }
 

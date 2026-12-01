@@ -569,9 +569,9 @@ public class RemoteSpawnRunner implements SpawnRunner {
     checkNotNull(localFallbackRegistry, "Expected a RemoteLocalFallbackRegistry to be registered");
     AbstractSpawnStrategy remoteLocalFallbackStrategy =
         localFallbackRegistry.getRemoteLocalFallbackStrategy(spawn);
-    checkNotNull(
-        remoteLocalFallbackStrategy,
-        "A remote local fallback strategy must be set if using remote fallback.");
+    if (remoteLocalFallbackStrategy == null) {
+      throw new IOException("No safe local fallback for a remote action");
+    }
     return remoteLocalFallbackStrategy.getSpawnRunner().exec(spawn, context);
   }
 

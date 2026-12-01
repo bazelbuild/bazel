@@ -30,10 +30,14 @@ struct Options {
   std::string stdout_path;
   // Where to redirect stderr (-e)
   std::string stderr_path;
+  // Preserve any diagnostics written to redirected streams before this wrapper starts.
+  bool append_output;
   // Whether to print debugging messages (-d)
   bool debug;
   // Where to write stats, in protobuf format (-s)
   std::string stats_path;
+  // Optional exclusive PID handoff written by the wrapper, not the child (-p).
+  std::string child_pid_path;
   // Command to run (--)
   std::vector<char *> args;
 };

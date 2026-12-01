@@ -34,20 +34,28 @@ import com.google.devtools.build.lib.shell.Command;
 import com.google.devtools.build.lib.shell.CommandException;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.StringEncoding;
+import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 import javax.annotation.Nullable;
 
 /** Spawn runner that uses Darwin (macOS) sandboxing to execute a process. */
 final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
+  private static final String CLONE_PRIVATE_SANDBOX_DIR = "darwin-clone-private";
+  // Keep denying and preserving old server cache namespaces even though no new ones are created.
+  static final String LEGACY_DECLARED_TOOL_CACHE_BASE = "darwin-declared-tool-cache";
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
@@ -96,9 +104,14 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
   }
 
   private final Path execRoot;
+  @Nullable private final Path workspace;
   private final boolean allowNetwork;
   private final ProcessWrapper processWrapper;
   private final Path sandboxBase;
+  @Nullable private final Path privateWorkerBase;
+  @Nullable private final Path cloneProcessWrapper;
+  private final boolean cloneAllInputs;
+  private final boolean clonePrivateWorkers;
   private final TreeDeleter treeDeleter;
 
   /**
@@ -121,12 +134,99 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       throws IOException {
     super(cmdEnv);
     this.execRoot = cmdEnv.getExecRoot();
+    this.workspace = cmdEnv.getWorkspace();
     this.allowNetwork = SandboxHelpers.shouldAllowNetwork(cmdEnv.getOptions());
     this.alwaysWritableDirs = getAlwaysWritableDirs(cmdEnv.getRuntime().getFileSystem());
     this.processWrapper = ProcessWrapper.fromCommandEnvironment(cmdEnv);
     this.localEnvProvider = LocalEnvProvider.forCurrentOs(cmdEnv.getClientEnv());
-    this.sandboxBase = sandboxBase;
+    this.cloneAllInputs = getSandboxOptions().getExperimentalDarwinSandboxCloneInputs();
+    this.clonePrivateWorkers =
+        getSandboxOptions().getExperimentalDarwinSandboxClonePrivateWorkers();
+    // Seatbelt path rules must name the physical tree when sandboxBase uses an alias such as /tmp.
+    this.sandboxBase =
+        cloneAllInputs || clonePrivateWorkers
+            ? sandboxBase.resolveSymbolicLinks()
+            : sandboxBase;
+    this.privateWorkerBase =
+        clonePrivateWorkers
+            ? cmdEnv.getOutputBase().getRelative(cmdEnv.getRuntime().getProductName() + "-workers")
+            : null;
     this.treeDeleter = treeDeleter;
+    if ((cloneAllInputs || clonePrivateWorkers)
+        && (sandboxBase.startsWith(execRoot)
+            || (workspace != null && sandboxBase.startsWith(workspace))
+            || sandboxBase.resolveSymbolicLinks().startsWith(execRoot.resolveSymbolicLinks())
+            || (workspace != null
+                && sandboxBase.resolveSymbolicLinks().startsWith(workspace.resolveSymbolicLinks())))) {
+      throw new IOException(
+          "Cloned sandbox base must be outside the denied host execroot and workspace: "
+              + sandboxBase);
+    }
+    if (cloneAllInputs || clonePrivateWorkers) {
+      Path sharedTools = this.sandboxBase.getRelative(
+          clonePrivateWorkers && !cloneAllInputs ? CLONE_PRIVATE_SANDBOX_DIR : getName());
+      if (sharedTools.isSymbolicLink()) {
+        throw new IOException("Cloned sandbox tools directory must not be a symlink: " + sharedTools);
+      }
+      sharedTools.createDirectoryAndParents();
+      if (!sharedTools.resolveSymbolicLinks().equals(sharedTools)) {
+        throw new IOException("Cloned sandbox tools directory escapes sandbox base: " + sharedTools);
+      }
+      Path originalWrapper =
+          execRoot
+              .getFileSystem()
+              .getPath(processWrapper.commandLineBuilder(ImmutableList.of()).build().get(0));
+      Path installedWrapper =
+          installedProcessWrapper(
+              originalWrapper, cmdEnv.getDirectories().getInstallBase(), this.sandboxBase,
+              execRoot, workspace, getInaccessiblePaths());
+      if (installedWrapper != null) {
+        // The install base is already a stable, trusted executable tree. Recopying the wrapper
+        // for every command gives it a new inode and makes its first sandboxed launch expensive.
+        cloneProcessWrapper = installedWrapper;
+      } else {
+        cloneProcessWrapper = sharedTools.getChild("process-wrapper");
+        Path stagedWrapper = sharedTools.getChild("process-wrapper-" + UUID.randomUUID() + ".tmp");
+        try {
+          FileSystemUtils.copyFile(originalWrapper, stagedWrapper);
+          stagedWrapper.renameTo(cloneProcessWrapper);
+        } finally {
+          stagedWrapper.delete();
+        }
+      }
+    } else {
+      cloneProcessWrapper = null;
+    }
+  }
+
+  @VisibleForTesting
+  @Nullable
+  static Path installedProcessWrapper(
+      Path original,
+      Path installBase,
+      Path sandboxBase,
+      Path execRoot,
+      @Nullable Path workspace,
+      Set<Path> inaccessiblePaths)
+      throws IOException {
+    if (!original.equals(installBase.getChild("process-wrapper"))
+        || !original.isFile(Symlinks.NOFOLLOW)
+        || !original.isExecutable()) {
+      return null;
+    }
+    Path physical = original.resolveSymbolicLinks();
+    if (!physical.equals(installBase.resolveSymbolicLinks().getChild("process-wrapper"))
+        || overlaps(physical, sandboxBase)
+        || overlaps(physical, execRoot.resolveSymbolicLinks())
+        || (workspace != null && overlaps(physical, workspace.resolveSymbolicLinks()))
+        || isBlocked(physical, inaccessiblePaths)) {
+      return null;
+    }
+    return physical;
+  }
+
+  private static boolean isBlocked(Path path, Set<Path> inaccessiblePaths) {
+    return inaccessiblePaths.stream().anyMatch(path::startsWith);
   }
 
   private static void addPathToSetIfExists(FileSystem fs, Set<Path> paths, String path)
@@ -175,11 +275,15 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
   @Override
   protected SandboxedSpawn prepareSpawn(Spawn spawn, SpawnExecutionContext context)
       throws IOException, InterruptedException {
+    boolean cloneInputs = shouldCloneInputs(cloneAllInputs, clonePrivateWorkers, spawn);
     // Each invocation of "exec" gets its own sandbox base.
     // Note that the value returned by context.getId() is only unique inside one given SpawnRunner,
     // so we have to prefix our name to turn it into a globally unique value.
     Path sandboxPath =
-        sandboxBase.getRelative(getName()).getRelative(Integer.toString(context.getId()));
+        sandboxBase
+            .getRelative(cloneInputs && clonePrivateWorkers && !cloneAllInputs
+                ? CLONE_PRIVATE_SANDBOX_DIR : getName())
+            .getRelative(Integer.toString(context.getId()));
     sandboxPath.getParentDirectory().createDirectory();
     sandboxPath.createDirectory();
 
@@ -188,8 +292,21 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
     String workspaceName = execRoot.getBaseName();
     Path sandboxExecRoot = sandboxPath.getRelative("execroot").getRelative(workspaceName);
 
+    Path privateTmp = sandboxPath.getRelative("tmp");
+    if (cloneInputs) {
+      privateTmp.createDirectory();
+    }
     ImmutableMap<String, String> environment =
         localEnvProvider.rewriteLocalEnv(spawn.getEnvironment(), binTools, "/tmp");
+    if (cloneInputs) {
+      ImmutableMap.Builder<String, String> privateEnv = ImmutableMap.builder();
+      for (var entry : environment.entrySet()) {
+        if (!entry.getKey().equals("TMPDIR")) {
+          privateEnv.put(entry);
+        }
+      }
+      environment = privateEnv.put("TMPDIR", privateTmp.getPathString()).buildOrThrow();
+    }
 
     final HashSet<Path> writableDirs = new HashSet<>(alwaysWritableDirs);
     ImmutableSet<Path> extraWritableDirs = getWritableDirs(sandboxExecRoot, environment);
@@ -199,6 +316,7 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
         SandboxHelpers.processInputFiles(
             context.getInputMapping(/* willAccessRepeatedly= */ true), execRoot);
     SandboxOutputs outputs = SandboxHelpers.getOutputs(spawn);
+    FileOutErr outErr = context.getFileOutErr();
 
     final Path sandboxConfigPath = sandboxPath.getRelative("sandbox.sb");
     Duration timeout = context.getTimeout();
@@ -208,10 +326,20 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
             .commandLineBuilder(spawn.getArguments())
             .addExecutionInfo(spawn.getExecutionInfo())
             .setTimeout(timeout);
+    if (cloneInputs) {
+      processWrapperCommandLineBuilder.overrideProcessWrapperPath(cloneProcessWrapper.asFragment());
+      // Replace Bazel's inherited writable stdout/stderr descriptors after entering Seatbelt.
+      Path stdoutPath = Spawns.getStdoutRedirectPath(spawn, sandboxExecRoot);
+      processWrapperCommandLineBuilder
+          .setStdoutPath(
+              (stdoutPath != null ? stdoutPath : resolveLogPath(outErr.getOutputPath(), sandboxBase))
+                  .asFragment())
+          .setStderrPath(resolveLogPath(outErr.getErrorPath(), sandboxBase).asFragment())
+          .appendOutput();
+    }
 
     Path statisticsPath = sandboxPath.getRelative("stats.out");
     processWrapperCommandLineBuilder.setStatisticsPath(statisticsPath.asFragment());
-
     ImmutableList<String> commandLine =
         ImmutableList.<String>builder()
             .add(sandboxExecBinary)
@@ -224,30 +352,40 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
         allowNetwork
             || Spawns.requiresNetwork(spawn, getSandboxOptions().getDefaultSandboxAllowNetwork());
 
-    if (getSandboxOptions().getExperimentalDarwinSandboxCloneInputs()) {
+    if (cloneInputs) {
       return new ContainedCopyingSandboxedSpawn(
-          sandboxPath,
-          sandboxExecRoot,
-          commandLine,
-          environment,
-          inputs,
-          outputs,
-          writableDirs,
-          treeDeleter,
-          statisticsPath,
-          spawn.getMnemonic(),
-          spawn.getTargetLabel()) {
-        @Override
-        public void createFileSystem() throws IOException, InterruptedException {
-          super.createFileSystem();
-          writeConfig(
-              sandboxConfigPath,
+              sandboxPath,
+              sandboxExecRoot,
+              commandLine,
+              environment,
+              inputs,
+              outputs,
               writableDirs,
-              getInaccessiblePaths(),
-              allowNetworkForThisSpawn,
-              statisticsPath);
-        }
-      };
+              treeDeleter,
+              statisticsPath,
+              spawn.getMnemonic(),
+              spawn.getTargetLabel(),
+              /* allowStash= */ false,
+              /* restrictOutputLinksToStagedOutputs= */
+                  "1".equals(
+                      spawn.getExecutionInfo().get("requires-darwin-clone-private-staging"))) {
+            @Override
+            public void createFileSystem() throws IOException, InterruptedException {
+              super.createFileSystem();
+              writeConfig(
+                  sandboxConfigPath,
+                  writableDirs,
+                  getInaccessiblePaths(),
+                  allowNetworkForThisSpawn,
+                  statisticsPath,
+                  execRoot,
+                  workspace,
+                  sandboxPath,
+                  outErr,
+                  cloneProcessWrapper,
+                  sandboxBase);
+            }
+          };
     }
     return new SymlinkedSandboxedSpawn(
         sandboxPath,
@@ -272,9 +410,39 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
             writableDirs,
             getInaccessiblePaths(),
             allowNetworkForThisSpawn,
-            statisticsPath);
+            statisticsPath,
+            /* hostExecRoot= */ null,
+            /* hostWorkspace= */ null,
+            /* sandboxPath= */ null,
+            /* outErr= */ null,
+            /* cloneProcessWrapper= */ null,
+            /* sandboxBase= */ clonePrivateWorkers ? sandboxBase : null,
+            privateWorkerBase);
       }
     };
+  }
+
+  @VisibleForTesting
+  static boolean shouldCloneInputs(boolean cloneAllInputs, boolean clonePrivateWorkers, Spawn spawn)
+      throws IOException {
+    if (spawn.getExecutionInfo().containsKey("supports-darwin-clone-private-worker-bootstrap")
+        && !"1".equals(
+            spawn.getExecutionInfo().get("supports-darwin-clone-private-worker-bootstrap"))) {
+      throw new IOException("Invalid clone-private worker bootstrap value; expected 1");
+    }
+    if (spawn.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
+        && !"1".equals(spawn.getExecutionInfo().get("requires-darwin-clone-private-staging"))) {
+      throw new IOException("Invalid requires-darwin-clone-private-staging value; expected 1");
+    }
+    if ("1".equals(spawn.getExecutionInfo().get("requires-darwin-clone-private-staging"))
+        || "1".equals(
+            spawn.getExecutionInfo().get("supports-darwin-clone-private-worker-bootstrap"))) {
+      if (!cloneAllInputs && !clonePrivateWorkers) {
+        throw new IOException("Marked clone-private spawn requires a Darwin clone option");
+      }
+      return true;
+    }
+    return cloneAllInputs;
   }
 
   /** Escapes quotes and backslashes for Apple SBPL Scheme string literals. */
@@ -285,22 +453,115 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
     return s.replace("\\", "\\\\").replace("\"", "\\\"");
   }
 
+  private static void denyHostPaths(PrintWriter out, String operation, Iterable<Path> paths)
+      throws IOException {
+    out.println("(deny " + operation);
+    for (Path path : paths) {
+      Path resolved = path.resolveSymbolicLinks();
+      out.println("    (subpath \"" + escapeSchemeString(resolved.getPathString()) + "\")");
+      if (!resolved.equals(path)) {
+        out.println("    (subpath \"" + escapeSchemeString(path.getPathString()) + "\")");
+      }
+    }
+    out.println(")");
+  }
+
+  private static boolean overlaps(Path first, Path second) {
+    return first.startsWith(second) || second.startsWith(first);
+  }
+
+  private static Path resolveExistingParents(Path path) throws IOException {
+    ArrayDeque<String> missing = new ArrayDeque<>();
+    Path parent = path;
+    while (parent != null && parent.statIfFound(Symlinks.NOFOLLOW) == null) {
+      missing.addFirst(parent.getBaseName());
+      parent = parent.getParentDirectory();
+    }
+    if (parent == null) {
+      throw new IOException("No existing ancestor of " + path);
+    }
+    Path resolved = parent.resolveSymbolicLinks();
+    for (String segment : missing) {
+      resolved = resolved.getChild(segment);
+    }
+    return resolved;
+  }
+
+  private static boolean isWritableByLegacyAction(Path path, Set<Path> writableRoots)
+      throws IOException {
+    Path resolved = resolveExistingParents(path);
+    for (Path writable : writableRoots) {
+      if (path.startsWith(writable) || resolved.startsWith(writable)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static Path resolveLogPath(Path path, @Nullable Path sandboxBase) throws IOException {
+    // JavaSubprocessFactory unlinks an existing log leaf before opening its own redirect.
+    // Resolving that leaf for the wrapper would send its output to a different file.
+    if (path.isSymbolicLink()) {
+      throw new IOException("Cloned sandbox log must not be a symlink: " + path);
+    }
+    Path resolved = resolveExistingParents(path);
+    if (sandboxBase != null) {
+      Path cache = sandboxBase.getChild(LEGACY_DECLARED_TOOL_CACHE_BASE);
+      if (path.startsWith(cache) || resolved.startsWith(cache)) {
+        throw new IOException("Cloned sandbox log overlaps private tool cache: " + path);
+      }
+    }
+    return resolved;
+  }
+
+  @VisibleForTesting
+  static void writeConfig(
+      Path sandboxConfigPath,
+      Set<Path> writableDirs,
+      Set<Path> inaccessiblePaths,
+      boolean allowNetwork,
+      @Nullable Path statisticsPath,
+      @Nullable Path hostExecRoot,
+      @Nullable Path hostWorkspace,
+      @Nullable Path sandboxPath,
+      @Nullable FileOutErr outErr,
+      @Nullable Path cloneProcessWrapper,
+      @Nullable Path sandboxBase)
+      throws IOException {
+    writeConfig(
+        sandboxConfigPath, writableDirs, inaccessiblePaths, allowNetwork, statisticsPath,
+        hostExecRoot, hostWorkspace, sandboxPath, outErr, cloneProcessWrapper, sandboxBase,
+        /* privateWorkerBase= */ null);
+  }
+
   private static void writeConfig(
       Path sandboxConfigPath,
       Set<Path> writableDirs,
       Set<Path> inaccessiblePaths,
       boolean allowNetwork,
-      @Nullable Path statisticsPath)
+      @Nullable Path statisticsPath,
+      @Nullable Path hostExecRoot,
+      @Nullable Path hostWorkspace,
+      @Nullable Path sandboxPath,
+      @Nullable FileOutErr outErr,
+      @Nullable Path cloneProcessWrapper,
+      @Nullable Path sandboxBase,
+      @Nullable Path privateWorkerBase)
       throws IOException {
-    try (PrintWriter out =
+    if (cloneProcessWrapper != null && isBlocked(cloneProcessWrapper, inaccessiblePaths)) {
+      throw new IOException("Cloned sandbox process wrapper is blocked: " + cloneProcessWrapper);
+    }
+    PrintWriter out =
         new PrintWriter(
-            new BufferedWriter(
-                new OutputStreamWriter(sandboxConfigPath.getOutputStream(), UTF_8)))) {
+            new BufferedWriter(new OutputStreamWriter(sandboxConfigPath.getOutputStream(), UTF_8)));
+    try (out) {
       // Note: In Apple's sandbox configuration language, the *last* matching rule wins.
       out.println("(version 1)");
       out.println("(debug deny)");
       out.println("(allow default)");
-      out.println("(allow process-exec (with no-sandbox) (literal \"/bin/ps\"))");
+      if (hostExecRoot == null) {
+        out.println("(allow process-exec (with no-sandbox) (literal \"/bin/ps\"))");
+      }
 
       if (!allowNetwork) {
         out.println("(deny network*)");
@@ -338,7 +599,7 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       }
       out.println(")");
 
-      if (!inaccessiblePaths.isEmpty()) {
+      if (!inaccessiblePaths.isEmpty() && hostExecRoot == null) {
         out.println("(deny file-read*");
         // The sandbox configuration file is not part of a cache key and sandbox-exec doesn't care
         // about ordering of paths in expressions, so it's fine if the iteration order is random.
@@ -347,6 +608,106 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
         }
         out.println(")");
       }
+      if (hostExecRoot != null) {
+        // The root directory itself must remain readable for dyld to launch even /bin/sh.
+        // A root-scoped deny, unlike an unfiltered one, permits this narrow exception.
+        out.println("(deny file-read* (subpath \"/\"))");
+        out.println("(allow file-read* (literal \"/\")");
+        for (String systemPath :
+            ImmutableList.of("/System", "/usr/bin", "/usr/lib", "/bin", "/sbin", "/dev")) {
+          out.println("    (subpath \"" + systemPath + "\")");
+        }
+        // The x86_64 translation runtime lives outside the system subpaths above.
+        out.println("    (literal \"/Library/Apple/usr/libexec/oah/libRosettaRuntime\")");
+        out.println("    (literal \"/private/var/select/sh\")");
+        out.println("    (subpath \"" + escapeSchemeString(sandboxPath.getPathString()) + "\")");
+        out.println(")");
+        out.println("(allow file-read*");
+        for (Path parent = sandboxPath.getParentDirectory();
+            parent != null;
+            parent = parent.getParentDirectory()) {
+          out.println("    (literal \"" + escapeSchemeString(parent.getPathString()) + "\")");
+        }
+        out.println(")");
+        // Never let an exception for the sandbox tree or runtime mask an original host root.
+        denyHostPaths(out, "file-read*", ImmutableList.of(hostExecRoot));
+        if (hostWorkspace != null) {
+          denyHostPaths(out, "file-read*", ImmutableList.of(hostWorkspace));
+        }
+        out.println("(deny file-write* (subpath \"/\"))");
+        out.println("(allow file-write* (subpath \""
+            + escapeSchemeString(sandboxPath.getPathString())
+            + "\") (subpath \"/dev\"))");
+        out.println("(deny process-exec (subpath \"/\"))");
+        out.println("(allow process-exec (subpath \""
+            + escapeSchemeString(sandboxPath.getPathString())
+            + "\") (subpath \"/System\") (subpath \"/usr/bin\") (subpath \"/bin\") (subpath \"/sbin\"))");
+        ImmutableList<Path> hostPaths =
+            hostWorkspace == null
+                ? ImmutableList.of(hostExecRoot)
+                : ImmutableList.of(hostExecRoot, hostWorkspace);
+        denyHostPaths(out, "file-write*", hostPaths);
+        denyHostPaths(out, "process-exec", hostPaths);
+        String wrapper = escapeSchemeString(cloneProcessWrapper.getPathString());
+        out.println("(allow file-read* (literal \"" + wrapper + "\"))");
+        out.println("(allow process-exec (literal \"" + wrapper + "\"))");
+        for (Path logPath : ImmutableList.of(outErr.getOutputPath(), outErr.getErrorPath())) {
+          String literal =
+              "(literal \""
+                  + escapeSchemeString(resolveLogPath(logPath, sandboxBase).getPathString())
+                  + "\")";
+          out.println("(allow file-read* " + literal + ")");
+          out.println("(allow file-write* " + literal + ")");
+        }
+      }
+      if (hostExecRoot != null && !inaccessiblePaths.isEmpty()) {
+        // Seatbelt uses the last matching rule. A blocked path must override every system,
+        // sandbox, wrapper and log read exception emitted above.
+        out.println("(deny file-read*");
+        for (Path inaccessiblePath : inaccessiblePaths) {
+          out.println("    (subpath \"" + escapeSchemeString(inaccessiblePath.toString()) + "\")");
+        }
+        out.println(")");
+      }
+      if (hostExecRoot == null && sandboxBase != null) {
+        // Unmarked actions can run alongside clone-private workers. Their legacy policy must not
+        // let the otherwise writable host temp directory expose another action's private state.
+        ImmutableList.Builder<Path> privateRoots =
+            ImmutableList.<Path>builder()
+                .add(sandboxBase.getChild(SandboxStash.CLONE_SANDBOX_STASH_BASE))
+                .add(sandboxBase.getChild(LEGACY_DECLARED_TOOL_CACHE_BASE))
+                .add(sandboxBase.getChild(CLONE_PRIVATE_SANDBOX_DIR));
+        if (privateWorkerBase != null) {
+          privateRoots.add(privateWorkerBase);
+        }
+        Set<Path> writableRoots = new HashSet<>(writableDirs);
+        for (Path writable : writableDirs) {
+          writableRoots.add(resolveExistingParents(writable));
+        }
+        ImmutableSet.Builder<Path> protectedRoots = ImmutableSet.builder();
+        for (Path privateRoot : privateRoots.build()) {
+          protectedRoots.add(privateRoot, resolveExistingParents(privateRoot));
+        }
+        for (Path privateRoot : protectedRoots.build()) {
+          String subpath =
+              "(subpath \"" + escapeSchemeString(privateRoot.getPathString()) + "\")";
+          out.println("(deny file-read* " + subpath + ")");
+          out.println("(deny file-write* " + subpath + ")");
+          out.println("(deny process-exec " + subpath + ")");
+          // A subpath denial alone is ineffective if an action can rename a writable ancestor
+          // and access the same tree under a new path. Protect each movable directory itself.
+          for (Path parent = privateRoot.getParentDirectory();
+              parent != null && parent.getParentDirectory() != null
+                  && isWritableByLegacyAction(parent.getParentDirectory(), writableRoots);
+              parent = parent.getParentDirectory()) {
+            out.println("(deny file-write* (literal \""
+                + escapeSchemeString(parent.getPathString()) + "\"))");
+          }
+        }
+      }
+    }
+    if (out.checkError()) {
+      throw new IOException("Could not write Darwin sandbox policy: " + sandboxConfigPath);
     }
   }
 

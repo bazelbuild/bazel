@@ -64,15 +64,21 @@ public class BuildToolActionExecutionSaltTest {
   }
 
   @Test
-  public void cloneInputsRejectsOnlyRemoteActionValueRetrieval() throws Exception {
-    BuildTool.checkDarwinCloneRemoteRetrieval(false, false);
-    BuildTool.checkDarwinCloneRemoteRetrieval(false, true);
-    BuildTool.checkDarwinCloneRemoteRetrieval(true, false); // Includes analysis-only retrieval.
+  public void cloneIsolationRejectsSkycacheActionValueReadsAndUploads() throws Exception {
+    BuildTool.checkDarwinCloneSkycacheCompatibility(false, false, false);
+    BuildTool.checkDarwinCloneSkycacheCompatibility(false, true, true);
+    BuildTool.checkDarwinCloneSkycacheCompatibility(true, false, false);
     assertThat(
             assertThrows(
                     OptionsParsingException.class,
-                    () -> BuildTool.checkDarwinCloneRemoteRetrieval(true, true))
+                    () -> BuildTool.checkDarwinCloneSkycacheCompatibility(true, true, false))
                 .getMessage())
         .contains("--experimental_skycache_analysis_only");
+    assertThat(
+            assertThrows(
+                    OptionsParsingException.class,
+                    () -> BuildTool.checkDarwinCloneSkycacheCompatibility(true, false, true))
+                .getMessage())
+        .contains("disable Skycache upload");
   }
 }

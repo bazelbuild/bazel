@@ -180,7 +180,9 @@ final class RemoteActionContextProvider {
               outputService,
               knownMissingCasDigests,
               env.getSkyframeExecutor()::wasActionRewound,
-              sandboxOptions != null && sandboxOptions.getExperimentalDarwinSandboxCloneInputs());
+              sandboxOptions != null && sandboxOptions.getExperimentalDarwinSandboxCloneInputs(),
+              sandboxOptions != null
+                  && sandboxOptions.getExperimentalDarwinSandboxClonePrivateWorkers());
       env.getEventBus().register(remoteExecutionService);
     }
 

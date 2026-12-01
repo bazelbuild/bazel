@@ -102,6 +102,58 @@ public class ContainedCopyingSandboxedSpawnTest {
   }
 
   @Test
+  public void markedStagingOutputLinksResolveOnlyToStagedOutputs() throws Exception {
+    PathFragment result = PathFragment.create("result.txt");
+    PathFragment actual = PathFragment.create("actual.txt");
+    Path source = workspace.getRelative("source.txt");
+    FileSystemUtils.writeContent(source, "host input".getBytes(UTF_8));
+    Path stageRoot = sandbox.getRelative("stage");
+    stageRoot.createDirectory();
+    Path link = stageRoot.getRelative(result);
+    link.createSymbolicLink(PathFragment.create("source.txt"));
+    ContainedCopyingSandboxedSpawn marked =
+        new ContainedCopyingSandboxedSpawn(
+            sandbox,
+            sandboxExecRoot,
+            ImmutableList.of("/bin/true"),
+            ImmutableMap.of(),
+            new SandboxInputs(
+                ImmutableMap.of(PathFragment.create("source.txt"), source),
+                ImmutableMap.of(),
+                ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(result, actual), ImmutableSet.of()),
+            ImmutableSet.of(),
+            new SynchronousTreeDeleter(),
+            /* statisticsPath= */ null,
+            "Test",
+            /* targetLabel= */ null,
+            /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected String readLink(Path path) throws IOException {
+            return path.readSymbolicLink().getPathString();
+          }
+        };
+
+    assertThat(
+            marked.isDeclaredOutputLink(
+                link, workspace.getRelative(result), workspace, stageRoot, ImmutableSet.of(result)))
+        .isFalse();
+
+    link.delete();
+    FileSystemUtils.writeContent(stageRoot.getRelative(actual), "staged".getBytes(UTF_8));
+    link.createSymbolicLink(actual);
+    assertThat(
+            marked.isDeclaredOutputLink(
+                link,
+                workspace.getRelative(result),
+                workspace,
+                stageRoot,
+                ImmutableSet.of(result, actual)))
+        .isTrue();
+  }
+
+  @Test
   public void copiesFilesWithoutLinkingToHost() throws Exception {
     Path source = workspace.getRelative("input.txt");
     FileSystemUtils.writeContent(source, "original".getBytes(UTF_8));

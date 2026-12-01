@@ -29,7 +29,7 @@ int SwitchToEuid();
 int SwitchToEgid();
 
 // Redirect fd to the file target_path (but not if target_path is empty or "-").
-void Redirect(const std::string &target_path, int fd);
+void Redirect(const std::string &target_path, int fd, bool append = false);
 
 // Make sure the process group "pgrp" and all its subprocesses are killed.
 // If "gracefully" is true, sends SIGTERM first and after a timeout of

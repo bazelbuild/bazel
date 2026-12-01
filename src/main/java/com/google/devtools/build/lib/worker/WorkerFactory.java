@@ -18,6 +18,7 @@ import com.google.common.io.BaseEncoding;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.sandbox.AsynchronousTreeDeleter;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
 import com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory;
 import com.google.devtools.build.lib.server.FailureDetails.Worker.Code;
 import com.google.devtools.build.lib.vfs.Path;
@@ -27,9 +28,12 @@ import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeSet;
+import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 
@@ -49,6 +53,12 @@ public class WorkerFactory {
   private final Path workerBaseDir;
   private final AsynchronousTreeDeleter treeDeleter;
   private final VirtualCgroupFactory cgroupFactory;
+  private record PrivateConfiguration(
+      @Nullable ClonePrivateToolProofStore proofs, @Nullable Path wrapper, long generation) {}
+
+  private volatile PrivateConfiguration privateConfiguration;
+  // Only marked workers need a generation. Weak keys don't retain workers destroyed by the pool.
+  @Nullable private Map<Worker, Long> privateWorkerGenerations;
   private Reporter reporter;
 
   /**
@@ -67,11 +77,66 @@ public class WorkerFactory {
       @Nullable WorkerSandboxOptions hardenedSandboxOptions,
       @Nullable AsynchronousTreeDeleter treeDeleter,
       @Nullable VirtualCgroupFactory cgroupFactory) {
+    this(workerBaseDir, workerOptions, hardenedSandboxOptions, treeDeleter, cgroupFactory, null);
+  }
+
+  public WorkerFactory(
+      Path workerBaseDir,
+      WorkerOptions workerOptions,
+      @Nullable WorkerSandboxOptions hardenedSandboxOptions,
+      @Nullable AsynchronousTreeDeleter treeDeleter,
+      @Nullable VirtualCgroupFactory cgroupFactory,
+      @Nullable ClonePrivateToolProofStore clonePrivateToolProofs) {
+    this(workerBaseDir, workerOptions, hardenedSandboxOptions, treeDeleter, cgroupFactory,
+        clonePrivateToolProofs, null);
+  }
+
+  public WorkerFactory(
+      Path workerBaseDir,
+      WorkerOptions workerOptions,
+      @Nullable WorkerSandboxOptions hardenedSandboxOptions,
+      @Nullable AsynchronousTreeDeleter treeDeleter,
+      @Nullable VirtualCgroupFactory cgroupFactory,
+      @Nullable ClonePrivateToolProofStore clonePrivateToolProofs,
+      @Nullable Path clonePrivateProcessWrapper) {
     this.workerBaseDir = workerBaseDir;
     this.workerOptions = workerOptions;
     this.hardenedSandboxOptions = hardenedSandboxOptions;
     this.treeDeleter = treeDeleter;
     this.cgroupFactory = cgroupFactory;
+    this.privateConfiguration =
+        new PrivateConfiguration(clonePrivateToolProofs, clonePrivateProcessWrapper, 0);
+  }
+
+  /** Refreshes only the marked-worker capability while retaining ordinary pooled workers. */
+  boolean updatePrivateConfiguration(WorkerFactory next) {
+    PrivateConfiguration old = privateConfiguration;
+    PrivateConfiguration requested = next.privateConfiguration;
+    if (old.proofs() != requested.proofs()
+        || !Objects.equals(old.wrapper(), requested.wrapper())) {
+      privateConfiguration =
+          new PrivateConfiguration(requested.proofs(), requested.wrapper(), old.generation() + 1);
+      return true;
+    }
+    return false;
+  }
+
+  private synchronized void rememberPrivateWorker(Worker worker, long generation) {
+    if (privateWorkerGenerations == null) {
+      privateWorkerGenerations = new WeakHashMap<>();
+    }
+    privateWorkerGenerations.put(worker, generation);
+  }
+
+  private synchronized boolean isCurrentPrivateWorker(Worker worker, long generation) {
+    return privateWorkerGenerations != null
+        && Objects.equals(privateWorkerGenerations.get(worker), generation);
+  }
+
+  private synchronized void forgetPrivateWorker(Worker worker) {
+    if (privateWorkerGenerations != null) {
+      privateWorkerGenerations.remove(worker);
+    }
   }
 
   public void setReporter(Reporter reporter) {
@@ -79,6 +144,17 @@ public class WorkerFactory {
   }
 
   public Worker create(WorkerKey key) throws IOException {
+    PrivateConfiguration configuration = privateConfiguration;
+    ClonePrivateToolProofStore.Receipt receipt = null;
+    if (key.isClonePrivate()) {
+      if (configuration.proofs() == null
+          || (receipt = configuration.proofs().resolve(key)) == null) {
+        throw new IOException("Clone-private worker requires a matching factory-owned tool receipt");
+      }
+      if (configuration.wrapper() == null) {
+        throw new IOException("Clone-private worker requires an installed process wrapper");
+      }
+    }
     int workerId = pidCounter.getAndIncrement();
     String workTypeName = key.getWorkerTypeName();
     if (!workerBaseDir.isDirectory()) {
@@ -88,11 +164,25 @@ public class WorkerFactory {
         deleterTrashBase.createDirectory();
       }
     }
+    // A crashed server can leave private trees behind; IDs restart on the next server.
+    Path privateBase =
+        workerBaseDir.getChild(
+            key.isClonePrivate()
+                ? "clone-private-" + workerId + "-" + UUID.randomUUID()
+                : "clone-private-" + workerId);
+    Path privateRoot = privateBase.getChild("worker");
     Path logFile =
-        workerBaseDir.getChild(workTypeName + "-" + workerId + "-" + key.getMnemonic() + ".log");
+        key.isClonePrivate()
+            ? privateRoot.getRelative("logs/stderr")
+            : workerBaseDir.getChild(workTypeName + "-" + workerId + "-" + key.getMnemonic() + ".log");
 
     Worker worker;
-    if (key.isSandboxed()) {
+    if (key.isClonePrivate()) {
+      worker =
+          new DarwinCloneSingleplexWorker(
+              key, workerId, privateBase, privateRoot, logFile, workerOptions,
+              configuration.wrapper(), receipt, cgroupFactory);
+    } else if (key.isSandboxed()) {
       if (key.isMultiplex()) {
         WorkerMultiplexer workerMultiplexer = WorkerMultiplexerManager.getInstance(key, logFile);
         int multiplexerId = workerMultiplexer.getMultiplexerId();
@@ -142,6 +232,9 @@ public class WorkerFactory {
             key.hashCode(),
             worker.getLogFile());
     WorkerLoggingHelper.logMessage(reporter, WorkerLoggingHelper.LogLevel.INFO, msg);
+    if (key.isClonePrivate()) {
+      rememberPrivateWorker(worker, configuration.generation());
+    }
     return worker;
   }
 
@@ -161,6 +254,9 @@ public class WorkerFactory {
   }
 
   public void destroyWorker(WorkerKey key, Worker worker) {
+    if (key.isClonePrivate()) {
+      forgetPrivateWorker(worker);
+    }
     int workerId = worker.getWorkerId();
     String workerFailureCode = "";
     Optional<Code> code = worker.getStatus().getWorkerCode();
@@ -181,6 +277,19 @@ public class WorkerFactory {
   }
 
   public boolean validateWorker(WorkerKey key, Worker worker) {
+    if (key.isClonePrivate()) {
+      PrivateConfiguration configuration = privateConfiguration;
+      if (configuration.proofs() == null
+          || configuration.wrapper() == null
+          || !isCurrentPrivateWorker(worker, configuration.generation())) {
+        return false;
+      }
+      ToolBootstrapSnapshot current = key.getClonePrivateTools();
+      ToolBootstrapSnapshot launched = worker.getWorkerKey().getClonePrivateTools();
+      if (!key.equals(worker.getWorkerKey()) || current == null || !current.sameManifest(launched)) {
+        return false;
+      }
+    }
     Optional<Integer> exitValue = worker.getExitValue();
     if (exitValue.isPresent()) {
       // At this point, the worker factory has no idea what caused the process to be killed - so we

@@ -93,6 +93,7 @@ import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration.Co
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteAnalysisCaching;
 import com.google.devtools.build.lib.skyframe.BuildResultListener;
+import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
 import com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeBuildView.BuildDriverKeyTestContext;
@@ -389,9 +390,20 @@ public class BuildTool {
       writerDeps = analysisDeps.writerDeps();
 
       SandboxOptions sandboxOptions = env.getOptions().getOptions(SandboxOptions.class);
-      checkDarwinCloneRemoteRetrieval(
-          sandboxOptions != null && sandboxOptions.getExperimentalDarwinSandboxCloneInputs(),
-          readerDeps.mode().isRetrievalEnabled() && !readerDeps.getSkycacheAnalysisOnly());
+      boolean clonePrivateWorkers =
+          sandboxOptions != null
+              && sandboxOptions.getExperimentalDarwinSandboxClonePrivateWorkers();
+      checkDarwinCloneSkycacheCompatibility(
+          sandboxOptions != null
+              && (sandboxOptions.getExperimentalDarwinSandboxCloneInputs()
+                  || clonePrivateWorkers),
+          readerDeps.mode().isRetrievalEnabled() && !readerDeps.getSkycacheAnalysisOnly(),
+          writerDeps.mode().isUploadEnabled());
+      env.getSkyframeExecutor()
+          .injectExtraPrecomputedValues(
+              ImmutableList.of(
+                  PrecomputedValue.injected(
+                      PrecomputedValue.DARWIN_CLONE_PRIVATE_WORKERS, clonePrivateWorkers)));
 
       String actionExecutionSalt = computeActionExecutionSalt(request);
       env.getSkyframeExecutor().setSaltAndDeleteActionsIfChanged(actionExecutionSalt);
@@ -627,15 +639,17 @@ public class BuildTool {
   }
 
   @VisibleForTesting
-  static void checkDarwinCloneRemoteRetrieval(
-      boolean cloneInputs, boolean remoteActionValueRetrieval) throws OptionsParsingException {
+  static void checkDarwinCloneSkycacheCompatibility(
+      boolean cloneIsolationEnabled, boolean remoteActionValueRetrieval, boolean remoteUpload)
+      throws OptionsParsingException {
     // A retrieved artifact can be clean without depending on its generating action. Invalidating
-    // action nodes or skipping later retrieval cannot invalidate that artifact.
-    if (cloneInputs && remoteActionValueRetrieval) {
+    // action nodes cannot invalidate it. Conversely, uploaded action values can be retrieved by
+    // builds with clone isolation disabled, whose Skycache version does not include these flags.
+    if (cloneIsolationEnabled && (remoteActionValueRetrieval || remoteUpload)) {
       throw new OptionsParsingException(
-          "--experimental_darwin_sandbox_clone_inputs is incompatible with remote Skyframe"
-              + " action-value retrieval; use --experimental_skycache_analysis_only or disable"
-              + " remote analysis cache retrieval");
+          "Darwin clone-input or clone-private-worker isolation is incompatible with remote Skyframe"
+              + " action-value retrieval or upload; disable Skycache upload and use"
+              + " --experimental_skycache_analysis_only for retrieval");
     }
   }
 

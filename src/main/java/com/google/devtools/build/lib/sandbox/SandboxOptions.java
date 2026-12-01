@@ -334,10 +334,27 @@ public abstract class SandboxOptions extends OptionsBase {
               + " symlinking them to the host execroot. Requires a clone-capable filesystem on"
               + " the same volume; unsupported clones fail rather than copying bytes. Symlinks"
               + " in the staged inputs that escape the sandbox execroot are rejected. Cloned"
-              + " sandboxes can reuse stashes after checking their sources and staged files when"
-              + " sandbox directory reuse is enabled. This does not block undeclared absolute"
-              + " host reads or writes by processes that outlive their actions.")
+              + " sandboxes do not reuse writable stashes. Actions selected for darwin-sandbox can"
+              + " read and execute only declared sandbox inputs and macOS system tools; undeclared"
+              + " host reads, writes, and execution are denied. Other local strategies are"
+              + " rejected; remote execution remains eligible. Stdout and stderr may be written"
+              + " outside the sandbox and TMPDIR is private to each action. Some macOS utilities"
+              + " that use the shared host temp directory may fail.")
   public abstract boolean getExperimentalDarwinSandboxCloneInputs();
+
+  @Option(
+      name = "experimental_darwin_sandbox_clone_private_workers",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
+      effectTags = {OptionEffectTag.EXECUTION, OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
+      help =
+          "Enable clone-private persistent workers for explicitly marked actions on Darwin"
+              + " without restricting other actions to the cloned Darwin sandbox. Requires a"
+              + " supported Darwin sandbox; only marked proto workers use the clone-private"
+              + " bootstrap route. Currently requires either the exact Node adapter or the"
+              + " restricted native SWC inline adapter and one direct file output of at most"
+              + " 1 MiB returned inline. Unmarked actions are unchanged.")
+  public abstract boolean getExperimentalDarwinSandboxClonePrivateWorkers();
 
   @Option(
       name = "experimental_inmemory_sandbox_stashes",

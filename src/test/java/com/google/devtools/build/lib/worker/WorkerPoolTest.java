@@ -26,14 +26,26 @@ import static org.mockito.Mockito.verify;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Kind;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Tool;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import com.google.devtools.common.options.Options;
+import com.google.protobuf.ByteString;
+import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -105,6 +117,170 @@ public class WorkerPoolTest {
     assertThat(worker1.getWorkerId()).isEqualTo(1);
     assertThat(worker2.getWorkerId()).isEqualTo(2);
     verify(factoryMock, times(2)).create(workerKey);
+  }
+
+  @Test
+  public void testBorrow_failedCreationReleasesQuota() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    AtomicInteger attempts = new AtomicInteger();
+    doAnswer(
+            arg -> {
+              if (attempts.getAndIncrement() < 8) {
+                throw new IOException("worker creation failed");
+              }
+              return new TestWorker(
+                  arg.getArgument(0),
+                  workerIds++,
+                  fileSystem.getPath("/workDir"),
+                  fileSystem.getPath("/logDir"),
+                  options);
+            })
+        .when(factoryMock)
+        .create(workerKey);
+
+    for (int i = 0; i < 8; i++) {
+      assertThat(assertThrows(IOException.class, () -> workerPool.borrowWorker(workerKey)))
+          .hasMessageThat()
+          .isEqualTo("worker creation failed");
+      assertThat(workerPool.getNumActive(workerKey)).isEqualTo(0);
+    }
+
+    TestThread borrowThread =
+        new TestThread(
+            () -> {
+              Worker worker = workerPool.borrowWorker(workerKey);
+              assertThat(worker.getWorkerId()).isEqualTo(1);
+              workerPool.returnWorker(workerKey, worker);
+            });
+    borrowThread.start();
+    try {
+      borrowThread.joinAndAssertState(5000);
+    } finally {
+      borrowThread.interrupt();
+    }
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(0);
+    verify(factoryMock, times(9)).create(workerKey);
+  }
+
+  @Test
+  public void testBorrow_failedCreationPassesQuotaToWaitingBorrower() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    Worker heldWorker = workerPool.borrowWorker(workerKey);
+    CountDownLatch creationStarted = new CountDownLatch(1);
+    CountDownLatch failCreation = new CountDownLatch(1);
+    AtomicInteger attempts = new AtomicInteger();
+    doAnswer(
+            arg -> {
+              if (attempts.getAndIncrement() == 0) {
+                creationStarted.countDown();
+                failCreation.await();
+                throw new IOException("worker creation failed");
+              }
+              return new TestWorker(
+                  arg.getArgument(0),
+                  workerIds++,
+                  fileSystem.getPath("/workDir"),
+                  fileSystem.getPath("/logDir"),
+                  options);
+            })
+        .when(factoryMock)
+        .create(workerKey);
+
+    TestThread failingBorrow =
+        new TestThread(
+            () ->
+                assertThat(assertThrows(IOException.class, () -> workerPool.borrowWorker(workerKey)))
+                    .hasMessageThat()
+                    .isEqualTo("worker creation failed"));
+    TestThread waitingBorrow =
+        new TestThread(
+            () -> {
+              Worker worker = workerPool.borrowWorker(workerKey);
+              assertThat(worker.getWorkerId()).isEqualTo(2);
+              workerPool.returnWorker(workerKey, worker);
+            });
+    failingBorrow.start();
+    try {
+      assertThat(creationStarted.await(5, TimeUnit.SECONDS)).isTrue();
+      waitingBorrow.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (waitingBorrow.getState() != Thread.State.WAITING && System.nanoTime() < deadline) {
+        Thread.yield();
+      }
+      assertThat(waitingBorrow.getState()).isEqualTo(Thread.State.WAITING);
+      failCreation.countDown();
+      failingBorrow.joinAndAssertState(5000);
+      waitingBorrow.joinAndAssertState(5000);
+    } finally {
+      failCreation.countDown();
+      failingBorrow.interrupt();
+      waitingBorrow.interrupt();
+    }
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(1);
+    workerPool.returnWorker(workerKey, heldWorker);
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(0);
+  }
+
+  @Test
+  public void testBorrow_interruptedWaiterDoesNotKeepFailedCreationQuota() throws Exception {
+    WorkerKey key = createWorkerKey(fileSystem, "mnem", false);
+    Worker held = workerPool.borrowWorker(key);
+    CountDownLatch creating = new CountDownLatch(1);
+    CountDownLatch fail = new CountDownLatch(1);
+    AtomicInteger attempts = new AtomicInteger();
+    doAnswer(
+            arg -> {
+              if (attempts.getAndIncrement() == 0) {
+                creating.countDown();
+                fail.await();
+                throw new IOException("creation failed");
+              }
+              return new TestWorker(
+                  arg.getArgument(0), workerIds++, fileSystem.getPath("/workDir"),
+                  fileSystem.getPath("/logDir"), options);
+            })
+        .when(factoryMock)
+        .create(key);
+    TestThread failing =
+        new TestThread(
+            () -> assertThrows(IOException.class, () -> workerPool.borrowWorker(key)));
+    TestThread cancelled =
+        new TestThread(
+            () -> assertThrows(InterruptedException.class, () -> workerPool.borrowWorker(key)));
+    failing.start();
+    try {
+      assertThat(creating.await(5, TimeUnit.SECONDS)).isTrue();
+      cancelled.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (cancelled.getState() != Thread.State.WAITING && System.nanoTime() < deadline) {
+        Thread.yield();
+      }
+      assertThat(cancelled.getState()).isEqualTo(Thread.State.WAITING);
+      cancelled.interrupt();
+      cancelled.joinAndAssertState(5000);
+      fail.countDown();
+      failing.joinAndAssertState(5000);
+      assertThat(workerPool.getNumActive(key)).isEqualTo(1);
+
+      TestThread next =
+          new TestThread(
+              () -> {
+                Worker worker = workerPool.borrowWorker(key);
+                workerPool.returnWorker(key, worker);
+              });
+      next.start();
+      try {
+        next.joinAndAssertState(5000);
+      } finally {
+        next.interrupt();
+      }
+    } finally {
+      fail.countDown();
+      failing.interrupt();
+      cancelled.interrupt();
+      workerPool.returnWorker(key, held);
+    }
+    assertThat(workerPool.getNumActive(key)).isEqualTo(0);
   }
 
   @Test
@@ -198,6 +374,136 @@ public class WorkerPoolTest {
         assertThrows(AssertionError.class, () -> blockedBorrowThread.joinAndAssertState(1000));
     assertThat(e).hasCauseThat().hasMessageThat().contains("is still alive");
     assertThat(workerPool.getNumActive(workerKey)).isEqualTo(2);
+  }
+
+  @Test
+  public void testBorrow_handedWorkerUsesWaitingClonePrivateManifest() throws Exception {
+    WorkerKey launchedKey = clonePrivateKey(0);
+    WorkerKey currentKey = clonePrivateKey(1);
+    assertThat(launchedKey).isEqualTo(currentKey);
+    assertThat(launchedKey.getClonePrivateTools().sameManifest(currentKey.getClonePrivateTools()))
+        .isFalse();
+    validateClonePrivateManifest();
+    Worker handed = workerPool.borrowWorker(launchedKey);
+    Worker held = workerPool.borrowWorker(launchedKey);
+    AtomicReference<Worker> borrowed = new AtomicReference<>();
+    TestThread waiter = new TestThread(() -> borrowed.set(workerPool.borrowWorker(currentKey)));
+    waiter.start();
+    try {
+      waitUntilWaiting(waiter);
+      // This passes validation against launchedKey but not against the waiter's currentKey.
+      workerPool.returnWorker(launchedKey, handed);
+      waiter.joinAndAssertState(5000);
+      assertThat(borrowed.get()).isNotSameInstanceAs(handed);
+      assertThat(borrowed.get().getWorkerKey()).isSameInstanceAs(currentKey);
+      assertThat(workerPool.getNumActive(currentKey)).isEqualTo(2);
+      assertThat(workerPool.getIdleWorkers()).isEmpty();
+      verify(factoryMock).destroyWorker(launchedKey, handed);
+      workerPool.returnWorker(currentKey, borrowed.get());
+      workerPool.returnWorker(launchedKey, held);
+      assertThat(workerPool.getNumActive(currentKey)).isEqualTo(0);
+    } finally {
+      waiter.interrupt();
+    }
+  }
+
+  @Test
+  public void testRetireIdleClonePrivateWorkersPreservesOrdinaryWorkers() throws Exception {
+    WorkerKey markedKey = clonePrivateKey(0);
+    WorkerKey ordinaryKey = createWorkerKey(fileSystem, "mnem", false);
+    Worker marked = workerPool.borrowWorker(markedKey);
+    Worker ordinary = workerPool.borrowWorker(ordinaryKey);
+    workerPool.returnWorker(markedKey, marked);
+    workerPool.returnWorker(ordinaryKey, ordinary);
+
+    ((WorkerPoolImpl) workerPool).retireIdleClonePrivateWorkers();
+
+    verify(factoryMock).destroyWorker(markedKey, marked);
+    assertThat(ordinary.getStatus().isKilled()).isFalse();
+    assertThat(workerPool.getIdleWorkers()).containsExactly(ordinary.getWorkerId());
+    assertThat(workerPool.borrowWorker(ordinaryKey)).isSameInstanceAs(ordinary);
+    workerPool.returnWorker(ordinaryKey, ordinary);
+  }
+
+  @Test
+  public void testBorrow_handedWorkerDestroyFailureTransfersReservation() throws Exception {
+    WorkerKey launchedKey = clonePrivateKey(0);
+    WorkerKey currentKey = clonePrivateKey(1);
+    validateClonePrivateManifest();
+    Worker handed = workerPool.borrowWorker(launchedKey);
+    Worker held = workerPool.borrowWorker(launchedKey);
+    doAnswer(
+            args -> {
+              throw new IllegalStateException("destroy failed");
+            })
+        .when(factoryMock)
+        .destroyWorker(launchedKey, handed);
+    TestThread first =
+        new TestThread(
+            () ->
+                assertThat(
+                        assertThrows(
+                                IllegalStateException.class,
+                                () -> workerPool.borrowWorker(currentKey))
+                            .getMessage())
+                    .isEqualTo("destroy failed"));
+    AtomicReference<Worker> borrowed = new AtomicReference<>();
+    TestThread second = new TestThread(() -> borrowed.set(workerPool.borrowWorker(currentKey)));
+    first.start();
+    try {
+      waitUntilWaiting(first);
+      second.start();
+      waitUntilWaiting(second);
+      workerPool.returnWorker(launchedKey, handed);
+      first.joinAndAssertState(5000);
+      second.joinAndAssertState(5000);
+      assertThat(borrowed.get().getWorkerKey()).isSameInstanceAs(currentKey);
+      assertThat(workerPool.getNumActive(currentKey)).isEqualTo(2);
+      workerPool.returnWorker(currentKey, borrowed.get());
+      workerPool.returnWorker(launchedKey, held);
+      assertThat(workerPool.getNumActive(currentKey)).isEqualTo(0);
+    } finally {
+      first.interrupt();
+      second.interrupt();
+    }
+  }
+
+  private void validateClonePrivateManifest() {
+    // This spy replaces factory.create(), so it does not record private-worker generations.
+    doAnswer(
+            args -> {
+              WorkerKey requested = args.getArgument(0);
+              Worker worker = args.getArgument(1);
+              return worker.getStatus().isValid()
+                  && requested.getClonePrivateTools()
+                      .sameManifest(worker.getWorkerKey().getClonePrivateTools());
+            })
+        .when(factoryMock)
+        .validateWorker(any(), any());
+  }
+
+  private static WorkerKey clonePrivateKey(int digestByte) {
+    byte[] digest = new byte[32];
+    digest[0] = (byte) digestByte;
+    ToolBootstrapSnapshot snapshot =
+        new ToolBootstrapSnapshot(
+            Map.of(
+                PathFragment.create("tools/node"),
+                new Tool(
+                    Kind.FILE,
+                    PathFragment.create("bin/node"),
+                    null,
+                    ByteString.copyFrom(digest))));
+    return createWorkerKey("mnem", fileSystem, false, true)
+        .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a", snapshot);
+  }
+
+  private static void waitUntilWaiting(TestThread thread) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (thread.getState() != Thread.State.WAITING && System.nanoTime() < deadline) {
+      Thread.yield();
+    }
+    assertThat(thread.getState()).isEqualTo(Thread.State.WAITING);
   }
 
   @Test

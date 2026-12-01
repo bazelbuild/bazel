@@ -110,6 +110,15 @@ public abstract class Worker {
       ImmutableMap<String, String> clientEnv)
       throws IOException, InterruptedException, UserExecException;
 
+  /** Prepares a validated clone-private request without generic worker input symlinks. */
+  public void prepareClonePrivateExecution(
+      DarwinCloneWorkerMappedInputs.SplitInputs inputs,
+      SandboxOutputs outputs,
+      ImmutableMap<String, String> clientEnv)
+      throws IOException, InterruptedException, UserExecException {
+    throw new IOException("This worker has no clone-private input lifecycle");
+  }
+
   /**
    * Sends a WorkRequest to the worker.
    *

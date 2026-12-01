@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.sandbox;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.io.ByteStreams;
@@ -150,6 +151,8 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
     commandEnvironment
         .getLocalResourceManager()
         .setAvailableResources(LocalHostCapacity.getLocalHostCapacity());
+    sandboxBase = testRoot.getRelative("clone-sandbox");
+    sandboxBase.createDirectory();
 
     DarwinSandboxedSpawnRunner runner =
         new DarwinSandboxedSpawnRunner(commandEnvironment, sandboxBase, treeDeleter);
@@ -173,5 +176,38 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
       assertThat(new String(ByteStreams.toByteArray(inputStream), StandardCharsets.UTF_8))
           .isEqualTo("hello\n");
     }
+  }
+
+  @Test
+  public void privateWorkerOptionOnlyClonesMarkedSpawns() throws Exception {
+    Spawn marked =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "1")
+            .build();
+    Spawn ordinary = new SpawnBuilder("/bin/sh").build();
+    Spawn staged =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("requires-darwin-clone-private-staging", "1")
+            .build();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, ordinary)).isFalse();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, marked)).isTrue();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, staged)).isTrue();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, staged));
+    Spawn invalid =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("requires-darwin-clone-private-staging", "true")
+            .build();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, invalid));
+    Spawn invalidBootstrap =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "true")
+            .build();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, invalidBootstrap));
   }
 }

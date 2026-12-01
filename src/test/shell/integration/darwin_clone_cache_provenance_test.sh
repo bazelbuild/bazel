@@ -61,6 +61,34 @@ function test_toggle_invalidates_action_cache_in_same_server() {
   assert_equals "${server_pid}" "$(bazel info server_pid)"
 }
 
+function test_private_worker_flag_preserves_unmarked_action_cache() {
+  if ! is_darwin; then
+    echo "Skipping test: Darwin sandbox is only supported on macOS" >&2
+    return 0
+  fi
+
+  create_provenance_target private_toggle
+  local server_pid="$(bazel info server_pid)"
+  local args=(--genrule_strategy=darwin-sandbox
+    --sandbox_base="${TEST_TMPDIR}/darwin-clone-private-toggle-sandboxes")
+
+  bazel build "${args[@]}" --noexperimental_darwin_sandbox_clone_private_workers \
+    //private_toggle:input_provenance >"${TEST_log}" 2>&1 || fail "Baseline build failed"
+  assert_equals "symlink" "$(cat bazel-bin/private_toggle/provenance.txt)"
+
+  bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //private_toggle:input_provenance >"${TEST_log}" 2>&1 || fail "Private-worker build failed"
+  assert_contains "1 process: 1 internal" "${TEST_log}"
+  assert_equals "symlink" "$(cat bazel-bin/private_toggle/provenance.txt)"
+  assert_equals "${server_pid}" "$(bazel info server_pid)"
+
+  bazel build "${args[@]}" --noexperimental_darwin_sandbox_clone_private_workers \
+    //private_toggle:input_provenance >"${TEST_log}" 2>&1 || fail "Restored build failed"
+  assert_contains "1 process: 1 internal" "${TEST_log}"
+  assert_equals "symlink" "$(cat bazel-bin/private_toggle/provenance.txt)"
+  assert_equals "${server_pid}" "$(bazel info server_pid)"
+}
+
 function test_disk_cache_does_not_replay_symlink_output() {
   if ! is_darwin; then
     echo "Skipping test: Darwin sandbox is only supported on macOS" >&2

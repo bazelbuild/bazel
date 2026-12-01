@@ -8,6 +8,19 @@ package(
 
 test_suite(name = "SkyframeTests")
 
+java_test(
+    name = "SkyframeActionExecutorClonePrivateSaltTest",
+    srcs = ["SkyframeActionExecutorClonePrivateSaltTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_action_executor",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/mockito",
+        "//third_party/java/truth",
+    ],
+)
+
 filegroup(
     name = "srcs",
     testonly = 0,

@@ -39,8 +39,14 @@ import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
+import com.google.devtools.build.lib.actions.ArtifactRoot;
+import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.ResourceManager;
@@ -51,7 +57,9 @@ import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
+import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.clock.JavaClock;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
@@ -71,11 +79,23 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
+import com.google.devtools.build.lib.worker.WorkerProtocol.ClonePrivateFallbackReason;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Kind;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Tool;
+import com.google.protobuf.ByteString;
 import com.google.devtools.common.options.Converters.RegexPatternConverter;
 import com.google.devtools.common.options.Options;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.Semaphore;
 import org.junit.Before;
 import org.junit.Rule;
@@ -146,6 +166,41 @@ public class WorkerSpawnRunnerTest {
     verify(resourceHandle).close();
     verify(resourceHandle, times(0)).invalidateAndClose(any());
     verify(context).lockOutputFiles(eq(0), eq("out"), ArgumentMatchers.isNull());
+  }
+
+  @Test
+  public void testExecInWorker_closesPendingProofAfterReusedBorrow() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    ClonePrivateToolProofStore.Registration registration =
+        mock(ClonePrivateToolProofStore.Registration.class);
+    when(worker.getResponse(0)).thenReturn(WorkResponse.newBuilder().setExitCode(0).build());
+
+    runner.execInWorker(
+        spawn, createWorkerKey(fs, "mnem", false), context,
+        new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+        SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableList.of(),
+        inputFileCache, spawnMetrics, null, new java.util.TreeMap<>(), registration);
+
+    verify(registration).close();
+  }
+
+  @Test
+  public void testExecInWorker_closesPendingProofWhenAcquisitionIsInterrupted() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    ClonePrivateToolProofStore.Registration registration =
+        mock(ClonePrivateToolProofStore.Registration.class);
+    when(resourceManager.acquireResources(any(), any(), any()))
+        .thenThrow(new InterruptedException("borrow interrupted"));
+
+    assertThrows(
+        InterruptedException.class,
+        () -> runner.execInWorker(
+            spawn, createWorkerKey(fs, "mnem", false), context,
+            new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableList.of(),
+            inputFileCache, spawnMetrics, null, new java.util.TreeMap<>(), registration));
+
+    verify(registration).close();
   }
 
   @Test
@@ -226,6 +281,36 @@ public class WorkerSpawnRunnerTest {
     verify(resourceHandle).close();
     verify(resourceHandle, times(0)).invalidateAndClose(any());
     verify(context).lockOutputFiles(eq(0), startsWith("out"), ArgumentMatchers.isNull());
+  }
+
+  @Test
+  public void testExecInWorker_nonCloneRequestRetainsSourcePathAndMetadataDigest()
+      throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key = createWorkerKey(fs, "mnem", false);
+    ActionInput source = ActionInputHelper.fromPath("pkg/source");
+    when(spawn.getInputFiles())
+        .thenReturn(SpawnInputs.of(NestedSetBuilder.create(Order.COMPILE_ORDER, source)));
+    FileArtifactValue metadata = mock(FileArtifactValue.class);
+    when(metadata.getDigest()).thenReturn(new byte[] {0x42});
+    when(inputFileCache.getInputMetadata(source)).thenReturn(metadata);
+    when(worker.getResponse(0)).thenReturn(WorkResponse.getDefaultInstance());
+
+    runner.execInWorker(
+        spawn,
+        key,
+        context,
+        new SandboxInputs(Map.of(), Map.of(), Map.of()),
+        SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+        ImmutableList.of(),
+        inputFileCache,
+        spawnMetrics);
+
+    ArgumentCaptor<WorkRequest> requests = ArgumentCaptor.forClass(WorkRequest.class);
+    verify(worker).putRequest(requests.capture());
+    assertThat(requests.getValue().getInputs(0).getPath()).isEqualTo("pkg/source");
+    assertThat(requests.getValue().getInputs(0).getDigest())
+        .isEqualTo(ByteString.copyFromUtf8("42"));
   }
 
   @Test
@@ -425,6 +510,747 @@ public class WorkerSpawnRunnerTest {
         .isEqualTo(WorkRequest.newBuilder().setRequestId(0).build());
     verify(resourceHandle, times(0)).close();
     verify(resourceHandle).invalidateAndClose(interruptedException);
+  }
+
+  @Test
+  public void testExecInWorker_clonePrivateInvalidatedOnInterrupt() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    InterruptedException interrupted = new InterruptedException();
+    when(worker.isSandboxed()).thenReturn(true);
+    when(worker.getResponse(anyInt())).thenThrow(interrupted);
+
+    assertThrows(
+        InterruptedException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                key,
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableList.of(),
+                inputFileCache,
+                spawnMetrics,
+                emptyCloneInputs()));
+
+    verify(resourceHandle).invalidateAndClose(interrupted);
+    verify(resourceHandle, never()).close();
+    verify(worker, times(1)).getResponse(anyInt());
+  }
+
+  private static DarwinCloneWorkerMappedInputs.SplitInputs emptyCloneInputs() {
+    DarwinCloneWorkerMappedInputs.SplitInputs split =
+        mock(DarwinCloneWorkerMappedInputs.SplitInputs.class);
+    DarwinCloneWorkerMappedInputs.EligibleInputs regular =
+        mock(DarwinCloneWorkerMappedInputs.EligibleInputs.class);
+    SandboxInputs empty = new SandboxInputs(Map.of(), Map.of(), Map.of());
+    when(split.tools()).thenReturn(empty);
+    when(split.requestFlagFiles()).thenReturn(empty);
+    when(split.expandedArguments()).thenReturn(List.of());
+    when(split.regular()).thenReturn(regular);
+    when(regular.inputs()).thenReturn(empty);
+    when(regular.copyDigestsForStager()).thenReturn(Map.of());
+    return split;
+  }
+
+  private WorkerKey nativeSwcKey() {
+    return createWorkerKey(
+            WorkerProtocolFormat.PROTO,
+            fs,
+            "SWCCompile",
+            /* multiplex= */ false,
+            /* sandboxed= */ true,
+            /* dynamic= */ false,
+            "swcx-worker",
+            "--clone-private-inline",
+            "--persistent_worker")
+        .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+  }
+
+  private DarwinCloneSingleplexWorker mockNativeSwcWorker() {
+    DarwinCloneSingleplexWorker nativeWorker = mock(DarwinCloneSingleplexWorker.class);
+    when(resourceHandle.getWorker()).thenReturn(nativeWorker);
+    when(nativeWorker.isNativeSwc()).thenReturn(true);
+    when(nativeWorker.getExitValue()).thenReturn(Optional.empty());
+    when(nativeWorker.getLogFile()).thenReturn(fs.getPath("/worker.log"));
+    return nativeWorker;
+  }
+
+  @Test
+  public void testExecInWorker_nativeSwcFallbackReturnsValidatedRequestArgs() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    DarwinCloneSingleplexWorker nativeWorker = mockNativeSwcWorker();
+    ImmutableList<String> arguments =
+        ImmutableList.of("compile", "pkg/source.ts", "--out-file=out.js", "--source-maps=false");
+    when(nativeWorker.getResponse(anyInt()))
+        .thenAnswer(
+            invocation ->
+                WorkResponse.newBuilder()
+                    .setRequestId(invocation.getArgument(0))
+                    .setExitCode(125)
+                    .setClonePrivateFallbackReason(ClonePrivateFallbackReason.UNSUPPORTED_CONFIG)
+                    .build());
+    PathFragment output = PathFragment.create("out.js");
+    DarwinCloneWorkerMappedInputs.SplitInputs validated = emptyCloneInputs();
+    when(validated.expandedArguments()).thenReturn(arguments);
+
+    ClonePrivateSwcFallbackException fallback =
+        assertThrows(
+            ClonePrivateSwcFallbackException.class,
+            () ->
+                runner.execInWorker(
+                    spawn,
+                    nativeSwcKey(),
+                    context,
+                    new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                    SandboxOutputs.create(ImmutableMap.of(output, output), ImmutableMap.of()),
+                    arguments,
+                    inputFileCache,
+                    spawnMetrics,
+                    validated));
+
+    ArgumentCaptor<WorkRequest> requests = ArgumentCaptor.forClass(WorkRequest.class);
+    verify(nativeWorker).putRequest(requests.capture());
+    assertThat(fallback.cliArguments()).containsExactlyElementsIn(requests.getValue().getArgumentsList())
+        .inOrder();
+    assertThat(fallback.cliArguments()).containsExactlyElementsIn(arguments).inOrder();
+    verify(nativeWorker).finishExecution(any(), any());
+    verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+    verify(resourceHandle).close();
+    verify(resourceHandle, never()).invalidateAndClose(any());
+  }
+
+  @Test
+  public void testExecInWorker_nativeSwcFallbackRequiresExactReply() throws Exception {
+    WorkResponse[] invalid = {
+      WorkResponse.newBuilder().setExitCode(125).build(),
+      WorkResponse.newBuilder()
+          .setExitCode(0)
+          .setClonePrivateFallbackReason(ClonePrivateFallbackReason.OUTPUT_TOO_LARGE)
+          .build(),
+      WorkResponse.newBuilder()
+          .setExitCode(125)
+          .setClonePrivateFallbackReasonValue(99)
+          .build(),
+      WorkResponse.newBuilder()
+          .setExitCode(125)
+          .setClonePrivateFallbackReason(ClonePrivateFallbackReason.OUTPUT_TOO_LARGE)
+          .setInlineOutput(ByteString.EMPTY)
+          .build(),
+      WorkResponse.newBuilder()
+          .setExitCode(125)
+          .setClonePrivateFallbackReason(ClonePrivateFallbackReason.OUTPUT_TOO_LARGE)
+          .setOutput("worker text")
+          .build(),
+      WorkResponse.newBuilder()
+          .setRequestId(-1)
+          .setExitCode(125)
+          .setClonePrivateFallbackReason(ClonePrivateFallbackReason.OUTPUT_TOO_LARGE)
+          .build(),
+    };
+    for (WorkResponse bad : invalid) {
+      WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+      DarwinCloneSingleplexWorker nativeWorker = mockNativeSwcWorker();
+      when(nativeWorker.getResponse(anyInt()))
+          .thenAnswer(
+              invocation ->
+                  bad.getRequestId() == -1
+                      ? bad
+                      : bad.toBuilder().setRequestId(invocation.getArgument(0)).build());
+
+      assertThrows(
+          UserExecException.class,
+          () ->
+              runner.execInWorker(
+                  spawn,
+                  nativeSwcKey(),
+                  context,
+                  new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                  SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                  ImmutableList.of(),
+                  inputFileCache,
+                  spawnMetrics,
+                  emptyCloneInputs()));
+
+      verify(nativeWorker, never()).finishExecution(any(), any());
+      verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+      verify(resourceHandle).invalidateAndClose(any());
+      org.mockito.Mockito.reset(context, resourceHandle);
+      when(resourceManager.acquireResources(any(), any(), any())).thenReturn(resourceHandle);
+    }
+  }
+
+  @Test
+  public void testExecInWorker_nativeSwcFallbackRejectedForNonNativeWorker() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    when(worker.getExitValue()).thenReturn(Optional.empty());
+    when(worker.getResponse(anyInt()))
+        .thenAnswer(
+            invocation ->
+                WorkResponse.newBuilder()
+                    .setRequestId(invocation.getArgument(0))
+                    .setExitCode(125)
+                    .setClonePrivateFallbackReason(ClonePrivateFallbackReason.OUTPUT_TOO_LARGE)
+                    .build());
+
+    assertThrows(
+        UserExecException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                createWorkerKey(fs, "mnem", false),
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableList.of(),
+                inputFileCache,
+                spawnMetrics));
+    verify(worker, never()).finishExecution(any(), any());
+    verify(resourceHandle).invalidateAndClose(any());
+  }
+
+  @Test
+  public void testExecInWorker_nodeClonePrivateExit125RemainsOrdinaryFailure() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey nodeKey =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    when(worker.getResponse(anyInt()))
+        .thenAnswer(
+            invocation ->
+                WorkResponse.newBuilder()
+                    .setRequestId(invocation.getArgument(0))
+                    .setExitCode(125)
+                    .build());
+    PathFragment output = PathFragment.create("out.js");
+
+    WorkResponse response =
+        runner.execInWorker(
+            spawn,
+            nodeKey,
+            context,
+            new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableMap.of(output, output), ImmutableMap.of()),
+            ImmutableList.of(),
+            inputFileCache,
+            spawnMetrics,
+            emptyCloneInputs());
+
+    assertThat(response.getExitCode()).isEqualTo(125);
+    verify(context).lockOutputFiles(eq(125), eq(""), ArgumentMatchers.isNull());
+    verify(worker).finishExecution(any(), any());
+    verify(resourceHandle).close();
+    verify(resourceHandle, never()).invalidateAndClose(any());
+  }
+
+  @Test
+  public void testExecInWorker_nodeClonePrivateRejectsTypedFallback() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey nodeKey =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    when(worker.getExitValue()).thenReturn(Optional.empty());
+    when(worker.getResponse(anyInt()))
+        .thenAnswer(
+            invocation ->
+                WorkResponse.newBuilder()
+                    .setRequestId(invocation.getArgument(0))
+                    .setExitCode(125)
+                    .setClonePrivateFallbackReason(ClonePrivateFallbackReason.UNSUPPORTED_CONFIG)
+                    .build());
+
+    assertThrows(
+        UserExecException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                nodeKey,
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableList.of(),
+                inputFileCache,
+                spawnMetrics,
+                emptyCloneInputs()));
+    verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+    verify(worker, never()).finishExecution(any(), any());
+    verify(resourceHandle).invalidateAndClose(any());
+  }
+
+  @Test
+  public void testExecInWorker_nativeSwcFallbackFinishFailureInvalidatesWorker() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    DarwinCloneSingleplexWorker nativeWorker = mockNativeSwcWorker();
+    when(nativeWorker.getResponse(anyInt()))
+        .thenAnswer(
+            invocation ->
+                WorkResponse.newBuilder()
+                    .setRequestId(invocation.getArgument(0))
+                    .setExitCode(125)
+                    .setClonePrivateFallbackReason(ClonePrivateFallbackReason.OUTPUT_TOO_LARGE)
+                    .build());
+    org.mockito.Mockito.doThrow(new IOException("worker cleanup failed"))
+        .when(nativeWorker)
+        .finishExecution(any(), any());
+
+    UserExecException failure =
+        assertThrows(
+            UserExecException.class,
+            () ->
+                runner.execInWorker(
+                    spawn,
+                    nativeSwcKey(),
+                    context,
+                    new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                    SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                    ImmutableList.of("compile", "pkg/source.ts"),
+                    inputFileCache,
+                    spawnMetrics,
+                    emptyCloneInputs()));
+
+    assertThat(failure).isNotInstanceOf(ClonePrivateSwcFallbackException.class);
+    verify(resourceHandle).invalidateAndClose(any());
+    verify(resourceHandle, never()).close();
+    verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+  }
+
+  @Test
+  public void testExecInWorker_clonePrivateRequestUsesMappedDestinationsAndSelectedDigests()
+      throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    Path root = fs.getPath("/execRoot");
+    ActionInput source = ActionInputHelper.fromPath("pkg/source");
+    ActionInput tool = ActionInputHelper.fromPath("pkg/tool");
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(root, RootType.OUTPUT, "bazel-out");
+    TreeArtifact tree =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            outputRoot, PathFragment.create("bazel-out/tree"));
+    TreeFileArtifact treeChild = TreeFileArtifact.createTreeOutput(tree, "nested/child");
+    when(spawn.getInputFiles())
+        .thenReturn(SpawnInputs.of(NestedSetBuilder.create(Order.COMPILE_ORDER, tree)));
+    Path sourceFile = root.getRelative(source.getExecPath());
+    sourceFile.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(sourceFile, "source bytes");
+    Path toolFile = root.getRelative(tool.getExecPath());
+    FileSystemUtils.writeIsoLatin1(toolFile, "tool bytes");
+    Path treeChildFile = root.getRelative(treeChild.getExecPath());
+    treeChildFile.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(treeChildFile, "tree child bytes");
+    PathFragment first = PathFragment.create("mapped/first");
+    PathFragment second = PathFragment.create("mapped/second");
+    PathFragment childName = PathFragment.create("mapped/tree/child");
+    PathFragment toolName = PathFragment.create("mapped/tool");
+    SortedMap<PathFragment, ActionInput> mapping =
+        new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
+    mapping.put(first, source);
+    mapping.put(second, source);
+    mapping.put(childName, treeChild);
+    mapping.put(toolName, tool);
+    byte[] selectedDigest = new byte[32];
+    java.util.Arrays.fill(selectedDigest, (byte) 0x12);
+    FileArtifactValue selectedMetadata = mock(FileArtifactValue.class);
+    when(selectedMetadata.getType()).thenReturn(FileStateType.REGULAR_FILE);
+    when(selectedMetadata.getDigest()).thenReturn(selectedDigest);
+    when(inputFileCache.getInputMetadataChecked(source)).thenReturn(selectedMetadata);
+    byte[] treeDigest = new byte[32];
+    java.util.Arrays.fill(treeDigest, (byte) 0x78);
+    FileArtifactValue treeMetadata = mock(FileArtifactValue.class);
+    when(treeMetadata.getType()).thenReturn(FileStateType.REGULAR_FILE);
+    when(treeMetadata.getDigest()).thenReturn(treeDigest);
+    when(inputFileCache.getInputMetadataChecked(treeChild)).thenReturn(treeMetadata);
+    SortedMap<PathFragment, ActionInput> regularMapping =
+        mappingForRegular(source, first, second);
+    regularMapping.put(childName, treeChild);
+    DarwinCloneWorkerMappedInputs.EligibleInputs regular =
+        DarwinCloneWorkerMappedInputs.select(
+                regularMapping,
+                new SandboxInputs(
+                    Map.of(first, sourceFile, second, sourceFile, childName, treeChildFile),
+                    Map.of(),
+                    Map.of()),
+                inputFileCache,
+                root)
+            .orElseThrow();
+    java.util.Arrays.fill(selectedDigest, (byte) 0x55);
+    FileArtifactValue toolMetadata = mock(FileArtifactValue.class);
+    when(toolMetadata.getDigest()).thenReturn(new byte[] {0x34});
+    when(inputFileCache.getInputMetadata(tool)).thenReturn(toolMetadata);
+    DarwinCloneWorkerMappedInputs.SplitInputs split =
+        mock(DarwinCloneWorkerMappedInputs.SplitInputs.class);
+    when(split.regular()).thenReturn(regular);
+    when(split.tools())
+        .thenReturn(new SandboxInputs(Map.of(toolName, toolFile), Map.of(), Map.of()));
+    when(split.requestFlagFiles()).thenReturn(new SandboxInputs(Map.of(), Map.of(), Map.of()));
+    when(split.expandedArguments()).thenReturn(List.of());
+    when(worker.getResponse(anyInt())).thenThrow(new InterruptedException());
+
+    assertThrows(
+        InterruptedException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                key,
+                context,
+                new SandboxInputs(Map.of(), Map.of(), Map.of()),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableList.of(),
+                inputFileCache,
+                spawnMetrics,
+                split,
+                mapping));
+
+    ArgumentCaptor<WorkRequest> requests = ArgumentCaptor.forClass(WorkRequest.class);
+    verify(worker).putRequest(requests.capture());
+    WorkRequest request = requests.getValue();
+    assertThat(request.getInputsList().stream().map(WorkerProtocol.Input::getPath).toList())
+        .containsExactly("mapped/first", "mapped/second", "mapped/tool", "mapped/tree/child")
+        .inOrder();
+    assertThat(request.getInputs(0).getDigest()).isEqualTo(ByteString.copyFromUtf8("12".repeat(32)));
+    assertThat(request.getInputs(1).getDigest()).isEqualTo(ByteString.copyFromUtf8("12".repeat(32)));
+    assertThat(request.getInputs(2).getDigest()).isEqualTo(ByteString.copyFromUtf8("34"));
+    assertThat(request.getInputs(3).getDigest()).isEqualTo(ByteString.copyFromUtf8("78".repeat(32)));
+    verify(inputFileCache, never()).getInputMetadata(source);
+    verify(inputFileCache, never()).getInputMetadata(treeChild);
+    verify(resourceHandle).invalidateAndClose(any());
+  }
+
+  private static SortedMap<PathFragment, ActionInput> mappingForRegular(
+      ActionInput source, PathFragment... destinations) {
+    SortedMap<PathFragment, ActionInput> mapping =
+        new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
+    for (PathFragment destination : destinations) {
+      mapping.put(destination, source);
+    }
+    return mapping;
+  }
+
+  @Test
+  public void testClonePrivateRequestUsesValidatedNestedFlagsAfterHostRewrite() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    Path root = fs.getPath("/execRoot");
+    Path toolSource = root.getRelative("bin/node");
+    toolSource.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(toolSource, "tool");
+    Path outerSource = root.getRelative("pkg/outer.params");
+    outerSource.getParentDirectory().createDirectoryAndParents();
+    String outerText = "@pkg/nested.params\n";
+    String nestedText = "--validated=value\n";
+    FileSystemUtils.writeIsoLatin1(outerSource, outerText);
+    Path nestedSource = root.getRelative("pkg/nested.params");
+    FileSystemUtils.writeIsoLatin1(nestedSource, nestedText);
+    PathFragment toolPath = PathFragment.create("tools/node");
+    PathFragment outerPath = PathFragment.create("pkg/outer.params");
+    PathFragment nestedPath = PathFragment.create("pkg/nested.params");
+    ActionInput toolInput = ActionInputHelper.fromPath("bin/node");
+    VirtualActionInput outer = mock(VirtualActionInput.class);
+    VirtualActionInput nested = mock(VirtualActionInput.class);
+    when(outer.getExecPath()).thenReturn(outerPath);
+    when(nested.getExecPath()).thenReturn(nestedPath);
+    MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+    SandboxInputs inputs =
+        new SandboxInputs(
+            Map.of(toolPath, toolSource, outerPath, outerSource, nestedPath, nestedSource),
+            Map.of(
+                outer, sha256.digest(outerText.getBytes(StandardCharsets.UTF_8)),
+                nested, sha256.digest(nestedText.getBytes(StandardCharsets.UTF_8))),
+            Map.of());
+    SortedMap<PathFragment, ActionInput> mapping =
+        new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
+    mapping.put(toolPath, toolInput);
+    mapping.put(outerPath, outer);
+    mapping.put(nestedPath, nested);
+    Tool tool = mock(Tool.class);
+    when(tool.kind()).thenReturn(Kind.FILE);
+    when(tool.source()).thenReturn(PathFragment.create("bin/node"));
+    ToolBootstrapSnapshot tools = mock(ToolBootstrapSnapshot.class);
+    when(tools.tools()).thenReturn(ImmutableMap.of(toolPath, tool));
+    DarwinCloneWorkerMappedInputs.SplitInputs split = mock(DarwinCloneWorkerMappedInputs.SplitInputs.class);
+    DarwinCloneWorkerMappedInputs.EligibleInputs regular =
+        mock(DarwinCloneWorkerMappedInputs.EligibleInputs.class);
+    SandboxInputs empty = new SandboxInputs(Map.of(), Map.of(), Map.of());
+    when(split.tools()).thenReturn(new SandboxInputs(Map.of(toolPath, toolSource), Map.of(), Map.of()));
+    when(split.requestFlagFiles()).thenReturn(
+        new SandboxInputs(Map.of(outerPath, outerSource, nestedPath, nestedSource),
+            Map.of(outer, sha256.digest(outerText.getBytes(StandardCharsets.UTF_8)),
+                nested, sha256.digest(nestedText.getBytes(StandardCharsets.UTF_8))), Map.of()));
+    when(split.regular()).thenReturn(regular);
+    when(regular.inputs()).thenReturn(empty);
+    when(regular.copyDigestsForStager()).thenReturn(Map.of());
+    when(split.expandedArguments()).thenReturn(List.of("--validated=value"));
+
+    FileSystemUtils.writeIsoLatin1(nestedSource, "--changed=value\n");
+    FileArtifactValue toolMetadata = mock(FileArtifactValue.class);
+    when(toolMetadata.getDigest()).thenReturn(new byte[] {0x34});
+    when(inputFileCache.getInputMetadata(toolInput)).thenReturn(toolMetadata);
+    when(worker.getResponse(anyInt())).thenThrow(new InterruptedException());
+
+    assertThrows(
+        InterruptedException.class,
+        () -> runner.execInWorker(
+            spawn, key, context, inputs,
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+            List.of("@pkg/outer.params"), inputFileCache, spawnMetrics, split, mapping));
+
+    ArgumentCaptor<WorkRequest> requests = ArgumentCaptor.forClass(WorkRequest.class);
+    verify(worker).putRequest(requests.capture());
+    assertThat(requests.getValue().getArgumentsList()).containsExactly("--validated=value");
+    verify(resourceHandle).invalidateAndClose(any());
+  }
+
+  @Test
+  public void testClonePrivateRequestRejectsUndeclaredOrMissingDestinations() throws Exception {
+    DarwinCloneWorkerMappedInputs.SplitInputs split = emptyCloneInputs();
+    PathFragment extra = PathFragment.create("undeclared/file");
+    assertThrows(
+        IOException.class,
+        () ->
+            WorkerSpawnRunner.addClonePrivateRequestInputs(
+                WorkRequest.newBuilder(),
+                mappingForRegular(ActionInputHelper.fromPath("pkg/source"), extra),
+                split,
+                inputFileCache));
+
+    DarwinCloneWorkerMappedInputs.SplitInputs withTool =
+        mock(DarwinCloneWorkerMappedInputs.SplitInputs.class);
+    DarwinCloneWorkerMappedInputs.EligibleInputs regular = split.regular();
+    SandboxInputs flags = split.requestFlagFiles();
+    when(withTool.regular()).thenReturn(regular);
+    when(withTool.tools())
+        .thenReturn(new SandboxInputs(Map.of(extra, fs.getPath("/pkg/tool")), Map.of(), Map.of()));
+    when(withTool.requestFlagFiles()).thenReturn(flags);
+    assertThrows(
+        IOException.class,
+        () ->
+            WorkerSpawnRunner.addClonePrivateRequestInputs(
+                WorkRequest.newBuilder(),
+                new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR),
+                withTool,
+                inputFileCache));
+  }
+
+  @Test
+  public void testClonePrivateRequestIncludesValidatedVirtualFlagDigest() throws Exception {
+    PathFragment destination = PathFragment.create("flags/request.params");
+    VirtualActionInput flag = mock(VirtualActionInput.class);
+    when(flag.getExecPath()).thenReturn(destination);
+    DarwinCloneWorkerMappedInputs.SplitInputs split = emptyCloneInputs();
+    byte[] digest = new byte[32];
+    java.util.Arrays.fill(digest, (byte) 0x5a);
+    when(split.requestFlagFiles())
+        .thenReturn(
+            new SandboxInputs(
+                Map.of(destination, fs.getPath("/execRoot/flags/request.params")),
+                Map.of(flag, digest),
+                Map.of()));
+    SortedMap<PathFragment, ActionInput> mapping =
+        new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
+    mapping.put(destination, flag);
+
+    WorkRequest.Builder request = WorkRequest.newBuilder();
+    WorkerSpawnRunner.addClonePrivateRequestInputs(request, mapping, split, inputFileCache);
+
+    assertThat(request.getInputsCount()).isEqualTo(1);
+    assertThat(request.getInputs(0).getPath()).isEqualTo("flags/request.params");
+    assertThat(request.getInputs(0).getDigest())
+        .isEqualTo(ByteString.copyFromUtf8("5a".repeat(32)));
+    verify(inputFileCache, never()).getInputMetadata(flag);
+  }
+
+  @Test
+  public void testExecInWorker_clonePrivateInvalidatedWhenRequestSetupFails() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+
+    assertThrows(
+        UserExecException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                key,
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableList.of("@missing"),
+                inputFileCache,
+                spawnMetrics));
+
+    verify(resourceHandle).invalidateAndClose(null);
+    verify(resourceHandle, never()).close();
+    verify(worker, never()).prepareExecution(any(), any(), any(), any());
+  }
+
+  @Test
+  public void testExecInWorker_clonePrivateInvalidatedOnRuntimeFailure() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    IllegalStateException failure = new IllegalStateException("bad worker response");
+    when(worker.getResponse(anyInt())).thenThrow(failure);
+
+    assertThat(
+            assertThrows(
+                IllegalStateException.class,
+                () ->
+                    runner.execInWorker(
+                        spawn,
+                        key,
+                        context,
+                        new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                        SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                        ImmutableList.of(),
+                        inputFileCache,
+                        spawnMetrics,
+                        emptyCloneInputs())))
+        .isSameInstanceAs(failure);
+
+    verify(resourceHandle).invalidateAndClose(null);
+    verify(resourceHandle, never()).close();
+  }
+
+  @Test
+  public void testExecInWorker_clonePrivateRejectsWrongInlineResponseId() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    when(worker.getResponse(anyInt()))
+        .thenReturn(
+            WorkResponse.newBuilder()
+                .setRequestId(0)
+                .setInlineOutput(com.google.protobuf.ByteString.copyFromUtf8("stale"))
+                .build());
+    PathFragment output = PathFragment.create("out.js");
+
+    assertThrows(
+        UserExecException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                key,
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableMap.of(output, output), ImmutableMap.of()),
+                ImmutableList.of(),
+                inputFileCache,
+                spawnMetrics,
+                emptyCloneInputs()));
+
+    verify(resourceHandle).invalidateAndClose(any());
+    verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+    verify(worker, never()).finishExecution(any(), any());
+  }
+
+  @Test
+  public void testExecInWorker_clonePrivateRejectsAbsentInlineOutput() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    when(worker.getResponse(anyInt()))
+        .thenAnswer(
+            invocation ->
+                WorkResponse.newBuilder().setRequestId(invocation.getArgument(0)).build());
+    PathFragment output = PathFragment.create("out.js");
+
+    assertThrows(
+        UserExecException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                key,
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableMap.of(output, output), ImmutableMap.of()),
+                ImmutableList.of(),
+                inputFileCache,
+                spawnMetrics,
+                emptyCloneInputs()));
+
+    verify(resourceHandle).invalidateAndClose(any());
+    verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+    verify(worker, never()).finishExecution(any(), any());
+  }
+
+  @Test
+  public void testClonePrivateBootstrapRequiresFlagAndActionMarker() {
+    WorkerOptions workerOptions = Options.getDefaults(WorkerOptions.class);
+    WorkerSpawnRunner disabled = createWorkerSpawnRunner(workerOptions);
+    WorkerSpawnRunner enabled =
+        new WorkerSpawnRunner(
+            fs.getPath("/execRoot"),
+            WorkerTestUtils.createTestWorkerPool(worker),
+            reporter,
+            localEnvProvider,
+            /* binTools= */ null,
+            resourceManager,
+            /* runfilesTreeUpdater= */ null,
+            workerOptions,
+            Options.getDefaults(LocalExecutionOptions.class),
+            metricsCollector,
+            new JavaClock(),
+            new WorkerSpawnRunner.VerifiedToolProofs(),
+            /* clonePrivateBootstrapEnabled= */ true);
+    ImmutableMap<String, String> marker =
+        ImmutableMap.of("supports-darwin-clone-private-worker-bootstrap", "1");
+
+    assertThat(disabled.acceptsClonePrivateBootstrap(marker)).isFalse();
+    assertThat(enabled.acceptsClonePrivateBootstrap(ImmutableMap.of())).isFalse();
+    assertThat(enabled.acceptsClonePrivateBootstrap(null)).isFalse();
+    assertThat(enabled.acceptsClonePrivateBootstrap(marker)).isTrue();
+
+    Spawn declared = mock(Spawn.class);
+    ActionExecutionMetadata owner = mock(ActionExecutionMetadata.class);
+    when(declared.getResourceOwner()).thenReturn(owner);
+    when(owner.getExecutionInfo()).thenReturn(marker);
+    assertThat(WorkerSpawnRunner.hasDeclaredClonePrivateBootstrap(declared)).isTrue();
+    when(owner.getExecutionInfo()).thenReturn(ImmutableMap.of());
+    assertThat(WorkerSpawnRunner.hasDeclaredClonePrivateBootstrap(declared)).isFalse();
+    when(owner.getExecutionInfo()).thenReturn(null);
+    assertThat(WorkerSpawnRunner.hasDeclaredClonePrivateBootstrap(declared)).isFalse();
+    when(declared.getResourceOwner()).thenReturn(null);
+    assertThat(WorkerSpawnRunner.hasDeclaredClonePrivateBootstrap(declared)).isFalse();
+  }
+
+  @Test
+  public void testExecInWorker_speculativeClonePrivateInvalidatedOnInterrupt() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key =
+        createWorkerKey(fs, false, true, false)
+            .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+    InterruptedException interrupted = new InterruptedException();
+    when(context.speculating()).thenReturn(true);
+    when(worker.isSandboxed()).thenReturn(true);
+    when(worker.getResponse(anyInt())).thenThrow(interrupted);
+
+    assertThrows(
+        InterruptedException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                key,
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableList.of(),
+                inputFileCache,
+                spawnMetrics,
+                emptyCloneInputs()));
+
+    verify(resourceHandle).invalidateAndClose(interrupted);
+    verify(resourceHandle, never()).close();
+    verify(worker, times(1)).getResponse(anyInt());
   }
 
   @Test

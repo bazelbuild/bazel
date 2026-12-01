@@ -117,4 +117,26 @@ public final class ProcessWrapperTest {
     builder.addExecutionInfo(ImmutableMap.of(ExecutionRequirements.GRACEFUL_TERMINATION, "1"));
     assertThat(builder.build()).containsExactlyElementsIn(expectedWithExecutionInfo).inOrder();
   }
+
+  @Test
+  public void childPidFileAndAppendOutputAreOptIn() {
+    ProcessWrapper wrapper =
+        new ProcessWrapper(
+            PathFragment.create("/some/path"),
+            ActionInputHelper.fromPath("/some/path"),
+            /* killDelay= */ null,
+            /* gracefulSigterm= */ false);
+    ProcessWrapper.CommandLineBuilder builder =
+        wrapper.commandLineBuilder(ImmutableList.of("/bin/true"));
+
+    assertThat(builder.build()).containsExactly("/some/path", "/bin/true").inOrder();
+    assertThat(
+            builder
+                .setChildPidFile(PathFragment.create("/private/child.pid"))
+                .appendOutput()
+                .build())
+        .containsExactly(
+            "/some/path", "--child_pid_file=/private/child.pid", "--append_output", "/bin/true")
+        .inOrder();
+  }
 }

@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.ActionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.DynamicStrategyRegistry.DynamicMode;
+import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.ResourceSet;
 import com.google.devtools.build.lib.actions.SandboxedSpawnStrategy;
 import com.google.devtools.build.lib.actions.SimpleSpawn;
@@ -748,12 +749,146 @@ public class SpawnStrategyRegistryTest {
     assertThat(strategyRegistry.forceExclusiveIfLocalTestsInParallel()).isTrue();
   }
 
+  @Test
+  public void markedWorkerWithoutOptInCannotRunLocally() throws Exception {
+    NoopStrategy worker = new NoopStrategy("worker");
+    NoopStrategy local = new NoopStrategy("local");
+    NoopStrategy remote = new NoopStrategy("remote");
+    SpawnStrategyRegistry registry =
+        SpawnStrategyRegistry.builder()
+            .registerStrategy(worker, "worker")
+            .registerStrategy(local, "local")
+            .registerStrategy(remote, "remote")
+            .setDefaultStrategies(ImmutableList.of("worker", "local", "remote"))
+            .build();
+    Spawn marked =
+        createSpawnWithExecutionInfo(
+            ImmutableMap.of(
+                ExecutionRequirements.SUPPORTS_WORKERS, "1",
+                "supports-darwin-clone-private-worker-bootstrap", "1",
+                "requires-worker-protocol", "proto"),
+            "JsAction",
+            "");
+
+    assertThat(registry.getStrategies(marked, null)).containsExactly(remote);
+    assertThat(registry.getStrategies(createWorkerSpawn(), null))
+        .containsExactly(worker, local, remote)
+        .inOrder();
+  }
+
+  @Test
+  public void markedWorkerOptInFiltersLocalAndRestrictsStaging() throws Exception {
+    NoopStrategy worker = new NoopStrategy("worker");
+    NoopStrategy local = new NoopStrategy("local");
+    NoopStrategy darwin = new NoopStrategy("darwin");
+    NoopStrategy remote = new NoopStrategy("remote");
+    SpawnStrategyRegistry registry =
+        SpawnStrategyRegistry.builder()
+            .guardMarkedDarwinCloneWorkers()
+            .registerStrategy(worker, "worker")
+            .registerStrategy(local, "local")
+            .registerStrategy(darwin, "darwin-sandbox")
+            .registerStrategy(remote, "remote")
+            .setDefaultStrategies(ImmutableList.of("worker", "local", "darwin-sandbox", "remote"))
+            .build();
+    Spawn marked =
+        createSpawnWithExecutionInfo(
+            ImmutableMap.of(
+                ExecutionRequirements.SUPPORTS_WORKERS, "1",
+                "supports-darwin-clone-private-worker-bootstrap", "1",
+                "requires-worker-protocol", "proto"),
+            "JsAction",
+            "");
+    Spawn staging =
+        createSpawnWithExecutionInfo(
+            ImmutableMap.of("requires-darwin-clone-private-staging", "1"),
+            "SWCCompile",
+            "");
+
+    assertThat(registry.getStrategies(marked, null))
+        .containsExactly(worker, darwin, remote)
+        .inOrder();
+    assertThat(registry.getStrategies(staging, null)).containsExactly(darwin);
+    assertThat(registry.getMarkedDarwinCloneStagingStrategy(marked, staging, null))
+        .isSameInstanceAs(darwin);
+    assertThat(registry.getStrategies(createWorkerSpawn(), null))
+        .containsExactly(worker, local, darwin, remote)
+        .inOrder();
+
+    SpawnStrategyRegistry workerOnly =
+        SpawnStrategyRegistry.builder()
+            .guardMarkedDarwinCloneWorkers()
+            .registerStrategy(worker, "worker")
+            .registerStrategy(darwin, "darwin-sandbox")
+            .addMnemonicFilter("SWCCompile", ImmutableList.of("worker"))
+            .build();
+    assertThat(workerOnly.getMarkedDarwinCloneStagingStrategy(marked, staging, null)).isNull();
+  }
+
+  @Test
+  public void invalidStagingMarkerAndUnsafeFallbackAreRejected() throws Exception {
+    NoopStrategy worker = new NoopStrategy("worker");
+    NoopAbstractStrategy local = new NoopAbstractStrategy("local");
+    SpawnStrategyRegistry registry =
+        SpawnStrategyRegistry.builder()
+            .guardDarwinCloneWorkers()
+            .registerStrategy(worker, "worker")
+            .registerStrategy(local, "local")
+            .setRemoteLocalFallbackStrategyIdentifier("local")
+            .build();
+    Spawn invalid =
+        createSpawnWithExecutionInfo(
+            ImmutableMap.of("requires-darwin-clone-private-staging", "false"),
+            "SWCCompile",
+            "");
+
+    assertThat(registry.getStrategies(invalid, null)).isEmpty();
+    assertThat(registry.getRemoteLocalFallbackStrategy(invalid)).isNull();
+    assertThat(registry.getRemoteLocalFallbackStrategy(createWorkerSpawn())).isNull();
+  }
+
+  @Test
+  public void malformedBootstrapMarkersAreRejectedEvenWhenOptInIsOff() throws Exception {
+    NoopAbstractStrategy local = new NoopAbstractStrategy("local");
+    SpawnStrategyRegistry unguarded =
+        SpawnStrategyRegistry.builder().registerStrategy(local, "local").build();
+    SpawnStrategyRegistry guarded =
+        SpawnStrategyRegistry.builder()
+            .guardMarkedDarwinCloneWorkers()
+            .registerStrategy(local, "local")
+            .build();
+    for (String value : ImmutableList.of("false", "0", "")) {
+      Spawn invalid =
+          createSpawnWithExecutionInfo(
+              ImmutableMap.of(
+                  ExecutionRequirements.SUPPORTS_WORKERS, "1",
+                  "supports-darwin-clone-private-worker-bootstrap", value),
+              "JsAction",
+              "");
+      for (SpawnStrategyRegistry selected : ImmutableList.of(unguarded, guarded)) {
+        assertThat(selected.getStrategies(invalid, null)).isEmpty();
+        assertThat(selected.getDynamicSpawnActionContexts(invalid, DynamicMode.LOCAL)).isEmpty();
+        assertThat(selected.getRemoteLocalFallbackStrategy(invalid)).isNull();
+      }
+    }
+  }
+
   private static Spawn createSpawnWithMnemonicAndDescription(String mnemonic, String description) {
+    return createSpawnWithExecutionInfo(ImmutableMap.of(), mnemonic, description);
+  }
+
+  private static Spawn createWorkerSpawn() {
+    return createSpawnWithExecutionInfo(
+        ImmutableMap.of(ExecutionRequirements.SUPPORTS_WORKERS, "1"), "JsAction", "");
+  }
+
+  private static Spawn createSpawnWithExecutionInfo(
+      ImmutableMap<String, String> executionInfo, String mnemonic, String description) {
     return new SimpleSpawn(
         new FakeOwner(mnemonic, description, "//dummy:label"),
         ImmutableList.of(),
         ImmutableMap.of(),
-        ImmutableMap.of(),
+        executionInfo,
         NestedSetBuilder.emptySet(Order.STABLE_ORDER),
         ImmutableSet.of(),
         ResourceSet.ZERO);

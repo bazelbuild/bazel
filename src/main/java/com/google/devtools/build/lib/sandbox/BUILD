@@ -56,6 +56,91 @@ java_library(
 )
 
 java_library(
+    name = "darwin_declared_tool_inputs",
+    srcs = ["DarwinDeclaredToolInputs.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_input",
+        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
+        "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
+        "//src/main/java/com/google/devtools/build/lib/actions:runfiles_metadata",
+        "//src/main/java/com/google/devtools/build/lib/actions:virtual_action_input",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:tree_artifact_value",
+        "//src/main/java/com/google/devtools/build/lib/unix:darwin_clone_files",
+        "//src/main/java/com/google/devtools/build/lib/unix:native_posix_files",
+        "//src/main/java/com/google/devtools/build/lib/unix:unix_file_system",
+        "//src/main/java/com/google/devtools/build/lib/util",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/guava:collect",
+    ],
+)
+
+java_library(
+    name = "darwin_clone_worker_quiescence",
+    srcs = ["DarwinCloneWorkerQuiescence.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/jni",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+    ],
+)
+
+java_library(
+    name = "darwin_clone_worker_process_identity",
+    srcs = ["DarwinCloneWorkerProcessIdentity.java"],
+    deps = [
+        ":darwin_clone_worker_quiescence",
+        "//src/main/java/com/google/devtools/build/lib/shell",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+    ],
+)
+
+java_library(
+    name = "darwin_clone_worker_tools",
+    srcs = ["DarwinCloneWorkerTools.java"],
+    deps = [
+        ":darwin_declared_tool_inputs",
+        ":sandbox_helpers",
+        ":sandboxed_spawns",
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_input",
+        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
+        "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
+        "//src/main/java/com/google/devtools/build/lib/actions:runfiles_metadata",
+        "//src/main/java/com/google/devtools/build/lib/actions:virtual_action_input",
+        "//src/main/java/com/google/devtools/build/lib/profiler",
+        "//src/main/java/com/google/devtools/build/lib/unix:unix_file_system",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/main/java/com/google/devtools/build/lib/worker:worker_key",
+        "//third_party/java/guava:collect",
+        "//third_party/java/protobuf:protobuf_lite",
+    ],
+)
+
+java_library(
+    name = "darwin_sealed_worker_tool_candidate",
+    srcs = ["DarwinSealedWorkerToolCandidate.java"],
+    deps = [
+        ":darwin_clone_worker_tools",
+        ":darwin_declared_tool_inputs",
+        ":sandbox_helpers",
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_input",
+        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
+        "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
+        "//src/main/java/com/google/devtools/build/lib/actions:runfiles_metadata",
+        "//src/main/java/com/google/devtools/build/lib/actions:virtual_action_input",
+        "//src/main/java/com/google/devtools/build/lib/unix:unix_file_system",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/main/java/com/google/devtools/build/lib/worker:worker_key",
+    ],
+)
+
+java_library(
     name = "linux_sandbox_command_line_builder",
     srcs = ["LinuxSandboxCommandLineBuilder.java"],
     data = ["//src/main/tools:linux-sandbox"],
@@ -75,6 +160,11 @@ java_library(
         "AbstractContainerizingSandboxedSpawn.java",
         "ContainedCopyingSandboxedSpawn.java",
         "CopyingSandboxedSpawn.java",
+        "DarwinCloneWorkerInlineOutputs.java",
+        "DarwinCloneWorkerInputSwap.java",
+        "DarwinCloneWorkerIncrementalInputs.java",
+        "DarwinCloneWorkerInputs.java",
+        "DarwinCloneWorkerOutputs.java",
         "HardlinkedSandboxedSpawn.java",
         "SandboxStash.java",
         "SandboxedSpawn.java",
@@ -83,13 +173,18 @@ java_library(
     deps = [
         ":sandbox_helpers",
         ":sandbox_options",
+        ":tree_deleter",
+        "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/exec:tree_deleter",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/unix:darwin_clone_files",
         "//src/main/java/com/google/devtools/build/lib/unix:native_posix_files",
+        "//src/main/java/com/google/devtools/build/lib/unix:unix_file_system",
+        "//src/main/java/com/google/devtools/build/lib/unix:unix_mode",
         "//src/main/java/com/google/devtools/build/lib/util:command_failure_utils",
         "//src/main/java/com/google/devtools/build/lib/util:describable_execution_unit",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//third_party/java/flogger",
@@ -279,6 +374,7 @@ java_library(
 java_library(
     name = "darwin_sandbox",
     srcs = [
+        "DarwinCloneWorkerSandboxPolicy.java",
         "DarwinSandboxedSpawnRunner.java",
         "DarwinSandboxedStrategy.java",
     ],
@@ -287,16 +383,20 @@ java_library(
         ":sandbox_helpers",
         ":sandboxed_spawns",
         "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_input",
+        "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
         "//src/main/java/com/google/devtools/build/lib/exec:abstract_spawn_strategy",
         "//src/main/java/com/google/devtools/build/lib/exec:execution_options",
         "//src/main/java/com/google/devtools/build/lib/exec:spawn_runner",
         "//src/main/java/com/google/devtools/build/lib/exec:tree_deleter",
         "//src/main/java/com/google/devtools/build/lib/exec/local",
+        "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
         "//src/main/java/com/google/devtools/build/lib/runtime:process_wrapper",
         "//src/main/java/com/google/devtools/build/lib/shell",
         "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
+        "//src/main/java/com/google/devtools/build/lib/util/io",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//third_party/java/flogger",
