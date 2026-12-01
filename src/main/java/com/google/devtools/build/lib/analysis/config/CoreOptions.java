@@ -171,6 +171,17 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
   public abstract boolean getExcludeStarlarkFlagsFromExecConfig();
 
   @Option(
+      name = "incompatible_read_aliased_transition_inputs",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,
+      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS, OptionEffectTag.AFFECTS_OUTPUTS},
+      metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},
+      help =
+          "If true, Starlark transition inputs that refer to a build setting through an alias"
+              + " read the value of that build setting if set, instead of its default.")
+  public abstract boolean getIncompatibleReadAliasedTransitionInputs();
+
+  @Option(
       name = "experimental_use_platforms_in_output_dir_legacy_heuristic",
       defaultValue = "true",
       documentationCategory = OptionDocumentationCategory.OUTPUT_PARAMETERS,
