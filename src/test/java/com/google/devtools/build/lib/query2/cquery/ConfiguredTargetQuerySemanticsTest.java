@@ -1237,6 +1237,78 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
   }
 
   @Test
+  public void testPropagatingAspectDepsInCqueryRdepsWithDepth() throws Exception {
+    writeFile(
+        "donut/test.bzl",
+        """
+        def _test_aspect_impl(target, ctx):
+            return []
+
+        _test_aspect = aspect(
+            implementation = _test_aspect_impl,
+            attr_aspects = ["deps"],
+            attrs = {
+                "_test_attr": attr.label(default = Label("//donut:test_filegroup")),
+            },
+        )
+
+        def _test_impl(ctx):
+            pass
+
+        rule_with_aspect = rule(
+            _test_impl,
+            attrs = {
+                "deps": attr.label_list(
+                    aspects = [_test_aspect],
+                ),
+            },
+        )
+
+        plain_rule = rule(
+            _test_impl,
+            attrs = {
+                "deps": attr.label_list(),
+            },
+        )
+        """);
+    writeFile(
+        "donut/BUILD",
+        """
+        load(":test.bzl", "plain_rule", "rule_with_aspect")
+
+        filegroup(
+            name = "test_filegroup",
+            srcs = ["test.bzl"],
+        )
+
+        plain_rule(
+            name = "c",
+        )
+
+        plain_rule(
+            name = "b",
+            deps = [":c"],
+        )
+
+        rule_with_aspect(
+            name = "a",
+            deps = [":b"],
+        )
+        """);
+
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS);
+
+    // The aspect propagates from b to c, but c is not a direct dependency of a.
+    assertThat(evalLabels("deps(//donut:a, 1)")).doesNotContain("//donut:c");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:c, 1)"))
+        .containsExactly("//donut:c", "//donut:b");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:c)"))
+        .containsExactly("//donut:c", "//donut:b", "//donut:a");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_filegroup, 1)"))
+        .containsExactly("//donut:test_filegroup", "//donut:a");
+  }
+
+  @Test
   public void testToolchainResolutionDepsInCqueryRdeps() throws Exception {
     writeFile(
         "donut_toolchains/test_toolchain.bzl",

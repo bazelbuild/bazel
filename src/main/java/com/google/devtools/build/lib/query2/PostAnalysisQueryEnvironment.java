@@ -550,12 +550,30 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
           continue;
         }
         Iterable<SkyKey> parents = graph.getReverseDeps(ImmutableList.of(rdep)).get(rdep);
-        if (parents != null) {
-          Iterables.addAll(pending, parents);
+        if (parents == null) {
+          continue;
+        }
+        for (SkyKey parent : parents) {
+          if (expandsThrough(parent, rdep)) {
+            pending.add(parent);
+          }
         }
       }
     }
     return result.build();
+  }
+
+  /**
+   * Whether {@link #targetifyValues} expanding {@code parent} also expands {@code child}. It
+   * expands each aspect class once per target, so an aspect propagated down a dependency chain
+   * doesn't make the targets along that chain direct dependencies of the target that requested it.
+   */
+  private boolean expandsThrough(SkyKey parent, SkyKey child) throws InterruptedException {
+    if (!(parent instanceof AspectKey parentAspect) || !(child instanceof AspectKey childAspect)) {
+      return true;
+    }
+    return !parentAspect.getAspectClass().equals(childAspect.getAspectClass())
+        || isAliasConfiguredTarget(parentAspect.getBaseConfiguredTargetKey());
   }
 
   /**
