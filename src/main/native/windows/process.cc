@@ -70,6 +70,13 @@ bool WaitableProcess::Create(const std::wstring& argv0,
                              LARGE_INTEGER* opt_out_start_time,
                              bool create_window, bool handle_signals,
                              std::wstring* error) {
+  if (IsBatchFile(argv0) && ContainsDangerousBatchCharacters(argv_rest)) {
+    *error = MakeErrorMessage(
+        WSTR(__FILE__), __LINE__, L"WaitableProcess::Create", argv0,
+        L"Argument contains dangerous characters for batch file execution: "
+        L"\\n, \\r, \", &, |, <, >, ^, %, !");
+    return false;
+  }
   std::wstring cwd;
   std::wstring error_msg(AsShortPath(wcwd, &cwd));
   if (!error_msg.empty()) {
@@ -406,6 +413,30 @@ std::wstring WindowsEscapeArg(const std::wstring& s) {
   }
   result << L'"';
   return result.str();
+}
+
+bool ContainsDangerousBatchCharacters(const std::wstring& argv_rest) {
+  if (argv_rest.find_first_of(L"\n\r&|<>^%!") != std::wstring::npos) {
+    return true;
+  }
+
+  // Wrapping quotes around space-containing arguments are safe, but backslash-
+  // escaped literal quotes (\") and unbalanced quotes break cmd.exe parsing.
+  bool in_quotes = false;
+  bool odd_backslashes = false;
+  for (wchar_t c : argv_rest) {
+    if (c == L'\\') {
+      odd_backslashes = !odd_backslashes;
+    } else if (c == L'"') {
+      if (odd_backslashes) {
+        return true;
+      }
+      in_quotes = !in_quotes;
+    } else {
+      odd_backslashes = false;
+    }
+  }
+  return in_quotes;
 }
 
 }  // namespace windows

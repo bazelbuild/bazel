@@ -315,6 +315,19 @@ java_test(
     ],
 )
 
+java_test(
+    name = "WindowsSubprocessFactoryTest",
+    srcs = ["WindowsSubprocessFactoryTest.java"],
+    tags = [
+        "shell",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/shell:windows_subprocess_factory",
+        "//third_party:junit4",
+        "//third_party:truth",
+    ],
+)
+
 cc_binary(
     name = "killmyself",
     srcs = ["killmyself.cc"],

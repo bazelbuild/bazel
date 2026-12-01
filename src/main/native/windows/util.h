@@ -123,6 +123,10 @@ wstring MakeErrorMessage(const wchar_t* file, int line,
                          DWORD error_code);
 wstring GetLastErrorString(DWORD error_code);
 
+// Returns true if `path` refers to a Windows batch file (.bat, .cmd, .btm),
+// ignoring trailing spaces and dots stripped by Win32 path normalization.
+bool IsBatchFile(const wstring& path);
+
 // Same as `AsExecutablePathForCreateProcess` except it won't quote the result.
 wstring AsShortPath(wstring path, wstring* result);
 
