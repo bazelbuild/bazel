@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.query2.cquery;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.packages.Attribute.attr;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
@@ -1227,6 +1228,66 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
   }
 
   @Test
+  public void testAspectAliasBranchesDoNotAddExtraDepthOneRdeps() throws Exception {
+    writeAspectWithPrivateDep();
+    overwriteFile(
+        "donut/BUILD",
+        """
+        load(":test.bzl", "test_rule")
+
+        filegroup(name = "test_filegroup", srcs = ["test.bzl"])
+
+        test_rule(name = "left")
+        test_rule(name = "right")
+        alias(name = "left_alias", actual = ":left")
+        alias(name = "right_alias", actual = ":right")
+        test_rule(name = "owner", deps = [":left_alias", ":right_alias"])
+        """);
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS);
+
+    var directDeps = evalLabels("deps(//donut:owner, 1)");
+    for (String actual : ImmutableList.of("//donut:left", "//donut:right")) {
+      if (evalLabels("rdeps(//donut/..., " + actual + ", 1)").contains("//donut:owner")) {
+        assertWithMessage("forward edge missing for depth-one reverse edge from %s", actual)
+            .that(directDeps)
+            .contains(actual);
+      }
+    }
+  }
+
+  @Test
+  public void testAspectPrivateDepExcludedFromRdepsWithNoImplicitDeps() throws Exception {
+    writeAspectWithPrivateDep();
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS, Setting.NO_IMPLICIT_DEPS);
+
+    assertThat(evalLabels("deps(//donut:test_rule, 1)"))
+        .doesNotContain("//donut:test_filegroup");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_filegroup, 1)"))
+        .containsExactly("//donut:test_filegroup");
+  }
+
+  @Test
+  public void testExplicitEdgeAlongsideAspectDepKeptInRdepsWithNoImplicitDeps() throws Exception {
+    writeAspectWithPrivateDep();
+    overwriteFile(
+        "donut/BUILD",
+        """
+        load(":test.bzl", "test_rule")
+
+        filegroup(name = "test_filegroup", srcs = ["test.bzl"])
+
+        test_rule(name = "test_rule_dep")
+        test_rule(name = "test_rule", deps = [":test_rule_dep", ":test_filegroup"])
+        """);
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS, Setting.NO_IMPLICIT_DEPS);
+
+    // test_rule also reaches the filegroup through its aspect, but its own edge is explicit.
+    assertThat(evalLabels("deps(//donut:test_rule, 1)")).contains("//donut:test_filegroup");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_filegroup, 1)"))
+        .containsExactly("//donut:test_filegroup", "//donut:test_rule");
+  }
+
+  @Test
   public void testExcludedAspectDepsNotInCqueryRdeps() throws Exception {
     writeAspectWithPrivateDep();
 
@@ -1308,8 +1369,7 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
         .containsExactly("//donut:test_filegroup", "//donut:a");
   }
 
-  @Test
-  public void testToolchainResolutionDepsInCqueryRdeps() throws Exception {
+  private void writeToolchainResolutionFixture() throws Exception {
     writeFile(
         "donut_toolchains/test_toolchain.bzl",
         """
@@ -1359,6 +1419,11 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
         """);
     ((PostAnalysisQueryHelper<CqueryNode>) helper)
         .useConfiguration("--extra_toolchains=//donut_toolchains:foo_toolchain");
+  }
+
+  @Test
+  public void testToolchainResolutionDepsInCqueryRdeps() throws Exception {
+    writeToolchainResolutionFixture();
 
     // The rule resolving the toolchain type depends on it; the platforms and other inputs of its
     // toolchain resolution don't.
@@ -1370,6 +1435,20 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
             "//donut_toolchains:toolchain_type_1",
             "//donut_toolchains:foo_toolchain",
             "//donut:uses_toolchain");
+  }
+
+  @Test
+  public void testToolchainResolutionRdepsExcludedWithNoImplicitDeps() throws Exception {
+    writeToolchainResolutionFixture();
+    helper.setQuerySettings(Setting.NO_IMPLICIT_DEPS);
+
+    assertThat(evalLabels("deps(//donut:uses_toolchain, 1)"))
+        .doesNotContain("//donut_toolchains:toolchain_type_1");
+    assertThat(
+            evalLabels(
+                "rdeps(//donut/... + //donut_toolchains/...,"
+                    + " //donut_toolchains:toolchain_type_1, 1)"))
+        .doesNotContain("//donut:uses_toolchain");
   }
 
   @Test

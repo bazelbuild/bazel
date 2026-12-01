@@ -95,6 +95,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -470,12 +471,12 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
     for (T target : targets) {
       targetsByKey.put(getConfiguredTargetKey(target), target);
     }
+    LiftedReverseDeps liftedReverseDeps =
+        liftReverseDepsToConfiguredTargets(
+            skipDelegatingAncestors(graph.getReverseDeps(targetsByKey.keySet())));
     Map<SkyKey, ImmutableList<ClassifiedDependency<T>>> reverseDepsByKey =
-        targetifyValues(
-            targetsByKey,
-            liftReverseDepsToConfiguredTargets(
-                    skipDelegatingAncestors(graph.getReverseDeps(targetsByKey.keySet())))
-                .asMap());
+        targetifyValues(targetsByKey, liftedReverseDeps.direct());
+    addLiftedReverseDeps(reverseDepsByKey, targetsByKey, liftedReverseDeps);
     if (targetsByKey.size() != reverseDepsByKey.size()) {
       Iterable<ConfiguredTargetKey> missingTargets =
           Sets.difference(targetsByKey.keySet(), reverseDepsByKey.keySet()).stream()
@@ -518,6 +519,17 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
   }
 
   /**
+   * Reverse dependencies split by how they were found.
+   *
+   * @param direct each target's immediate reverse dependencies, other than the aspect and toolchain
+   *     resolution keys that were lifted
+   * @param lifted the configured targets reached by lifting those keys, which are only candidates:
+   *     see {@link #addLiftedReverseDeps}
+   */
+  private record LiftedReverseDeps(
+      Map<SkyKey, Set<SkyKey>> direct, Map<SkyKey, Set<SkyKey>> lifted) {}
+
+  /**
    * Replaces aspect and toolchain resolution keys among reverse dependencies with the configured
    * targets that depend on them.
    *
@@ -527,18 +539,26 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
    * dependencies as dependents of the target. Walking up to the requesting configured targets keeps
    * rdeps consistent with deps.
    */
-  private ImmutableListMultimap<SkyKey, SkyKey> liftReverseDepsToConfiguredTargets(
+  private LiftedReverseDeps liftReverseDepsToConfiguredTargets(
       ImmutableListMultimap<SkyKey, SkyKey> reverseDeps) throws InterruptedException {
     // Explicit aspects are query nodes of their own, and excluded aspects are dropped by
     // targetifyValues, so only implicit aspects are lifted.
     boolean liftAspects =
         settings.contains(Setting.INCLUDE_ASPECTS) && !settings.contains(Setting.EXPLICIT_ASPECTS);
-    var result = ImmutableListMultimap.<SkyKey, SkyKey>builder();
+    Map<SkyKey, Set<SkyKey>> direct = new HashMap<>();
+    Map<SkyKey, Set<SkyKey>> lifted = new HashMap<>();
     for (Map.Entry<SkyKey, Collection<SkyKey>> entry : reverseDeps.asMap().entrySet()) {
+      Set<SkyKey> directRdeps = new LinkedHashSet<>();
+      Set<SkyKey> liftedRdeps = new LinkedHashSet<>();
       Set<SkyKey> visited = new HashSet<>();
-      ArrayDeque<SkyKey> pending = new ArrayDeque<>(entry.getValue());
+      // Each pending key is paired with whether it was reached by lifting.
+      ArrayDeque<Map.Entry<SkyKey, Boolean>> pending = new ArrayDeque<>();
+      for (SkyKey rdep : entry.getValue()) {
+        pending.add(Map.entry(rdep, false));
+      }
       while (!pending.isEmpty()) {
-        SkyKey rdep = pending.pop();
+        Map.Entry<SkyKey, Boolean> next = pending.pop();
+        SkyKey rdep = next.getKey();
         if (!visited.add(rdep)) {
           continue;
         }
@@ -546,7 +566,7 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
             rdep.functionName().equals(SkyFunctions.TOOLCHAIN_RESOLUTION)
                 || (liftAspects && rdep.functionName().equals(SkyFunctions.ASPECT));
         if (!lift) {
-          result.put(entry.getKey(), rdep);
+          (next.getValue() ? liftedRdeps : directRdeps).add(rdep);
           continue;
         }
         Iterable<SkyKey> parents = graph.getReverseDeps(ImmutableList.of(rdep)).get(rdep);
@@ -555,12 +575,74 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
         }
         for (SkyKey parent : parents) {
           if (expandsThrough(parent, rdep)) {
-            pending.add(parent);
+            pending.add(Map.entry(parent, true));
           }
         }
       }
+      liftedRdeps.removeAll(directRdeps);
+      direct.put(entry.getKey(), directRdeps);
+      lifted.put(entry.getKey(), liftedRdeps);
     }
-    return result.build();
+    return new LiftedReverseDeps(direct, lifted);
+  }
+
+  /**
+   * Adds the lifted reverse dependencies whose forward dependencies really include the target.
+   *
+   * <p>Forward expansion of a target resolves each aspect class once across all of its
+   * dependencies, in dependency order, so the set of targets an aspect contributes can't be decided
+   * from the aspect keys alone. Each candidate is checked against its actual forward dependencies
+   * instead. Those dependencies came through an aspect or toolchain resolution, which {@link
+   * #targetifyValues} always classifies as implicit, so they're dropped under --noimplicit_deps; a
+   * parent with its own direct edge to the target is a direct reverse dependency and keeps that
+   * edge's classification.
+   */
+  private void addLiftedReverseDeps(
+      Map<SkyKey, ImmutableList<ClassifiedDependency<T>>> reverseDepsByKey,
+      Map<SkyKey, T> targetsByKey,
+      LiftedReverseDeps liftedReverseDeps)
+      throws InterruptedException {
+    boolean explicitAspects =
+        settings.containsAll(ImmutableSet.of(Setting.INCLUDE_ASPECTS, Setting.EXPLICIT_ASPECTS));
+    Map<SkyKey, Set<ActionLookupKey>> forwardDepsCache = new HashMap<>();
+    for (Map.Entry<SkyKey, Set<SkyKey>> entry : liftedReverseDeps.lifted().entrySet()) {
+      ImmutableList<ClassifiedDependency<T>> existing = reverseDepsByKey.get(entry.getKey());
+      T target = targetsByKey.get(entry.getKey());
+      if (existing == null || target == null || entry.getValue().isEmpty()) {
+        continue;
+      }
+      ActionLookupKey targetKey = getConfiguredTargetKey(target);
+      ImmutableList.Builder<ClassifiedDependency<T>> rdeps =
+          ImmutableList.<ClassifiedDependency<T>>builder().addAll(existing);
+      for (SkyKey parentKey : entry.getValue()) {
+        // The node kinds targetifyValues reports; anything else is not a query node.
+        if (!parentKey.functionName().equals(SkyFunctions.CONFIGURED_TARGET)
+            && !(explicitAspects && parentKey.functionName().equals(SkyFunctions.ASPECT))) {
+          continue;
+        }
+        T parent = getValueFromKey(parentKey);
+        if (parent == null) {
+          continue;
+        }
+        Set<ActionLookupKey> forwardDeps = forwardDepsCache.get(parentKey);
+        if (forwardDeps == null) {
+          forwardDeps = new HashSet<>();
+          Iterable<SkyKey> directDeps =
+              graph.getDirectDeps(ImmutableList.of(parentKey)).get(parentKey);
+          if (directDeps != null) {
+            for (ClassifiedDependency<T> dep :
+                targetifyValues(parent, directDeps, new HashSet<>(), new HashSet<>())) {
+              forwardDeps.add(getConfiguredTargetKey(dep.dependency));
+            }
+          }
+          forwardDepsCache.put(parentKey, forwardDeps);
+        }
+        if (forwardDeps.contains(targetKey)) {
+          rdeps.add(new ClassifiedDependency<>(parent, /* implicit= */ true));
+        }
+      }
+      reverseDepsByKey.put(entry.getKey(), rdeps.build());
+    }
   }
 
   /**
