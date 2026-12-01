@@ -17,6 +17,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -89,22 +90,28 @@ public abstract sealed class CommandLines {
       int paramFileArgLengthEstimate)
       throws CommandLineExpansionException, InterruptedException {
     ImmutableList<CommandLineAndParamFileInfo> commandLines = unpack();
+    List<ArgChunk> chunks = new ArrayList<>(commandLines.size());
+    for (CommandLineAndParamFileInfo pair : commandLines) {
+      chunks.add(pair.commandLine.expand(inputMetadataProvider, pathMapper));
+    }
     ImmutableList.Builder<String> arguments = ImmutableList.builder();
     ArrayList<ParamFileActionInput> paramFiles = new ArrayList<>(commandLines.size());
     int conservativeMaxLength = limits.maxLength - commandLines.size() * paramFileArgLengthEstimate;
+    boolean useParamFilesWherePossible =
+        useParamFilesWherePossibleOnWindows(
+            commandLines, chunks, paramFileBasePath, limits, pathMapper, conservativeMaxLength);
     int cmdLineLength = 0;
     // We name based on the output, starting at <output>-0.params and then incrementing
     int paramFileNameSuffix = 0;
-    for (CommandLineAndParamFileInfo pair : commandLines) {
-      CommandLine commandLine = pair.commandLine;
-      ParamFileInfo paramFileInfo = pair.paramFileInfo;
-      ArgChunk chunk = commandLine.expand(inputMetadataProvider, pathMapper);
+    for (int i = 0; i < commandLines.size(); i++) {
+      ParamFileInfo paramFileInfo = commandLines.get(i).paramFileInfo;
+      ArgChunk chunk = chunks.get(i);
       if (paramFileInfo == null) {
         arguments.addAll(chunk.arguments(pathMapper));
         cmdLineLength += chunk.totalArgLength(pathMapper);
       } else {
         boolean useParamFile = true;
-        if (!paramFileInfo.always()) {
+        if (!paramFileInfo.always() && !useParamFilesWherePossible) {
           int tentativeCmdLineLength = cmdLineLength + chunk.totalArgLength(pathMapper);
           if (tentativeCmdLineLength <= conservativeMaxLength) {
             arguments.addAll(chunk.arguments(pathMapper));
@@ -113,20 +120,13 @@ public abstract sealed class CommandLines {
           }
         }
         if (useParamFile) {
-          PathFragment paramFileExecPath;
-          String paramFileName = paramFileInfo.getParamFileName();
-          if (paramFileName != null) {
-            paramFileExecPath = paramFileBasePath.replaceName(paramFileName);
-          } else {
-            paramFileExecPath =
-                ParameterFile.derivePath(paramFileBasePath, Integer.toString(paramFileNameSuffix));
+          PathFragment paramFileExecPath =
+              paramFileExecPath(paramFileInfo, paramFileBasePath, paramFileNameSuffix);
+          if (paramFileInfo.getParamFileName() == null) {
             ++paramFileNameSuffix;
           }
 
-          String paramArg =
-              SingleStringArgFormatter.format(
-                  paramFileInfo.getFlagFormatString(),
-                  pathMapper.map(paramFileExecPath).getPathString());
+          String paramArg = paramArg(paramFileInfo, paramFileExecPath, pathMapper);
           arguments.add(paramArg);
           cmdLineLength += paramArg.length() + 1;
 
@@ -155,6 +155,68 @@ public abstract sealed class CommandLines {
       }
     }
     return new ExpandedCommandLines(arguments.build(), paramFiles);
+  }
+
+  /**
+   * Returns whether every command line with a {@link ParamFileInfo} has to be moved into a param
+   * file.
+   *
+   * <p>On Windows, quoting makes the command line longer than the sum of the lengths of its
+   * arguments. Command lines are only kept inline if all of them fit even if quoting tripled the
+   * length of every argument. Otherwise, all of them are moved into param files, which results in
+   * the shortest possible command line.
+   */
+  private static boolean useParamFilesWherePossibleOnWindows(
+      ImmutableList<CommandLineAndParamFileInfo> commandLines,
+      List<ArgChunk> chunks,
+      PathFragment paramFileBasePath,
+      CommandLineLimits limits,
+      PathMapper pathMapper,
+      int conservativeMaxLength) {
+    if (!limits.isWindows() || chunks.isEmpty()) {
+      return false;
+    }
+    String executable = Iterables.getFirst(chunks.get(0).arguments(pathMapper), null);
+    if (executable == null) {
+      return false;
+    }
+    long length = 0;
+    int paramFileNameSuffix = 0;
+    for (int i = 0; i < commandLines.size(); i++) {
+      ParamFileInfo paramFileInfo = commandLines.get(i).paramFileInfo;
+      ArgChunk chunk = chunks.get(i);
+      if (paramFileInfo == null || !paramFileInfo.always()) {
+        length += chunk.totalArgLength(pathMapper);
+        continue;
+      }
+      PathFragment paramFileExecPath =
+          paramFileExecPath(paramFileInfo, paramFileBasePath, paramFileNameSuffix);
+      if (paramFileInfo.getParamFileName() == null) {
+        ++paramFileNameSuffix;
+      }
+      length += paramArg(paramFileInfo, paramFileExecPath, pathMapper).length() + 1;
+      if (paramFileInfo.flagsOnly()) {
+        for (String positionalArg : ParameterFile.nonFlags(chunk.arguments(pathMapper))) {
+          length += positionalArg.length() + 1;
+        }
+      }
+    }
+    return length > conservativeMaxLength
+        || limits.mayExceedWindowsLimit(executable, length - executable.length() - 1);
+  }
+
+  private static PathFragment paramFileExecPath(
+      ParamFileInfo paramFileInfo, PathFragment paramFileBasePath, int paramFileNameSuffix) {
+    String paramFileName = paramFileInfo.getParamFileName();
+    return paramFileName != null
+        ? paramFileBasePath.replaceName(paramFileName)
+        : ParameterFile.derivePath(paramFileBasePath, Integer.toString(paramFileNameSuffix));
+  }
+
+  private static String paramArg(
+      ParamFileInfo paramFileInfo, PathFragment paramFileExecPath, PathMapper pathMapper) {
+    return SingleStringArgFormatter.format(
+        paramFileInfo.getFlagFormatString(), pathMapper.map(paramFileExecPath).getPathString());
   }
 
   /**

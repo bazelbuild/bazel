@@ -33,6 +33,8 @@ public class CommandLinesTest {
   private final InputMetadataProvider inputMetadataProvider = null;
   private final PathFragment execPath = PathFragment.create("output.txt");
   private static final CommandLineLimits NO_LIMIT = new CommandLineLimits(10000);
+  private static final CommandLineLimits DEFAULT_LIMITS = new CommandLineLimits(32768);
+  private static final PathFragment EXEC_ROOT = PathFragment.create("/execroot");
 
   @Test
   public void expand_simpleCommandLine_returnsCorrectCommandLine() throws Exception {
@@ -284,5 +286,184 @@ public class CommandLinesTest {
     assertThat(commandLines.allArguments(pathMapper))
         .containsExactlyElementsIn(expectedArgs)
         .inOrder();
+  }
+
+  private static CommandLines executableWithArgs(String executable, ImmutableList<String> args) {
+    return CommandLines.builder()
+        .addSingleArgument(executable)
+        .addCommandLine(
+            CommandLine.of(args),
+            ParamFileInfo.builder(ParameterFileType.UNQUOTED).setUseAlways(false).build())
+        .build();
+  }
+
+  @Test
+  public void forWindows_unlimited_returnsUnlimited() {
+    assertThat(CommandLineLimits.UNLIMITED.forWindows(EXEC_ROOT))
+        .isSameInstanceAs(CommandLineLimits.UNLIMITED);
+  }
+
+  @Test
+  public void expand_windowsShortCommandLine_keepsArgumentsInline(
+      @TestParameter WindowsExecutable executable) throws Exception {
+    CommandLines commandLines =
+        executableWithArgs(executable.path, ImmutableList.of("--foo", "--bar"));
+
+    ExpandedCommandLines expanded =
+        commandLines.expand(
+            inputMetadataProvider,
+            execPath,
+            DEFAULT_LIMITS.forWindows(EXEC_ROOT, /* comSpec= */ null),
+            PathMapper.NOOP,
+            0);
+
+    assertThat(expanded.arguments()).containsExactly(executable.path, "--foo", "--bar").inOrder();
+    assertThat(expanded.getParamFiles()).isEmpty();
+  }
+
+  @Test
+  public void expand_windowsQuotingMayExceedLimit_movesArgumentsIntoParamFile() throws Exception {
+    // Quoted as "\"", each of these arguments takes up 5 characters on the Windows command line,
+    // for
+    // a total that exceeds the limit.
+    CommandLines commandLines =
+        executableWithArgs("tools/tool.exe", ImmutableList.copyOf(Collections.nCopies(7000, "\"")));
+
+    ExpandedCommandLines expanded =
+        commandLines.expand(inputMetadataProvider, execPath, DEFAULT_LIMITS, PathMapper.NOOP, 0);
+    ExpandedCommandLines expandedForWindows =
+        commandLines.expand(
+            inputMetadataProvider,
+            execPath,
+            DEFAULT_LIMITS.forWindows(EXEC_ROOT),
+            PathMapper.NOOP,
+            0);
+
+    assertThat(expanded.getParamFiles()).isEmpty();
+    assertThat(expandedForWindows.arguments())
+        .containsExactly("tools/tool.exe", "@output.txt-0.params")
+        .inOrder();
+    assertThat(expandedForWindows.getParamFiles()).hasSize(1);
+    assertThat(expandedForWindows.getParamFiles().get(0).getArguments()).hasSize(7000);
+  }
+
+  @Test
+  public void expand_windowsOverLimit_movesAllArgumentsIntoParamFiles() throws Exception {
+    CommandLines commandLines =
+        CommandLines.builder()
+            .addSingleArgument("tool")
+            .addCommandLine(
+                CommandLine.of(ImmutableList.of("a", "b")),
+                ParamFileInfo.builder(ParameterFileType.UNQUOTED).setUseAlways(false).build())
+            .addCommandLine(
+                CommandLine.of(ImmutableList.of("c", "d")),
+                ParamFileInfo.builder(ParameterFileType.UNQUOTED).setUseAlways(false).build())
+            .build();
+
+    // These limits would only move the second command line into a param file on other platforms.
+    ExpandedCommandLines expanded =
+        commandLines.expand(
+            inputMetadataProvider,
+            execPath,
+            new CommandLineLimits(9).forWindows(EXEC_ROOT),
+            PathMapper.NOOP,
+            0);
+
+    assertThat(expanded.arguments())
+        .containsExactly("tool", "@output.txt-0.params", "@output.txt-1.params")
+        .inOrder();
+    assertThat(expanded.getParamFiles()).hasSize(2);
+    assertThat(expanded.getParamFiles().get(0).getArguments()).containsExactly("a", "b").inOrder();
+    assertThat(expanded.getParamFiles().get(1).getArguments()).containsExactly("c", "d").inOrder();
+  }
+
+  enum WindowsExecutable {
+    EXE("tools/tool.exe", /* runsInCmd= */ false),
+    BATCH_FILE("tools/wrapper.bat", /* runsInCmd= */ true),
+    UPPERCASE_CMD_FILE("tools/WRAPPER.CMD", /* runsInCmd= */ true),
+    CMD_EXE("C:\\Windows\\System32\\cmd.exe", /* runsInCmd= */ true);
+
+    private final String path;
+    private final boolean runsInCmd;
+
+    WindowsExecutable(String path, boolean runsInCmd) {
+      this.path = path;
+      this.runsInCmd = runsInCmd;
+    }
+  }
+
+  @Test
+  public void expand_windowsExecutable_determinesLimit(@TestParameter WindowsExecutable executable)
+      throws Exception {
+    // 15000 characters if quoting tripled the length of every argument, which only exceeds the
+    // limit of cmd.exe.
+    CommandLines commandLines =
+        executableWithArgs(
+            executable.path, ImmutableList.copyOf(Collections.nCopies(500, "aaaaaaaaa")));
+
+    ExpandedCommandLines expanded =
+        commandLines.expand(
+            inputMetadataProvider,
+            execPath,
+            DEFAULT_LIMITS.forWindows(EXEC_ROOT, /* comSpec= */ null),
+            PathMapper.NOOP,
+            0);
+
+    assertThat(expanded.getParamFiles()).hasSize(executable.runsInCmd ? 1 : 0);
+  }
+
+  @Test
+  public void expand_windowsBatchFile_comSpecCountsTowardsLimit(@TestParameter boolean longComSpec)
+      throws Exception {
+    // 6000 characters if quoting tripled the length of every argument.
+    CommandLines commandLines =
+        executableWithArgs(
+            "tools/wrapper.bat", ImmutableList.copyOf(Collections.nCopies(200, "aaaaaaaaa")));
+    String comSpec =
+        longComSpec ? "C:\\" + "x".repeat(3000) + "\\cmd.exe" : "C:\\Windows\\system32\\cmd.exe";
+
+    ExpandedCommandLines expanded =
+        commandLines.expand(
+            inputMetadataProvider,
+            execPath,
+            DEFAULT_LIMITS.forWindows(EXEC_ROOT, comSpec),
+            PathMapper.NOOP,
+            0);
+
+    assertThat(expanded.getParamFiles()).hasSize(longComSpec ? 1 : 0);
+  }
+
+  enum WindowsExecRoot {
+    SHORT("/execroot", /* exceedsLimit= */ false),
+    LONG("/" + "x".repeat(3000), /* exceedsLimit= */ true),
+    // Each segment may be replaced with an 8.3 name of up to 12 characters.
+    MANY_SHORT_SEGMENTS("/a".repeat(300), /* exceedsLimit= */ true);
+
+    private final PathFragment path;
+    private final boolean exceedsLimit;
+
+    WindowsExecRoot(String path, boolean exceedsLimit) {
+      this.path = PathFragment.create(path);
+      this.exceedsLimit = exceedsLimit;
+    }
+  }
+
+  @Test
+  public void expand_windowsExecRoot_countsTowardsLimit(@TestParameter WindowsExecRoot execRoot)
+      throws Exception {
+    // 30000 characters if quoting tripled the length of every argument.
+    CommandLines commandLines =
+        executableWithArgs(
+            "tools/tool.exe", ImmutableList.copyOf(Collections.nCopies(1000, "abcdefghi")));
+
+    ExpandedCommandLines expanded =
+        commandLines.expand(
+            inputMetadataProvider,
+            execPath,
+            DEFAULT_LIMITS.forWindows(execRoot.path),
+            PathMapper.NOOP,
+            0);
+
+    assertThat(expanded.getParamFiles()).hasSize(execRoot.exceedsLimit ? 1 : 0);
   }
 }

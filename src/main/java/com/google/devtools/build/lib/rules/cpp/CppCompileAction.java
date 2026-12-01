@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.rules.cpp;
 import static com.google.common.base.MoreObjects.firstNonNull;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.actions.ActionAnalysisMetadata.mergeMaps;
+import static com.google.devtools.build.lib.analysis.constraints.ConstraintConstants.getOsFromConstraintsOrHost;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
@@ -42,6 +43,7 @@ import com.google.devtools.build.lib.actions.ArtifactResolver;
 import com.google.devtools.build.lib.actions.CommandAction;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.CommandLineExpansionException;
+import com.google.devtools.build.lib.actions.CommandLineLimits;
 import com.google.devtools.build.lib.actions.CommandLines.CommandLineAndParamFileInfo;
 import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
@@ -1516,8 +1518,12 @@ public class CppCompileAction extends AbstractAction
             /* isStarlarkAction= */ false,
             actionExecutionContext.getInputMetadataProvider());
 
+    CommandLineLimits limits = configuration.getCommandLineLimits();
+    if (getOsFromConstraintsOrHost(getExecutionPlatform()) == OS.WINDOWS) {
+      limits = limits.forWindows(actionExecutionContext.getExecRoot().asFragment());
+    }
     ArgumentsAndParamFileActionInput argumentsAndParamFileActionInput =
-        getArgumentsForExecute(pathMapper);
+        getArgumentsForExecute(pathMapper, limits);
 
     if (shouldScanIncludes) {
       updateActionInputs(additionalInputs);
@@ -1633,6 +1639,11 @@ public class CppCompileAction extends AbstractAction
   @VisibleForTesting
   ArgumentsAndParamFileActionInput getArgumentsForExecute(PathMapper pathMapper)
       throws ActionExecutionException {
+    return getArgumentsForExecute(pathMapper, configuration.getCommandLineLimits());
+  }
+
+  private ArgumentsAndParamFileActionInput getArgumentsForExecute(
+      PathMapper pathMapper, CommandLineLimits limits) throws ActionExecutionException {
     List<String> compilerOptions = null;
     try {
       compilerOptions =
@@ -1657,7 +1668,9 @@ public class CppCompileAction extends AbstractAction
         for (String arg : args) {
           totalLength += (arg.length() + 1);
         }
-        if (totalLength > configuration.getCommandLineLimits().maxLength) {
+        String executable = args.get(0);
+        if (totalLength > limits.maxLength
+            || limits.mayExceedWindowsLimit(executable, totalLength - executable.length() - 1)) {
           // COMPILER_PARAM_FILE_ON_DEMAND is enabled and the command line is too long:
           args = null; // null means use a param file.
         }
