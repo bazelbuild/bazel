@@ -274,14 +274,14 @@ public abstract class ObjcRuleTestCase extends BuildViewTestCase {
 
     scratch.file(
         "test_starlark/apple_binary_starlark.bzl",
-        "load('//third_party/bazel_rules/rules_apple:apple_binary_starlark.bzl',"
+        "load('//bazel_internal/test_rules/cc:apple_binary_starlark.bzl',"
             + " _apple_binary_starlark = 'apple_binary_starlark', _ApplePlatformInfo ="
             + " 'ApplePlatformInfo')",
         "apple_binary_starlark = _apple_binary_starlark",
         "ApplePlatformInfo = _ApplePlatformInfo");
-    scratch.file("third_party/bazel_rules/rules_apple/BUILD");
+    scratch.file("bazel_internal/test_rules/cc/BUILD");
     scratch.file(
-        "third_party/bazel_rules/rules_apple/apple_binary_starlark.bzl",
+        "bazel_internal/test_rules/cc/apple_binary_starlark.bzl",
         "load('@rules_cc//cc:build_settings.bzl', 'cc')",
         "load('@rules_cc//cc/common:cc_info.bzl', 'CcInfo')",
         "load('@rules_cc//cc/common:cc_common.bzl', 'cc_common')",
