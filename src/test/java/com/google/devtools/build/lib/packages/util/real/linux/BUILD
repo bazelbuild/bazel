@@ -50,6 +50,9 @@ cc_toolchain_config(
         # Use gold for --start-lib/--end-lib support.
         "-fuse-ld=gold",
         "-B/usr/bin",
+        # Match rules_cc unix_cc_configure: Ubuntu GCC defaults to --as-needed,
+        # which drops alwayslink shared deps from empty shared libraries.
+        "-Wl,-no-as-needed",
     ],
     opt_compile_flags = [
         "-g0",
