@@ -213,6 +213,7 @@ public class RemoteExecutionService {
   @Nullable private final Scrubber scrubber;
   private final Set<Digest> knownMissingCasDigests;
   private final Predicate<ActionAnalysisMetadata> wasRewound;
+  private final boolean darwinSandboxCloneInputs;
 
   private Boolean useOutputPaths;
 
@@ -234,6 +235,46 @@ public class RemoteExecutionService {
       OutputService outputService,
       Set<Digest> knownMissingCasDigests,
       Predicate<ActionAnalysisMetadata> wasRewound) {
+    this(
+        reporter,
+        verboseFailures,
+        execRoot,
+        remotePathResolver,
+        buildRequestId,
+        commandId,
+        digestUtil,
+        remoteOptions,
+        executionOptions,
+        combinedCache,
+        remoteExecutor,
+        tempPathGenerator,
+        captureCorruptedOutputsDir,
+        remoteOutputChecker,
+        outputService,
+        knownMissingCasDigests,
+        wasRewound,
+        /* darwinSandboxCloneInputs= */ false);
+  }
+
+  public RemoteExecutionService(
+      Reporter reporter,
+      boolean verboseFailures,
+      Path execRoot,
+      RemotePathResolver remotePathResolver,
+      String buildRequestId,
+      String commandId,
+      DigestUtil digestUtil,
+      RemoteOptions remoteOptions,
+      ExecutionOptions executionOptions,
+      @Nullable CombinedCache combinedCache,
+      @Nullable RemoteExecutionClient remoteExecutor,
+      TempPathGenerator tempPathGenerator,
+      @Nullable Path captureCorruptedOutputsDir,
+      @Nullable RemoteOutputChecker remoteOutputChecker,
+      OutputService outputService,
+      Set<Digest> knownMissingCasDigests,
+      Predicate<ActionAnalysisMetadata> wasRewound,
+      boolean darwinSandboxCloneInputs) {
     this.reporter = reporter;
     this.verboseFailures = verboseFailures;
     this.execRoot = execRoot;
@@ -264,6 +305,7 @@ public class RemoteExecutionService {
     this.outputService = outputService;
     this.knownMissingCasDigests = knownMissingCasDigests;
     this.wasRewound = wasRewound;
+    this.darwinSandboxCloneInputs = darwinSandboxCloneInputs;
   }
 
   /**
@@ -399,7 +441,7 @@ public class RemoteExecutionService {
   }
 
   @Nullable
-  private static ByteString buildSalt(Spawn spawn, @Nullable SpawnScrubber spawnScrubber) {
+  private ByteString buildSalt(Spawn spawn, @Nullable SpawnScrubber spawnScrubber) {
     CacheSalt.Builder saltBuilder =
         CacheSalt.newBuilder().setMayBeExecutedRemotely(Spawns.mayBeExecutedRemotely(spawn));
 
@@ -412,6 +454,10 @@ public class RemoteExecutionService {
     if (spawnScrubber != null) {
       saltBuilder.setScrubSalt(
           CacheSalt.ScrubSalt.newBuilder().setSalt(spawnScrubber.getSalt()).build());
+    }
+
+    if (darwinSandboxCloneInputs) {
+      saltBuilder.setDarwinSandboxCloneInputs(true);
     }
 
     return saltBuilder.build().toByteString();

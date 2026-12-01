@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.eventbus.Subscribe;
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.exec.SpawnRunner;
@@ -63,6 +64,7 @@ import javax.annotation.Nullable;
 public final class SandboxModule extends BlazeModule {
 
   private static final String MAC_INDEX_FILE = ".DS_Store";
+  private static final String DARWIN_CLONE_ACTION_EXECUTION_SALT = "darwin-sandbox-clone-inputs-v2";
 
   private static final ImmutableSet<String> SANDBOX_BASE_PERSISTENT_DIRS =
       ImmutableSet.of(
@@ -114,6 +116,15 @@ public final class SandboxModule extends BlazeModule {
     return commandName.equals("build")
         ? ImmutableList.of(SandboxOptions.class)
         : ImmutableList.of();
+  }
+
+  @Override
+  @Nullable
+  public String getActionExecutionSalt(CommandEnvironment env, BuildRequest request) {
+    SandboxOptions options = env.getOptions().getOptions(SandboxOptions.class);
+    return options != null && options.getExperimentalDarwinSandboxCloneInputs()
+        ? DARWIN_CLONE_ACTION_EXECUTION_SALT
+        : null;
   }
 
   /** Computes the path to the sandbox base tree for the given running command. */

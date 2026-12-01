@@ -32,6 +32,7 @@ import com.google.devtools.build.lib.remote.common.RemotePathResolver.DefaultRem
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
+import com.google.devtools.build.lib.sandbox.SandboxOptions;
 import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.Path;
@@ -159,6 +160,7 @@ final class RemoteActionContextProvider {
 
       boolean verboseFailures =
           checkNotNull(env.getOptions().getOptions(ExecutionOptions.class)).getVerboseFailures();
+      SandboxOptions sandboxOptions = env.getOptions().getOptions(SandboxOptions.class);
       remoteExecutionService =
           new RemoteExecutionService(
               env.getReporter(),
@@ -177,7 +179,8 @@ final class RemoteActionContextProvider {
               remoteOutputChecker,
               outputService,
               knownMissingCasDigests,
-              env.getSkyframeExecutor()::wasActionRewound);
+              env.getSkyframeExecutor()::wasActionRewound,
+              sandboxOptions != null && sandboxOptions.getExperimentalDarwinSandboxCloneInputs());
       env.getEventBus().register(remoteExecutionService);
     }
 

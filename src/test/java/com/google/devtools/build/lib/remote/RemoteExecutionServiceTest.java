@@ -484,6 +484,31 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
+  public void buildRemoteAction_cloneInputsPartitionsCacheKeyWithoutChangingDefaultSalt()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo(ExecutionRequirements.DIFFERENTIATE_WORKSPACE_CACHE, "aa")
+            .build();
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+
+    RemoteAction defaultAction = newRemoteExecutionService().buildRemoteAction(spawn, context);
+    RemoteAction cloneAction =
+        newRemoteExecutionService(remoteOptions, /* darwinSandboxCloneInputs= */ true)
+            .buildRemoteAction(spawn, context);
+
+    CacheSalt legacySalt =
+        CacheSalt.newBuilder().setMayBeExecutedRemotely(true).setWorkspace("aa").build();
+    assertThat(defaultAction.getAction().getSalt()).isEqualTo(legacySalt.toByteString());
+    assertThat(CacheSalt.parseFrom(defaultAction.getAction().getSalt()).hasDarwinSandboxCloneInputs())
+        .isFalse();
+    assertThat(cloneAction.getAction().getSalt())
+        .isEqualTo(legacySalt.toBuilder().setDarwinSandboxCloneInputs(true).build().toByteString());
+    assertThat(cloneAction.getActionKey().digest())
+        .isNotEqualTo(defaultAction.getActionKey().digest());
+  }
+
+  @Test
   public void buildRemoteAction_generateActionSalt_noRemoteExec() throws Exception {
     Spawn spawn =
         new SpawnBuilder("dummy")
@@ -3650,6 +3675,11 @@ public class RemoteExecutionServiceTest {
   }
 
   private RemoteExecutionService newRemoteExecutionService(RemoteOptions remoteOptions) {
+    return newRemoteExecutionService(remoteOptions, /* darwinSandboxCloneInputs= */ false);
+  }
+
+  private RemoteExecutionService newRemoteExecutionService(
+      RemoteOptions remoteOptions, boolean darwinSandboxCloneInputs) {
     return new RemoteExecutionService(
         reporter,
         /* verboseFailures= */ true,
@@ -3667,7 +3697,8 @@ public class RemoteExecutionServiceTest {
         remoteOutputChecker,
         outputService,
         Sets.newConcurrentHashSet(),
-        /* wasRewound= */ action -> false);
+        /* wasRewound= */ action -> false,
+        darwinSandboxCloneInputs);
   }
 
   private RunfilesTree createRunfilesTree(String root, Collection<Artifact> artifacts) {
