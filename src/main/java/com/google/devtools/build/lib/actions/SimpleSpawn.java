@@ -45,7 +45,7 @@ public final class SimpleSpawn implements Spawn {
   @Nullable private ResourceSet localResourcesCached;
 
   @SuppressWarnings("TooManyParameters")
-  private SimpleSpawn(
+  public SimpleSpawn(
       ActionExecutionMetadata owner,
       ImmutableList<String> arguments,
       ImmutableMap<String, String> environment,
