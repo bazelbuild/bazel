@@ -455,7 +455,7 @@ final class Eval {
         StarlarkFunction fn = fn(fr);
         fn.setGlobal(bind.getIndex(), value);
         @Nullable TypeTable typeTable = fn.getTypeTable();
-        if (typeTable != null) {
+        if (typeTable != null && typeTable.toplevelUsesTypeSyntax()) {
           fn.setGlobalDeclaredType(bind.getIndex(), typeTable.getGlobalDeclaredType(bind));
         }
       }

@@ -38,9 +38,10 @@ import javax.annotation.Nullable;
  *       function signature (possibly annotated) in a def statement (for functions).
  *   <li>Inferred types: computed by the static type checker. Never supersedes a declared type.
  *   <li>Loaded exported types: types of symbols that this module {@code load()}s from other
- *       modules. This is the symbol's declared type in its exporting module; or if there's no
- *       declared type, it's the *dynamic* type of the symbol after the exporting module's
- *       evaluation.
+ *       modules. If the exporting module uses type syntax, this is the symbol's declared type in
+ *       its exporting module, or (if there's no declared type) the *dynamic* type of the symbol
+ *       after the exporting module's evaluation. If the exporting module does not use type syntax,
+ *       no type is exported.
  * </ul>
  *
  * <p>At first glance, one may think this information ought to be directly embedded in a {@link
@@ -275,7 +276,8 @@ public final class TypeTable {
    * Returns the declared type of the global binding, or null if the global binding doesn't have a
    * declared type.
    *
-   * <p>Used in the evaluation phase to set the declared type as the exported type in eval.Module.
+   * <p>Used in the evaluation phase (for files that use type syntax) to set the declared type as
+   * the exported type in eval.Module.
    */
   // TODO: #27370 - Instead of having Eval#assignIdentifier read the declared type and set it on the
   // module via the <toplevel> function, pass the list of declared types to eval.Module directly.
@@ -394,7 +396,7 @@ public final class TypeTable {
    * considered to use static typing syntax (which is true iff any part of the file uses type
    * syntax).
    */
-  boolean toplevelUsesTypeSyntax() {
+  public boolean toplevelUsesTypeSyntax() {
     if (functionsUsingTypeSyntax.length > 0) {
       return functionsUsingTypeSyntax[functionsUsingTypeSyntax.length - 1];
     }

@@ -1446,7 +1446,11 @@ public final class Starlark {
         StarlarkFunction.ofToplevel(
             rfn, prog.getTypeTable(), module, globalIndex, thread.getNextIdentityToken());
     Object result = Starlark.positionalOnlyCall(thread, toplevel);
-    if (prog.getTypeTable() != null) {
+    if (prog.getTypeTable() != null && prog.getTypeTable().toplevelUsesTypeSyntax()) {
+      // Only export global symbol types if the file uses type syntax. Untyped files do not export
+      // types for their globals so that refactoring an untyped file cannot break static type
+      // checking in modules that load() it.
+      //
       // For globals that don't have a declared static type, we export the value's dynamic type.
       // We export the dynamic type of the value (rather than the inferred static type) because it's
       // likely to be more useful to users who load() this module; they would want to type-check

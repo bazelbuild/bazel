@@ -99,15 +99,17 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   }
 
   /**
-   * Evaluates the given Starlark expression in a .bzl module (with an optional prefix containing
-   * load() statements, etc.), and returns the type under which it would be exported by a module to
-   * other .bzl files. (This is type is based on the dynamic type of the expression's value.)
+   * Evaluates the given Starlark expression in a typed .bzl module (with an optional prefix
+   * containing load() statements, etc.), and returns the type under which it would be exported by a
+   * typed module to other .bzl files. (This type is based on the dynamic type of the expression's
+   * value.)
    */
   private StarlarkType revealExportedType(String expr, String... prefixLines) throws Exception {
     StringBuilder lines = new StringBuilder();
     for (String prefixLine : prefixLines) {
       lines.append(prefixLine).append("\n");
     }
+    lines.append("_: Any  # enable type syntax\n");
     lines.append("VAL = ").append(expr).append("\n");
     Module module = loadModule(writeTempBzlFile(lines.toString()));
     return module.getExportType("VAL");
@@ -564,7 +566,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     setBuildLanguageOptions(
         "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
 
-    scratch.file(pkgName + "/lib/lib.bzl", "value = " + valueExpr);
+    scratch.file(pkgName + "/lib/lib.bzl", "_: Any  # enable type syntax", "value = " + valueExpr);
     scratch.file(pkgName + "/lib/BUILD");
 
     checkValid(
@@ -673,6 +675,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     scratch.file(
         "lib/select.bzl",
         """
+        _: Any  # enable type syntax
         select_of_int = select({"//cfg": 1, "//conditions:default": 0})
         select_of_str = select({"//cfg": "foo", "//conditions:default": "bar"})
         select_of_empty_list = select({"//cfg": [], "//conditions:default": []})
@@ -726,6 +729,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     scratch.file(
         "lib/lib.bzl",
         """
+        _: Any  # enable type syntax
         select_of_int = select({"//cfg": 1, "//conditions:default": 0})
         select_of_str = select({"//cfg": "foo", "//conditions:default": "bar"})
         select_of_list_of_str = select({"//cfg": ["foo"], "//conditions:default": ["bar"]})
@@ -758,6 +762,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     scratch.file(
         "lib/lib.bzl",
         """
+        _: Any  # enable type syntax
         select_of_int = select({"//cfg": 1, "//conditions:default": 0})
         select_of_str = select({"//cfg": "foo", "//conditions:default": "bar"})
         select_of_list_of_str = select({"//cfg": ["foo"], "//conditions:default": ["bar"]})
@@ -898,6 +903,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     scratch.file(
         "lib/provider.bzl",
         """
+        _: Any  # enable type syntax
         MyInfo = provider()
         MyOtherInfo = provider()
         """);
@@ -941,6 +947,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     scratch.file(
         "lib/provider.bzl",
         """
+        _: Any  # enable type syntax
         MyInfo = provider(fields = ["x", "y"])
         MyOtherInfo = provider(fields = ["x", "y"])
         """);
@@ -1208,5 +1215,89 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     Types.CallableType macroCallableType = Types.toCallableType(macroType, typeContext);
     assertThat(macroCallableType).isNotNull();
     // TODO: #23730 - add types for macro attributes and return type
+  }
+
+  @Test
+  public void untypedBzlFile_doesNotExportGlobalTypes() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+
+    scratch.file(
+        "lib/untyped.bzl",
+        """
+        plain_int = 123
+        my_struct = struct(x = 1)
+        def my_func(a):
+            return a
+        my_rule = rule(implementation = lambda ctx: None)
+        """);
+    scratch.file("lib/BUILD");
+
+    Module untypedBzl = loadModule("//lib:untyped.bzl");
+    assertThat(untypedBzl.getExportType("plain_int")).isNull();
+    assertThat(untypedBzl.getExportType("my_struct")).isNull();
+    assertThat(untypedBzl.getExportType("my_func")).isNull();
+    assertThat(untypedBzl.getExportType("my_rule")).isNull();
+
+    // Globals loaded from an untyped .bzl file are treated as Any in typed .bzl files.
+    checkValid(
+        """
+        load("//lib:untyped.bzl", "plain_int", "my_struct", "my_func", "my_rule")
+
+        def _check() -> None:
+            s: str = plain_int
+            _: str = my_struct.nonexistent_field
+            my_func(1, 2, 3)
+            r: int = my_rule
+        """);
+  }
+
+  @Test
+  public void untypedBzlFile_exportsProvidersAsTypeConstructors() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+
+    scratch.file(
+        "lib/provider.bzl",
+        """
+        MyInfo = provider(fields = ["x"])
+        MyOtherInfo = provider()
+        """);
+    scratch.file("lib/BUILD");
+
+    Module providerBzl = loadModule("//lib:provider.bzl");
+    assertThat(providerBzl.getExportType("MyInfo")).isNull();
+    assertThat(providerBzl.getExportType("MyOtherInfo")).isNull();
+    assertThat(providerBzl.getExportTypeConstructor("MyInfo")).isNotNull();
+    assertThat(providerBzl.getExportTypeConstructor("MyOtherInfo")).isNotNull();
+
+    checkValid(
+        """
+        load("//lib:provider.bzl", "MyInfo")
+
+        def get_x(info: MyInfo) -> Any:
+            return info.x
+
+        def make_info() -> MyInfo:
+            return MyInfo(x = 1)
+        """);
+
+    checkInvalid(
+        "'info' of type 'MyInfo' does not have field 'nonexistent'",
+        """
+        load("//lib:provider.bzl", "MyInfo")
+
+        def bad_field(info: MyInfo) -> Any:
+            return info.nonexistent
+        """);
+
+    checkInvalid(
+        "f() declares return type 'MyInfo' but may return 'MyOtherInfo'",
+        """
+        load("//lib:provider.bzl", "MyInfo", "MyOtherInfo")
+
+        def f(other: MyOtherInfo) -> MyInfo:
+            return other
+        """);
   }
 }

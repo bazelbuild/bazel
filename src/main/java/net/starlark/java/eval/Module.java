@@ -67,8 +67,8 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
   private final LinkedHashMap<String, Integer> globalIndex = new LinkedHashMap<>();
   private Object[] globals = new Object[8];
   // The module's exported global variables' types. Null if type checking is not enabled for this
-  // module. Otherwise, has the same length and same order as {@link #globals}.  Intended for use by
-  // other modules which load this.
+  // module or if the module does not use type syntax. Otherwise, has the same length and same order
+  // as {@link #globals}. Intended for use by other modules which load this.
   @Nullable private StarlarkType[] globalsTypes;
 
   // An optional piece of application-specific metadata associated with the module/file.
@@ -342,11 +342,12 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
    * Returns the exported Starlark type of the specified global variable; intended for use by other
    * modules that load this module (not by the evaluation of this module itself).
    *
-   * <p>If type checking was enabled for this module, returns the variable's declared static type if
-   * there is one; or the variable's value's dynamic type otherwise.
+   * <p>If type checking was enabled for this module and the module uses type syntax, returns the
+   * variable's declared static type if there is one; or the variable's value's dynamic type
+   * otherwise.
    *
-   * <p>If type checking was not enabled for this module (or if the global variable does not exist),
-   * returns null.
+   * <p>If type checking was not enabled for this module, if the module does not use type syntax, or
+   * if the global variable does not exist, returns null.
    */
   @Override
   @Nullable
@@ -355,6 +356,14 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
     return i != null ? getGlobalTypeByIndex(i) : null;
   }
 
+  /**
+   * Returns the exported {@link TypeConstructor} value of the specified global variable, or null if
+   * it is not a {@link TypeConstructor} (or does not exist).
+   *
+   * <p>Unlike {@link #getExportType}, this returns non-null for {@link TypeConstructor} globals
+   * (such as Bazel providers) even if this module does not use type syntax, so that typed modules
+   * can load and use providers defined in untyped modules as types.
+   */
   @Override
   @Nullable
   public TypeConstructor getExportTypeConstructor(String name) {
@@ -382,9 +391,9 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
   }
 
   /**
-   * Returns the value of a global variable based on its index in this module (see {@link
+   * Returns the exported type of a global variable based on its index in this module (see {@link
    * #getIndexOfGlobal}.) Returns null if the variable has not been assigned an exported type (in
-   * particular, if type checking is not enabled).
+   * particular, if type checking is not enabled or if the module does not use type syntax).
    */
   @Nullable
   StarlarkType getGlobalTypeByIndex(int i) {
