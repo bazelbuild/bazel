@@ -137,12 +137,22 @@ public class PackageLookupFunction implements SkyFunction {
       }
       return message.toString();
     } else {
-      return "BUILD file not found in directory '"
-          + packageKey.getPackageFragment()
-          + "' of external repository "
-          + packageKey.getRepository()
-          + ". "
-          + educationalMessage;
+      String message =
+          "BUILD file not found in directory '"
+              + packageKey.getPackageFragment()
+              + "' of external repository "
+              + packageKey.getRepository()
+              + ". "
+              + educationalMessage;
+      if (packageKey.getPackageFragment().isEmpty()) {
+        message +=
+            " If this external repository was created by a rule that only exposes individual"
+                + " files (for example http_file), reference the file directly, e.g."
+                + " '@"
+                + packageKey.getRepository()
+                + "//:<file name>', instead of the repository root.";
+      }
+      return message;
     }
   }
 
