@@ -784,15 +784,43 @@ public class CppCompileAction extends AbstractAction
       return null;
     }
 
-    var cppConfiguration = cppConfiguration();
-    Iterable<PathFragment> ignoreDirs =
-        cppConfiguration.isStrictSystemIncludes()
-            ? getBuiltInIncludeDirectories()
-            : getValidationIgnoredDirs();
+    Iterable<PathFragment> ignoreDirs = getEffectiveValidationIgnoredDirs();
     ImmutableSet<Artifact> additionalPrunableHeadersSet = additionalPrunableHeaders.toSet();
     return header ->
         additionalPrunableHeadersSet.contains(header)
             || FileSystemUtils.startsWithAny(header.getExecPath(), ignoreDirs);
+  }
+
+  /**
+   * Identifies discovered inputs from include scanning that are beneath {@link
+   * #getSchedulingDependencies()} when {@link #validateInclusions} does not run (i.e. no {@code .d}
+   * file or {@code /showIncludes}).
+   *
+   * <p>Avoids flattening {@link CcCompilationContext#getDeclaredIncludeSrcs()} or transitive module
+   * sets by filtering only the direct leaves of {@code scannedInputs} with {@link
+   * #getValidUndeclaredHeaderPredicate()}.
+   */
+  @VisibleForTesting
+  ImmutableSet<Artifact> getDiscoveredSchedulingDepsFromIncludeScanning(
+      @Nullable NestedSet<Artifact> scannedInputs) {
+    if (!shouldScanIncludes || !needsIncludeValidation || scannedInputs == null) {
+      return ImmutableSet.of();
+    }
+    Predicate<Artifact> isValidUndeclaredHeader = getValidUndeclaredHeaderPredicate();
+    if (isValidUndeclaredHeader == null) {
+      return ImmutableSet.of();
+    }
+    ImmutableSet.Builder<Artifact> result = ImmutableSet.builder();
+    for (Artifact input : scannedInputs.getLeaves()) {
+      if (!input.equals(sourceFile)
+          && !input.isFileType(CppFileTypes.CPP_MODULE)
+          && !input.isFileType(CppFileTypes.OBJC_MODULE_MAP)
+          && !input.isChildOfDeclaredDirectory()
+          && !isValidUndeclaredHeader.test(input)) {
+        result.add(input);
+      }
+    }
+    return result.build();
   }
 
   @Override
@@ -1164,30 +1192,34 @@ public class CppCompileAction extends AbstractAction
    * configured target to be allowable for inclusion by this source. If no match is found, an error
    * is reported and an exception is thrown.
    *
+   * @return the subset of {@code inputsForValidation} found in {@link
+   *     CcCompilationContext#getDeclaredIncludeSrcs()}, or empty if inclusion validation is
+   *     disabled.
    * @throws ActionExecutionException iff there was an undeclared dependency
    */
   @VisibleForTesting
-  public void validateInclusions(
+  public ImmutableSet<Artifact> validateInclusions(
       ActionExecutionContext actionExecutionContext, NestedSet<Artifact> inputsForValidation)
       throws ActionExecutionException {
     if (!needsIncludeValidation) {
-      return;
+      return ImmutableSet.of();
     }
     IncludeProblems errors = new IncludeProblems();
+    Set<Artifact> declaredIncludeSrcs =
+        new HashSet<>(ccCompilationContext.getDeclaredIncludeSrcs().toList());
     Set<Artifact> allowedIncludes = new HashSet<>();
     allowedIncludes.addAll(mandatoryInputs.toList());
-    allowedIncludes.addAll(ccCompilationContext.getDeclaredIncludeSrcs().toList());
     allowedIncludes.addAll(additionalPrunableHeaders.toList());
 
-    Iterable<PathFragment> ignoreDirs =
-        cppConfiguration().isStrictSystemIncludes()
-            ? getBuiltInIncludeDirectories()
-            : getValidationIgnoredDirs();
+    Iterable<PathFragment> ignoreDirs = getEffectiveValidationIgnoredDirs();
 
+    ImmutableSet.Builder<Artifact> discoveredDeclaredIncludeSrcs = ImmutableSet.builder();
     // Copy the nested sets to hash sets for fast contains checking, but do so lazily.
     // Avoid immutable sets here to limit memory churn.
     for (Artifact input : inputsForValidation.toList()) {
-      if (!validateInclude(allowedIncludes, ignoreDirs, input)) {
+      if (declaredIncludeSrcs.contains(input)) {
+        discoveredDeclaredIncludeSrcs.add(input);
+      } else if (!validateInclude(allowedIncludes, ignoreDirs, input)) {
         errors.add(input.getExecPath().toString());
       }
     }
@@ -1200,6 +1232,13 @@ public class CppCompileAction extends AbstractAction
             + getSourceFile().prettyPrint()
             + "':",
         this);
+    return discoveredDeclaredIncludeSrcs.build();
+  }
+
+  private Iterable<PathFragment> getEffectiveValidationIgnoredDirs() {
+    return cppConfiguration().isStrictSystemIncludes()
+        ? getBuiltInIncludeDirectories()
+        : getValidationIgnoredDirs();
   }
 
   private Iterable<PathFragment> getValidationIgnoredDirs() {
@@ -1310,29 +1349,6 @@ public class CppCompileAction extends AbstractAction
   @Override
   public NestedSet<Artifact> getSchedulingDependencies() {
     return ccCompilationContext.getDeclaredIncludeSrcs();
-  }
-
-  @Override
-  public Predicate<Artifact> getSchedulingDependencyClassifierAfterExecution() {
-    if (!needsIncludeValidation
-        || (!shouldScanIncludes && getDotdFile() == null && !shouldParseShowIncludes())) {
-      return unused -> false;
-    }
-    Iterable<PathFragment> ignoreDirs =
-        cppConfiguration().isStrictSystemIncludes()
-            ? getBuiltInIncludeDirectories()
-            : getValidationIgnoredDirs();
-    ImmutableSet<Artifact> prunableHeaders =
-        additionalPrunableHeaders.isEmpty() ? ImmutableSet.of() : additionalPrunableHeaders.toSet();
-    // validateInclusions() already proved that every discovered input in getInputs() is in
-    // mandatoryInputs U declaredIncludeSrcs U additionalPrunableHeaders U ignoreDirs U
-    // {CPP_MODULE, OBJC_MODULE_MAP}. Anything not in the latter buckets must be in
-    // declaredIncludeSrcs (getSchedulingDependencies()), which is fingerprinted in computeKey().
-    return input ->
-        !input.isFileType(CppFileTypes.CPP_MODULE)
-            && !input.isFileType(CppFileTypes.OBJC_MODULE_MAP)
-            && !prunableHeaders.contains(input)
-            && !FileSystemUtils.startsWithAny(input.getExecPath(), ignoreDirs);
   }
 
   @Override
@@ -1539,6 +1555,7 @@ public class CppCompileAction extends AbstractAction
     ArgumentsAndParamFileActionInput argumentsAndParamFileActionInput =
         getArgumentsForExecute(pathMapper);
 
+    NestedSet<Artifact> scannedInputs = shouldScanIncludes ? additionalInputs : null;
     if (shouldScanIncludes) {
       updateActionInputs(additionalInputs);
     }
@@ -1612,12 +1629,14 @@ public class CppCompileAction extends AbstractAction
               showIncludesFilterForStderr,
               pathMapper);
       updateActionInputs(discoveredInputs);
-      validateInclusions(actionExecutionContext, discoveredInputs);
-      return ActionResult.create(spawnResults);
+      ImmutableSet<Artifact> discoveredSchedulingDeps =
+          validateInclusions(actionExecutionContext, discoveredInputs);
+      return ActionResult.create(spawnResults, discoveredSchedulingDeps);
     }
 
     if (getDotdFile() == null) {
-      return ActionResult.create(spawnResults);
+      return ActionResult.create(
+          spawnResults, getDiscoveredSchedulingDepsFromIncludeScanning(scannedInputs));
     }
 
     // Post-execute "include scanning", which modifies the action inputs to match what the
@@ -1643,8 +1662,9 @@ public class CppCompileAction extends AbstractAction
     // hdrs_check: This cannot be switched off for C++ build actions,
     // because doing so would allow for incorrect builds.
     // HeadersCheckingMode.NONE should only be used for ObjC build actions.
-    validateInclusions(actionExecutionContext, discoveredInputs);
-    return ActionResult.create(spawnResults);
+    ImmutableSet<Artifact> discoveredSchedulingDeps =
+        validateInclusions(actionExecutionContext, discoveredInputs);
+    return ActionResult.create(spawnResults, discoveredSchedulingDeps);
   }
 
   record ArgumentsAndParamFileActionInput(

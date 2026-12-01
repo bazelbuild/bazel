@@ -19,6 +19,7 @@ import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.baseNam
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -36,6 +37,8 @@ import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.packages.util.Crosstool.CcToolchainConfig;
 import com.google.devtools.build.lib.packages.util.MockCcSupport;
 import com.google.devtools.build.lib.packages.util.MockToolsConfig;
@@ -1468,5 +1471,139 @@ public class CcCommonTest extends BuildViewTestCase {
     Iterable<String> temps =
         ActionsTestUtil.baseArtifactNames(getOutputGroup(generateLinkMapTest, "linkmap"));
     assertThat(temps).containsExactly("generate_linkmap_test.map");
+  }
+
+  @Test
+  public void validateInclusions_returnsDeclaredHeadersIncludingSystemIncludeDirs()
+      throws Exception {
+    scratch.file(
+        "ext/ext.bzl",
+        """
+        load("//third_party/bazel_rules/rules_cc/cc/common:cc_common.bzl", "cc_common")
+        load("//third_party/bazel_rules/rules_cc/cc/common:cc_info.bzl", "CcInfo")
+
+        def _impl(ctx):
+            return [CcInfo(
+                compilation_context = cc_common.create_compilation_context(
+                    headers = depset(ctx.files.hdrs),
+                    system_includes = depset(["ext"]),
+                ),
+            )]
+
+        ext_hdrs = rule(
+            implementation = _impl,
+            attrs = {"hdrs": attr.label_list(allow_files = True)},
+        )
+        """);
+    scratch.file("ext/declared.h");
+    scratch.file("ext/undeclared.h");
+    scratch.file(
+        "ext/BUILD",
+        """
+        load(":ext.bzl", "ext_hdrs")
+        exports_files(["undeclared.h"])
+        ext_hdrs(
+            name = "ext_dep",
+            hdrs = ["declared.h"],
+        )
+        """);
+    scratch.file("pkg/lib.cc");
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("//third_party/bazel_rules/rules_cc/cc:cc_library.bzl", "cc_library")
+        cc_library(
+            name = "lib",
+            srcs = ["lib.cc"],
+            deps = ["//ext:ext_dep"],
+        )
+        """);
+
+    useConfiguration("--nostrict_system_includes");
+    CppCompileAction action = getCppCompileAction("//pkg:lib");
+    assertThat(action.getCcCompilationContext().getSystemIncludeDirs())
+        .contains(PathFragment.create("ext"));
+    Artifact declaredHdr = getSourceArtifact("ext/declared.h");
+    Artifact undeclaredHdr = getSourceArtifact("ext/undeclared.h");
+    Artifact sourceFile = getSourceArtifact("pkg/lib.cc");
+
+    ImmutableSet<Artifact> discoveredSchedulingDeps =
+        action.validateInclusions(
+            /* actionExecutionContext= */ null,
+            NestedSetBuilder.create(Order.STABLE_ORDER, declaredHdr, undeclaredHdr, sourceFile));
+
+    assertThat(discoveredSchedulingDeps).containsExactly(declaredHdr);
+  }
+
+  @Test
+  public void getDiscoveredSchedulingDepsFromIncludeScanning_filtersNonSchedulingLeaves()
+      throws Exception {
+    scratch.file(
+        "sys/sys.bzl",
+        """
+        load("//third_party/bazel_rules/rules_cc/cc/common:cc_common.bzl", "cc_common")
+        load("//third_party/bazel_rules/rules_cc/cc/common:cc_info.bzl", "CcInfo")
+
+        def _impl(ctx):
+            return [CcInfo(
+                compilation_context = cc_common.create_compilation_context(
+                    headers = depset(ctx.files.hdrs),
+                    system_includes = depset(["sys"]),
+                ),
+            )]
+
+        sys_hdrs = rule(
+            implementation = _impl,
+            attrs = {"hdrs": attr.label_list(allow_files = True)},
+        )
+        """);
+    scratch.file("sys/sys.h");
+    scratch.file(
+        "sys/BUILD",
+        """
+        load(":sys.bzl", "sys_hdrs")
+        exports_files(["sys.h"])
+        sys_hdrs(name = "sys_dep")
+        """);
+    scratch.file("pkg/declared.h");
+    scratch.file("pkg/mod.pcm");
+    scratch.file("pkg/module.modulemap");
+    scratch.file("pkg/lib.cc");
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("//third_party/bazel_rules/rules_cc/cc:cc_library.bzl", "cc_library")
+        exports_files(["mod.pcm", "module.modulemap"])
+        cc_library(
+            name = "lib",
+            srcs = ["lib.cc"],
+            hdrs = ["declared.h"],
+            deps = ["//sys:sys_dep"],
+        )
+        """);
+
+    useConfiguration(
+        "--features=cc_include_scanning", "--nocc_dotd_files", "--nostrict_system_includes");
+    CppCompileAction action = getCppCompileAction("//pkg:lib");
+    assertThat(action.shouldScanIncludes()).isTrue();
+    assertThat(action.getDotdFile()).isNull();
+
+    Artifact declaredHdr = getSourceArtifact("pkg/declared.h");
+    Artifact sysHdr = getSourceArtifact("sys/sys.h");
+    Artifact pcm = getSourceArtifact("pkg/mod.pcm");
+    Artifact moduleMap = getSourceArtifact("pkg/module.modulemap");
+    Artifact sourceFile = getSourceArtifact("pkg/lib.cc");
+    NestedSet<Artifact> transitiveModules = NestedSetBuilder.create(Order.STABLE_ORDER, pcm);
+    NestedSet<Artifact> scannedInputs =
+        NestedSetBuilder.<Artifact>stableOrder()
+            .add(declaredHdr)
+            .add(sysHdr)
+            .add(moduleMap)
+            .add(sourceFile)
+            .addTransitive(transitiveModules)
+            .build();
+
+    assertThat(action.getDiscoveredSchedulingDepsFromIncludeScanning(scannedInputs))
+        .containsExactly(declaredHdr);
   }
 }

@@ -22,6 +22,7 @@ import com.google.common.base.Predicate;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.Artifact.ArchivedTreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
@@ -678,7 +679,8 @@ public class ActionCacheChecker {
       Map<String, String> clientEnv,
       OutputPermissions outputPermissions,
       String actionExecutionSalt,
-      boolean useArchivedTreeArtifacts)
+      boolean useArchivedTreeArtifacts,
+      ImmutableSet<Artifact> discoveredSchedulingDependencies)
       throws IOException, InterruptedException {
     checkState(cacheConfig.enabled(), "cache unexpectedly disabled, action: %s", action);
     Preconditions.checkArgument(token != null, "token unexpectedly null, action: %s", action);
@@ -741,22 +743,20 @@ public class ActionCacheChecker {
               : ImmutableSet.of();
       NestedSet<Artifact> schedulingDependencies = action.getSchedulingDependencies();
       boolean canTagSchedulingDeps =
-          action.discoversInputs()
+          !discoveredSchedulingDependencies.isEmpty()
+              && action.discoversInputs()
               && !schedulingDependencies.isEmpty()
               && !schedulingDependencies.isSingleton();
-      java.util.function.Predicate<Artifact> actionClassifier =
-          canTagSchedulingDeps
-              ? action.getSchedulingDependencyClassifierAfterExecution()
-              : unused -> false;
 
       for (Artifact input : action.getInputs().toList()) {
-        boolean saveExecPath = !excludePathsFromActionCache.contains(input);
-        boolean isSchedulingDep = saveExecPath && actionClassifier.test(input);
-        builder.addInputFile(
-            input,
-            getInputMetadataMaybe(inputMetadataProvider, input),
-            saveExecPath,
-            isSchedulingDep);
+        FileArtifactValue metadata = getInputMetadataMaybe(inputMetadataProvider, input);
+        if (action.discoversInputs() && !excludePathsFromActionCache.contains(input)) {
+          boolean isSchedulingDep =
+              canTagSchedulingDeps && discoveredSchedulingDependencies.contains(input);
+          builder.addDiscoveredInputFile(input, metadata, isSchedulingDep);
+        } else {
+          builder.addInputFile(input, metadata);
+        }
       }
     }
 
@@ -767,31 +767,13 @@ public class ActionCacheChecker {
   public CachedInputs getCachedInputs(Action action, PackageRootResolver resolver)
       throws PackageRootResolver.PackageRootException, InterruptedException {
     ActionCache.Entry entry = getCacheEntry(action);
-    if (entry == null || entry.isCorrupted()) {
+    if (entry == null || entry.isCorrupted() || !entry.discoversInputs()) {
       return CachedInputs.EMPTY;
     }
 
     List<PathFragment> outputs = new ArrayList<>();
     for (Artifact output : action.getOutputs()) {
       outputs.add(output.getExecPath());
-    }
-    List<PathFragment> directExecPaths = new ArrayList<>();
-    List<PathFragment> schedulingDepExecPaths = new ArrayList<>();
-    if (entry.discoversInputs()) {
-      for (String path : entry.getDirectDiscoveredInputPaths()) {
-        PathFragment execPath = PathFragment.create(path);
-        // Code assumes that action has only 1-2 outputs and ArrayList.contains() will be most
-        // efficient.
-        if (!outputs.contains(execPath)) {
-          directExecPaths.add(execPath);
-        }
-      }
-      for (String path : entry.getSchedulingDepDiscoveredInputPaths()) {
-        PathFragment execPath = PathFragment.create(path);
-        if (!outputs.contains(execPath)) {
-          schedulingDepExecPaths.add(execPath);
-        }
-      }
     }
 
     // Note that this method may trigger a violation of the desirable invariant that getInputs()
@@ -805,37 +787,66 @@ public class ActionCacheChecker {
     }
 
     ImmutableList.Builder<Artifact> directArtifactsBuilder = ImmutableList.builder();
+    List<PathFragment> unresolvedDirect =
+        resolveDerivedOrCollectUnresolved(
+            entry.getDirectDiscoveredInputPaths(),
+            outputs,
+            allowedDerivedInputsMap,
+            directArtifactsBuilder);
+
     ImmutableList.Builder<Artifact> schedulingDepArtifactsBuilder = ImmutableList.builder();
+    List<PathFragment> unresolvedSchedulingDeps =
+        resolveDerivedOrCollectUnresolved(
+            entry.getSchedulingDepDiscoveredInputPaths(),
+            outputs,
+            allowedDerivedInputsMap,
+            schedulingDepArtifactsBuilder);
+
+    if (!unresolvedDirect.isEmpty() || !unresolvedSchedulingDeps.isEmpty()) {
+      Map<PathFragment, SourceArtifact> resolvedArtifacts =
+          artifactResolver.resolveSourceArtifacts(
+              Iterables.concat(unresolvedDirect, unresolvedSchedulingDeps), resolver);
+      if (resolvedArtifacts == null) {
+        // We are missing some dependencies. We need to rerun this update later.
+        return null;
+      }
+      addResolvedSourceArtifacts(unresolvedDirect, resolvedArtifacts, directArtifactsBuilder);
+      addResolvedSourceArtifacts(
+          unresolvedSchedulingDeps, resolvedArtifacts, schedulingDepArtifactsBuilder);
+    }
+
+    return new CachedInputs(directArtifactsBuilder.build(), schedulingDepArtifactsBuilder.build());
+  }
+
+  private static List<PathFragment> resolveDerivedOrCollectUnresolved(
+      ImmutableList<String> cachedPaths,
+      List<PathFragment> outputs,
+      Map<PathFragment, Artifact> allowedDerivedInputsMap,
+      ImmutableList.Builder<Artifact> resolvedArtifacts) {
     List<PathFragment> unresolvedPaths = new ArrayList<>();
-    int directUnresolvedCount = 0;
-    for (PathFragment execPath : directExecPaths) {
+    for (String path : cachedPaths) {
+      PathFragment execPath = PathFragment.create(path);
+      // Code assumes that action has only 1-2 outputs and ArrayList.contains() will be most
+      // efficient.
+      if (outputs.contains(execPath)) {
+        continue;
+      }
       Artifact artifact = allowedDerivedInputsMap.get(execPath);
       if (artifact != null) {
-        directArtifactsBuilder.add(artifact);
+        resolvedArtifacts.add(artifact);
       } else {
         // Remember this execPath, we will try to resolve it as a source artifact.
         unresolvedPaths.add(execPath);
-        directUnresolvedCount++;
       }
     }
-    for (PathFragment execPath : schedulingDepExecPaths) {
-      Artifact artifact = allowedDerivedInputsMap.get(execPath);
-      if (artifact != null) {
-        schedulingDepArtifactsBuilder.add(artifact);
-      } else {
-        unresolvedPaths.add(execPath);
-      }
-    }
+    return unresolvedPaths;
+  }
 
-    Map<PathFragment, SourceArtifact> resolvedArtifacts =
-        artifactResolver.resolveSourceArtifacts(unresolvedPaths, resolver);
-    if (resolvedArtifacts == null) {
-      // We are missing some dependencies. We need to rerun this update later.
-      return null;
-    }
-
-    for (int i = 0; i < unresolvedPaths.size(); i++) {
-      PathFragment execPath = unresolvedPaths.get(i);
+  private static void addResolvedSourceArtifacts(
+      List<PathFragment> unresolvedPaths,
+      Map<PathFragment, SourceArtifact> resolvedArtifacts,
+      ImmutableList.Builder<Artifact> artifactsBuilder) {
+    for (PathFragment execPath : unresolvedPaths) {
       Artifact artifact = resolvedArtifacts.get(execPath);
       // If PathFragment cannot be resolved into the artifact, ignore it. This could happen if the
       // rule has changed and the action no longer depends on, e.g., an additional source file in a
@@ -843,14 +854,9 @@ public class ActionCacheChecker {
       // ignore such paths because dependency checker would identify changes in inputs (ignored path
       // was used before) and will force action execution.
       if (artifact != null) {
-        if (i < directUnresolvedCount) {
-          directArtifactsBuilder.add(artifact);
-        } else {
-          schedulingDepArtifactsBuilder.add(artifact);
-        }
+        artifactsBuilder.add(artifact);
       }
     }
-    return new CachedInputs(directArtifactsBuilder.build(), schedulingDepArtifactsBuilder.build());
   }
 
   /**

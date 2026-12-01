@@ -25,7 +25,6 @@ import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionResult;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.actions.ArtifactFactory;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.actions.FileStateValue;
@@ -50,19 +49,18 @@ import com.google.devtools.build.skyframe.GroupedDeps;
 import com.google.devtools.build.skyframe.NodeEntry.DirtyType;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Test suite for TimestampBuilder. */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public class TimestampBuilderTest extends TimestampBuilderTestCase {
   /** The most recently recorded direct Skyframe dependencies of each action. */
   private final Map<SkyKey, ImmutableSet<SkyKey>> actionDeps = new ConcurrentHashMap<>();
@@ -390,27 +388,23 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
   public void discoveredSchedulingDependencies_notRequestedIndividually() throws Exception {
     Artifact first = createSourceFile("first.h");
     Artifact second = createSourceFile("second.h");
-    NestedSet<Artifact> sharedHeaders = NestedSetBuilder.create(Order.STABLE_ORDER, first, second);
+    NestedSet<Artifact> sharedHeaders = asNestedSet(first, second);
     Artifact oneHeader = createSourceFile("one.h");
     Artifact twoHeader = createSourceFile("two.h");
     Artifact one = createDerivedArtifact("one");
     Artifact two = createDerivedArtifact("two");
-    AtomicInteger oneExecutions = new AtomicInteger();
-    AtomicInteger twoExecutions = new AtomicInteger();
+    Counter oneExecutions = new Counter();
+    Counter twoExecutions = new Counter();
     registerAction(
-        new SchedulingDependencyDiscoveringAction(
-            oneExecutions::incrementAndGet, sharedHeaders, oneHeader, one));
+        new SchedulingDependencyDiscoveringAction(oneExecutions, sharedHeaders, oneHeader, one));
     registerAction(
-        new SchedulingDependencyDiscoveringAction(
-            twoExecutions::incrementAndGet, sharedHeaders, twoHeader, two));
+        new SchedulingDependencyDiscoveringAction(twoExecutions, sharedHeaders, twoHeader, two));
 
-    BuilderWithResult builder =
-        createBuilder(
-            inMemoryCache, /* threadCount= */ 1, /* keepGoing= */ false, actionDepsRecorder);
+    BuilderWithResult builder = recordingBuilder();
     buildArtifacts(builder, one, two);
 
-    assertThat(oneExecutions.get()).isEqualTo(1);
-    assertThat(twoExecutions.get()).isEqualTo(1);
+    assertThat(oneExecutions.count).isEqualTo(1);
+    assertThat(twoExecutions.count).isEqualTo(1);
     for (Artifact output : ImmutableList.of(one, two)) {
       ImmutableSet<SkyKey> deps = actionDeps.get(Artifact.key(output));
       assertThat(deps).contains(ArtifactNestedSetKey.create(sharedHeaders));
@@ -424,56 +418,40 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
     // must still invalidate the actions in the same Skyframe graph.
     modifySourceFile(first);
     buildArtifacts(builder, one, two);
-    assertThat(oneExecutions.get()).isEqualTo(2);
-    assertThat(twoExecutions.get()).isEqualTo(2);
+    assertThat(oneExecutions.count).isEqualTo(2);
+    assertThat(twoExecutions.count).isEqualTo(2);
 
     modifySourceFile(oneHeader);
     buildArtifacts(builder, one, two);
-    assertThat(oneExecutions.get()).isEqualTo(3);
-    assertThat(twoExecutions.get()).isEqualTo(2);
+    assertThat(oneExecutions.count).isEqualTo(3);
+    assertThat(twoExecutions.count).isEqualTo(2);
 
     buildArtifacts(builder, one, two);
-    assertThat(oneExecutions.get()).isEqualTo(3);
-    assertThat(twoExecutions.get()).isEqualTo(2);
+    assertThat(oneExecutions.count).isEqualTo(3);
+    assertThat(twoExecutions.count).isEqualTo(2);
   }
 
   @Test
   public void schedulingDependenciesFromActionCache_notRequestedIndividually() throws Exception {
     // The action cache records discovered derived inputs by exec path and resolves them via
     // Action#getAllowedDerivedInputs, so this test uses generated headers.
-    artifactResolver = new ArtifactFactory(outputBase.getRelative("execroot"), "out");
-    Artifact first = createDerivedArtifact("first.h");
-    Artifact second = createDerivedArtifact("second.h");
-    registerAction(
-        new TestAction(
-            TestAction.NO_EFFECT,
-            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-            ImmutableSet.of(first)));
-    registerAction(
-        new TestAction(
-            TestAction.NO_EFFECT,
-            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-            ImmutableSet.of(second)));
-    NestedSet<Artifact> sharedHeaders = NestedSetBuilder.create(Order.STABLE_ORDER, first, second);
+    Artifact first = createGeneratedFile("first.h");
+    Artifact second = createGeneratedFile("second.h");
+    NestedSet<Artifact> sharedHeaders = asNestedSet(first, second);
     Artifact one = createDerivedArtifact("one");
-    AtomicInteger executions = new AtomicInteger();
+    Counter executions = new Counter();
     SchedulingDependencyDiscoveringAction action =
-        registerAction(
-            new SchedulingDependencyDiscoveringAction(
-                executions::incrementAndGet, sharedHeaders, /* otherDiscoveredInput= */ null, one));
+        registerAction(new SchedulingDependencyDiscoveringAction(executions, sharedHeaders, one));
 
     buildArtifacts(cachingBuilder(), one);
-    assertThat(executions.get()).isEqualTo(1);
+    assertThat(executions.count).isEqualTo(1);
 
     // Simulate a server restart: the action is analyzed again and starts out with unknown inputs,
     // but the action cache still knows about the inputs it discovered.
     action.resetDiscoveredInputs();
-    buildArtifacts(
-        createBuilder(
-            inMemoryCache, /* threadCount= */ 1, /* keepGoing= */ false, actionDepsRecorder),
-        one);
+    buildArtifacts(recordingBuilder(), one);
 
-    assertThat(executions.get()).isEqualTo(1); // action cache hit
+    assertThat(executions.count).isEqualTo(1); // action cache hit
     ImmutableSet<SkyKey> deps = actionDeps.get(Artifact.key(one));
     assertThat(deps).contains(ArtifactNestedSetKey.create(sharedHeaders));
     assertThat(deps).containsNoneOf(Artifact.key(first), Artifact.key(second));
@@ -482,27 +460,17 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
   @Test
   public void schedulingDependenciesFromActionCache_removedFromSchedulingDeps_addsDirectEdge()
       throws Exception {
-    artifactResolver = new ArtifactFactory(outputBase.getRelative("execroot"), "out");
-    Artifact first = createDerivedArtifact("first.h");
-    Artifact second = createDerivedArtifact("second.h");
-    for (Artifact header : ImmutableList.of(first, second)) {
-      registerAction(
-          new TestAction(
-              TestAction.NO_EFFECT,
-              NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-              ImmutableSet.of(header)));
-    }
-    NestedSet<Artifact> sharedHeaders = NestedSetBuilder.create(Order.STABLE_ORDER, first, second);
+    Artifact first = createGeneratedFile("first.h");
+    Artifact second = createGeneratedFile("second.h");
+    NestedSet<Artifact> sharedHeaders = asNestedSet(first, second);
     Artifact one = createDerivedArtifact("one");
-    AtomicInteger executions = new AtomicInteger();
+    Counter executions = new Counter();
     // Build 1: `first` and `second` are both in schedulingDependencies, so the action cache tags
     // both as scheduling-dependency discovered inputs.
-    registerAction(
-        new SchedulingDependencyDiscoveringAction(
-            executions::incrementAndGet, sharedHeaders, /* otherDiscoveredInput= */ null, one));
+    registerAction(new SchedulingDependencyDiscoveringAction(executions, sharedHeaders, one));
 
     buildArtifacts(cachingBuilder(), one);
-    assertThat(executions.get()).isEqualTo(1);
+    assertThat(executions.count).isEqualTo(1);
 
     // Simulate a server restart after a BUILD edit removes `first` from schedulingDependencies
     // (replacing it with `third`), while another target evaluates `first` in Skyframe so indirect
@@ -510,34 +478,24 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
     // not pollute `inputArtifactData`: if the action still discovers `first`, it must add a direct
     // Skyframe edge to `first`.
     clearActions();
-    Artifact restartedFirst = createDerivedArtifact("first.h");
-    Artifact restartedSecond = createDerivedArtifact("second.h");
-    Artifact restartedThird = createDerivedArtifact("third.h");
-    for (Artifact header : ImmutableList.of(restartedFirst, restartedSecond, restartedThird)) {
-      registerAction(
-          new TestAction(
-              TestAction.NO_EFFECT,
-              NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-              ImmutableSet.of(header)));
-    }
-    NestedSet<Artifact> restartedSchedulingDeps =
-        NestedSetBuilder.create(Order.STABLE_ORDER, restartedSecond, restartedThird);
+    Artifact restartedFirst = createGeneratedFile("first.h");
+    Artifact restartedSecond = createGeneratedFile("second.h");
+    Artifact restartedThird = createGeneratedFile("third.h");
+    NestedSet<Artifact> restartedSchedulingDeps = asNestedSet(restartedSecond, restartedThird);
     Artifact restartedOne = createDerivedArtifact("one");
     registerAction(
         new SchedulingDependencyDiscoveringAction(
-            executions::incrementAndGet, restartedSchedulingDeps, restartedFirst, restartedOne));
-    BuilderWithResult restartedBuilder =
-        createBuilder(
-            inMemoryCache, /* threadCount= */ 1, /* keepGoing= */ false, actionDepsRecorder);
+            executions, restartedSchedulingDeps, restartedFirst, restartedOne));
+    BuilderWithResult restartedBuilder = recordingBuilder();
     buildArtifacts(restartedBuilder, restartedFirst);
     buildArtifacts(restartedBuilder, restartedOne);
 
-    assertThat(executions.get()).isEqualTo(2);
+    assertThat(executions.count).isEqualTo(2);
     assertThat(actionDeps.get(Artifact.key(restartedOne))).contains(Artifact.key(restartedFirst));
   }
 
   @Test
-  public void discoveredInputLost_unrequestedNonLeafNestedSet_rewindsWithoutCrash()
+  public void discoveredInputLost_rewindsCorrectly(@TestParameter boolean hasSchedulingDeps)
       throws Exception {
     options.parse("--rewind_lost_inputs");
     graphInconsistencyReceiver =
@@ -546,117 +504,51 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
 
     Artifact a = createDerivedArtifact("a.h");
     Artifact b = createDerivedArtifact("b.h");
-    Artifact c = createDerivedArtifact("c.h");
-    AtomicInteger aExecutions = new AtomicInteger();
-    AtomicInteger bExecutions = new AtomicInteger();
-    registerAction(
-        new TestAction(
-            aExecutions::incrementAndGet,
-            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-            ImmutableSet.of(a)));
-    registerAction(
-        new TestAction(
-            bExecutions::incrementAndGet,
-            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-            ImmutableSet.of(b)));
-    registerAction(
-        new TestAction(
-            TestAction.NO_EFFECT,
-            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-            ImmutableSet.of(c)));
+    Counter aExecutions = createActionCounter(emptyNestedSet, ImmutableSet.of(a));
+    Counter bExecutions = createActionCounter(emptyNestedSet, ImmutableSet.of(b));
+    Artifact other = createGeneratedFile("other.h");
+    NestedSet<Artifact> schedulingDeps =
+        hasSchedulingDeps ? asNestedSet(other, createGeneratedFile("other2.h")) : emptyNestedSet;
 
-    // Empty schedulingDependencies causes addDiscoveredInputs() to take the leaf-only fallback path
-    // and never request ArtifactNestedSetKey(unrequestedSubSet). Rewinding a lost input inside
-    // unrequestedSubSet must not put that nonexistent ArtifactNestedSetKey into the rewind graph.
-    NestedSet<Artifact> unrequestedSubSet = NestedSetBuilder.create(Order.STABLE_ORDER, a, b);
+    // With empty schedulingDependencies, addDiscoveredInputs() takes the leaf-only fallback path
+    // and never requests ArtifactNestedSetKey(subSet); rewinding must not include that nonexistent
+    // key. With non-empty schedulingDependencies, addDiscoveredInputs() requests
+    // ArtifactNestedSetKey(subSet) directly, so rewinding must dirty it along with `a`'s producer.
+    NestedSet<Artifact> subSet = asNestedSet(a, b);
     NestedSet<Artifact> discoveredInputs =
-        NestedSetBuilder.<Artifact>stableOrder().addTransitive(unrequestedSubSet).add(c).build();
+        NestedSetBuilder.<Artifact>stableOrder().addTransitive(subSet).add(other).build();
     Artifact out = createDerivedArtifact("out");
-    AtomicInteger consumerAttempts = new AtomicInteger();
+    Counter consumerAttempts = new Counter();
     SchedulingDependencyDiscoveringAction consumer =
         registerAction(
             new SchedulingDependencyDiscoveringAction(
-                consumerAttempts::incrementAndGet,
-                NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-                NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-                discoveredInputs,
-                out));
+                consumerAttempts, schedulingDeps, discoveredInputs, out));
     consumer.loseInputOnFirstExecute(a);
 
-    buildArtifacts(
-        createBuilder(
-            inMemoryCache, /* threadCount= */ 1, /* keepGoing= */ false, actionDepsRecorder),
-        out);
+    buildArtifacts(recordingBuilder(), out);
 
-    assertThat(aExecutions.get()).isEqualTo(2);
-    assertThat(bExecutions.get()).isEqualTo(1);
-    assertThat(consumerAttempts.get()).isEqualTo(2);
-    assertThat(rewoundKeys).doesNotContain(ArtifactNestedSetKey.create(unrequestedSubSet));
+    assertThat(aExecutions.count).isEqualTo(2);
+    assertThat(bExecutions.count).isEqualTo(1);
+    assertThat(consumerAttempts.count).isEqualTo(2);
+    ArtifactNestedSetKey subSetKey = ArtifactNestedSetKey.create(subSet);
+    if (hasSchedulingDeps) {
+      assertThat(actionDeps.get(Artifact.key(out))).contains(subSetKey);
+      assertThat(actionDeps.get(Artifact.key(out))).doesNotContain(Artifact.key(a));
+      assertThat(rewoundKeys).contains(subSetKey);
+    } else {
+      assertThat(rewoundKeys).doesNotContain(subSetKey);
+    }
   }
 
-  @Test
-  public void discoveredInputLost_requestedNonLeafNestedSet_rewindsNestedSetAndProducer()
-      throws Exception {
-    options.parse("--rewind_lost_inputs");
-    graphInconsistencyReceiver =
-        new RewindableGraphInconsistencyReceiver(
-            /* heuristicallyDropNodes= */ false, /* skymeldInconsistenciesExpected= */ false);
+  private BuilderWithResult recordingBuilder() throws Exception {
+    return createBuilder(
+        inMemoryCache, /* threadCount= */ 1, /* keepGoing= */ false, actionDepsRecorder);
+  }
 
-    Artifact h1 = createDerivedArtifact("h1.h");
-    Artifact h2 = createDerivedArtifact("h2.h");
-    Artifact m1 = createDerivedArtifact("m1.pcm");
-    Artifact m2 = createDerivedArtifact("m2.pcm");
-    AtomicInteger m1Executions = new AtomicInteger();
-    AtomicInteger m2Executions = new AtomicInteger();
-    for (Artifact header : ImmutableList.of(h1, h2)) {
-      registerAction(
-          new TestAction(
-              TestAction.NO_EFFECT,
-              NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-              ImmutableSet.of(header)));
-    }
-    registerAction(
-        new TestAction(
-            m1Executions::incrementAndGet,
-            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-            ImmutableSet.of(m1)));
-    registerAction(
-        new TestAction(
-            m2Executions::incrementAndGet,
-            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-            ImmutableSet.of(m2)));
-
-    // Non-empty schedulingDependencies causes addDiscoveredInputs() to request
-    // ArtifactNestedSetKey(requiredModules) directly. When m1 is lost, handleLostInputs() must
-    // include ArtifactNestedSetKey(requiredModules) in failedActionDeps so rewinding dirties it.
-    NestedSet<Artifact> schedulingDeps = NestedSetBuilder.create(Order.STABLE_ORDER, h1, h2);
-    NestedSet<Artifact> requiredModules = NestedSetBuilder.create(Order.STABLE_ORDER, m1, m2);
-    NestedSet<Artifact> discoveredInputs =
-        NestedSetBuilder.<Artifact>stableOrder().addTransitive(requiredModules).add(h1).build();
-    Artifact out = createDerivedArtifact("out");
-    AtomicInteger consumerAttempts = new AtomicInteger();
-    SchedulingDependencyDiscoveringAction consumer =
-        registerAction(
-            new SchedulingDependencyDiscoveringAction(
-                consumerAttempts::incrementAndGet,
-                NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-                schedulingDeps,
-                discoveredInputs,
-                out));
-    consumer.loseInputOnFirstExecute(m1);
-
-    buildArtifacts(
-        createBuilder(
-            inMemoryCache, /* threadCount= */ 1, /* keepGoing= */ false, actionDepsRecorder),
-        out);
-
-    assertThat(m1Executions.get()).isEqualTo(2);
-    assertThat(m2Executions.get()).isEqualTo(1);
-    assertThat(consumerAttempts.get()).isEqualTo(2);
-    ArtifactNestedSetKey requiredModulesKey = ArtifactNestedSetKey.create(requiredModules);
-    assertThat(actionDeps.get(Artifact.key(out))).contains(requiredModulesKey);
-    assertThat(actionDeps.get(Artifact.key(out))).doesNotContain(Artifact.key(m1));
-    assertThat(rewoundKeys).contains(requiredModulesKey);
+  private Artifact createGeneratedFile(String name) {
+    Artifact artifact = createDerivedArtifact(name);
+    registerAction(new TestAction(TestAction.NO_EFFECT, emptyNestedSet, ImmutableSet.of(artifact)));
+    return artifact;
   }
 
   private Artifact createSourceFile(String name) throws IOException {
@@ -686,25 +578,31 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
     private boolean alreadyLostInput = false;
 
     SchedulingDependencyDiscoveringAction(
+        Runnable effect, NestedSet<Artifact> schedulingDependencies, Artifact output) {
+      this(effect, schedulingDependencies, schedulingDependencies, output);
+    }
+
+    SchedulingDependencyDiscoveringAction(
         Runnable effect,
         NestedSet<Artifact> schedulingDependencies,
-        @Nullable Artifact otherDiscoveredInput,
+        Artifact otherDiscoveredInput,
         Artifact output) {
       this(
           effect,
-          NestedSetBuilder.emptySet(Order.STABLE_ORDER),
           schedulingDependencies,
-          buildDiscoveredInputs(schedulingDependencies, otherDiscoveredInput),
+          NestedSetBuilder.<Artifact>stableOrder()
+              .addTransitive(schedulingDependencies)
+              .add(otherDiscoveredInput)
+              .build(),
           output);
     }
 
     SchedulingDependencyDiscoveringAction(
         Runnable effect,
-        NestedSet<Artifact> mandatoryInputs,
         NestedSet<Artifact> schedulingDependencies,
         NestedSet<Artifact> discoveredInputs,
         Artifact output) {
-      super(effect, mandatoryInputs, ImmutableSet.of(output));
+      super(effect, emptyNestedSet, ImmutableSet.of(output));
       this.schedulingDependencies = schedulingDependencies;
       this.discoveredInputs = discoveredInputs;
     }
@@ -727,17 +625,8 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
             new LostInputsExecException(ImmutableSetMultimap.of("deadbeef", lostOnFirstExecute)),
             this);
       }
-      return super.execute(actionExecutionContext);
-    }
-
-    private static NestedSet<Artifact> buildDiscoveredInputs(
-        NestedSet<Artifact> schedulingDependencies, @Nullable Artifact otherDiscoveredInput) {
-      NestedSetBuilder<Artifact> discoveredInputs =
-          NestedSetBuilder.<Artifact>stableOrder().addTransitive(schedulingDependencies);
-      if (otherDiscoveredInput != null) {
-        discoveredInputs.add(otherDiscoveredInput);
-      }
-      return discoveredInputs.build();
+      ActionResult result = super.execute(actionExecutionContext);
+      return ActionResult.create(result.spawnResults(), schedulingDependencies.toSet());
     }
 
     @Override
@@ -759,11 +648,6 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
     @Override
     public NestedSet<Artifact> getSchedulingDependencies() {
       return schedulingDependencies;
-    }
-
-    @Override
-    public Predicate<Artifact> getSchedulingDependencyClassifierAfterExecution() {
-      return schedulingDependencies.toSet()::contains;
     }
 
     @Override

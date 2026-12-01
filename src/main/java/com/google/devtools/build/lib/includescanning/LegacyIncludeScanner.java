@@ -951,8 +951,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
         return;
       }
       super.execute(() -> {
-        try (SilentCloseable ignored =
-            actionExecutionContext.getThreadStateReceiverForMetrics().started()) {
+        try (var _ = actionExecutionContext.getThreadStateReceiverForMetrics().started()) {
           processBulkAsync(sources, alsoVisited, /* checkLegalHeader= */ true);
         } catch (IOException e) {
           throw new UncheckedIOException(e);

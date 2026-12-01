@@ -308,7 +308,7 @@ public final class ActionCacheCheckerTest {
       // Real action execution would happen here.
       ActionExecutionContext context = mock(ActionExecutionContext.class);
       when(context.getOutputMetadataStore()).thenReturn(outputMetadataStore);
-      action.execute(context);
+      ActionResult result = action.execute(context);
 
       cacheChecker.updateActionCache(
           action,
@@ -318,7 +318,8 @@ public final class ActionCacheCheckerTest {
           clientEnv,
           OutputPermissions.READONLY,
           actionExecutionSalt,
-          useArchivedTreeArtifacts);
+          useArchivedTreeArtifacts,
+          result != null ? result.discoveredSchedulingDependencies() : ImmutableSet.of());
     }
   }
 
@@ -2197,8 +2198,64 @@ public final class ActionCacheCheckerTest {
     assertThat(entry).isNotNull();
     assertThat(entry.discoversInputs()).isTrue();
     // Mandatory inputs are derivable from the action itself and are deliberately not stored.
-    assertThat(entry.getDiscoveredInputPaths())
+    assertThat(entry.getDirectDiscoveredInputPaths())
         .containsExactly(discoveredInput.getExecPathString());
+    assertThat(entry.getSchedulingDepDiscoveredInputPaths()).isEmpty();
+  }
+
+  @Test
+  public void updateActionCache_discoversInputs_separatesSchedulingDepDiscoveredInputs()
+      throws Exception {
+    Artifact mandatoryInput = createArtifact(artifactRoot, "bin/mandatory");
+    Artifact sched1 = createArtifact(artifactRoot, "bin/sched1");
+    Artifact sched2 = createArtifact(artifactRoot, "bin/sched2");
+    Artifact otherDiscovered = createArtifact(artifactRoot, "bin/other");
+    Artifact output = createArtifact(artifactRoot, "bin/sched_output");
+
+    writeContentAsLatin1(mandatoryInput.getPath(), "mandatory");
+    writeContentAsLatin1(sched1.getPath(), "sched1");
+    writeContentAsLatin1(sched2.getPath(), "sched2");
+    writeContentAsLatin1(otherDiscovered.getPath(), "other");
+    writeContentAsLatin1(output.getPath(), "output");
+
+    NestedSet<Artifact> schedulingDeps =
+        NestedSetBuilder.create(Order.STABLE_ORDER, sched1, sched2);
+    Action action =
+        new NullAction(ImmutableList.of(mandatoryInput, sched1, sched2, otherDiscovered), output) {
+          @Override
+          public boolean discoversInputs() {
+            return true;
+          }
+
+          @Override
+          protected boolean inputsDiscovered() {
+            return true;
+          }
+
+          @Override
+          public NestedSet<Artifact> getMandatoryInputs() {
+            return NestedSetBuilder.create(Order.STABLE_ORDER, mandatoryInput);
+          }
+
+          @Override
+          public NestedSet<Artifact> getSchedulingDependencies() {
+            return schedulingDeps;
+          }
+
+          @Override
+          public ActionResult execute(ActionExecutionContext actionExecutionContext) {
+            return ActionResult.create(ImmutableList.of(), ImmutableSet.of(mandatoryInput, sched1));
+          }
+        };
+
+    runAction(action);
+
+    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    assertThat(entry).isNotNull();
+    assertThat(entry.getSchedulingDepDiscoveredInputPaths())
+        .containsExactly(sched1.getExecPathString());
+    assertThat(entry.getDirectDiscoveredInputPaths())
+        .containsExactly(sched2.getExecPathString(), otherDiscovered.getExecPathString());
   }
 
   // TODO(tjgq): Add tests for cached tree artifacts with a materialization path. They should take

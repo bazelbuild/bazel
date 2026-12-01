@@ -927,7 +927,8 @@ public class ActionExecutionFunction implements SkyFunction {
         Action action,
         InputMetadataProvider inputMetadataProvider,
         OutputMetadataStore outputMetadataStore,
-        Map<String, String> clientEnv)
+        Map<String, String> clientEnv,
+        ImmutableSet<Artifact> discoveredSchedulingDependencies)
         throws InterruptedException, ActionExecutionException {
       if (action.discoversInputs()) {
         state.discoveredInputs = action.getInputs();
@@ -942,7 +943,8 @@ public class ActionExecutionFunction implements SkyFunction {
           state.inputMetadataProviderIncludingLateDiscoveredInputs(inputMetadataProvider),
           outputMetadataStore,
           state.token,
-          clientEnv);
+          clientEnv,
+          discoveredSchedulingDependencies);
     }
   }
 

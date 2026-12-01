@@ -978,7 +978,8 @@ public final class SkyframeActionExecutor {
       InputMetadataProvider inputMetadataProvider,
       OutputMetadataStore outputMetadataStore,
       Token token,
-      Map<String, String> clientEnv)
+      Map<String, String> clientEnv,
+      ImmutableSet<Artifact> discoveredSchedulingDependencies)
       throws ActionExecutionException, InterruptedException {
     if (!actionCacheChecker.enabled()) {
       return;
@@ -993,7 +994,8 @@ public final class SkyframeActionExecutor {
           clientEnv,
           getOutputPermissions(),
           actionExecutionSalt,
-          useArchivedTreeArtifacts(action));
+          useArchivedTreeArtifacts(action),
+          discoveredSchedulingDependencies);
     } catch (IOException e) {
       // Skyframe has already done all the filesystem access needed for outputs and swallows
       // IOExceptions for inputs. So an IOException is impossible here.
@@ -1167,7 +1169,8 @@ public final class SkyframeActionExecutor {
         Action action,
         InputMetadataProvider inputMetadataProvider,
         OutputMetadataStore outputMetadataStore,
-        Map<String, String> clientEnv)
+        Map<String, String> clientEnv,
+        ImmutableSet<Artifact> discoveredSchedulingDependencies)
         throws InterruptedException, ActionExecutionException;
   }
 
@@ -1422,7 +1425,8 @@ public final class SkyframeActionExecutor {
           actionExecutionValue = actuallyCompleteAction(eventHandler, result);
         }
         eventHandler.post(new ActionSuccessEvent(actionExecutionValue));
-        return new ActionPostprocessingStep(actionExecutionValue);
+        return new ActionPostprocessingStep(
+            actionExecutionValue, result.discoveredSchedulingDependencies());
       } catch (LostInputsActionExecutionException e) {
         throw e;
       } catch (ActionExecutionException e) {
@@ -1552,9 +1556,12 @@ public final class SkyframeActionExecutor {
      */
     private class ActionPostprocessingStep extends ActionStep {
       private final ActionExecutionValue value;
+      private final ImmutableSet<Artifact> discoveredSchedulingDependencies;
 
-      ActionPostprocessingStep(ActionExecutionValue value) {
+      ActionPostprocessingStep(
+          ActionExecutionValue value, ImmutableSet<Artifact> discoveredSchedulingDependencies) {
         this.value = value;
+        this.discoveredSchedulingDependencies = discoveredSchedulingDependencies;
       }
 
       @Override
@@ -1566,7 +1573,8 @@ public final class SkyframeActionExecutor {
               action,
               inputMetadataProvider,
               outputMetadataStore,
-              actionExecutionContext.getClientEnv());
+              actionExecutionContext.getClientEnv(),
+              discoveredSchedulingDependencies);
           if (env.valuesMissing()) {
             return this;
           }
