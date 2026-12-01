@@ -334,6 +334,8 @@ public class WorkerMultiplexer {
           Runtime.getRuntime().removeShutdownHook(shutdownHook);
         } catch (IllegalStateException e) {
           // The JVM is already shutting down. Continue cleaning up the worker.
+          logger.atInfo().withCause(e).log(
+              "Could not remove the shutdown hook because the JVM is already shutting down.");
         }
         shutdownHook = null;
       }
