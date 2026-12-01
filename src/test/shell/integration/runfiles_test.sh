@@ -195,17 +195,6 @@ EOF
 ./test_foo_runfiles/__init__.py file
 ./test_foo_runfiles/_py.venv regular dir
 ./test_foo_runfiles/_py.venv/__init__.py file
-./test_foo_runfiles/_py.venv/bin regular dir
-./test_foo_runfiles/_py.venv/bin/python3 file
-./test_foo_runfiles/_py.venv/lib regular dir
-./test_foo_runfiles/_py.venv/lib/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.14 regular dir
-./test_foo_runfiles/_py.venv/lib/python3.14/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.14/site-packages regular dir
-./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/_bazel_site_init.py file
-./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/bazel.pth file
-./test_foo_runfiles/_py.venv/pyvenv.cfg file
 ./test_foo_runfiles/_py_stage2_bootstrap.py file
 ./test_foo_runfiles/a regular dir
 ./test_foo_runfiles/a/__init__.py file
@@ -228,6 +217,37 @@ EOF
 ./test_foo_runfiles/x/y/z.sh file
 "
   expected="$expected$(get_python_runtime_runfiles)"
+
+  if is_windows; then
+    expected="${expected}
+./test_foo_runfiles/_py.venv/Lib regular dir
+./test_foo_runfiles/_py.venv/Lib/__init__.py file
+./test_foo_runfiles/_py.venv/Lib/site-packages regular dir
+./test_foo_runfiles/_py.venv/Lib/site-packages/__init__.py file
+./test_foo_runfiles/_py.venv/Lib/site-packages/_bazel_site_init.py file
+./test_foo_runfiles/_py.venv/Lib/site-packages/bazel.pth file
+./test_foo_runfiles/_py.venv/Scripts regular dir
+./test_foo_runfiles/_py.venv/Scripts/python.exe file
+./test_foo_runfiles/_py.venv/Scripts/python3.dll file
+./test_foo_runfiles/_py.venv/Scripts/python314.dll file
+./test_foo_runfiles/_py.venv/Scripts/vcruntime140.dll file
+./test_foo_runfiles/_py.venv/Scripts/vcruntime140_1.dll file
+"
+  else
+    expected="${expected}
+./test_foo_runfiles/_py.venv/bin regular dir
+./test_foo_runfiles/_py.venv/bin/python3 file
+./test_foo_runfiles/_py.venv/lib regular dir
+./test_foo_runfiles/_py.venv/lib/__init__.py file
+./test_foo_runfiles/_py.venv/lib/python3.14 regular dir
+./test_foo_runfiles/_py.venv/lib/python3.14/__init__.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages regular dir
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/__init__.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/_bazel_site_init.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/bazel.pth file
+./test_foo_runfiles/_py.venv/pyvenv.cfg file
+"
+  fi
 
   # Some files are Google-specific and don't exist in the upstream Bazel.
   if [[ "$PRODUCT_NAME" == "blaze" ]]; then

@@ -397,6 +397,9 @@ EOF
 }
 
 function test_build_python_zip_with_python_binary_as_data() {
+  if is_windows; then
+    echo "Skipping test on Windows, where rules_python ignores --build_python_zip" && return
+  fi
   add_rules_python "MODULE.bazel"
   mkdir py
   touch py/data.txt
