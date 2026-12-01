@@ -82,7 +82,6 @@ java_library(
         "//third_party:flogger",
         "//third_party:guava",
         "//third_party:jsr305",
-        ":cpu_profiler_native_support",
         ":print_handler",
     ],
 )
@@ -94,24 +93,6 @@ java_library(
     # Do not add Bazel or Google dependencies here!
     deps = [
         "//src/main/java/net/starlark/java/syntax:location",
-    ],
-)
-
-java_library(
-    name = "cpu_profiler_native_support",
-    srcs = ["CpuProfilerNativeSupport.java"],
-    visibility = ["//src/main/java/net/starlark/java:clients"],
-)
-
-java_library(
-    name = "cpu_profiler_native_support_impl",
-    srcs = [
-        "CpuProfilerNativeSupportImpl.java",
-        "JNI.java",
-    ],
-    visibility = ["//src/main/java/net/starlark/java:clients"],
-    deps = [
-        ":cpu_profiler_native_support",
     ],
 )
 

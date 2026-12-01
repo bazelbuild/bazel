@@ -20,8 +20,7 @@ import com.google.devtools.build.lib.runtime.BlazeService;
 @SuppressWarnings("UnnecessarilyFullyQualified") // Class names fully qualified for clarity.
 public final class BazelServices {
 
-  public static final ImmutableList<BlazeService> BAZEL_SERVICES =
-      ImmutableList.of(new com.google.devtools.build.lib.starlarkprofiler.CpuProfilerServiceImpl());
+  public static final ImmutableList<BlazeService> BAZEL_SERVICES = ImmutableList.of();
 
   private BazelServices() {}
 }
