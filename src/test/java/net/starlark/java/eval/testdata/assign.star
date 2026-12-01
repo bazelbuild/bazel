@@ -30,6 +30,13 @@ def unpack_list_assigned_by_target():
 
 assert_eq(unpack_list_assigned_by_target(), (1, [1, 2, 2], 3))
 
+def unpack_list_swapped_by_targets():
+    l = [1, 2]
+    l[1], l[0] = l
+    return l
+
+assert_eq(unpack_list_swapped_by_targets(), [2, 1])
+
 def unpack_dict_grown_by_target():
     d = {1: 2, 3: 4}
     d[5], y = d

@@ -475,21 +475,32 @@ final class Eval {
     // dict.items, are immutable, so their elements can be used without a copy.
     Object[] elems;
     if (x instanceof RegularTuple tuple) {
+      checkUnpackLength(tuple.elems.length, nlhs);
       elems = tuple.elems;
+    } else if (x instanceof SingletonTuple tuple) {
+      checkUnpackLength(1, nlhs);
+      assign(fr, lhs.get(0), tuple.elem);
+      return;
     } else {
-      if (Starlark.len(x) < 0 || x instanceof String) { // strings are not iterable
+      int len = Starlark.len(x);
+      if (len < 0 || x instanceof String) { // strings are not iterable
         throw Starlark.errorf(
             "got '%s' in sequence assignment (want %d-element sequence)", Starlark.type(x), nlhs);
       }
+      // Checked before copying so that a large sequence such as range(1 << 30) fails without
+      // being materialized.
+      checkUnpackLength(len, nlhs);
       elems = Starlark.toArray(x);
-    }
-    if (elems.length != nlhs) {
-      throw Starlark.errorf(
-          "too %s values to unpack (got %d, want %d)",
-          elems.length < nlhs ? "few" : "many", elems.length, nlhs);
     }
     for (int i = 0; i < nlhs; i++) {
       assign(fr, lhs.get(i), elems[i]);
+    }
+  }
+
+  private static void checkUnpackLength(int len, int nlhs) throws EvalException {
+    if (len != nlhs) {
+      throw Starlark.errorf(
+          "too %s values to unpack (got %d, want %d)", len < nlhs ? "few" : "many", len, nlhs);
     }
   }
 
