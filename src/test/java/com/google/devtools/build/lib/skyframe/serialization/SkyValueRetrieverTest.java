@@ -48,7 +48,6 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Wa
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForLookupContinuation;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.SnapshotClientId;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.LookupResult;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.LookupResultImpl;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheChannelStateAdvisor;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
@@ -491,36 +490,6 @@ public final class SkyValueRetrieverTest {
                 state);
 
     assertThat(((RetrievedValue) result).value()).isEqualTo(value);
-  }
-
-  @Test
-  public void tryRetrieve_withInvalidMissReason_defaultsToUnspecified() throws Exception {
-    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
-    RetrievalContext state = new RetrievalContext();
-    var key = new TrivialKey("a");
-
-    RemoteAnalysisCacheClient analysisCacheClient = mock(RemoteAnalysisCacheClient.class);
-    when(analysisCacheClient.lookup(any()))
-        .thenReturn(
-            immediateFuture(
-                new LookupResultImpl(
-                    /* value= */ new byte[0], /* missReason= */ 999))); // invalid miss reason
-
-    RetrievalResult result =
-        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
-            .tryRetrieve(
-                NO_LOOKUP_ENVIRONMENT,
-                SkyValueRetrieverTest::dependOnFutureImpl,
-                analysisCacheClient,
-                key,
-                state);
-
-    result =
-        maybeWaitForAnalysisCacheService(
-            fingerprintValueService, analysisCacheClient, state, key, result);
-
-    assertThat(state.getState()).isInstanceOf(NoCachedData.class);
-    assertThat(((NoCachedData) result).reason()).isEqualTo(MissReason.MISS_REASON_UNSPECIFIED);
   }
 
   @Test
@@ -1140,9 +1109,9 @@ public final class SkyValueRetrieverTest {
     captured
         .get(0)
         .set(
-            new LookupResultImpl(
-                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes())).toByteArray(),
-                MissReason.MISS_REASON_UNSPECIFIED.getNumber()));
+            new LookupResult(
+                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes())),
+                MissReason.MISS_REASON_UNSPECIFIED));
 
     var thrown =
         assertThrows(
@@ -1669,17 +1638,16 @@ public final class SkyValueRetrieverTest {
       Map<ByteString, ByteString> data) {
     RemoteAnalysisCacheClient result = mock(RemoteAnalysisCacheClient.class);
     when(result.lookup(any()))
-        .thenAnswer(
-            invocation -> {
-              ByteString key = ByteString.copyFrom((byte[]) invocation.getArgument(0));
-              ByteString value = data.getOrDefault(key, ByteString.empty());
-              return immediateFuture(
-                  new LookupResultImpl(
-                      value.toByteArray(),
-                      value.isEmpty()
-                          ? MissReason.MISS_REASON_SKYVALUE_MISS.getNumber()
-                          : MissReason.MISS_REASON_UNSPECIFIED.getNumber()));
-            });
+        .thenAnswer(invocation -> {
+          ByteString key = invocation.getArgument(0);
+          ByteString value = data.get(key);
+          return immediateFuture(
+              new LookupResult(
+                  value,
+                  value == null
+                      ? MissReason.MISS_REASON_SKYVALUE_MISS
+                      : MissReason.MISS_REASON_UNSPECIFIED));
+        });
 
     return result;
   }

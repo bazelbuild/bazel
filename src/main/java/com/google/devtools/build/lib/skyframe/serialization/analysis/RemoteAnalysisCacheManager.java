@@ -165,12 +165,7 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
                 skycacheMetadataParams.getUseFakeStampData(),
                 skycacheMetadataParams.getBazelVersion());
 
-        TopLevelTargetsMatchStatus matchStatus =
-            TopLevelTargetsMatchStatus.forNumber(result.status());
-        if (matchStatus == null) {
-          // Possible version skew: the old LC doesn't know about the new enum value.
-          matchStatus = TopLevelTargetsMatchStatus.MATCH_STATUS_UNSPECIFIED;
-        }
+        TopLevelTargetsMatchStatus matchStatus = result.status();
         if (matchStatus != TopLevelTargetsMatchStatus.MATCH_STATUS_MATCH) {
           bailedOut = true;
         }

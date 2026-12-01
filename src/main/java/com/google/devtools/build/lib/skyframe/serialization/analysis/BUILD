@@ -541,7 +541,11 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_metadata_status_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_miss_reason_java_proto",
+        "//third_party/java/guava:base",
         "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -559,26 +563,12 @@ java_library(
     ],
     deps = [
         ":lookup_result",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_metadata_status_java_proto",
         "//src/main/java/com/google/devtools/build/lib/util:bucket",
         "//third_party/java/error_prone:annotations",
+        "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
-    ],
-)
-
-java_library(
-    name = "lookup_result_impl",
-    srcs = [
-        "LookupResultImpl.java",
-        "LookupTopLevelTargetsResultImpl.java",
-    ],
-    visibility = [
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:__pkg__",
-        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization:__pkg__",
-        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
-    ],
-    deps = [
-        ":lookup_result",
-        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -601,10 +591,9 @@ java_library(
         ":remote_analysis_metadata_writer",
         ":skycache_channel_state_advisor",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
-        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_service",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:fingerprint_value_store",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skycache_metadata_params",
-        "//src/main/java/com/google/devtools/build/lib/util:serialized_abrupt_exit_exception",
+        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
         "//src/main/java/com/google/devtools/common/options",
         "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
@@ -654,6 +643,7 @@ java_library(
         "//third_party/java/guava:concurrent",
         "//third_party/java/guava:math",
         "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -801,7 +791,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skycache_metadata_params",
         "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
-        "//src/main/java/com/google/devtools/build/lib/util:serialized_abrupt_exit_exception",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/common/options",
         "//src/main/protobuf:failure_details_java_proto",

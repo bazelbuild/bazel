@@ -47,18 +47,14 @@ import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.MemoryPressureModule;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
-import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.NoCachedData;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalPhase;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievedValue;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.TopLevelTargetsMatchStatus;
-import com.google.devtools.build.lib.util.Bucket;
 import com.google.devtools.build.lib.util.DecimalBucketer;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.worker.WorkerProcessMetrics;
@@ -1213,60 +1209,6 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
                 .setDestroyedCount(6)
                 .setCreatedCount(3)
                 .build());
-  }
-
-  @Test
-  public void testRemoteAnalysisCacheStats_invalidMatchStatus_defaultsToUnspecified()
-      throws Exception {
-    runtimeWrapper.newCommand();
-    getCommandEnvironment()
-        .getRemoteAnalysisCachingEventListener()
-        .recordServiceStats(
-            FingerprintValueStore.EMPTY_STATS,
-            new RemoteAnalysisCacheClient.Stats() {
-              @Override
-              public long bytesSent() {
-                return 10;
-              }
-
-              @Override
-              public long bytesReceived() {
-                return 2;
-              }
-
-              @Override
-              public long requestsSent() {
-                return 100;
-              }
-
-              @Override
-              public long batches() {
-                return 200;
-              }
-
-              @Override
-              public ImmutableList<Bucket> latencyMicros() {
-                return ImmutableList.of();
-              }
-
-              @Override
-              public ImmutableList<Bucket> batchLatencyMicros() {
-                return ImmutableList.of();
-              }
-
-              @Override
-              public int matchStatus() {
-                return 999; // invalid value
-              }
-            });
-
-    buildTarget("//foo:foo");
-
-    BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
-    assertThat(buildMetrics.hasRemoteAnalysisCacheStatistics()).isTrue();
-    RemoteAnalysisCacheStatistics stats = buildMetrics.getRemoteAnalysisCacheStatistics();
-    assertThat(stats.getMetadataLookupResult())
-        .isEqualTo(TopLevelTargetsMatchStatus.MATCH_STATUS_UNSPECIFIED);
   }
 
   private static final String DUMMY_MNEMONIC = "DUMMY_MNEMONIC";

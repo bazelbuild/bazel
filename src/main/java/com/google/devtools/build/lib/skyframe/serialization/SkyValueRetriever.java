@@ -37,7 +37,6 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.google.protobuf.ByteString;
-import com.google.protobuf.CodedInputStream;
 import java.util.EnumMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -382,7 +381,7 @@ public final class SkyValueRetriever {
               throw retrievalContext.failWithSerializationException(e);
             }
             ListenableFuture<LookupResult> futureResponse =
-                analysisCacheClient.lookup(cacheKey.toBytes());
+                analysisCacheClient.lookup(ByteString.copyFrom(cacheKey.toBytes()));
 
             retrievalContext.transitionTo(new WaitingForCacheServiceResponse(futureResponse));
             switch (futuresShim.dependOnFuture(futureResponse)) {
@@ -400,25 +399,18 @@ public final class SkyValueRetriever {
               throw retrievalContext.failWithSerializationException(
                   "getting cache response for " + key, e);
             }
-            if (result.value().length == 0) {
-              var missReason = MissReason.forNumber(result.missReason());
-              if (missReason == null) {
-                // Possible version skew: the old LC doesn't know about the new enum value.
-                missReason = MissReason.MISS_REASON_UNSPECIFIED;
-              }
-              retrievalContext.transitionTo(new NoCachedData(missReason));
+            if (result.value() == null) {
+              retrievalContext.transitionTo(new NoCachedData(result.missReason()));
               continue;
             }
             if (result.invalidationFingerprint() != null) {
-              retrievalContext.setInvalidationFingerprint(
-                  ByteString.copyFrom(result.invalidationFingerprint()));
+              retrievalContext.setInvalidationFingerprint(result.invalidationFingerprint());
             }
             Object value;
             try {
               value =
                   codecs.deserializeWithSkyframe(
-                      fingerprintValueService,
-                      CodedInputStream.newInstance(result.value()));
+                      fingerprintValueService, result.value().newCodedInput());
             } catch (SerializationException e) {
               throw retrievalContext.failWithSerializationException(e);
             } catch (RuntimeException e) {

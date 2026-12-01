@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.skyframe.serialization;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.util.Bucket;
 import java.io.IOException;
@@ -51,7 +52,6 @@ public interface FingerprintValueStore {
     List<Bucket> setBatchLatencyMicros();
   }
 
-  @SuppressWarnings("JdkImmutableCollections") // Keep the SkybridgeInterface simple.
   Stats EMPTY_STATS =
       new Stats() {
         @Override
@@ -96,22 +96,22 @@ public interface FingerprintValueStore {
 
         @Override
         public List<Bucket> getLatencyMicros() {
-          return List.of();
+          return ImmutableList.of();
         }
 
         @Override
         public List<Bucket> setLatencyMicros() {
-          return List.of();
+          return ImmutableList.of();
         }
 
         @Override
         public List<Bucket> getBatchLatencyMicros() {
-          return List.of();
+          return ImmutableList.of();
         }
 
         @Override
         public List<Bucket> setBatchLatencyMicros() {
-          return List.of();
+          return ImmutableList.of();
         }
       };
 

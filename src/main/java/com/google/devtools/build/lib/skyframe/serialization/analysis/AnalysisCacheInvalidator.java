@@ -47,6 +47,7 @@ import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.skyframe.serialization.PackedFingerprint;
 import com.google.devtools.build.skyframe.SkyKey;
+import com.google.protobuf.ByteString;
 import java.math.RoundingMode;
 import java.util.Arrays;
 import java.util.List;
@@ -263,13 +264,15 @@ public final class AnalysisCacheInvalidator {
     // 3. Submit the fingerprint to the analysis cache service
     ListenableFuture<LookupResult> responseFuture =
         Futures.transformAsync(
-            fingerprint, f -> analysisCacheClient.lookup(f.toBytes()), directExecutor());
+            fingerprint,
+            f -> analysisCacheClient.lookup(ByteString.copyFrom(f.toBytes())),
+            directExecutor());
 
     // 4. Transform result to return keys that should be invalidated (i.e.
     // empty response, cache miss)
     return Futures.transform(
         responseFuture,
-        response -> (response.value().length == 0) ? Optional.of(key) : Optional.empty(),
+        response -> response.value() == null ? Optional.of(key) : Optional.empty(),
         directExecutor());
   }
 

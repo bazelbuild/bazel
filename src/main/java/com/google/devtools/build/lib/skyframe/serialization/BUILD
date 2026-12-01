@@ -336,6 +336,7 @@ java_library(
         ":write_status",
         "//src/main/java/com/google/devtools/build/lib/util:bucket",
         "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
     ],

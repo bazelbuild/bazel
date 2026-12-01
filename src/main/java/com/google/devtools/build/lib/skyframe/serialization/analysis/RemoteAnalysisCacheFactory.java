@@ -63,7 +63,6 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.Sn
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheManager.AnalysisDeps;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Root.RootCodecDependencies;
 import com.google.devtools.common.options.OptionDefinition;
@@ -175,16 +174,12 @@ public final class RemoteAnalysisCacheFactory {
 
     RemoteAnalysisCachingServicesSupplier servicesSupplier =
         env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
-    try {
-      servicesSupplier.configure(
-          env.getOptions(),
-          options.getMode(),
-          clientId,
-          env.getCommandId().toString(),
-          env.getOriginatingUser());
-    } catch (SerializedAbruptExitException e) {
-      throw AbruptExitException.fromSerialized(e);
-    }
+    servicesSupplier.configure(
+        env.getOptions(),
+        options.getMode(),
+        clientId,
+        env.getCommandId().toString(),
+        env.getOriginatingUser());
 
     SafeExecutor commandExecutor = servicesSupplier.getCommandExecutor();
 

@@ -87,7 +87,6 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.MemoryAccountant.Stats;
 import com.google.devtools.build.lib.util.RegexFilter;
 import com.google.devtools.build.lib.util.RegexFilter.RegexFilterConverter;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Root.RootCodecDependencies;
@@ -510,12 +509,11 @@ public class DumpCommand implements BlazeCommand {
               /* clientId= */ dummyClientId,
               /* buildId= */ dummyBuildId);
           failure = dumpSkycacheEntry(env, supplier, dumpOptions.getSkycacheFingerprint(), out);
-        } catch (SerializedAbruptExitException e) {
-          AbruptExitException abruptExit = AbruptExitException.fromSerialized(e);
+        } catch (AbruptExitException e) {
           failure =
               Optional.of(
                   createFailureResult(
-                      "Error connecting to remote analysis cache: " + abruptExit.getMessage(),
+                      "Error connecting to remote analysis cache: " + e.getMessage(),
                       Code.DUMP_COMMAND_UNKNOWN));
         }
       }

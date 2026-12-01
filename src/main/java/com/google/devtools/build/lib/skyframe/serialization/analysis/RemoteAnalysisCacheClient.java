@@ -14,10 +14,12 @@
 
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.TopLevelTargetsMatchStatus;
 import com.google.devtools.build.lib.util.Bucket;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import java.util.List;
+import com.google.protobuf.ByteString;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 
@@ -28,79 +30,34 @@ public interface RemoteAnalysisCacheClient {
   int SHUTDOWN_TIMEOUT_IN_SECONDS = 5;
 
   /** The key for memoizing top-level targets lookup results. */
-  interface TopLevelTargetsCacheKey {
-    long evaluatingVersion();
-
-    String configurationHash();
-
-    boolean useFakeStampData();
-
-    String blazeVersion();
-  }
+  record TopLevelTargetsCacheKey(
+      long evaluatingVersion,
+      String configurationHash,
+      boolean useFakeStampData,
+      String blazeVersion) {}
 
   /** Usage statistics. */
-  interface Stats {
-    long bytesSent();
+  record Stats(
+      long bytesSent,
+      long bytesReceived,
+      long requestsSent,
+      long batches,
+      ImmutableList<Bucket> latencyMicros,
+      ImmutableList<Bucket> batchLatencyMicros,
+      TopLevelTargetsMatchStatus matchStatus) {}
 
-    long bytesReceived();
-
-    long requestsSent();
-
-    long batches();
-
-    List<Bucket> latencyMicros();
-
-    List<Bucket> batchLatencyMicros();
-
-    /**
-     * Maps to
-     * com.google.devtools.build.lib.skyframe.serialization.analysis.proto.TopLevelTargetsMatchStatus.
-     * See {@link LookupTopLevelTargetsResult} for more details.
-     */
-    int matchStatus();
-  }
-
-  @SuppressWarnings("JdkImmutableCollections") // Keep the SkybridgeInterface simple.
   Stats EMPTY_STATS =
-      new Stats() {
-        @Override
-        public long bytesSent() {
-          return 0;
-        }
-
-        @Override
-        public long bytesReceived() {
-          return 0;
-        }
-
-        @Override
-        public long requestsSent() {
-          return 0;
-        }
-
-        @Override
-        public long batches() {
-          return 0;
-        }
-
-        @Override
-        public List<Bucket> latencyMicros() {
-          return List.of();
-        }
-
-        @Override
-        public List<Bucket> batchLatencyMicros() {
-          return List.of();
-        }
-
-        @Override
-        public int matchStatus() {
-          return 0; // TopLevelTargetsMatchStatus.MATCH_STATUS_UNSPECIFIED
-        }
-      };
+      new Stats(
+          0,
+          0,
+          0,
+          0,
+          ImmutableList.of(),
+          ImmutableList.of(),
+          TopLevelTargetsMatchStatus.MATCH_STATUS_UNSPECIFIED);
 
   /** Looks up an entry in the remote analysis cache based on a serialized key. */
-  ListenableFuture<LookupResult> lookup(byte[] key);
+  ListenableFuture<LookupResult> lookup(ByteString key);
 
   /** Returns the usage statistics. */
   Stats getStats();
