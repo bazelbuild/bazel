@@ -66,8 +66,8 @@ expected_modules=(
   rules_robolectric
   rules_shell
   rules_swift
-  stardoc
   swift_argument_parser
+  toml.bzl
   zlib
 )
 
