@@ -596,6 +596,57 @@ public final class LoadingPhaseRunnerTest {
   }
 
   @Test
+  public void testTestSuiteExpansionWithVisibilityCheckAndBuildTestsOnly() throws Exception {
+    tester.addFile(
+        "cc/BUILD",
+        """
+        fake_cc_test(
+            name = "my_test",
+            srcs = ["test.cc"],
+        )
+
+        test_suite(
+            name = "tests",
+            tests = [":my_test"],
+        )
+        """);
+    tester.useLoadingOptions(
+        "--build_tests_only", "--incompatible_check_visibility_of_expanded_test_suites");
+    TargetPatternPhaseValue loadingResult = assertNoErrors(tester.loadTests("//cc:tests"));
+    assertThat(loadingResult.getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//cc:my_test"));
+    assertThat(loadingResult.getExpandedTestSuiteLabels())
+        .containsExactlyElementsIn(getLabels("//cc:tests"));
+  }
+
+  // --build_tests_only always replaces suites by their tests, even with --noexpand_test_suites.
+  @Test
+  public void testTestSuiteNotExpandedWithVisibilityCheckAndBuildTestsOnly() throws Exception {
+    tester.addFile(
+        "cc/BUILD",
+        """
+        fake_cc_test(
+            name = "my_test",
+            srcs = ["test.cc"],
+        )
+
+        test_suite(
+            name = "tests",
+            tests = [":my_test"],
+        )
+        """);
+    tester.useLoadingOptions(
+        "--build_tests_only",
+        "--noexpand_test_suites",
+        "--incompatible_check_visibility_of_expanded_test_suites");
+    TargetPatternPhaseValue loadingResult = assertNoErrors(tester.loadTests("//cc:tests"));
+    assertThat(loadingResult.getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//cc:my_test"));
+    assertThat(loadingResult.getExpandedTestSuiteLabels())
+        .containsExactlyElementsIn(getLabels("//cc:tests"));
+  }
+
+  @Test
   public void testTestSuiteNotExpanded() throws Exception {
     tester.addFile(
         "cc/BUILD",

@@ -176,6 +176,42 @@ function test_test_catches_private_test_in_suite_noskymeld() {
   _test_test_catches_private_test_in_suite "$FUNCNAME" "$NO_SKYMELD"
 }
 
+# --build_tests_only replaces suites by their tests in the target pattern phase,
+# even with --noexpand_test_suites.
+function _test_build_tests_only_catches_private_test_in_suite() {
+  local -r pkg="$1"
+  write_test_and_suite "$pkg" '["//visibility:private"]'
+
+  bazel test "$2" --build_tests_only "//${pkg}/suitepkg:the_suite" &> "$TEST_log" \
+      && fail "bazel test --build_tests_only should have failed due to a visibility error"
+  expect_visibility_error "//${pkg}/suitepkg:the_suite" "//${pkg}/testpkg:the_test"
+
+  bazel test "$2" --build_tests_only --noexpand_test_suites \
+      "//${pkg}/suitepkg:the_suite" &> "$TEST_log" \
+      && fail "bazel test --build_tests_only --noexpand_test_suites should have failed due to a visibility error"
+  expect_visibility_error "//${pkg}/suitepkg:the_suite" "//${pkg}/testpkg:the_test"
+}
+
+function test_build_tests_only_catches_private_test_in_suite_skymeld() {
+  _test_build_tests_only_catches_private_test_in_suite "$FUNCNAME" "$SKYMELD"
+}
+
+function test_build_tests_only_catches_private_test_in_suite_noskymeld() {
+  _test_build_tests_only_catches_private_test_in_suite "$FUNCNAME" "$NO_SKYMELD"
+}
+
+function test_build_tests_only_visible_test_in_suite_succeeds() {
+  local -r pkg="$FUNCNAME"
+  local -r bep="${TEST_TMPDIR}/${pkg}.bep.json"
+  write_test_and_suite "$pkg" "[\"//${pkg}/suitepkg:__pkg__\"]"
+
+  bazel test --build_tests_only --build_event_json_file="${bep}" \
+      "//${pkg}/suitepkg:the_suite" &> "$TEST_log" || fail "bazel test should have succeeded"
+  expect_log "//${pkg}/testpkg:the_test\s\+PASSED"
+  expect_log "Executed 1 out of 1 test"
+  expect_suite_not_reported "//${pkg}/suitepkg:the_suite" "${bep}"
+}
+
 # Baseline: cquery (--noexpand_test_suites) always analyzed the suite.
 function test_cquery_catches_private_test_in_suite() {
   local -r pkg="$FUNCNAME"

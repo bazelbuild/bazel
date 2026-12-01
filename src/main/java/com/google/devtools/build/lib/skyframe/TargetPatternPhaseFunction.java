@@ -131,6 +131,9 @@ final class TargetPatternPhaseFunction implements SkyFunction {
     ImmutableSet<Target> filteredTargets = targets.getFilteredTargets();
     ImmutableSet<Target> testsToRun = null;
     ImmutableSet<Target> testFilteredTargets = ImmutableSet.of();
+    // Suites already expanded by determineTests (regardless of --expand_test_suites) and replaced
+    // in `targets` by their tests, due to --build_tests_only.
+    ImmutableSet<Label> testSuitesReplacedByTests = ImmutableSet.of();
 
     if (testTargets != null) {
       // Parse the targets to get the tests.
@@ -150,6 +153,11 @@ final class TargetPatternPhaseFunction implements SkyFunction {
         allFilteredTargets.addAll(testTargets.getFilteredTargets());
         testFilteredTargets = ImmutableSet.copyOf(allFilteredTargets);
         filteredTargets = ImmutableSet.of();
+        testSuitesReplacedByTests =
+            targets.getTargets().stream()
+                .filter(TargetUtils::isTestSuiteRule)
+                .map(Target::getLabel)
+                .collect(toImmutableSet());
 
         targets =
             ResolvedTargets.<Target>builder()
@@ -228,7 +236,10 @@ final class TargetPatternPhaseFunction implements SkyFunction {
     // checked, as it would be with --noexpand_test_suites.
     ImmutableSet<Label> expandedTestSuiteLabels =
         options.isCheckVisibilityOfExpandedTestSuites()
-            ? testSuiteExpansionsMap.keySet()
+            ? ImmutableSet.<Label>builder()
+                .addAll(testSuiteExpansionsMap.keySet())
+                .addAll(testSuitesReplacedByTests)
+                .build()
             : ImmutableSet.of();
     TargetPatternPhaseValue result =
         new TargetPatternPhaseValue(
