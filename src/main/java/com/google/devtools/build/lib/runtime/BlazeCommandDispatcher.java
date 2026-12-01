@@ -676,8 +676,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
         unstructuredServerCommandLineEvent =
             OriginalUnstructuredCommandLineEvent.REDACTED_UNSTRUCTURED_COMMAND_LINE_EVENT;
       } else {
-        unstructuredServerCommandLineEvent =
-            new OriginalUnstructuredCommandLineEvent(SafeRequestLogging.redactArguments(args));
+        unstructuredServerCommandLineEvent = new OriginalUnstructuredCommandLineEvent(args);
       }
       env.getEventBus().post(unstructuredServerCommandLineEvent);
       env.getEventBus().post(originalCommandLineEvent);

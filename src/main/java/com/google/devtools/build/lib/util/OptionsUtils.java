@@ -42,14 +42,7 @@ public final class OptionsUtils {
       if (result.length() != 0) {
         result.append(' ');
       }
-      if (option.isFullyRedactedInLogs()) {
-        result
-            .append("--")
-            .append(option.getOptionDefinition().getOptionName())
-            .append("=<REDACTED>");
-      } else {
-        result.append(option.getCanonicalFormWithValueEscaper(ShellEscaper::escapeString));
-      }
+      result.append(option.getCanonicalFormWithValueEscaper(ShellEscaper::escapeString));
     }
     return result.toString();
   }
@@ -72,11 +65,7 @@ public final class OptionsUtils {
       if (option.isHidden()) {
         continue;
       }
-      if (option.isFullyRedactedInLogs()) {
-        builder.add("--" + option.getOptionDefinition().getOptionName() + "=<REDACTED>");
-      } else {
-        builder.add(option.getCanonicalForm());
-      }
+      builder.add(option.getCanonicalForm());
     }
     return builder.build();
   }
