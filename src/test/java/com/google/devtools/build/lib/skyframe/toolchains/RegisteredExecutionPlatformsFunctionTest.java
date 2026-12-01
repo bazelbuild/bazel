@@ -229,6 +229,89 @@ public class RegisteredExecutionPlatformsFunctionTest extends ToolchainTestCase 
   }
 
   @Test
+  public void testRegisteredExecutionPlatforms_aliased_duplicatesPreserveOrder() throws Exception {
+    scratch.file(
+        "extra/BUILD",
+        """
+        platform(name = "execution_platform_1")
+
+        platform(name = "execution_platform_2")
+        """);
+    scratch.file(
+        "alias/BUILD",
+        """
+        alias(name = "alias_platform_1a", actual = "//extra:execution_platform_1")
+
+        alias(name = "alias_platform_1b", actual = "//extra:execution_platform_1")
+        """);
+
+    rewriteModuleDotBazel(
+        """
+        register_execution_platforms(
+            "//extra:execution_platform_1",
+            "//extra:execution_platform_2",
+            "//alias:alias_platform_1a",
+            "//alias:alias_platform_1b",
+        )
+        """);
+
+    SkyKey executionPlatformsKey =
+        RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
+    EvaluationResult<RegisteredExecutionPlatformsValue> result =
+        requestExecutionPlatformsFromSkyframe(executionPlatformsKey);
+    assertThatEvaluationResult(result).hasNoError();
+
+    // Verify duplicates resolved through aliases are deduplicated while preserving first-seen
+    // priority order (execution_platform_1 remains before execution_platform_2).
+    assertExecutionPlatformLabels(result.get(executionPlatformsKey))
+        .containsExactly(
+            Label.parseCanonicalUnchecked("//extra:execution_platform_1"),
+            Label.parseCanonicalUnchecked("//extra:execution_platform_2"))
+        .inOrder();
+  }
+
+  @Test
+  public void testRegisteredExecutionPlatforms_aliased_duplicateAliasFirstPreservesOrder()
+      throws Exception {
+    scratch.file(
+        "extra/BUILD",
+        """
+        platform(name = "execution_platform_1")
+
+        platform(name = "execution_platform_2")
+        """);
+    scratch.file(
+        "alias/BUILD",
+        """
+        alias(name = "alias_platform_2a", actual = "//extra:execution_platform_2")
+
+        alias(name = "alias_platform_2b", actual = "//extra:execution_platform_2")
+        """);
+
+    rewriteModuleDotBazel(
+        """
+        register_execution_platforms("//extra:execution_platform_2")
+        """);
+    useConfiguration(
+        "--extra_execution_platforms="
+            + "//alias:alias_platform_2a,//extra:execution_platform_1,//alias:alias_platform_2b");
+
+    SkyKey executionPlatformsKey =
+        RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
+    EvaluationResult<RegisteredExecutionPlatformsValue> result =
+        requestExecutionPlatformsFromSkyframe(executionPlatformsKey);
+    assertThatEvaluationResult(result).hasNoError();
+
+    // Verify that registering an alias first keeps its resolved platform ahead of platforms
+    // registered before later aliases or the underlying target (even in non-alphabetical order).
+    assertExecutionPlatformLabels(result.get(executionPlatformsKey))
+        .containsExactly(
+            Label.parseCanonicalUnchecked("//extra:execution_platform_2"),
+            Label.parseCanonicalUnchecked("//extra:execution_platform_1"))
+        .inOrder();
+  }
+
+  @Test
   public void testRegisteredExecutionPlatforms_targetPattern_mixed() throws Exception {
 
     // Add several targets, some of which are not actually platforms.
