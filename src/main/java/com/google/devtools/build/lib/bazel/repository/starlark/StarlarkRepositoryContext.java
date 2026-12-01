@@ -367,6 +367,7 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
         tpl =
             StringUtilities.replaceAllLiteral(tpl, substitution.getKey(), substitution.getValue());
       }
+      invalidateVerifiedDirectory(p.getPath());
       p.getPath().delete();
       try (OutputStream stream = p.getPath().getOutputStream()) {
         stream.write(tpl.getBytes(ISO_8859_1));
@@ -425,6 +426,8 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
       return path.delete();
     } catch (IOException e) {
       throw new RepositoryFunctionException(e, Transience.TRANSIENT);
+    } finally {
+      invalidateVerifiedDirectories();
     }
   }
 
@@ -493,6 +496,8 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
       throw new RepositoryFunctionException(
           Starlark.errorf("Could not rename %s to %s: %s", srcPath, dstPath, e.getMessage()),
           Transience.PERSISTENT);
+    } finally {
+      invalidateVerifiedDirectories();
     }
   }
 

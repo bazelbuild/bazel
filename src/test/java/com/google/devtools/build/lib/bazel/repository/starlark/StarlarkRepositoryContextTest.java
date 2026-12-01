@@ -1111,4 +1111,52 @@ public final class StarlarkRepositoryContextTest {
         .contains("Cannot write outside of the repository directory");
     testOutputFile(outsideFile, "line one\n");
   }
+
+  @Test
+  public void testVerifiedDirectoryCacheInvalidation() throws Exception {
+    setUpRepo("test");
+    Path outsideDir = scratch.dir("/outside");
+
+    // Populate verifiedRealDirectories for "sub", then delete and replace with an escaping symlink.
+    context.createFile("sub/a", "1", false, true, thread);
+    context.createFile("sub/b", "2", false, true, thread);
+    context.delete("sub", thread);
+    context.symlink(outsideDir.getPathString(), "sub", thread);
+    RepositoryFunctionException deleteEx =
+        assertThrows(
+            RepositoryFunctionException.class,
+            () -> context.createFile("sub/pwn", "payload", false, true, thread));
+    assertThat(deleteEx)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("Cannot write outside of the repository directory");
+
+    // Populate verifiedRealDirectories for "sub2", then rename away and replace with a symlink.
+    context.createFile("sub2/a", "1", false, true, thread);
+    context.createFile("sub2/b", "2", false, true, thread);
+    context.rename("sub2", "sub2_moved", thread);
+    context.symlink(outsideDir.getPathString(), "sub2", thread);
+    RepositoryFunctionException renameEx =
+        assertThrows(
+            RepositoryFunctionException.class,
+            () -> context.createFile("sub2/pwn", "payload", false, true, thread));
+    assertThat(renameEx)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("Cannot write outside of the repository directory");
+
+    // Planting a symlink below an already-cached real directory must still be caught.
+    context.createFile("sub3/a", "1", false, true, thread);
+    context.createFile("sub3/b", "2", false, true, thread);
+    context.symlink(outsideDir.getPathString(), "sub3/evil", thread);
+    RepositoryFunctionException nestedEx =
+        assertThrows(
+            RepositoryFunctionException.class,
+            () -> context.createFile("sub3/evil/pwn", "payload", false, true, thread));
+    assertThat(nestedEx)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("Cannot write outside of the repository directory");
+    assertThat(outsideDir.getRelative("pwn").exists()).isFalse();
+  }
 }
