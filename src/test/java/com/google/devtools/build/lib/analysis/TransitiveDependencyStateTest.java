@@ -153,7 +153,6 @@ public final class TransitiveDependencyStateTest {
         .buildFilename(
             RootedPath.toRootedPath(
                 fakeRoot, fakeRoot.getRelative(id.getPackageFragment().getRelative("BUILD"))))
-        .workspaceName("workspace")
         .repositoryMapping(RepositoryMapping.EMPTY)
         .associatedModuleName("")
         .associatedModuleVersion("")

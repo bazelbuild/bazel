@@ -332,9 +332,10 @@ public abstract class ExecutionOptions extends OptionsBase {
           - `errors` to also print test logs for failed tests,
           - `all` to print summaries and logs for all tests and
           - `streamed` to output logs for all tests in real time (this will force tests to be
-            executed locally one at a time via `--test_strategy=exclusive`, disabling parallel
+            executed one at a time via `--test_strategy=exclusive`, disabling parallel
             execution and sharding. For parallel execution of multiple tests, use `errors` or
-            `all`).
+            `all`). With remote execution, output is streamed while a test runs only if the
+            remote executor supports live output streams.
           """)
   public abstract TestOutputFormat getTestOutput();
 
@@ -483,7 +484,10 @@ public abstract class ExecutionOptions extends OptionsBase {
               + "metadata instead of recomputing the digests from disk every time they are needed. "
               + "Setting this to 0 ensures correctness because not all file changes can be noted "
               + "from file metadata. When not 0, the number indicates the size of the cache as the "
-              + "number of file digests to be cached.")
+              + "number of file digests to be cached. Each cached digest takes roughly 100 bytes "
+              + "of heap. The cache is most effective when it can hold the digests of all files "
+              + "that a build digests, which includes source files and outputs of locally "
+              + "executed actions.")
   public abstract int getCacheSizeForComputedFileDigests();
 
   @Option(

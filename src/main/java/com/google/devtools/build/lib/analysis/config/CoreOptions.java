@@ -584,6 +584,8 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
           - `valgrind --quiet --num-callers=20`
           - `//package:target`
           - `//package:target --options`
+          Using --run_under= resets Bazel to its default behavior when --run_under has not
+          been supplied at all.
           """)
   public abstract RunUnder getRunUnder();
 
@@ -1143,6 +1145,8 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
     result.setActionEnvironment(normalizeEnvVars(getActionEnvironment()));
     result.setHostActionEnvironment(normalizeEnvVars(getHostActionEnvironment()));
     result.setCommandLineFlagAliases(sortEntries(normalizeEntries(getCommandLineFlagAliases())));
+    // Deduplicate without sorting so key order matches ParsedFlagsValue.updateOptionValue().
+    result.setOverridePlatformCpuName(normalizeEntries(getOverridePlatformCpuName()));
 
     return result;
   }

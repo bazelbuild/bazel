@@ -25,8 +25,6 @@ import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.BazelModuleContext;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
@@ -49,7 +47,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public class BzlLoadThreadOwnerTest extends BuildViewTestCase {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   private final ObjectCodecs objectCodecs = new ObjectCodecs();
   private final FingerprintValueService fingerprintValueService =
@@ -252,8 +249,7 @@ public class BzlLoadThreadOwnerTest extends BuildViewTestCase {
         (SkyframeLookupContinuation)
             Futures.getDone(
                 (ListenableFuture<?>)
-                    objectCodecs.deserializeWithSkyframe(
-                        COMPRESSION_SERVICE, fingerprintValueService, serialized));
+                    objectCodecs.deserializeWithSkyframe(fingerprintValueService, serialized));
     ListenableFuture<?> resultFuture =
         continuation.process(
             new EnvironmentForUtilities(

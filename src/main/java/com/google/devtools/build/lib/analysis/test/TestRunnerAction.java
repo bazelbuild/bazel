@@ -48,6 +48,7 @@ import com.google.devtools.build.lib.actions.SpawnExecutedEvent;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.TestExecException;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
+import com.google.devtools.build.lib.analysis.actions.PathMappers;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.RunUnder;
 import com.google.devtools.build.lib.analysis.test.TestActionContext.AttemptGroup;
@@ -58,7 +59,10 @@ import com.google.devtools.build.lib.analysis.test.TestActionContext.TestRunnerS
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions.CancelConcurrentTests;
 import com.google.devtools.build.lib.buildeventstream.TestFileNameConstants;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.server.FailureDetails.Execution.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -109,6 +113,8 @@ public class TestRunnerAction extends AbstractAction
 
   private static final String GUID = "cc41f9d0-47a6-11e7-8726-eb6ce83a8cc8";
   public static final String MNEMONIC = "TestRunner";
+  public static final String TEST_XML_GENERATION_MNEMONIC = "TestXmlGeneration";
+  public static final String TEST_COVERAGE_POST_PROCESSING_MNEMONIC = "TestCoveragePostProcessing";
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
@@ -146,7 +152,6 @@ public class TestRunnerAction extends AbstractAction
   private final TestTargetExecutionSettings executionSettings;
   private final int shardNum;
   private final int runNumber;
-  private final String workspaceName;
 
   /**
    * Cached test result status used to minimize disk accesses. This field is set when test status is
@@ -170,6 +175,7 @@ public class TestRunnerAction extends AbstractAction
   private final CancelConcurrentTests cancelConcurrentTests;
 
   private final boolean splitCoveragePostProcessing;
+  private final boolean incompatibleSeparateTestSpawnMnemonics;
   private final NestedSet<Artifact> lcovMergerFilesToRun;
 
   /**
@@ -217,10 +223,10 @@ public class TestRunnerAction extends AbstractAction
       int shardNum,
       int runNumber,
       BuildConfigurationValue configuration,
-      String workspaceName,
       @Nullable PathFragment shExecutable,
       CancelConcurrentTests cancelConcurrentTests,
       boolean splitCoveragePostProcessing,
+      boolean incompatibleSeparateTestSpawnMnemonics,
       NestedSet<Artifact> lcovMergerFilesToRun,
       @Nullable String unrunnableReason) {
     super(
@@ -274,7 +280,6 @@ public class TestRunnerAction extends AbstractAction
     this.undeclaredOutputsAnnotationsPbPath =
         undeclaredOutputsAnnotationsDir.getChild("ANNOTATIONS.pb");
     this.testInfrastructureFailure = baseDir.getChild("test.infrastructure_failure");
-    this.workspaceName = workspaceName;
 
     this.coverageEnv = coverageEnv;
     this.extraTestEnv = extraTestEnv;
@@ -285,6 +290,7 @@ public class TestRunnerAction extends AbstractAction
             this.extraTestEnv.getInheritedEnv());
     this.cancelConcurrentTests = cancelConcurrentTests;
     this.splitCoveragePostProcessing = splitCoveragePostProcessing;
+    this.incompatibleSeparateTestSpawnMnemonics = incompatibleSeparateTestSpawnMnemonics;
     this.lcovMergerFilesToRun = lcovMergerFilesToRun;
     this.unrunnableReason = unrunnableReason;
 
@@ -366,6 +372,11 @@ public class TestRunnerAction extends AbstractAction
 
   public boolean getSplitCoveragePostProcessing() {
     return splitCoveragePostProcessing;
+  }
+
+  /** Returns whether derived test spawns use mnemonics distinct from TestRunner. */
+  public boolean usesSeparateSpawnMnemonics() {
+    return incompatibleSeparateTestSpawnMnemonics;
   }
 
   public NestedSet<Artifact> getLcovMergerFilesToRun() {
@@ -545,6 +556,13 @@ public class TestRunnerAction extends AbstractAction
     fp.addBoolean(testConfiguration.getZipUndeclaredTestOutputs());
     fp.addStringMap(getExecutionInfo());
     fp.addNullableString(unrunnableReason);
+    PathMappers.addToFingerprint(
+        getMnemonic(),
+        getExecutionInfo(),
+        NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+        actionKeyContext,
+        PathMappers.getOutputPathsMode(configuration),
+        fp);
   }
 
   /**
@@ -748,7 +766,7 @@ public class TestRunnerAction extends AbstractAction
     env.put("TEST_TARGET", Label.print(getOwner().getLabel()));
     env.put("TEST_SIZE", getTestProperties().getSize().toString());
     env.put("TEST_TIMEOUT", Long.toString(getTimeout().toSeconds()));
-    env.put("TEST_WORKSPACE", getRunfilesPrefix());
+    env.put("TEST_WORKSPACE", LabelConstants.MAIN_REPO_DIR_NAME);
     env.put(
         "TEST_BINARY",
         getExecutionSettings()
@@ -1021,11 +1039,6 @@ public class TestRunnerAction extends AbstractAction
     return runNumber;
   }
 
-  /** Returns the workspace name. */
-  public String getRunfilesPrefix() {
-    return workspaceName;
-  }
-
   @Override
   public ActionResult execute(ActionExecutionContext actionExecutionContext)
       throws ActionExecutionException, InterruptedException {
@@ -1135,7 +1148,7 @@ public class TestRunnerAction extends AbstractAction
 
   @Override
   public List<String> getArguments() throws CommandLineExpansionException, InterruptedException {
-    return TestStrategy.expandedArgsFromAction(this);
+    return TestStrategy.expandedArgsFromAction(this, PathMapper.NOOP);
   }
 
   @Override

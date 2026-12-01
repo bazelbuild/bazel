@@ -48,7 +48,8 @@ public final class IgnoredSubdirectories {
   // one because that allows for simpler equality checking and then matchingEntry() doesn't need to
   // allocate new objects.
   private final ImmutableList<String> patterns;
-  private final ImmutableList<String[]> splitPatterns;
+  // Marked transient because Codec omits this derived field when serializing in AUTO_CODEC layout.
+  private final transient ImmutableList<String[]> splitPatterns;
   private final ImmutableSet<PathFragment> traversalExclusions;
 
   public static ObjectCodec<IgnoredSubdirectories> ignoredSubdirectoriesCodec() {
@@ -61,6 +62,11 @@ public final class IgnoredSubdirectories {
     @Override
     public Class<? extends IgnoredSubdirectories> getEncodedClass() {
       return IgnoredSubdirectories.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override

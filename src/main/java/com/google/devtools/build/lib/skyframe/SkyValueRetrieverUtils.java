@@ -19,6 +19,7 @@ import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupSummaryKey;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.skyframe.serialization.DependOnFutureShim.DefaultDependOnFutureShim;
 import com.google.devtools.build.lib.skyframe.serialization.DeserializedSkyValue;
@@ -32,7 +33,7 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Re
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.AnalysisValueWithMtsv;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheUploadClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
@@ -50,7 +51,7 @@ public final class SkyValueRetrieverUtils {
   public static RetrievalResult retrieveRemoteSkyValue(
       SkyKey key,
       Environment env,
-      RemoteAnalysisCacheReaderDepsProvider analysisCachingDeps,
+      SkycacheReaderDepsProvider analysisCachingDeps,
       Supplier<? extends SerializableSkyKeyComputeState> stateSupplier)
       throws InterruptedException {
     if (env.inErrorBubbling()) {
@@ -85,7 +86,7 @@ public final class SkyValueRetrieverUtils {
     RetrievalResult retrievalResult = null;
     RetrievalContext state = env.getState(stateSupplier).getRetrievalContext();
     if (state.isInitialQuery()) {
-      state.setStartTimestampNanos(System.nanoTime());
+      state.setStartTimestampNanos(BlazeClock.nanoTime());
     }
     try {
       retrievalResult =
@@ -122,7 +123,7 @@ public final class SkyValueRetrieverUtils {
       SkyKey key,
       RetrievalResult retrievalResult,
       Environment env,
-      RemoteAnalysisCacheReaderDepsProvider analysisCachingDeps) {
+      SkycacheReaderDepsProvider analysisCachingDeps) {
     if (!(key instanceof ActionLookupKey)
         || !(retrievalResult instanceof RetrievedValue(SkyValue value))) {
       return retrievalResult;
@@ -142,10 +143,7 @@ public final class SkyValueRetrieverUtils {
   }
 
   public static void tryUploadAsync(
-      RemoteAnalysisCacheReaderDepsProvider cachingDeps,
-      SkyKey key,
-      SkyValue value,
-      Environment env)
+      SkycacheReaderDepsProvider cachingDeps, SkyKey key, SkyValue value, Environment env)
       throws InterruptedException {
     if (!cachingDeps.mode().isAsyncUpload()) {
       return;

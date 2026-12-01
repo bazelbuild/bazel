@@ -25,8 +25,6 @@ import static java.util.concurrent.ForkJoinPool.commonPool;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.errorprone.annotations.Keep;
 import com.google.perftools.profiles.ProfileProto;
 import com.google.perftools.profiles.ProfileProto.Line;
@@ -50,7 +48,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class ProfileCollectorTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   @Test
   public void toProto_hasExpectedMetadata() {
@@ -177,7 +174,7 @@ public final class ProfileCollectorTest {
     // Anonymous classes have no canonical name.
     assertThat(anon.getClass().getCanonicalName()).isNull();
 
-    var codec = new DynamicCodec(anon.getClass());
+    var codec = DynamicCodec.create(anon.getClass());
     String text = codec.getLocationText();
     assertThat(text)
         .isEqualTo(anon.getClass().getName() + "(" + DynamicCodec.class.getCanonicalName() + ")");
@@ -295,7 +292,6 @@ public final class ProfileCollectorTest {
                   try {
                     AsyncSerializationTask asyncTask =
                         codecs.serializeMemoizedAsync(
-                            COMPRESSION_SERVICE,
                             fingerprintValueService,
                             subject,
                             profileCollector);

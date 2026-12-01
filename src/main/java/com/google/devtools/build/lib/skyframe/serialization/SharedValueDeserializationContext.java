@@ -19,6 +19,8 @@ import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.skyframe.serialization.FutureHelpers.waitForDeserializationFuture;
 import static com.google.devtools.build.lib.unsafe.UnsafeProvider.unsafe;
 
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
@@ -27,7 +29,7 @@ import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
-import com.google.devtools.build.lib.compress.CompressionService;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeFutures;
 import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec.DeferredValue;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore.MissingFingerprintValueException;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs.DebugContext;
@@ -51,17 +53,13 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
   static SharedValueDeserializationContext createForTesting(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService) {
     return new SharedValueDeserializationContext(
         codecRegistry,
         dependencies,
-        compressionService,
         fingerprintValueService,
         /* skyframeLookupCollector= */ null);
   }
-
-  private final CompressionService compressionService;
 
   private final FingerprintValueService fingerprintValueService;
 
@@ -107,13 +105,11 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
   private SharedValueDeserializationContext(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       @Nullable SkyframeLookupCollector skyframeLookupCollector) {
     this(
         codecRegistry,
         dependencies,
-        compressionService,
         fingerprintValueService,
         skyframeLookupCollector,
         null);
@@ -122,12 +118,10 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
   private SharedValueDeserializationContext(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       @Nullable SkyframeLookupCollector skyframeLookupCollector,
       @Nullable DebugContext debugContext) {
     super(codecRegistry, dependencies);
-    this.compressionService = compressionService;
     this.fingerprintValueService = fingerprintValueService;
     this.skyframeLookupCollector = skyframeLookupCollector;
     this.debugContext = debugContext;
@@ -136,7 +130,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
   static Object deserializeWithSharedValues(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       ByteString bytes)
       throws SerializationException {
@@ -146,7 +139,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
           new SharedValueDeserializationContext(
               codecRegistry,
               dependencies,
-              compressionService,
               fingerprintValueService,
               /* skyframeLookupCollector= */ null));
     } catch (SerializationException e) {
@@ -175,12 +167,11 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
   static Object deserializeWithSkyframe(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       CodedInputStream codedIn)
       throws SerializationException {
     return deserializeWithSkyframe(
-        codecRegistry, dependencies, compressionService, fingerprintValueService, codedIn, null);
+        codecRegistry, dependencies, fingerprintValueService, codedIn, null);
   }
 
   @Nullable
@@ -188,7 +179,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
   static Object deserializeWithSkyframe(
       ObjectCodecRegistry codecRegistry,
       ImmutableClassToInstanceMap<Object> dependencies,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       CodedInputStream codedIn,
       @Nullable DebugContext debugContext)
@@ -202,7 +192,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
         new SharedValueDeserializationContext(
             codecRegistry,
             dependencies,
-            compressionService,
             fingerprintValueService,
             lookupCollector,
             debugContext);
@@ -427,6 +416,10 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
         onFailure(MissingSharedValueBytesException.INSTANCE);
         return;
       }
+      if (bytes.length == 0) {
+        onFailure(new SerializationException("Empty shared value payload"));
+        return;
+      }
       if (ChunkedValueSerialization.isChunked(bytes)) {
         ImmutableList<PackedFingerprint> chunkFps;
         try {
@@ -462,7 +455,12 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
         return;
       }
 
-      deserializeAndComplete(() -> maybeDecompressBytes(bytes));
+      if (bytes[0] == ChunkedValueSerialization.UNCOMPRESSED) {
+        deserializeAndComplete(CodedInputStream.newInstance(bytes, 1, bytes.length - 1));
+        return;
+      }
+
+      decompressAndComplete(new ByteArrayInputStream(bytes, 1, bytes.length - 1));
     }
 
     private void onSuccess(List<byte[]> chunks) {
@@ -472,22 +470,26 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
           return;
         }
       }
-      InputStream seqStream = ChunkedValueSerialization.toSequenceInputStream(chunks);
-      deserializeAndComplete(() -> compressionService.newZstdInputStream(seqStream));
+      decompressAndComplete(ChunkedValueSerialization.toSequenceInputStream(chunks));
     }
 
-    @FunctionalInterface
-    private interface InputStreamSupplier {
-      InputStream get() throws IOException;
+    private void decompressAndComplete(InputStream compressedStream) {
+      try (InputStream inputStream =
+          new ZstdInputStreamNoFinalizer(compressedStream, RecyclingBufferPool.INSTANCE)) {
+        deserializeAndComplete(CodedInputStream.newInstance(inputStream));
+      } catch (IOException | RuntimeException | Error e) {
+        // Error is caught here so getOperation and skyframeLookupCollector fail rather than
+        // leaving waiting threads blocked; callers unwrap and rethrow Error.
+        onFailure(e);
+      }
     }
 
-    private void deserializeAndComplete(InputStreamSupplier streamSupplier) {
+    private void deserializeAndComplete(CodedInputStream codedIn) {
       SharedValueDeserializationContext innerContext;
       DeferredValue<?> deferred;
-      try (InputStream inputStream = streamSupplier.get()) {
+      try {
         innerContext = getFreshContext(childFingerprint);
-        deferred =
-            codec.deserializeDeferred(innerContext, CodedInputStream.newInstance(inputStream));
+        deferred = codec.deserializeDeferred(innerContext, codedIn);
       } catch (SerializationException | IOException | RuntimeException | Error e) {
         // Error is caught here so getOperation and skyframeLookupCollector fail rather than
         // leaving waiting threads blocked; callers unwrap and rethrow Error.
@@ -512,15 +514,19 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
           getOperation.set(result);
           return;
         }
+        // Dispatching completion onto `fingerprintValueService.getExecutor()` prevents deep
+        // synchronous `CombinedFuture` chains on `directExecutor()` from throwing
+        // `StackOverflowError` inside `AbstractFuture.executeListener` and leaving ancestor
+        // futures permanently unresolved.
         getOperation.setFuture(
-            Futures.whenAllSucceed(innerReadStatusFutures)
-                .call(
-                    () -> {
-                      Object result = deferred.call();
-                      setter.set(parent, result);
-                      return result;
-                    },
-                    directExecutor()));
+            SafeFutures.call(
+                Futures.whenAllSucceed(innerReadStatusFutures),
+                () -> {
+                  Object result = deferred.call();
+                  setter.set(parent, result);
+                  return result;
+                },
+                fingerprintValueService.getExecutor()));
       } catch (SerializationException | RuntimeException | Error e) {
         getOperation.setException(e);
       }
@@ -535,15 +541,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
     }
   }
 
-  private InputStream maybeDecompressBytes(byte[] bytes) throws IOException {
-    ByteArrayInputStream byteArrayInputStream =
-        new ByteArrayInputStream(bytes, 1, bytes.length - 1);
-    if (bytes[0] == (byte) 0) {
-      return byteArrayInputStream;
-    }
-    return compressionService.newZstdInputStream(byteArrayInputStream);
-  }
-
   @Override
   public SharedValueDeserializationContext getFreshContext() {
     // This overload is only used for nested set deserialization outside of remote analysis caching
@@ -551,7 +548,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
     return new SharedValueDeserializationContext(
         getRegistry(),
         getDependencies(),
-        compressionService,
         fingerprintValueService,
         skyframeLookupCollector,
         null);
@@ -561,7 +557,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
     return new SharedValueDeserializationContext(
         getRegistry(),
         getDependencies(),
-        compressionService,
         fingerprintValueService,
         skyframeLookupCollector,
         debugContext == null

@@ -80,6 +80,7 @@ public final class JavaCompilationHelper {
   public JavaCompilationHelper(
       RuleContext ruleContext,
       JavaSemantics semantics,
+      Label javaToolchainType,
       ImmutableList<String> javacOpts,
       JavaTargetAttributes.Builder attributes,
       JavaToolchainProvider javaToolchainProvider,
@@ -92,7 +93,7 @@ public final class JavaCompilationHelper {
     this.additionalInputsForDatabinding = additionalInputsForDatabinding;
 
     if (ruleContext.useAutoExecGroups()) {
-      this.execGroup = ruleContext.getAutomaticExecGroup(semantics.getJavaToolchainType());
+      this.execGroup = ruleContext.getAutomaticExecGroup(javaToolchainType);
     } else {
       this.execGroup = DEFAULT_EXEC_GROUP_NAME;
     }

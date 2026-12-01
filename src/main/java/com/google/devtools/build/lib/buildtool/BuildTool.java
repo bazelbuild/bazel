@@ -75,6 +75,7 @@ import com.google.devtools.build.lib.profiler.ProfilePhase;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.query2.aquery.ActionGraphProtoOutputFormatterCallback;
+import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeOptionHandler.SkyframeExecutorTargetLoader;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
@@ -107,11 +108,11 @@ import com.google.devtools.build.lib.skyframe.serialization.SkycacheMetadataPara
 import com.google.devtools.build.lib.skyframe.serialization.analysis.FrontierSerializer;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheFactory;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingDependenciesProvider;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisMetadataWriter;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.SerializationDependenciesProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheCoordinator;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheWriterDepsProvider;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.CrashFailureDetails;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -245,9 +246,9 @@ public class BuildTool {
       buildOptions = runtime.createBuildOptions(request);
     }
 
-    RemoteAnalysisCachingDependenciesProvider analysisCachingDeps = null;
-    RemoteAnalysisCacheReaderDepsProvider analysisCacheReaderDeps = null;
-    SerializationDependenciesProvider serializationDependenciesProvider = null;
+    SkycacheCoordinator skycacheCoordinator = null;
+    SkycacheReaderDepsProvider readerDeps = null;
+    SkycacheWriterDepsProvider writerDeps = null;
     boolean catastrophe = false;
     try {
       try (SilentCloseable c = Profiler.instance().profile("BuildStartingEvent")) {
@@ -381,32 +382,61 @@ public class BuildTool {
               buildOptions,
               request.getUserOptions(),
               projectEvaluationResult.buildOptions());
-      analysisCachingDeps = analysisDeps.deps();
-      analysisCacheReaderDeps = analysisDeps.readerDeps();
-      serializationDependenciesProvider = analysisDeps.serializationDeps();
+      skycacheCoordinator = analysisDeps.skycacheCoordinator();
+      readerDeps = analysisDeps.readerDeps();
+      writerDeps = analysisDeps.writerDeps();
 
-      if (env.withMergedAnalysisAndExecutionSourceOfTruth()) {
-        // a.k.a. Skymeld.
-        buildTargetsWithMergedAnalysisExecution(
-            request,
-            result,
-            targetPatternPhaseValue,
-            buildOptions,
-            analysisCachingDeps,
-            analysisCacheReaderDeps);
-      } else {
-        buildTargetsWithoutMergedAnalysisExecution(
-            request,
-            result,
-            targetPatternPhaseValue,
-            buildOptions,
-            analysisCachingDeps,
-            analysisCacheReaderDeps);
+      String actionExecutionSalt = computeActionExecutionSalt(request);
+      env.getSkyframeExecutor().setSaltAndDeleteActionsIfChanged(actionExecutionSalt);
+
+      BuildFailedException delayedBuildFailedException = null;
+      try {
+        if (env.withMergedAnalysisAndExecutionSourceOfTruth()) {
+          // a.k.a. Skymeld.
+          buildTargetsWithMergedAnalysisExecution(
+              request,
+              result,
+              targetPatternPhaseValue,
+              buildOptions,
+              skycacheCoordinator,
+              readerDeps,
+              actionExecutionSalt);
+        } else {
+          buildTargetsWithoutMergedAnalysisExecution(
+              request,
+              result,
+              targetPatternPhaseValue,
+              buildOptions,
+              skycacheCoordinator,
+              readerDeps,
+              actionExecutionSalt);
+        }
+      } catch (BuildFailedException e) {
+        if (!request.getKeepGoing()
+            || !request.getBuildOptions().getPerformAnalysisPhase()
+            || !readerDeps.mode().serializesValues()) {
+          throw e;
+        }
+        delayedBuildFailedException = e;
       }
 
-      if (analysisCacheReaderDeps.mode().serializesValues()) {
-        Preconditions.checkState(!analysisCachingDeps.bailedOut());
-        serializeValues(serializationDependenciesProvider);
+      if (readerDeps.mode().serializesValues()) {
+        Preconditions.checkState(!skycacheCoordinator.bailedOut());
+        try {
+          serializeValues(writerDeps);
+        } catch (Throwable t) {
+          if (delayedBuildFailedException != null) {
+            if (!delayedBuildFailedException.isErrorAlreadyShown()) {
+              reportExceptionError(delayedBuildFailedException);
+            }
+            t.addSuppressed(delayedBuildFailedException);
+          }
+          throw t;
+        }
+      }
+
+      if (delayedBuildFailedException != null) {
+        throw delayedBuildFailedException;
       }
     } catch (Error | RuntimeException e) {
       // Don't handle the error here. We will do so in stopRequest.
@@ -426,13 +456,13 @@ public class BuildTool {
         env.ensureBuildInfoPosted();
 
         // Log stats and sync state even on failure.
-        if (analysisCachingDeps != null) {
-          if (analysisCacheReaderDeps.mode().isRetrievalEnabled()
-              && (analysisCacheReaderDeps.shouldBailOutOnMissingFingerprint()
-                  || analysisCachingDeps.bailedOut())) {
-            reportOnlyBailOutReason(analysisCacheReaderDeps);
+        if (skycacheCoordinator != null) {
+          if (readerDeps.mode().isRetrievalEnabled()
+              && (readerDeps.shouldBailOutOnMissingFingerprint()
+                  || skycacheCoordinator.bailedOut())) {
+            reportOnlyBailOutReason(readerDeps);
           } else {
-            logAnalysisCachingStats(analysisCacheReaderDeps);
+            logAnalysisCachingStats(readerDeps);
           }
         }
       }
@@ -556,13 +586,33 @@ public class BuildTool {
     }
   }
 
+  private String computeActionExecutionSalt(BuildRequest request)
+      throws AbruptExitException, InterruptedException {
+    String salt = null;
+    BlazeModule saltModule = null;
+    for (BlazeModule module : runtime.getBlazeModules()) {
+      String moduleSalt = module.getActionExecutionSalt(env, request);
+      if (moduleSalt != null) {
+        checkState(
+            salt == null,
+            "Action execution salt already set by %s; cannot also be set by %s",
+            saltModule,
+            module);
+        salt = moduleSalt;
+        saltModule = module;
+      }
+    }
+    return Strings.nullToEmpty(salt);
+  }
+
   private void buildTargetsWithoutMergedAnalysisExecution(
       BuildRequest request,
       BuildResult result,
       TargetPatternPhaseValue targetPatternPhaseValue,
       BuildOptions buildOptions,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDeps,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider readerDeps,
+      String actionExecutionSalt)
       throws BuildFailedException,
           ViewCreationFailedException,
           AbruptExitException,
@@ -572,21 +622,22 @@ public class BuildTool {
           TestExecException,
           ExitException,
           PostExecutionDumpException {
+    if (needsExecutionPhase(request.getBuildOptions())
+        && request.getBuildOptions().getUseActionCache()) {
+      // Load the action cache before analysis so that artifacts can share their exec paths with
+      // it. With Skymeld, ExecutionTool#prepareForExecution already does this before analysis.
+      var _ = ExecutionTool.getOrLoadActionCache(env);
+    }
     AnalysisResult analysisResult =
         AnalysisPhaseRunner.execute(
-            env,
-            request,
-            targetPatternPhaseValue,
-            buildOptions,
-            remoteAnalysisCachingDeps,
-            remoteAnalysisCacheReaderDeps);
+            env, request, targetPatternPhaseValue, buildOptions, skycacheCoordinator, readerDeps);
     ExecutionTool executionTool = null;
     try {
       // We cannot move the executionTool down to the execution phase part since it does set up the
       // symlinks for tools.
       // TODO(twerth): Extract embedded tool setup from execution tool and move object creation to
       // execution phase.
-      executionTool = new ExecutionTool(env, request);
+      executionTool = new ExecutionTool(env, request, actionExecutionSalt);
       if (request.getBuildOptions().getPerformAnalysisPhase()) {
         if (!analysisResult.getExclusiveTests().isEmpty()
             && executionTool.getTestActionContext().forceExclusiveTestsInParallel()) {
@@ -667,8 +718,9 @@ public class BuildTool {
       BuildResult result,
       TargetPatternPhaseValue targetPatternPhaseValue,
       BuildOptions buildOptions,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider readerDeps,
+      String actionExecutionSalt)
       throws InterruptedException,
           AbruptExitException,
           ViewCreationFailedException,
@@ -681,7 +733,7 @@ public class BuildTool {
 
     boolean hasCatastrophe = false;
 
-    ExecutionTool executionTool = new ExecutionTool(env, request);
+    ExecutionTool executionTool = new ExecutionTool(env, request, actionExecutionSalt);
     // This timer measures time from the first execution activity to the last.
     Stopwatch executionTimer = Stopwatch.createUnstarted();
 
@@ -716,8 +768,8 @@ public class BuildTool {
                           .forceExclusiveIfLocalTestsInParallel();
                 }
               },
-              remoteAnalysisCachingDependenciesProvider,
-              remoteAnalysisCacheReaderDeps);
+              skycacheCoordinator,
+              readerDeps);
       buildCompleted = true;
 
       // This value is null when there's no analysis.
@@ -1155,7 +1207,7 @@ public class BuildTool {
     env.getRemoteAnalysisCachingEventListener().recordPeers(servicesSupplier.getPeers());
   }
 
-  private void reportOnlyBailOutReason(RemoteAnalysisCacheReaderDepsProvider readerDeps)
+  private void reportOnlyBailOutReason(SkycacheReaderDepsProvider readerDeps)
       throws InterruptedException {
     RemoteAnalysisCacheClient remoteAnalysisCacheClient = readerDeps.getAnalysisCacheClient();
     if (remoteAnalysisCacheClient == null) {
@@ -1177,7 +1229,7 @@ public class BuildTool {
    *       downloading the frontier Skyframe values during analysis.
    * </ol>
    */
-  private void logAnalysisCachingStats(RemoteAnalysisCacheReaderDepsProvider dependenciesProvider)
+  private void logAnalysisCachingStats(SkycacheReaderDepsProvider dependenciesProvider)
       throws InterruptedException {
     if (!(env.getSkyframeExecutor() instanceof SequencedSkyframeExecutor)) {
       return;
@@ -1201,8 +1253,7 @@ public class BuildTool {
     }
   }
 
-  private void tryWriteSkycacheMetadata(
-      SerializationDependenciesProvider serializationDependenciesProvider)
+  private void tryWriteSkycacheMetadata(SkycacheWriterDepsProvider writerDeps)
       throws InterruptedException {
     String message = "No local crash but the RPC failed in the backend";
     boolean success = false;
@@ -1215,8 +1266,7 @@ public class BuildTool {
       // This is a blocking call. We cannot finish the build until the metadata has been written
       // and at this point there is nothing else to do in the build that could be done in
       // parallel.
-      RemoteAnalysisMetadataWriter metadataWriter =
-          serializationDependenciesProvider.getMetadataWriter();
+      RemoteAnalysisMetadataWriter metadataWriter = writerDeps.getMetadataWriter();
       if (metadataWriter == null) {
         message = "MetadataAnalysisCacheWriterService is unavailable";
       } else {
@@ -1364,17 +1414,17 @@ public class BuildTool {
     }
   }
 
-  private void serializeValues(SerializationDependenciesProvider serializationDependenciesProvider)
+  private void serializeValues(SkycacheWriterDepsProvider writerDeps)
       throws InterruptedException, AbruptExitException {
     if (!(env.getSkyframeExecutor() instanceof SequencedSkyframeExecutor)) {
       return;
     }
 
-    checkState(serializationDependenciesProvider.mode().serializesValues());
+    checkState(writerDeps.mode().serializesValues());
 
-    if (serializationDependenciesProvider.mode().isAsyncUpload()) {
+    if (writerDeps.mode().isAsyncUpload()) {
       try {
-        serializationDependenciesProvider.waitForUploadCompletion();
+        writerDeps.waitForUploadCompletion();
       } catch (ExecutionException e) {
         Throwables.throwIfInstanceOf(e.getCause(), AbruptExitException.class);
         throw new AbruptExitException(
@@ -1386,28 +1436,27 @@ public class BuildTool {
                             .setCode(RemoteAnalysisCaching.Code.UPLOAD_FAILED))
                     .build()));
       }
-      tryWriteSkycacheMetadata(serializationDependenciesProvider);
+      tryWriteSkycacheMetadata(writerDeps);
       return;
     }
 
     try (SilentCloseable closeable = Profiler.instance().profile("serializeAndUploadFrontier")) {
       Optional<FailureDetail> maybeFailureDetail =
           FrontierSerializer.serializeAndUploadFrontier(
-              serializationDependenciesProvider,
+              writerDeps,
               env.getSkyframeExecutor().getEvaluator(),
               env.getVersionGetter(),
               env.getReporter(),
               env.getEventBus(),
-              env.getOptions()
-                  .getOptions(KeepStateAfterBuildOption.class)
-                  .getKeepStateAfterBuild());
+              env.getOptions().getOptions(KeepStateAfterBuildOption.class).getKeepStateAfterBuild(),
+              env.getOptions().getOptions(KeepGoingOption.class).getKeepGoing());
       if (maybeFailureDetail.isPresent()) {
         throw new AbruptExitException(DetailedExitCode.of(maybeFailureDetail.get()));
       }
     }
 
-    if (serializationDependenciesProvider.mode().isSyncUpload()) {
-      tryWriteSkycacheMetadata(serializationDependenciesProvider);
+    if (writerDeps.mode().isSyncUpload()) {
+      tryWriteSkycacheMetadata(writerDeps);
     }
   }
 

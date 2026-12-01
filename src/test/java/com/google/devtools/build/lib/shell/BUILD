@@ -37,7 +37,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/bazel:main",
         "//src/main/java/com/google/devtools/build/lib/runtime:process_wrapper",
         "//src/main/java/com/google/devtools/build/lib/shell",
-        "//src/main/java/com/google/devtools/build/lib/unix:native_posix_files_service_impl",
         "//src/main/java/com/google/devtools/build/lib/unix:unix_file_system",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:os",
@@ -101,7 +100,7 @@ java_test(
         # TODO(laszlocsomor): remove the "no_windows" tag and merge "ShellUtilsWithBashTest" into
         # "ShellUtilsTest" after Bazel has a way to tell the test about the shell interpreter's
         # path, and therefore ShellUtilsWithBashTest can be made to run on Windows.  A possible
-        # approach is to update the sh_toolchain rule in //tools/sh:sh_toolchain.bzl to return a
+        # approach is to update the sh_toolchain rule in @rules_shell//shell/toolchains:sh_toolchain.bzl to return a
         # platform_common.TemplateVariableInfo provider, then add "toolchains" attribute to the
         # java_test, and pass the shell's path from a Make Variable using the "args" attribute.
         "no_windows",
@@ -156,6 +155,20 @@ java_test(
         "//src/main/protobuf:execution_statistics_java_proto",
         "//src/test/java/com/google/devtools/build/lib/testutil",
         "//src/test/java/com/google/devtools/build/lib/testutil:TestUtils",
+        "//third_party:junit4",
+        "//third_party:truth",
+    ],
+)
+
+java_test(
+    name = "FutureCommandResultTest",
+    srcs = ["FutureCommandResultTest.java"],
+    tags = [
+        "shell",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/shell",
+        "//third_party:guava",
         "//third_party:junit4",
         "//third_party:truth",
     ],
@@ -267,7 +280,6 @@ java_test(
         "//src/main/java/com/google/devtools/build/lib/runtime:process_wrapper",
         "//src/main/java/com/google/devtools/build/lib/sandbox:linux_sandbox_command_line_builder",
         "//src/main/java/com/google/devtools/build/lib/shell",
-        "//src/main/java/com/google/devtools/build/lib/unix:native_posix_files_service_impl",
         "//src/main/java/com/google/devtools/build/lib/unix:unix_file_system",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:os",
@@ -298,6 +310,19 @@ java_test(
         "//src/main/java/com/google/devtools/build/lib/shell",
         "//src/main/java/com/google/devtools/build/lib/util:os",
         "//third_party:guava",
+        "//third_party:junit4",
+        "//third_party:truth",
+    ],
+)
+
+java_test(
+    name = "WindowsSubprocessFactoryTest",
+    srcs = ["WindowsSubprocessFactoryTest.java"],
+    tags = [
+        "shell",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/shell:windows_subprocess_factory",
         "//third_party:junit4",
         "//third_party:truth",
     ],

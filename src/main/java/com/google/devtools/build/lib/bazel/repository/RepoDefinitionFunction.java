@@ -45,7 +45,6 @@ import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.util.Map;
-import java.util.Map.Entry;
 import java.util.Optional;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Starlark;
@@ -142,10 +141,7 @@ public final class RepoDefinitionFunction implements SkyFunction {
 
     // Step 4: look for the repo from module extension evaluation results.
     Optional<ModuleExtensionId> extensionId =
-        bazelDepGraphValue.getExtensionUniqueNames().entrySet().stream()
-            .filter(e -> repositoryName.getName().startsWith(e.getValue() + "+"))
-            .map(Entry::getKey)
-            .findFirst();
+        bazelDepGraphValue.getModuleExtensionForRepo(repositoryName);
 
     if (extensionId.isEmpty()) {
       return RepoDefinitionValue.NOT_FOUND;
@@ -265,9 +261,14 @@ public final class RepoDefinitionFunction implements SkyFunction {
               new LabelConverter(PackageIdentifier.EMPTY_PACKAGE_ID, basicMainRepoMapping),
               env.getListener(),
               "to the root module");
+      // Share the attributes with the repo spec, which is retained anyway, if type checking didn't
+      // change them.
+      var attributes =
+          typeCheckedRepoSpec.attributes().equals(repoSpec.attributes())
+              ? repoSpec.attributes()
+              : typeCheckedRepoSpec.attributes();
       var repoDefinition =
-          new RepoDefinition(
-              repoRule, typeCheckedRepoSpec.attributes(), repositoryName.getName(), originalName);
+          new RepoDefinition(repoRule, attributes, repositoryName.getName(), originalName);
       return new RepoDefinitionValue.Found(repoDefinition);
     } catch (ExternalDepsException e) {
       throw new RepoDefinitionFunctionException(e, Transience.PERSISTENT);

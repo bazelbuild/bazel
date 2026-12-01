@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.runtime;
 
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -68,10 +69,9 @@ import com.google.devtools.build.lib.profiler.LocalResourceUsageCollectors;
 import com.google.devtools.build.lib.profiler.MemoryProfiler;
 import com.google.devtools.build.lib.profiler.ProfilePhase;
 import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.Profiler.Format;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
-import com.google.devtools.build.lib.profiler.SystemNetworkStatsService;
-import com.google.devtools.build.lib.profiler.TraceProfilerService.Format;
 import com.google.devtools.build.lib.query2.QueryEnvironmentFactory;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.QueryFunction;
 import com.google.devtools.build.lib.query2.query.output.OutputFormatter;
@@ -89,7 +89,7 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Filesystem;
 import com.google.devtools.build.lib.server.FailureDetails.JniLinking;
 import com.google.devtools.build.lib.server.GcAndInternerShrinkingIdleTask;
-import com.google.devtools.build.lib.server.GrpcCommandServerService;
+import com.google.devtools.build.lib.server.GrpcCommandServer;
 import com.google.devtools.build.lib.server.IdleTask;
 import com.google.devtools.build.lib.server.InstallBaseGarbageCollectorIdleTask;
 import com.google.devtools.build.lib.server.PidFileWatcher;
@@ -452,7 +452,8 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
           if (!profilerTask.isVfs()
               // CRITICAL_PATH corresponds to writing the file.
               && profilerTask != ProfilerTask.CRITICAL_PATH
-              && profilerTask != ProfilerTask.SKYFUNCTION) {
+              && profilerTask != ProfilerTask.SKYFUNCTION
+              && profilerTask != ProfilerTask.REPO_CONTENTS_CACHE) {
             profiledTasksBuilder.add(profilerTask);
           }
         }
@@ -490,8 +491,7 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
                     ? env.getSkyframeExecutor().getEvaluator().getInMemoryGraph()
                     : null,
                 workerProcessMetricsCollector,
-                env.getLocalResourceManager(),
-                getBlazeService(SystemNetworkStatsService.class));
+                env.getLocalResourceManager());
 
         localResourceUsageCollectors.addCollectors(
             /* collectWorkerDataInProfiler= */ commandOptions.getCollectWorkerDataInProfiler(),
@@ -1219,7 +1219,9 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
               delayedJniLinkingError,
               /* abruptShutdownHandler= */ null);
       startupOptions = runtime.startupOptionsProvider.getOptions(BlazeServerStartupOptions.class);
-      policy = InvocationPolicyParser.parsePolicy(startupOptions.getInvocationPolicy());
+      policy =
+          InvocationPolicyParser.parsePolicy(
+              StringEncoding.internalToUnicode(startupOptions.getInvocationPolicy()));
     } catch (OptionsParsingException e) {
       OutErr.SYSTEM_OUT_ERR.printErrLn(e.getMessage());
       return ExitCode.COMMAND_LINE_ERROR.getNumericExitCode();
@@ -1353,15 +1355,12 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
         shutdownHooks.runLastAtExit(runtime::deleteOutputBase);
       }
 
-      GrpcCommandServerService grpcCommandServerService =
-          Preconditions.checkNotNull(runtime.getBlazeService(GrpcCommandServerService.class));
-
       BlazeCommandDispatcher dispatcher = new BlazeCommandDispatcher(runtime, serverPid);
       BlazeServerStartupOptions startupOptions =
           runtime.startupOptionsProvider.getOptions(BlazeServerStartupOptions.class);
       CommandServer commandServer =
           CommandServer.create(
-              grpcCommandServerService.getGrpcCommandServer(),
+              new GrpcCommandServer(),
               dispatcher,
               shutdownHooks,
               pidFileWatcher,
@@ -2184,7 +2183,14 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       if (daemonizeExists) {
         try {
           AsyncDirectoryCleaner.spawnDaemonizedDeletion(
-              daemonize, tempPath.getParentDirectory(), tempPath.getBaseName(), System.getenv());
+              daemonize,
+              tempPath.getParentDirectory(),
+              tempPath.getBaseName(),
+              System.getenv().entrySet().stream()
+                  .collect(
+                      toImmutableMap(
+                          e -> StringEncoding.platformToInternal(e.getKey()),
+                          e -> StringEncoding.platformToInternal(e.getValue()))));
           return;
         } catch (CommandException e) {
           logger.atWarning().withCause(e).log(

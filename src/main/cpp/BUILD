@@ -50,22 +50,24 @@ cc_library(
         ],
         # System libraries needed on Windows:
         #   advapi32: GetUserNameW
+        #   ntdll, synchronization: Rust libstd (passed directly rather than via
+        #       -DEFAULTLIB: because rules_rs v0.2.4 omits them from msvc
+        #       stdlib_linkflags and MSVC link.exe needs explicit .lib inputs)
         #   ole32:    CoTaskMemFree
         #   shell32:  SHGetKnownFolderPath
-        #   uuid:     FOLDERID_Profile (MinGW only, MSVC defines it inline)
         #   ws2_32:   grpc
         "//src/conditions:windows_msvc_like": [
             "-DEFAULTLIB:advapi32.lib",
             "-DEFAULTLIB:ole32.lib",
             "-DEFAULTLIB:shell32.lib",
             "-DEFAULTLIB:ws2_32.lib",
+            "ntdll.lib",
+            "synchronization.lib",
         ],
-        "//src/conditions:windows_gcc_like": [
-            "-ladvapi32",
-            "-lole32",
-            "-lshell32",
-            "-luuid",
-            "-lws2_32",
+        "//src/conditions:linux": [
+            "-ldl",
+            "-lpthread",
+            "-lrt",
         ],
         "//conditions:default": [
             "-lrt",
@@ -77,12 +79,13 @@ cc_library(
         "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
         "//src/main/cpp/util:md5",
-        "//src/main/cpp/util:numbers",
         "//src/main/cpp/util:port",
         "//src/main/cpp/util:strings",
+        "//src/rust/util:util_ffi",
         "@abseil-cpp//absl/base:log_severity",
         "@abseil-cpp//absl/log:globals",
         "@abseil-cpp//absl/log:initialize",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/time",
     ] + select({
         "//src/conditions:windows": [
@@ -103,6 +106,7 @@ cc_library(
     ],
     deps = [
         ":blaze_util",
+        ":startup_options",
         "//src/main/cpp/util:blaze_exit_code",
         "//src/main/cpp/util:errors",
         "//src/main/cpp/util:filesystem",
@@ -142,9 +146,10 @@ cc_library(
         "//src/main/cpp/util:errors",
         "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
-        "//src/main/cpp/util:numbers",
         "//src/main/cpp/util:port",
         "//src/main/cpp/util:strings",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
         "@abseil-cpp//absl/time",
     ],
 )
@@ -177,20 +182,6 @@ cc_binary(
             "-lrt",
             "-ldl",
         ],
-    }) + select({
-        # MinGW requires -municode when using wmain.
-        "//src/conditions:windows_gcc_like": [
-            "-municode",
-            # grpc only passes -defaultlib:ws2_32.lib and abseil only detects
-            # MinGW GCC, not clang, so their system library dependencies are
-            # missing.
-            # TODO: Remove once https://github.com/grpc/grpc/pull/43483 and
-            # https://github.com/abseil/abseil-cpp/pull/2172 are available in
-            # the versions of grpc and abseil used by Bazel.
-            "-lbcrypt",
-            "-lws2_32",
-        ],
-        "//conditions:default": [],
     }),
     visibility = ["//src:__pkg__"],
     deps = [
@@ -208,12 +199,12 @@ cc_binary(
         "//src/main/cpp/util:errors",
         "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
-        "//src/main/cpp/util:numbers",
         "//src/main/cpp/util:port",
         "//src/main/cpp/util:strings",
         "//src/main/protobuf:command_server_cc_grpc",
         "//src/main/protobuf:command_server_cc_proto",
         "//third_party/ijar:zip",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/time",
     ] + select({
         "//src/conditions:windows": [":resources"],
@@ -262,15 +253,17 @@ cc_library(
     deps = [
         ":blaze_util",
         ":rc_file",
-        ":sem_ver",
         ":startup_options",
         ":workspace_layout",
         "//src/main/cpp/util:blaze_exit_code",
         "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
-        "//src/main/cpp/util:strings",
         "@abseil-cpp//absl/strings",
-    ],
+        "@abseil-cpp//absl/strings:str_format",
+    ] + select({
+        "//src/conditions:windows": ["//src/main/cpp/util:strings"],
+        "//conditions:default": [],
+    }),
 )
 
 genrule(
@@ -305,8 +298,9 @@ cc_library(
         "//src/main/cpp/util:errors",
         "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
-        "//src/main/cpp/util:numbers",
         "//src/main/cpp/util:strings",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/time",
     ],
 )

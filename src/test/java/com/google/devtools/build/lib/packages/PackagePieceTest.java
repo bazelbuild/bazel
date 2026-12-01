@@ -234,7 +234,6 @@ def fail_impl(name, visibility, **kwargs):
             /* filename= */ RootedPath.toRootedPath(
                 Root.fromPath(fileSystem.getPath("/irrelevantRoot")),
                 PathFragment.create(name + "/BUILD")),
-            "workspace",
             /* associatedModuleName= */ "",
             /* associatedModuleVersion= */ "",
             /* noImplicitFileExport= */ true,

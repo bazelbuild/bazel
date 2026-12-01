@@ -26,12 +26,13 @@ import static com.google.protobuf.ExtensionRegistry.getEmptyRegistry;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import com.google.common.base.Function;
 import com.google.common.base.Functions;
 import com.google.common.util.concurrent.AsyncFunction;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.QuiescingFuture;
 import com.google.devtools.build.lib.concurrent.SettableFutureKeyedValue;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
@@ -93,7 +94,6 @@ final class FileDependencyDeserializer {
   static final FileDependencies ROOT_FILE = FileDependencies.builder("").build();
 
   private final SafeExecutor executor;
-  private final CompressionService compressionService;
   private final Fingerprinter fingerprinter;
 
   /**
@@ -151,10 +151,8 @@ final class FileDependencyDeserializer {
               FutureNestedDependencies.class,
               FileDependencyDeserializer.this::populateFutureNestedDependencies);
 
-  FileDependencyDeserializer(
-      SafeExecutor executor, CompressionService compressionService, Fingerprinter fingerprinter) {
+  FileDependencyDeserializer(SafeExecutor executor, Fingerprinter fingerprinter) {
     this.executor = executor;
-    this.compressionService = compressionService;
     this.fingerprinter = fingerprinter;
   }
 
@@ -599,81 +597,80 @@ final class FileDependencyDeserializer {
       }
 
       try {
-        boolean usesZstdCompression = MagicBytes.hasMagicBytes(bytes);
-        InputStream inputStream;
-        if (usesZstdCompression) {
+        if (MagicBytes.hasMagicBytes(bytes)) {
           ByteArrayInputStream byteArrayInputStream =
               new ByteArrayInputStream(bytes, 2, bytes.length - 2);
-          inputStream = compressionService.newZstdInputStream(byteArrayInputStream);
-        } else {
-          inputStream = new ByteArrayInputStream(bytes);
+          try (InputStream zstdStream =
+              new ZstdInputStreamNoFinalizer(byteArrayInputStream, RecyclingBufferPool.INSTANCE)) {
+            return parseNestedNode(CodedInputStream.newInstance(zstdStream));
+          }
         }
-        try (inputStream) {
-          CodedInputStream codedIn = CodedInputStream.newInstance(inputStream);
-          int nestedCount = codedIn.readInt32();
-          int fileCount = codedIn.readInt32();
-          int listingCount = codedIn.readInt32();
-          int sourceCount = codedIn.readInt32();
-
-          var elements = new FileSystemDependencies[nestedCount + fileCount + listingCount];
-          var sources =
-              sourceCount > 0
-                  ? new FileDependencies[sourceCount]
-                  : NestedDependencies.EMPTY_SOURCES;
-          var countdown = new PendingElementCountdown(this.key, elements, sources);
-
-          for (int i = 0; i < nestedCount; i++) {
-            var key = PackedFingerprint.readFrom(codedIn);
-            switch (getNestedDependencies(key, store)) {
-              case NestedDependencies dependencies -> elements[i] = dependencies;
-              case FutureNestedDependencies future -> {
-                countdown.registerPendingElement();
-                executor.addCallback(future, new WaitingForElement(i, countdown));
-              }
-            }
-          }
-
-          int nestedAndFileCount = nestedCount + fileCount;
-          for (int i = nestedCount; i < nestedAndFileCount; i++) {
-            String key = codedIn.readString();
-            switch (getFileDependencies(key, store)) {
-              case FileDependencies dependencies -> elements[i] = dependencies;
-              case FutureFileDependencies future -> {
-                countdown.registerPendingElement();
-                executor.addCallback(future, new WaitingForElement(i, countdown));
-              }
-            }
-          }
-
-          int total = nestedAndFileCount + listingCount;
-          for (int i = nestedAndFileCount; i < total; i++) {
-            String key = codedIn.readString();
-            switch (getListingDependencies(key, store)) {
-              case ListingDependencies dependencies -> elements[i] = dependencies;
-              case FutureListingDependencies future -> {
-                countdown.registerPendingElement();
-                executor.addCallback(future, new WaitingForElement(i, countdown));
-              }
-            }
-          }
-
-          for (int i = 0; i < sourceCount; i++) {
-            String key = codedIn.readString();
-            switch (getFileDependencies(key, store)) {
-              case FileDependencies dependencies -> sources[i] = dependencies;
-              case FutureFileDependencies future -> {
-                countdown.registerPendingElement();
-                executor.addCallback(future, new WaitingForSource(i, countdown));
-              }
-            }
-          }
-          countdown.finishRegistration();
-          return countdown;
-        }
+        return parseNestedNode(CodedInputStream.newInstance(bytes));
       } catch (IOException e) {
         return immediateFailedFuture(
             new SerializationException("Error deserializing nested node", e));
       }
+    }
+
+    private ListenableFuture<NestedDependencies> parseNestedNode(CodedInputStream codedIn)
+        throws IOException {
+      int nestedCount = codedIn.readInt32();
+      int fileCount = codedIn.readInt32();
+      int listingCount = codedIn.readInt32();
+      int sourceCount = codedIn.readInt32();
+
+      var elements = new FileSystemDependencies[nestedCount + fileCount + listingCount];
+      var sources =
+          sourceCount > 0 ? new FileDependencies[sourceCount] : NestedDependencies.EMPTY_SOURCES;
+      var countdown = new PendingElementCountdown(this.key, elements, sources);
+
+      for (int i = 0; i < nestedCount; i++) {
+        var key = PackedFingerprint.readFrom(codedIn);
+        switch (getNestedDependencies(key, store)) {
+          case NestedDependencies dependencies -> elements[i] = dependencies;
+          case FutureNestedDependencies future -> {
+            countdown.registerPendingElement();
+            executor.addCallback(future, new WaitingForElement(i, countdown));
+          }
+        }
+      }
+
+      int nestedAndFileCount = nestedCount + fileCount;
+      for (int i = nestedCount; i < nestedAndFileCount; i++) {
+        String key = codedIn.readString();
+        switch (getFileDependencies(key, store)) {
+          case FileDependencies dependencies -> elements[i] = dependencies;
+          case FutureFileDependencies future -> {
+            countdown.registerPendingElement();
+            executor.addCallback(future, new WaitingForElement(i, countdown));
+          }
+        }
+      }
+
+      int total = nestedAndFileCount + listingCount;
+      for (int i = nestedAndFileCount; i < total; i++) {
+        String key = codedIn.readString();
+        switch (getListingDependencies(key, store)) {
+          case ListingDependencies dependencies -> elements[i] = dependencies;
+          case FutureListingDependencies future -> {
+            countdown.registerPendingElement();
+            executor.addCallback(future, new WaitingForElement(i, countdown));
+          }
+        }
+      }
+
+      for (int i = 0; i < sourceCount; i++) {
+        String key = codedIn.readString();
+        switch (getFileDependencies(key, store)) {
+          case FileDependencies dependencies -> sources[i] = dependencies;
+          case FutureFileDependencies future -> {
+            countdown.registerPendingElement();
+            executor.addCallback(future, new WaitingForSource(i, countdown));
+          }
+        }
+      }
+      countdown.finishRegistration();
+      return countdown;
     }
   }
 
