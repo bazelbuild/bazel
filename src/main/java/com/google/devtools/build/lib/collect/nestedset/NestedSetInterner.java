@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.collect.nestedset;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -35,9 +36,7 @@ import net.starlark.java.eval.StarlarkValue;
  * evictions (b/544770151). Interning only the backing arrays achieves most of the memory savings
  * while maintaining deterministic instance identity.
  *
- * <p>Unowned sets whose elements are {@link NestedSetsShouldBeInternedByEquality} but not {@link
- * StarlarkValue}s are never wrapped in a {@link Depset} and only compared by Java code, so they are
- * interned as a whole, including singletons.
+ * <p>{@link #internUnowned} interns whole sets for callers that never wrap them in a {@link Depset}.
  */
 public final class NestedSetInterner {
   // Values are canonical children arrays or, for sets interned as a whole, canonical sets.
@@ -154,22 +153,23 @@ public final class NestedSetInterner {
     if (!enabled()) {
       return children;
     }
-    NestedSetInterner interner = getInterner(getElementClass(children));
+    NestedSetInterner interner = getInterner(children);
     if (interner == null) {
       return children;
     }
     return interner.internImpl(children);
   }
 
-  /** Interns a new unowned {@link NestedSet} if Starlark can't observe its identity. */
-  static <E> NestedSet<E> intern(NestedSet<E> set) {
-    if (!enabled()) {
-      return set;
-    }
-    Class<?> elementClass = getElementClass(set.children);
-    if (elementClass == null
-        || !NestedSetsShouldBeInternedByEquality.class.isAssignableFrom(elementClass)
-        || StarlarkValue.class.isAssignableFrom(elementClass)) {
+  /**
+   * Returns a canonical set with the same order and children as the given unowned set.
+   *
+   * <p>Only use this for sets that are never wrapped in a {@link Depset}, since Starlark compares
+   * depsets by the identity of their sets.
+   */
+  public static <E extends NestedSetsShouldBeInternedByEquality> NestedSet<E> internUnowned(
+      NestedSet<E> set) {
+    checkArgument(set.getOwner() == null, "Owned sets can't be interned");
+    if (!enabled() || set.isEmpty()) {
       return set;
     }
     return equalityInterner.internImpl(set);
@@ -180,23 +180,21 @@ public final class NestedSetInterner {
     equalityInterner.clearImpl();
   }
 
-  /** Returns the class of a representative element, or null if the set is empty. */
   @Nullable
-  private static Class<?> getElementClass(Object children) {
-    while (children instanceof Object[] array) {
-      if (array.length == 0) {
-        return null;
-      }
-      children = array[0];
+  private static NestedSetInterner getInterner(Object[] array) {
+    // Pick the interner, if any, to use based on a representative element of the nested set.
+    while (array.length > 0 && array[0] instanceof Object[]) {
+      array = (Object[]) array[0];
     }
-    return children.getClass();
+    if (array.length == 0) {
+      // Should never happen in practice via calls from NestedSet.create().
+      return null;
+    }
+    return getInterner(array[0].getClass());
   }
 
   @Nullable
-  private static NestedSetInterner getInterner(@Nullable Class<?> elementClass) {
-    if (elementClass == null) {
-      return null;
-    }
+  private static NestedSetInterner getInterner(Class<?> elementClass) {
     if (String.class.isAssignableFrom(elementClass)
         || NestedSetsShouldBeInternedByEquality.class.isAssignableFrom(elementClass)) {
       return equalityInterner;
