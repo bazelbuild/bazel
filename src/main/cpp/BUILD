@@ -55,7 +55,6 @@ cc_library(
         #       stdlib_linkflags and MSVC link.exe needs explicit .lib inputs)
         #   ole32:    CoTaskMemFree
         #   shell32:  SHGetKnownFolderPath
-        #   uuid:     FOLDERID_Profile (MinGW only, MSVC defines it inline)
         #   ws2_32:   grpc
         "//src/conditions:windows_msvc_like": [
             "-DEFAULTLIB:advapi32.lib",
@@ -64,13 +63,6 @@ cc_library(
             "-DEFAULTLIB:ws2_32.lib",
             "ntdll.lib",
             "synchronization.lib",
-        ],
-        "//src/conditions:windows_gcc_like": [
-            "-ladvapi32",
-            "-lole32",
-            "-lshell32",
-            "-luuid",
-            "-lws2_32",
         ],
         "//src/conditions:linux": [
             "-ldl",
@@ -190,20 +182,6 @@ cc_binary(
             "-lrt",
             "-ldl",
         ],
-    }) + select({
-        # MinGW requires -municode when using wmain.
-        "//src/conditions:windows_gcc_like": [
-            "-municode",
-            # grpc only passes -defaultlib:ws2_32.lib and abseil only detects
-            # MinGW GCC, not clang, so their system library dependencies are
-            # missing.
-            # TODO: Remove once https://github.com/grpc/grpc/pull/43483 and
-            # https://github.com/abseil/abseil-cpp/pull/2172 are available in
-            # the versions of grpc and abseil used by Bazel.
-            "-lbcrypt",
-            "-lws2_32",
-        ],
-        "//conditions:default": [],
     }),
     visibility = ["//src:__pkg__"],
     deps = [
