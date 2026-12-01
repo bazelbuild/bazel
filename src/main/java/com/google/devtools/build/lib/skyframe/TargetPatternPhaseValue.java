@@ -98,6 +98,8 @@ public final class TargetPatternPhaseValue implements SkyValue {
    * Returns the labels of test_suite targets that were expanded away (replaced by their constituent
    * tests) during the target pattern phase. These suites need to be analyzed separately to enforce
    * visibility checking on their {@code tests} attribute references.
+   *
+   * <p>Always empty unless {@code --incompatible_check_visibility_of_expanded_test_suites} is set.
    */
   public ImmutableSet<Label> getExpandedTestSuiteLabels() {
     return expandedTestSuiteLabels;
@@ -137,7 +139,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
     return Objects.equals(this.targetLabels, that.targetLabels)
         && Objects.equals(this.testsToRunLabels, that.testsToRunLabels)
         && this.nonExpandedLabels.equals(that.nonExpandedLabels)
-        && Objects.equals(this.expandedTestSuiteLabels, that.expandedTestSuiteLabels)
+        && this.expandedTestSuiteLabels.equals(that.expandedTestSuiteLabels)
         && this.hasError == that.hasError
         && this.hasPostExpansionError == that.hasPostExpansionError;
   }
@@ -164,6 +166,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
       ImmutableList<String> buildTargetFilter,
       boolean buildManualTests,
       boolean expandTestSuites,
+      boolean checkVisibilityOfExpandedTestSuites,
       @Nullable TestFilter testFilter,
       boolean keepGoing) {
     return new TargetPatternPhaseKey(
@@ -175,6 +178,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
         buildTargetFilter,
         buildManualTests,
         expandTestSuites,
+        checkVisibilityOfExpandedTestSuites,
         testFilter,
         keepGoing);
   }
@@ -198,6 +202,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
         ImmutableList.of(),
         false,
         false,
+        false,
         null,
         keepGoing);
   }
@@ -214,6 +219,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
     private final ImmutableList<String> buildTargetFilter;
     private final boolean buildManualTests;
     private final boolean expandTestSuites;
+    private final boolean checkVisibilityOfExpandedTestSuites;
     @Nullable private final TestFilter testFilter;
     private final boolean keepGoing;
 
@@ -226,6 +232,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
         ImmutableList<String> buildTargetFilter,
         boolean buildManualTests,
         boolean expandTestSuites,
+        boolean checkVisibilityOfExpandedTestSuites,
         @Nullable TestFilter testFilter,
         boolean keepGoing) {
       this.targetPatterns = Preconditions.checkNotNull(targetPatterns);
@@ -236,6 +243,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
       this.buildTargetFilter = Preconditions.checkNotNull(buildTargetFilter);
       this.buildManualTests = buildManualTests;
       this.expandTestSuites = expandTestSuites;
+      this.checkVisibilityOfExpandedTestSuites = checkVisibilityOfExpandedTestSuites;
       this.testFilter = testFilter;
       this.keepGoing = keepGoing;
       if (buildTestsOnly || determineTests) {
@@ -284,6 +292,10 @@ public final class TargetPatternPhaseValue implements SkyValue {
       return expandTestSuites;
     }
 
+    public boolean isCheckVisibilityOfExpandedTestSuites() {
+      return checkVisibilityOfExpandedTestSuites;
+    }
+
     public boolean isKeepGoing() {
       return keepGoing;
     }
@@ -299,6 +311,8 @@ public final class TargetPatternPhaseValue implements SkyValue {
       result.append(buildTestsOnly ? " BUILD_TESTS_ONLY" : "");
       result.append(determineTests ? " DETERMINE_TESTS" : "");
       result.append(expandTestSuites ? " EXPAND_TEST_SUITES" : "");
+      result.append(
+          checkVisibilityOfExpandedTestSuites ? " CHECK_VISIBILITY_OF_EXPANDED_TEST_SUITES" : "");
       result.append(testFilter != null ? " " + testFilter : "");
       result.append(keepGoing ? " KEEP_GOING" : "");
       return result.toString();
@@ -314,6 +328,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
           determineTests,
           buildManualTests,
           expandTestSuites,
+          checkVisibilityOfExpandedTestSuites,
           testFilter,
           keepGoing);
     }
@@ -334,6 +349,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
           && other.buildTargetFilter.equals(buildTargetFilter)
           && other.buildManualTests == buildManualTests
           && other.expandTestSuites == expandTestSuites
+          && other.checkVisibilityOfExpandedTestSuites == checkVisibilityOfExpandedTestSuites
           && Objects.equals(other.testFilter, testFilter)
           && other.keepGoing == keepGoing;
     }

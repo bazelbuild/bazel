@@ -3364,6 +3364,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             ImmutableList.copyOf(options.getBuildTagFilterList()),
             options.getBuildManualTests(),
             options.getExpandTestSuites(),
+            options.getCheckVisibilityOfExpandedTestSuites(),
             TestFilter.forOptions(options),
             keepGoing);
     return getTargetPatternPhaseValue(eventHandler, targetPatterns, threadCount, keepGoing, key);

@@ -23,8 +23,9 @@
 # never analyzed, so the visibility of its `tests` attribute references was
 # never checked, unlike with cquery (which sets --noexpand_test_suites).
 #
-# Expanded test suites are now analyzed too, but they must neither be built nor
-# show up as top-level targets (build summary, BEP, ...).
+# With --incompatible_check_visibility_of_expanded_test_suites, expanded test
+# suites are analyzed too, but they must neither be built nor show up as
+# top-level targets (build summary, BEP, ...).
 
 # --- begin runfiles.bash initialization ---
 set -euo pipefail
@@ -55,6 +56,10 @@ source "$(rlocation "io_bazel/src/test/shell/integration_test_setup.sh")" \
 # merged analysis/execution (Skymeld), so most scenarios run in both modes.
 readonly SKYMELD="--experimental_merged_skyframe_analysis_execution"
 readonly NO_SKYMELD="--noexperimental_merged_skyframe_analysis_execution"
+
+readonly CHECK_FLAG="incompatible_check_visibility_of_expanded_test_suites"
+# Enabled for all tests; tests of the legacy behavior pass --no${CHECK_FLAG}.
+add_to_bazelrc "build --${CHECK_FLAG}"
 
 #### HELPERS ###############################################################
 
@@ -232,6 +237,60 @@ function test_build_catches_private_test_in_nested_suite() {
   # The violation is inner_suite's reference, not outer_suite's.
   expect_visibility_error "//${pkg}/innerpkg:inner_suite" "//${pkg}/testpkg:the_test"
   expect_log "Analysis of target '//${pkg}/outerpkg:outer_suite' failed"
+}
+
+#### TESTS: incompatible flag ###############################################
+
+function _test_legacy_behavior_without_flag() {
+  local -r pkg="$1"
+  write_test_and_suite "$pkg" '["//visibility:private"]'
+
+  bazel test "$2" "--no${CHECK_FLAG}" "//${pkg}/suitepkg:the_suite" &> "$TEST_log" \
+      || fail "bazel test --no${CHECK_FLAG} should have succeeded"
+  expect_not_log "is not visible from"
+  expect_log "//${pkg}/testpkg:the_test\s\+PASSED"
+}
+
+function test_legacy_behavior_without_flag_skymeld() {
+  _test_legacy_behavior_without_flag "$FUNCNAME" "$SKYMELD"
+}
+
+function test_legacy_behavior_without_flag_noskymeld() {
+  _test_legacy_behavior_without_flag "$FUNCNAME" "$NO_SKYMELD"
+}
+
+# Flipping the flag back and forth on the same server must take effect each
+# time, i.e. no stale Skyframe state (e.g. a cached TargetPatternPhaseValue) is
+# reused across the flip.
+function _test_flag_flip_on_same_server() {
+  local -r pkg="$1"
+  local -r mode="$2"
+  write_test_and_suite "$pkg" '["//visibility:private"]'
+  local -r target="//${pkg}/suitepkg:the_suite"
+
+  local -r server_pid="$(bazel info server_pid 2>> "$TEST_log")"
+
+  for _ in 1 2; do
+    bazel build "$mode" "--no${CHECK_FLAG}" "$target" &> "$TEST_log" \
+        || fail "bazel build --no${CHECK_FLAG} should have succeeded"
+    expect_not_log "is not visible from"
+
+    bazel build "$mode" "--${CHECK_FLAG}" "$target" &> "$TEST_log" \
+        && fail "bazel build --${CHECK_FLAG} should have failed"
+    expect_visibility_error "$target" "//${pkg}/testpkg:the_test"
+  done
+
+  local -r new_server_pid="$(bazel info server_pid 2>> "$TEST_log")"
+  [[ "$server_pid" == "$new_server_pid" ]] \
+      || fail "server restarted: $server_pid != $new_server_pid"
+}
+
+function test_flag_flip_on_same_server_skymeld() {
+  _test_flag_flip_on_same_server "$FUNCNAME" "$SKYMELD"
+}
+
+function test_flag_flip_on_same_server_noskymeld() {
+  _test_flag_flip_on_same_server "$FUNCNAME" "$NO_SKYMELD"
 }
 
 #### TESTS: valid suites keep working exactly as before ######################
