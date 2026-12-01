@@ -23,6 +23,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -68,20 +69,25 @@ public final class DarwinCloneWorkerQuiescenceTest {
     }
   }
 
-  @Test(timeout = 15000)
+  @Test(timeout = 30000)
   public void terminationWaitPollsFromLiveChildToConfirmedDeath() throws Exception {
     assumeTrue(OS.getCurrent() == OS.DARWIN);
-    for (int attempt = 0; attempt < 8; attempt++) {
-      Process child = new ProcessBuilder("/bin/sleep", "0.4").start();
-      try {
-        var identity =
-            DarwinCloneWorkerQuiescence.capture(true, child.pid(), ProcessHandle.current().pid());
-        DarwinCloneWorkerQuiescence.waitForTermination(true, identity, 2000);
-        assertThat(child.waitFor(5, TimeUnit.SECONDS)).isTrue();
-        assertThat(child.isAlive()).isFalse();
-      } finally {
-        child.destroyForcibly();
-        child.waitFor(5, TimeUnit.SECONDS);
+    try (var terminator = Executors.newSingleThreadScheduledExecutor()) {
+      for (int attempt = 0; attempt < 8; attempt++) {
+        Process child = new ProcessBuilder("/bin/sleep", "30").start();
+        try {
+          var identity =
+              DarwinCloneWorkerQuiescence.capture(true, child.pid(), ProcessHandle.current().pid());
+          assertThat(child.isAlive()).isTrue();
+          var termination = terminator.schedule(child::destroy, 200, TimeUnit.MILLISECONDS);
+          DarwinCloneWorkerQuiescence.waitForTermination(true, identity, 5000);
+          termination.get(5, TimeUnit.SECONDS);
+          assertThat(child.waitFor(5, TimeUnit.SECONDS)).isTrue();
+          assertThat(child.isAlive()).isFalse();
+        } finally {
+          child.destroyForcibly();
+          child.waitFor(5, TimeUnit.SECONDS);
+        }
       }
     }
   }
