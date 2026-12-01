@@ -412,7 +412,11 @@ EOF
   cat > py/bin2.py <<EOF
 print("world")
 EOF
-  bazel build --build_python_zip //py:bin2 || fail "build failed"
+  # The venv of a data binary otherwise contains a symlink that only resolves in
+  # a runfiles tree, which the zipper can't follow.
+  bazel build --build_python_zip \
+      --@rules_python//python/config_settings:venvs_use_declare_symlink=no \
+      //py:bin2 || fail "build failed"
   # `unzip` prints the right output but exits with non-zero, because the zip
   # file starts with a shebang line. Capture the output and swallow this benign
   # error, and only assert the output.

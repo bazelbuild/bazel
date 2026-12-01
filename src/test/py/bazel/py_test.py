@@ -13,7 +13,6 @@
 # limitations under the License.
 
 import os
-import zipfile
 from absl.testing import absltest
 from src.test.py.bazel import test_base
 
@@ -103,21 +102,12 @@ class TestInitPyFiles(test_base.TestBase):
 
   def testInitPyFilesCreated(self):
     self.createSimpleFiles()
-    self.RunBazel(['build', '//src/a:a'])
-    if self.IsWindows():
-      # On Windows Bazel creates bazel-bin/src/a/a.zip
-      self.assertTrue(os.path.exists('bazel-bin/src/a/a.zip'))
-      with zipfile.ZipFile('bazel-bin/src/a/a.zip', 'r') as z:
-        zip_contents = set(z.namelist())
-      self.assertIn('runfiles/_main/src/__init__.py', zip_contents)
-      self.assertIn('runfiles/_main/src/a/__init__.py', zip_contents)
-    else:
-      self.assertTrue(
-          os.path.exists('bazel-bin/src/a/a.runfiles/_main/src/__init__.py')
-      )
-      self.assertTrue(
-          os.path.exists('bazel-bin/src/a/a.runfiles/_main/src/a/__init__.py')
-      )
+    self.RunBazel(['build', '//src/a:a', '--enable_runfiles'])
+    runfiles = 'bazel-bin/src/a/a%s.runfiles' % (
+        '.exe' if self.IsWindows() else ''
+    )
+    self.assertTrue(os.path.exists(runfiles + '/_main/src/__init__.py'))
+    self.assertTrue(os.path.exists(runfiles + '/_main/src/a/__init__.py'))
 
   def testInitPyFilesNotCreatedWhenLegacyCreateInitIsSet(self):
     self.createSimpleFiles(create_init=False)
@@ -356,11 +346,9 @@ class PyRunfilesLibraryTest(test_base.TestBase):
     self.assertIn('in pkg/library.py: \'\'', stdout)
 
     _, stdout, _ = self.RunBazel(['run', '@other_repo//other_pkg:binary'])
-    # The Windows zip bootstrap currently makes rules_python fall back to the
-    # main repository when discovering the caller's repository.
-    external_repo = '' if self.IsWindows() else '+local_repository+other_repo'
     self.assertIn(
-        'in external/other_repo/other_pkg/binary.py:' f" '{external_repo}'",
+        'in external/other_repo/other_pkg/binary.py:'
+        " '+local_repository+other_repo'",
         stdout,
     )
     self.assertIn('in pkg/library.py: \'\'', stdout)
@@ -369,7 +357,8 @@ class PyRunfilesLibraryTest(test_base.TestBase):
         ['test', '@other_repo//other_pkg:test', '--test_output=streamed']
     )
     self.assertIn(
-        'in external/other_repo/other_pkg/test.py:' f" '{external_repo}'",
+        'in external/other_repo/other_pkg/test.py:'
+        " '+local_repository+other_repo'",
         stdout,
     )
     self.assertIn('in pkg/library.py: \'\'', stdout)

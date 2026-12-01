@@ -819,6 +819,10 @@ class LauncherTest(test_base.TestBase):
             'load("@rules_java//java:java_binary.bzl", "java_binary")',
             'load("@rules_shell//shell:sh_binary.bzl", "sh_binary")',
             'load("@rules_python//python:py_binary.bzl", "py_binary")',
+            (
+                'load("@rules_python//python/zipapp:py_zipapp_binary.bzl",'
+                ' "py_zipapp_binary")'
+            ),
             'java_binary(',
             '  name = "not_short_bin_java",',
             '  srcs = ["Main.java"],',
@@ -829,8 +833,15 @@ class LauncherTest(test_base.TestBase):
             '  srcs = ["main.sh"],',
             ')',
             'py_binary(',
-            '  name = "not_short_bin_py",',
+            '  name = "bin_py",',
             '  srcs = ["not_short_bin_py.py"],',
+            '  main = "not_short_bin_py.py",',
+            ')',
+            # A py_binary needs its runfiles tree on Windows, which isn't
+            # copied to the long path.
+            'py_zipapp_binary(',
+            '  name = "not_short_bin_py",',
+            '  binary = ":bin_py",',
             ')',
         ],
     )

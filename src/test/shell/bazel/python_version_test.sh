@@ -146,6 +146,7 @@ function test_build_python_zip_works_with_workspace_runtime() {
 module(name="pyzip")
 bazel_dep(name = "rules_python", version = "0.19.0")
 EOF
+  add_platforms "MODULE.bazel"
 
   mkdir -p test
 
@@ -178,8 +179,24 @@ py_runtime_pair(
     py3_runtime = ":mock_runtime",
 )
 
+constraint_setting(name = "python_runtime")
+
+constraint_value(
+    name = "mock_python_runtime",
+    constraint_setting = ":python_runtime",
+)
+
+# Keeps the mock runtime out of the exec configuration, where it would also
+# have to run the tool that builds the zip.
+platform(
+    name = "mock_python_platform",
+    constraint_values = [":mock_python_runtime"],
+    parents = ["@platforms//host"],
+)
+
 toolchain(
     name = "mock_toolchain",
+    target_compatible_with = [":mock_python_runtime"],
     toolchain = ":mock_runtime_pair",
     toolchain_type = "@bazel_tools//tools/python:toolchain_type",
 )
@@ -201,7 +218,7 @@ EOF
     chmod u+x test/mockpy.sh
   fi
 
-  bazel run //test:pybin \
+  bazel run //test:pybin --platforms=//test:mock_python_platform \
       --extra_toolchains=//test:mock_toolchain --build_python_zip \
       &> $TEST_log || fail "bazel run failed"
   expect_log "I am mockpy!"
@@ -209,6 +226,9 @@ EOF
 
 # Verify that looking up runfiles that require repo mapping works
 function test_build_python_zip_bzlmod_repo_mapping_runfiles() {
+  if is_windows; then
+    echo "Skipping test on Windows, where rules_python ignores --build_python_zip" && return
+  fi
   cat > MODULE.bazel << EOF
 module(name="pyzip")
 bazel_dep(name = "rules_python", version = "0.19.0")
@@ -242,6 +262,9 @@ EOF
 # Test that running a zip app without RUN_UNDER_RUNFILES=1 removes the
 # temporary directory it creates
 function test_build_python_zip_cleans_up_temporary_module_space() {
+  if is_windows; then
+    echo "Skipping test on Windows, where rules_python ignores --build_python_zip" && return
+  fi
 
   mkdir test
   cat > test/BUILD << EOF
@@ -428,10 +451,12 @@ local_path_override(
 EOF
   add_rules_python "MODULE.bazel"
 
+  # Avoids a symlink to the nonexistent interpreter, which Windows can't create.
   bazel build \
     --extra_toolchains=//:py_toolchain \
     --incompatible_python_disallow_native_rules \
     --python_native_rules_allowlist=//:allowed \
+    --@rules_python//python/config_settings:venvs_use_declare_symlink=no \
     //:bin &> $TEST_log || fail "build failed"
 
 }

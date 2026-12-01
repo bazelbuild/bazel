@@ -109,7 +109,8 @@ public final class BazelMockPythonSupport extends MockPythonSupport {
         "py_library(name = 'empty', visibility = ['//visibility:public'])",
         "alias(name = 'debugger_if_target_config', actual = ':empty',",
         "    visibility = ['//visibility:public'])",
-        "bool_setting(name = 'visible_for_testing', build_setting_default = False)");
+        "bool_setting(name = 'visible_for_testing', build_setting_default = False)",
+        "filegroup(name = 'py_test_main_validator')");
     config.create("rules_python_workspace/python/private/uncachable_version_file.txt");
     config.overwrite(
         "rules_python_workspace/python/private/mock_executable.bzl",
@@ -132,13 +133,14 @@ public final class BazelMockPythonSupport extends MockPythonSupport {
         "    attrs = {'src': attr.label(allow_single_file = True, mandatory = True)},",
         ")");
     config.overwrite(
-        "rules_python_workspace/tools/private/zipapp/BUILD.bazel",
+        "rules_python_workspace/tools/zipapp/BUILD.bazel",
         "load('//python/private:mock_executable.bzl', 'mock_executable')",
         "mock_executable(name = 'exe_zip_maker', src = 'exe_zip_maker.sh',",
         "    visibility = ['//visibility:public'])");
     config.overwrite(
-        "rules_python_workspace/tools/private/zipapp/exe_zip_maker.sh", "#!/bin/sh", "exit 0");
+        "rules_python_workspace/tools/zipapp/exe_zip_maker.sh", "#!/bin/sh", "exit 0");
     config.overwrite("rules_python_workspace/python/private/common/BUILD");
+    config.overwrite("rules_python_workspace/python/private/pypi/BUILD");
     config.overwrite(
         "rules_python_workspace/python/private/zipapp/BUILD",
         "filegroup(",
@@ -162,6 +164,9 @@ public final class BazelMockPythonSupport extends MockPythonSupport {
         "string_flag(name = 'venvs_use_declare_symlink', build_setting_default = 'yes')",
         "string_flag(name = 'venv', build_setting_default = 'auto')",
         "string_flag(name = 'precompile_add_to_runfiles', build_setting_default = 'always')",
+        "string_flag(name = 'pyi_deps_to_runfiles', build_setting_default = 'auto')",
+        "string_flag(name = 'py_pbs_distribution', build_setting_default = 'auto')",
+        "string_flag(name = 'validate_test_main', build_setting_default = 'auto')",
         "string_flag(name = 'exec_tools_toolchain', build_setting_default = 'yes')",
         "label_flag(name = 'pip_env_marker_config', build_setting_default ="
             + " ':_pip_env_marker_default_config')",
@@ -202,6 +207,9 @@ public final class BazelMockPythonSupport extends MockPythonSupport {
         "    BuiltinPyInfo = None,",
         "    BuiltinPyRuntimeInfo = None,",
         "    BuiltinPyCcLinkParamsProvider = None,",
+        "    modules_using_explicit_initpy = {},",
+        "    tool_deps_dev_only = True,",
+        "    toolchain_type_in_rules_python = False,",
         ")");
 
     config.create(

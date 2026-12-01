@@ -464,6 +464,16 @@ python.toolchain(
     python_version = "3.11",
 )
 
+# rules_python's default version, which integration tests use. Required for
+# visibility in //src:test_repos.
+use_repo(
+    python,
+    "python_3_14_aarch64-apple-darwin",
+    "python_3_14_x86_64-apple-darwin",
+    "python_3_14_x86_64-pc-windows-msvc",
+    "python_3_14_x86_64-unknown-linux-gnu",
+)
+
 pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
 pip.parse(
     hub_name = "bazel_pip_dev_deps",

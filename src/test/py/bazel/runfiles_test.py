@@ -46,7 +46,13 @@ class RunfilesTest(test_base.TestBase):
     _, stdout, _ = self.RunBazel(["info", "bazel-bin"])
     bazel_bin = stdout[0]
 
-    self.RunBazel(["build", "--verbose_failures", "//foo:runfiles-" + family])
+    # A py_binary run from another binary needs a runfiles tree on Windows.
+    self.RunBazel([
+        "build",
+        "--verbose_failures",
+        "--enable_runfiles",
+        "//foo:runfiles-" + family,
+    ])
 
     if family == "py":
       bin_path = self.GetTargetExecutable("//foo:runfiles-py")

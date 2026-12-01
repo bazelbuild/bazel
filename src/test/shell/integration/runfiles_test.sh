@@ -195,14 +195,17 @@ EOF
 ./test_foo_runfiles/__init__.py file
 ./test_foo_runfiles/_py.venv regular dir
 ./test_foo_runfiles/_py.venv/__init__.py file
+./test_foo_runfiles/_py.venv/bin regular dir
+./test_foo_runfiles/_py.venv/bin/python3 file
 ./test_foo_runfiles/_py.venv/lib regular dir
 ./test_foo_runfiles/_py.venv/lib/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.11 regular dir
-./test_foo_runfiles/_py.venv/lib/python3.11/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.11/site-packages regular dir
-./test_foo_runfiles/_py.venv/lib/python3.11/site-packages/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.11/site-packages/_bazel_site_init.py file
-./test_foo_runfiles/_py.venv/lib/python3.11/site-packages/bazel.pth file
+./test_foo_runfiles/_py.venv/lib/python3.14 regular dir
+./test_foo_runfiles/_py.venv/lib/python3.14/__init__.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages regular dir
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/__init__.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/_bazel_site_init.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/bazel.pth file
+./test_foo_runfiles/_py.venv/pyvenv.cfg file
 ./test_foo_runfiles/_py_stage2_bootstrap.py file
 ./test_foo_runfiles/a regular dir
 ./test_foo_runfiles/a/__init__.py file
@@ -252,7 +255,7 @@ EOF
 
   # Remove Python toolchain runfiles for more focused testing.
   export MANIFEST_NO_TOOLCHAIN=$(mktemp)
-  cat ../MANIFEST | grep -v rules_python | grep -v '^__init__.py' > "$MANIFEST_NO_TOOLCHAIN"
+  cat ../MANIFEST | grep -v '^rules_python' | grep -v '^__init__.py' > "$MANIFEST_NO_TOOLCHAIN"
 
   # Sort and delete empty lines. This makes it easier to append to the
   # expected string and not have to worry about stray newlines from shell

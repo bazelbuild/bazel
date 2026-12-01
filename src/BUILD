@@ -691,6 +691,13 @@ filegroup(
         "//src/conditions:darwin_arm64": ["@remotejdk%s_macos_aarch64//:BUILD.bazel" % v for v in JDK_VERSIONS],
         "//src/conditions:windows_x86_64": ["@remotejdk%s_win//:BUILD.bazel" % v for v in JDK_VERSIONS],
         "//conditions:default": [],
+    }) + select({
+        # rules_python's default hermetic Python toolchain.
+        "//src/conditions:linux_x86_64": ["@python_3_14_x86_64-unknown-linux-gnu//:BUILD.bazel"],
+        "//src/conditions:darwin_x86_64": ["@python_3_14_x86_64-apple-darwin//:BUILD.bazel"],
+        "//src/conditions:darwin_arm64": ["@python_3_14_aarch64-apple-darwin//:BUILD.bazel"],
+        "//src/conditions:windows_x86_64": ["@python_3_14_x86_64-pc-windows-msvc//:BUILD.bazel"],
+        "//conditions:default": [],
     }) + [
         "@bazel_tools_repo_cache//:files",
     ],
