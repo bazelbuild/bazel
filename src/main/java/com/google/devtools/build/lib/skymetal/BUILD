@@ -25,7 +25,10 @@ java_library(
 java_library(
     name = "skymetal_feature",
     srcs = ["SkymetalFeature.java"],
-    deps = ["//third_party/java/flogger"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/util:TestType",
+        "//third_party/java/flogger",
+    ],
 )
 
 java_library(

@@ -21,6 +21,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.skymetal.SkymetalFeature.Stage;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameters;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
@@ -41,7 +42,9 @@ public final class SkymetalFeatureTest {
   private static final String OTHER_BASE_FEATURE = "other_base_feature";
   private static final String DEPENDENT_FEATURE = "dependent_feature";
   private static final String DEPENDENT_FEATURE_PROP = "skymetal." + DEPENDENT_FEATURE;
+  private static final String TEST_ENV_VAR = "SKYMETAL_IN_TEST";
   private static final ImmutableMap<String, String> EMPTY_PROPS = ImmutableMap.of();
+  private static final ImmutableMap<String, String> EMPTY_ENV = ImmutableMap.of();
 
   private final List<LogRecord> logRecords = new ArrayList<>();
   private final Logger featureLogger = Logger.getLogger(SkymetalFeature.class.getName());
@@ -71,43 +74,45 @@ public final class SkymetalFeatureTest {
   }
 
   @Test
-  public void of_unsetTier_enablesOnlyStable() {
-    SkymetalFeature stable = SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, EMPTY_PROPS::get);
+  public void of_unsetTier_enablesOnlyStable(@TestParameter boolean inTest) {
+    SkymetalFeature stable =
+        SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, EMPTY_PROPS::get, EMPTY_ENV::get, inTest);
     assertThat(stable.name()).isEqualTo(BASE_FEATURE);
     assertThat(stable.stage()).isEqualTo(Stage.STABLE);
     assertThat(stable.isEnabled()).isTrue();
 
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.PREVIEW, EMPTY_PROPS::get).isEnabled())
+    assertThat(
+            SkymetalFeature.of(
+                    BASE_FEATURE, Stage.PREVIEW, EMPTY_PROPS::get, EMPTY_ENV::get, inTest)
+                .isEnabled())
         .isFalse();
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.EXPERIMENTAL, EMPTY_PROPS::get).isEnabled())
+    assertThat(
+            SkymetalFeature.of(
+                    BASE_FEATURE, Stage.EXPERIMENTAL, EMPTY_PROPS::get, EMPTY_ENV::get, inTest)
+                .isEnabled())
         .isFalse();
   }
 
   @Test
   public void of_explicitTier_followsStageHierarchy() {
     ImmutableMap<String, String> stableTier = ImmutableMap.of("skymetal", "stable");
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, stableTier::get).isEnabled())
-        .isTrue();
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.PREVIEW, stableTier::get).isEnabled())
-        .isFalse();
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.EXPERIMENTAL, stableTier::get).isEnabled())
+    assertThat(createFeature(BASE_FEATURE, Stage.STABLE, stableTier::get).isEnabled()).isTrue();
+    assertThat(createFeature(BASE_FEATURE, Stage.PREVIEW, stableTier::get).isEnabled()).isFalse();
+    assertThat(createFeature(BASE_FEATURE, Stage.EXPERIMENTAL, stableTier::get).isEnabled())
         .isFalse();
 
     ImmutableMap<String, String> previewTier = ImmutableMap.of("skymetal", "preview");
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, previewTier::get).isEnabled())
-        .isTrue();
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.PREVIEW, previewTier::get).isEnabled())
-        .isTrue();
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.EXPERIMENTAL, previewTier::get).isEnabled())
+    assertThat(createFeature(BASE_FEATURE, Stage.STABLE, previewTier::get).isEnabled()).isTrue();
+    assertThat(createFeature(BASE_FEATURE, Stage.PREVIEW, previewTier::get).isEnabled()).isTrue();
+    assertThat(createFeature(BASE_FEATURE, Stage.EXPERIMENTAL, previewTier::get).isEnabled())
         .isFalse();
 
     ImmutableMap<String, String> experimentalTier = ImmutableMap.of("skymetal", "experimental");
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, experimentalTier::get).isEnabled())
+    assertThat(createFeature(BASE_FEATURE, Stage.STABLE, experimentalTier::get).isEnabled())
         .isTrue();
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.PREVIEW, experimentalTier::get).isEnabled())
+    assertThat(createFeature(BASE_FEATURE, Stage.PREVIEW, experimentalTier::get).isEnabled())
         .isTrue();
-    assertThat(
-            SkymetalFeature.of(BASE_FEATURE, Stage.EXPERIMENTAL, experimentalTier::get).isEnabled())
+    assertThat(createFeature(BASE_FEATURE, Stage.EXPERIMENTAL, experimentalTier::get).isEnabled())
         .isTrue();
   }
 
@@ -115,20 +120,17 @@ public final class SkymetalFeatureTest {
   public void of_explicitFeatureOverride_overridesTier() {
     ImmutableMap<String, String> enableInStable =
         ImmutableMap.of("skymetal", "stable", BASE_FEATURE_PROP, "true");
-    assertThat(
-            SkymetalFeature.of(BASE_FEATURE, Stage.EXPERIMENTAL, enableInStable::get).isEnabled())
+    assertThat(createFeature(BASE_FEATURE, Stage.EXPERIMENTAL, enableInStable::get).isEnabled())
         .isTrue();
-    assertThat(SkymetalFeature.of(BASE_FEATURE, Stage.PREVIEW, enableInStable::get).isEnabled())
+    assertThat(createFeature(BASE_FEATURE, Stage.PREVIEW, enableInStable::get).isEnabled())
         .isTrue();
 
     ImmutableMap<String, String> disableInExperimental =
         ImmutableMap.of("skymetal", "experimental", BASE_FEATURE_PROP, "false");
-    assertThat(
-            SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, disableInExperimental::get).isEnabled())
+    assertThat(createFeature(BASE_FEATURE, Stage.STABLE, disableInExperimental::get).isEnabled())
         .isFalse();
     assertThat(
-            SkymetalFeature.of(BASE_FEATURE, Stage.EXPERIMENTAL, disableInExperimental::get)
-                .isEnabled())
+            createFeature(BASE_FEATURE, Stage.EXPERIMENTAL, disableInExperimental::get).isEnabled())
         .isFalse();
   }
 
@@ -140,7 +142,7 @@ public final class SkymetalFeatureTest {
     IllegalArgumentException expected =
         assertThrows(
             IllegalArgumentException.class,
-            () -> SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, props::get));
+            () -> createFeature(BASE_FEATURE, Stage.STABLE, props::get));
 
     assertThat(expected)
         .hasMessageThat()
@@ -155,7 +157,7 @@ public final class SkymetalFeatureTest {
     IllegalArgumentException expected =
         assertThrows(
             IllegalArgumentException.class,
-            () -> SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, props::get));
+            () -> createFeature(BASE_FEATURE, Stage.STABLE, props::get));
 
     assertThat(expected)
         .hasMessageThat()
@@ -171,7 +173,7 @@ public final class SkymetalFeatureTest {
     IllegalArgumentException expected =
         assertThrows(
             IllegalArgumentException.class,
-            () -> SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, props::get));
+            () -> createFeature(BASE_FEATURE, Stage.STABLE, props::get));
 
     assertThat(expected)
         .hasMessageThat()
@@ -180,10 +182,10 @@ public final class SkymetalFeatureTest {
 
   @Test
   public void of_enabledDependency_enablesDependent() {
-    SkymetalFeature enabledBase = SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, EMPTY_PROPS::get);
+    SkymetalFeature enabledBase = createFeature(BASE_FEATURE, Stage.STABLE, EMPTY_PROPS::get);
 
     SkymetalFeature dependent =
-        SkymetalFeature.of(DEPENDENT_FEATURE, Stage.STABLE, EMPTY_PROPS::get, enabledBase);
+        createFeature(DEPENDENT_FEATURE, Stage.STABLE, EMPTY_PROPS::get, enabledBase);
 
     assertThat(dependent.isEnabled()).isTrue();
     assertThat(logRecords).isEmpty();
@@ -192,10 +194,10 @@ public final class SkymetalFeatureTest {
   @Test
   public void of_disabledDependency_cascadesSilently() {
     ImmutableMap<String, String> props = ImmutableMap.of(BASE_FEATURE_PROP, "false");
-    SkymetalFeature disabledBase = SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, props::get);
+    SkymetalFeature disabledBase = createFeature(BASE_FEATURE, Stage.STABLE, props::get);
 
     SkymetalFeature dependent =
-        SkymetalFeature.of(DEPENDENT_FEATURE, Stage.STABLE, props::get, disabledBase);
+        createFeature(DEPENDENT_FEATURE, Stage.STABLE, props::get, disabledBase);
 
     assertThat(disabledBase.isEnabled()).isFalse();
     assertThat(dependent.isEnabled()).isFalse();
@@ -204,11 +206,10 @@ public final class SkymetalFeatureTest {
 
   @Test
   public void of_stageInversionRollback_cascadesSilently() {
-    SkymetalFeature rolledBackBase =
-        SkymetalFeature.of(BASE_FEATURE, Stage.PREVIEW, EMPTY_PROPS::get);
+    SkymetalFeature rolledBackBase = createFeature(BASE_FEATURE, Stage.PREVIEW, EMPTY_PROPS::get);
 
     SkymetalFeature dependent =
-        SkymetalFeature.of(DEPENDENT_FEATURE, Stage.STABLE, EMPTY_PROPS::get, rolledBackBase);
+        createFeature(DEPENDENT_FEATURE, Stage.STABLE, EMPTY_PROPS::get, rolledBackBase);
 
     assertThat(rolledBackBase.isEnabled()).isFalse();
     assertThat(dependent.isEnabled()).isFalse();
@@ -219,11 +220,11 @@ public final class SkymetalFeatureTest {
   public void of_multipleDependenciesWithOneDisabled_disablesAndWarnsOnExplicitConflict() {
     ImmutableMap<String, String> props =
         ImmutableMap.of(BASE_FEATURE_PROP, "false", DEPENDENT_FEATURE_PROP, "true");
-    SkymetalFeature enabledBase = SkymetalFeature.of(OTHER_BASE_FEATURE, Stage.STABLE, props::get);
-    SkymetalFeature disabledBase = SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, props::get);
+    SkymetalFeature enabledBase = createFeature(OTHER_BASE_FEATURE, Stage.STABLE, props::get);
+    SkymetalFeature disabledBase = createFeature(BASE_FEATURE, Stage.STABLE, props::get);
 
     SkymetalFeature dependent =
-        SkymetalFeature.of(DEPENDENT_FEATURE, Stage.STABLE, props::get, enabledBase, disabledBase);
+        createFeature(DEPENDENT_FEATURE, Stage.STABLE, props::get, enabledBase, disabledBase);
 
     assertThat(enabledBase.isEnabled()).isTrue();
     assertThat(dependent.isEnabled()).isFalse();
@@ -239,10 +240,10 @@ public final class SkymetalFeatureTest {
   public void of_explicitlyDisabledWithDisabledDependency_returnsFalseWithoutWarning() {
     ImmutableMap<String, String> props =
         ImmutableMap.of(BASE_FEATURE_PROP, "false", DEPENDENT_FEATURE_PROP, "false");
-    SkymetalFeature disabledBase = SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, props::get);
+    SkymetalFeature disabledBase = createFeature(BASE_FEATURE, Stage.STABLE, props::get);
 
     SkymetalFeature dependent =
-        SkymetalFeature.of(DEPENDENT_FEATURE, Stage.STABLE, props::get, disabledBase);
+        createFeature(DEPENDENT_FEATURE, Stage.STABLE, props::get, disabledBase);
 
     assertThat(dependent.isEnabled()).isFalse();
     assertThat(logRecords).isEmpty();
@@ -252,10 +253,10 @@ public final class SkymetalFeatureTest {
   public void of_explicitlyEnabledWithDisabledDependency_logsWarningAndReturnsFalse() {
     ImmutableMap<String, String> props =
         ImmutableMap.of(BASE_FEATURE_PROP, "false", DEPENDENT_FEATURE_PROP, "true");
-    SkymetalFeature disabledBase = SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, props::get);
+    SkymetalFeature disabledBase = createFeature(BASE_FEATURE, Stage.STABLE, props::get);
 
     SkymetalFeature dependent =
-        SkymetalFeature.of(DEPENDENT_FEATURE, Stage.STABLE, props::get, disabledBase);
+        createFeature(DEPENDENT_FEATURE, Stage.STABLE, props::get, disabledBase);
 
     assertThat(dependent.isEnabled()).isFalse();
     assertThat(logRecords).hasSize(1);
@@ -270,29 +271,170 @@ public final class SkymetalFeatureTest {
   @Test
   public void of_emptyFeatureName_throwsIllegalArgumentException() {
     assertThrows(
-        IllegalArgumentException.class,
-        () -> SkymetalFeature.of("", Stage.STABLE, EMPTY_PROPS::get));
+        IllegalArgumentException.class, () -> createFeature("", Stage.STABLE, EMPTY_PROPS::get));
     assertThrows(IllegalArgumentException.class, () -> new SkymetalFeature("", Stage.STABLE, true));
   }
 
   @Test
   public void of_nullArguments_throwsNullPointerException() {
     assertThrows(
-        NullPointerException.class, () -> SkymetalFeature.of(null, Stage.STABLE, EMPTY_PROPS::get));
-    assertThrows(
-        NullPointerException.class, () -> SkymetalFeature.of(BASE_FEATURE, null, EMPTY_PROPS::get));
-    assertThrows(
         NullPointerException.class,
-        () -> SkymetalFeature.of(BASE_FEATURE, Stage.STABLE, (Function<String, String>) null));
+        () ->
+            SkymetalFeature.of(
+                null, Stage.STABLE, EMPTY_PROPS::get, EMPTY_ENV::get, /* inTest= */ false));
     assertThrows(
         NullPointerException.class,
         () ->
             SkymetalFeature.of(
-                BASE_FEATURE, Stage.STABLE, EMPTY_PROPS::get, (SkymetalFeature[]) null));
+                BASE_FEATURE, null, EMPTY_PROPS::get, EMPTY_ENV::get, /* inTest= */ false));
     assertThrows(
         NullPointerException.class,
         () ->
             SkymetalFeature.of(
-                BASE_FEATURE, Stage.STABLE, EMPTY_PROPS::get, (SkymetalFeature) null));
+                BASE_FEATURE,
+                Stage.STABLE,
+                (Function<String, String>) null,
+                EMPTY_ENV::get,
+                /* inTest= */ false));
+    assertThrows(
+        NullPointerException.class,
+        () ->
+            SkymetalFeature.of(
+                BASE_FEATURE,
+                Stage.STABLE,
+                EMPTY_PROPS::get,
+                (Function<String, String>) null,
+                /* inTest= */ false));
+    assertThrows(
+        NullPointerException.class,
+        () ->
+            SkymetalFeature.of(
+                BASE_FEATURE,
+                Stage.STABLE,
+                EMPTY_PROPS::get,
+                EMPTY_ENV::get,
+                /* inTest= */ false,
+                (SkymetalFeature[]) null));
+    assertThrows(
+        NullPointerException.class,
+        () ->
+            SkymetalFeature.of(
+                BASE_FEATURE,
+                Stage.STABLE,
+                EMPTY_PROPS::get,
+                EMPTY_ENV::get,
+                /* inTest= */ false,
+                (SkymetalFeature) null));
+  }
+
+  @Test
+  @TestParameters({
+    "{tier: 'stable', stage: STABLE, expected: true}",
+    "{tier: 'stable', stage: PREVIEW, expected: false}",
+    "{tier: 'preview', stage: PREVIEW, expected: true}",
+    "{tier: 'preview', stage: EXPERIMENTAL, expected: false}",
+    "{tier: 'experimental', stage: EXPERIMENTAL, expected: true}",
+  })
+  public void of_testEnvInTest_selectsActiveTier(String tier, Stage stage, boolean expected) {
+    ImmutableMap<String, String> env = ImmutableMap.of(TEST_ENV_VAR, tier);
+
+    SkymetalFeature feature =
+        SkymetalFeature.of(BASE_FEATURE, stage, EMPTY_PROPS::get, env::get, /* inTest= */ true);
+
+    assertThat(feature.isEnabled()).isEqualTo(expected);
+  }
+
+  @Test
+  public void of_testEnvOutsideTest_isIgnored() {
+    ImmutableMap<String, String> experimentalEnv = ImmutableMap.of(TEST_ENV_VAR, "experimental");
+    assertThat(
+            SkymetalFeature.of(
+                    BASE_FEATURE,
+                    Stage.EXPERIMENTAL,
+                    EMPTY_PROPS::get,
+                    experimentalEnv::get,
+                    /* inTest= */ false)
+                .isEnabled())
+        .isFalse();
+
+    ImmutableMap<String, String> invalidEnv = ImmutableMap.of(TEST_ENV_VAR, "invalid_tier");
+    assertThat(
+            SkymetalFeature.of(
+                    BASE_FEATURE,
+                    Stage.STABLE,
+                    EMPTY_PROPS::get,
+                    invalidEnv::get,
+                    /* inTest= */ false)
+                .isEnabled())
+        .isTrue();
+  }
+
+  @Test
+  public void of_systemPropertyPrecedesTestEnv() {
+    ImmutableMap<String, String> stableProp = ImmutableMap.of("skymetal", "stable");
+    ImmutableMap<String, String> experimentalEnv = ImmutableMap.of(TEST_ENV_VAR, "experimental");
+    assertThat(
+            SkymetalFeature.of(
+                    BASE_FEATURE,
+                    Stage.EXPERIMENTAL,
+                    stableProp::get,
+                    experimentalEnv::get,
+                    /* inTest= */ true)
+                .isEnabled())
+        .isFalse();
+
+    ImmutableMap<String, String> experimentalProp = ImmutableMap.of("skymetal", "experimental");
+    ImmutableMap<String, String> invalidEnv = ImmutableMap.of(TEST_ENV_VAR, "invalid_tier");
+    assertThat(
+            SkymetalFeature.of(
+                    BASE_FEATURE,
+                    Stage.EXPERIMENTAL,
+                    experimentalProp::get,
+                    invalidEnv::get,
+                    /* inTest= */ true)
+                .isEnabled())
+        .isTrue();
+  }
+
+  @Test
+  public void of_testEnvWithExplicitFeatureOverride_overridesTier() {
+    ImmutableMap<String, String> disableProp = ImmutableMap.of(BASE_FEATURE_PROP, "false");
+    ImmutableMap<String, String> experimentalEnv = ImmutableMap.of(TEST_ENV_VAR, "experimental");
+
+    SkymetalFeature feature =
+        SkymetalFeature.of(
+            BASE_FEATURE,
+            Stage.EXPERIMENTAL,
+            disableProp::get,
+            experimentalEnv::get,
+            /* inTest= */ true);
+
+    assertThat(feature.isEnabled()).isFalse();
+  }
+
+  @Test
+  public void of_unknownTestEnvTierInTest_throwsIllegalArgumentException() {
+    ImmutableMap<String, String> env = ImmutableMap.of(TEST_ENV_VAR, "invalid_tier");
+
+    IllegalArgumentException expected =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                SkymetalFeature.of(
+                    BASE_FEATURE, Stage.STABLE, EMPTY_PROPS::get, env::get, /* inTest= */ true));
+
+    assertThat(expected)
+        .hasMessageThat()
+        .isEqualTo(
+            "Unknown SKYMETAL_IN_TEST=invalid_tier (expected: stable, preview, or experimental)");
+  }
+
+  private static SkymetalFeature createFeature(
+      String name,
+      Stage stage,
+      Function<String, String> getProperty,
+      SkymetalFeature... dependencies) {
+    return SkymetalFeature.of(
+        name, stage, getProperty, EMPTY_ENV::get, /* inTest= */ false, dependencies);
   }
 }
