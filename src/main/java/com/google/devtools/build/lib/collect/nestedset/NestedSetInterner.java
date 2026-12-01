@@ -36,11 +36,11 @@ import net.starlark.java.eval.StarlarkValue;
  * evictions (b/544770151). Interning only the backing arrays achieves most of the memory savings
  * while maintaining deterministic instance identity.
  *
- * <p>{@link #internUnowned} interns whole sets for callers that never wrap them in a {@link Depset}.
+ * <p>{@link #internUnowned} interns whole sets for callers that never wrap them in a {@link
+ * Depset}.
  */
 public final class NestedSetInterner {
-  // Values are canonical children arrays or, for sets interned as a whole, canonical sets.
-  private final Cache<Equivalence.Wrapper<Object[]>, Object> cache;
+  private final Cache<Equivalence.Wrapper<Object[]>, Object[]> cache;
   private final Equivalence<Object[]> equivalence;
 
   private NestedSetInterner(int size, Equivalence<Object[]> equivalence) {
@@ -50,27 +50,7 @@ public final class NestedSetInterner {
 
   private Object[] internImpl(Object[] sample) {
     checkNotNull(sample);
-    Object canonical = cache.get(equivalence.wrap(sample), Equivalence.Wrapper::get);
-    return canonical instanceof NestedSet<?> set ? (Object[]) set.children : (Object[]) canonical;
-  }
-
-  @SuppressWarnings("unchecked")
-  private <E> NestedSet<E> internImpl(NestedSet<E> set) {
-    // Singleton keys can't collide with children arrays, which have at least two elements.
-    Object[] key = set.children instanceof Object[] array ? array : new Object[] {set.children};
-    Equivalence.Wrapper<Object[]> wrappedKey = equivalence.wrap(key);
-    // Try a lock-free lookup first, since merge locks the entry even if it is present.
-    Object canonical = cache.getIfPresent(wrappedKey);
-    if (!(canonical instanceof NestedSet<?>)) {
-      canonical =
-          cache
-              .asMap()
-              .merge(wrappedKey, set, (old, unused) -> old instanceof Object[] ? set : old);
-    }
-    return canonical instanceof NestedSet<?> canonicalSet
-            && canonicalSet.getOrder() == set.getOrder()
-        ? (NestedSet<E>) canonicalSet
-        : set;
+    return cache.get(equivalence.wrap(sample), Equivalence.Wrapper::get);
   }
 
   private void clearImpl() {
@@ -139,6 +119,8 @@ public final class NestedSetInterner {
               return Arrays.hashCode(array);
             }
           });
+  private static final Cache<Equivalence.Wrapper<Object[]>, NestedSet<?>> unownedSets =
+      Caffeine.newBuilder().maximumSize(10000).build();
 
   private static boolean enabled() {
     // Since we use bounded caches, the efficacy of nested set interning is non-deterministic.
@@ -166,18 +148,23 @@ public final class NestedSetInterner {
    * <p>Only use this for sets that are never wrapped in a {@link Depset}, since Starlark compares
    * depsets by the identity of their sets.
    */
+  @SuppressWarnings("unchecked")
   public static <E extends NestedSetsShouldBeInternedByEquality> NestedSet<E> internUnowned(
       NestedSet<E> set) {
     checkArgument(set.getOwner() == null, "Owned sets can't be interned");
     if (!enabled() || set.isEmpty()) {
       return set;
     }
-    return equalityInterner.internImpl(set);
+    // Singleton keys can't collide with children arrays, which have at least two elements.
+    Object[] key = set.children instanceof Object[] array ? array : new Object[] {set.children};
+    NestedSet<?> canonical = unownedSets.get(equalityInterner.equivalence.wrap(key), unused -> set);
+    return canonical.getOrder() == set.getOrder() ? (NestedSet<E>) canonical : set;
   }
 
   public static void clear() {
     identityInterner.clearImpl();
     equalityInterner.clearImpl();
+    unownedSets.invalidateAll();
   }
 
   @Nullable
