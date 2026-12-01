@@ -259,6 +259,27 @@ This syntax does not extend to the use of `startup` to set
 [startup options](#option-defaults). Setting
 `startup:config-name --some_startup_option` in the .bazelrc will be ignored.
 
+##### Repeated `--config` expansions {#config-repeated-expansion}
+
+If the same `--config=name` is expanded more than once (for example, because
+`build --config=foo` appears in both the workspace and the home `.bazelrc`),
+Bazel prints a warning such as:
+
+```
+WARNING: The following configs were expanded more than once: [foo]. For repeatable flags, repeats are counted twice and may lead to unexpected behavior.
+```
+
+Expanding a config a second time only changes the result if the config sets a
+*repeatable* flag (one that accumulates values instead of overriding the
+previous value, such as `--repo_env`, or a flag that carries implicit
+requirements). Every other flag is simply overridden by the value from the most
+recent expansion, so a repeated expansion of those flags is a no-op. Bazel
+therefore only emits this warning for configs that actually accumulate values
+for at least one repeatable flag when expanded again; if the listed config only
+sets ordinary, non-repeatable flags, the duplicate expansion is harmless and the
+warning can be ignored. To silence it, remove the redundant `--config=name`
+from all but one `.bazelrc`.
+
 #### `--enable_platform_specific_config` {#enable_platform_specific_config}
 
 Platform specific configs in the `.bazelrc` can be automatically enabled using
