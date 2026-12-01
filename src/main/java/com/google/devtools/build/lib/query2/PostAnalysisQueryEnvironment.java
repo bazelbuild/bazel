@@ -506,7 +506,8 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
       ImmutableList.Builder<ClassifiedDependency<T>> ruleDeps = ImmutableList.builder();
       for (ClassifiedDependency<T> parent : targetAndRdeps.getValue()) {
         T dependency = parent.dependency;
-        if (parent.dependency instanceof RuleConfiguredTarget
+        // getRuleConfiguredTarget unwraps environments whose nodes wrap the configured target.
+        if (getRuleConfiguredTarget(dependency) != null
             && dependencyFilter != DependencyFilter.ALL_DEPS) {
           ruleDeps.add(parent);
         } else {

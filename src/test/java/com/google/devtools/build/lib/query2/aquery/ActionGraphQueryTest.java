@@ -20,6 +20,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.QueryFunction;
+import com.google.devtools.build.lib.query2.engine.QueryEnvironment.Setting;
 import com.google.devtools.build.lib.query2.testutil.PostAnalysisQueryTest;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -87,9 +88,7 @@ public class ActionGraphQueryTest extends PostAnalysisQueryTest<ConfiguredTarget
     }
   }
 
-  // Regression test for b/235526333.
-  @Test
-  public void testImplicitToolchainBinding_containsToolchainTarget() throws Exception {
+  private void writeImplicitToolchainFixture() throws Exception {
     writeFile(
         "q/BUILD",
         """
@@ -144,6 +143,18 @@ public class ActionGraphQueryTest extends PostAnalysisQueryTest<ConfiguredTarget
         )
         """);
     overwriteFile("MODULE.bazel", "register_toolchains('//q:tc.toolchain')");
+  }
+
+  private ImmutableList<String> evalLabels(String query) throws Exception {
+    return eval(query).stream()
+        .map(x -> x.getConfiguredTarget().getOriginalLabel().getCanonicalForm())
+        .collect(toImmutableList());
+  }
+
+  // Regression test for b/235526333.
+  @Test
+  public void testImplicitToolchainBinding_containsToolchainTarget() throws Exception {
+    writeImplicitToolchainFixture();
 
     Set<ConfiguredTargetValue> result = eval("deps('//q:r')");
 
@@ -153,6 +164,15 @@ public class ActionGraphQueryTest extends PostAnalysisQueryTest<ConfiguredTarget
                 .map(x -> x.getConfiguredTarget().getOriginalLabel().getCanonicalForm())
                 .collect(toImmutableList()))
         .contains("//q:tc");
+  }
+
+  @Test
+  public void testToolchainTypeRdepsExcludedWithNoImplicitDeps() throws Exception {
+    writeImplicitToolchainFixture();
+    helper.setQuerySettings(Setting.NO_IMPLICIT_DEPS);
+
+    assertThat(evalLabels("deps(//q:r, 1)")).doesNotContain("//q:type");
+    assertThat(evalLabels("rdeps(//q:*, //q:type, 1)")).doesNotContain("//q:r");
   }
 
   @Test
