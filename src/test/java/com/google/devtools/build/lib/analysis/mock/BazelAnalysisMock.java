@@ -80,6 +80,9 @@ public final class BazelAnalysisMock extends AnalysisMock {
         )
         """);
     config.create(
+        "apple_support_workspace/xcode/providers.bzl",
+        "XcodeVersionInfo = apple_common.XcodeVersionConfig");
+    config.create(
         "third_party/bazel_rules/rules_shell/MODULE.bazel", "module(name = 'rules_shell')");
 
     // TODO: remove after figuring out https://github.com/bazelbuild/bazel/issues/22208
