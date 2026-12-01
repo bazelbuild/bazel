@@ -420,6 +420,22 @@ public final class MerkleTreeComputer {
     }
   }
 
+  static Path resolveInputPath(ActionInput input, RemoteActionExecutionContext context) {
+    // Trees built by buildForFiles have no spawn. Their inputs carry the file paths directly.
+    var spawnContext = context.getSpawnExecutionContext();
+    return resolveInputPath(
+        input, spawnContext == null ? PATH_ACTION_INPUT_RESOLVER : spawnContext.getPathResolver());
+  }
+
+  private static Path resolveInputPath(ActionInput input, ArtifactPathResolver pathResolver) {
+    if (input instanceof ChildActionInput child) {
+      // Read children from the directory that was enumerated. A cached external repository can
+      // be available through the parent artifact without a corresponding execroot symlink.
+      return pathResolver.toPath(child.parent).getRelative(child.relativePath);
+    }
+    return pathResolver.toPath(input);
+  }
+
   /**
    * Adapts a {@link Path} to an {@link ActionInput}.
    *
@@ -450,7 +466,7 @@ public final class MerkleTreeComputer {
     }
   }
 
-  static final ArtifactPathResolver PATH_ACTION_INPUT_RESOLVER =
+  private static final ArtifactPathResolver PATH_ACTION_INPUT_RESOLVER =
       new ArtifactPathResolver() {
         @Override
         public Path toPath(ActionInput actionInput) {
@@ -732,8 +748,8 @@ public final class MerkleTreeComputer {
         default -> {
           // The input is not represented by a known subtype of ActionInput. Bare ActionInputs
           // arise from exploded source directories, repository rules or tests.
-          var resolvedPath = artifactPathResolver.toPath(input);
-          var digest = digestUtil.compute(resolvedPath, resolvedPath.stat());
+          var inputPath = resolveInputPath(input, artifactPathResolver);
+          var digest = digestUtil.compute(inputPath, inputPath.stat());
           addFile(currentDirectory, name, digest, nodeProperties);
           if (blobPolicy != BlobPolicy.DISCARD && digest.getSizeBytes() != 0) {
             blobs.putIfAbsent(digest, input);
