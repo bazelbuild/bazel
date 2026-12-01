@@ -16,10 +16,13 @@ package com.google.devtools.build.lib.buildtool;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static org.junit.Assert.assertThrows;
 
+import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.devtools.build.lib.cmdline.IgnoredSubdirectories;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
@@ -34,7 +37,10 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.lib.vfs.util.CaseInsensitiveFileSystem;
 import java.io.IOException;
+import java.util.HashSet;
+import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -524,5 +530,283 @@ public class SymlinkForestTest {
             linkRoot.getRelative("pkgA"),
             linkRoot.getRelative("pkgB"),
             linkRoot.getRelative("file"));
+  }
+
+  @Test
+  public void testSymlinkShouldBePlanted_caseInsensitiveReservedNames() {
+    Path target = fileSystem.getPath("/workspace/entry");
+    String prefix = TestConstants.PRODUCT_NAME + "-";
+    String titlePrefixed = Ascii.toUpperCase(prefix.substring(0, 1)) + prefix.substring(1) + "out";
+    String upperPrefixed = Ascii.toUpperCase(prefix) + "out";
+    String mixedPrefixed =
+        Ascii.toLowerCase(prefix.substring(0, 1)) + Ascii.toUpperCase(prefix.substring(1)) + "dir";
+
+    for (String reserved :
+        ImmutableList.of(
+            "external",
+            "External",
+            "EXTERNAL",
+            "eXtErNaL",
+            prefix + "out",
+            titlePrefixed,
+            upperPrefixed,
+            mixedPrefixed)) {
+      assertWithMessage("expected %s to be ignored", reserved)
+          .that(
+              SymlinkForest.symlinkShouldBePlanted(
+                  prefix, IgnoredSubdirectories.EMPTY, reserved, target))
+          .isFalse();
+    }
+
+    for (String allowed :
+        ImmutableList.of("src", "externals", "ExternalLib", TestConstants.PRODUCT_NAME)) {
+      assertWithMessage("expected %s to be planted", allowed)
+          .that(
+              SymlinkForest.symlinkShouldBePlanted(
+                  prefix, IgnoredSubdirectories.EMPTY, allowed, target))
+          .isTrue();
+    }
+  }
+
+  @Test
+  public void testEagerPlantIgnoresCaseVariantsOfReservedNamesOnCaseInsensitiveFs()
+      throws Exception {
+    // Exercises the Skymeld eager-then-lazy sequence directly via SymlinkForest static entry
+    // points.
+    FileSystem caseInsensitiveFs = new CaseInsensitiveFileSystem(fileSystem);
+    Path outsideDir = caseInsensitiveFs.getPath("/outside");
+    outsideDir.createDirectoryAndParents();
+    Path sourceRoot = caseInsensitiveFs.getPath("/workspace");
+    sourceRoot.createDirectoryAndParents();
+    sourceRoot.getChild("src").createDirectory();
+    sourceRoot.getChild("External").createSymbolicLink(outsideDir);
+    String upperPrefixedDir = Ascii.toUpperCase(TestConstants.PRODUCT_NAME) + "-out";
+    sourceRoot.getChild(upperPrefixedDir).createSymbolicLink(outsideDir);
+
+    Path execroot = caseInsensitiveFs.getPath("/ob/execroot/_main");
+    execroot.createDirectoryAndParents();
+    Path externalRepoSource = caseInsensitiveFs.getPath("/ob/external/ext_repo");
+    externalRepoSource.createDirectoryAndParents();
+
+    ImmutableSet<String> conflicts =
+        SymlinkForest.eagerlyPlantSymlinkForestSinglePackagePath(
+            execroot, sourceRoot, TestConstants.PRODUCT_NAME + "-", IgnoredSubdirectories.EMPTY);
+
+    assertThat(conflicts).isEmpty();
+    assertLinksTo(execroot.getChild("src"), sourceRoot.getChild("src"));
+    assertThat(execroot.getChild("External").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(execroot.getChild(upperPrefixedDir).exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(execroot.getChild(TestConstants.PRODUCT_NAME + "-out").exists(Symlinks.NOFOLLOW))
+        .isFalse();
+
+    SymlinkForest.plantSingleSymlinkForExternalRepo(
+        RepositoryName.create("ext_repo"), externalRepoSource, execroot, new HashSet<>());
+
+    Path externalDir = execroot.getRelative(LabelConstants.EXTERNAL_PATH_PREFIX);
+    assertThat(externalDir.isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertLinksTo(externalDir.getChild("ext_repo"), externalRepoSource);
+    assertThat(outsideDir.getChild("ext_repo").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void testCaseVariantsOfReservedNamesAreIgnoredAcrossPlantingModes() throws Exception {
+    Root outputBase = Root.fromPath(fileSystem.getPath("/ob"));
+    Root mainRepo = Root.fromPath(fileSystem.getPath("/my_repo"));
+    String upperPrefixedDir = Ascii.toUpperCase(TestConstants.PRODUCT_NAME) + "-dir";
+    String titlePrefixedDir =
+        Ascii.toUpperCase(TestConstants.PRODUCT_NAME.substring(0, 1))
+            + TestConstants.PRODUCT_NAME.substring(1)
+            + "-out";
+
+    mainRepo.asPath().createDirectoryAndParents();
+    mainRepo.getRelative(titlePrefixedDir).createDirectoryAndParents();
+
+    // Partial main-repo mode (no root package).
+    Path partialExecroot = outputBase.getRelative("execroot/partial");
+    partialExecroot.createDirectoryAndParents();
+    ImmutableMap<PackageIdentifier, Root> partialMap =
+        ImmutableMap.<PackageIdentifier, Root>builder()
+            .put(createMainPkg(mainRepo, "dir1/pkg"), mainRepo)
+            .put(createMainPkg(mainRepo, "External/foo"), mainRepo)
+            .put(createMainPkg(mainRepo, upperPrefixedDir + "/foo"), mainRepo)
+            .buildOrThrow();
+    ImmutableList<Path> partialPlanted =
+        new SymlinkForest(partialMap, partialExecroot, TestConstants.PRODUCT_NAME)
+            .plantSymlinkForest();
+    assertLinksTo(partialExecroot, mainRepo, "dir1");
+    assertThat(partialExecroot.getChild("External").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(partialExecroot.getChild(upperPrefixedDir).exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(partialPlanted).containsExactly(partialExecroot.getChild("dir1"));
+
+    // Full main-repo mode (root package present).
+    Path fullExecroot = outputBase.getRelative("execroot/full");
+    fullExecroot.createDirectoryAndParents();
+    ImmutableMap<PackageIdentifier, Root> fullMap =
+        ImmutableMap.<PackageIdentifier, Root>builder()
+            .put(createMainPkg(mainRepo, ""), mainRepo)
+            .put(createMainPkg(mainRepo, "dir1/pkg"), mainRepo)
+            .buildOrThrow();
+    ImmutableList<Path> fullPlanted =
+        new SymlinkForest(fullMap, fullExecroot, TestConstants.PRODUCT_NAME).plantSymlinkForest();
+    assertThat(fullExecroot.getChild("External").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(fullExecroot.getChild(upperPrefixedDir).exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(fullExecroot.getChild(titlePrefixedDir).exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(fullPlanted)
+        .containsExactly(fullExecroot.getChild("dir1"), fullExecroot.getChild("file"));
+
+    // Multi-package-path mode (top-level loop).
+    Root rootB = Root.fromPath(fileSystem.getPath("/my_repo_b"));
+    Path multiExecroot = outputBase.getRelative("execroot/multi");
+    multiExecroot.createDirectoryAndParents();
+    ImmutableMap<PackageIdentifier, Root> multiMap =
+        ImmutableMap.<PackageIdentifier, Root>builder()
+            .put(createMainPkg(mainRepo, ""), mainRepo)
+            .put(createMainPkg(rootB, "pkgB"), rootB)
+            .put(createMainPkg(rootB, "EXTERNAL/bar"), rootB)
+            .put(createMainPkg(rootB, upperPrefixedDir + "/bar"), rootB)
+            .buildOrThrow();
+    ImmutableList<Path> multiPlanted =
+        new SymlinkForest(multiMap, multiExecroot, TestConstants.PRODUCT_NAME).plantSymlinkForest();
+    assertThat(multiExecroot.getChild("External").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(multiExecroot.getChild("EXTERNAL").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(multiExecroot.getChild(upperPrefixedDir).exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(multiExecroot.getChild(titlePrefixedDir).exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(multiPlanted)
+        .containsExactly(
+            multiExecroot.getChild("dir1"),
+            multiExecroot.getChild("file"),
+            multiExecroot.getChild("pkgB"));
+  }
+
+  @Test
+  public void testPlantSingleSymlinkForExternalRepoRejectsExistingExternalSymlink()
+      throws Exception {
+    FileSystem caseInsensitiveFs = new CaseInsensitiveFileSystem(fileSystem);
+    Path outsideDir = caseInsensitiveFs.getPath("/outside");
+    outsideDir.createDirectoryAndParents();
+    Path execroot = caseInsensitiveFs.getPath("/ob/execroot/_main");
+    execroot.createDirectoryAndParents();
+    execroot.getChild("External").createSymbolicLink(outsideDir);
+    Path externalRepoSource = caseInsensitiveFs.getPath("/ob/external/ext_repo");
+    externalRepoSource.createDirectoryAndParents();
+
+    IOException e1 =
+        assertThrows(
+            IOException.class,
+            () ->
+                SymlinkForest.plantSingleSymlinkForExternalRepo(
+                    RepositoryName.create("ext_repo"),
+                    externalRepoSource,
+                    execroot,
+                    new HashSet<>()));
+    assertThat(e1).hasMessageThat().contains("File exists");
+    assertThat(outsideDir.getChild("ext_repo").exists(Symlinks.NOFOLLOW)).isFalse();
+
+    // Also verify when alreadyPlantedExternalRepoLinks is non-empty (e.g. contains a lazily
+    // planted main-repo symlink).
+    Set<Path> alreadyPlanted = new HashSet<>();
+    alreadyPlanted.add(execroot.getChild("other"));
+    IOException e2 =
+        assertThrows(
+            IOException.class,
+            () ->
+                SymlinkForest.plantSingleSymlinkForExternalRepo(
+                    RepositoryName.create("ext_repo"),
+                    externalRepoSource,
+                    execroot,
+                    alreadyPlanted));
+    assertThat(e2).hasMessageThat().contains("File exists");
+    assertThat(outsideDir.getChild("ext_repo").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(alreadyPlanted).containsExactly(execroot.getChild("other"));
+  }
+
+  @Test
+  public void testPlantSingleSymlinkForExternalRepo_nonDirectoryExternalRejectedOnCaseSensitiveFs()
+      throws Exception {
+    Path outsideDir = fileSystem.getPath("/outside");
+    outsideDir.createDirectoryAndParents();
+    Path externalRepoSource = fileSystem.getPath("/ob/external/ext_repo");
+    externalRepoSource.createDirectoryAndParents();
+
+    // Symlink to an existing directory.
+    Path execrootDirLink = fileSystem.getPath("/ob/execroot/dir_link");
+    execrootDirLink.createDirectoryAndParents();
+    execrootDirLink.getChild("external").createSymbolicLink(outsideDir);
+    IOException dirLinkEx =
+        assertThrows(
+            IOException.class,
+            () ->
+                SymlinkForest.plantSingleSymlinkForExternalRepo(
+                    RepositoryName.create("ext_repo"),
+                    externalRepoSource,
+                    execrootDirLink,
+                    new HashSet<>()));
+    assertThat(dirLinkEx).hasMessageThat().contains("File exists");
+    assertThat(outsideDir.getChild("ext_repo").exists(Symlinks.NOFOLLOW)).isFalse();
+
+    // Dangling symlink.
+    Path execrootDangling = fileSystem.getPath("/ob/execroot/dangling");
+    execrootDangling.createDirectoryAndParents();
+    execrootDangling.getChild("external").createSymbolicLink(fileSystem.getPath("/nonexistent"));
+    IOException danglingEx =
+        assertThrows(
+            IOException.class,
+            () ->
+                SymlinkForest.plantSingleSymlinkForExternalRepo(
+                    RepositoryName.create("ext_repo"),
+                    externalRepoSource,
+                    execrootDangling,
+                    new HashSet<>()));
+    assertThat(danglingEx).hasMessageThat().contains("File exists");
+
+    // Regular file.
+    Path execrootFile = fileSystem.getPath("/ob/execroot/file");
+    execrootFile.createDirectoryAndParents();
+    FileSystemUtils.createEmptyFile(execrootFile.getChild("external"));
+    IOException fileEx =
+        assertThrows(
+            IOException.class,
+            () ->
+                SymlinkForest.plantSingleSymlinkForExternalRepo(
+                    RepositoryName.create("ext_repo"),
+                    externalRepoSource,
+                    execrootFile,
+                    new HashSet<>()));
+    assertThat(fileEx).hasMessageThat().contains("File exists");
+  }
+
+  @Test
+  public void testPlantSingleSymlinkForExternalRepo_createsExternalWithNonEmptySetAndSymlinkParent()
+      throws Exception {
+    Path externalRepoSource = fileSystem.getPath("/ob/external/ext_repo");
+    externalRepoSource.createDirectoryAndParents();
+
+    // Pre-populated set (e.g. a lazily planted main-repo symlink in Skymeld) must still create
+    // <execroot>/external rather than failing with ENOENT, and uncreated execroot under a symlinked
+    // ancestor (e.g. /var -> /private/var on macOS) must succeed.
+    Path realRoot = fileSystem.getPath("/private/var");
+    realRoot.createDirectoryAndParents();
+    fileSystem.getPath("/var").createSymbolicLink(realRoot);
+    Path execroot = fileSystem.getPath("/var/ob/execroot/_main");
+
+    Set<Path> alreadyPlanted = new HashSet<>();
+    alreadyPlanted.add(execroot.getChild("foo"));
+
+    var planted =
+        SymlinkForest.plantSingleSymlinkForExternalRepo(
+            RepositoryName.create("ext_repo"), externalRepoSource, execroot, alreadyPlanted);
+
+    Path expectedLink = execroot.getRelative("external/ext_repo");
+    assertThat(planted).hasValue(expectedLink);
+    assertThat(execroot.getChild("external").isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertLinksTo(expectedLink, externalRepoSource);
+    // Planting a second repo when <execroot>/external already exists as a real directory succeeds.
+    Path secondRepoSource = fileSystem.getPath("/ob/external/ext_repo_2");
+    secondRepoSource.createDirectoryAndParents();
+    var secondPlanted =
+        SymlinkForest.plantSingleSymlinkForExternalRepo(
+            RepositoryName.create("ext_repo_2"), secondRepoSource, execroot, alreadyPlanted);
+    assertThat(secondPlanted).hasValue(execroot.getRelative("external/ext_repo_2"));
+    assertLinksTo(execroot.getRelative("external/ext_repo_2"), secondRepoSource);
   }
 }
