@@ -65,7 +65,8 @@ public final class TypeTagger extends NodeVisitor {
 
     /**
      * Returns the Starlark type of the specified exported symbol, or null if the export was not
-     * assigned a type (in particular, if type tagging for the module was disabled).
+     * assigned a type (in particular, if type tagging for the module was disabled or if the module
+     * does not use type syntax).
      */
     @Nullable
     StarlarkType getExportType(String name);

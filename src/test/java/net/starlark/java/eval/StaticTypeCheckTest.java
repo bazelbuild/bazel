@@ -759,6 +759,76 @@ public final class StaticTypeCheckTest {
   }
 
   @Test
+  public void exportedGlobalTypes_setIffFileUsesTypeSyntax() throws Exception {
+    Module untypedModule = Module.create();
+    try (Mutability mu = Mutability.create("untyped")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, semantics);
+      var _ =
+          Starlark.execFile(
+              ParserInput.fromLines(
+                  """
+                  val = 123
+                  def fn(x):
+                      return x
+                  """),
+              options.build(),
+              untypedModule,
+              thread);
+    }
+    assertThat(untypedModule.getExportType("val")).isNull();
+    assertThat(untypedModule.getExportType("fn")).isNull();
+
+    Module typedModule = Module.create();
+    try (Mutability mu = Mutability.create("typed")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, semantics);
+      var _ =
+          Starlark.execFile(
+              ParserInput.fromLines(
+                  """
+                  _: Any  # enable type syntax
+                  val = 123
+                  def fn(x):
+                      return x
+                  """),
+              options.build(),
+              typedModule,
+              thread);
+    }
+    assertThat(typedModule.getExportType("val")).isEqualTo(Types.INT);
+    assertThat(typedModule.getExportType("fn")).isInstanceOf(Types.CallableType.class);
+
+    loader =
+        name ->
+            switch (name) {
+              case "untyped.bzl" -> untypedModule;
+              case "typed.bzl" -> typedModule;
+              default -> null;
+            };
+
+    // Globals loaded by a typed file from an untyped file have type Any.
+    assertValid(
+        """
+        load("untyped.bzl", "val", "fn")
+        s: str = val
+        fn(1, 2, 3)
+        """);
+
+    // Globals loaded by a typed file from another typed file have their exported types enforced.
+    assertInvalid(
+        "cannot assign type 'int' to 's' of type 'str'",
+        """
+        load("typed.bzl", "val")
+        s: str = val
+        """);
+    assertInvalid(
+        "'fn()' accepts exactly 1 positional argument but got 2",
+        """
+        load("typed.bzl", "fn")
+        _: Any = fn(1, 2)
+        """);
+  }
+
+  @Test
   public void typeType() throws Exception {
     assertValid(
         """
