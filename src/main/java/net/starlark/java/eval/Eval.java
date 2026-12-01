@@ -469,11 +469,21 @@ final class Eval {
    */
   private static void assignSequence(StarlarkThread.Frame fr, List<Expression> lhs, Object x)
       throws EvalException, InterruptedException {
+    int nlhs = lhs.size();
+    // Assign tuples, such as those produced by zip, enumerate and dict.items, directly from their
+    // array to avoid allocating an iterator. Since tuples are immutable, the assignments can't
+    // change the elements. Length mismatches are reported by the general case below.
+    if (x instanceof RegularTuple tuple && tuple.elems.length == nlhs) {
+      Object[] elems = tuple.elems;
+      for (int i = 0; i < nlhs; i++) {
+        assign(fr, lhs.get(i), elems[i]);
+      }
+      return;
+    }
     // TODO(adonovan): lock/unlock rhs during iteration so that
     // assignments fail when the left side aliases the right,
     // which is a tricky case in Python assignment semantics.
     int nrhs = Starlark.len(x);
-    int nlhs = lhs.size();
     if (nrhs < 0 || x instanceof String) { // strings are not iterable
       throw Starlark.errorf(
           "got '%s' in sequence assignment (want %d-element sequence)", Starlark.type(x), nlhs);
