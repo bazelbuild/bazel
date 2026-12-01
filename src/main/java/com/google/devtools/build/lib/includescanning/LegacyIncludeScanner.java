@@ -717,7 +717,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
           sync();
         }
 
-        processBulkAsync(sources, includes);
+        processBulkAsync(sources, includes, /* checkLegalHeader= */ false);
         sync();
 
         // Process include hints
@@ -725,7 +725,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
         Hints hints = parser.getHints();
         if (hints != null) {
           // Follow "path" hints.
-          processBulkAsync(pathHints, includes);
+          processBulkAsync(pathHints, includes, /* checkLegalHeader= */ true);
           // Follow "file" hints for the primary sources.
           for (Artifact source : sources) {
             processFileLevelHintsAsync(hints, source, includes);
@@ -927,9 +927,13 @@ public class LegacyIncludeScanner implements IncludeScanner {
      * @param sources the files to process and add to the set
      * @param visited the set to receive the files that are transitively included by {@code sources}
      */
-    private void processBulkAsync(Collection<Artifact> sources, final Set<Artifact> visited)
+    private void processBulkAsync(
+        Collection<Artifact> sources, final Set<Artifact> visited, boolean checkLegalHeader)
         throws IOException, ExecException, InterruptedException {
       for (final Artifact source : sources) {
+        if (checkLegalHeader && !headerData.isLegalHeader(source)) {
+          continue;
+        }
         // TODO(djasper): This looks suspicious. We should only stop based on visitedInclusions.
         if (!visited.add(source)) {
           continue;
@@ -946,19 +950,18 @@ public class LegacyIncludeScanner implements IncludeScanner {
       if (sources.isEmpty()) {
         return;
       }
-      super.execute(
-          () -> {
-            try (SilentCloseable ignored =
-                actionExecutionContext.getThreadStateReceiverForMetrics().started()) {
-              processBulkAsync(sources, alsoVisited);
-            } catch (IOException e) {
-              throw new UncheckedIOException(e);
-            } catch (ExecException e) {
-              throw new ExecRuntimeException(e);
-            } catch (InterruptedException e) {
-              throw new InterruptedRuntimeException(e);
-            }
-          });
+      super.execute(() -> {
+        try (SilentCloseable ignored =
+            actionExecutionContext.getThreadStateReceiverForMetrics().started()) {
+          processBulkAsync(sources, alsoVisited, /* checkLegalHeader= */ true);
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        } catch (ExecException e) {
+          throw new ExecRuntimeException(e);
+        } catch (InterruptedException e) {
+          throw new InterruptedRuntimeException(e);
+        }
+      });
     }
   }
 
