@@ -2810,6 +2810,82 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
   }
 
   @Test
+  public void createCompilationAction_rulesJavaToolchainType_javacActionExecutesOnSecondPlatform()
+      throws Exception {
+    // As with BAZEL_INCOMPATIBLE_TOOLCHAIN_TYPES_IN_RULES, rules_java defines a toolchain type that
+    // isn't an alias of the one in @bazel_tools.
+    scratch.overwriteFile(
+        "rules_java_workspace/toolchains/BUILD",
+        """
+        toolchain_type(
+            name = "toolchain_type",
+            visibility = ["//visibility:public"],
+        )
+        """);
+    scratch.file(
+        "bazel_internal/test_rules/defs.bzl",
+        """
+        load("@rules_java//java:defs.bzl", "JavaPluginInfo")
+
+        def _impl(ctx):
+            output_jar = ctx.actions.declare_file("lib_" + ctx.label.name + ".jar")
+            java_common.internal_DO_NOT_USE().create_compilation_action(
+                ctx,
+                ctx.toolchains["@rules_java//toolchains:toolchain_type"].java,
+                output_jar,
+                ctx.actions.declare_file(ctx.label.name + ".manifest"),
+                JavaPluginInfo(runtime_deps = []),
+                depset(),
+                depset(),
+                depset(),
+                depset(),
+                depset(),
+                depset(),
+                "ERROR",
+                ctx.label,
+            )
+            return [DefaultInfo(files = depset([output_jar]))]
+
+        custom_rule = rule(
+            implementation = _impl,
+            toolchains = ["@rules_java//toolchains:toolchain_type"],
+            fragments = ["java"],
+        )
+        """);
+    scratch.file(
+        "bazel_internal/test_rules/BUILD",
+        """
+        load(":defs.bzl", "custom_rule")
+
+        toolchain(
+            name = "java_toolchain",
+            toolchain = "%s//tools/jdk:toolchain",
+            toolchain_type = "@rules_java//toolchains:toolchain_type",
+        )
+
+        custom_rule(
+            name = "custom_rule_name",
+            exec_group_compatible_with = {
+                "@rules_java//toolchains:toolchain_type": ["//platforms:constraint_2"],
+            },
+        )
+        """
+            .formatted(TestConstants.TOOLS_REPOSITORY));
+    invalidatePackages();
+    useConfiguration(
+        "--incompatible_auto_exec_groups",
+        "--extra_toolchains=//bazel_internal/test_rules:java_toolchain");
+
+    ConfiguredTarget target = getConfiguredTarget("//bazel_internal/test_rules:custom_rule_name");
+    Action action =
+        getGeneratingAction(target, "bazel_internal/test_rules/lib_custom_rule_name.jar");
+
+    assertThat(action.getMnemonic()).isEqualTo("Javac");
+    assertThat(action.getOwner().getExecutionPlatform().label())
+        .isEqualTo(Label.parseCanonical("//platforms:platform_2"));
+  }
+
+  @Test
   public void testHeaderCompilationAction_automaticExecGroupsEnabled() throws Exception {
     scratch.file(TestConstants.TOOLS_REPOSITORY_SCRATCH + "tools/jdk/turbine_canary_deploy.jar");
     scratch.file(TestConstants.TOOLS_REPOSITORY_SCRATCH + "tools/jdk/tzdata.jar");
