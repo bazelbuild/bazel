@@ -54,8 +54,8 @@ class RcFile {
   static std::unique_ptr<RcFile> Parse(
       const std::string& filename, const WorkspaceLayout* workspace_layout,
       const std::string& workspace, const std::string& build_label,
-      const std::optional<SemVer>& sem_ver, ParseError* error,
-      std::string* error_text, int max_import_depth = MaxImportDepth,
+      ParseError* error, std::string* error_text,
+      int max_import_depth = MaxImportDepth,
       ReadFileFn read_file = &ReadFileDefault,
       CanonicalizePathFn canonicalize_path = &CanonicalizePathDefault);
 

@@ -275,7 +275,6 @@ cc_library(
     deps = [
         ":blaze_util",
         ":rc_file",
-        ":sem_ver",
         ":startup_options",
         ":workspace_layout",
         "//src/main/cpp/util:blaze_exit_code",
