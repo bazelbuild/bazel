@@ -258,14 +258,7 @@ public class BuildView {
 
     skyframeBuildView.resetProgressReceiver();
 
-    ImmutableMap<Label, Target> labelToTargetMap =
-        constructLabelToTargetMap(loadingResult.getTargetLabels());
-    // test_suite targets that were expanded into their constituent tests during the loading phase.
-    // They are analyzed, but neither built nor reported as top-level targets, so that the
-    // visibility of the targets referenced by their `tests` attribute is checked, just like it is
-    // with --noexpand_test_suites.
-    ImmutableMap<Label, Target> analysisOnlyLabelToTargetMap =
-        constructLabelToTargetMap(loadingResult.getExpandedTestSuiteLabels());
+    ImmutableMap<Label, Target> labelToTargetMap = constructLabelToTargetMap(loadingResult);
     eventBus.post(new AnalysisPhaseStartedEvent(labelToTargetMap.values()));
 
     // Prepare the analysis phase
@@ -355,8 +348,15 @@ public class BuildView {
 
     ImmutableList<ConfiguredTargetKey> topLevelCtKeys =
         createConfiguredTargetKeys(labelToTargetMap.keySet(), topLevelConfig);
+    // test_suite targets that were expanded into their constituent tests during the loading phase.
+    // They are analyzed, but neither built nor reported as top-level targets, so that the
+    // visibility of the targets referenced by their `tests` attribute is checked, just like it is
+    // with --noexpand_test_suites. That's all they're analyzed for, so they're skipped when
+    // visibility checking is disabled.
     ImmutableList<ConfiguredTargetKey> analysisOnlyCtKeys =
-        createConfiguredTargetKeys(analysisOnlyLabelToTargetMap.keySet(), topLevelConfig);
+        topLevelConfig.checkVisibility()
+            ? createConfiguredTargetKeys(loadingResult.getExpandedTestSuiteLabels(), topLevelConfig)
+            : ImmutableList.of();
 
     ImmutableList<TopLevelAspectsKey> aspectKeys =
         createTopLevelAspectKeys(
@@ -515,8 +515,9 @@ public class BuildView {
     return result;
   }
 
-  private ImmutableMap<Label, Target> constructLabelToTargetMap(ImmutableSet<Label> labels)
-      throws InterruptedException {
+  private ImmutableMap<Label, Target> constructLabelToTargetMap(
+      TargetPatternPhaseValue loadingResult) throws InterruptedException {
+    ImmutableSet<Label> labels = loadingResult.getTargetLabels();
     ImmutableMap.Builder<Label, Target> builder =
         ImmutableMap.builderWithExpectedSize(labels.size());
     for (Label label : labels) {
