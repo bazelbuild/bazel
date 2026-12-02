@@ -247,7 +247,7 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
             thread.getCallerLocation());
     env.getListener().post(w);
     try {
-      checkInOutputDirectory("write", linkPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", linkPath);
       makeDirectories(linkPath.getPath());
       linkPath.getPath().createSymbolicLink(targetPath.getPath());
       if (!linkPath
@@ -358,7 +358,7 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
     }
     maybeWatch(t, ShouldWatch.fromString(watchTemplate));
     try {
-      checkInOutputDirectory("write", p);
+      checkInOutputDirectoryAllowingLeafSymlink("write", p);
       makeDirectories(p.getPath());
       // Read and write files as raw bytes by using the Latin-1 encoding, which matches the encoding
       // used by Bazel for strings.
@@ -367,6 +367,7 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
         tpl =
             StringUtilities.replaceAllLiteral(tpl, substitution.getKey(), substitution.getValue());
       }
+      invalidateVerifiedDirectory(p.getPath());
       p.getPath().delete();
       try (OutputStream stream = p.getPath().getOutputStream()) {
         stream.write(tpl.getBytes(ISO_8859_1));
@@ -425,6 +426,8 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
       return path.delete();
     } catch (IOException e) {
       throw new RepositoryFunctionException(e, Transience.TRANSIENT);
+    } finally {
+      invalidateVerifiedDirectories();
     }
   }
 
@@ -475,8 +478,8 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
             thread.getCallerLocation());
     env.getListener().post(w);
     try {
-      checkInOutputDirectory("write", srcPath);
-      checkInOutputDirectory("write", dstPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", srcPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", dstPath);
       if (dstPath.exists()) {
         throw new RepositoryFunctionException(
             new IOException("Could not rename " + srcPath + " to " + dstPath + ": already exists"),
@@ -493,6 +496,8 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
       throw new RepositoryFunctionException(
           Starlark.errorf("Could not rename %s to %s: %s", srcPath, dstPath, e.getMessage()),
           Transience.PERSISTENT);
+    } finally {
+      invalidateVerifiedDirectories();
     }
   }
 

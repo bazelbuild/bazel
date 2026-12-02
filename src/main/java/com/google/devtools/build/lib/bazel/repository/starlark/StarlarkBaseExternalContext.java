@@ -164,6 +164,10 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
   protected final Label.RepoMappingRecorder repoMappingRecorder;
   private final LinkedHashMap<RepoRecordedInput, String> recordedInputs = new LinkedHashMap<>();
   private final Set<RepoRecordedInput> inputsChangedDuringEvaluation = new HashSet<>();
+  // Existing non-symlink directories strictly under workingDirectory whose ancestors up to
+  // workingDirectory are also verified real directories. Cleared on operations that may remove or
+  // replace directories (execute, extract, download_and_extract, delete, rename).
+  private final Set<Path> verifiedRealDirectories = new HashSet<>();
   private final RepositoryRemoteExecutor remoteExecutor;
   private final List<AsyncTask> asyncTasks;
   private final boolean allowWatchingPathsOutsideWorkspace;
@@ -326,14 +330,81 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
         .collect(toImmutableList());
   }
 
+  /**
+   * Checks that {@code path} is lexically within {@code workingDirectory} and all of its proper
+   * ancestors resolve within {@code workingDirectory}. Only safe for operations that replace or
+   * create {@code path} itself without following a symlink at the leaf.
+   */
+  protected void checkInOutputDirectoryAllowingLeafSymlink(String operation, StarlarkPath path)
+      throws RepositoryFunctionException {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ false);
+  }
+
+  /** Checks that {@code path} and all of its ancestors resolve within {@code workingDirectory}. */
   protected void checkInOutputDirectory(String operation, StarlarkPath path)
       throws RepositoryFunctionException {
-    if (!path.getPath().startsWith(workingDirectory)) {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ true);
+  }
+
+  private void checkInOutputDirectory(String operation, StarlarkPath path, boolean checkLeaf)
+      throws RepositoryFunctionException {
+    Path filePath = path.getPath();
+    if (!filePath.startsWith(workingDirectory)) {
       throw new RepositoryFunctionException(
           Starlark.errorf(
               "Cannot %s outside of the repository directory for path %s", operation, path),
           Transience.PERSISTENT);
     }
+    if (filePath.equals(workingDirectory)) {
+      return;
+    }
+    try {
+      Path realWorkingDirectory = null;
+      List<Path> newlyVerifiedDirs = null;
+      for (Path ancestor = checkLeaf ? filePath : filePath.getParentDirectory();
+          !ancestor.equals(workingDirectory) && !verifiedRealDirectories.contains(ancestor);
+          ancestor = ancestor.getParentDirectory()) {
+        FileStatus stat = ancestor.statIfFound(Symlinks.NOFOLLOW);
+        if (stat == null) {
+          continue;
+        }
+        if (stat.isSymbolicLink()) {
+          if (realWorkingDirectory == null) {
+            realWorkingDirectory = workingDirectory.resolveSymbolicLinks();
+          }
+          Path resolved = ancestor.resolveSymbolicLinks();
+          if (!resolved.startsWith(realWorkingDirectory)) {
+            throw new RepositoryFunctionException(
+                Starlark.errorf(
+                    "Cannot %s outside of the repository directory for path %s (resolves to %s)",
+                    operation, path, resolved),
+                Transience.PERSISTENT);
+          }
+          // Do not cache paths below a symlink (even an intra-repo one).
+          newlyVerifiedDirs = null;
+        } else if (stat.isDirectory()) {
+          if (newlyVerifiedDirs == null) {
+            newlyVerifiedDirs = new ArrayList<>();
+          }
+          newlyVerifiedDirs.add(ancestor);
+        }
+      }
+      if (newlyVerifiedDirs != null) {
+        verifiedRealDirectories.addAll(newlyVerifiedDirs);
+      }
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(
+          Starlark.errorf("Cannot resolve path %s during %s: %s", path, operation, e.getMessage()),
+          Transience.PERSISTENT);
+    }
+  }
+
+  protected void invalidateVerifiedDirectories() {
+    verifiedRealDirectories.clear();
+  }
+
+  protected void invalidateVerifiedDirectory(Path path) {
+    verifiedRealDirectories.remove(path);
   }
 
   /**
@@ -853,8 +924,11 @@ When <code>sha256</code> or <code>integrity</code> is user specified, setting an
     env.getListener().post(w);
 
     try {
-      checkInOutputDirectory("write", outputPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", outputPath);
       makeDirectories(outputPath.getPath());
+      if (!outputPath.getPath().equals(workingDirectory) && outputPath.getPath().isSymbolicLink()) {
+        outputPath.getPath().delete();
+      }
     } catch (IOException e) {
       download =
           new PendingDownload(
@@ -1196,12 +1270,16 @@ Strip the given number of leading components from file paths on extraction. Only
       if (!stripPrefix.isEmpty()) {
         descriptorBuilder.setPrefix(stripPrefix);
       }
-      DecompressorValue.decompress(
-          descriptorBuilder.build(),
-          // Type does NOT need to be passed here, as the existing code renames the archive path to
-          // include the type extension. The decompression code then uses the file extension to get
-          // the proper decompressor.
-          /* forceDecompressorType= */ Optional.empty());
+      try {
+        DecompressorValue.decompress(
+            descriptorBuilder.build(),
+            // Type does NOT need to be passed here, as the existing code renames the archive path
+            // to include the type extension. The decompression code then uses the file extension to
+            // get the proper decompressor.
+            /* forceDecompressorType= */ Optional.empty());
+      } finally {
+        invalidateVerifiedDirectories();
+      }
       env.getListener().post(new ExtractProgress(outputPath.getPath().toString()));
     }
 
@@ -1413,8 +1491,12 @@ Strip the given number of leading components from file paths on extraction. Only
     if (!stripPrefix.isEmpty()) {
       descriptorBuilder.setPrefix(stripPrefix);
     }
-    DecompressorValue.decompress(
-        descriptorBuilder.build(), Optional.ofNullable(type).filter(s -> !s.isBlank()));
+    try {
+      DecompressorValue.decompress(
+          descriptorBuilder.build(), Optional.ofNullable(type).filter(s -> !s.isBlank()));
+    } finally {
+      invalidateVerifiedDirectories();
+    }
     env.getListener().post(new ExtractProgress(outputPath.getPath().toString()));
   }
 
@@ -1528,8 +1610,9 @@ Strip the given number of leading components from file paths on extraction. Only
             thread.getCallerLocation());
     env.getListener().post(w);
     try {
-      checkInOutputDirectory("write", p);
+      checkInOutputDirectoryAllowingLeafSymlink("write", p);
       makeDirectories(p.getPath());
+      invalidateVerifiedDirectory(p.getPath());
       p.getPath().delete();
       try (OutputStream stream = p.getPath().getOutputStream()) {
         stream.write(StringUnsafe.getInternalStringBytes(content));
@@ -1628,7 +1711,7 @@ Strip the given number of leading components from file paths on extraction. Only
       maybeWatch(srcPath, ShouldWatch.fromString(watchSrc));
     }
     try {
-      checkInOutputDirectory("write", dstPath);
+      checkInOutputDirectoryAllowingLeafSymlink("write", dstPath);
       makeDirectories(dstPath.getPath());
       if (isDir) {
         createCopyDirectory(dstPath.getPath());
@@ -2029,9 +2112,9 @@ Strip the given number of leading components from file paths on extraction. Only
   }
 
   // Create parent directories for the given path
-  protected static void makeDirectories(Path path) throws IOException {
+  protected void makeDirectories(Path path) throws IOException {
     Path parent = path.getParentDirectory();
-    if (parent != null) {
+    if (parent != null && !verifiedRealDirectories.contains(parent)) {
       parent.createDirectoryAndParents();
     }
   }
@@ -2082,7 +2165,7 @@ Strip the given number of leading components from file paths on extraction. Only
     return osObject;
   }
 
-  protected static void createDirectory(Path directory) throws RepositoryFunctionException {
+  protected void createDirectory(Path directory) throws RepositoryFunctionException {
     try {
       if (!directory.exists()) {
         makeDirectories(directory);
@@ -2289,8 +2372,12 @@ Strip the given number of leading components from file paths on extraction. Only
     if (canExecuteRemote()) {
       // Remote execution only sees the explicitly set environment variables, so removing env vars
       // isn't necessary.
-      return executeRemote(
-          arguments, timeout, forceRepoEnvVariables, quiet, overrideWorkingDirectory, thread);
+      try {
+        return executeRemote(
+            arguments, timeout, forceRepoEnvVariables, quiet, overrideWorkingDirectory, thread);
+      } finally {
+        invalidateVerifiedDirectories();
+      }
     }
 
     // Execute on the local/host machine
@@ -2347,6 +2434,8 @@ Strip the given number of leading components from file paths on extraction. Only
           .setTimeout(timeoutMillis)
           .setQuiet(quiet)
           .execute();
+    } finally {
+      invalidateVerifiedDirectories();
     }
   }
 
