@@ -402,32 +402,32 @@ public class BlazeOptionHandlerTest {
     // (the platform-specific one) takes precedence for last-write-wins options.
     switch (OS.getCurrent()) {
       case LINUX:
-        assertThat(options.testMultipleString)
+        assertThat(options.getTestMultipleString())
             .containsExactly("common_value", "linux_value")
             .inOrder();
         break;
       case DARWIN:
-        assertThat(options.testMultipleString)
+        assertThat(options.getTestMultipleString())
             .containsExactly("common_value", "macos_value")
             .inOrder();
         break;
       case WINDOWS:
-        assertThat(options.testMultipleString)
+        assertThat(options.getTestMultipleString())
             .containsExactly("common_value", "windows_value")
             .inOrder();
         break;
       case FREEBSD:
-        assertThat(options.testMultipleString)
+        assertThat(options.getTestMultipleString())
             .containsExactly("common_value", "freebsd_value")
             .inOrder();
         break;
       case OPENBSD:
-        assertThat(options.testMultipleString)
+        assertThat(options.getTestMultipleString())
             .containsExactly("common_value", "openbsd_value")
             .inOrder();
         break;
       default:
-        assertThat(options.testMultipleString).containsExactly("common_value");
+        assertThat(options.getTestMultipleString()).containsExactly("common_value");
     }
   }
 
