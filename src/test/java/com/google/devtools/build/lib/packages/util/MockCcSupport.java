@@ -39,12 +39,17 @@ public abstract class MockCcSupport {
   public static final Predicate<Artifact> CC_ARTIFACT_FILTER =
       artifact -> {
         String pathString = artifact.getExecPathString();
+        String toolsPathString =
+            pathString.startsWith("external/bazel_tools/")
+                ? pathString.substring("external/bazel_tools/".length())
+                : pathString;
         return !pathString.startsWith("third_party/crosstool/")
-            && !pathString.startsWith("tools/cpp/link_dynamic_library")
-            && !pathString.startsWith("tools/cpp/build_interface_so")
+            && !toolsPathString.startsWith("tools/cpp/mock_version/")
+            && !toolsPathString.startsWith("tools/cpp/link_dynamic_library")
+            && !toolsPathString.startsWith("tools/cpp/build_interface_so")
             && !pathString.startsWith("_bin/build_interface_so")
             && !pathString.endsWith(".cppmap")
-            && !pathString.startsWith("tools/cpp/grep-includes");
+            && !toolsPathString.startsWith("tools/cpp/grep-includes");
       };
 
   /** This feature will prevent bazel from patching the crosstool. */
@@ -525,8 +530,9 @@ public abstract class MockCcSupport {
             name = "toolchain",
             target_settings = [":include_runtimes_config"],
             toolchain = ":runtimes_toolchain",
-            toolchain_type = "//tools/cpp:cc_runtimes_toolchain_type",
+            toolchain_type = "%s//tools/cpp:cc_runtimes_toolchain_type",
         )
-        """);
+        """
+            .formatted(TestConstants.TOOLS_REPOSITORY));
   }
 }
