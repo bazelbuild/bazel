@@ -124,9 +124,9 @@ public class CppCompileAction extends AbstractAction
 
   private static final UUID GUID = UUID.fromString("97493805-894f-493a-be66-9a698f45c31d");
 
-  private static final String CPP_COMPILE_MNEMONIC = "CppCompile";
+  @VisibleForTesting static final String CPP_COMPILE_MNEMONIC = "CppCompile";
   @VisibleForTesting static final String CPP_COMPILE_HEADER_MNEMONIC = "CppCompileHeader";
-  private static final String OBJC_COMPILE_MNEMONIC = "ObjcCompile";
+  @VisibleForTesting static final String OBJC_COMPILE_MNEMONIC = "ObjcCompile";
   private static final String OBJC_COMPILE_HEADER_MNEMONIC = "ObjcCompileHeader";
 
   static final ImmutableSet<String> PATH_MAPPING_SUPPORTED_MNEMONICS =
