@@ -60,6 +60,8 @@ import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.DependencyKind;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection.InvalidExecGroupException;
+import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
+import com.google.devtools.build.lib.analysis.RequiredFragmentsUtil;
 import com.google.devtools.build.lib.analysis.ResolvedToolchainContext;
 import com.google.devtools.build.lib.analysis.TargetAndConfiguration;
 import com.google.devtools.build.lib.analysis.ToolchainCollection;
@@ -113,6 +115,7 @@ import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationProgressReceiver;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.GroupedDeps;
+import com.google.devtools.build.skyframe.InMemoryNodeEntry;
 import com.google.devtools.build.skyframe.NodeEntry.DirtyType;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -183,6 +186,12 @@ public final class SkyframeBuildView {
   private boolean foundActionConflictInLatestCheck;
 
   private final StarlarkTransitionCache starlarkTransitionCache = new StarlarkTransitionCache();
+  private final ConcurrentHashMap<ConfiguredTargetKey, ConfiguredTargetKey> trimmedCtOwners =
+      new ConcurrentHashMap<>();
+  // Tracks ActionLookupKeys whose values were delegated via trimming so that, if dirtied on an
+  // incremental build, they rebuild directly instead of re-checking a potentially unrelated owner
+  // configuration.
+  private final Set<ActionLookupKey> trimmedDelegatedKeys = ConcurrentHashMap.newKeySet();
 
   public SkyframeBuildView(
       ArtifactFactory artifactFactory,
@@ -444,6 +453,7 @@ public final class SkyframeBuildView {
       skyframeExecutor.clearAnalysisCache(topLevelTargets, topLevelAspects);
     }
     starlarkTransitionCache.clear();
+    trimmedDelegatedKeys.clear();
   }
 
   /**
@@ -801,6 +811,7 @@ public final class SkyframeBuildView {
           skyframeExecutor.clearIncrementalArtifactConflictFindingStates();
           skyframeExecutor.resetBuildDriverFunction();
           skyframeExecutor.setTestTypeResolver(null);
+          clearTrimmingCaches();
 
           // These attributes affect whether conflict checking will be done during the next build.
           if (shouldCheckForConflicts(checkForActionConflicts, newKeys)) {
@@ -1455,6 +1466,8 @@ public final class SkyframeBuildView {
       @Nullable ToolchainCollection<ResolvedToolchainContext> toolchainContexts,
       @Nullable NestedSet<Package.Metadata> transitivePackages,
       ExecGroupCollection.Builder execGroupCollectionBuilder,
+      @Nullable RequiredConfigFragmentsProvider requiredConfigFragments,
+      boolean isExemptFromTrimming,
       boolean crashIfExecutionPhase,
       boolean dependsOnFileKey)
       throws IOException,
@@ -1472,19 +1485,22 @@ public final class SkyframeBuildView {
     Preconditions.checkNotNull(target);
     Preconditions.checkNotNull(prerequisiteMap);
 
-    Optional<StarlarkAttributeTransitionProvider> starlarkExecTransition =
-        StarlarkExecTransitionLoader.loadStarlarkExecTransition(
-            configuration == null ? null : configuration.getOptions(),
-            (bzlKey) ->
-                (BzlLoadValue)
-                    analysisEnvironment
-                        .getSkyframeEnv()
-                        .getValueOrThrow(bzlKey, BzlLoadFailedException.class),
-            configuration == null
-                ? StarlarkBuildSettingsDetailsValue.EMPTY
-                : configuration.starlarkFlagDetails());
-    if (starlarkExecTransition == null) {
-      return null;
+    Optional<StarlarkAttributeTransitionProvider> starlarkExecTransition = Optional.empty();
+    if (target instanceof Rule && requiredConfigFragments == null) {
+      starlarkExecTransition =
+          StarlarkExecTransitionLoader.loadStarlarkExecTransition(
+              configuration == null ? null : configuration.getOptions(),
+              bzlKey ->
+                  (BzlLoadValue)
+                      analysisEnvironment
+                          .getSkyframeEnv()
+                          .getValueOrThrow(bzlKey, BzlLoadFailedException.class),
+              configuration == null
+                  ? StarlarkBuildSettingsDetailsValue.EMPTY
+                  : configuration.starlarkFlagDetails());
+      if (starlarkExecTransition == null) {
+        return null;
+      }
     }
 
     return factory.createConfiguredTarget(
@@ -1500,6 +1516,8 @@ public final class SkyframeBuildView {
         transitivePackages,
         execGroupCollectionBuilder,
         starlarkExecTransition.orElse(null),
+        requiredConfigFragments,
+        isExemptFromTrimming,
         dependsOnFileKey);
   }
 
@@ -1510,6 +1528,8 @@ public final class SkyframeBuildView {
   void clearLegacyData() {
     artifactFactory.clear();
     starlarkTransitionCache.clear();
+    trimmedDelegatedKeys.clear();
+    clearTrimmingCaches();
   }
 
   /**
@@ -1545,6 +1565,22 @@ public final class SkyframeBuildView {
    */
   public void enableAnalysis(boolean enable) {
     this.enableAnalysis = enable;
+    clearTrimmingCaches();
+  }
+
+  ConcurrentHashMap<ConfiguredTargetKey, ConfiguredTargetKey> getTrimmedCtOwners() {
+    return trimmedCtOwners;
+  }
+
+  void recordTrimmedDelegation(ActionLookupKey key) {
+    if (skyframeExecutor.tracksStateForIncrementality()) {
+      trimmedDelegatedKeys.add(key);
+    }
+  }
+
+  private void clearTrimmingCaches() {
+    trimmedCtOwners.clear();
+    RequiredFragmentsUtil.clearCaches();
   }
 
   public StarlarkTransitionCache getStarlarkTransitionCache() {
@@ -1567,7 +1603,22 @@ public final class SkyframeBuildView {
         // is provisional--if the key is later evaluated and the value found to be clean, then we
         // remove it from the set.
         dirtiedActionLookupKeys.add((ActionLookupKey) skyKey);
+        if (dirtyType == DirtyType.DIRTY && trimmedDelegatedKeys.remove(skyKey)) {
+          // Promote dirtied trimmed-delegated nodes from DIRTY to CHANGE so they skip re-checking
+          // their previous owner key (whose unrequired configuration may now be stale or broken)
+          // and rebuild directly.
+          InMemoryNodeEntry entry =
+              skyframeExecutor.getEvaluator().getInMemoryGraph().getIfPresent(skyKey);
+          if (entry != null) {
+            var _ = entry.tryPromoteDirtyToChanged();
+          }
+        }
       }
+    }
+
+    @Override
+    public void deleted(SkyKey skyKey) {
+      trimmedDelegatedKeys.remove(skyKey);
     }
 
     @Override

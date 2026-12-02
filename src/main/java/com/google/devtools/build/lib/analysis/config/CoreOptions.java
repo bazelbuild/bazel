@@ -81,6 +81,31 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
   public abstract boolean getFilegroupRunfilesForData();
 
   @Option(
+      name = "trim_configured_targets",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "Enable trimming of unneeded Starlark options from configured targets. Requires"
+              + " --include_config_fragments_provider=transitive or"
+              + " --include_config_fragments_provider=transitive_starlark_only.")
+  public abstract boolean getTrimConfiguredTargets();
+
+  @Option(
+      name = "trim_configured_targets_exempt_rules",
+      converter = Converters.CommaSeparatedOptionListConverter.class,
+      defaultValue = "null",
+      allowMultiple = true,
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "Comma-separated list of rule names that are exempted from"
+              + " --trim_configured_targets.")
+  public abstract List<String> getTrimConfiguredTargetsExemptRules();
+
+  public abstract void setTrimConfiguredTargetsExemptRules(List<String> value);
+
+  @Option(
       name = "scl_config",
       defaultValue = "null",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
@@ -1050,6 +1075,17 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
     return ALIAS_MAP_CACHE.get(getCommandLineFlagAliases());
   }
 
+  private volatile ImmutableSet<String> trimConfiguredTargetsExemptRulesSet = null;
+
+  public final ImmutableSet<String> getTrimConfiguredTargetsExemptRulesSet() {
+    ImmutableSet<String> result = trimConfiguredTargetsExemptRulesSet;
+    if (result == null) {
+      result = ImmutableSet.copyOf(getTrimConfiguredTargetsExemptRules());
+      trimConfiguredTargetsExemptRulesSet = result;
+    }
+    return result;
+  }
+
   private static final LoadingCache<ImmutableMap<String, Label>, ImmutableSet<Label>>
       HOST_FLAG_ALIASES_CACHE =
           Caffeine.newBuilder()
@@ -1158,6 +1194,8 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
     result.setCommandLineFlagAliases(sortEntries(normalizeEntries(getCommandLineFlagAliases())));
     // Deduplicate without sorting so key order matches ParsedFlagsValue.updateOptionValue().
     result.setOverridePlatformCpuName(normalizeEntries(getOverridePlatformCpuName()));
+    result.setTrimConfiguredTargetsExemptRules(dedupAndSort(getTrimConfiguredTargetsExemptRules()));
+    result.trimConfiguredTargetsExemptRulesSet = null;
 
     return result;
   }
