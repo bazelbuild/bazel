@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.query2.cquery;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
+import com.google.common.base.Verify;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Ordering;
@@ -359,17 +360,27 @@ class ProtoOutputFormatterCallback extends CqueryThreadsafeCallback {
               configConditions,
               currentTarget.getConfigurationKey().getOptionsChecksum(),
               /* alwaysSucceed= */ false);
+      boolean incompatible = isIncompatible(currentTarget);
       for (Attribute attr : sortAttributes(rule.getAttributes())) {
         if (!shouldIncludeAttribute(rule, attr)) {
           continue;
         }
         Object attributeValue;
-        try {
-          attributeValue = attributeMapper.getAndValidate(attr.getName(), attr.getType());
-        } catch (ValidationException e) {
-          // Incompatible targets skip analysis, so their selects may not match this
-          // configuration. Such a select is output as written, without a resolved value.
-          attributeValue = attributeMapper.getSelectorList(attr.getName(), attr.getType());
+        if (incompatible) {
+          try {
+            attributeValue = attributeMapper.getAndValidate(attr.getName(), attr.getType());
+          } catch (ValidationException e) {
+            // Only a select() fails validation. Output it as written, without a resolved value.
+            attributeValue =
+                Verify.verifyNotNull(
+                    attributeMapper.getSelectorList(attr.getName(), attr.getType()),
+                    "%s: %s",
+                    attr.getName(),
+                    e.getMessage());
+          }
+        } else {
+          // Analysis validated every select() of a compatible target.
+          attributeValue = attributeMapper.get(attr.getName(), attr.getType());
         }
         Build.Attribute serializedAttribute =
             AttributeFormatter.getAttributeProto(

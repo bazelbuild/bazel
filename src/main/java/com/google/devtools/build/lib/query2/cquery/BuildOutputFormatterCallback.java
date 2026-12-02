@@ -38,8 +38,11 @@ class BuildOutputFormatterCallback extends CqueryThreadsafeCallback {
 
   private final LabelPrinter labelPrinter;
 
-  /** The attribute map of the target being printed, read by the preserveSelect predicate. */
-  @Nullable private ConfiguredAttributeMapper currentAttributeMap;
+  /**
+   * The attribute map of the target being printed if that target is incompatible, read by the
+   * preserveSelect predicate. Null for compatible targets, whose selects analysis validated.
+   */
+  @Nullable private ConfiguredAttributeMapper incompatibleAttributeMap;
 
   BuildOutputFormatterCallback(
       ExtendedEventHandler eventHandler,
@@ -107,20 +110,28 @@ class BuildOutputFormatterCallback extends CqueryThreadsafeCallback {
             // resolve every select except those of incompatible targets, which skip analysis.
             // Going forward we could expand this to show both the complete select and which path
             // is chosen, which people may find even more informative.
-            (rule, attr) -> !resolves(currentAttributeMap, attr),
+            (rule, attr) ->
+                incompatibleAttributeMap != null && !resolves(incompatibleAttributeMap, attr),
             "\n",
             labelPrinter);
     for (CqueryNode configuredTarget : partialResult) {
       Target target = accessor.getTarget(configuredTarget);
-      currentAttributeMap = getAttributeMap(configuredTarget);
-      outputter.output(target, new CqueryAttributeReader(currentAttributeMap));
+      ConfiguredAttributeMapper attributeMap = getAttributeMap(configuredTarget);
+      incompatibleAttributeMap =
+          isIncompatible(getRuleConfiguredTarget(configuredTarget)) ? attributeMap : null;
+      outputter.output(target, new CqueryAttributeReader(attributeMap));
     }
   }
 
-  private static boolean resolves(@Nullable ConfiguredAttributeMapper attributeMap, Attribute attr) {
-    if (attributeMap == null) {
-      return true;
-    }
+  /** Returns the target whose rule's attributes are printed for {@code configuredTarget}. */
+  private CqueryNode getRuleConfiguredTarget(CqueryNode configuredTarget)
+      throws InterruptedException {
+    return configuredTarget instanceof OutputFileConfiguredTarget
+        ? accessor.getGeneratingConfiguredTarget(configuredTarget)
+        : configuredTarget;
+  }
+
+  private static boolean resolves(ConfiguredAttributeMapper attributeMap, Attribute attr) {
     try {
       attributeMap.getAndValidate(attr.getName(), attr.getType());
       return true;

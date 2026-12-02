@@ -1526,6 +1526,12 @@ alias(
     actual = select({":never_set": ":real"}),
     target_compatible_with = ["@platforms//:incompatible"],
 )
+genrule(
+    name = "unmatched_select_genrule",
+    outs = ["unmatched_select_genrule.out"],
+    cmd = select({":never_set": "touch $@"}),
+    target_compatible_with = ["@platforms//:incompatible"],
+)
 EOF
 
   for output in build proto streamed_proto textproto jsonproto; do
@@ -1543,6 +1549,11 @@ EOF
     &> "${TEST_log}" || fail "Bazel cquery --output=textproto failed unexpectedly."
   expect_log "selector_list"
   expect_log 'label: "//target_skipping:never_set"'
+
+  # An output file prints the attributes of its generating rule.
+  bazel cquery --output=build //target_skipping:unmatched_select_genrule.out \
+    &> "${TEST_log}" || fail "Bazel cquery --output=build failed unexpectedly."
+  expect_log 'cmd = select({"//target_skipping:never_set": "touch $@"})'
 }
 
 # Runs a cquery and makes sure that we can properly distinguish between
