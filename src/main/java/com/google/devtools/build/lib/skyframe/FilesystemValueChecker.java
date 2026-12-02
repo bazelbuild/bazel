@@ -63,6 +63,7 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.Version;
 import com.google.devtools.build.skyframe.WalkableGraph;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.Collections;
@@ -562,9 +563,51 @@ public class FilesystemValueChecker {
       }
       return false;
     } catch (IOException e) {
+      if (e instanceof FileNotFoundException) {
+        if (canTrustDanglingSymlink(file, lastKnownData, outputChecker)) {
+          return false;
+        }
+        if (lastKnownData.isRemote() && lastKnownData.wasMaterializedAsToplevelOutput()) {
+          lastKnownData.setMaterializedAsToplevelOutput(false);
+        }
+      }
       // This is an unexpected failure getting a digest or symlink target.
       modifiedOutputsReceiver.reportModifiedOutputFile(/* maybeModifiedTime= */ -1, file);
       return true;
+    }
+  }
+
+  private static boolean canTrustDanglingSymlink(
+      Artifact file, FileArtifactValue metadata, OutputChecker outputChecker) {
+    PathFragment resolvedPath = metadata.getResolvedPath();
+    if (!metadata.isRemote()
+        || resolvedPath == null
+        || metadata.wasMaterializedAsToplevelOutput()
+        || !outputChecker.shouldTrustMetadata(file, metadata)) {
+      return false;
+    }
+    try {
+      Path path = file.getPath();
+      if (!path.getFileSystem().hasExactSymlinkTarget(path.asFragment(), resolvedPath)) {
+        return false;
+      }
+      Path target = path.getFileSystem().getPath(resolvedPath);
+      if (target.statIfFound(Symlinks.NOFOLLOW) != null) {
+        return false;
+      }
+      // The terminal remote target may be absent, but changing an existing parent
+      // into a symlink must not redirect the recorded canonical destination.
+      for (Path parent = target.getParentDirectory();
+          parent != null;
+          parent = parent.getParentDirectory()) {
+        FileStatus parentStat = parent.statIfFound(Symlinks.NOFOLLOW);
+        if (parentStat != null) {
+          return parentStat.isDirectory() && parent.resolveSymbolicLinks().equals(parent);
+        }
+      }
+      return false;
+    } catch (IOException e) {
+      return false;
     }
   }
 
