@@ -28,38 +28,40 @@ public class LazyFileOutputStream extends OutputStream implements MaybePathBacke
 
   private final Path path;
   private OutputStream out;
+  private boolean closed;
 
   public LazyFileOutputStream(Path path) {
     this.path = path;
   }
 
   @Override
-  public void write(byte[] b) throws IOException {
+  public synchronized void write(byte[] b) throws IOException {
     ensureOpen();
     out.write(b);
   }
 
   @Override
-  public void write(byte[] b, int off, int len) throws IOException {
+  public synchronized void write(byte[] b, int off, int len) throws IOException {
     ensureOpen();
     out.write(b, off, len);
   }
 
   @Override
-  public void write(int b) throws IOException {
+  public synchronized void write(int b) throws IOException {
     ensureOpen();
     out.write(b);
   }
 
   @Override
-  public void flush() throws IOException {
+  public synchronized void flush() throws IOException {
     if (out != null) {
       out.flush();
     }
   }
 
   @Override
-  public void close() throws IOException {
+  public synchronized void close() throws IOException {
+    closed = true;
     if (out != null) {
       out.close();
     }
@@ -69,7 +71,7 @@ public class LazyFileOutputStream extends OutputStream implements MaybePathBacke
    * If the output stream is a {@link FileOutputStream}, call {@link FileDescriptor#sync} on it.
    * Otherwise, do nothing.
    */
-  public void syncIfPossible() throws IOException {
+  public synchronized void syncIfPossible() throws IOException {
     ensureOpen();
     if (out instanceof FileOutputStream fileOutputStream) {
       fileOutputStream.getFD().sync();
@@ -77,6 +79,14 @@ public class LazyFileOutputStream extends OutputStream implements MaybePathBacke
   }
 
   private void ensureOpen() throws IOException {
+    // A download can write after it was canceled and its stream closed. If the file wasn't open
+    // yet, opening it now would leak the handle: nothing would close it. On Windows, the leaked
+    // handle prevents the file from being deleted until the next GC. The download writes and the
+    // cancellation closes on different threads, so all methods are synchronized: close() either
+    // runs before the file is opened, or waits and then closes it.
+    if (closed) {
+      throw new IOException("Stream closed: " + path);
+    }
     if (out == null) {
       out = path.getOutputStream();
     }
