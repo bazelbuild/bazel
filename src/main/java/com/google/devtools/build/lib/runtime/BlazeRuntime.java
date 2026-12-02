@@ -1231,7 +1231,7 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     }
 
     if (runtime.deleteOutputBaseOnShutdown) {
-      ShutdownHooks.createAndRegister().runLastAtExit(runtime::deleteOutputBase);
+      ShutdownHooks.createAndRegister().deleteOutputBaseAtExit(runtime::deleteOutputBase);
     }
 
     ImmutableList.Builder<Pair<String, String>> startupOptionsFromCommandLine =
@@ -1352,7 +1352,7 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       ShutdownHooks shutdownHooks = ShutdownHooks.createAndRegister();
       shutdownHooks.cleanupPidFile(pidFile, pidFileWatcher);
       if (runtime.deleteOutputBaseOnShutdown) {
-        shutdownHooks.runLastAtExit(runtime::deleteOutputBase);
+        shutdownHooks.deleteOutputBaseAtExit(runtime::deleteOutputBase);
       }
 
       BlazeCommandDispatcher dispatcher = new BlazeCommandDispatcher(runtime, serverPid);

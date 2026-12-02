@@ -524,6 +524,10 @@ public class CommandServer implements GrpcCommandServer.Callback {
                         .build()));
       }
 
+      if (result.shutdown() && request.getPreserveOutputBase()) {
+        shutdownHooks.cancelOutputBaseDeletion();
+      }
+
       // Record tasks to be run by IdleTaskManager. This is triggered in RunningCommand#close()
       // (as a Closeable), as we go out of scope immediately after this.
       command.setIdleTasks(result.getIdleTasks());

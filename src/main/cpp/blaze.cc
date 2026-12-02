@@ -202,6 +202,16 @@ static const char *ReasonString(RestartReason reason) {
   return "unknown";
 }
 
+enum class KillReason {
+  // Server is being killed to start a replacement server or batch process.
+  // Preserves the output base and keeps client locks held.
+  kRestart,
+  // Server is being killed for an explicit `shutdown` command. Allows output
+  // base deletion and releases client locks; the caller must exit without
+  // calling Communicate().
+  kShutdown,
+};
+
 class BlazeServer final {
  public:
   BlazeServer(const StartupOptions &startup_options,
@@ -228,8 +238,14 @@ class BlazeServer final {
       std::optional<DurationMillis> command_wait_duration);
 
   // Disconnects and kills an existing server. Only call this when this object
-  // is in connected state.
-  void KillRunningServer();
+  // is in connected state. If `reason` is `kRestart`, instructs the server to
+  // skip deleting the output base even if it was started with
+  // --delete_output_base_on_shutdown, and keeps client locks held so the client
+  // can launch a replacement server or batch process. If `reason` is
+  // `kShutdown`, releases client locks after sending the shutdown RPC so the
+  // server can delete the output base on Windows; the caller must return/exit
+  // without calling Communicate().
+  void KillRunningServer(KillReason reason);
 
   // Cancel the currently running command. If there is no command currently
   // running, the result is unspecified. When called, this object must be in
@@ -343,8 +359,14 @@ static void RunBatchMode(
     const std::optional<DurationMillis> extract_data_duration,
     const std::optional<DurationMillis> command_wait_duration,
     BlazeServer *server) {
+  const string command = option_processor.GetCommand();
   if (server->Connected()) {
-    server->KillRunningServer();
+    const bool is_shutdown = (command == "shutdown");
+    server->KillRunningServer(is_shutdown ? KillReason::kShutdown
+                                          : KillReason::kRestart);
+    if (is_shutdown) {
+      return;
+    }
   }
 
   const DurationMillis client_startup_duration(logging_info->start_time_ms,
@@ -353,7 +375,6 @@ static void RunBatchMode(
   BAZEL_LOG(INFO) << "Starting " << startup_options.product_name
                   << " in batch mode.";
 
-  const string command = option_processor.GetCommand();
   const vector<string> command_arguments =
       option_processor.GetCommandArguments();
 
@@ -655,9 +676,9 @@ static bool AreStartupOptionsDifferent(
 // Kills the running Blaze server, if any, if the startup options do not match.
 // Returns true if the server has been killed.
 static bool KillRunningServerIfDifferentStartupOptions(
-    const StartupOptions &startup_options,
-    const vector<string> &server_exe_args, LoggingInfo *logging_info,
-    BlazeServer *server) {
+    const StartupOptions& startup_options,
+    const vector<string>& server_exe_args, KillReason kill_reason,
+    LoggingInfo* logging_info, BlazeServer* server) {
   if (!server->Connected()) {
     return false;
   }
@@ -696,7 +717,7 @@ static bool KillRunningServerIfDifferentStartupOptions(
            "options are different:"
         << different_startup_options_message;
 
-    server->KillRunningServer();
+    server->KillRunningServer(kill_reason);
     return true;
   }
   return false;
@@ -707,24 +728,31 @@ static bool KillRunningServerIfDifferentStartupOptions(
 // (installation symlink and older MD5_MANIFEST contents).
 // This function requires that the installation be complete, and the
 // server lock acquired.
-static void EnsureCorrectRunningVersion(const StartupOptions &startup_options,
-                                        LoggingInfo *logging_info,
-                                        BlazeServer *server) {
+// Returns true if a running server was killed.
+static bool EnsureCorrectRunningVersion(const StartupOptions& startup_options,
+                                        LoggingInfo* logging_info,
+                                        BlazeServer* server, bool is_shutdown) {
   // Read the previous installation's semaphore symlink in output_base. If the
   // target dirs don't match, or if the symlink was not present, then kill any
   // running servers. Lastly, symlink to our installation so others know which
   // installation is running.
-  if (NeedsNewInstallationSymlink(startup_options)) {
-    if (server->Connected()) {
-      BAZEL_LOG(INFO)
-          << "Killing running server because it is using another version of "
-          << startup_options.product_name;
-      server->KillRunningServer();
-      logging_info->restart_reason = NEW_VERSION;
-    }
-
-    UpdateInstallationSymlink(startup_options);
+  if (!NeedsNewInstallationSymlink(startup_options)) {
+    return false;
   }
+  const bool connected = server->Connected();
+  if (connected) {
+    BAZEL_LOG(INFO)
+        << "Killing running server because it is using another version of "
+        << startup_options.product_name;
+    server->KillRunningServer(is_shutdown ? KillReason::kShutdown
+                                          : KillReason::kRestart);
+    logging_info->restart_reason = NEW_VERSION;
+    if (is_shutdown) {
+      return true;
+    }
+  }
+  UpdateInstallationSymlink(startup_options);
+  return connected;
 }
 
 static void CancelServer() { blaze_server->Cancel(); }
@@ -776,7 +804,12 @@ static ATTRIBUTE_NORETURN void RunClientServerMode(
       // tables.
       BAZEL_LOG(INFO) << "Server's cwd moved or deleted ("
                       << server_cwd->AsPrintablePath() << ").";
-      server->KillRunningServer();
+      const bool is_shutdown = ("shutdown" == option_processor.GetCommand());
+      server->KillRunningServer(is_shutdown ? KillReason::kShutdown
+                                            : KillReason::kRestart);
+      if (is_shutdown) {
+        exit(blaze_exit_code::SUCCESS);
+      }
     } else {
       break;
     }
@@ -943,15 +976,19 @@ static void RunLauncher(const string& self_path,
 
   blaze_server->Connect();
 
-  if (!startup_options.batch && "shutdown" == option_processor.GetCommand() &&
-      !blaze_server->Connected()) {
+  const bool is_shutdown = ("shutdown" == option_processor.GetCommand());
+  if (!startup_options.batch && is_shutdown && !blaze_server->Connected()) {
     // TODO(b/134525510): Connected() can return false when the server process
     // is alive but unresponsive, so bailing early here might not always be the
     // right thing to do.
     return;
   }
 
-  EnsureCorrectRunningVersion(startup_options, logging_info, blaze_server);
+  if (EnsureCorrectRunningVersion(startup_options, logging_info, blaze_server,
+                                  is_shutdown) &&
+      is_shutdown) {
+    return;
+  }
 
   const blaze_util::Path jvm_path = startup_options.GetJvm();
   const string server_jar_path = startup_options.GetServerJarFilename();
@@ -964,8 +1001,10 @@ static void RunLauncher(const string& self_path,
                        workspace, startup_options);
 
   if (KillRunningServerIfDifferentStartupOptions(
-          startup_options, server_exe_args, logging_info, blaze_server) &&
-      "shutdown" == option_processor.GetCommand()) {
+          startup_options, server_exe_args,
+          is_shutdown ? KillReason::kShutdown : KillReason::kRestart,
+          logging_info, blaze_server) &&
+      is_shutdown) {
     return;
   }
 
@@ -1034,6 +1073,12 @@ int Main(int argc, const char *const *argv, WorkspaceLayout *workspace_layout,
 
   startup_options->UpdateConfiguration(
       install_md5, workspace, IsServerMode(option_processor->GetCommand()));
+
+  if (startup_options->delete_output_base_on_shutdown &&
+      "shutdown" == option_processor->GetCommand() &&
+      !blaze_util::PathExists(startup_options->output_base)) {
+    return blaze_exit_code::SUCCESS;
+  }
 
   PrepareDirectories(startup_options);
 
@@ -1281,7 +1326,7 @@ void BlazeServer::SendTerminalSizeMessage(int columns) {
 }
 
 // This will wait indefinitely until the server shuts down
-void BlazeServer::KillRunningServer() {
+void BlazeServer::KillRunningServer(KillReason reason) {
   assert(Connected());
 
   std::unique_ptr<grpc::ClientContext> context(new grpc::ClientContext);
@@ -1296,12 +1341,20 @@ void BlazeServer::KillRunningServer() {
   request.set_client_description("pid=" + blaze::GetProcessIdAsString() +
                                  " (for shutdown)");
   request.add_arg("shutdown");
+  request.set_preserve_output_base(reason == KillReason::kRestart);
   if (command_extension_adder_ != nullptr) {
     command_extension_adder_->MaybeAddCommandExtensions(request);
   }
   BAZEL_LOG(INFO) << "Shutting running server with RPC request";
   std::unique_ptr<grpc::ClientReader<command_server::RunResponse>> reader(
       client_->Run(context.get(), request));
+  if (reason == KillReason::kShutdown) {
+    // Release locks before the server shuts down so that open lock handles do
+    // not prevent the server from renaming or deleting the output base on
+    // Windows. The caller is executing 'shutdown' and will exit once the server
+    // terminates without starting a replacement server.
+    ReleaseLocks();
+  }
 
   // TODO(b/111179585): Swallowing these responses loses potential messages from
   // the server, which may be useful in understanding why a shutdown failed.
