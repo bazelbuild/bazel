@@ -808,6 +808,11 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
   }
 
   @Override
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
+    return fsForPath(path).readSymbolicLinkRaw(path);
+  }
+
+  @Override
   public boolean exists(PathFragment path, boolean followSymlinks) throws IOException {
     return fsForPath(path).exists(path, followSymlinks);
   }

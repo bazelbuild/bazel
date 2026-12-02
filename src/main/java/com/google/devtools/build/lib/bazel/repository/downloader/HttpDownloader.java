@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.function.Function;
@@ -116,12 +117,47 @@ public class HttpDownloader implements Downloader {
             downloadLimiter,
             /* reportProgressEvents= */ true,
             payload -> {
-              try (OutputStream out = destination.getOutputStream()) {
-                payload.transferTo(out);
-              }
+              stageAndRename(
+                  destination,
+                  tempDestination -> {
+                    try (OutputStream out = tempDestination.getOutputStream()) {
+                      payload.transferTo(out);
+                    }
+                  });
               return null;
             },
             ioExceptions -> aggregatedDownloadException(urls, destination, ioExceptions));
+  }
+
+  /** Functional interface for writing a download payload to a staged temporary path. */
+  @FunctionalInterface
+  public interface StagedDownloadWriter {
+    void writeTo(Path tempDestination) throws IOException, InterruptedException;
+  }
+
+  /**
+   * Stages a download in a sibling temporary file and atomically renames it to {@code destination}
+   * on completion, cleaning up the temporary file in all cases.
+   */
+  public static void stageAndRename(Path destination, StagedDownloadWriter writer)
+      throws IOException, InterruptedException {
+    Path parent = destination.getParentDirectory();
+    if (parent != null) {
+      parent.createDirectoryAndParents();
+    }
+    Path tempDestination =
+        (parent != null ? parent : destination.getFileSystem().getPath("/"))
+            .getChild(".bazel-download-" + UUID.randomUUID() + ".tmp");
+    try {
+      writer.writeTo(tempDestination);
+      tempDestination.renameTo(destination);
+    } finally {
+      try {
+        tempDestination.delete();
+      } catch (IOException ignored) {
+        // Best-effort cleanup of the staging file.
+      }
+    }
   }
 
   /**
@@ -187,7 +223,7 @@ public class HttpDownloader implements Downloader {
   /** Consumes a successfully connected {@link HttpStream}, producing the download's result. */
   @FunctionalInterface
   private interface StreamProcessor<T> {
-    T process(HttpStream payload) throws IOException;
+    T process(HttpStream payload) throws IOException, InterruptedException;
   }
 
   /**

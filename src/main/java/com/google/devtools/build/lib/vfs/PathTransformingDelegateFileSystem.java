@@ -283,6 +283,11 @@ public abstract class PathTransformingDelegateFileSystem extends FileSystem {
   }
 
   @Override
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
+    return delegateFs.readSymbolicLinkRaw(toDelegatePath(path));
+  }
+
+  @Override
   public Collection<Dirent> readdir(PathFragment path, boolean followSymlinks) throws IOException {
     return delegateFs.readdir(toDelegatePath(path), followSymlinks);
   }

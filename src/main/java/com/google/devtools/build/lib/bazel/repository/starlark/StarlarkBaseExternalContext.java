@@ -19,6 +19,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.base.Ascii;
+import com.google.common.base.CharMatcher;
 import com.google.common.base.Splitter;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
@@ -64,6 +65,8 @@ import com.google.devtools.build.lib.util.OsUtils;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStatus;
+import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
+import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -82,8 +85,10 @@ import java.net.URISyntaxException;
 import java.nio.file.InvalidPathException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -328,12 +333,148 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
 
   protected void checkInOutputDirectory(String operation, StarlarkPath path)
       throws RepositoryFunctionException {
-    if (!path.getPath().startsWith(workingDirectory)) {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ false);
+  }
+
+  protected void checkInOutputDirectory(String operation, StarlarkPath path, boolean checkLeaf)
+      throws RepositoryFunctionException {
+    Path target = path.getPath();
+    if (!target.startsWith(workingDirectory)) {
+      throw outsideOutputDirectoryException(operation, path);
+    }
+    try {
+      if (!workingDirectory.exists(Symlinks.NOFOLLOW)) {
+        return;
+      }
+      Path canonicalRoot = workingDirectory.resolveSymbolicLinks();
+      PathFragment rel = target.relativeTo(workingDirectory);
+      if (rel.isEmpty()) {
+        return;
+      }
+      PathFragment pathToCheck = checkLeaf ? rel : rel.getParentDirectory();
+      if (pathToCheck != null && !pathToCheck.isEmpty()) {
+        checkPathWithinRoot(canonicalRoot, pathToCheck, operation, path);
+      }
+    } catch (FileSymlinkLoopException e) {
       throw new RepositoryFunctionException(
           Starlark.errorf(
-              "Cannot %s outside of the repository directory for path %s", operation, path),
+              "Cannot %s due to symlink loop for path %s: %s", operation, path, e.getMessage()),
           Transience.PERSISTENT);
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(e, Transience.TRANSIENT);
     }
+  }
+
+  private void checkPathWithinRoot(
+      Path canonicalRoot, PathFragment rel, String operation, StarlarkPath originalPath)
+      throws IOException, RepositoryFunctionException {
+    Deque<String> remaining = new ArrayDeque<>(rel.splitToListOfSegments());
+    Path current = canonicalRoot;
+    int symlinksFollowed = 0;
+    int missingDepth = 0;
+    boolean ignoreCase = workingDirectory.getFileSystem().mayBeCaseOrNormalizationInsensitive();
+    while (!remaining.isEmpty()) {
+      String segment = remaining.removeFirst();
+      if (segment.isEmpty() || segment.equals(".")) {
+        continue;
+      }
+      if (segment.equals("..")) {
+        if (missingDepth > 0) {
+          missingDepth--;
+        } else if (current.equals(canonicalRoot)) {
+          throw outsideOutputDirectoryException(operation, originalPath);
+        }
+        current = current.getParentDirectory();
+        continue;
+      }
+      current = current.getChild(segment);
+      if (missingDepth > 0) {
+        missingDepth++;
+        continue;
+      }
+      if (current.isSymbolicLink()) {
+        if (++symlinksFollowed > FileSystem.MAX_SYMLINKS) {
+          throw new FileSymlinkLoopException(originalPath + " (Too many levels of symbolic links)");
+        }
+        String rawTarget = current.readSymbolicLinkRaw();
+        List<String> nextSegments;
+        if (isRawAbsolute(rawTarget)) {
+          nextSegments = stripRawRootPrefix(rawTarget, workingDirectory, ignoreCase);
+          if (nextSegments == null) {
+            nextSegments = stripRawRootPrefix(rawTarget, canonicalRoot, ignoreCase);
+          }
+          if (nextSegments == null) {
+            throw outsideOutputDirectoryException(operation, originalPath);
+          }
+          current = canonicalRoot;
+        } else {
+          current = current.getParentDirectory();
+          nextSegments = splitRawSegments(rawTarget);
+        }
+        for (int i = nextSegments.size() - 1; i >= 0; i--) {
+          remaining.addFirst(nextSegments.get(i));
+        }
+        continue;
+      }
+      if (!remaining.isEmpty() && !current.isDirectory(Symlinks.NOFOLLOW)) {
+        // Track depth below non-existent or non-directory components so subsequent ".."
+        // segments can still climb back into existing directories (or escape canonicalRoot).
+        missingDepth = 1;
+      }
+    }
+  }
+
+  private static boolean isRawAbsolute(String rawTarget) {
+    if (rawTarget.startsWith("/")) {
+      return true;
+    }
+    if (File.separatorChar == '\\') {
+      return rawTarget.startsWith("\\")
+          || (rawTarget.length() >= 2
+              && Character.isLetter(rawTarget.charAt(0))
+              && rawTarget.charAt(1) == ':');
+    }
+    return false;
+  }
+
+  private static List<String> splitRawSegments(String rawPath) {
+    Splitter splitter =
+        File.separatorChar == '\\' ? Splitter.on(CharMatcher.anyOf("/\\")) : Splitter.on('/');
+    return splitter.omitEmptyStrings().splitToList(rawPath);
+  }
+
+  @Nullable
+  private static List<String> stripRawRootPrefix(String rawTarget, Path root, boolean ignoreCase) {
+    String normalizedSeparators =
+        File.separatorChar == '\\' ? rawTarget.replace('\\', '/') : rawTarget;
+    String drive = root.asFragment().getDriveStr();
+    if (!normalizedSeparators.regionMatches(ignoreCase, 0, drive, 0, drive.length())) {
+      return null;
+    }
+    List<String> rawSegments = splitRawSegments(normalizedSeparators.substring(drive.length()));
+    ImmutableList<String> rootSegments = root.asFragment().splitToListOfSegments();
+    int rawIdx = 0;
+    for (String rootSeg : rootSegments) {
+      while (rawIdx < rawSegments.size() && rawSegments.get(rawIdx).equals(".")) {
+        rawIdx++;
+      }
+      if (rawIdx >= rawSegments.size()) {
+        return null;
+      }
+      String rawSeg = rawSegments.get(rawIdx++);
+      if (ignoreCase ? !rawSeg.equalsIgnoreCase(rootSeg) : !rawSeg.equals(rootSeg)) {
+        return null;
+      }
+    }
+    return rawSegments.subList(rawIdx, rawSegments.size());
+  }
+
+  private static RepositoryFunctionException outsideOutputDirectoryException(
+      String operation, StarlarkPath path) {
+    return new RepositoryFunctionException(
+        Starlark.errorf(
+            "Cannot %s outside of the repository directory for path %s", operation, path),
+        Transience.PERSISTENT);
   }
 
   /**
@@ -853,8 +994,11 @@ When <code>sha256</code> or <code>integrity</code> is user specified, setting an
     env.getListener().post(w);
 
     try {
-      checkInOutputDirectory("write", outputPath);
+      checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
       makeDirectories(outputPath.getPath());
+      if (outputPath.getPath().isSymbolicLink()) {
+        outputPath.getPath().delete();
+      }
     } catch (IOException e) {
       download =
           new PendingDownload(
@@ -1125,7 +1269,7 @@ Strip the given number of leading components from file paths on extraction. Only
             thread.getCallerLocation());
 
     StarlarkPath outputPath = getPath(output, thread);
-    checkInOutputDirectory("write", outputPath);
+    checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
     createDirectory(outputPath.getPath());
 
     Path downloadedPath;
@@ -1384,7 +1528,7 @@ Strip the given number of leading components from file paths on extraction. Only
     maybeWatch(archivePath, ShouldWatch.fromString(watchArchive));
 
     StarlarkPath outputPath = getPath(output, thread);
-    checkInOutputDirectory("write", outputPath);
+    checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
 
     Map<String, String> renameFilesMap =
         Dict.cast(renameFiles, String.class, String.class, "rename_files");

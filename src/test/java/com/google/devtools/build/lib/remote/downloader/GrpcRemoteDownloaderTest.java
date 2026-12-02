@@ -185,28 +185,49 @@ public class GrpcRemoteDownloaderTest {
 
   private byte[] downloadBlob(GrpcRemoteDownloader downloader, URI url, Optional<Checksum> checksum)
       throws IOException, InterruptedException {
-    final ImmutableList<URI> urls = ImmutableList.of(url);
-
-    final String canonicalId = "";
-    final Map<String, String> clientEnv = ImmutableMap.of();
-
     Scratch scratch = new Scratch();
     final Path destination = scratch.resolve("output file path");
-    downloader.download(
-        urls,
-        ImmutableMap.of(),
-        StaticCredentials.EMPTY,
-        checksum,
-        canonicalId,
-        destination,
-        eventHandler,
-        clientEnv,
-        Optional.<String>empty(),
-        "context");
+    downloadTo(downloader, url, checksum, destination);
 
     try (InputStream in = destination.getInputStream()) {
       return ByteStreams.toByteArray(in);
     }
+  }
+
+  private void downloadTo(
+      GrpcRemoteDownloader downloader, URI url, Optional<Checksum> checksum, Path destination)
+      throws IOException, InterruptedException {
+    downloader.download(
+        ImmutableList.of(url),
+        ImmutableMap.of(),
+        StaticCredentials.EMPTY,
+        checksum,
+        "",
+        destination,
+        eventHandler,
+        ImmutableMap.of(),
+        Optional.<String>empty(),
+        "context");
+  }
+
+  private GrpcRemoteDownloader newSingleBlobDownloader(byte[] content) throws Exception {
+    Digest contentDigest = DIGEST_UTIL.compute(content);
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder().setBlobDigest(contentDigest).build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    RemoteCacheClient cacheClient = new InMemoryCacheClient();
+    getFromFuture(
+        cacheClient.uploadBlob(
+            context, contentDigest, ByteString.copyFrom(content), /* force= */ false));
+    return newDownloader(cacheClient);
   }
 
   @Test
@@ -649,5 +670,47 @@ public class GrpcRemoteDownloaderTest {
                 .addQualifiers(
                     Qualifier.newBuilder().setName("bazel.canonical_id").setValue("canonical ID"))
                 .build());
+  }
+
+  @Test
+  public void testDownloadChecksumMismatchLeavesDestinationUntouched() throws Exception {
+    GrpcRemoteDownloader downloader = newSingleBlobDownloader("wrong content".getBytes(UTF_8));
+
+    Scratch scratch = new Scratch();
+    Path dir = scratch.dir("/dir");
+    Path destination = dir.getChild("out.txt");
+    FileSystemUtils.writeContent(destination, UTF_8, "original");
+    Checksum expectedChecksum =
+        Checksum.fromSubresourceIntegrity("sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+
+    assertThrows(
+        IOException.class,
+        () ->
+            downloadTo(
+                downloader,
+                URI.create("http://example.com/out.txt"),
+                Optional.of(expectedChecksum),
+                destination));
+
+    assertThat(new String(FileSystemUtils.readContent(destination), UTF_8)).isEqualTo("original");
+    assertThat(dir.getDirectoryEntries()).containsExactly(destination);
+  }
+
+  @Test
+  public void testDownloadToSymlinkReplacesSymlinkWithoutModifyingTarget() throws Exception {
+    GrpcRemoteDownloader downloader = newSingleBlobDownloader("new content".getBytes(UTF_8));
+
+    Scratch scratch = new Scratch();
+    Path outsideFile = scratch.file("/outside/protected.txt", "protected");
+    Path destination = scratch.dir("/dir").getChild("link");
+    destination.createSymbolicLink(outsideFile);
+
+    downloadTo(downloader, URI.create("http://example.com/link"), Optional.empty(), destination);
+
+    assertThat(destination.isSymbolicLink()).isFalse();
+    assertThat(new String(FileSystemUtils.readContent(destination), UTF_8))
+        .isEqualTo("new content");
+    assertThat(new String(FileSystemUtils.readContent(outsideFile), UTF_8))
+        .isEqualTo("protected\n");
   }
 }
