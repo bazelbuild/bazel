@@ -517,6 +517,33 @@ end_of_record"
   assert_coverage_result "$coverage_result_orange_lib" "$coverage_file_path"
 }
 
+# Regression test for https://github.com/bazelbuild/bazel/issues/27435: with
+# GENERATE_LLVM_LCOV set, collect_cc_coverage.sh runs for every test that
+# declares it, and fell back to gcov when there was no .profraw. Only C++ rules
+# set COVERAGE_GCOV_PATH, so coverage of a test without C++ code failed even
+# though there was nothing for gcov to process.
+function test_sh_test_coverage_without_cc_code() {
+  add_rules_shell "MODULE.bazel"
+  cat <<'EOF' > BUILD
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "plain",
+    srcs = ["plain-test.sh"],
+)
+EOF
+  cat <<'EOF' > plain-test.sh
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x plain-test.sh
+
+  bazel coverage --test_output=all --test_env=GENERATE_LLVM_LCOV=1 \
+      //:plain &>$TEST_log || fail "Coverage for //:plain failed"
+  expect_not_log "GCov does not exist"
+  expect_not_log "coverage collection script failed"
+}
+
 function test_coverage_as_tree_artifact() {
   add_rules_shell "MODULE.bazel"
   cat <<'EOF' > BUILD

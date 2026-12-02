@@ -105,9 +105,18 @@ function llvm_coverage_profdata() {
 # - output_file     The location of the file where the generated code coverage
 #                   report is written.
 function gcov_coverage() {
-  init_gcov
-
   local output_file="${1}"; shift
+
+  # Instrumented binaries write their .gcda files under $COVERAGE_DIR (see
+  # GCOV_PREFIX in collect_coverage.sh). Without any there is nothing for gcov
+  # to process, so don't require gcov to exist: tests without C++ code (e.g.
+  # sh_test or py_test) can run without a C++ toolchain and thus without
+  # COVERAGE_GCOV_PATH.
+  if [[ -z "$(find "${COVERAGE_DIR}" -name '*.gcda' -print -quit)" ]]; then
+    return 0
+  fi
+
+  init_gcov
 
   # We'll save the standard output of each the gcov command in this log.
   local gcov_log="$output_file.gcov.log"
