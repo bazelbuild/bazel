@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.pkgcache;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.base.Joiner;
@@ -137,6 +138,32 @@ public class IncrementalLoadingTest {
     tester.sync();
     Target newTarget = tester.getTarget("//base:hello");
     assertThat(newTarget).isNotSameInstanceAs(oldTarget);
+  }
+
+  @Test
+  public void testTouchBuildFile() throws Exception {
+    tester.addFile("base/BUILD", "filegroup(name = 'hello', srcs = ['foo.txt'])");
+    tester.sync();
+    var oldTarget = tester.getTarget("//base:hello");
+
+    tester.touchFile("base/BUILD");
+    tester.sync();
+    assertThat(tester.getTarget("//base:hello")).isSameInstanceAs(oldTarget);
+  }
+
+  @Test
+  public void testTouchBzlFile() throws Exception {
+    tester.addFile("base/defs.bzl", "NAME = 'hello'");
+    tester.addFile(
+        "base/BUILD",
+        "load(':defs.bzl', 'NAME')",
+        "filegroup(name = NAME, srcs = ['foo.txt'])");
+    tester.sync();
+    var oldTarget = tester.getTarget("//base:hello");
+
+    tester.touchFile("base/defs.bzl");
+    tester.sync();
+    assertThat(tester.getTarget("//base:hello")).isSameInstanceAs(oldTarget);
   }
 
   @Test
@@ -571,6 +598,14 @@ public class IncrementalLoadingTest {
     void removeFile(String fileName) throws IOException {
       Path path = workspace.getRelative(fileName);
       Preconditions.checkState(path.delete());
+      changes.add(path);
+    }
+
+    void touchFile(String fileName) throws IOException {
+      Path path = workspace.getRelative(fileName);
+      Preconditions.checkState(path.exists());
+      clock.advanceMillis(1);
+      path.setLastModifiedTimeNanos(MILLISECONDS.toNanos(clock.currentTimeMillis()));
       changes.add(path);
     }
 
