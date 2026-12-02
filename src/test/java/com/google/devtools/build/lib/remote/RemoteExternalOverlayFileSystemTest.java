@@ -66,7 +66,7 @@ public final class RemoteExternalOverlayFileSystemTest {
         new Reporter(new EventBus()),
         "build-request",
         "command",
-        mock(MemoizingEvaluator.class),
+        () -> mock(MemoizingEvaluator.class),
         Duration.ofMinutes(1));
     try {
       var repo = RepositoryName.create("repo");
