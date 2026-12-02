@@ -419,6 +419,7 @@ maven.override(
         "com.google.truth:truth:1.4.2",
         "com.google.truth.extensions:truth-liteproto-extension:1.4.0",
         "com.google.truth.extensions:truth-proto-extension:1.4.0",
+        "net.bytebuddy:byte-buddy:1.17.7",
         "org.mockito:mockito-core:5.20.0",
     ]]
 ]

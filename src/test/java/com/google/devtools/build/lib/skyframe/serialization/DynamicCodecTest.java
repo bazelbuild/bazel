@@ -17,6 +17,8 @@ package com.google.devtools.build.lib.skyframe.serialization;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.google.auto.value.AutoValue;
+import com.google.auto.value.extension.memoized.Memoized;
 import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.skyframe.serialization.DynamicCodec.FieldHandler;
@@ -24,17 +26,39 @@ import com.google.devtools.build.lib.skyframe.serialization.testutils.Serializat
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Objects;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Tests for {@link DynamicCodec}. */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public final class DynamicCodecTest {
+  private static final ObjectCodecs CODECS = new ObjectCodecs(AutoRegistry.get());
+
+  /**
+   * Subject classes are marked with {@code AutoCodec} so the generated codecs are in the scanned
+   * registry.
+   *
+   * <p>Creates a different instance, replacing those with {@link DynamicCodec} instances.
+   */
+  private static final ObjectCodecs CODECS_WITH_DYNAMIC_CODEC =
+      new ObjectCodecs(
+          AutoRegistry.get()
+              .getBuilder()
+              .add(DynamicCodec.create(PrimitiveTypesSubject.class))
+              .add(DynamicCodec.create(ArrayTypesSubject.class))
+              .add(DynamicCodec.create(NestedArrayTypesSubject.class))
+              .add(DynamicCodec.create(PrimitiveTypesSubject.PrimitiveTypesInternedSubject.class))
+              .add(DynamicCodec.create(ArrayTypesSubject.ArrayTypesInternedSubject.class))
+              .add(
+                  DynamicCodec.create(
+                      NestedArrayTypesSubject.NestedArrayTypesInternedSubject.class))
+              .build());
 
   private static class SimpleExample {
     private final String elt;
@@ -587,5 +611,147 @@ public final class DynamicCodecTest {
         };
     assertThat(customObjectCodec.getSerializationLayout())
         .isEqualTo(ObjectCodec.SerializationLayout.OTHER);
+  }
+
+  @Test
+  public void testPrimitiveTypes(
+      @TestParameter boolean useDynamicCodec, @TestParameter boolean useInternedSubject)
+      throws Exception {
+    var codecs = useDynamicCodec ? CODECS_WITH_DYNAMIC_CODEC : CODECS;
+    var subject =
+        useInternedSubject
+            ? new PrimitiveTypesSubject.PrimitiveTypesInternedSubject(/* unused= */ null)
+            : new PrimitiveTypesSubject(/* unused= */ null);
+
+    ByteString serialized = codecs.serialize(subject);
+    var deserialized = (PrimitiveTypesSubject) codecs.deserialize(serialized);
+
+    assertThat(deserialized.aBool).isTrue();
+    assertThat(deserialized.aByte).isEqualTo((byte) 0x15);
+    assertThat(deserialized.aShort).isEqualTo(Short.MIN_VALUE);
+    assertThat(deserialized.aChar).isEqualTo((char) 32768);
+    assertThat(deserialized.anInt).isEqualTo(-1);
+    assertThat(deserialized.aLong).isEqualTo(Long.MAX_VALUE);
+    assertThat(deserialized.aFloat).isEqualTo(-0.01F);
+    assertThat(deserialized.aDouble).isEqualTo(1e100);
+    assertThat(deserialized.anObject).isEqualTo("hello");
+
+    assertThat(deserialized.tBool).isFalse();
+    assertThat(deserialized.tByte).isEqualTo((byte) 0);
+    assertThat(deserialized.tShort).isEqualTo((short) 0);
+    assertThat(deserialized.tChar).isEqualTo((char) 0);
+    assertThat(deserialized.tInt).isEqualTo(0);
+    assertThat(deserialized.tLong).isEqualTo(0L);
+    assertThat(deserialized.tFloat).isEqualTo(0F);
+    assertThat(deserialized.tDouble).isEqualTo(0D);
+    assertThat(deserialized.tObject).isNull();
+
+    ByteString reserialized = codecs.serialize(deserialized);
+    assertThat(serialized).isEqualTo(reserialized);
+  }
+
+  @Test
+  public void testArrayTypes(
+      @TestParameter boolean useDynamicCodec, @TestParameter boolean useInternedSubject)
+      throws Exception {
+    var codecs = useDynamicCodec ? CODECS_WITH_DYNAMIC_CODEC : CODECS;
+    var subject =
+        useInternedSubject
+            ? new ArrayTypesSubject.ArrayTypesInternedSubject(/* unused= */ null)
+            : new ArrayTypesSubject(/* unused= */ null);
+
+    ByteString serialized = codecs.serialize(subject);
+    var deserialized = (ArrayTypesSubject) codecs.deserialize(serialized);
+
+    assertThat(deserialized.boolArr).isEqualTo(new boolean[] {false, true, true});
+    assertThat(deserialized.byteArr)
+        .isEqualTo(new byte[] {(byte) 0xDE, (byte) 0xAD, (byte) 0xBE, (byte) 0xEF});
+    assertThat(deserialized.shortArr)
+        .isEqualTo(new short[] {Short.MIN_VALUE, Short.MAX_VALUE, (short) 1234, (short) 0});
+    assertThat(deserialized.charArr).isEqualTo("tedium".toCharArray());
+    assertThat(deserialized.intArr)
+        .isEqualTo(new int[] {Integer.MIN_VALUE, Integer.MAX_VALUE, 0, 10, 15});
+    assertThat(deserialized.longArr).isEqualTo(new long[] {Long.MIN_VALUE, Long.MAX_VALUE, 0, -1});
+    assertThat(deserialized.floatArr)
+        // TODO(b/376069650): should this be -MAX_VALUE?
+        .isEqualTo(new float[] {Float.MIN_VALUE, Float.MAX_VALUE, -1F});
+    assertThat(deserialized.doubleArr)
+        .isEqualTo(
+            // TODO(b/376069650): should this be -MAX_VALUE?
+            new double[] {Double.MIN_VALUE, Double.MAX_VALUE, 1e16, 10e-15, -1e90});
+    assertThat(deserialized.objectArr).isEqualTo(new String[] {"abc", "def", ""});
+
+    assertThat(deserialized.tBoolArr).isNull();
+    assertThat(deserialized.tByteArr).isNull();
+    assertThat(deserialized.tShortArr).isNull();
+    assertThat(deserialized.tCharArr).isNull();
+    assertThat(deserialized.tIntArr).isNull();
+    assertThat(deserialized.tLongArr).isNull();
+    assertThat(deserialized.tFloatArr).isNull();
+    assertThat(deserialized.tDoubleArr).isNull();
+    assertThat(deserialized.tObjectArr).isNull();
+
+    ByteString reserialized = codecs.serialize(deserialized);
+    assertThat(serialized).isEqualTo(reserialized);
+  }
+
+  @Test
+  public void testNestedArrayTypes(
+      @TestParameter boolean useDynamicCodec, @TestParameter boolean useInternedSubject)
+      throws Exception {
+    var codecs = useDynamicCodec ? CODECS_WITH_DYNAMIC_CODEC : CODECS;
+    var subject =
+        useInternedSubject
+            ? new NestedArrayTypesSubject.NestedArrayTypesInternedSubject(/* unused= */ null)
+            : new NestedArrayTypesSubject(/* unused= */ null);
+
+    ByteString serialized = codecs.serialize(subject);
+    var deserialized = (NestedArrayTypesSubject) codecs.deserialize(serialized);
+
+    assertThat(deserialized.boolArrArr).isNotSameInstanceAs(subject.boolArrArr);
+    assertThat(Arrays.deepEquals(deserialized.boolArrArr, subject.boolArrArr)).isTrue();
+    assertThat(deserialized.byteArrArr).isNotSameInstanceAs(subject.byteArrArr);
+    assertThat(Arrays.deepEquals(deserialized.byteArrArr, subject.byteArrArr)).isTrue();
+    assertThat(deserialized.shortArrArr).isNotSameInstanceAs(subject.shortArrArr);
+    assertThat(Arrays.deepEquals(deserialized.shortArrArr, subject.shortArrArr)).isTrue();
+    assertThat(deserialized.intArrArr).isNotSameInstanceAs(subject.intArrArr);
+    assertThat(Arrays.deepEquals(deserialized.intArrArr, subject.intArrArr)).isTrue();
+    assertThat(deserialized.longArrArr).isNotSameInstanceAs(subject.longArrArr);
+    assertThat(Arrays.deepEquals(deserialized.longArrArr, subject.longArrArr)).isTrue();
+    assertThat(deserialized.floatArrArr).isNotSameInstanceAs(subject.floatArrArr);
+    assertThat(Arrays.deepEquals(deserialized.floatArrArr, subject.floatArrArr)).isTrue();
+    assertThat(deserialized.doubleArrArr).isNotSameInstanceAs(subject.doubleArrArr);
+    assertThat(Arrays.deepEquals(deserialized.doubleArrArr, subject.doubleArrArr)).isTrue();
+    assertThat(deserialized.objectArrArr).isNotSameInstanceAs(subject.objectArrArr);
+    assertThat(Arrays.deepEquals(deserialized.objectArrArr, subject.objectArrArr)).isTrue();
+
+    ByteString reserialized = codecs.serialize(deserialized);
+    assertThat(serialized).isEqualTo(reserialized);
+  }
+
+  @AutoValue
+  abstract static class MemoizedExample {
+    @Memoized
+    int memoizedValue() {
+      return primaryValue() + 10;
+    }
+
+    abstract int primaryValue();
+
+    public static MemoizedExample create(int primaryValue) {
+      return new AutoValue_DynamicCodecTest_MemoizedExample(primaryValue);
+    }
+  }
+
+  @Test
+  public void testMemoizedExample() throws Exception {
+    MemoizedExample subject = MemoizedExample.create(10);
+    ObjectCodecs codecs =
+        new ObjectCodecs(
+            AutoRegistry.get().getBuilder().addClassName(subject.getClass().getName()).build());
+    ByteString first = codecs.serialize(subject);
+    assertThat(subject.memoizedValue()).isEqualTo(20);
+    ByteString second = codecs.serialize(subject);
+    assertThat(first).isEqualTo(second);
   }
 }
