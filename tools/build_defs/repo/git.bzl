@@ -40,24 +40,71 @@ def _clone_or_update_repo(ctx):
         (ctx.attr.commit and ctx.attr.branch)):
         fail("At most one of commit, tag, or branch may be provided")
 
-    root = ctx.path(".")
-    directory = str(root)
-    if ctx.attr.strip_prefix:
-        directory = root.get_child(".tmp_git_root")
-
-    git_ = git_repo(ctx, directory)
+    checkout_path = _checkout_path(ctx)
+    git_ = git_repo(ctx, str(checkout_path))
 
     if ctx.attr.strip_prefix:
-        dest_link = "{}/{}".format(directory, ctx.attr.strip_prefix)
-        if not ctx.path(dest_link).exists:
+        strip_prefix_path = checkout_path.get_child(ctx.attr.strip_prefix)
+        if not strip_prefix_path.exists:
             fail("strip_prefix at {} does not exist in repo".format(ctx.attr.strip_prefix))
-        for item in ctx.path(dest_link).readdir():
-            ctx.symlink(item, root.get_child(item.basename))
+        if not strip_prefix_path.is_dir:
+            fail("strip_prefix at {} is not a directory".format(ctx.attr.strip_prefix))
+
+        strip_prefix_path = strip_prefix_path.realpath
+        checkout_realpath = checkout_path.realpath
+        strip_prefix_realpath = str(strip_prefix_path).lower()
+        git_metadata_path = str(checkout_realpath.get_child(".git")).lower()
+        if (strip_prefix_realpath == git_metadata_path or
+            strip_prefix_realpath.startswith(git_metadata_path + "/")):
+            fail("strip_prefix at {} refers to Git metadata".format(ctx.attr.strip_prefix))
+        if strip_prefix_path != checkout_realpath:
+            if not str(strip_prefix_path).startswith(str(checkout_realpath) + "/"):
+                fail("strip_prefix at {} escaped the checkout directory".format(ctx.attr.strip_prefix))
+
+            existing_entries = {
+                entry.basename.lower(): True
+                for entry in checkout_path.readdir() + strip_prefix_path.readdir()
+            }
+            strip_prefix_tmp_name = ".bazel_git_strip_prefix"
+            for _ in existing_entries:
+                if strip_prefix_tmp_name not in existing_entries:
+                    break
+                strip_prefix_tmp_name += "_"
+            strip_prefix_tmp_path = checkout_path.get_child(strip_prefix_tmp_name)
+
+            # Keep the selected subtree while removing the rest of the checkout.
+            ctx.rename(strip_prefix_path, strip_prefix_tmp_path)
+            for entry in checkout_path.readdir():
+                if entry.basename != strip_prefix_tmp_name:
+                    ctx.delete(entry)
+            for entry in strip_prefix_tmp_path.readdir():
+                ctx.rename(entry, checkout_path.get_child(entry.basename))
+            ctx.delete(strip_prefix_tmp_path)
 
     if ctx.attr.shallow_since:
         return {"commit": git_.commit, "shallow_since": git_.shallow_since}
     else:
         return {"commit": git_.commit}
+
+def _checkout_path(ctx):
+    """
+    Returns the path where the git repository will be checked out.
+
+    The path returned will be the repository directory. If `add_prefix` is set,
+    the additional prefix subdirectory path is appended to the repository
+    directory. If the directory escapes the "root" repository, eg. an uplevel
+    reference '..', the method will fail.
+    """
+    root = ctx.path(".")
+    if ctx.attr.add_prefix:
+        add_prefix_root = root.get_child(ctx.attr.add_prefix)
+        if add_prefix_root != root and not str(add_prefix_root).startswith(str(root) + "/"):
+            fail(
+                "add_prefix '%s' escaped the base directory of '%s': '%s'" %
+                (ctx.attr.add_prefix, str(root), str(add_prefix_root)),
+            )
+        return add_prefix_root
+    return root
 
 def _update_git_attrs(orig, keys, override):
     result = update_attrs(orig, keys, override)
@@ -118,7 +165,20 @@ _common_attrs = {
     ),
     "strip_prefix": attr.string(
         default = "",
-        doc = "A directory prefix to strip from the extracted files.",
+        doc = """A directory prefix to strip from the extracted files.
+
+For large repositories, consider combining this with `sparse_checkout_patterns`
+to limit the files checked out before this prefix is stripped. Patterns match
+paths in the original Git repository.""",
+    ),
+    "add_prefix": attr.string(
+        default = "",
+        doc = """Destination directory relative to the repository directory.
+
+The git repo will be cloned into this directory, after applying `strip_prefix`
+(if any) to the file paths within the repo. For example, file
+`foo-1.2.3/src/foo.h` will be cloned to `bar/src/foo.h` if `add_prefix = "bar"`
+and `strip_prefix = "foo-1.2.3"`.""",
     ),
     "patches": attr.label_list(
         default = [],
@@ -232,10 +292,8 @@ def _git_repository_implementation(ctx):
             integrity = ctx.attr.remote_module_file_integrity,
         )
 
-    if ctx.attr.strip_prefix:
-        ctx.delete(ctx.path(".tmp_git_root/.git"))
-    else:
-        ctx.delete(ctx.path(".git"))
+    ctx.delete(_checkout_path(ctx).get_child(".git"))
+
     if ctx.attr.commit:
         return ctx.repo_metadata(reproducible = True)
     return ctx.repo_metadata(attrs_for_reproducibility = _update_git_attrs(ctx.attr, _common_attrs.keys(), update))
