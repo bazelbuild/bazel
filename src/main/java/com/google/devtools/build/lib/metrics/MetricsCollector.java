@@ -676,6 +676,10 @@ class MetricsCollector {
     if (MemoryProfiler.instance().getHeapUsedMemoryAtFinish() > 0) {
       memoryMetrics.setUsedHeapSizePostBuild(MemoryProfiler.instance().getHeapUsedMemoryAtFinish());
     }
+    if (MemoryProfiler.instance().getRustHeapUsedMemoryAtFinish() > 0) {
+      memoryMetrics.setUsedRustHeapSizePostBuild(
+          MemoryProfiler.instance().getRustHeapUsedMemoryAtFinish());
+    }
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeap(), memoryMetrics::setPeakPostGcHeapSize);
 
@@ -686,12 +690,24 @@ class MetricsCollector {
     }
 
     setPeakHeapSize(
+        PostGCMemoryUseRecorder.get().getPeakPostGcRustHeap(),
+        memoryMetrics::setPeakPostGcRustHeapSize);
+
+    if (memoryMetrics.getPeakPostGcRustHeapSize() < memoryMetrics.getUsedRustHeapSizePostBuild()) {
+      memoryMetrics.setPeakPostGcRustHeapSize(memoryMetrics.getUsedRustHeapSizePostBuild());
+    }
+
+    setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapTenuredSpace(),
         memoryMetrics::setPeakPostGcTenuredSpaceHeapSize);
 
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapDuringExecution(),
         memoryMetrics::setPeakPostGcHeapSizeDuringExecution);
+
+    setPeakHeapSize(
+        PostGCMemoryUseRecorder.get().getPeakPostGcRustHeapDuringExecution(),
+        memoryMetrics::setPeakPostGcRustHeapSizeDuringExecution);
 
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapTenuredSpaceDuringExecution(),

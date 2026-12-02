@@ -55,6 +55,7 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Re
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievedValue;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
+import com.google.devtools.build.lib.skymetal.TrackingAllocatorTestUtils;
 import com.google.devtools.build.lib.util.DecimalBucketer;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.worker.WorkerProcessMetrics;
@@ -814,9 +815,15 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
 
     // The options from above do not get added to the initial command environment,
     // so it has to be recreated here.
-    buildTarget("//foo:foo");
-    BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
-    assertThat(buildMetrics.getMemoryMetrics().getUsedHeapSizePostBuild()).isGreaterThan(0L);
+    try (var alloc = TrackingAllocatorTestUtils.allocate(65_536)) {
+      buildTarget("//foo:foo");
+      BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
+      assertThat(buildMetrics.getMemoryMetrics().getUsedHeapSizePostBuild()).isGreaterThan(0L);
+      assertThat(buildMetrics.getMemoryMetrics().getUsedRustHeapSizePostBuild())
+          .isAtLeast(alloc.size());
+      assertThat(buildMetrics.getMemoryMetrics().getPeakPostGcRustHeapSize())
+          .isAtLeast(buildMetrics.getMemoryMetrics().getUsedRustHeapSizePostBuild());
+    }
     // Note that we cannot test peak heap size here since the tiny builds that we do here don't
     // trigger a full GC.
   }
@@ -826,9 +833,13 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
     buildTarget("//foo:foo");
     BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
     assertThat(buildMetrics.getMemoryMetrics().getUsedHeapSizePostBuild()).isEqualTo(0);
+    assertThat(buildMetrics.getMemoryMetrics().getUsedRustHeapSizePostBuild()).isEqualTo(0);
     assertThat(buildMetrics.getMemoryMetrics().getPeakPostGcHeapSize()).isEqualTo(0);
+    assertThat(buildMetrics.getMemoryMetrics().getPeakPostGcRustHeapSize()).isEqualTo(0);
     assertThat(buildMetrics.getMemoryMetrics().getPeakPostGcTenuredSpaceHeapSize()).isEqualTo(0);
     assertThat(buildMetrics.getMemoryMetrics().getPeakPostGcHeapSizeDuringExecution()).isEqualTo(0);
+    assertThat(buildMetrics.getMemoryMetrics().getPeakPostGcRustHeapSizeDuringExecution())
+        .isEqualTo(0);
     assertThat(buildMetrics.getMemoryMetrics().getPeakPostGcTenuredSpaceHeapSizeDuringExecution())
         .isEqualTo(0);
   }

@@ -1162,6 +1162,21 @@ message BuildMetrics {
     }
 
     repeated GarbageMetrics garbage_metrics = 3;
+
+    // Size of the Rust heap post build in bytes. This is only collected if
+    // --memory_profile is set, since it forces a full GC.
+    int64 used_rust_heap_size_post_build = 7;
+
+    // Size of the peak Rust heap size in bytes post GC. May be the same as
+    // peak_post_gc_rust_heap_size_during_execution if the peak occurred during
+    // the execution phase. Note that this reports 0 if there was no major GC
+    // during the build.
+    int64 peak_post_gc_rust_heap_size = 8;
+
+    // Size of the peak Rust heap size in bytes post GC strictly during the
+    // execution phase (after all analysis is complete). Note that this reports
+    // 0 if there was no major GC during the execution phase.
+    int64 peak_post_gc_rust_heap_size_during_execution = 9;
   }
   MemoryMetrics memory_metrics = 2;
 
