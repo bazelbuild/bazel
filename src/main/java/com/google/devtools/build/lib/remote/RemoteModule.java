@@ -566,7 +566,6 @@ public final class RemoteModule extends BlazeModule {
       remoteOutputChecker.maybeInvalidateSkyframeValues(env.getSkyframeExecutor().getEvaluator());
     }
 
-    env.getEventBus().register(this);
     String invocationId = env.getCommandId().toString();
     String buildRequestId = env.getBuildRequestId();
     env.getReporter().handle(Event.info(String.format("Invocation ID: %s", invocationId)));
@@ -1263,7 +1262,6 @@ public final class RemoteModule extends BlazeModule {
       Preconditions.checkNotNull(outputService, "remoteOutputService must not be null");
       Preconditions.checkNotNull(actionInputFetcher, "actionInputFetcher must not be null");
 
-      env.getEventBus().register(actionInputFetcher);
       builder.setActionInputPrefetcher(actionInputFetcher);
       actionContextProvider.setActionInputFetcher(actionInputFetcher);
 

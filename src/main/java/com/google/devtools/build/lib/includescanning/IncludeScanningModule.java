@@ -262,7 +262,6 @@ public class IncludeScanningModule extends BlazeModule {
               env.getSyscallCache(),
               env.getRuntime().getProductName()));
       this.spawnScannerSupplier = spawnScannerSupplier;
-      env.getEventBus().register(this);
     }
 
     private CppIncludeScanningContextImpl getCppActionContext() {
