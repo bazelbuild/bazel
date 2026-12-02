@@ -30,6 +30,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.DosFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 
@@ -95,8 +96,11 @@ public class WindowsFileSystem extends JavaIoFileSystem {
       Path target = getNioPath(targetPath);
 
       if (!createSymbolicLinks && existingFile) {
-        // If symlinks aren't enabled and the target is an existing file, fall back to a copy.
+        // If symlinks aren't enabled and the target is an existing file, fall back to a copy. Keep
+        // the modification time so that callers can tell an up-to-date copy from a stale one.
         Files.copy(target, link);
+        Files.setLastModifiedTime(
+            link, FileTime.from(stat.getLastModifiedTimeNanos(), TimeUnit.NANOSECONDS));
       } else if (createSymbolicLinks
           && (existingFile || (!existingDirectory && type != SymlinkTargetType.DIRECTORY))) {
         // If symlinks are enabled and the target is not an existing or future directory, create a
