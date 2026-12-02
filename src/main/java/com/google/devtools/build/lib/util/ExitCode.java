@@ -24,8 +24,7 @@ import javax.annotation.Nullable;
  * Exit codes shared by Bazel and Blaze.
  *
  * <p>This class acts as a global exit code registry and registers some exit codes itself. Other
- * classes may register additional exit codes with this class. Classes registering exit codes must
- * be part of the SC/LC interface, as lookups may originate from either the SC or the LC.
+ * classes may register additional exit codes with this class.
  *
  * <p>Anything marked FAILURE is generally from a problem with the source code under consideration.
  * In these cases, a re-run in an identical client should produce an identical return code all
