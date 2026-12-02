@@ -1128,6 +1128,17 @@ sh_test(
 )
 
 sh_test(
+    name = "treeartifact_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = ["treeartifact_test.sh"],
+    data = [
+        ":test-deps",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+)
+
+sh_test(
     name = "ui_test",
     size = "medium",
     timeout = "long",
