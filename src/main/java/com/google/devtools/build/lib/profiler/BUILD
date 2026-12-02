@@ -63,7 +63,6 @@ java_library(
 java_library(
     name = "profiler",
     srcs = [
-        "AsyncProfiler.java",
         "CounterSeriesCollector.java",
         "CounterSeriesTask.java",
         "CounterSeriesTraceData.java",
