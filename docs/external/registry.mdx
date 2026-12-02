@@ -107,8 +107,11 @@ field, which defaults to `archive`.
     fetched by cloning a Git repository.
     *   The following fields are supported, and are directly forwarded to the
         underlying `git_repository` repo rule: `remote`, `commit`,
-        `shallow_since`, `tag`, `init_submodules`, `verbose`, and
+        `shallow_since`, `init_submodules`, `verbose`, and
         `strip_prefix`, `patch_strip`.
+    *   `commit` must be set to a full 40- or 64-character commit hash, and
+        `tag` must not be set. `MODULE.bazel.lock` only records the hashes of
+        registry files, so only a full commit hash pins the fetched contents.
     *   `patches`: A JSON object containing patch files to apply to the
         cloned repository. The patch files are located under the
         `/modules/$MODULE/$VERSION/patches` directory. The keys are the
