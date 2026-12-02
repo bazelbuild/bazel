@@ -275,6 +275,24 @@ java_test(
 )
 
 java_test(
+    name = "TransitiveTargetCounterIntegrationTest",
+    srcs = ["TransitiveTargetCounterIntegrationTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions:action_exceptions",
+        "//src/main/java/com/google/devtools/build/lib/analysis:analysis_phase_complete_event",
+        "//src/main/java/com/google/devtools/build/lib/analysis:view_creation_failed_exception",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:transitive_target_counter",
+        "//src/main/protobuf:failure_details_java_proto",
+        "//src/test/java/com/google/devtools/build/lib/buildtool/util",
+        "//third_party/java/guava:eventbus",
+        "//third_party/java/junit",
+        "//third_party/java/testparameterinjector",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "GenQueryIntegrationTest",
     srcs = ["GenQueryIntegrationTest.java"],
     shard_count = 4,

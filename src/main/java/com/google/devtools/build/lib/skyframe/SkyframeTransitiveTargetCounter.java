@@ -47,9 +47,11 @@ import javax.annotation.Nullable;
  * then counts the closures, reading the dependencies of each node from its Skyframe node entry
  * rather than from a copy, to save memory.
  *
- * <p>Only works if Skyframe keeps the edges of the graph, i.e. if it tracks incremental state.
+ * <p>Only works if Skyframe keeps the edges of the graph, i.e. if it tracks incremental state, and
+ * if the analysis cache was not discarded. Otherwise, {@link TransitiveTargetCounter} counts the
+ * graph recorded by {@link AnalysisGraphRecorder} instead.
  */
-public final class SkyframeTransitiveTargetCounter {
+final class SkyframeTransitiveTargetCounter {
 
   /** Atomic element access on the {@code int[]} arrays of {@link Chunk}s. */
   private static final VarHandle INT_ARRAY = MethodHandles.arrayElementVarHandle(int[].class);
@@ -313,7 +315,7 @@ public final class SkyframeTransitiveTargetCounter {
     }
   }
 
-  public static ImmutableMap<ConfiguredTargetKey, Counts> count(
+  static ImmutableMap<ConfiguredTargetKey, Counts> count(
       InMemoryGraph graph, Set<ConfiguredTargetKey> roots) throws InterruptedException {
     return count(graph, roots, TransitiveClosureCounter.MAX_MASK_BYTES);
   }

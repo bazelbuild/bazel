@@ -156,6 +156,32 @@ public class AnalysisResult {
   }
 
   /**
+   * Returns an equivalent {@link AnalysisResult}, except with {@code failureDetail} as its failure
+   * detail if it has none yet; otherwise, returns this. With {@code --keep_going}, the failure
+   * detail is only thrown when the build is over, and the first failure is kept.
+   */
+  AnalysisResult withFailureDetailIfAbsent(FailureDetail failureDetail) {
+    if (this.failureDetail != null) {
+      return this;
+    }
+    return new AnalysisResult(
+        configuration,
+        targetsToBuild,
+        aspects,
+        targetsToTest,
+        targetsToSkip,
+        failureDetail,
+        actionGraph,
+        artifactsToBuild,
+        parallelTests,
+        exclusiveTests,
+        exclusiveIfLocalTests,
+        topLevelContext,
+        packageRoots,
+        topLevelTargetsWithConfigs);
+  }
+
+  /**
    * Returns an equivalent {@link AnalysisResult}, except with exclusive tests treated as parallel
    * tests.
    */

@@ -3699,6 +3699,14 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     }
 
     @Override
+    public void committing(SkyKey skyKey, SkyValue value, GroupedDeps directDeps) {
+      if (ignoreInvalidations) {
+        return;
+      }
+      skyframeBuildView.getProgressReceiver().committing(skyKey, value, directDeps);
+    }
+
+    @Override
     public void evaluated(
         SkyKey skyKey,
         EvaluationState state,
@@ -4287,8 +4295,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     incrementalBuildMonitor.accrue(changedKeysWithNewValues.keySet());
   }
 
-
-
   private static final int MAX_NUMBER_OF_CHANGED_KEYS_TO_LOG = 10;
 
   private static void logDiffInfo(
@@ -4683,7 +4689,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       return (UnloadedToolchainContext) memoizingEvaluator.getExistingValue(key);
     }
   }
-
 
   /**
    * Defines configuration for the diff checking and the progress message shown during a slow diff

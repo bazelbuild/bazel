@@ -68,4 +68,25 @@ public final class AnalysisAndExecutionResult extends AnalysisResult {
   public DetailedExitCode getExecutionDetailedExitCode() {
     return executionDetailedExitCode;
   }
+
+  @Override
+  AnalysisAndExecutionResult withFailureDetailIfAbsent(FailureDetail failureDetail) {
+    if (getFailureDetail() != null) {
+      return this;
+    }
+    return new AnalysisAndExecutionResult(
+        getConfiguration(),
+        getTargetsToBuild(),
+        getAspectsMap(),
+        getTargetsToTest(),
+        getTargetsToSkip(),
+        failureDetail,
+        executionDetailedExitCode,
+        getArtifactsToBuild(),
+        getParallelTests(),
+        getExclusiveTests(),
+        getExclusiveIfLocalTests(),
+        getTopLevelContext(),
+        getTopLevelTargetsWithConfigs());
+  }
 }

@@ -158,6 +158,7 @@ public final class SkyframeBuildView {
   // invalidated or newly evaluated).
   private final ActionLookupValueProgressReceiver progressReceiver =
       new ActionLookupValueProgressReceiver();
+  private final TransitiveTargetCounter transitiveTargetCounter = new TransitiveTargetCounter();
   // Used to see if checks of graph consistency need to be done after analysis.
   private volatile boolean someActionLookupValueEvaluated = false;
 
@@ -202,6 +203,11 @@ public final class SkyframeBuildView {
 
   public void resetProgressReceiver() {
     progressReceiver.reset();
+  }
+
+  /** Counts the transitive analysis nodes and actions of top-level targets. */
+  public TransitiveTargetCounter getTransitiveTargetCounter() {
+    return transitiveTargetCounter;
   }
 
   public TotalAndConfiguredTargetOnlyMetric getEvaluatedCounts() {
@@ -971,6 +977,12 @@ public final class SkyframeBuildView {
       long measuredAnalysisTime,
       ConflictCheckingMode conflictCheckingMode)
       throws InterruptedException {
+    // Count the transitive analysis nodes and actions of the top-level targets now rather than at
+    // the end of the execution phase, so that the recording is released early, and before the
+    // analysis cache is discarded below.
+    transitiveTargetCounter.analysisEnded(
+        skyframeExecutor.getEvaluator().getInMemoryGraph(),
+        buildResultListener.getAnalyzedTargets());
     if (conflictCheckingMode != NONE) {
       // Now that we have the full picture, it's time to collect the metrics of the whole graph.
       BuildGraphMetrics.Builder buildGraphMetricsBuilder =
@@ -1556,6 +1568,11 @@ public final class SkyframeBuildView {
         // remove it from the set.
         dirtiedActionLookupKeys.add((ActionLookupKey) skyKey);
       }
+    }
+
+    @Override
+    public void committing(SkyKey skyKey, SkyValue value, GroupedDeps directDeps) {
+      transitiveTargetCounter.committing(skyKey, value, directDeps);
     }
 
     @Override
