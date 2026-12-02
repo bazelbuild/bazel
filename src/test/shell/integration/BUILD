@@ -1187,6 +1187,17 @@ sh_test(
 )
 
 sh_test(
+    name = "version_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = ["version_test.sh"],
+    data = [
+        ":test-deps",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+)
+
+sh_test(
     name = "warnings_as_errors_test",
     size = "medium",
     timeout = "long",

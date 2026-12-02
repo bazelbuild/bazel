@@ -1245,4 +1245,60 @@ function test_delete_output_base_on_shutdown_moved_cwd() {
   rm -rf my_subdir my_subdir_old_*
 }
 
+function test_no_command_outside_workspace() {
+  local outside_dir
+  outside_dir="$(mktemp -d /tmp/outside_workspace.XXXXXX)"
+  (cd "$outside_dir" && bazel) &> "$TEST_log" \
+    && fail "Expected failure outside a workspace"
+  assert_equals 2 "$?"
+  expect_log "^FATAL: B\\(azel\\|laze\\) must be invoked from within a workspace (below a directory having a MODULE\\.bazel file)\\.$"
+}
+
+function test_clean_outside_workspace() {
+  local outside_dir
+  outside_dir="$(mktemp -d /tmp/outside_workspace.XXXXXX)"
+  (cd "$outside_dir" && bazel clean) &> "$TEST_log" \
+    && fail "Expected failure outside a workspace"
+  assert_equals 2 "$?"
+  expect_log "^FATAL: B\\(azel\\|laze\\) 'clean' must be invoked from within a workspace (below a directory having a MODULE\\.bazel file)\\.$"
+}
+
+function test_error_in_output_directory() {
+  local workspace
+  workspace="$(pwd)"
+
+  # Earlier tests' tear_down runs `clean`, which deletes `execroot/` including
+  # `DO_NOT_BUILD_HERE` while keeping the server alive. Restart the server so
+  # `BlazeWorkspace` recreates `execroot/DO_NOT_BUILD_HERE`.
+  bazel shutdown >& "$TEST_log" || fail "bazel shutdown failed"
+
+  bazel info >& "$TEST_log" \
+    || fail "bazel info does not work in workspace directory"
+
+  mkdir -p level1
+  cat >level1/BUILD <<'EOF'
+genrule(name = "level1", outs = ["level1"], cmd = "touch $@")
+EOF
+
+  # Run a build command to create the execroot directory.
+  bazel build --genrule_strategy=local //level1 >& "$TEST_log" \
+    || fail "bazel build does not work in workspace directory"
+
+  local execroot
+  execroot="$(bazel info execution_root)"
+  (
+    cd "$execroot" || fail "Could not cd to $execroot"
+    bazel info >& "$TEST_log" \
+      && fail "bazel info works in output directory"
+    expect_log "${PRODUCT_NAME} should not be called from a ${PRODUCT_NAME} output directory"
+    expect_log "The pertinent workspace directory is: '$workspace'"
+
+    # Fake the symlink to the workspace Bazel usually creates
+    [[ -e level1 ]] || ln -s "$workspace/level1" level1
+    bazel query //level1 >& "$TEST_log" \
+      && fail "bazel query works in output directory"
+    true # reset $?, otherwise test would fail
+  ) || fail "test_error_in_output_directory failed"
+}
+
 run_suite "Tests of the bazel client."
