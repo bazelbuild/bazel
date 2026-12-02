@@ -519,8 +519,12 @@ final class FileDependencyDeserializer {
       return true; // No previousParent so resolution is needed.
     }
     // `newParent` is already a resolved path if it is the same as or an ancestor of the already
-    // resolved `previousParent`.
-    return !previousParent.startsWith(newParent);
+    // resolved `previousParent`. Require a path segment boundary so sibling directories with a
+    // shared prefix still get resolved. For example, for `ab/c/link -> ../../a/target`,
+    // `previousParent` is "ab/c" and `newParent` is "a": "ab/c" starts with "a", but "a" is not
+    // an ancestor of "ab/c".
+    return !previousParent.equals(newParent)
+        && !previousParent.startsWith(newParent + SEPARATOR_CHAR);
   }
 
   // ---------- Begin ListingDependencies deserialization implementation ----------
