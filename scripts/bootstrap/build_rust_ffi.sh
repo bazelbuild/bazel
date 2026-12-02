@@ -48,6 +48,7 @@ fi
 
 RUSTC_BIN=""
 RUSTC_SYSROOT_ARGS=()
+LINK_FLAGS=()
 UMBRELLA_EXTERNS=()
 UMBRELLA_COUNT=0
 : > "${TMPDIR_RS}/umbrella.rs"
@@ -70,12 +71,23 @@ ensure_rustc() {
     fi
     RUSTC_SYSROOT_ARGS=(--sysroot "${candidate}")
   fi
+  # Rust 1.90+ enables self-contained rust-lld by default on x86_64-unknown-linux-gnu,
+  # which requires <sysroot>/lib/rustlib/<triple>/bin/gcc-ld/. That directory is not
+  # always staged in hermetic sandboxes (e.g. RBE) or distro rustc packages, so fall
+  # back to the host C compiler's default linker. `-C linker-features=-lld` is only
+  # stable on some targets and `-C help` lists it regardless, so probe the flag itself.
+  if "${RUSTC_BIN}" \
+      ${RUSTC_SYSROOT_ARGS[@]+"${RUSTC_SYSROOT_ARGS[@]}"} \
+      --print=sysroot \
+      -C linker-features=-lld >/dev/null 2>&1; then
+    LINK_FLAGS+=(-C linker-features=-lld)
+  fi
 }
 
-rust_crate() {
+compile_rust_crate() {
   ensure_rustc
-  local cid="$1" name="$2" edition="$3" root="$4"
-  shift 4
+  local crate_type="$1" out="$2" cid="$3" name="$4" edition="$5" root="$6"
+  shift 6
   local env_args=() extra_args=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -90,37 +102,68 @@ rust_crate() {
         ;;
       --)
         shift
-        extra_args+=("$@")
+        if [[ $# -gt 0 ]]; then
+          extra_args+=("$@")
+        fi
         break
         ;;
       *)
-        echo >&2 "ERROR: Unknown rust_crate argument: $1"
+        echo >&2 "ERROR: Unknown ${crate_type} crate argument: $1"
         exit 1
         ;;
     esac
   done
 
-  local rlib="${TMPDIR_OUT}/lib${name}-${cid}.rlib"
   local cmd=(
     "${RUSTC_BIN}"
     ${RUSTC_SYSROOT_ARGS[@]+"${RUSTC_SYSROOT_ARGS[@]}"}
     --crate-name="${name}"
     --edition="${edition}"
-    --crate-type=rlib
-    -C opt-level=2
+    --crate-type="${crate_type}"
     -C embed-bitcode=no
-    "${CODEGEN_FLAGS[@]}"
     -C metadata="${cid}"
     -L "dependency=${TMPDIR_OUT}"
+  )
+  if [[ "${crate_type}" == "proc-macro" ]]; then
+    cmd+=(--extern proc_macro ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"})
+  else
+    cmd+=(-C opt-level=2 "${CODEGEN_FLAGS[@]}")
+  fi
+  cmd+=(
     ${extra_args[@]+"${extra_args[@]}"}
     "${root}"
-    -o "${rlib}"
+    -o "${out}"
   )
   if [[ ${#env_args[@]} -gt 0 ]]; then
-    env "${env_args[@]}" "${cmd[@]}"
+    env -- "${env_args[@]}" "${cmd[@]}"
   else
     "${cmd[@]}"
   fi
+}
+
+rust_proc_macro() {
+  local cid="$1" name="$2" edition="$3" root="$4"
+  shift 4
+  local dylib
+  case "${PLATFORM}" in
+    windows)
+      dylib="${TMPDIR_OUT}/${name}-${cid}.dll"
+      ;;
+    darwin)
+      dylib="${TMPDIR_OUT}/lib${name}-${cid}.dylib"
+      ;;
+    *)
+      dylib="${TMPDIR_OUT}/lib${name}-${cid}.so"
+      ;;
+  esac
+  compile_rust_crate proc-macro "${dylib}" "${cid}" "${name}" "${edition}" "${root}" ${1+"$@"}
+}
+
+rust_crate() {
+  local cid="$1" name="$2" edition="$3" root="$4"
+  shift 4
+  local rlib="${TMPDIR_OUT}/lib${name}-${cid}.rlib"
+  compile_rust_crate rlib "${rlib}" "${cid}" "${name}" "${edition}" "${root}" ${1+"$@"}
 
   local alias="_crate_${UMBRELLA_COUNT}"
   UMBRELLA_COUNT=$((UMBRELLA_COUNT + 1))
@@ -133,19 +176,6 @@ source "${MANIFEST}"
 
 if [[ ${UMBRELLA_COUNT} -eq 0 ]]; then
   exit 0
-fi
-
-LINK_FLAGS=()
-# Rust 1.90+ enables self-contained rust-lld by default on x86_64-unknown-linux-gnu,
-# which requires <sysroot>/lib/rustlib/<triple>/bin/gcc-ld/. That directory is not
-# always staged in hermetic sandboxes (e.g. RBE) or distro rustc packages, so fall
-# back to the host C compiler's default linker. `-C linker-features=-lld` is only
-# stable on some targets and `-C help` lists it regardless, so probe the flag itself.
-if "${RUSTC_BIN}" \
-    ${RUSTC_SYSROOT_ARGS[@]+"${RUSTC_SYSROOT_ARGS[@]}"} \
-    --print=sysroot \
-    -C linker-features=-lld >/dev/null 2>&1; then
-  LINK_FLAGS+=(-C linker-features=-lld)
 fi
 
 "${RUSTC_BIN}" \
