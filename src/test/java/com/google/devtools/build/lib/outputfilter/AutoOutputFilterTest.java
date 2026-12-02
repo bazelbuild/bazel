@@ -94,21 +94,26 @@ public class AutoOutputFilterTest {
           new Object[] {"^//(a|b):", targets("//a:a", "//a:b", "//b:c")},
           new Object[] {"^//(a|b):", targets("//a:a", "//b:c", "//a:b")},
           new Object[] {"^//(a/b|a/b/c):", targets("//a/b:b", "//a/b/c:c")},
-          new Object[] {"^//(java(tests)?/a):", targets("//java/a")},
-          new Object[] {"^//(java(tests)?/a):", targets("//javatests/a")},
-          new Object[] {"^//(java(tests)?/a):", targets("//java/a", "//javatests/a")},
+          new Object[] {"^//(java/a|javatests/a):", targets("//java/a")},
+          new Object[] {"^//(java/a|javatests/a):", targets("//javatests/a")},
+          new Object[] {"^//(java/a|javatests/a):", targets("//java/a", "//javatests/a")},
           new Object[] {
-            "^//(java(tests)?/a|java(tests)?/b):", targets("//java/a", "//javatests/b")
+            "^//(java/a|java/b|javatests/a|javatests/b):", targets("//java/a", "//javatests/b")
           },
           new Object[] {"^//(a/b|a/b/c):", targets("//a/b:b", "//a/b/c:c")},
           new Object[] {"^//(a|a/b|a/b/c|b):", targets("//a", "//a/b", "//a/b/c", "//b")},
           new Object[] {"^//(a|a/b/c|b|b/c/d):", targets("//a", "//a/b/c", "//b", "//b/c/d")},
           new Object[] {
-            "^//(java(tests)?/a|java(tests)?/a/b):", targets("//java/a", "//javatests/a/b")
+            "^//(java/a|java/a/b|javatests/a|javatests/a/b):",
+            targets("//java/a", "//javatests/a/b")
           },
           new Object[] {
-            "^//(java(tests)?/a|java(tests)?/a/b/c):", targets("//javatests/a", "//java/a/b/c")
-          });
+            "^//(java/a|java/a/b/c|javatests/a|javatests/a/b/c):",
+            targets("//javatests/a", "//java/a/b/c")
+          },
+          new Object[] {"^//(\\Qc++\\E):", targets("//c++:b")},
+          new Object[] {"^//(\\Qfoo{bar}\\E):", targets("//foo{bar}:b")},
+          new Object[] {"^//(\\Qjava/c++\\E|\\Qjavatests/c++\\E):", targets("//java/c++:b")});
     }
 
     @Parameter(0)
@@ -133,17 +138,20 @@ public class AutoOutputFilterTest {
           new Object[] {"^//(a)[/:]", targets("//a:b", "//a:c")},
           new Object[] {"^//(a|b)[/:]", targets("//a:a", "//a:b", "//b:c")},
           new Object[] {"^//(a|b)[/:]", targets("//a:a", "//b:c", "//a:b")},
-          new Object[] {"^//(java(tests)?/a)[/:]", targets("//java/a")},
-          new Object[] {"^//(java(tests)?/a)[/:]", targets("//javatests/a")},
-          new Object[] {"^//(java(tests)?/a)[/:]", targets("//java/a", "//javatests/a")},
+          new Object[] {"^//(java/a|javatests/a)[/:]", targets("//java/a")},
+          new Object[] {"^//(java/a|javatests/a)[/:]", targets("//javatests/a")},
+          new Object[] {"^//(java/a|javatests/a)[/:]", targets("//java/a", "//javatests/a")},
           new Object[] {
-            "^//(java(tests)?/a|java(tests)?/b)[/:]", targets("//java/a", "//javatests/b")
+            "^//(java/a|java/b|javatests/a|javatests/b)[/:]", targets("//java/a", "//javatests/b")
           },
           new Object[] {"^//(a/b)[/:]", targets("//a/b:b", "//a/b/c:c")},
           new Object[] {"^//(a|b)[/:]", targets("//a", "//a/b", "//a/b/c", "//b")},
           new Object[] {"^//(a|b)[/:]", targets("//a", "//a/b/c", "//b", "//b/c/d")},
-          new Object[] {"^//(java(tests)?/a)[/:]", targets("//java/a", "//javatests/a/b")},
-          new Object[] {"^//(java(tests)?/a)[/:]", targets("//javatests/a", "//java/a/b/c")});
+          new Object[] {"^//(java/a|javatests/a)[/:]", targets("//java/a", "//javatests/a/b")},
+          new Object[] {"^//(java/a|javatests/a)[/:]", targets("//javatests/a", "//java/a/b/c")},
+          new Object[] {"^//(\\Qc++\\E)[/:]", targets("//c++:b")},
+          new Object[] {"^//(\\Qfoo{bar}\\E)[/:]", targets("//foo{bar}:b")},
+          new Object[] {"^//(\\Qjava/c++\\E|\\Qjavatests/c++\\E)[/:]", targets("//java/c++:b")});
     }
 
     @Parameter(0)
