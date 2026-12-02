@@ -36,6 +36,14 @@ interface SandboxedSpawn extends DescribableExecutionUnit {
     return false;
   }
 
+  /**
+   * Returns {@code true} if the subprocess writes declared outputs directly into the shared
+   * execroot rather than into an isolated per-spawn directory copied by {@link #copyOutputs}.
+   */
+  default boolean writesOutputsInPlace() {
+    return false;
+  }
+
   /** Returns the path that sandbox debug output is written to, if any. */
   @Nullable
   Path getSandboxDebugPath();

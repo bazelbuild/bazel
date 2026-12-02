@@ -32,13 +32,70 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
+import javax.annotation.Nullable;
 
-/** Utility functions for the {@code windows-sandbox}. */
+/**
+ * Utility functions and CLI contract for the {@code windows-sandbox} helper binary.
+ *
+ * <p><b>Command-line contract:</b>
+ *
+ * <ul>
+ *   <li>{@code -h}: Probe availability; exit {@code 0} when supported.
+ *   <li>{@code -W <dir>}: Working directory for the child process.
+ *   <li>{@code -T <seconds>}: Wall-clock timeout in seconds before terminating the child.
+ *   <li>{@code -t <seconds>}: Grace delay in seconds between timeout and forced termination.
+ *   <li>{@code -l <file>} / {@code -L <file>}: Redirect child stdout / stderr to {@code <file>}.
+ *   <li>{@code -w <path>}: Grant read/write access to {@code <path>} (repeatable; {@code <path>}
+ *       may be an existing directory such as {@code <sandboxPath>\work} or a declared output file
+ *       or directory that does not yet exist when the child starts).
+ *   <li>{@code -r <path>}: Grant read-only access to {@code <path>} (repeatable; directory grants
+ *       include descendants).
+ *   <li>{@code -b <path>}: Block access to {@code <path>} (repeatable; overrides {@code -r}/{@code
+ *       -w} grants).
+ *   <li>{@code -N}: Restrict network access to loopback ({@code 127.0.0.1} / {@code ::1}).
+ *   <li>{@code -n}: Block all network access including loopback.
+ *   <li>{@code -D <file>}: Write sandbox debug diagnostics to {@code <file>} (replaces the legacy
+ *       bare {@code -D} flag).
+ *   <li>{@code -S <file>}: Write {@code ExecutionStatistics} protobuf to {@code <file>} (always
+ *       passed by {@link WindowsSandboxedSpawnRunner}; backends that do not collect execution
+ *       statistics may leave {@code <file>} unwritten).
+ *   <li>{@code -- <program> [args...]}: End of sandbox flags; remaining tokens are passed
+ *       unmodified from {@code Spawn.getArguments()} as the child command line (so {@code
+ *       <program>} may be relative to {@code -W <dir>} and use forward slashes).
+ * </ul>
+ *
+ * <p>All filesystem paths emitted by Bazel for sandbox flags (and for {@code @<path>}) are
+ * formatted with native Windows backslash ({@code '\'}) directory separators.
+ *
+ * <p><b>Response-file ({@code @file}) protocol:</b> When sandbox options exceed Windows' command-
+ * line length budget, {@link WindowsSandboxedSpawnRunner} passes {@code @<path>} before the {@code
+ * "--"} separator. {@code <path>} is encoded in UTF-8 (without BOM) with one literal, unquoted
+ * argument token per {@code '\n'}-terminated line (implementations should also tolerate {@code
+ * "\r\n"} line endings); {@code CommandLineToArgvW} quoting/escaping is <em>not</em> applied inside
+ * the response file. Arguments after {@code "--"} (the child command line) are always passed inline
+ * and must not be expanded as response files by the sandbox.
+ */
 public final class WindowsSandboxUtil {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
+  static String toWindowsPath(Path path) {
+    return path.getPathString().replace('/', '\\');
+  }
+
+  static String toWindowsPath(PathFragment path) {
+    return path.getPathString().replace('/', '\\');
+  }
+
+  /** Network access policy for a {@code windows-sandbox} invocation. */
+  public enum NetworkPolicy {
+    /** Allow unrestricted network access (default). */
+    ALLOW,
+    /** Allow only loopback ({@code 127.0.0.1} / {@code ::1}) traffic ({@code -N}). */
+    LOOPBACK_ONLY,
+    /** Block all network traffic including loopback ({@code -n}). */
+    BLOCK_ALL,
+  }
 
   /**
    * Checks if the given Windows sandbox binary is available and is valid.
@@ -51,7 +108,7 @@ public final class WindowsSandboxUtil {
     try {
       process =
           new SubprocessBuilder(clientEnv)
-              .setArgv(ImmutableList.of(binary.getPathString(), "-h"))
+              .setArgv(ImmutableList.of(toWindowsPath(binary), "-h"))
               .setStdout(StreamAction.STREAM)
               .redirectErrorStream(true)
               .setWorkingDirectory(new File("."))
@@ -77,9 +134,6 @@ public final class WindowsSandboxUtil {
     process.waitForUninterruptibly();
     int exitCode = process.exitValue();
     if (exitCode == 0) {
-      // TODO(rongjiecomputer): Validate the version number and ensure we support it. Would be nice
-      // to reuse
-      // the DottedVersion logic from the Apple rules.
       return true;
     } else {
       logger.atWarning().log(
@@ -107,9 +161,11 @@ public final class WindowsSandboxUtil {
     private Path stdoutPath;
     private Path stderrPath;
     private Set<Path> writableFilesAndDirectories = ImmutableSet.of();
-    private Map<PathFragment, Path> readableFilesAndDirectories = new TreeMap<>();
+    private Set<Path> readableFilesAndDirectories = ImmutableSet.of();
     private Set<Path> inaccessiblePaths = ImmutableSet.of();
-    private boolean useDebugMode = false;
+    private NetworkPolicy networkPolicy = NetworkPolicy.ALLOW;
+    @Nullable private Path sandboxDebugPath;
+    @Nullable private Path statisticsPath;
     private List<String> commandArguments = ImmutableList.of();
 
     private CommandLineBuilder(PathFragment windowsSandboxPath, List<String> commandArguments) {
@@ -166,7 +222,7 @@ public final class WindowsSandboxUtil {
     /** Sets the files or directories to make readable for the sandboxed process, if any. */
     @CanIgnoreReturnValue
     public CommandLineBuilder setReadableFilesAndDirectories(
-        Map<PathFragment, Path> readableFilesAndDirectories) {
+        Set<Path> readableFilesAndDirectories) {
       this.readableFilesAndDirectories = readableFilesAndDirectories;
       return this;
     }
@@ -178,10 +234,24 @@ public final class WindowsSandboxUtil {
       return this;
     }
 
-    /** Sets whether to enable debug mode (e.g. to print debugging messages). */
+    /** Sets the network isolation policy for the sandboxed process. */
     @CanIgnoreReturnValue
-    public CommandLineBuilder setUseDebugMode(boolean useDebugMode) {
-      this.useDebugMode = useDebugMode;
+    public CommandLineBuilder setNetworkPolicy(NetworkPolicy networkPolicy) {
+      this.networkPolicy = Preconditions.checkNotNull(networkPolicy);
+      return this;
+    }
+
+    /** Sets the file path where sandbox debug diagnostics should be written, if any. */
+    @CanIgnoreReturnValue
+    public CommandLineBuilder setSandboxDebugPath(@Nullable Path sandboxDebugPath) {
+      this.sandboxDebugPath = sandboxDebugPath;
+      return this;
+    }
+
+    /** Sets the file path where execution statistics (protobuf) should be written, if any. */
+    @CanIgnoreReturnValue
+    public CommandLineBuilder setStatisticsPath(@Nullable Path statisticsPath) {
+      this.statisticsPath = statisticsPath;
       return this;
     }
 
@@ -194,9 +264,9 @@ public final class WindowsSandboxUtil {
 
       ImmutableList.Builder<String> commandLineBuilder = ImmutableList.builder();
 
-      commandLineBuilder.add(windowsSandboxPath.getPathString());
+      commandLineBuilder.add(toWindowsPath(windowsSandboxPath));
       if (workingDirectory != null) {
-        commandLineBuilder.add("-W", workingDirectory.getPathString());
+        commandLineBuilder.add("-W", toWindowsPath(workingDirectory));
       }
       if (timeout != null) {
         commandLineBuilder.add("-T", Long.toString(timeout.toSeconds()));
@@ -205,22 +275,30 @@ public final class WindowsSandboxUtil {
         commandLineBuilder.add("-t", Long.toString(killDelay.toSeconds()));
       }
       if (stdoutPath != null) {
-        commandLineBuilder.add("-l", stdoutPath.getPathString());
+        commandLineBuilder.add("-l", toWindowsPath(stdoutPath));
       }
       if (stderrPath != null) {
-        commandLineBuilder.add("-L", stderrPath.getPathString());
+        commandLineBuilder.add("-L", toWindowsPath(stderrPath));
       }
       for (Path writablePath : writableFilesAndDirectories) {
-        commandLineBuilder.add("-w", writablePath.getPathString());
+        commandLineBuilder.add("-w", toWindowsPath(writablePath));
       }
-      for (Path readablePath : readableFilesAndDirectories.values()) {
-        commandLineBuilder.add("-r", readablePath.getPathString());
+      for (Path readablePath : readableFilesAndDirectories) {
+        commandLineBuilder.add("-r", toWindowsPath(readablePath));
       }
-      for (Path writablePath : inaccessiblePaths) {
-        commandLineBuilder.add("-b", writablePath.getPathString());
+      for (Path inaccessiblePath : inaccessiblePaths) {
+        commandLineBuilder.add("-b", toWindowsPath(inaccessiblePath));
       }
-      if (useDebugMode) {
-        commandLineBuilder.add("-D");
+      switch (networkPolicy) {
+        case ALLOW -> {}
+        case LOOPBACK_ONLY -> commandLineBuilder.add("-N");
+        case BLOCK_ALL -> commandLineBuilder.add("-n");
+      }
+      if (sandboxDebugPath != null) {
+        commandLineBuilder.add("-D", toWindowsPath(sandboxDebugPath));
+      }
+      if (statisticsPath != null) {
+        commandLineBuilder.add("-S", toWindowsPath(statisticsPath));
       }
       commandLineBuilder.add("--");
       commandLineBuilder.addAll(commandArguments);

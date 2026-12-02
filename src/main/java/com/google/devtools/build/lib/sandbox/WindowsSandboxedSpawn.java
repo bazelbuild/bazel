@@ -16,32 +16,50 @@ package com.google.devtools.build.lib.sandbox;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import javax.annotation.Nullable;
 
-/** Implements detour-based sandboxed spawn. */
+/** Implements an in-place sandboxed spawn on Windows. */
 public class WindowsSandboxedSpawn implements SandboxedSpawn {
 
+  private final Path sandboxPath;
   private final Path execRoot;
   private final ImmutableMap<String, String> environment;
   private final ImmutableList<String> arguments;
+  private final TreeDeleter treeDeleter;
+  @Nullable private final Path sandboxDebugPath;
+  @Nullable private final Path statisticsPath;
   private final String mnemonic;
 
   public WindowsSandboxedSpawn(
+      Path sandboxPath,
       Path execRoot,
       ImmutableMap<String, String> environment,
       ImmutableList<String> arguments,
+      TreeDeleter treeDeleter,
+      @Nullable Path sandboxDebugPath,
+      @Nullable Path statisticsPath,
       String mnemonic) {
+    this.sandboxPath = sandboxPath;
     this.execRoot = execRoot;
     this.environment = environment;
     this.arguments = arguments;
+    this.treeDeleter = treeDeleter;
+    this.sandboxDebugPath = sandboxDebugPath;
+    this.statisticsPath = statisticsPath;
     this.mnemonic = mnemonic;
   }
 
   @Override
   public Path getSandboxExecRoot() {
     return execRoot;
+  }
+
+  @Override
+  public boolean writesOutputsInPlace() {
+    return true;
   }
 
   @Override
@@ -57,15 +75,13 @@ public class WindowsSandboxedSpawn implements SandboxedSpawn {
   @Override
   @Nullable
   public Path getSandboxDebugPath() {
-    // On Windows, sandbox debugging output is written to stderr rather than a separate file.
-    return null;
+    return sandboxDebugPath;
   }
 
   @Override
   @Nullable
   public Path getStatisticsPath() {
-    // On Windows, Bazel currently does not support per-process statistics.
-    return null;
+    return statisticsPath;
   }
 
   @Override
@@ -80,5 +96,12 @@ public class WindowsSandboxedSpawn implements SandboxedSpawn {
   public void copyOutputs(Path execRoot) throws IOException {}
 
   @Override
-  public void delete() {}
+  public void delete() {
+    try {
+      treeDeleter.deleteTree(sandboxPath);
+    } catch (IOException e) {
+      // Ignore deletion errors on per-spawn scratch directories, matching
+      // AbstractContainerizingSandboxedSpawn.delete().
+    }
+  }
 }

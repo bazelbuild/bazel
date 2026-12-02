@@ -337,7 +337,8 @@ public final class SandboxModule extends BlazeModule {
 
     if (windowsSandboxSupported) {
       SpawnRunner spawnRunner =
-          new WindowsSandboxedSpawnRunner(cmdEnv, timeoutKillDelay, windowsSandboxPath);
+          new WindowsSandboxedSpawnRunner(
+              cmdEnv, sandboxBase, timeoutKillDelay, windowsSandboxPath, treeDeleter);
       spawnRunners.add(spawnRunner);
       builder.registerStrategy(
           new WindowsSandboxedStrategy(spawnRunner, executionOptions),
