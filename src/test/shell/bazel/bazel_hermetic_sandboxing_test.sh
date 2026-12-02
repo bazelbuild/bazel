@@ -223,7 +223,7 @@ def _overwrite_file_from_declared_directory_impl(ctx):
     # from declared directory.
     result_file = ctx.actions.declare_file(ctx.attr.name + ".result")
     ctx.actions.run_shell(
-       command = "chmod -R u+w $1 && echo hello >> $1/subdir/file && touch $2",
+       command = "chmod u+w $1/subdir/file && echo hello >> $1/subdir/file && touch $2",
        arguments = [dir.path, result_file.path],
        inputs = [dir],
        outputs = [result_file],
@@ -315,43 +315,33 @@ function test_missing_python_deps() {
   expect_log "No module named '\?import_module'\?"
 }
 
-# Test that the intermediate corrupt input file gets re:evaluated
+# Test that writing to a generated input file is blocked by the read-only mount.
 function test_writing_input_file() {
-  # Write an input file, this should cause the hermetic sandbox to fail with an exception
-  bazel build examples/hermetic:write_input_test &> $TEST_log  \
-    && fail "Fail due to non hermetic sandbox: examples/hermetic:write_input_test" || true
-  expect_log "input dependency .*examples/hermetic/input_file.txt was modified during execution."
-  cat "${BAZEL_GENFILES_DIR}/examples/hermetic/input_file.txt" &> $TEST_log
-  expect_log "overwrite text"
-
-  # Build the input file again, this should not use the cache, but instead re:evaluate the file
-  bazel build examples/hermetic:input_file &> $TEST_log \
-    || fail "Fail due to non hermetic sandbox: examples/hermetic:input_file"
-  [ -f "${BAZEL_GENFILES_DIR}/examples/hermetic/input_file.txt" ] \
-    || fail "Genrule did not produce output: examples/hermetic:input_file"
-  cat "${BAZEL_GENFILES_DIR}/examples/hermetic/input_file.txt" &> $TEST_log
-  expect_log "original text input"
+  bazel build examples/hermetic:write_input_test &> $TEST_log \
+    || fail "Expected write_input_test fallback branch to succeed"
+  assert_contains "fail" "${BAZEL_GENFILES_DIR}/examples/hermetic/status.txt"
+  assert_contains "original text input" "${BAZEL_GENFILES_DIR}/examples/hermetic/input_file.txt"
 }
 
-# Test that invalid write of input file is detected, when file is accessed via resolved symlink.
+# Test that invalid write of input file is blocked when file is accessed via resolved symlink.
 function test_overwrite_via_resolved_symlink() {
-  bazel build examples/hermetic:overwrite_via_resolved_symlink &> $TEST_log  \
-    && fail "Hermetic sandbox did not detect invalid write to input file"
-  expect_log "input dependency .* was modified during execution."
+  bazel build examples/hermetic:overwrite_via_resolved_symlink &> $TEST_log \
+    && fail "Hermetic sandbox did not block invalid write to input file"
+  expect_log "Read-only file system"
 }
 
-# Test that invalid write of input file is detected, when file is accessed via unresolved symlink.
+# Test that invalid write of input file is blocked when file is accessed via unresolved symlink.
 function test_overwrite_via_unresolved_symlink() {
-  bazel build examples/hermetic:overwrite_via_unresolved_symlink &> $TEST_log  \
-    && fail "Hermetic sandbox did not detect invalid write to input file"
-  expect_log "input dependency .* was modified during execution."
+  bazel build examples/hermetic:overwrite_via_unresolved_symlink &> $TEST_log \
+    && fail "Hermetic sandbox did not block invalid write to input file"
+  expect_log "Read-only file system"
 }
 
-# Test that invalid write of input file is detected, when file is found implicit via declared directory.
+# Test that invalid write of input file is blocked when file is found implicit via declared directory.
 function test_overwrite_file_from_declared_directory() {
-  bazel build examples/hermetic:overwrite_file_from_declared_directory &> $TEST_log  \
-    && fail "Hermetic sandbox did not detect invalid write to input file"
-  expect_log "input dependency .* was modified during execution."
+  bazel build examples/hermetic:overwrite_file_from_declared_directory &> $TEST_log \
+    && fail "Hermetic sandbox did not block invalid write to input file"
+  expect_log "Read-only file system"
 }
 
 # Test that the sandbox can handle deep directory trees from declared directory.
