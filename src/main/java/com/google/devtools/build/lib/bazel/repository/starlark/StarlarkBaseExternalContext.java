@@ -322,12 +322,6 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
         .collect(toImmutableList());
   }
 
-  /** Checks that {@code path} and all of its ancestors resolve within {@code workingDirectory}. */
-  protected void checkInOutputDirectory(String operation, StarlarkPath path)
-      throws RepositoryFunctionException {
-    checkInOutputDirectory(operation, path, /* checkLeaf= */ true);
-  }
-
   /**
    * Checks that {@code path} is lexically within {@code workingDirectory} and all of its proper
    * ancestors resolve within {@code workingDirectory}. Only safe for operations that replace or
@@ -338,12 +332,10 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
     checkInOutputDirectory(operation, path, /* checkLeaf= */ false);
   }
 
-  protected void invalidateVerifiedDirectories() {
-    verifiedRealDirectories.clear();
-  }
-
-  protected void invalidateVerifiedDirectory(Path path) {
-    verifiedRealDirectories.remove(path);
+  /** Checks that {@code path} and all of its ancestors resolve within {@code workingDirectory}. */
+  protected void checkInOutputDirectory(String operation, StarlarkPath path)
+      throws RepositoryFunctionException {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ true);
   }
 
   private void checkInOutputDirectory(String operation, StarlarkPath path, boolean checkLeaf)
@@ -397,6 +389,14 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
           Starlark.errorf("Cannot resolve path %s during %s: %s", path, operation, e.getMessage()),
           Transience.PERSISTENT);
     }
+  }
+
+  protected void invalidateVerifiedDirectories() {
+    verifiedRealDirectories.clear();
+  }
+
+  protected void invalidateVerifiedDirectory(Path path) {
+    verifiedRealDirectories.remove(path);
   }
 
   /**

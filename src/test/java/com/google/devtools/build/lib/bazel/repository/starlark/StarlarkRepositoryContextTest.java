@@ -1120,7 +1120,7 @@ public final class StarlarkRepositoryContextTest {
     // Populate verifiedRealDirectories for "sub", then delete and replace with an escaping symlink.
     context.createFile("sub/a", "1", false, true, thread);
     context.createFile("sub/b", "2", false, true, thread);
-    context.delete("sub", thread);
+    assertThat(context.delete("sub", thread)).isTrue();
     context.symlink(outsideDir.getPathString(), "sub", thread);
     RepositoryFunctionException deleteEx =
         assertThrows(
