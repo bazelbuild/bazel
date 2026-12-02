@@ -40,6 +40,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.ByteArrayInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringReader;
@@ -902,7 +903,7 @@ public class HttpDownloaderTest {
 
       var e =
           assertThrows(
-              UnrecoverableHttpException.class,
+              IOException.class,
               () ->
                   httpDownloader.downloadAndRead(
                       ImmutableList.of(
@@ -916,6 +917,55 @@ public class HttpDownloaderTest {
                       eventHandler,
                       ImmutableMap.of()));
       assertThat(e).hasMessageThat().contains("Checksum was");
+      assertThat(e.getSuppressed()).hasLength(1);
+      assertThat(e.getSuppressed()[0]).isInstanceOf(UnrecoverableHttpException.class);
+    }
+  }
+
+  @Test
+  public void downloadAndRead_twoUrlsNotFound_suppressesEachFailure() throws IOException {
+    try (ServerSocket server1 = new ServerSocket(0, 1, InetAddress.getByName(null));
+        ServerSocket server2 = new ServerSocket(0, 1, InetAddress.getByName(null))) {
+      for (ServerSocket server : ImmutableList.of(server1, server2)) {
+        @SuppressWarnings("unused")
+        Future<?> possiblyIgnoredError =
+            executor.submit(() -> {
+              try (Socket socket = server.accept()) {
+                readHttpRequest(socket.getInputStream());
+                sendLines(
+                    socket,
+                    "HTTP/1.1 404 Not Found",
+                    "Date: Fri, 31 Dec 1999 23:59:59 GMT",
+                    "Connection: close",
+                    "Content-Type: text/plain",
+                    "Content-Length: 0",
+                    "",
+                    "");
+              }
+              return null;
+            });
+      }
+
+      var e =
+          assertThrows(
+              FileNotFoundException.class,
+              () ->
+                  httpDownloader.downloadAndRead(
+                      ImmutableList.of(
+                          URI.create(
+                              String.format("http://localhost:%d/foo", server1.getLocalPort())),
+                          URI.create(
+                              String.format("http://localhost:%d/foo", server2.getLocalPort()))),
+                      StaticCredentials.EMPTY,
+                      Optional.empty(),
+                      eventHandler,
+                      ImmutableMap.of()));
+      // As with download(), every per-URL failure is attached to the thrown exception, so that
+      // DownloadManager sees the same structure for both when deciding whether to retry.
+      assertThat(e.getSuppressed()).hasLength(2);
+      for (Throwable suppressed : e.getSuppressed()) {
+        assertThat(suppressed).isInstanceOf(FileNotFoundException.class);
+      }
     }
   }
 

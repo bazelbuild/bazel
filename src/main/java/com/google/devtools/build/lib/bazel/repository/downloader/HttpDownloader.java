@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.util.JavaSleeper;
 import com.google.devtools.build.lib.util.Sleeper;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
@@ -166,9 +167,8 @@ public class HttpDownloader implements Downloader {
    * <p>As with {@link #download}, the URLs are tried in order, falling back to the next one if the
    * previous one fails; callers typically pass the rewritten URLs of a single logical resource
    * (e.g. a mirror/proxy URL followed by the direct URL as a fallback). If all of them fail, the
-   * last failure is rethrown with its original type preserved (so callers can still distinguish
-   * e.g. {@link java.io.FileNotFoundException}), and the earlier failures are attached to it as
-   * suppressed exceptions.
+   * thrown exception carries the last failure's message and has every failure attached as a
+   * suppressed exception. It is a {@link FileNotFoundException} if the last failure is one.
    */
   public byte[] downloadAndRead(
       List<URI> urls,
@@ -179,7 +179,7 @@ public class HttpDownloader implements Downloader {
       throws IOException, InterruptedException {
     checkArgument(!urls.isEmpty(), "Cannot download from an empty list of URLs");
     // Buffer the (small) registry file in memory and return the bytes. Unlike download(), this
-    // posts no progress events and preserves the type of the failing exception for the caller.
+    // posts no progress events and doesn't mention a destination in the failure message.
     return downloadFromUrls(
         urls,
         ImmutableMap.of(),
@@ -339,18 +339,24 @@ public class HttpDownloader implements Downloader {
   }
 
   /**
-   * Builds the exception thrown by {@link #downloadAndRead} when every URL failed: the last failure
-   * itself, so its original type is preserved (letting callers distinguish e.g. {@link
-   * java.io.FileNotFoundException}), with the earlier failures attached as suppressed exceptions.
-   * The list is non-empty: {@link #downloadAndRead} rejects an empty URL list, and the loop records
-   * a failure for every URL it attempts.
+   * Builds the exception thrown by {@link #downloadAndRead} when every URL failed. Like {@link
+   * #aggregatedDownloadException}, this is a new exception with each per-URL failure attached as a
+   * suppressed exception, so that {@link DownloadManager} sees the same structure for both methods
+   * when deciding whether to retry. It carries the last failure's message and is a {@link
+   * FileNotFoundException} if the last failure is one, which lets callers detect a missing registry
+   * file. The list is non-empty: {@link #downloadAndRead} rejects an empty URL list, and the loop
+   * records a failure for every URL it attempts.
    */
   private static IOException lastDownloadException(List<IOException> ioExceptions) {
     IOException last = Iterables.getLast(ioExceptions);
-    for (IOException e : ioExceptions.subList(0, ioExceptions.size() - 1)) {
-      last.addSuppressed(e);
+    IOException exception =
+        last instanceof FileNotFoundException
+            ? new FileNotFoundException(last.getMessage())
+            : new IOException(last.getMessage());
+    for (IOException e : ioExceptions) {
+      exception.addSuppressed(e);
     }
-    return last;
+    return exception;
   }
 
   private HttpConnectorMultiplexer setUpConnectorMultiplexer(
