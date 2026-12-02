@@ -16,16 +16,24 @@ package com.google.devtools.build.lib.bazel.repository.cache;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
 
 import com.google.common.io.BaseEncoding;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache.KeyType;
 import com.google.devtools.build.lib.clock.JavaClock;
+import com.google.devtools.build.lib.testutil.ExternalFileSystemLock;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.testutil.TestUtils;
+import com.google.devtools.build.lib.util.FileSystemLock;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.bazel.BazelHashFunctions;
@@ -34,11 +42,13 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -377,5 +387,138 @@ public class DownloadCacheTest {
             .getChild(hash)
             .getChild(DownloadCache.DEFAULT_CACHE_FILENAME);
     assertThat(cacheValue.getLastModifiedTimeNanos()).isGreaterThan(1000L);
+  }
+
+  @Test
+  public void testSharedLock() throws Exception {
+    Path cachePath = TestUtils.createUniqueTmpDir(null);
+    downloadCache.setPath(cachePath);
+    Path lockPath = cachePath.getChild(DownloadCache.LOCK_PATH);
+
+    downloadCache.acquireSharedLock();
+    assertThat(downloadCache.holdsSharedLock()).isTrue();
+    assertThrows(IOException.class, () -> ExternalFileSystemLock.getExclusive(lockPath));
+    downloadCache.releaseSharedLock();
+    assertThat(downloadCache.holdsSharedLock()).isFalse();
+    ExternalFileSystemLock.getExclusive(lockPath).close();
+
+    downloadCache.acquireSharedLock();
+    assertThat(downloadCache.holdsSharedLock()).isTrue();
+    downloadCache.releaseSharedLock();
+  }
+
+  /** Returns the given directory on a filesystem that fails to create files in it. */
+  private static Path asReadOnly(Path dir) {
+    PathFragment cacheDir = dir.asFragment();
+    var fs =
+        new JavaIoFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public void createDirectoryAndParents(PathFragment path) throws IOException {
+            if (path.startsWith(cacheDir)) {
+              throw new IOException(path + " (Read-only file system)");
+            }
+            super.createDirectoryAndParents(path);
+          }
+        };
+    return fs.getPath(cacheDir);
+  }
+
+  @Test
+  public void testSharedLockOnReadOnlyCache() throws Exception {
+    Path writableCachePath = TestUtils.createUniqueTmpDir(null);
+    FileSystemUtils.touchFile(writableCachePath.getChild(DownloadCache.LOCK_PATH));
+    Path cachePath = asReadOnly(writableCachePath);
+    Path lockPath = cachePath.getChild(DownloadCache.LOCK_PATH);
+    downloadCache.setPath(cachePath);
+
+    downloadCache.acquireSharedLock();
+
+    assertThat(downloadCache.holdsSharedLock()).isTrue();
+    assertThrows(IOException.class, () -> ExternalFileSystemLock.getExclusive(lockPath));
+    assertThat(downloadCache.createGcIdleTask(1024, Duration.ZERO, Duration.ZERO)).isNull();
+    downloadCache.releaseSharedLock();
+  }
+
+  @Test
+  public void testSharedLockOnReadOnlyCacheWithoutLockFile() throws Exception {
+    downloadCache.setPath(asReadOnly(TestUtils.createUniqueTmpDir(null)));
+
+    assertThrows(IOException.class, downloadCache::acquireSharedLock);
+
+    assertThat(downloadCache.holdsSharedLock()).isFalse();
+    assertThat(downloadCache.createGcIdleTask(1024, Duration.ZERO, Duration.ZERO)).isNull();
+  }
+
+  @Test
+  public void testGcIdleTaskRequiresWritableSharedLock() throws Exception {
+    downloadCache.setPath(TestUtils.createUniqueTmpDir(null));
+    assertThat(downloadCache.createGcIdleTask(1024, Duration.ZERO, Duration.ZERO)).isNull();
+
+    downloadCache.acquireSharedLock();
+
+    assertThat(downloadCache.createGcIdleTask(1024, Duration.ZERO, Duration.ZERO)).isNotNull();
+    assertThat(downloadCache.createGcIdleTask(0, Duration.ZERO, Duration.ZERO)).isNull();
+    downloadCache.releaseSharedLock();
+  }
+
+  @Test
+  public void testAcquireSharedLockInterruptedWhileWaiting() throws Exception {
+    Path cachePath = TestUtils.createUniqueTmpDir(null);
+    downloadCache.setPath(cachePath);
+    Path lockPath = cachePath.getChild(DownloadCache.LOCK_PATH);
+    var thrown = new AtomicReference<Throwable>();
+
+    try (var gcLock = ExternalFileSystemLock.getExclusive(lockPath)) {
+      Thread waiter =
+          new Thread(
+              () -> {
+                try {
+                  downloadCache.acquireSharedLock();
+                } catch (Throwable t) {
+                  thrown.set(t);
+                }
+              });
+      waiter.start();
+      // Interrupt only once the thread blocks on the lock: an interrupt that arrives earlier
+      // closes the channel and surfaces as an IOException instead.
+      while (!isBlockedOnFileLock(waiter)) {
+        assertThat(waiter.isAlive()).isTrue();
+        Thread.sleep(10);
+      }
+      waiter.interrupt();
+      waiter.join();
+    }
+
+    assertThat(thrown.get()).isInstanceOf(InterruptedException.class);
+    assertThat(downloadCache.holdsSharedLock()).isFalse();
+    downloadCache.acquireSharedLock();
+    downloadCache.releaseSharedLock();
+  }
+
+  private static boolean isBlockedOnFileLock(Thread thread) {
+    for (StackTraceElement frame : thread.getStackTrace()) {
+      // The native call in the JDK's file dispatcher that blocks until the lock is free.
+      if (frame.getMethodName().equals("lock0")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Test
+  public void testReleaseSharedLockFailure() throws Exception {
+    Path cachePath = TestUtils.createUniqueTmpDir(null);
+    downloadCache.setPath(cachePath);
+    FileSystemLock failingLock = mock(FileSystemLock.class);
+    doThrow(new IOException("simulated failure")).when(failingLock).close();
+    try (var fileSystemLock = mockStatic(FileSystemLock.class)) {
+      fileSystemLock.when(() -> FileSystemLock.get(any(), any())).thenReturn(failingLock);
+      downloadCache.acquireSharedLock();
+    }
+
+    assertThrows(IOException.class, downloadCache::releaseSharedLock);
+    assertThat(downloadCache.holdsSharedLock()).isFalse();
+    downloadCache.acquireSharedLock();
+    downloadCache.releaseSharedLock();
   }
 }

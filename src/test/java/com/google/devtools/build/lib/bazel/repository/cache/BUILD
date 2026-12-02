@@ -28,6 +28,7 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/testutil",
         "//src/test/java/com/google/devtools/build/lib/testutil:TestConstants",
         "//src/test/java/com/google/devtools/build/lib/testutil:TestUtils",
+        "//src/test/java/com/google/devtools/build/lib/testutil:external_file_system_lock",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:io",
         "//third_party/java/junit",
