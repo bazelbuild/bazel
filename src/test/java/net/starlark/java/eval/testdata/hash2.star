@@ -1,17 +1,20 @@
 # hash2
 
 # Values computed independently with Python's hashlib:
-#   int.from_bytes(sha256(b"bazel_hash2".ljust(64, b"\0") + data).digest()[:8], "big") >> 1
+#   int.from_bytes(sha256(b"bazel_hash2".ljust(64, b"\0") + data).digest()[:16], "big")
 # where data is each string's length in UTF-8 bytes in decimal, a colon and its UTF-8 bytes.
-assert_eq(hash2(""), 7926466905320344236)
-assert_eq(hash2("starlark"), 878696867753037492)
-assert_eq(hash2("Hello, world!"), 2056378646540822550)
-assert_eq(hash2("x" * 100), 5864150934852309227)
-assert_eq(hash2("a", "bc"), 5414086503789576162)
-assert_eq(hash2("ab", "c"), 8150963196776411163)
+assert_eq(hash2(""), 292435012822345899225641918795365899722)
+assert_eq(hash2("starlark"), 32418192475620979946626604789901934455)
+assert_eq(hash2("Hello, world!"), 75866981222759574245745243156628733724)
+assert_eq(hash2("x" * 100), 216348983009650324285667237935789213632)
+assert_eq(hash2("a", "bc"), 199744536256662459876680186718282495902)
+assert_eq(hash2("ab", "c"), 300717464090319848904394223370458624590)
+
+# The top 40 bits, as suggested in the documentation.
+assert_eq("%x" % (hash2("Hello, world!") >> 88), "391372f7bd")
 
 # Non-ASCII strings hash as their UTF-8 bytes, however the interpreter stores strings.
-assert_eq(hash2("é€😀"), 8931148035370622)
+assert_eq(hash2("é€😀"), 329501204185791479277899299354877831)
 
 # All of these would hash the same if hash2 joined its arguments, and some if it skipped empty ones.
 values = [

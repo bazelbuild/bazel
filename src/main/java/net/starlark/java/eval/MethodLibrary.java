@@ -24,7 +24,7 @@ import com.google.common.base.Ascii;
 import com.google.common.base.Throwables;
 import com.google.common.collect.Iterators;
 import com.google.common.collect.Ordering;
-import com.google.common.primitives.Longs;
+import java.math.BigInteger;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -825,16 +825,19 @@ set({"k1": "v1", "k2": "v2"})  # set(["k1", "k2"]), a set of two elements
   @StarlarkMethod(
       name = "hash2",
       doc =
-          "Returns a hash of one or more strings, as an int in the range [0, 2<sup>63</sup>)."
-              + " Unlike with <code>hash</code>, accidental collisions are very unlikely: among a"
-              + " million distinct inputs, the chance of any collision is about 1 in 18 million."
-              + " Several strings are hashed as a sequence, so <code>hash2(\"ab\", \"c\")</code>"
-              + " and <code>hash2(\"a\", \"bc\")</code> differ.<p>The result is computed"
-              + " deterministically: it is the first 63 bits of the SHA-256 digest of the 64-byte"
+          "Returns a hash of one or more strings, as an int in the range [0, 2<sup>128</sup>)."
+              + " Unlike with <code>hash</code>, accidental collisions are practically impossible:"
+              + " among a trillion distinct inputs, the chance of any collision is about 1 in 700"
+              + " trillion. Several strings are hashed as a sequence, so <code>hash2(\"ab\","
+              + " \"c\")</code> and <code>hash2(\"a\", \"bc\")</code> differ.<p>Use only as many"
+              + " bits as needed, for example <code>hash2(s) &gt;&gt; 88</code> for 40 bits. With"
+              + " <i>k</i> bits, the chance of any collision among <i>n</i> inputs is about"
+              + " <i>n</i><sup>2</sup> / 2<sup><i>k</i>+1</sup>.<p>The result is computed"
+              + " deterministically: it is the first 128 bits of the SHA-256 digest of the 64-byte"
               + " block made of <code>bazel_hash2</code> and zero bytes, followed by each string's"
               + " length in UTF-8 bytes in decimal, a colon and the string's UTF-8"
-              + " bytes.<p>Collisions can still be constructed on purpose: with only 63 bits, about"
-              + " 2<sup>32</sup> attempts suffice. Don't use this function for security purposes.",
+              + " bytes.<p>Collisions can still be constructed on purpose with about 2<sup>64</sup>"
+              + " attempts. Don't use this function for security purposes.",
       parameters = {@Param(name = "value", doc = "String value to hash.")},
       extraPositionals =
           @Param(name = "values", doc = "More string values to hash after <code>value</code>."),
@@ -861,7 +864,7 @@ set({"k1": "v1", "k2": "v2"})  # set(["k1", "k2"]), a set of two elements
       }
       addHash2Input(digest, s, charset);
     }
-    return StarlarkInt.of(Longs.fromByteArray(digest.digest()) >>> 1);
+    return StarlarkInt.of(new BigInteger(1, Arrays.copyOf(digest.digest(), 16)));
   }
 
   private static void addHash2Input(MessageDigest digest, String value, Charset charset) {
