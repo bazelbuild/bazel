@@ -91,7 +91,15 @@ public final class WorkerKey {
     this.args = Preconditions.checkNotNull(args);
     this.env = Preconditions.checkNotNull(env);
     this.execRoot = Preconditions.checkNotNull(execRoot);
-    this.mnemonic = Preconditions.checkNotNull(mnemonic);
+    Preconditions.checkNotNull(mnemonic);
+    Preconditions.checkArgument(
+        !mnemonic.equals(".")
+            && !mnemonic.equals("..")
+            && mnemonic.indexOf('/') == -1
+            && mnemonic.indexOf('\\') == -1,
+        "WorkerKey mnemonic must not contain path separators or traversal segments, was: \"%s\"",
+        mnemonic);
+    this.mnemonic = mnemonic;
     this.workerFilesCombinedHash = Preconditions.checkNotNull(workerFilesCombinedHash);
     this.workerFilesWithDigests = Preconditions.checkNotNull(workerFilesWithDigests);
     this.sandboxed = sandboxed;
@@ -101,7 +109,6 @@ public final class WorkerKey {
     this.protocolFormat = protocolFormat;
     hash = calculateHashCode();
   }
-
 
   public ImmutableList<String> getArgs() {
     return args;

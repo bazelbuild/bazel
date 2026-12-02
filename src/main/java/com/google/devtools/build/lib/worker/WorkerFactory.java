@@ -89,7 +89,7 @@ public class WorkerFactory {
       }
     }
     Path logFile =
-        workerBaseDir.getRelative(workTypeName + "-" + workerId + "-" + key.getMnemonic() + ".log");
+        workerBaseDir.getChild(workTypeName + "-" + workerId + "-" + key.getMnemonic() + ".log");
 
     Worker worker;
     if (key.isSandboxed()) {
@@ -147,17 +147,17 @@ public class WorkerFactory {
 
   Path getSandboxedWorkerPath(WorkerKey key, int workerId) {
     String workspaceName = key.getExecRoot().getBaseName();
-    return workerBaseDir
-        .getRelative(key.getWorkerTypeName() + "-" + workerId + "-" + key.getMnemonic())
-        .getRelative(workspaceName);
+    Path workerDir =
+        workerBaseDir.getChild(key.getWorkerTypeName() + "-" + workerId + "-" + key.getMnemonic());
+    return workspaceName.isEmpty() ? workerDir : workerDir.getChild(workspaceName);
   }
 
   Path getMultiplexSandboxedWorkerPath(WorkerKey key, int multiplexerId) {
     String workspaceName = key.getExecRoot().getBaseName();
-    return workerBaseDir
-        .getRelative(
-            key.getMnemonic() + "-" + key.getWorkerTypeName() + "-" + multiplexerId + "-workdir")
-        .getRelative(workspaceName);
+    Path workerDir =
+        workerBaseDir.getChild(
+            key.getMnemonic() + "-" + key.getWorkerTypeName() + "-" + multiplexerId + "-workdir");
+    return workspaceName.isEmpty() ? workerDir : workerDir.getChild(workspaceName);
   }
 
   public void destroyWorker(WorkerKey key, Worker worker) {
