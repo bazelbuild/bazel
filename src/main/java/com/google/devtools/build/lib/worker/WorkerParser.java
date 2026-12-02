@@ -84,6 +84,7 @@ public class WorkerParser {
    */
   public WorkerConfig compute(Spawn spawn, SpawnExecutionContext context)
       throws ExecException, IOException, InterruptedException {
+    String workerKeyMnemonic = getWorkerKeyMnemonic(spawn);
     // We assume that the spawn to be executed always gets at least one @flagfile.txt or
     // --flagfile=flagfile.txt argument, which contains the flags related to the work itself (as
     // opposed to start-up options for the executed tool). Thus, we can extract those elements from
@@ -101,6 +102,7 @@ public class WorkerParser {
     WorkerKey key =
         createWorkerKey(
             spawn,
+            workerKeyMnemonic,
             workerArgs,
             env,
             execRoot,
@@ -130,6 +132,7 @@ public class WorkerParser {
       WorkerProtocolFormat protocolFormat) {
     return createWorkerKey(
         spawn,
+        Spawns.getWorkerKeyMnemonic(spawn),
         workerArgs,
         env,
         execRoot,
@@ -143,6 +146,7 @@ public class WorkerParser {
 
   private static WorkerKey createWorkerKey(
       Spawn spawn,
+      String workerKeyMnemonic,
       ImmutableList<String> workerArgs,
       ImmutableMap<String, String> env,
       Path execRoot,
@@ -152,7 +156,6 @@ public class WorkerParser {
       ImmutableMap<String, Boolean> workerSandboxingMap,
       boolean dynamic,
       WorkerProtocolFormat protocolFormat) {
-    String workerKeyMnemonic = Spawns.getWorkerKeyMnemonic(spawn);
     boolean mustSandbox = dynamic || Spawns.usesPathMapping(spawn);
     boolean shouldMultiplex =
         options.getWorkerMultiplex() && Spawns.supportsMultiplexWorkers(spawn);
@@ -233,12 +236,28 @@ public class WorkerParser {
     }
 
     ImmutableList.Builder<String> mnemonicFlags = ImmutableList.builder();
+    String workerKeyMnemonic = getWorkerKeyMnemonic(spawn);
 
     workerOptions.getWorkerExtraFlags().stream()
-        .filter(entry -> entry.getKey().equals(Spawns.getWorkerKeyMnemonic(spawn)))
+        .filter(entry -> entry.getKey().equals(workerKeyMnemonic))
         .forEach(entry -> mnemonicFlags.add(entry.getValue()));
 
     return workerArgs.add("--persistent_worker").addAll(mnemonicFlags.build()).build();
+  }
+
+  private static String getWorkerKeyMnemonic(Spawn spawn) throws UserExecException {
+    try {
+      return Spawns.getWorkerKeyMnemonic(spawn);
+    } catch (IllegalArgumentException e) {
+      throw new UserExecException(
+          e,
+          FailureDetails.FailureDetail.newBuilder()
+              .setMessage(e.getMessage())
+              .setWorker(
+                  FailureDetails.Worker.newBuilder()
+                      .setCode(FailureDetails.Worker.Code.PREPARE_FAILURE))
+              .build());
+    }
   }
 
   private void throwFlagFileFailure(String reason, Spawn spawn) throws UserExecException {

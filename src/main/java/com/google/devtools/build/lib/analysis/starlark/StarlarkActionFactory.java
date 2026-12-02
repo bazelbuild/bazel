@@ -1356,10 +1356,20 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING);
       }
     }
-    return TargetUtils.getFilteredExecutionInfo(
-        executionRequirementsUnchecked,
-        ruleContext.getRule(),
-        getSemantics().getBool(BuildLanguageOptions.INCOMPATIBLE_ALLOW_TAGS_PROPAGATION));
+    ImmutableMap<String, String> executionInfo =
+        TargetUtils.getFilteredExecutionInfo(
+            executionRequirementsUnchecked,
+            ruleContext.getRule(),
+            getSemantics().getBool(BuildLanguageOptions.INCOMPATIBLE_ALLOW_TAGS_PROPAGATION));
+    String workerKeyMnemonic = executionInfo.get(ExecutionRequirements.WORKER_KEY_MNEMONIC);
+    if (workerKeyMnemonic != null) {
+      try {
+        Spawns.validateWorkerKeyMnemonic(workerKeyMnemonic);
+      } catch (IllegalArgumentException e) {
+        throw Starlark.errorf("%s", e.getMessage());
+      }
+    }
+    return executionInfo;
   }
 
   /** The analysis context for {@code Starlark} actions */

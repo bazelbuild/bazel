@@ -649,6 +649,16 @@ public class WorkerSpawnRunnerTest {
                 ExecutionRequirements.WORKER_KEY_MNEMONIC,
                 "WKM1"));
     assertThat(runner.canExec(spawn)).isTrue();
+
+    // Invalid mnemonic rejected cleanly instead of throwing
+    when(spawn.getExecutionInfo())
+        .thenReturn(
+            ImmutableMap.of(
+                ExecutionRequirements.SUPPORTS_WORKERS,
+                "1",
+                ExecutionRequirements.WORKER_KEY_MNEMONIC,
+                "../InvalidMnemonic"));
+    assertThat(runner.canExec(spawn)).isFalse();
   }
 
   private WorkerSpawnRunner createWorkerSpawnRunner(WorkerOptions workerOptions) {
