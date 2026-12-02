@@ -22,6 +22,7 @@ import com.google.devtools.build.lib.analysis.config.ToolchainTypeRequirement;
 import com.google.devtools.build.lib.analysis.platform.PlatformProviderUtils;
 import com.google.devtools.build.lib.analysis.platform.ToolchainInfo;
 import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
+import com.google.devtools.build.lib.analysis.test.AnalysisFailureInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
@@ -55,12 +56,20 @@ public abstract class ResolvedToolchainContext
         new ImmutableMap.Builder<>();
     ImmutableList.Builder<TemplateVariableInfo> templateVariableProviders =
         new ImmutableList.Builder<>();
+    ImmutableSet.Builder<ToolchainTypeInfo> failedToolchainTypes = ImmutableSet.builder();
 
     for (ConfiguredTargetAndData target : toolchainTargets) {
       // Aliases are in toolchainTypeToResolved by the original alias label, not via the final
       // target's label.
       Label discoveredLabel = target.getConfiguredTarget().getOriginalLabel();
       ToolchainInfo toolchainInfo = PlatformProviderUtils.toolchain(target.getConfiguredTarget());
+      // With --allow_analysis_failures, a toolchain whose analysis failed only provides
+      // AnalysisFailureInfo. ConfiguredTargetFactory propagates it to the dependent target instead
+      // of analyzing it.
+      boolean analysisFailed =
+          toolchainInfo == null
+              && target.getConfiguredTarget().get(AnalysisFailureInfo.STARLARK_CONSTRUCTOR)
+                  != null;
 
       for (ToolchainTypeInfo toolchainType :
           unloadedToolchainContext.toolchainTypeToResolved().inverse().get(discoveredLabel)) {
@@ -71,6 +80,8 @@ public abstract class ResolvedToolchainContext
         if (toolchainType != null) {
           if (toolchainInfo != null) {
             toolchainsBuilder.put(toolchainType, toolchainInfo);
+          } else if (analysisFailed) {
+            failedToolchainTypes.add(toolchainType);
           } else {
             throw new TargetNotToolchainException(toolchainType, discoveredLabel);
           }
@@ -86,6 +97,7 @@ public abstract class ResolvedToolchainContext
     }
 
     ImmutableMap<ToolchainTypeInfo, ToolchainInfo> toolchains = toolchainsBuilder.buildOrThrow();
+    ImmutableSet<ToolchainTypeInfo> failed = failedToolchainTypes.build();
 
     // Verify that all mandatory toolchain type requirements are present.
     for (ToolchainTypeRequirement toolchainTypeRequirement :
@@ -94,7 +106,7 @@ public abstract class ResolvedToolchainContext
         Label toolchainTypeLabel = toolchainTypeRequirement.toolchainType();
         ToolchainTypeInfo toolchainTypeInfo =
             unloadedToolchainContext.requestedLabelToToolchainType().get(toolchainTypeLabel);
-        if (!toolchains.containsKey(toolchainTypeInfo)) {
+        if (!toolchains.containsKey(toolchainTypeInfo) && !failed.contains(toolchainTypeInfo)) {
           throw new MissingToolchainTypeRequirementException(toolchainTypeRequirement);
         }
       }
