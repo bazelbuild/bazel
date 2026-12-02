@@ -226,7 +226,7 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
   }
 
   @Override
-  public final void close() throws EvalException, IOException {
+  public final void close() throws EvalException, IOException, InterruptedException {
     // Cancel all pending async tasks.
     boolean hadPendingItems = cancelPendingAsyncTasks();
     // Wait for all (cancelled) async tasks to complete before cleaning up the working directory.
@@ -235,7 +235,9 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
     executorService.close();
 
     if (shouldDeleteWorkingDirectoryOnClose(wasSuccessful)) {
-      workingDirectory.deleteTree();
+      // On Windows, an executable that just ran from the working directory can stay locked for a
+      // moment after its process exited, so a single delete attempt can fail.
+      deleteTreeWithRetries(workingDirectory);
     }
     if (hadPendingItems && wasSuccessful) {
       throw Starlark.errorf(
@@ -1311,7 +1313,7 @@ Strip the given number of leading components from file paths on extraction. Only
       if (allowFail) {
         // Ensure deterministic contents of the repo directory in case it recovers.
         if (downloadDirectory != null) {
-          deleteTreeWithRetries(downloadDirectory);
+          deleteDownloadDirectory(downloadDirectory);
         }
         ImmutableMap<String, Object> struct =
             ImmutableMap.of("success", false, "error", e.toString());
@@ -1350,7 +1352,7 @@ Strip the given number of leading components from file paths on extraction. Only
     }
 
     StructImpl downloadResult = calculateDownloadResult(checksum, downloadedPath);
-    deleteTreeWithRetries(downloadDirectory);
+    deleteDownloadDirectory(downloadDirectory);
     return downloadResult;
   }
 
@@ -1363,36 +1365,37 @@ Strip the given number of leading components from file paths on extraction. Only
    * because the parent directory being removed was "not empty" (yet). Please see
    * https://github.com/bazelbuild/bazel/issues/23687 and
    * https://github.com/bazelbuild/bazel/issues/20013 for further details.
+   *
+   * <p>The retries also cover Windows, which can keep an executable locked for a moment after its
+   * process exited, so deleting it fails with "Permission denied".
    */
-  private static void deleteTreeWithRetries(Path downloadDirectory)
-      throws RepositoryFunctionException, InterruptedException {
+  private static void deleteTreeWithRetries(Path directory)
+      throws IOException, InterruptedException {
     Instant start = Instant.now();
     Instant deadline = start.plus(Duration.ofSeconds(5));
 
     for (int attempts = 1; ; attempts++) {
       try {
-        if (downloadDirectory.exists()) {
-          downloadDirectory.deleteTree();
+        if (directory.exists()) {
+          directory.deleteTree();
         }
         if (attempts > 1) {
           long elapsedMillis = Duration.between(start, Instant.now()).toMillis();
           logger.atInfo().log(
               "Deleting %s took %d attempts over %dms.",
-              downloadDirectory.getPathString(), attempts, elapsedMillis);
+              directory.getPathString(), attempts, elapsedMillis);
         }
         break;
       } catch (IOException e) {
         if (Instant.now().isAfter(deadline)) {
-          throw new RepositoryFunctionException(
-              new IOException(
-                  "Couldn't delete temporary directory ("
-                      + downloadDirectory.getPathString()
-                      + ") after "
-                      + attempts
-                      + " attempts: "
-                      + e.getMessage(),
-                  e),
-              Transience.TRANSIENT);
+          throw new IOException(
+              "Couldn't delete temporary directory ("
+                  + directory.getPathString()
+                  + ") after "
+                  + attempts
+                  + " attempts: "
+                  + e.getMessage(),
+              e);
         }
         try {
           Thread.sleep(Math.min(100, attempts * 10L));
@@ -1401,6 +1404,15 @@ Strip the given number of leading components from file paths on extraction. Only
           throw ie;
         }
       }
+    }
+  }
+
+  private static void deleteDownloadDirectory(Path downloadDirectory)
+      throws RepositoryFunctionException, InterruptedException {
+    try {
+      deleteTreeWithRetries(downloadDirectory);
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(e, Transience.TRANSIENT);
     }
   }
 
