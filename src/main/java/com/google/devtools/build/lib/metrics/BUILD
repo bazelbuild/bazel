@@ -100,6 +100,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:common_command_options",
         "//src/main/java/com/google/devtools/build/lib/skyframe:about_to_clear_analysis_cache_event",
         "//src/main/java/com/google/devtools/build/lib/skyframe:top_level_status_events",
+        "//src/main/java/com/google/devtools/build/lib/skymetal:skymetal_memory",
         "//src/main/java/com/google/devtools/build/lib/util:string",
         "//src/main/java/com/google/devtools/common/options",
         "//third_party/java/flogger",

@@ -160,7 +160,7 @@ public final class MemoryProfiler {
   synchronized HeapAndNonHeap prepareBeanAndGetLocalMinUsage(
       ProfilePhase nextPhase, MemoryMXBean bean, Sleeper sleeper) throws InterruptedException {
     bean.gc();
-    SkymetalMemory.reclaimAfterGc(bean);
+    SkymetalMemory.reclaimAfterExplicitGc(bean);
     MemoryUsage minHeapUsed = bean.getHeapMemoryUsage();
     MemoryUsage minNonHeapUsed = bean.getNonHeapMemoryUsage();
 
@@ -181,7 +181,7 @@ public final class MemoryProfiler {
 
           sleeper.sleep(timeToSleepBetweenGcs);
           bean.gc();
-          SkymetalMemory.reclaimAfterGc(bean);
+          SkymetalMemory.reclaimAfterExplicitGc(bean);
           MemoryUsage currentHeapUsed = bean.getHeapMemoryUsage();
           if (currentHeapUsed.getUsed() < minHeapUsed.getUsed()) {
             minHeapUsed = currentHeapUsed;

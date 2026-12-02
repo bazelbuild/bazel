@@ -35,13 +35,28 @@ public final class SkymetalMemory {
   }
 
   /**
-   * Synchronously reclaims native Skymetal memory immediately after a JVM GC has completed at a
-   * quiescent point (such as build finish, idle GC, or {@code bazel info *-after-gc}).
+   * Reclaims native Skymetal memory immediately; intended to be called from a JVM GC notification
+   * callback.
    *
-   * <p>If reclamation releases Java objects that were kept alive by native structures, this method
-   * may invoke {@link MemoryMXBean#gc()} on {@code memoryBean} before returning.
+   * <p>Unlike {@link #reclaimAfterExplicitGc(MemoryMXBean)}, this is safe to call on the JVM's GC
+   * notification thread while commands are active: it only performs bounded, non-blocking cleanup
+   * and never invokes {@code gc()}.
    */
-  public static void reclaimAfterGc(MemoryMXBean memoryBean) {
+  public static void reclaimOnGcNotification() {
+    // TODO: b/587713227 - Reclaim native Skymetal memory once native-backed subsystems land.
+  }
+
+  /**
+   * Reclaims native Skymetal memory immediately after an explicit JVM GC ({@link MemoryMXBean#gc()}
+   * or {@link System#gc()}); intended to be called on a regular thread at a quiescent point (such
+   * as build finish, idle GC, or {@code bazel info *-after-gc}).
+   *
+   * <p>Unlike {@link #reclaimOnGcNotification()}, this must not be called from a JVM GC
+   * notification callback: it may perform full blocking cleanup and compaction, and may invoke a
+   * follow-up {@link MemoryMXBean#gc()} on {@code memoryBean} if native reclamation releases Java
+   * objects kept alive by native structures.
+   */
+  public static void reclaimAfterExplicitGc(MemoryMXBean memoryBean) {
     requireNonNull(memoryBean, "memoryBean");
     // TODO: b/587713227 - Reclaim native Skymetal memory once native-backed subsystems land.
   }

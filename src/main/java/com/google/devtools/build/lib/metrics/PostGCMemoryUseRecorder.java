@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.runtime.InfoItem;
 import com.google.devtools.build.lib.runtime.ServerBuilder;
 import com.google.devtools.build.lib.skyframe.AboutToClearAnalysisCacheEvent;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.SomeExecutionStartedEvent;
+import com.google.devtools.build.lib.skymetal.SkymetalMemory;
 import com.google.devtools.build.lib.util.StringUtilities;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
@@ -109,6 +110,12 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
 
   @GuardedBy("this")
   private Optional<PeakHeap> peakHeapTenuredSpaceDuringExecution = Optional.empty();
+
+  @GuardedBy("this")
+  private Optional<PeakHeap> peakRustHeap = Optional.empty();
+
+  @GuardedBy("this")
+  private Optional<PeakHeap> peakRustHeapDuringExecution = Optional.empty();
 
   // Set to true iff a GarbageCollectionNotification reported that we were using no memory.
   @GuardedBy("this")
@@ -187,6 +194,14 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
     return peakHeapTenuredSpaceDuringExecution;
   }
 
+  public synchronized Optional<PeakHeap> getPeakPostGcRustHeap() {
+    return peakRustHeap;
+  }
+
+  public synchronized Optional<PeakHeap> getPeakPostGcRustHeapDuringExecution() {
+    return peakRustHeapDuringExecution;
+  }
+
   public synchronized boolean wasMemoryUsageReportedZero() {
     return memoryUsageReportedZero;
   }
@@ -211,6 +226,8 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
     peakHeapTenuredSpace = Optional.empty();
     peakHeapTotalDuringExecution = Optional.empty();
     peakHeapTenuredSpaceDuringExecution = Optional.empty();
+    peakRustHeap = Optional.empty();
+    peakRustHeapDuringExecution = Optional.empty();
     memoryUsageReportedZero = false;
     garbageStats = new HashMap<>();
     lastPostGcHeapBytes.set(0);
@@ -219,14 +236,17 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
   }
 
   private synchronized void updatePostGCHeapMemoryUsed(
-      long usedTotal, long usedTenuredSpace, long timestampMillis) {
+      long usedTotal, long usedTenuredSpace, long usedRustHeap, long timestampMillis) {
     peakHeapTotal = updatePeak(peakHeapTotal, usedTotal, timestampMillis);
     peakHeapTenuredSpace = updatePeak(peakHeapTenuredSpace, usedTenuredSpace, timestampMillis);
+    peakRustHeap = updatePeak(peakRustHeap, usedRustHeap, timestampMillis);
     if (analysisComplete && executionStarted) {
       peakHeapTotalDuringExecution =
           updatePeak(peakHeapTotalDuringExecution, usedTotal, timestampMillis);
       peakHeapTenuredSpaceDuringExecution =
           updatePeak(peakHeapTenuredSpaceDuringExecution, usedTenuredSpace, timestampMillis);
+      peakRustHeapDuringExecution =
+          updatePeak(peakRustHeapDuringExecution, usedRustHeap, timestampMillis);
     }
   }
 
@@ -302,12 +322,16 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
           new IllegalStateException(
               "More than one tenured space event was recorded during garbage collection."));
     }
+    SkymetalMemory.reclaimOnGcNotification();
+    long usedRustHeap = SkymetalMemory.getUsedBytes();
     Map<String, MemoryUsage> mem = info.getGcInfo().getMemoryUsageAfterGc();
-    updatePostGCHeapMemoryUsed(usedTotal, usedTenuredSpace, notification.getTimeStamp());
+    updatePostGCHeapMemoryUsed(
+        usedTotal, usedTenuredSpace, usedRustHeap, notification.getTimeStamp());
     lastPostGcHeapBytes.set(usedTotal);
     if (usedTotal > 0) {
       logger.atInfo().log(
-          "Memory use after full GC: %d total, %d tenured", usedTotal, usedTenuredSpace);
+          "Memory use after full GC: %d total, %d tenured, %d rust",
+          usedTotal, usedTenuredSpace, usedRustHeap);
     } else {
       logger.atInfo().log(
           "Amount of memory used after GC incorrectly reported as %d by JVM with values %s",
@@ -330,13 +354,17 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
     }
   }
 
-  /** Module to support "blaze info peak-heap-size" and post-GC profiler collection. */
+  /**
+   * Module to support "blaze info peak-heap-size" / "peak-rust-heap-size" and post-GC profiler
+   * collection.
+   */
   public static final class PostGCMemoryUseRecorderModule extends BlazeModule {
     @Nullable private PostGcHeapUsageCollector postGcHeapUsageCollector = null;
 
     @Override
     public void serverInit(OptionsParsingResult startupOptions, ServerBuilder builder) {
-      builder.addInfoItems(new PeakMemInfoItem());
+      builder.addInfoItems(
+          new PeakMemInfoItem(), new PeakRustMemInfoItem(PostGCMemoryUseRecorder::get));
     }
 
     @Override
@@ -378,6 +406,31 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
         Supplier<BuildConfigurationValue> configurationSupplier, CommandEnvironment env) {
       return PostGCMemoryUseRecorder.get()
           .getPeakPostGcHeap()
+          .map(peak -> print(StringUtilities.prettyPrintBytes(peak.bytes())))
+          .orElseGet(() -> print("unknown"));
+    }
+  }
+
+  @VisibleForTesting
+  static final class PeakRustMemInfoItem extends InfoItem {
+    private final Supplier<PostGCMemoryUseRecorder> recorderSupplier;
+
+    @VisibleForTesting
+    PeakRustMemInfoItem(Supplier<PostGCMemoryUseRecorder> recorderSupplier) {
+      super(
+          "peak-rust-heap-size",
+          "The peak amount of used Rust heap memory in bytes after any full GC during the most"
+              + " recent invocation.",
+          /* hidden= */ true);
+      this.recorderSupplier = recorderSupplier;
+    }
+
+    @Override
+    public byte[] get(
+        Supplier<BuildConfigurationValue> configurationSupplier, CommandEnvironment env) {
+      return recorderSupplier
+          .get()
+          .getPeakPostGcRustHeap()
           .map(peak -> print(StringUtilities.prettyPrintBytes(peak.bytes())))
           .orElseGet(() -> print("unknown"));
     }
