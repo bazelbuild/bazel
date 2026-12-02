@@ -51,7 +51,7 @@ import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
-import com.google.devtools.build.lib.remote.RemoteExternalOverlayFileSystem;
+import com.google.devtools.build.lib.remote.LazyMaterializer;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput.MaybeValue;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput.RepoCacheFriendlyPath;
@@ -2621,10 +2621,18 @@ func(
     if (materialize
         && !label.getRepository().isMain()
         && directories.getOutputBase().getFileSystem()
-            instanceof RemoteExternalOverlayFileSystem remoteFs) {
+            instanceof LazyMaterializer lazyMaterializer) {
+      Path workspace = directories.getWorkspace();
+      String requester =
+          "%s at %s"
+              .formatted(
+                  identifyingStringForLogging,
+                  shortenLocation(
+                      thread.getCallerLocation(),
+                      workspace != null ? workspace.asFragment() : null,
+                      directories.getOutputBase().asFragment()));
       try {
-        remoteFs.ensureMaterialized(
-            label.getRepository(), thread.getCallerLocation(), env.getListener());
+        lazyMaterializer.ensureMaterialized(label.getRepository(), requester);
       } catch (IOException e) {
         throw Starlark.errorf(
             "Failed to materialize remote repo %s: %s", label.getRepository(), e.getMessage());
@@ -2641,5 +2649,22 @@ func(
       throw Starlark.errorf("%s", e.getCause().getMessage());
     }
     return starlarkPath;
+  }
+
+  /**
+   * Formats the given location like the UI does, but with the file relative to the workspace or,
+   * failing that, the output base. This keeps it short enough for the progress bar even for files
+   * in external repos.
+   */
+  static String shortenLocation(
+      Location location, @Nullable PathFragment workspace, PathFragment outputBase) {
+    PathFragment file = PathFragment.create(location.file());
+    if (workspace != null && file.startsWith(workspace)) {
+      file = file.relativeTo(workspace);
+    } else if (file.startsWith(outputBase)) {
+      file = file.relativeTo(outputBase);
+    }
+    return Location.fromFileLineColumn(file.getPathString(), location.line(), location.column())
+        .toString();
   }
 }
