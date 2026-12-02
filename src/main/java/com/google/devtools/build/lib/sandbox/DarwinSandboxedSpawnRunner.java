@@ -22,6 +22,8 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.io.ByteStreams;
+import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.exec.TreeDeleter;
@@ -35,9 +37,11 @@ import com.google.devtools.build.lib.shell.CommandException;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.util.io.FileOutErr;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.BufferedWriter;
 import java.io.File;
@@ -54,6 +58,9 @@ import javax.annotation.Nullable;
 /** Spawn runner that uses Darwin (macOS) sandboxing to execute a process. */
 final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
   private static final String CLONE_PRIVATE_SANDBOX_DIR = "darwin-clone-private";
+  private static final String CLONE_CACHED_EXECUTABLE = "supports-darwin-clone-cached-executable";
+  private static final String CLONE_CACHED_RUNTIME = "supports-darwin-clone-cached-runtime";
+  private static final String CACHED_RUNTIME_ENV = "BAZEL_DARWIN_CLONE_CACHED_RUNTIME";
   // Keep denying and preserving old server cache namespaces even though no new ones are created.
   static final String LEGACY_DECLARED_TOOL_CACHE_BASE = "darwin-declared-tool-cache";
 
@@ -108,6 +115,7 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
   private final boolean allowNetwork;
   private final ProcessWrapper processWrapper;
   private final Path sandboxBase;
+  @Nullable private final Path executableCacheBase;
   @Nullable private final Path privateWorkerBase;
   @Nullable private final Path cloneProcessWrapper;
   private final boolean cloneAllInputs;
@@ -147,6 +155,10 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
         cloneAllInputs || clonePrivateWorkers
             ? sandboxBase.resolveSymbolicLinks()
             : sandboxBase;
+    this.executableCacheBase =
+        cloneAllInputs || clonePrivateWorkers
+            ? cmdEnv.getOutputBase().resolveSymbolicLinks()
+            : null;
     this.privateWorkerBase =
         clonePrivateWorkers
             ? cmdEnv.getOutputBase().getRelative(cmdEnv.getRuntime().getProductName() + "-workers")
@@ -161,6 +173,13 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       throw new IOException(
           "Cloned sandbox base must be outside the denied host execroot and workspace: "
               + sandboxBase);
+    }
+    if (executableCacheBase != null
+        && (executableCacheBase.startsWith(execRoot.resolveSymbolicLinks())
+            || (workspace != null
+                && executableCacheBase.startsWith(workspace.resolveSymbolicLinks())))) {
+      throw new IOException("Executable cache base must be outside denied host roots: "
+          + executableCacheBase);
     }
     if (cloneAllInputs || clonePrivateWorkers) {
       Path sharedTools = this.sandboxBase.getRelative(
@@ -307,6 +326,10 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       }
       environment = privateEnv.put("TMPDIR", privateTmp.getPathString()).buildOrThrow();
     }
+    String runtimeTool = spawn.getExecutionInfo().get(CLONE_CACHED_RUNTIME);
+    if (runtimeTool != null && environment.containsKey(CACHED_RUNTIME_ENV)) {
+      throw new IOException("Cached runtime environment variable is reserved");
+    }
 
     final HashSet<Path> writableDirs = new HashSet<>(alwaysWritableDirs);
     ImmutableSet<Path> extraWritableDirs = getWritableDirs(sandboxExecRoot, environment);
@@ -315,15 +338,41 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
     SandboxInputs inputs =
         SandboxHelpers.processInputFiles(
             context.getInputMapping(/* willAccessRepeatedly= */ true), execRoot);
+    if (cloneInputs && (runtimeTool != null
+        || spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE))
+        && spawn.getArguments().isEmpty()) {
+      throw new IOException("Cached executable action has no command");
+    }
+    Path cachedExecutable =
+        cloneInputs && ("1".equals(spawn.getExecutionInfo().get(CLONE_CACHED_EXECUTABLE))
+            || runtimeTool != null)
+            ? stageDeclaredExecutable(
+                spawn, context, inputs,
+                runtimeTool != null ? runtimeTool : spawn.getArguments().get(0))
+            : null;
+    if (runtimeTool != null && cachedExecutable != null) {
+      environment = ImmutableMap.<String, String>builder()
+          .putAll(environment)
+          .put(CACHED_RUNTIME_ENV, cachedExecutable.getPathString())
+          .buildOrThrow();
+    }
     SandboxOutputs outputs = SandboxHelpers.getOutputs(spawn);
     FileOutErr outErr = context.getFileOutErr();
 
     final Path sandboxConfigPath = sandboxPath.getRelative("sandbox.sb");
     Duration timeout = context.getTimeout();
 
+    ImmutableList<String> spawnArguments = spawn.getArguments();
+    if (cachedExecutable != null && runtimeTool == null) {
+      spawnArguments =
+          ImmutableList.<String>builder()
+              .add(cachedExecutable.getPathString())
+              .addAll(spawnArguments.subList(1, spawnArguments.size()))
+              .build();
+    }
     ProcessWrapper.CommandLineBuilder processWrapperCommandLineBuilder =
         processWrapper
-            .commandLineBuilder(spawn.getArguments())
+            .commandLineBuilder(spawnArguments)
             .addExecutionInfo(spawn.getExecutionInfo())
             .setTimeout(timeout);
     if (cloneInputs) {
@@ -332,9 +381,12 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       Path stdoutPath = Spawns.getStdoutRedirectPath(spawn, sandboxExecRoot);
       processWrapperCommandLineBuilder
           .setStdoutPath(
-              (stdoutPath != null ? stdoutPath : resolveLogPath(outErr.getOutputPath(), sandboxBase))
+              (stdoutPath != null
+                  ? stdoutPath
+                  : resolveLogPath(outErr.getOutputPath(), sandboxBase, executableCacheBase))
                   .asFragment())
-          .setStderrPath(resolveLogPath(outErr.getErrorPath(), sandboxBase).asFragment())
+          .setStderrPath(
+              resolveLogPath(outErr.getErrorPath(), sandboxBase, executableCacheBase).asFragment())
           .appendOutput();
     }
 
@@ -365,6 +417,7 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
               statisticsPath,
               spawn.getMnemonic(),
               spawn.getTargetLabel(),
+              // A detached child may retain a descriptor to the renamed execroot; do not reuse it.
               /* allowStash= */ false,
               /* restrictOutputLinksToStagedOutputs= */
                   "1".equals(
@@ -383,7 +436,10 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
                   sandboxPath,
                   outErr,
                   cloneProcessWrapper,
-                  sandboxBase);
+                  sandboxBase,
+                  privateWorkerBase,
+                  executableCacheBase,
+                  cachedExecutable);
             }
           };
     }
@@ -417,14 +473,67 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
             /* outErr= */ null,
             /* cloneProcessWrapper= */ null,
             /* sandboxBase= */ clonePrivateWorkers ? sandboxBase : null,
-            privateWorkerBase);
+            privateWorkerBase,
+            executableCacheBase,
+            /* cachedExecutable= */ null);
       }
     };
+  }
+
+  private Path stageDeclaredExecutable(
+      Spawn spawn, SpawnExecutionContext context, SandboxInputs inputs, String toolPath)
+      throws IOException, InterruptedException {
+    PathFragment executable = PathFragment.create(toolPath);
+    if (executable.isEmpty() || executable.isAbsolute()
+        || executable.containsUplevelReferences()
+        || !executable.getPathString().equals(toolPath)) {
+      throw new IOException("Cached executable must be a declared execroot-relative tool");
+    }
+    ActionInput input =
+        context.getInputMapping(/* willAccessRepeatedly= */ true).get(executable);
+    Path mapped = inputs.getFiles().get(executable);
+    // A directly declared runtime need not flatten a potentially huge transitive tool set.
+    if (input == null || mapped == null
+        || (!spawn.getToolFiles().getLeaves().contains(input)
+            && !spawn.getToolFiles().toSet().contains(input))) {
+      throw new IOException("Cached executable is not an exact declared tool input");
+    }
+    if (execRoot.getFileSystem().getDigestFunction() != DigestHashFunction.SHA256) {
+      throw new IOException("Cached executable requires SHA-256 input metadata");
+    }
+    FileArtifactValue metadata = context.getInputMetadataProvider().getInputMetadata(input);
+    if (metadata == null || metadata.getDigest() == null || metadata.getDigest().length != 32) {
+      throw new IOException("Cached executable requires a trusted SHA-256 input digest");
+    }
+    return DarwinCloneExecutableCache.stage(
+        executableCacheBase, sandboxBase, mapped.resolveSymbolicLinks(), metadata.getDigest());
   }
 
   @VisibleForTesting
   static boolean shouldCloneInputs(boolean cloneAllInputs, boolean clonePrivateWorkers, Spawn spawn)
       throws IOException {
+    String cachedRuntime = spawn.getExecutionInfo().get(CLONE_CACHED_RUNTIME);
+    if (spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE)
+        && !"1".equals(spawn.getExecutionInfo().get(CLONE_CACHED_EXECUTABLE))) {
+      throw new IOException("Invalid cached executable support value; expected 1");
+    }
+    if (spawn.getExecutionInfo().containsKey(CLONE_CACHED_RUNTIME)) {
+      if (cachedRuntime == null || cachedRuntime.isEmpty()
+          || !PathFragment.isNormalized(cachedRuntime)) {
+        throw new IOException("Invalid cached runtime tool path");
+      }
+      PathFragment runtimePath = PathFragment.create(cachedRuntime);
+      if (runtimePath.isAbsolute() || runtimePath.containsUplevelReferences()
+          || !runtimePath.getPathString().equals(cachedRuntime)) {
+        throw new IOException("Invalid cached runtime tool path");
+      }
+      if (spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE)) {
+        throw new IOException("Conflicting cached executable and runtime markers");
+      }
+      if (spawn.getEnvironment().containsKey(CACHED_RUNTIME_ENV)) {
+        throw new IOException("Cached runtime environment variable is reserved");
+      }
+    }
     if (spawn.getExecutionInfo().containsKey("supports-darwin-clone-private-worker-bootstrap")
         && !"1".equals(
             spawn.getExecutionInfo().get("supports-darwin-clone-private-worker-bootstrap"))) {
@@ -442,7 +551,10 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       }
       return true;
     }
-    return cloneAllInputs;
+    return cloneAllInputs
+        || (clonePrivateWorkers
+            && (spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE)
+                || cachedRuntime != null));
   }
 
   /** Escapes quotes and backslashes for Apple SBPL Scheme string literals. */
@@ -498,7 +610,9 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
     return false;
   }
 
-  private static Path resolveLogPath(Path path, @Nullable Path sandboxBase) throws IOException {
+  private static Path resolveLogPath(
+      Path path, @Nullable Path sandboxBase, @Nullable Path executableCacheBase)
+      throws IOException {
     // JavaSubprocessFactory unlinks an existing log leaf before opening its own redirect.
     // Resolving that leaf for the wrapper would send its output to a different file.
     if (path.isSymbolicLink()) {
@@ -507,8 +621,16 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
     Path resolved = resolveExistingParents(path);
     if (sandboxBase != null) {
       Path cache = sandboxBase.getChild(LEGACY_DECLARED_TOOL_CACHE_BASE);
-      if (path.startsWith(cache) || resolved.startsWith(cache)) {
+      Path executableCache = sandboxBase.getChild(DarwinCloneExecutableCache.CACHE_DIR);
+      if (path.startsWith(cache) || resolved.startsWith(cache)
+          || path.startsWith(executableCache) || resolved.startsWith(executableCache)) {
         throw new IOException("Cloned sandbox log overlaps private tool cache: " + path);
+      }
+    }
+    if (executableCacheBase != null) {
+      Path cache = executableCacheBase.getChild(DarwinCloneExecutableCache.CACHE_DIR);
+      if (path.startsWith(cache) || resolved.startsWith(cache)) {
+        throw new IOException("Cloned sandbox log overlaps private executable cache: " + path);
       }
     }
     return resolved;
@@ -548,8 +670,43 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       @Nullable Path sandboxBase,
       @Nullable Path privateWorkerBase)
       throws IOException {
+    writeConfig(
+        sandboxConfigPath, writableDirs, inaccessiblePaths, allowNetwork, statisticsPath,
+        hostExecRoot, hostWorkspace, sandboxPath, outErr, cloneProcessWrapper, sandboxBase,
+        privateWorkerBase, /* executableCacheBase= */ null, /* cachedExecutable= */ null);
+  }
+
+  @VisibleForTesting
+  static void writeConfig(
+      Path sandboxConfigPath,
+      Set<Path> writableDirs,
+      Set<Path> inaccessiblePaths,
+      boolean allowNetwork,
+      @Nullable Path statisticsPath,
+      @Nullable Path hostExecRoot,
+      @Nullable Path hostWorkspace,
+      @Nullable Path sandboxPath,
+      @Nullable FileOutErr outErr,
+      @Nullable Path cloneProcessWrapper,
+      @Nullable Path sandboxBase,
+      @Nullable Path privateWorkerBase,
+      @Nullable Path executableCacheBase,
+      @Nullable Path cachedExecutable)
+      throws IOException {
     if (cloneProcessWrapper != null && isBlocked(cloneProcessWrapper, inaccessiblePaths)) {
       throw new IOException("Cloned sandbox process wrapper is blocked: " + cloneProcessWrapper);
+    }
+    if (cachedExecutable != null
+        && (hostExecRoot == null || executableCacheBase == null
+            || !cachedExecutable.getParentDirectory().getParentDirectory()
+                .equals(executableCacheBase.getChild(DarwinCloneExecutableCache.CACHE_DIR))
+            || cachedExecutable.startsWith(hostExecRoot.resolveSymbolicLinks())
+            || (hostWorkspace != null
+                && cachedExecutable.startsWith(hostWorkspace.resolveSymbolicLinks()))
+            || !cachedExecutable.equals(cachedExecutable.resolveSymbolicLinks())
+            || !cachedExecutable.isFile(Symlinks.NOFOLLOW)
+            || isBlocked(cachedExecutable, inaccessiblePaths))) {
+      throw new IOException("Unsafe cloned sandbox executable cache path: " + cachedExecutable);
     }
     PrintWriter out =
         new PrintWriter(
@@ -648,13 +805,26 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
                 : ImmutableList.of(hostExecRoot, hostWorkspace);
         denyHostPaths(out, "file-write*", hostPaths);
         denyHostPaths(out, "process-exec", hostPaths);
+        if (cachedExecutable != null) {
+          for (Path parent = cachedExecutable.getParentDirectory();
+              parent != null;
+              parent = parent.getParentDirectory()) {
+            out.println("(allow file-read-metadata (literal \""
+                + escapeSchemeString(parent.getPathString()) + "\"))");
+          }
+          String literal = "(literal \"" + escapeSchemeString(cachedExecutable.getPathString()) + "\")";
+          out.println("(allow file-read* " + literal + ")");
+          out.println("(allow process-exec " + literal + ")");
+          out.println("(deny file-write* " + literal + ")");
+        }
         String wrapper = escapeSchemeString(cloneProcessWrapper.getPathString());
         out.println("(allow file-read* (literal \"" + wrapper + "\"))");
         out.println("(allow process-exec (literal \"" + wrapper + "\"))");
         for (Path logPath : ImmutableList.of(outErr.getOutputPath(), outErr.getErrorPath())) {
           String literal =
               "(literal \""
-                  + escapeSchemeString(resolveLogPath(logPath, sandboxBase).getPathString())
+                  + escapeSchemeString(
+                      resolveLogPath(logPath, sandboxBase, executableCacheBase).getPathString())
                   + "\")";
           out.println("(allow file-read* " + literal + ")");
           out.println("(allow file-write* " + literal + ")");
@@ -675,8 +845,12 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
         ImmutableList.Builder<Path> privateRoots =
             ImmutableList.<Path>builder()
                 .add(sandboxBase.getChild(SandboxStash.CLONE_SANDBOX_STASH_BASE))
+                .add(sandboxBase.getChild(DarwinCloneExecutableCache.CACHE_DIR))
                 .add(sandboxBase.getChild(LEGACY_DECLARED_TOOL_CACHE_BASE))
                 .add(sandboxBase.getChild(CLONE_PRIVATE_SANDBOX_DIR));
+        if (executableCacheBase != null) {
+          privateRoots.add(executableCacheBase.getChild(DarwinCloneExecutableCache.CACHE_DIR));
+        }
         if (privateWorkerBase != null) {
           privateRoots.add(privateWorkerBase);
         }

@@ -96,7 +96,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -568,6 +573,150 @@ public class WorkerSpawnRunnerTest {
             "--clone-private-inline",
             "--persistent_worker")
         .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a");
+  }
+
+  private WorkerKey nativeSwcPairKey() {
+    PathFragment executable = PathFragment.create("bin/swcx-worker");
+    return new WorkerKey(
+        ImmutableList.of("bin/swcx-worker", "--clone-private-inline", "--persistent_worker"),
+        ImmutableMap.of("BAZEL_BINDIR", ".", "TMPDIR", "/tmp"),
+        fs.getPath("/execRoot"), "SWCCompile", com.google.common.hash.HashCode.fromInt(1),
+        com.google.common.collect.ImmutableSortedMap.of(), true, false, false, false,
+        WorkerProtocolFormat.PROTO)
+        .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a",
+            new ToolBootstrapSnapshot(
+                Map.of(executable, new Tool(Kind.FILE, executable, null,
+                    ByteString.copyFrom(new byte[32]))), Map.of(executable, 0100755)));
+  }
+
+  private static SandboxOutputs swcPairOutputs() {
+    PathFragment js = PathFragment.create("dist/conversion/convert.js");
+    PathFragment map = PathFragment.create(js.getPathString() + ".map");
+    return SandboxOutputs.create(ImmutableMap.of(js, js, map, map), ImmutableMap.of());
+  }
+
+  private void markSwcPair() {
+    ActionExecutionMetadata owner = mock(ActionExecutionMetadata.class);
+    when(spawn.getResourceOwner()).thenReturn(owner);
+    ImmutableMap<String, String> markers = ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1",
+        "supports-darwin-clone-private-swc-pair", "1");
+    when(owner.getExecutionInfo()).thenReturn(markers);
+    when(spawn.getExecutionInfo()).thenReturn(markers);
+  }
+
+  private WorkerSpawnRunner swcPairRunner() {
+    return new WorkerSpawnRunner(
+        fs.getPath("/execRoot"), WorkerTestUtils.createTestWorkerPool(worker), reporter,
+        localEnvProvider, null, resourceManager, null,
+        Options.getDefaults(WorkerOptions.class),
+        Options.getDefaults(LocalExecutionOptions.class), metricsCollector, new JavaClock(),
+        new WorkerSpawnRunner.VerifiedToolProofs(), true);
+  }
+
+  @Test
+  public void swcPairNeedsBothDeclaredMarkersAndExactNativeOutputs() throws Exception {
+    WorkerKey key = nativeSwcPairKey();
+    SandboxOutputs outputs = swcPairOutputs();
+    markSwcPair();
+    assertThat(WorkerSpawnRunner.checkedSwcPairAction(spawn, key, outputs, true)).isTrue();
+    assertThat(WorkerSpawnRunner.checkedSassPairAction(spawn, key, outputs, true)).isFalse();
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcPairAction(spawn, key, outputs, false));
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcPairAction(spawn, nativeSwcKey(), outputs, true));
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcPairAction(spawn, key,
+            SandboxOutputs.create(ImmutableMap.of(
+                PathFragment.create("dist/conversion/convert.js"),
+                PathFragment.create("dist/conversion/convert.js")), ImmutableMap.of()), true));
+    PathFragment js = PathFragment.create("dist/conversion/convert.js");
+    PathFragment wrongMap = PathFragment.create("dist/conversion/other.js.map");
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcPairAction(spawn, key,
+            SandboxOutputs.create(ImmutableMap.of(js, js, wrongMap, wrongMap), ImmutableMap.of()),
+            true));
+    ActionExecutionMetadata owner = spawn.getResourceOwner();
+    when(owner.getExecutionInfo()).thenReturn(ImmutableMap.of());
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcPairAction(spawn, key, outputs, true));
+    ImmutableMap<String, String> declaredMarkers = spawn.getExecutionInfo();
+    when(owner.getExecutionInfo()).thenReturn(declaredMarkers);
+    when(spawn.getExecutionInfo()).thenReturn(ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1"));
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcPairAction(spawn, key, outputs, true));
+    when(spawn.getExecutionInfo()).thenReturn(ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1",
+        "supports-darwin-clone-private-swc-pair", "1",
+        "supports-darwin-clone-private-sass-pair", "1"));
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcPairAction(spawn, key, outputs, true));
+  }
+
+  @Test
+  public void markedSwcPairEnablesPairModeAndLocksBeforePublication() throws Exception {
+    WorkerSpawnRunner runner = swcPairRunner();
+    DarwinCloneSingleplexWorker nativeWorker = mockNativeSwcWorker();
+    markSwcPair();
+    when(nativeWorker.getResponse(anyInt())).thenAnswer(invocation ->
+        WorkResponse.newBuilder().setRequestId(invocation.getArgument(0))
+            .setInlineOutput(ByteString.copyFromUtf8("js"))
+            .setInlineSourceMap(ByteString.copyFromUtf8("map")).build());
+    WorkResponse response = runner.execInWorker(spawn, nativeSwcPairKey(), context,
+        new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+        swcPairOutputs(), ImmutableList.of(), inputFileCache, spawnMetrics, emptyCloneInputs());
+    assertThat(response.getInlineSourceMap().toStringUtf8()).isEqualTo("map");
+    verify(nativeWorker).enableSwcPairForAction();
+    verify(context).lockOutputFiles(eq(0), eq(""), ArgumentMatchers.isNull());
+    verify(nativeWorker).finishExecution(any(), any());
+    verify(resourceHandle).close();
+  }
+
+  @Test
+  public void swcPairMalformedMapResponseNeverLocksOrPublishes() throws Exception {
+    for (WorkResponse bad : List.of(
+        WorkResponse.newBuilder().setInlineOutput(ByteString.copyFromUtf8("js")).build(),
+        WorkResponse.newBuilder().setInlineSourceMap(ByteString.copyFromUtf8("map")).build(),
+        WorkResponse.newBuilder().setInlineOutput(ByteString.copyFromUtf8("js"))
+            .setInlineSourceMap(ByteString.copyFrom(new byte[1024 * 1024])).build(),
+        WorkResponse.newBuilder().setInlineOutput(ByteString.copyFromUtf8("js"))
+            .setInlineSourceMap(ByteString.EMPTY).setOutput("unexpected").build())) {
+      WorkerSpawnRunner runner = swcPairRunner();
+      DarwinCloneSingleplexWorker nativeWorker = mockNativeSwcWorker();
+      markSwcPair();
+      when(nativeWorker.getResponse(anyInt())).thenAnswer(invocation ->
+          bad.toBuilder().setRequestId(invocation.getArgument(0)).build());
+      assertThrows(UserExecException.class,
+          () -> runner.execInWorker(spawn, nativeSwcPairKey(), context,
+              new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+              swcPairOutputs(), ImmutableList.of(), inputFileCache, spawnMetrics,
+              emptyCloneInputs()));
+      verify(nativeWorker, never()).finishExecution(any(), any());
+      verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+      verify(resourceHandle).invalidateAndClose(any());
+      org.mockito.Mockito.reset(context, resourceHandle);
+      when(resourceManager.acquireResources(any(), any(), any())).thenReturn(resourceHandle);
+    }
+  }
+
+  @Test
+  public void unmarkedSwcSingleOutputStillRejectsInlineMap() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    DarwinCloneSingleplexWorker nativeWorker = mockNativeSwcWorker();
+    when(nativeWorker.getResponse(anyInt())).thenAnswer(invocation ->
+        WorkResponse.newBuilder().setRequestId(invocation.getArgument(0))
+            .setInlineOutput(ByteString.copyFromUtf8("js"))
+            .setInlineSourceMap(ByteString.copyFromUtf8("map")).build());
+    PathFragment js = PathFragment.create("out.js");
+    assertThrows(UserExecException.class,
+        () -> runner.execInWorker(spawn, nativeSwcKey(), context,
+            new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableMap.of(js, js), ImmutableMap.of()),
+            ImmutableList.of(), inputFileCache, spawnMetrics, emptyCloneInputs()));
+    verify(nativeWorker, never()).finishExecution(any(), any());
+    verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+    verify(resourceHandle).invalidateAndClose(any());
   }
 
   private DarwinCloneSingleplexWorker mockNativeSwcWorker() {
@@ -1221,6 +1370,165 @@ public class WorkerSpawnRunnerTest {
     assertThat(WorkerSpawnRunner.hasDeclaredClonePrivateBootstrap(declared)).isFalse();
     when(declared.getResourceOwner()).thenReturn(null);
     assertThat(WorkerSpawnRunner.hasDeclaredClonePrivateBootstrap(declared)).isFalse();
+  }
+
+  @Test
+  public void coldCaptureIsSingleFlightButEachActionRechecksChangedTools() throws Exception {
+    var proofs = new WorkerSpawnRunner.VerifiedToolProofs();
+    var key = new WorkerSpawnRunner.ClonePrivateProofKey(
+        Label.parseCanonicalUnchecked("//pkg:owner"), "configuration/platform");
+    AtomicInteger currentToolStamp = new AtomicInteger(1);
+    AtomicInteger cachedToolStamp = new AtomicInteger();
+    AtomicInteger cold = new AtomicInteger();
+    AtomicInteger warm = new AtomicInteger();
+    AtomicInteger changed = new AtomicInteger();
+    CountDownLatch coldEntered = new CountDownLatch(1);
+    CountDownLatch releaseCold = new CountDownLatch(1);
+    var executor = Executors.newFixedThreadPool(2);
+    try {
+      var first = executor.submit(() -> proofs.singleFlight(key, () -> {
+        cold.incrementAndGet();
+        coldEntered.countDown();
+        releaseCold.await();
+        cachedToolStamp.set(currentToolStamp.get());
+        return cachedToolStamp.get();
+      }, () -> { throw new AssertionError("unexpected overflow"); }));
+      assertThat(coldEntered.await(3, TimeUnit.SECONDS)).isTrue();
+      var second = executor.submit(() -> proofs.singleFlight(key, () -> {
+        warm.incrementAndGet();
+        return cachedToolStamp.get();
+      }, () -> { throw new AssertionError("unexpected overflow"); }));
+      releaseCold.countDown();
+      assertThat(first.get(3, TimeUnit.SECONDS)).isEqualTo(1);
+      assertThat(second.get(3, TimeUnit.SECONDS)).isEqualTo(1);
+      assertThat(cold.get()).isEqualTo(1);
+      assertThat(warm.get()).isEqualTo(1);
+
+      currentToolStamp.set(2);
+      assertThat(proofs.singleFlight(key, () -> {
+        warm.incrementAndGet();
+        if (cachedToolStamp.get() != currentToolStamp.get()) {
+          changed.incrementAndGet();
+          cachedToolStamp.set(currentToolStamp.get());
+        }
+        return cachedToolStamp.get();
+      }, () -> { throw new AssertionError("unexpected overflow"); })).isEqualTo(2);
+      assertThat(warm.get()).isEqualTo(2);
+      assertThat(changed.get()).isEqualTo(1);
+      assertThat(proofs.activeOwnerCountForTesting()).isEqualTo(0);
+    } finally {
+      releaseCold.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void unrelatedOwnersCaptureConcurrentlyAndFailedOwnerCanRetry() throws Exception {
+    var proofs = new WorkerSpawnRunner.VerifiedToolProofs();
+    var firstKey = new WorkerSpawnRunner.ClonePrivateProofKey(
+        Label.parseCanonicalUnchecked("//pkg:first"), "cfg/platform");
+    var otherKey = new WorkerSpawnRunner.ClonePrivateProofKey(
+        Label.parseCanonicalUnchecked("//pkg:other"), "cfg/platform");
+    CountDownLatch bothEntered = new CountDownLatch(2);
+    CountDownLatch release = new CountDownLatch(1);
+    var executor = Executors.newFixedThreadPool(2);
+    try {
+      var failure = executor.submit(() -> proofs.singleFlight(firstKey, () -> {
+        bothEntered.countDown();
+        release.await();
+        throw new IOException("cold capture failed");
+      }, () -> { throw new AssertionError("unexpected overflow"); }));
+      var independent = executor.submit(() -> proofs.singleFlight(otherKey, () -> {
+        bothEntered.countDown();
+        release.await();
+        return 2;
+      }, () -> { throw new AssertionError("unexpected overflow"); }));
+      assertThat(bothEntered.await(3, TimeUnit.SECONDS)).isTrue();
+      release.countDown();
+      assertThat(assertThrows(ExecutionException.class, () -> failure.get(3, TimeUnit.SECONDS)))
+          .hasCauseThat().isInstanceOf(IOException.class);
+      assertThat(independent.get(3, TimeUnit.SECONDS)).isEqualTo(2);
+      assertThrows(InterruptedException.class, () -> proofs.singleFlight(firstKey,
+          () -> { throw new InterruptedException("capture interrupted"); },
+          () -> { throw new AssertionError("unexpected overflow"); }));
+      assertThat(proofs.singleFlight(firstKey, () -> 3,
+          () -> { throw new AssertionError("unexpected overflow"); })).isEqualTo(3);
+      assertThat(proofs.activeOwnerCountForTesting()).isEqualTo(0);
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void interruptedWaiterDoesNotRetainOwnerGuard() throws Exception {
+    var proofs = new WorkerSpawnRunner.VerifiedToolProofs();
+    var key = new WorkerSpawnRunner.ClonePrivateProofKey(
+        Label.parseCanonicalUnchecked("//pkg:owner"), "cfg/platform");
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch waiterStarted = new CountDownLatch(1);
+    var executor = Executors.newFixedThreadPool(2);
+    try {
+      var owner = executor.submit(() -> proofs.singleFlight(key, () -> {
+        entered.countDown();
+        release.await();
+        return 1;
+      }, () -> { throw new AssertionError("unexpected overflow"); }));
+      assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+      var waiter = executor.submit(() -> {
+        waiterStarted.countDown();
+        return proofs.singleFlight(key, () -> 2,
+            () -> { throw new AssertionError("unexpected overflow"); });
+      });
+      assertThat(waiterStarted.await(3, TimeUnit.SECONDS)).isTrue();
+      assertThat(waiter.cancel(true)).isTrue();
+      release.countDown();
+      assertThat(owner.get(3, TimeUnit.SECONDS)).isEqualTo(1);
+      executor.shutdown();
+      assertThat(executor.awaitTermination(3, TimeUnit.SECONDS)).isTrue();
+      assertThat(proofs.activeOwnerCountForTesting()).isEqualTo(0);
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void ownerGuardTableIsBoundedAndClearInvalidatesInFlightCaptures() throws Exception {
+    var proofs = new WorkerSpawnRunner.VerifiedToolProofs();
+    CountDownLatch entered = new CountDownLatch(64);
+    CountDownLatch release = new CountDownLatch(1);
+    var executor = Executors.newVirtualThreadPerTaskExecutor();
+    try {
+      var captures = new java.util.ArrayList<java.util.concurrent.Future<Integer>>();
+      for (int i = 0; i < 64; i++) {
+        var key = new WorkerSpawnRunner.ClonePrivateProofKey(
+            Label.parseCanonicalUnchecked("//pkg:owner" + i), "cfg/platform");
+        captures.add(executor.submit(() -> proofs.singleFlight(key, () -> {
+          entered.countDown();
+          release.await();
+          return 1;
+        }, () -> { throw new AssertionError("unexpected overflow"); })));
+      }
+      assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
+      assertThat(proofs.activeOwnerCountForTesting()).isEqualTo(64);
+      var overflowKey = new WorkerSpawnRunner.ClonePrivateProofKey(
+          Label.parseCanonicalUnchecked("//pkg:overflow"), "cfg/platform");
+      assertThat(proofs.singleFlight(overflowKey,
+          () -> { throw new AssertionError("overflow was cached"); }, () -> 2)).isEqualTo(2);
+      long generation = proofs.generation();
+      proofs.clear();
+      assertThat(proofs.generation()).isEqualTo(generation + 1);
+      release.countDown();
+      for (var capture : captures) {
+        assertThat(capture.get(3, TimeUnit.SECONDS)).isEqualTo(1);
+      }
+      assertThat(proofs.activeOwnerCountForTesting()).isEqualTo(0);
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
   }
 
   @Test

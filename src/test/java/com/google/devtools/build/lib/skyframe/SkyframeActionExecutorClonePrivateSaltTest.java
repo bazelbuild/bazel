@@ -107,6 +107,54 @@ public final class SkyframeActionExecutorClonePrivateSaltTest {
   }
 
   @Test
+  public void cachedExecutableToggleChangesOnlyMarkedKeys() {
+    String global = "other-module";
+    String off = SkyframeActionExecutor.clonePrivateActionExecutionSalt(global, false);
+    String on = SkyframeActionExecutor.clonePrivateActionExecutionSalt(global, true);
+    Action marked = action(ImmutableMap.of("supports-darwin-clone-cached-executable", "1"));
+    Action unmarked = action(ImmutableMap.of());
+    assertThat(SkyframeActionExecutor.isDarwinClonePrivateWorkerAction(marked)).isTrue();
+    for (String salt : ImmutableList.of(off, on, off)) {
+      assertThat(SkyframeActionExecutor.actionExecutionSalt(marked, global, salt)).isEqualTo(salt);
+      assertThat(SkyframeActionExecutor.actionExecutionSalt(unmarked, global, salt))
+          .isEqualTo(global);
+    }
+    assertThat(off).isNotEqualTo(on);
+    Action malformed = action(ImmutableMap.of("supports-darwin-clone-cached-executable", "true"));
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(malformed, global, off))
+        .isNotEqualTo(off);
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(malformed, global, on))
+        .isNotEqualTo(on);
+  }
+
+  @Test
+  public void cachedRuntimeToggleAndInvalidPathsHaveDistinctKeys() {
+    String global = "other-module";
+    String off = SkyframeActionExecutor.clonePrivateActionExecutionSalt(global, false);
+    String on = SkyframeActionExecutor.clonePrivateActionExecutionSalt(global, true);
+    Action valid = action(ImmutableMap.of("supports-darwin-clone-cached-runtime", "node/bin/node"));
+    assertThat(SkyframeActionExecutor.isDarwinClonePrivateWorkerAction(valid)).isTrue();
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(valid, global, off)).isEqualTo(off);
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(valid, global, on)).isEqualTo(on);
+    Action conflicting = action(ImmutableMap.of(
+        "supports-darwin-clone-cached-runtime", "node/bin/node",
+        "supports-darwin-clone-cached-executable", "1"));
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(conflicting, global, off))
+        .isNotEqualTo(off);
+    for (String path : ImmutableList.of("", "/bin/node", "../node", "bin/../node",
+        "bin//node", "./node")) {
+      Action invalid = action(ImmutableMap.of("supports-darwin-clone-cached-runtime", path));
+      assertThat(SkyframeActionExecutor.isDarwinClonePrivateWorkerAction(invalid)).isTrue();
+      assertThat(SkyframeActionExecutor.actionExecutionSalt(invalid, global, off))
+          .isNotEqualTo(global);
+      assertThat(SkyframeActionExecutor.actionExecutionSalt(invalid, global, off))
+          .isNotEqualTo(off);
+      assertThat(SkyframeActionExecutor.actionExecutionSalt(invalid, global, on))
+          .isNotEqualTo(on);
+    }
+  }
+
+  @Test
   public void malformedStagingValuesHaveDistinctActionCacheSalts() {
     String global = "other-module";
     String off = SkyframeActionExecutor.clonePrivateActionExecutionSalt(global, false);

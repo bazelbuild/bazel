@@ -22,6 +22,7 @@ public final class NativePosixFilesException extends Exception {
     public static final PosixError ENOENT = new PosixError("ENOENT");
     public static final PosixError EACCES = new PosixError("EACCES");
     public static final PosixError ELOOP = new PosixError("ELOOP");
+    public static final PosixError EMFILE = new PosixError("EMFILE");
     public static final PosixError ETIMEDOUT = new PosixError("ETIMEDOUT");
     public static final PosixError OTHER = new PosixError("OTHER");
 

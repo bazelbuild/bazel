@@ -20,6 +20,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerInputs.WorkspaceSource;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.testutil.TestUtils;
@@ -35,6 +36,12 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -501,5 +508,54 @@ public final class DarwinCloneWorkerInputsTest {
 
     assertThat(stages(worker)).isEmpty();
     assertThat(read(worker.getRelative("inputs/keep"))).isEqualTo("active");
+  }
+
+  @Test
+  public void workspaceSourceStagingSerializesOnlyWithinOneWorkerBase() throws Exception {
+    Path first = liveWorker();
+    Path second = root.getRelative("another-worker-base/worker-2");
+    second.createDirectoryAndParents();
+    second.getChild("inputs").createDirectory();
+    Path workspace = root.getChild("workspace");
+    PathFragment sourceName = PathFragment.create("sources/entry.txt");
+    Path source = workspace.getRelative(sourceName);
+    source.getParentDirectory().createDirectoryAndParents();
+    write(source, "workspace input");
+    hostExecRoot
+        .getChild("sources")
+        .createSymbolicLink(workspace.getChild("sources").asFragment());
+    WorkspaceSource proof = WorkspaceSource.capture(hostExecRoot, workspace, sourceName, source);
+    PathFragment destination = PathFragment.create("mapped/entry.txt");
+    SandboxInputs inputs = files(destination, source);
+    ImmutableMap<PathFragment, WorkspaceSource> proofs = ImmutableMap.of(destination, proof);
+
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<Path> sameBase;
+      try (var held = DarwinCloneWorkerInputs.acquireStageLock(first.getParentDirectory())) {
+        CountDownLatch started = new CountDownLatch(1);
+        sameBase =
+            executor.submit(
+                () -> {
+                  started.countDown();
+                  return DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+                      first.getParentDirectory(), first, hostExecRoot, inputs, proofs);
+                });
+        assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+        Future<Path> otherBase =
+            executor.submit(
+                () ->
+                    DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+                        second.getParentDirectory(), second, hostExecRoot, inputs, proofs));
+        Path independent = otherBase.get(15, TimeUnit.SECONDS);
+        assertThat(read(independent.getRelative(destination))).isEqualTo("workspace input");
+        assertThrows(TimeoutException.class, () -> sameBase.get(200, TimeUnit.MILLISECONDS));
+        assertThat(stages(first)).isEmpty();
+      }
+      Path staged = sameBase.get(15, TimeUnit.SECONDS);
+      assertThat(read(staged.getRelative(destination))).isEqualTo("workspace input");
+    } finally {
+      executor.shutdownNow();
+    }
   }
 }

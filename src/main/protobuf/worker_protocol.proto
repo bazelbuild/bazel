@@ -105,6 +105,10 @@ message WorkResponse {
   // Only the negotiated clone-private worker may request a contained CLI retry. This is not
   // an output path or a retry instruction for ordinary worker failures; absence means NONE.
   ClonePrivateFallbackReason clone_private_fallback_reason = 6;
+
+  // Present only for the explicitly gated clone-private Sass CSS + adjacent map pair.
+  // Absence differs from a present, empty source map. Never an output path.
+  optional bytes inline_source_map = 7;
 }
 
 enum ClonePrivateFallbackReason {

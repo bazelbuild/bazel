@@ -335,7 +335,8 @@ public abstract class SandboxOptions extends OptionsBase {
               + " the same volume; unsupported clones fail rather than copying bytes. Symlinks"
               + " in the staged inputs that escape the sandbox execroot are rejected. Cloned"
               + " sandboxes do not reuse writable stashes. Actions selected for darwin-sandbox can"
-              + " read and execute only declared sandbox inputs and macOS system tools; undeclared"
+              + " read and execute only declared sandbox inputs, explicitly marked verified private"
+              + " executable cache entries, and macOS system tools; undeclared"
               + " host reads, writes, and execution are denied. Other local strategies are"
               + " rejected; remote execution remains eligible. Stdout and stderr may be written"
               + " outside the sandbox and TMPDIR is private to each action. Some macOS utilities"
@@ -350,10 +351,16 @@ public abstract class SandboxOptions extends OptionsBase {
       help =
           "Enable clone-private persistent workers for explicitly marked actions on Darwin"
               + " without restricting other actions to the cloned Darwin sandbox. Requires a"
-              + " supported Darwin sandbox; only marked proto workers use the clone-private"
-              + " bootstrap route. Currently requires either the exact Node adapter or the"
+              + " supported Darwin sandbox; marked proto workers use the clone-private"
+              + " bootstrap route, and marked non-worker actions may cache one declared executable"
+              + " after verification. Cached executables must be relocatable because argv[0]"
+              + " becomes a private digest path. Previous server cache namespaces remain until"
+              + " the output base is expunged to preserve paths used by in-flight actions."
+              + " Workers currently require either the exact Node adapter or the"
               + " restricted native SWC inline adapter and one direct file output of at most"
-              + " 1 MiB returned inline. Unmarked actions are unchanged.")
+              + " 1 MiB returned inline. An exact, fixture-scoped Sass adapter may instead return"
+              + " an adjacent CSS/source-map pair within the same limit. Unmarked actions are"
+              + " unchanged.")
   public abstract boolean getExperimentalDarwinSandboxClonePrivateWorkers();
 
   @Option(

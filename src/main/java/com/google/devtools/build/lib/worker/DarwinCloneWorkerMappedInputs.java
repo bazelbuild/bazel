@@ -251,7 +251,7 @@ public final class DarwinCloneWorkerMappedInputs {
     Optional<EligibleInputs> regular =
         select(
             ordinary, new SandboxInputs(ordinaryFiles, Map.of(), Map.of()), metadata, hostExecRoot,
-            /* allowWorkspaceAliases= */ true);
+            /* allowWorkspaceAliases= */ true, /* allowMaterializedRemote= */ true);
     if (regular.isEmpty()) {
       return Optional.empty();
     }
@@ -267,6 +267,69 @@ public final class DarwinCloneWorkerMappedInputs {
     return Optional.of(new SplitInputs(
         toolFiles, toolLinks, toolVirtuals, flagFiles, flagVirtuals, validatedRegular,
         expandedArguments.orElseThrow()));
+  }
+
+  /** Rejects only mapping defects that prefetch cannot repair; full validation still follows it. */
+  static boolean maySplitBeforePrefetch(
+      SortedMap<PathFragment, ActionInput> mapping, SandboxInputs inputs, Path root,
+      ToolBootstrapSnapshot tools, Set<PathFragment> requestFlags, List<String> arguments) {
+    if (mapping == null || inputs == null || root == null || tools == null
+        || requestFlags == null || arguments == null || mapping.size() > MAX_INPUTS
+        || tools.tools().isEmpty() || tools.tools().size() > MAX_INPUTS
+        || inputs.getFiles().size() > MAX_INPUTS || inputs.getSymlinks().size() > MAX_INPUTS
+        || requestFlags.size() > MAX_INPUTS || arguments.size() > MAX_INPUTS
+        || inputs.getVirtualInputDigests().size() > MAX_INPUTS
+        || mapping.size() != inputs.getFiles().size() + inputs.getSymlinks().size()
+        || !mapping.keySet().containsAll(tools.tools().keySet())) {
+      return false;
+    }
+    for (var entry : mapping.entrySet()) {
+      PathFragment name = entry.getKey();
+      ActionInput input = entry.getValue();
+      Tool tool = tools.tools().get(name);
+      if (invalidPath(name) || name.getPathString().length() > MAX_PATH_LENGTH || input == null
+          || inputs.getFiles().containsKey(name) == inputs.getSymlinks().containsKey(name)) {
+        return false;
+      }
+      if (input instanceof VirtualActionInput virtual) {
+        byte[] digest = inputs.getVirtualInputDigests().get(virtual);
+        if (digest == null || (tool != null
+            ? tool.kind() != Kind.EMPTY || virtual != VirtualActionInput.EMPTY_MARKER
+                || digest.length != 0
+            : !requestFlags.contains(name) || virtual == VirtualActionInput.EMPTY_MARKER
+                || virtual.isSymlink() || !name.equals(virtual.getExecPath())
+                || digest.length != 32)) {
+          return false;
+        }
+      } else if (invalidPath(input.getExecPath())
+          || (tool != null && (tool.kind() == Kind.EMPTY || invalidPath(tool.source())
+              || !input.getExecPath().equals(tool.source())
+              || (tool.kind() == Kind.FILE
+                  ? input.isSymlink() || !inputs.getFiles().containsKey(name)
+                  : tool.kind() != Kind.LINK && tool.kind() != Kind.DIR_LINK
+                      || !inputs.getSymlinks().containsKey(name))))
+          || (tool == null && (input.isSymlink() || requestFlags.contains(name)
+              || inputs.getSymlinks().containsKey(name)))
+          || (inputs.getFiles().containsKey(name)
+              && !root.getRelative(input.getExecPath()).equals(inputs.getFiles().get(name)))) {
+        return false;
+      }
+    }
+    // An @ file may refer to virtual flags transitively, so only reject when no mapped
+    // non-tool file can even start expansion. This never reads host flag contents.
+    if (!requestFlags.isEmpty()) {
+      for (String arg : arguments) {
+        if (arg != null && arg.length() > 1 && arg.startsWith("@")
+            && !arg.startsWith("@@") && !arg.contains("//")) {
+          PathFragment name = PathFragment.create(arg.substring(1));
+          if (mapping.containsKey(name) && !tools.tools().containsKey(name)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+    return true;
   }
 
   private static Set<PathFragment> union(Set<PathFragment> first, Set<PathFragment> second) {
@@ -461,7 +524,7 @@ public final class DarwinCloneWorkerMappedInputs {
       Path hostExecRoot)
       throws IOException, InterruptedException, MissingDepExecException {
     return select(inputMapping, sandboxInputs, metadata, hostExecRoot,
-        /* allowWorkspaceAliases= */ false);
+        /* allowWorkspaceAliases= */ false, /* allowMaterializedRemote= */ false);
   }
 
   private static Optional<EligibleInputs> select(
@@ -469,7 +532,8 @@ public final class DarwinCloneWorkerMappedInputs {
       SandboxInputs sandboxInputs,
       InputMetadataProvider metadata,
       Path hostExecRoot,
-      boolean allowWorkspaceAliases)
+      boolean allowWorkspaceAliases,
+      boolean allowMaterializedRemote)
       throws IOException, InterruptedException, MissingDepExecException {
     if (inputMapping == null || sandboxInputs == null || metadata == null || hostExecRoot == null) {
       return Optional.empty();
@@ -492,6 +556,8 @@ public final class DarwinCloneWorkerMappedInputs {
     ImmutableMap.Builder<PathFragment, ByteString> digests = ImmutableMap.builder();
     Map<PathFragment, WorkspaceSource> workspaceSources = new HashMap<>();
     Map<PathFragment, Path> stagedFiles = new HashMap<>(files);
+    Map<Path, WorkspaceSource.CaptureGroup> sharedAliases = new HashMap<>();
+    Set<Path> physicalAliases = new HashSet<>();
     for (Map.Entry<PathFragment, ActionInput> entry : mapped.entrySet()) {
       if (Thread.currentThread().isInterrupted()) {
         throw new InterruptedException("Interrupted checking clone-private worker inputs");
@@ -510,30 +576,48 @@ public final class DarwinCloneWorkerMappedInputs {
           || !source.equals(hostExecRoot.getRelative(input.getExecPath()))) {
         return Optional.empty();
       }
-      if (!physicalDirectory(source.getParentDirectory())
+      boolean workspaceAlias = false;
+      if (allowWorkspaceAliases && input instanceof SourceArtifact artifact
+          && !artifact.getRoot().isExternal()
+          && artifact.getRootRelativePath().equals(input.getExecPath())) {
+        Path workspaceRoot = artifact.getRoot().getRoot().asPath();
+        Path alias = hostExecRoot.getChild(input.getExecPath().getSegment(0));
+        WorkspaceSource.CaptureGroup group = sharedAliases.get(alias);
+        if (group == null && !physicalAliases.contains(alias)) {
+          try {
+            group = WorkspaceSource.CaptureGroup.capture(
+                hostExecRoot, workspaceRoot, input.getExecPath());
+            sharedAliases.put(alias, group);
+          } catch (IOException e) {
+            // A physical execroot source does not need a workspace alias.
+            physicalAliases.add(alias);
+          }
+        }
+        if (group != null) {
+          if (!group.workspaceRoot().equals(workspaceRoot)) {
+            return Optional.empty();
+          }
+          WorkspaceSource workspace;
+          try {
+            workspace = group.captureSource(input.getExecPath(), artifact.getPath());
+          } catch (IOException e) {
+            return Optional.empty();
+          }
+          workspaceSources.put(destination, workspace);
+          stagedFiles.put(destination, workspace.physical());
+          workspaceAlias = true;
+        }
+      }
+      if (!workspaceAlias && (!physicalDirectory(source.getParentDirectory())
           || !source.equals(source.resolveSymbolicLinks())
-          || !source.isFile(Symlinks.NOFOLLOW)) {
-        if (!allowWorkspaceAliases || !(input instanceof SourceArtifact artifact)
-            || artifact.getRoot().isExternal()
-            || !artifact.getRootRelativePath().equals(input.getExecPath())) {
-          return Optional.empty();
-        }
-        WorkspaceSource workspace;
-        try {
-          workspace = WorkspaceSource.capture(
-              hostExecRoot, artifact.getRoot().getRoot().asPath(),
-              input.getExecPath(), artifact.getPath());
-        } catch (IOException e) {
-          return Optional.empty();
-        }
-        workspaceSources.put(destination, workspace);
-        stagedFiles.put(destination, workspace.physical());
+          || !source.isFile(Symlinks.NOFOLLOW))) {
+        return Optional.empty();
       }
       FileArtifactValue value = metadata.getInputMetadataChecked(input);
       if (value == null
           || value.getType() != FileStateType.REGULAR_FILE
           || value instanceof FileArtifactValue.ConstantMetadataValue
-          || value.isRemote()
+          || (value.isRemote() && !allowMaterializedRemote)
           || value.getResolvedPath() != null
           || value.isInMemoryOutput()) {
         return Optional.empty();
@@ -543,6 +627,13 @@ public final class DarwinCloneWorkerMappedInputs {
         return Optional.empty();
       }
       digests.put(destination, ByteString.copyFrom(digest));
+    }
+    for (WorkspaceSource.CaptureGroup group : sharedAliases.values()) {
+      try {
+        group.verify();
+      } catch (IOException e) {
+        return Optional.empty();
+      }
     }
     return Optional.of(new EligibleInputs(
         ImmutableMap.copyOf(stagedFiles), digests.buildOrThrow(),

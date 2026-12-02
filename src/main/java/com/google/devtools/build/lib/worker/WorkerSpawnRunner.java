@@ -71,6 +71,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -78,6 +79,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -87,6 +89,7 @@ import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.annotation.Nullable;
 
 /**
@@ -107,6 +110,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
 
   // A deliberate action-level probe, not a worker strategy option or a launch route.
   private static final String CLONE_PRIVATE_BOOTSTRAP = "supports-darwin-clone-private-worker-bootstrap";
+  private static final String CLONE_PRIVATE_SASS_PAIR = "supports-darwin-clone-private-sass-pair";
+  private static final String CLONE_PRIVATE_SWC_PAIR = "supports-darwin-clone-private-swc-pair";
 
   /**
    * The next work request ID to use. This field is static so we don't reuse work request IDs across
@@ -129,10 +134,27 @@ final class WorkerSpawnRunner implements SpawnRunner {
   @Nullable private final ClonePrivateToolProofStore clonePrivateToolProofs;
   @Nullable private final Path trustedRepoContentsRoot;
 
-  private record ClonePrivateProofKey(Label target, String cohort) {}
+  record ClonePrivateProofKey(Label target, String cohort) {}
 
   /** Server-lifetime, bounded receipts; action mappings and metadata are never retained. */
   static final class VerifiedToolProofs {
+    private static final int MAX_ACTIVE_OWNER_GUARDS = 64;
+
+    @FunctionalInterface
+    interface CheckedCapture<T> {
+      T run() throws IOException, InterruptedException;
+    }
+
+    private static final class OwnerGuard {
+      final ReentrantLock lock = new ReentrantLock();
+      int users;
+    }
+
+    // Only in-flight owners are held here; all guards are removed after their last waiter exits.
+    private final Map<ClonePrivateProofKey, OwnerGuard> activeOwners = new HashMap<>();
+    // Synchronize generation changes with publication to prevent an in-flight capture from
+    // repopulating the cache after WorkerModule.shutdownPool clears the old server state.
+    private long generation;
     private final Map<ClonePrivateProofKey, WarmToolProof> proofs =
         Collections.synchronizedMap(
             new LinkedHashMap<ClonePrivateProofKey, WarmToolProof>(16, 0.75f, true) {
@@ -143,16 +165,69 @@ final class WorkerSpawnRunner implements SpawnRunner {
               }
             });
 
+    <T> T singleFlight(
+        ClonePrivateProofKey key, CheckedCapture<T> checked, CheckedCapture<T> uncachedCold)
+        throws IOException, InterruptedException {
+      OwnerGuard guard;
+      synchronized (activeOwners) {
+        guard = activeOwners.get(key);
+        if (guard == null && activeOwners.size() < MAX_ACTIVE_OWNER_GUARDS) {
+          guard = new OwnerGuard();
+          activeOwners.put(key, guard);
+        }
+        if (guard != null) {
+          guard.users++;
+        }
+      }
+      // Never serialize unrelated owners on a global lock, or cache an overflow capture.
+      if (guard == null) {
+        return uncachedCold.run();
+      }
+      try {
+        guard.lock.lockInterruptibly();
+        try {
+          return checked.run();
+        } finally {
+          guard.lock.unlock();
+        }
+      } finally {
+        synchronized (activeOwners) {
+          if (--guard.users == 0) {
+            activeOwners.remove(key, guard);
+          }
+        }
+      }
+    }
+
     WarmToolProof get(ClonePrivateProofKey key) {
       return proofs.get(key);
     }
 
-    void put(ClonePrivateProofKey key, WarmToolProof proof) {
-      proofs.put(key, proof);
+    long generation() {
+      synchronized (proofs) {
+        return generation;
+      }
+    }
+
+    void putIfCurrent(ClonePrivateProofKey key, WarmToolProof proof, long capturedGeneration) {
+      synchronized (proofs) {
+        if (generation == capturedGeneration) {
+          proofs.put(key, proof);
+        }
+      }
     }
 
     void clear() {
-      proofs.clear();
+      synchronized (proofs) {
+        generation++;
+        proofs.clear();
+      }
+    }
+
+    int activeOwnerCountForTesting() {
+      synchronized (activeOwners) {
+        return activeOwners.size();
+      }
     }
   }
 
@@ -295,6 +370,75 @@ final class WorkerSpawnRunner implements SpawnRunner {
     return declared != null && "1".equals(declared.get(CLONE_PRIVATE_BOOTSTRAP));
   }
 
+  static boolean hasDeclaredSassPair(Spawn spawn) {
+    if (spawn == null || spawn.getResourceOwner() == null) {
+      return false;
+    }
+    Map<String, String> declared = spawn.getResourceOwner().getExecutionInfo();
+    return declared != null && "1".equals(declared.get(CLONE_PRIVATE_BOOTSTRAP))
+        && "1".equals(declared.get(CLONE_PRIVATE_SASS_PAIR));
+  }
+
+  static boolean hasDeclaredSwcPair(Spawn spawn) {
+    if (spawn == null || spawn.getResourceOwner() == null) {
+      return false;
+    }
+    Map<String, String> declared = spawn.getResourceOwner().getExecutionInfo();
+    return declared != null && "1".equals(declared.get(CLONE_PRIVATE_BOOTSTRAP))
+        && "1".equals(declared.get(CLONE_PRIVATE_SWC_PAIR));
+  }
+
+  static boolean checkedSwcPairAction(
+      Spawn spawn, WorkerKey key, SandboxOutputs outputs, boolean bootstrapEnabled)
+      throws IOException {
+    Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
+    boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SWC_PAIR);
+    if (info != null && info.containsKey(CLONE_PRIVATE_SASS_PAIR)) {
+      if (marked) {
+        throw new IOException("Conflicting clone-private inline pair markers");
+      }
+      return false;
+    }
+    if (!marked && (key == null || !key.isClonePrivate()
+        || outputs == null || outputs.files().size() != 2)) {
+      return false;
+    }
+    if (!marked || !"1".equals(info.get(CLONE_PRIVATE_SWC_PAIR))
+        || !bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
+        || !hasDeclaredSwcPair(spawn)
+        || !DarwinCloneSingleplexWorker.swcPairStartup(key, outputs)) {
+      throw new IOException("Clone-private SWC JS/map action has no verified pair grant");
+    }
+    return true;
+  }
+
+  /** An execution marker alone does not grant permission to publish a second worker file. */
+  static boolean checkedSassPairAction(
+      Spawn spawn, WorkerKey key, SandboxOutputs outputs, boolean bootstrapEnabled)
+      throws IOException {
+    Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
+    boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SASS_PAIR);
+    if (!marked && info != null && info.containsKey(CLONE_PRIVATE_SWC_PAIR)) {
+      return false;
+    }
+    if (!marked && (key == null || !key.isClonePrivate()
+        || outputs == null || outputs.files().size() != 2)) {
+      return false;
+    }
+    if (!marked || !"1".equals(info.get(CLONE_PRIVATE_SASS_PAIR))
+        || !bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
+        || !hasDeclaredSassPair(spawn)) {
+      throw new IOException("Clone-private Sass CSS/map action has no declared bootstrap grant");
+    }
+    if (key == null || !key.isClonePrivate()) {
+      throw new IOException("Clone-private Sass CSS/map action has no private worker key");
+    }
+    if (!DarwinCloneSingleplexWorker.sassPairStartup(key, outputs)) {
+      throw new IOException("Clone-private Sass CSS/map startup or output proof failed");
+    }
+    return true;
+  }
+
   @Override
   public SpawnResult exec(Spawn spawn, SpawnExecutionContext context)
       throws ExecException, IOException, InterruptedException {
@@ -356,6 +500,19 @@ final class WorkerSpawnRunner implements SpawnRunner {
           && !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))) {
         throw new IOException("Invalid clone-private worker bootstrap marker; expected 1");
       }
+      if (executionInfo.containsKey(CLONE_PRIVATE_SASS_PAIR)
+          && (!"1".equals(executionInfo.get(CLONE_PRIVATE_SASS_PAIR))
+              || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
+              || !hasDeclaredSassPair(spawn))) {
+        throw new IOException("Invalid clone-private Sass pair marker; both markers must be declared");
+      }
+      if (executionInfo.containsKey(CLONE_PRIVATE_SWC_PAIR)
+          && (!"1".equals(executionInfo.get(CLONE_PRIVATE_SWC_PAIR))
+              || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
+              || !hasDeclaredSwcPair(spawn)
+              || executionInfo.containsKey(CLONE_PRIVATE_SASS_PAIR))) {
+        throw new IOException("Invalid clone-private SWC pair marker; both markers must be declared");
+      }
       if (acceptsClonePrivateBootstrap(executionInfo)) {
         if (!hasDeclaredClonePrivateBootstrap(spawn)) {
           throw new IOException("Clone-private worker requires an action-declared bootstrap marker");
@@ -371,38 +528,37 @@ final class WorkerSpawnRunner implements SpawnRunner {
         }
         String cohort = configuration + "/" + spawn.getExecutionPlatformLabel();
         ClonePrivateProofKey proofKey = new ClonePrivateProofKey(target, cohort);
-        WarmToolProof previous = verifiedToolProofs.get(proofKey);
-        if (previous != null && !previous.matchesTrustedRepoContentsRoot(trustedRepoContentsRoot)) {
-          previous = null;
-        }
-        try (SilentCloseable ignored =
-            Profiler.instance()
-                .profile(
-                    previous == null
-                        ? "clone-private cold tool capture"
-                        : "clone-private warm tool capture")) {
-          checked =
-              previous == null
-                  ? DarwinCloneWorkerTools.captureColdVerified(
-                      spawn, inputMapping, inputFiles, inputFileCache, execRoot,
-                      trustedRepoContentsRoot)
-                  : DarwinSealedWorkerToolCandidate.matches(
-                      true, spawn, inputMapping, inputFiles, inputFileCache, execRoot,
-                      previous, previous.snapshot())
-                      ? previous
-                  : DarwinCloneWorkerTools.verifyWarm(
-                      spawn, inputMapping, inputFiles, inputFileCache, execRoot,
-                      trustedRepoContentsRoot, previous);
-        }
-        verifiedToolProofs.put(proofKey, checked);
+        SortedMap<PathFragment, ActionInput> toolMapping = inputMapping;
+        checked = verifiedToolProofs.singleFlight(
+            proofKey,
+            () -> {
+              long generation = verifiedToolProofs.generation();
+              WarmToolProof previous = verifiedToolProofs.get(proofKey);
+              if (previous != null
+                  && !previous.matchesTrustedRepoContentsRoot(trustedRepoContentsRoot)) {
+                previous = null;
+              }
+              WarmToolProof current =
+                  captureCheckedTools(spawn, toolMapping, inputFiles, inputFileCache, previous);
+              // No failed or interrupted action may replace a valid cached proof.
+              if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Interrupted after clone-private tool verification");
+              }
+              verifiedToolProofs.putIfCurrent(proofKey, current, generation);
+              return current;
+            },
+            () -> captureCheckedTools(spawn, toolMapping, inputFiles, inputFileCache, null));
         workerConfig = workerParser.compute(spawn, context, checked.snapshot(), target, cohort);
       } else {
         workerConfig = workerParser.compute(spawn, context);
       }
       WorkerKey key = workerConfig.getWorkerKey();
+      checkedSwcPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+      checkedSassPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
       List<String> flagFiles = workerConfig.getFlagFiles();
 
       DarwinCloneWorkerMappedInputs.SplitInputs cloneInputs = null;
+      Duration prefetchedInputsTime = null;
       if (key.isClonePrivate()) {
         // Use the same detached mapping for eligibility and the eventual WorkRequest.
         inputMapping = Collections.unmodifiableSortedMap(new TreeMap<>(inputMapping));
@@ -413,14 +569,18 @@ final class WorkerSpawnRunner implements SpawnRunner {
             requestFlags.add(entry.getKey());
           }
         }
-        Optional<DarwinCloneWorkerMappedInputs.SplitInputs> selected =
-            DarwinCloneWorkerMappedInputs.split(
-                inputMapping, inputFiles, inputFileCache, execRoot,
-                key.getClonePrivateTools(), requestFlags, flagFiles, trustedRepoContentsRoot);
-        if (selected.isEmpty()) {
+        PrefetchedCloneInputs selected;
+        try (var ignored = Profiler.instance().profile("clone-private mapped input selection")) {
+          selected =
+              prefetchAndSplitClonePrivateInputs(
+                  context, inputMapping, inputFiles, inputFileCache, execRoot,
+                  key.getClonePrivateTools(), requestFlags, flagFiles, trustedRepoContentsRoot);
+        }
+        prefetchedInputsTime = selected.prefetchTime();
+        if (selected.inputs().isEmpty()) {
           throw new IOException("Clone-private worker requires fully declared private inputs");
         }
-        cloneInputs = selected.get();
+        cloneInputs = selected.inputs().get();
       }
 
       spawnMetrics =
@@ -435,7 +595,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
         response =
             execInWorker(
                 spawn, key, context, inputFiles, outputs, flagFiles, inputFileCache, spawnMetrics,
-                cloneInputs, inputMapping, registration);
+                cloneInputs, inputMapping, registration, prefetchedInputsTime);
       } finally {
         if (registration != null) {
           registration.close();
@@ -466,6 +626,64 @@ final class WorkerSpawnRunner implements SpawnRunner {
               .build());
     }
     return builder.build();
+  }
+
+  record PrefetchedCloneInputs(
+      Optional<DarwinCloneWorkerMappedInputs.SplitInputs> inputs, Duration prefetchTime) {}
+
+  static PrefetchedCloneInputs prefetchAndSplitClonePrivateInputs(
+      SpawnExecutionContext context,
+      SortedMap<PathFragment, ActionInput> mapping,
+      SandboxInputs inputs,
+      InputMetadataProvider metadata,
+      Path execRoot,
+      ToolBootstrapSnapshot tools,
+      Set<PathFragment> requestFlags,
+      List<String> flagFiles,
+      @Nullable Path trustedRepoContentsRoot)
+      throws ExecException, IOException, InterruptedException {
+    // Reject declaration-only mismatches without downloading remote regular inputs. The full
+    // split still runs after prefetch to validate materialized files and nested @ arguments.
+    if (!DarwinCloneWorkerMappedInputs.maySplitBeforePrefetch(
+        mapping, inputs, execRoot, tools, requestFlags, flagFiles)) {
+      return new PrefetchedCloneInputs(Optional.empty(), Duration.ZERO);
+    }
+    Stopwatch stopwatch = Stopwatch.createStarted();
+    try (SilentCloseable ignored =
+        Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Preparing inputs")) {
+      context.prefetchInputsAndWait();
+    }
+    Duration prefetchTime = stopwatch.elapsed();
+    return new PrefetchedCloneInputs(
+        DarwinCloneWorkerMappedInputs.split(
+            mapping, inputs, metadata, execRoot, tools, requestFlags, flagFiles,
+            trustedRepoContentsRoot),
+        prefetchTime);
+  }
+
+  private WarmToolProof captureCheckedTools(
+      Spawn spawn,
+      SortedMap<PathFragment, ActionInput> mapping,
+      SandboxInputs inputs,
+      InputMetadataProvider metadata,
+      @Nullable WarmToolProof previous)
+      throws IOException, InterruptedException {
+    try (SilentCloseable ignored =
+        Profiler.instance().profile(
+            previous == null
+                ? "clone-private cold tool capture"
+                : "clone-private warm tool capture")) {
+      return previous == null
+          ? DarwinCloneWorkerTools.captureColdVerified(
+              spawn, mapping, inputs, metadata, execRoot, trustedRepoContentsRoot)
+          : DarwinSealedWorkerToolCandidate.matches(
+              true, spawn, mapping, inputs, metadata, execRoot,
+              previous, previous.snapshot())
+              ? previous
+              : DarwinCloneWorkerTools.verifyWarm(
+                  spawn, mapping, inputs, metadata, execRoot,
+                  trustedRepoContentsRoot, previous);
+    }
   }
 
   private WorkRequest createWorkRequest(
@@ -754,6 +972,25 @@ final class WorkerSpawnRunner implements SpawnRunner {
       SortedMap<PathFragment, ActionInput> inputMapping,
       @Nullable ClonePrivateToolProofStore.Registration registration)
       throws ExecException, IOException, InterruptedException {
+    return execInWorker(
+        spawn, key, context, inputFiles, outputs, flagFiles, inputFileCache, spawnMetrics,
+        cloneInputs, inputMapping, registration, null);
+  }
+
+  private WorkResponse execInWorker(
+      Spawn spawn,
+      WorkerKey key,
+      SpawnExecutionContext context,
+      SandboxInputs inputFiles,
+      SandboxOutputs outputs,
+      List<String> flagFiles,
+      InputMetadataProvider inputFileCache,
+      SpawnMetrics.Builder spawnMetrics,
+      @Nullable DarwinCloneWorkerMappedInputs.SplitInputs cloneInputs,
+      SortedMap<PathFragment, ActionInput> inputMapping,
+      @Nullable ClonePrivateToolProofStore.Registration registration,
+      @Nullable Duration prefetchedInputsTime)
+      throws ExecException, IOException, InterruptedException {
     WorkerOwner workerOwner = null;
     WorkResponse response;
     WorkRequest request;
@@ -764,12 +1001,19 @@ final class WorkerSpawnRunner implements SpawnRunner {
     Stopwatch setupInputsStopwatch = Stopwatch.createStarted();
     boolean hasOutputFileLock = false;
     ClonePrivateSwcFallbackException fallback = null;
+    boolean swcPair = checkedSwcPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+    boolean sassPair = checkedSassPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
 
-    try (SilentCloseable c =
-        Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Preparing inputs")) {
-      context.prefetchInputsAndWait();
+    if (prefetchedInputsTime == null) {
+      try (SilentCloseable c =
+          Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Preparing inputs")) {
+        context.prefetchInputsAndWait();
+      }
     }
     Duration setupInputsTime = setupInputsStopwatch.elapsed();
+    if (prefetchedInputsTime != null) {
+      setupInputsTime = setupInputsTime.plus(prefetchedInputsTime);
+    }
     spawnMetrics.setSetupTime(setupInputsTime);
 
     Stopwatch queueStopwatch = Stopwatch.createStarted();
@@ -807,7 +1051,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
       response =
           executeRequest(
               spawn, context, inputFiles, outputs, workerOwner, key, request, spawnMetrics, handle,
-              cloneInputs);
+              cloneInputs, sassPair, swcPair);
 
       if (response == null) {
         throw createEmptyResponseException(workerOwner.getWorker().getLogFile());
@@ -838,9 +1082,14 @@ final class WorkerSpawnRunner implements SpawnRunner {
             new ClonePrivateSwcFallbackException(ImmutableList.copyOf(request.getArgumentsList()));
       }
 
+      if (response.hasInlineSourceMap() && !sassPair && !swcPair) {
+        throw createUserExecException(
+            "Unmarked worker returned an inline source map", Code.FINISH_FAILURE);
+      }
+
       if (key.isClonePrivate()
           && !fallbackReply
-          && !validClonePrivateResponse(request, response, outputs)) {
+          && !validClonePrivateResponse(request, response, outputs, sassPair, swcPair)) {
         throw createUserExecException(
             "Clone-private worker returned an unsupported or mismatched inline output",
             Code.FINISH_FAILURE);
@@ -935,8 +1184,16 @@ final class WorkerSpawnRunner implements SpawnRunner {
   }
 
   private static boolean validClonePrivateResponse(
-      WorkRequest request, WorkResponse response, SandboxOutputs outputs) {
+      WorkRequest request, WorkResponse response, SandboxOutputs outputs,
+      boolean sassPair, boolean swcPair) {
+    if (sassPair || swcPair) {
+      return (sassPair
+              ? DarwinCloneSingleplexWorker.validSassPairResponse(request.getRequestId(), response)
+              : DarwinCloneSingleplexWorker.validSwcPairResponse(request.getRequestId(), response))
+          && outputs.files().size() == 2 && outputs.dirs().isEmpty();
+    }
     if (response.getRequestId() != request.getRequestId()
+        || response.hasInlineSourceMap()
         || response.hasInlineOutput() != (response.getExitCode() == 0)) {
       return false;
     }
@@ -966,7 +1223,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
       WorkRequest request,
       SpawnMetrics.Builder spawnMetrics,
       ResourceHandle handle,
-      @Nullable DarwinCloneWorkerMappedInputs.SplitInputs cloneInputs)
+      @Nullable DarwinCloneWorkerMappedInputs.SplitInputs cloneInputs,
+      boolean sassPair, boolean swcPair)
       throws ExecException, InterruptedException {
     WorkResponse response;
     context.report(SpawnExecutingEvent.create(key.getWorkerTypeName()));
@@ -982,6 +1240,17 @@ final class WorkerSpawnRunner implements SpawnRunner {
       if (key.isClonePrivate()) {
         if (cloneInputs == null) {
           throw new IOException("Clone-private worker has no validated input split");
+        }
+        if (sassPair) {
+          if (!(worker instanceof DarwinCloneSingleplexWorker privateWorker)) {
+            throw new IOException("Sass pair requires a clone-private singleplex worker");
+          }
+          privateWorker.enableSassPairForAction();
+        } else if (swcPair) {
+          if (!(worker instanceof DarwinCloneSingleplexWorker privateWorker)) {
+            throw new IOException("SWC pair requires a clone-private singleplex worker");
+          }
+          privateWorker.enableSwcPairForAction();
         }
         worker.prepareClonePrivateExecution(cloneInputs, outputs, context.getClientEnv());
       } else {

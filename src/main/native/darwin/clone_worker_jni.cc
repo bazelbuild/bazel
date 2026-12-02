@@ -25,6 +25,7 @@
 #include <sys/mount.h>
 #include <sys/proc.h>
 #include <sys/proc_info.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/stdio.h>
 #include <sys/sysctl.h>
@@ -846,6 +847,7 @@ static bool OpenDeclaredClonePath(std::string_view root, std::string_view relati
 
 static bool DeclaredClonePathMatches(const DeclaredClonePath& path,
                                      jlong root_dev, jlong root_ino) {
+  if (path.root_index == 0 || path.root_index >= path.dirs.size()) return false;
   struct stat named, opened, root;
   if (::lstat("/", &named) == -1 || ::fstat(path.dirs.front(), &opened) == -1 ||
       !S_ISDIR(named.st_mode) || named.st_dev != opened.st_dev ||
@@ -855,10 +857,14 @@ static bool DeclaredClonePathMatches(const DeclaredClonePath& path,
       static_cast<jlong>(root.st_ino) != root_ino) return false;
   for (size_t i = 1; i < path.dirs.size(); ++i) {
     if (::fstatat(path.dirs[i - 1], path.names[i - 1].c_str(), &named,
-                  AT_SYMLINK_NOFOLLOW) == -1 ||
-        ::fstat(path.dirs[i], &opened) == -1 || !S_ISDIR(named.st_mode) ||
-        !S_ISDIR(opened.st_mode) || named.st_dev != opened.st_dev ||
-        named.st_ino != opened.st_ino ||
+                  AT_SYMLINK_NOFOLLOW) == -1) return false;
+    if (i == path.root_index) {
+      opened = root;
+    } else if (::fstat(path.dirs[i], &opened) == -1) {
+      return false;
+    }
+    if (!S_ISDIR(named.st_mode) || !S_ISDIR(opened.st_mode) ||
+        named.st_dev != opened.st_dev || named.st_ino != opened.st_ino ||
         (i > path.root_index && named.st_dev != root.st_dev)) return false;
   }
   return true;
@@ -874,6 +880,40 @@ static bool SameDeclaredCloneSource(const struct stat& expected,
          actual.st_ctimespec.tv_sec == expected.st_ctimespec.tv_sec &&
          actual.st_ctimespec.tv_nsec == expected.st_ctimespec.tv_nsec &&
          actual.st_nlink == expected.st_nlink;
+}
+
+// A clone holds open every source and stage ancestor until its last named-path check.
+// Fall back to serial staging when the process lacks headroom for concurrent clones.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerInputs_declaredCloneConcurrency(
+    JNIEnv*, jclass, jint descriptors_per_clone) {
+  struct rlimit limit;
+  if (descriptors_per_clone <= 0 || ::getrlimit(RLIMIT_NOFILE, &limit) != 0) return 1;
+  if (limit.rlim_cur == RLIM_INFINITY) return 1;
+  int in_use = 0;
+  if (limit.rlim_cur > 32768) {
+    bool counted = false;
+    for (size_t count = 8192; count <= 65536; count *= 2) {
+      std::vector<proc_fdinfo> fds(count);
+      const int capacity = static_cast<int>(fds.size() * sizeof(proc_fdinfo));
+      const int bytes = ::proc_pidinfo(::getpid(), PROC_PIDLISTFDS, 0, fds.data(), capacity);
+      if (bytes <= 0 || bytes % sizeof(proc_fdinfo) != 0) return 1;
+      if (bytes < capacity) {
+        in_use = bytes / sizeof(proc_fdinfo);
+        counted = true;
+        break;
+      }
+    }
+    if (!counted) return 1;
+  } else {
+    for (int fd = 0; fd < static_cast<int>(limit.rlim_cur); ++fd) {
+      if (::fcntl(fd, F_GETFD) != -1 || errno != EBADF) ++in_use;
+    }
+  }
+  const int64_t available = static_cast<int64_t>(limit.rlim_cur) - in_use - 64;
+  if (available <= 0) return 1;
+  if (available >= 4LL * descriptors_per_clone) return 4;
+  return std::max(1, static_cast<int>(available / descriptors_per_clone));
 }
 // Only a declared single-link workspace file may enter the private worker
 // stage. Never resolve a host symlink or replace an existing stage entry.
@@ -1107,6 +1147,189 @@ static bool InlineNoAcl(int fd) {
   ::acl_free(acl);
   errno = EACCES;
   return false;
+}
+
+static bool ProtectedCacheAncestorMode(uid_t owner, uid_t effective_uid, mode_t mode) {
+  if (owner != 0 && owner != effective_uid) return false;
+  if ((mode & (S_IWGRP | S_IWOTH)) == 0) return true;
+  // A root-owned sticky directory protects another user's child from rename.
+  return owner == 0 && (mode & S_ISVTX) != 0;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneExecutableCache_protectedAncestorModeForTesting(
+    JNIEnv*, jclass, jlong owner, jlong effective_uid, jlong mode) {
+  return owner >= 0 && effective_uid >= 0 &&
+                 ProtectedCacheAncestorMode(owner, effective_uid, mode)
+             ? JNI_TRUE
+             : JNI_FALSE;
+}
+
+// Deny-only entries (including the standard home-directory deny-delete ACL) cannot
+// grant a rename. Refuse allow entries that can change a directory or its children.
+static bool CacheAncestorAclSafe(int fd) {
+  errno = 0;
+  acl_t acl = ::acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+  if (acl == nullptr) return errno == ENOENT;
+  acl_entry_t entry;
+  int result = ::acl_get_entry(acl, ACL_FIRST_ENTRY, &entry);
+  if (result != 0) {
+    ::acl_free(acl);
+    errno = EACCES;
+    return false;
+  }
+  do {
+    acl_tag_t tag;
+    acl_permset_t permissions;
+    if (::acl_get_tag_type(entry, &tag) == -1 ||
+        (tag != ACL_EXTENDED_ALLOW && tag != ACL_EXTENDED_DENY) ||
+        ::acl_get_permset(entry, &permissions) == -1) {
+      ::acl_free(acl);
+      errno = EACCES;
+      return false;
+    }
+    if (tag == ACL_EXTENDED_ALLOW) {
+      for (acl_perm_t permission : {ACL_WRITE_DATA, ACL_APPEND_DATA, ACL_DELETE_CHILD,
+                                    ACL_DELETE, ACL_WRITE_ATTRIBUTES, ACL_WRITE_EXTATTRIBUTES,
+                                    ACL_WRITE_SECURITY, ACL_CHANGE_OWNER}) {
+        int granted = ::acl_get_perm_np(permissions, permission);
+        if (granted != 0) {
+          ::acl_free(acl);
+          errno = EACCES;
+          return false;
+        }
+      }
+    }
+    result = ::acl_get_entry(acl, ACL_NEXT_ENTRY, &entry);
+  } while (result == 0);
+  const int error = errno;
+  ::acl_free(acl);
+  return result == -1 && error == EINVAL;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneExecutableCache_protectedAncestorAclForTesting(
+    JNIEnv* env, jclass, jstring absolute_path) {
+  JStringLatin1Holder chars(env, absolute_path);
+  if (env->ExceptionCheck()) return JNI_FALSE;
+  const std::string_view path = static_cast<std::string_view>(chars);
+  if (!ExactDeclaredCloneString(env, absolute_path, path) || path.front() != '/') {
+    if (!env->ExceptionCheck()) {
+      PostNativePosixFilesException(env, EINVAL, "invalid executable cache test ancestor path");
+    }
+    return JNI_FALSE;
+  }
+  int fd = ::open(static_cast<const char*>(chars), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    PostNativePosixFilesException(env, errno, "open executable cache test ancestor");
+    return JNI_FALSE;
+  }
+  bool safe = CacheAncestorAclSafe(fd);
+  ::close(fd);
+  return safe ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneExecutableCache_checkProtectedAncestors(
+    JNIEnv* env, jclass, jstring absolute_path, jlong dev, jlong ino) {
+  JStringLatin1Holder chars(env, absolute_path);
+  if (env->ExceptionCheck()) return;
+  const std::string_view path = static_cast<std::string_view>(chars);
+  if (!ExactDeclaredCloneString(env, absolute_path, path)) {
+    if (!env->ExceptionCheck()) {
+      PostNativePosixFilesException(env, EINVAL, "invalid executable cache output base path");
+    }
+    return;
+  }
+  DeclaredClonePath opened;
+  int slash = ::open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (slash < 0) {
+    PostNativePosixFilesException(env, errno, "open executable cache filesystem root");
+    return;
+  }
+  opened.dirs.push_back(slash);
+  if (!AppendDeclaredCloneComponents(path, /*absolute=*/true, /*has_leaf=*/true, &opened)) {
+    PostNativePosixFilesException(env, errno, "open executable cache output base ancestors");
+    return;
+  }
+  int error = 0;
+  for (int fd : opened.dirs) {
+    struct stat stat;
+    if (::fstat(fd, &stat) == -1) {
+      error = errno;
+      break;
+    }
+    if (!S_ISDIR(stat.st_mode) ||
+        !ProtectedCacheAncestorMode(stat.st_uid, ::geteuid(), stat.st_mode) ||
+        !CacheAncestorAclSafe(fd)) {
+      error = EACCES;
+      break;
+    }
+  }
+  struct stat named, pinned;
+  if (error == 0 && (::lstat("/", &named) == -1 ||
+                     ::fstat(opened.dirs.front(), &pinned) == -1 ||
+                     named.st_dev != pinned.st_dev || named.st_ino != pinned.st_ino)) {
+    error = ESTALE;
+  }
+  for (size_t i = 1; error == 0 && i < opened.dirs.size(); ++i) {
+    if (::fstatat(opened.dirs[i - 1], opened.names[i - 1].c_str(), &named,
+                  AT_SYMLINK_NOFOLLOW) == -1 ||
+        ::fstat(opened.dirs[i], &pinned) == -1 || !S_ISDIR(named.st_mode) ||
+        named.st_dev != pinned.st_dev || named.st_ino != pinned.st_ino) {
+      error = ESTALE;
+    }
+  }
+  if (error == 0 &&
+      (::fstatat(opened.dirs.back(), opened.leaf.c_str(), &named,
+                 AT_SYMLINK_NOFOLLOW) == -1 ||
+       !S_ISDIR(named.st_mode) || named.st_dev != dev || named.st_ino != ino ||
+       named.st_uid != ::geteuid())) {
+    error = ESTALE;
+  }
+  if (error != 0) {
+    PostNativePosixFilesException(env, error, "executable cache ancestor is unsafe or changed");
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneExecutableCache_checkNoAcl(
+    JNIEnv* env, jclass, jstring absolute_path, jlong dev, jlong ino) {
+  JStringLatin1Holder chars(env, absolute_path);
+  if (env->ExceptionCheck()) return;
+  const char* path = chars;
+  if (path[0] != '/' || path[1] == '\0') {
+    PostNativePosixFilesException(env, EINVAL, "check executable cache ACL path");
+    return;
+  }
+  std::string name;
+  const int parent = OpenSandboxParent("/", path + 1, &name);
+  if (parent < 0) {
+    PostNativePosixFilesException(env, errno, "open executable cache ACL parent");
+    return;
+  }
+  const int fd = ::openat(parent, name.c_str(),
+                          O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    const int error = errno;
+    ::close(parent);
+    PostNativePosixFilesException(env, error, "open executable cache ACL entry");
+    return;
+  }
+  struct stat opened;
+  int error = 0;
+  if (::fstat(fd, &opened) == -1) {
+    error = errno;
+  } else if ((!S_ISDIR(opened.st_mode) && !S_ISREG(opened.st_mode)) ||
+             opened.st_dev != dev || opened.st_ino != ino ||
+             opened.st_uid != ::geteuid() || !InlineNoAcl(fd)) {
+    error = EACCES;
+  }
+  ::close(fd);
+  ::close(parent);
+  if (error != 0) {
+    PostNativePosixFilesException(env, error, "executable cache ACL or identity changed");
+  }
 }
 
 static constexpr char kInlineStageLeaf[] = "output";
@@ -1452,6 +1675,450 @@ Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerInlineOutputs_finish
   ::close(stage_dir);
   ::close(parent);
   if (error != 0) PostNativePosixFilesException(env, error, "finish inline publication");
+}
+
+static constexpr const char* kPairStageLeaves[2] = {"output", "output.map"};
+
+static bool InlinePairIdentity(int fd, const struct stat& expected) {
+  struct stat current;
+  if (::fstat(fd, &current) == 0 && S_ISREG(current.st_mode) &&
+      current.st_dev == expected.st_dev && current.st_ino == expected.st_ino &&
+      current.st_uid == ::geteuid() && current.st_nlink == 1 && InlineNoAcl(fd)) return true;
+  errno = ESTALE;
+  return false;
+}
+
+static bool InlinePairNamed(int parent, const char* name, jlong dev, jlong ino,
+                            int expected_mode = -1) {
+  int fd = ::openat(parent, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return false;
+  struct stat current, named;
+  const bool trusted = ::fstat(fd, &current) == 0 &&
+      ::fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+      S_ISREG(current.st_mode) && S_ISREG(named.st_mode) &&
+      current.st_dev == dev && current.st_ino == ino &&
+      named.st_dev == dev && named.st_ino == ino &&
+      current.st_uid == ::geteuid() && current.st_nlink == 1 && InlineNoAcl(fd) &&
+      (expected_mode < 0 || (current.st_mode & 07777) == expected_mode);
+  ::close(fd);
+  if (trusted) return true;
+  errno = ESTALE;
+  return false;
+}
+
+static bool InlinePairInterruptTest(JNIEnv* env) {
+  jclass cls = env->FindClass("java/lang/Thread");
+  if (cls == nullptr) return false;
+  jmethodID current = env->GetStaticMethodID(cls, "currentThread", "()Ljava/lang/Thread;");
+  jmethodID interrupt = env->GetMethodID(cls, "interrupt", "()V");
+  if (current == nullptr || interrupt == nullptr) return false;
+  jobject thread = env->CallStaticObjectMethod(cls, current);
+  if (thread == nullptr || env->ExceptionCheck()) return false;
+  env->CallVoidMethod(thread, interrupt);
+  env->DeleteLocalRef(thread);
+  return !env->ExceptionCheck();
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerInlineOutputs_publishPairBytes(
+    JNIEnv* env, jclass, jstring host_root, jstring relative, jbyteArray css,
+    jbyteArray map, jint fault) {
+  JStringLatin1Holder root_chars(env, host_root);
+  if (env->ExceptionCheck()) return nullptr;
+  JStringLatin1Holder relative_chars(env, relative);
+  if (env->ExceptionCheck()) return nullptr;
+  if (css == nullptr || map == nullptr || env->GetArrayLength(css) > 1024 * 1024 ||
+      env->GetArrayLength(map) > 1024 * 1024 - env->GetArrayLength(css) ||
+      fault < 0 || fault > 6) {
+    PostNativePosixFilesException(env, EINVAL, "invalid inline output pair");
+    return nullptr;
+  }
+  std::string name;
+  int parent = OpenSandboxParent(root_chars, relative_chars, &name);
+  if (parent < 0) {
+    PostNativePosixFilesException(env, errno, "open inline pair parent");
+    return nullptr;
+  }
+  const std::string names[2] = {name, name + ".map"};
+  std::string stage;
+  int stage_dir = -1;
+  int staged_fd[2] = {-1, -1};
+  int old_fd[2] = {-1, -1};
+  bool created = false;
+  struct stat parent_stat = {}, dir_stat = {}, previous[2] = {}, staged[2] = {};
+  bool had_previous[2] = {false, false};
+  bool staged_present[2] = {false, false};
+  jbooleanArray removal_marks = nullptr;
+  auto close_all = [&]() {
+    for (int i = 0; i < 2; ++i) {
+      if (staged_fd[i] >= 0) ::close(staged_fd[i]);
+      if (old_fd[i] >= 0) ::close(old_fd[i]);
+    }
+    if (stage_dir >= 0) ::close(stage_dir);
+    ::close(parent);
+  };
+  // Only called when both host leaves are in their original state.
+  auto dispose = [&]() -> bool {
+    if (!created) return true;
+    if (stage_dir < 0) {
+      struct stat named;
+      // mkdir succeeded but open failed (e.g. EMFILE); remove only the exact empty private dir.
+      return InlineTrustedParent(parent, parent_stat) &&
+             ::fstatat(parent, stage.c_str(), &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+             S_ISDIR(named.st_mode) && named.st_uid == ::geteuid() &&
+             (named.st_mode & 07777) == 0700 &&
+             ::unlinkat(parent, stage.c_str(), AT_REMOVEDIR) == 0;
+    }
+    if (dir_stat.st_ino == 0 && ::fstat(stage_dir, &dir_stat) == -1) return false;
+    if (!InlineTrustedParent(parent, parent_stat) ||
+        !InlineStageDirectory(parent, stage.c_str(), stage_dir, dir_stat)) return false;
+    for (int i = 0; i < 2; ++i) {
+      if (!staged_present[i]) continue;
+      if (!InlinePairNamed(stage_dir, kPairStageLeaves[i], staged[i].st_dev, staged[i].st_ino) ||
+          ::unlinkat(stage_dir, kPairStageLeaves[i], 0) == -1) return false;
+      staged_present[i] = false;
+      if (removal_marks != nullptr) {
+        jboolean yes = JNI_TRUE;
+        env->SetBooleanArrayRegion(removal_marks, i, 1, &yes);
+      }
+    }
+    return ::unlinkat(parent, stage.c_str(), AT_REMOVEDIR) == 0;
+  };
+  auto fail = [&](int error, const char* operation) -> jobject {
+    // Before the first rename, a failed disposal has no fully verified recovery handle.
+    // Never remove an unverified stage or change either host leaf just to hide an orphan.
+    const bool disposed = dispose();
+    close_all();
+    if (!env->ExceptionCheck()) {
+      PostNativePosixFilesException(env, disposed ? error : ESTALE,
+                                    disposed ? operation : "dispose unpublished inline pair");
+    }
+    return nullptr;
+  };
+  struct statfs fs;
+  if (names[1].size() > NAME_MAX ||
+      ::fstat(parent, &parent_stat) == -1 || ::fstatfs(parent, &fs) == -1 ||
+      !S_ISDIR(parent_stat.st_mode) || strcmp(fs.f_fstypename, "apfs") != 0 ||
+      !InlineTrustedParent(parent, parent_stat)) {
+    return fail(EINVAL, "inline pair parent must be owned ACL-free APFS");
+  }
+  for (int i = 0; i < 2; ++i) {
+    had_previous[i] = ::fstatat(parent, names[i].c_str(), &previous[i],
+                                AT_SYMLINK_NOFOLLOW) == 0;
+    if (!had_previous[i] && errno != ENOENT) return fail(errno, "stat inline pair old leaf");
+    if (!had_previous[i]) continue;
+    if (!S_ISREG(previous[i].st_mode) || previous[i].st_uid != ::geteuid() ||
+        previous[i].st_nlink != 1) return fail(ESTALE, "untrusted inline pair old leaf");
+    old_fd[i] = ::openat(parent, names[i].c_str(),
+                         O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (old_fd[i] < 0 || !InlinePairIdentity(old_fd[i], previous[i])) {
+      return fail(ESTALE, "inline pair old leaf changed or has ACL");
+    }
+  }
+  for (int attempt = 0; attempt < 16; ++attempt) {
+    stage = ".bazel-inline-output-" + std::to_string(::getpid()) + "-" +
+            std::to_string(::arc4random());
+    if (::mkdirat(parent, stage.c_str(), 0700) == 0) {
+      created = true;
+      break;
+    }
+    if (errno != EEXIST) return fail(errno, "create inline pair stage");
+  }
+  if (!created) return fail(EEXIST, "reserve inline pair stage");
+  stage_dir = ::openat(parent, stage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (stage_dir < 0 || ::fstat(stage_dir, &dir_stat) == -1 ||
+      !InlineNoAcl(stage_dir) || ::fchmod(stage_dir, 0700) == -1 ||
+      !InlineStageDirectory(parent, stage.c_str(), stage_dir, dir_stat)) {
+    return fail(ESTALE, "protect inline pair stage");
+  }
+  const jbyteArray bytes[2] = {css, map};
+  mode_t modes[2];
+  char buffer[65536];
+  for (int i = 0; i < 2; ++i) {
+    staged_fd[i] = ::openat(stage_dir, kPairStageLeaves[i],
+                             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+    if (staged_fd[i] < 0 || ::fstat(staged_fd[i], &staged[i]) == -1) {
+      return fail(ESTALE, "create protected inline pair stage leaf");
+    }
+    staged_present[i] = true;
+    if (!InlinePairIdentity(staged_fd[i], staged[i])) {
+      return fail(ESTALE, "verify inline pair stage leaf");
+    }
+    modes[i] = (had_previous[i] ? previous[i].st_mode : staged[i].st_mode) & 07777;
+    if (::fchmod(staged_fd[i], 0600) == -1) return fail(errno, "protect inline pair stage leaf");
+    const jsize size = env->GetArrayLength(bytes[i]);
+    for (jsize offset = 0; offset < size;) {
+      if (InlineOutputInterrupted(env)) break;
+      const jsize count = std::min(static_cast<jsize>(sizeof(buffer)), size - offset);
+      env->GetByteArrayRegion(bytes[i], offset, count, reinterpret_cast<jbyte*>(buffer));
+      if (env->ExceptionCheck()) break;
+      jsize written = 0;
+      while (written < count) {
+        ssize_t n = ::write(staged_fd[i], buffer + written, count - written);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return fail(n == 0 ? EIO : errno, "write inline pair stage leaf");
+        written += n;
+      }
+      offset += count;
+    }
+    if (env->ExceptionCheck()) return fail(EIO, "read inline pair bytes");
+    if (InlineOutputInterrupted(env)) {
+      const bool disposed = dispose();
+      close_all();
+      if (disposed) PostInlineInterrupted(env);
+      else PostNativePosixFilesException(env, ESTALE, "dispose interrupted inline pair stage");
+      return nullptr;
+    }
+  }
+  if (!InlineTrustedParent(parent, parent_stat) ||
+      !InlineStageDirectory(parent, stage.c_str(), stage_dir, dir_stat)) {
+    return fail(ESTALE, "inline pair parent or stage changed");
+  }
+  for (int i = 0; i < 2; ++i) {
+    struct stat current;
+    const bool exists = ::fstatat(parent, names[i].c_str(), &current, AT_SYMLINK_NOFOLLOW) == 0;
+    if ((!exists && errno != ENOENT) || exists != had_previous[i] ||
+        (exists && (!InlinePairIdentity(old_fd[i], previous[i]) ||
+                    current.st_dev != previous[i].st_dev ||
+                    current.st_ino != previous[i].st_ino ||
+                    (current.st_mode & 07777) != (previous[i].st_mode & 07777))) ||
+        !InlinePairIdentity(staged_fd[i], staged[i]) ||
+        !InlinePairNamed(stage_dir, kPairStageLeaves[i], staged[i].st_dev, staged[i].st_ino) ||
+        ::fchmod(staged_fd[i], modes[i]) == -1) {
+      return fail(ESTALE, "inline pair changed before publication");
+    }
+  }
+  // Allocate both the handle and a recoverable error before the first rename.
+  jlong ids[14] = {static_cast<jlong>(parent_stat.st_dev), static_cast<jlong>(parent_stat.st_ino),
+                   static_cast<jlong>(dir_stat.st_dev), static_cast<jlong>(dir_stat.st_ino),
+                   static_cast<jlong>(staged[0].st_dev), static_cast<jlong>(staged[0].st_ino),
+                   static_cast<jlong>(staged[1].st_dev), static_cast<jlong>(staged[1].st_ino),
+                   had_previous[0] ? static_cast<jlong>(previous[0].st_dev) : 0,
+                   had_previous[0] ? static_cast<jlong>(previous[0].st_ino) : 0,
+                   had_previous[1] ? static_cast<jlong>(previous[1].st_dev) : 0,
+                   had_previous[1] ? static_cast<jlong>(previous[1].st_ino) : 0,
+                   static_cast<jlong>(modes[0]), static_cast<jlong>(modes[1])};
+  jlongArray identities = env->NewLongArray(14);
+  jbooleanArray previous_flags = env->NewBooleanArray(2);
+  if (identities == nullptr || previous_flags == nullptr || env->ExceptionCheck()) {
+    return fail(ENOMEM, "allocate inline pair identities");
+  }
+  jboolean flags[2] = {
+      static_cast<jboolean>(had_previous[0] ? JNI_TRUE : JNI_FALSE),
+      static_cast<jboolean>(had_previous[1] ? JNI_TRUE : JNI_FALSE)};
+  env->SetLongArrayRegion(identities, 0, 14, ids);
+  env->SetBooleanArrayRegion(previous_flags, 0, 2, flags);
+  jstring stage_name = env->NewStringUTF(stage.c_str());
+  jclass cls = env->FindClass(
+      "com/google/devtools/build/lib/sandbox/DarwinCloneWorkerInlineOutputs$PairPublication");
+  if (env->ExceptionCheck() || stage_name == nullptr || cls == nullptr) {
+    return fail(ENOMEM, "allocate inline pair handle");
+  }
+  jmethodID constructor = env->GetMethodID(cls, "<init>",
+      "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[J[Z)V");
+  jfieldID mask = env->GetFieldID(cls, "publishedMask", "I");
+  jfieldID rolled_back = env->GetFieldID(cls, "rolledBack", "Z");
+  jfieldID removal_field = env->GetFieldID(cls, "removalStarted", "[Z");
+  if (env->ExceptionCheck() || constructor == nullptr || mask == nullptr ||
+      rolled_back == nullptr || removal_field == nullptr) {
+    return fail(ENOMEM, "find inline pair fields");
+  }
+  jobject handle = env->NewObject(cls, constructor, host_root, relative, stage_name,
+                                  identities, previous_flags);
+  jclass recovery_class = env->FindClass(
+      "com/google/devtools/build/lib/sandbox/"
+      "DarwinCloneWorkerInlineOutputs$PairPublication$RecoveryException");
+  if (env->ExceptionCheck() || handle == nullptr || recovery_class == nullptr) {
+    return fail(ENOMEM, "allocate inline pair recovery class");
+  }
+  jmethodID recovery_constructor = env->GetMethodID(recovery_class, "<init>",
+      "(Lcom/google/devtools/build/lib/sandbox/"
+      "DarwinCloneWorkerInlineOutputs$PairPublication;)V");
+  if (env->ExceptionCheck() || recovery_constructor == nullptr) {
+    return fail(ENOMEM, "find inline pair recovery constructor");
+  }
+  jobject recovery = env->NewObject(recovery_class, recovery_constructor, handle);
+  if (env->ExceptionCheck() || recovery == nullptr) {
+    return fail(ENOMEM, "allocate inline pair recovery exception");
+  }
+  removal_marks = static_cast<jbooleanArray>(env->GetObjectField(handle, removal_field));
+  if (env->ExceptionCheck() || removal_marks == nullptr) {
+    return fail(ENOMEM, "find inline pair cleanup markers");
+  }
+  if (fault == 1 && !InlinePairInterruptTest(env)) return fail(EIO, "interrupt inline pair test");
+  if (InlineOutputInterrupted(env)) {
+    const bool disposed = dispose();
+    close_all();
+    if (disposed) PostInlineInterrupted(env);
+    else PostNativePosixFilesException(env, ESTALE, "dispose interrupted inline pair stage");
+    return nullptr;
+  }
+  if (fault == 5 || fault == 6) {
+    if (::mkdirat(stage_dir, "obstruction", 0700) == -1) {
+      return fail(errno, "inject inline pair disposal obstruction");
+    }
+    if (fault == 6) return fail(EIO, "inject prepublication inline pair failure");
+  }
+  if (::renameatx_np(stage_dir, kPairStageLeaves[0], parent, names[0].c_str(),
+                     had_previous[0] ? RENAME_SWAP : RENAME_EXCL) == -1) {
+    return fail(errno, "publish first inline pair leaf");
+  }
+  env->SetIntField(handle, mask, 1);
+  staged_present[0] = false;
+  if (fault == 2) InlinePairInterruptTest(env);
+  const bool interrupted = InlineOutputInterrupted(env);
+  int error = interrupted ? EINTR : ((fault == 3 || fault == 4 || fault == 5) ? EIO : 0);
+  if (error == 0 && ::renameatx_np(stage_dir, kPairStageLeaves[1], parent,
+                                    names[1].c_str(), had_previous[1] ? RENAME_SWAP : RENAME_EXCL)
+                        == -1) error = errno;
+  if (error == 0) {
+    env->SetIntField(handle, mask, 3);
+    close_all();
+    return handle;
+  }
+  // Restore the first leaf before either saved old leaf can ever be removed.
+  if (fault != 4 && InlineTrustedParent(parent, parent_stat) &&
+      InlineStageDirectory(parent, stage.c_str(), stage_dir, dir_stat) &&
+      InlinePairNamed(parent, names[0].c_str(), staged[0].st_dev, staged[0].st_ino,
+                      modes[0]) &&
+      (had_previous[0] ? InlinePairNamed(stage_dir, kPairStageLeaves[0],
+                                         previous[0].st_dev, previous[0].st_ino, modes[0])
+                       : InlineEntryAbsent(stage_dir, kPairStageLeaves[0])) &&
+      ::renameatx_np(parent, names[0].c_str(), stage_dir, kPairStageLeaves[0],
+                     had_previous[0] ? RENAME_SWAP : RENAME_EXCL) == 0) {
+    env->SetIntField(handle, mask, 0);
+    env->SetBooleanField(handle, rolled_back, JNI_TRUE);
+    staged_present[0] = true;
+    if (dispose()) {
+      close_all();
+      if (interrupted) PostInlineInterrupted(env);
+      else PostNativePosixFilesException(env, error, "publish second inline pair leaf");
+      return nullptr;
+    }
+  }
+  close_all();
+  // The preallocated exception retains the only recovery handle on partial failure.
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  env->Throw(static_cast<jthrowable>(recovery));
+  return nullptr;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerInlineOutputs_finishPairNative(
+    JNIEnv* env, jclass, jobject handle, jint operation) {
+  if (handle == nullptr || operation < 0 || operation > 2) {
+    PostNativePosixFilesException(env, EINVAL, "invalid inline pair recovery operation");
+    return;
+  }
+  jclass cls = env->GetObjectClass(handle);
+  if (cls == nullptr) return;
+  jfieldID root_field = env->GetFieldID(cls, "hostRoot", "Ljava/lang/String;");
+  jfieldID relative_field = env->GetFieldID(cls, "relative", "Ljava/lang/String;");
+  jfieldID stage_field = env->GetFieldID(cls, "stage", "Ljava/lang/String;");
+  jfieldID ids_field = env->GetFieldID(cls, "identities", "[J");
+  jfieldID previous_field = env->GetFieldID(cls, "hadPrevious", "[Z");
+  jfieldID removal_field = env->GetFieldID(cls, "removalStarted", "[Z");
+  jfieldID cleanup_field = env->GetFieldID(cls, "commitCleanupStarted", "Z");
+  jfieldID mask_field = env->GetFieldID(cls, "publishedMask", "I");
+  if (env->ExceptionCheck()) return;
+  auto root = static_cast<jstring>(env->GetObjectField(handle, root_field));
+  auto relative = static_cast<jstring>(env->GetObjectField(handle, relative_field));
+  auto stage = static_cast<jstring>(env->GetObjectField(handle, stage_field));
+  auto identities = static_cast<jlongArray>(env->GetObjectField(handle, ids_field));
+  auto previous = static_cast<jbooleanArray>(env->GetObjectField(handle, previous_field));
+  auto removed = static_cast<jbooleanArray>(env->GetObjectField(handle, removal_field));
+  if (root == nullptr || relative == nullptr || stage == nullptr || identities == nullptr ||
+      previous == nullptr || removed == nullptr || env->GetArrayLength(identities) != 14 ||
+      env->GetArrayLength(previous) != 2 || env->GetArrayLength(removed) != 2) {
+    PostNativePosixFilesException(env, EINVAL, "invalid inline pair recovery stamps");
+    return;
+  }
+  jlong ids[14];
+  jboolean had[2], started[2];
+  env->GetLongArrayRegion(identities, 0, 14, ids);
+  env->GetBooleanArrayRegion(previous, 0, 2, had);
+  env->GetBooleanArrayRegion(removed, 0, 2, started);
+  if (env->ExceptionCheck()) return;
+  int mask = env->GetIntField(handle, mask_field);
+  if ((operation == 0 && mask != 3) || (operation == 1 && (mask == 0 ||
+      env->GetBooleanField(handle, cleanup_field) || started[0] || started[1])) ||
+      (operation == 2 && mask != 0)) {
+    PostNativePosixFilesException(env, EINVAL, "invalid inline pair recovery state");
+    return;
+  }
+  JStringLatin1Holder root_chars(env, root);
+  if (env->ExceptionCheck()) return;
+  JStringLatin1Holder relative_chars(env, relative);
+  if (env->ExceptionCheck()) return;
+  JStringLatin1Holder stage_chars(env, stage);
+  if (env->ExceptionCheck()) return;
+  std::string name;
+  const int parent = OpenSandboxParent(root_chars, relative_chars, &name);
+  if (parent < 0) {
+    PostNativePosixFilesException(env, errno, "open inline pair recovery parent");
+    return;
+  }
+  const std::string names[2] = {name, name + ".map"};
+  int dir = ::openat(parent, static_cast<const char*>(stage_chars),
+                     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  int error = 0;
+  struct stat parent_stat, expected_stage = {};
+  expected_stage.st_dev = ids[2];
+  expected_stage.st_ino = ids[3];
+  if (dir < 0 || ::fstat(parent, &parent_stat) == -1 ||
+      !InlineTrustedParent(parent, parent_stat) ||
+      parent_stat.st_dev != ids[0] || parent_stat.st_ino != ids[1] ||
+      !InlineStageDirectory(parent, stage_chars, dir, expected_stage)) {
+    error = ESTALE;
+  }
+  // Verify BOTH host leaves and BOTH stage leaves before the first destructive syscall.
+  for (int i = 0; error == 0 && i < 2; ++i) {
+    const bool published = (mask & (1 << i)) != 0;
+    const bool host_new = operation == 0 || (operation == 1 && published);
+    const bool stage_new = operation == 2 || (operation == 1 && !published);
+    const bool host_exists = host_new || had[i];
+    const bool stage_exists = (stage_new || had[i]) && !started[i];
+    const jlong host_dev = host_new ? ids[4 + 2 * i] : ids[8 + 2 * i];
+    const jlong host_ino = host_new ? ids[5 + 2 * i] : ids[9 + 2 * i];
+    const jlong stage_dev = stage_new ? ids[4 + 2 * i] : ids[8 + 2 * i];
+    const jlong stage_ino = stage_new ? ids[5 + 2 * i] : ids[9 + 2 * i];
+    if (!(host_exists ? InlinePairNamed(parent, names[i].c_str(), host_dev, host_ino,
+                                       static_cast<int>(ids[12 + i]))
+                      : InlineEntryAbsent(parent, names[i].c_str())) ||
+        !(stage_exists ? InlinePairNamed(dir, kPairStageLeaves[i], stage_dev, stage_ino,
+                                        static_cast<int>(ids[12 + i]))
+                       : InlineEntryAbsent(dir, kPairStageLeaves[i]))) error = ESTALE;
+  }
+  if (error == 0 && operation == 1) {
+    // Reverse publication order. On failure the per-leaf mask preserves retry state.
+    for (int i = 1; i >= 0; --i) {
+      if (!(mask & (1 << i))) continue;
+      if (::renameatx_np(parent, names[i].c_str(), dir, kPairStageLeaves[i],
+                         had[i] ? RENAME_SWAP : RENAME_EXCL) == -1) {
+        error = errno;
+        break;
+      }
+      mask &= ~(1 << i);
+      env->SetIntField(handle, mask_field, mask);
+    }
+  } else if (error == 0) {
+    if (operation == 0) env->SetBooleanField(handle, cleanup_field, JNI_TRUE);
+    for (int i = 0; i < 2; ++i) {
+      const bool exists = operation == 2 || had[i];
+      if (exists && !started[i]) {
+        if (::unlinkat(dir, kPairStageLeaves[i], 0) == -1) {
+          error = errno;
+          break;
+        }
+        jboolean yes = JNI_TRUE;
+        env->SetBooleanArrayRegion(removed, i, 1, &yes);
+      }
+    }
+    if (error == 0 && ::unlinkat(parent, stage_chars, AT_REMOVEDIR) == -1) error = errno;
+  }
+  if (dir >= 0) ::close(dir);
+  ::close(parent);
+  if (error != 0) PostNativePosixFilesException(env, error, "finish inline pair publication");
 }
 
 }  // namespace blaze_jni

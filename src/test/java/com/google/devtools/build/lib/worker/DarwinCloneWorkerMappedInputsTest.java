@@ -18,6 +18,9 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
@@ -32,6 +35,7 @@ import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
+import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
@@ -54,6 +58,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -135,6 +140,176 @@ public final class DarwinCloneWorkerMappedInputsTest {
       out.write(contents.getBytes(StandardCharsets.UTF_8));
     }
     return path;
+  }
+
+  @Test
+  public void generatedInputIsMaterializedBeforeClonePrivateSelection() throws Exception {
+    Path execRoot = fs.getPath("/output/execroot/_main");
+    execRoot.createDirectoryAndParents();
+    Path generated = execRoot.getRelative("bazel-out/config.json");
+    PathFragment generatedName = PathFragment.create("bazel-out/config.json");
+    Path repository = fs.getPath("/output/external/native");
+    repository.createDirectoryAndParents();
+    Path toolFile = repository.getChild("swcx-worker");
+    try (var out = toolFile.getOutputStream()) {
+      out.write(1);
+    }
+    Path alias = execRoot.getRelative("external/native");
+    alias.getParentDirectory().createDirectoryAndParents();
+    alias.createSymbolicLink(repository.asFragment());
+    PathFragment toolName = PathFragment.create("external/native/swcx-worker");
+    var mapped = mapped(toolName.getPathString(), ActionInputHelper.fromPath(toolName),
+        generatedName.getPathString(), ActionInputHelper.fromPath(generatedName));
+    var inputs = inputs(Map.of(toolName, execRoot.getRelative(toolName), generatedName, generated));
+    var snapshot = tools(Map.of(toolName, tool(Kind.FILE, toolName.getPathString(), null)));
+    FileArtifactValue value = mock(FileArtifactValue.class);
+    when(value.getType()).thenReturn(FileStateType.REGULAR_FILE);
+    when(value.getDigest()).thenReturn(MessageDigest.getInstance("SHA-256").digest(new byte[] {1}));
+    when(value.isRemote()).thenReturn(true);
+    when(metadata.getInputMetadataChecked(mapped.get(generatedName))).thenReturn(value);
+
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+    doAnswer(invocation -> {
+      generated.getParentDirectory().createDirectoryAndParents();
+      try (var out = generated.getOutputStream()) {
+        out.write(1);
+      }
+      return null;
+    }).when(context).prefetchInputsAndWait();
+
+    assertThat(generated.exists()).isFalse();
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context, mapped, inputs, metadata, execRoot, snapshot, Set.of(), List.of(), null)
+        .inputs()).isPresent();
+    verify(context).prefetchInputsAndWait();
+
+    generated.delete();
+    generated.createSymbolicLink(toolFile.asFragment());
+    assertThat(DarwinCloneWorkerMappedInputs.split(
+        mapped, inputs, metadata, execRoot, snapshot, Set.of(), List.of())).isEmpty();
+  }
+
+  @Test
+  public void structuralIneligibilityDoesNotPrefetchClonePrivateInputs() throws Exception {
+    PathFragment toolName = PathFragment.create("tools/node");
+    ActionInput toolInput = ActionInputHelper.fromPath("bin/node");
+    Path toolSource = write("bin/node", "tool");
+    Path regularSource = write("pkg/data", "data");
+    ToolBootstrapSnapshot snapshot = tools(Map.of(toolName, tool(Kind.FILE, "bin/node", null)));
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+
+    // A tool missing from the mapping cannot be supplied by materializing regular inputs.
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context, mapping(), inputs(Map.of(destination, regularSource)), metadata, root,
+        snapshot, Set.of(), List.of(), null).inputs()).isEmpty();
+
+    var validMapping = mapped("tools/node", toolInput, "mapped/data", input);
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context, validMapping,
+        inputs(Map.of(toolName, toolSource, destination, root.getRelative("other/data"))),
+        metadata, root, snapshot, Set.of(), List.of(), null).inputs()).isEmpty();
+
+    PathFragment flagName = PathFragment.create("pkg/flags");
+    VirtualActionInput flag = mock(VirtualActionInput.class);
+    when(flag.getExecPath()).thenReturn(flagName);
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context, mapped("tools/node", toolInput, "pkg/flags", flag),
+        new SandboxInputs(Map.of(toolName, toolSource, flagName, root.getRelative(flagName)),
+            Map.of(flag, new byte[20]), Map.of()),
+        metadata, root, snapshot, Set.of(flagName), List.of("@pkg/flags"), null).inputs()).isEmpty();
+
+    verify(context, never()).prefetchInputsAndWait();
+  }
+
+  @Test
+  public void mismatchedToolSnapshotDoesNotPrefetchRemoteRegularInput() throws Exception {
+    PathFragment toolName = PathFragment.create("tools/node");
+    Path wrongSource = write("bin/other", "wrong tool");
+    write("bin/node", "verified tool");
+    PathFragment remoteName = PathFragment.create("bazel-out/remote.json");
+    Path remoteSource = root.getRelative(remoteName);
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+
+    assertThat(remoteSource.exists()).isFalse();
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context,
+        mapped("tools/node", ActionInputHelper.fromPath("bin/other"),
+            remoteName.getPathString(), ActionInputHelper.fromPath(remoteName)),
+        inputs(Map.of(toolName, wrongSource, remoteName, remoteSource)), metadata, root,
+        tools(Map.of(toolName, tool(Kind.FILE, "bin/node", null))), Set.of(), List.of(), null)
+        .inputs()).isEmpty();
+    verify(context, never()).prefetchInputsAndWait();
+  }
+
+  @Test
+  public void unconsumedVirtualFlagDoesNotPrefetchRemoteRegularInput() throws Exception {
+    PathFragment toolName = PathFragment.create("tools/node");
+    Path toolSource = write("bin/node", "tool");
+    PathFragment flagName = PathFragment.create("pkg/flags");
+    VirtualActionInput flag = mock(VirtualActionInput.class);
+    when(flag.getExecPath()).thenReturn(flagName);
+    PathFragment remoteName = PathFragment.create("bazel-out/remote.json");
+    Path remoteSource = root.getRelative(remoteName);
+    var mapping = mapped("tools/node", ActionInputHelper.fromPath("bin/node"),
+        "pkg/flags", flag, remoteName.getPathString(), ActionInputHelper.fromPath(remoteName));
+    var inputs = new SandboxInputs(
+        Map.of(toolName, toolSource, flagName, root.getRelative(flagName),
+            remoteName, remoteSource), Map.of(flag, new byte[32]), Map.of());
+    var snapshot = tools(Map.of(toolName, tool(Kind.FILE, "bin/node", null)));
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+
+    assertThat(remoteSource.exists()).isFalse();
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context, mapping, inputs, metadata, root, snapshot, Set.of(flagName),
+        List.of("--flagfile=pkg/flags"), null).inputs()).isEmpty();
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context, mapping, inputs, metadata, root, snapshot, Set.of(flagName),
+        List.of("@unmapped"), null).inputs()).isEmpty();
+    verify(context, never()).prefetchInputsAndWait();
+  }
+
+  @Test
+  public void nestedVirtualFlagCanStillPrefetchAndSplit() throws Exception {
+    PathFragment toolName = PathFragment.create("tools/node");
+    Path toolSource = write("bin/node", "tool");
+    PathFragment outerName = PathFragment.create("pkg/outer.params");
+    ActionInput outer = ActionInputHelper.fromPath(outerName);
+    Path outerSource = write("pkg/outer.params", "@pkg/flags\n");
+    flagMetadata(outer, "@pkg/flags\n");
+    PathFragment flagName = PathFragment.create("pkg/flags");
+    VirtualActionInput flag = mock(VirtualActionInput.class);
+    when(flag.getExecPath()).thenReturn(flagName);
+    Path flagSource = write("pkg/flags", "--opt=value\n");
+    byte[] flagDigest = MessageDigest.getInstance("SHA-256")
+        .digest("--opt=value\n".getBytes(StandardCharsets.UTF_8));
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context,
+        mapped("tools/node", ActionInputHelper.fromPath("bin/node"),
+            "pkg/outer.params", outer, "pkg/flags", flag),
+        new SandboxInputs(Map.of(toolName, toolSource, outerName, outerSource,
+            flagName, flagSource), Map.of(flag, flagDigest), Map.of()),
+        metadata, root, tools(Map.of(toolName, tool(Kind.FILE, "bin/node", null))),
+        Set.of(flagName), List.of("@pkg/outer.params"), null).inputs()).isPresent();
+    verify(context).prefetchInputsAndWait();
+  }
+
+  @Test
+  public void validLocalClonePrivateInputsStillPrefetchOnce() throws Exception {
+    PathFragment toolName = PathFragment.create("tools/node");
+    ActionInput toolInput = ActionInputHelper.fromPath("bin/node");
+    Path toolSource = write("bin/node", "tool");
+    Path regularSource = source();
+    goodMetadata();
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context, mapped("tools/node", toolInput, "mapped/data", input),
+        inputs(Map.of(toolName, toolSource, destination, regularSource)), metadata, root,
+        tools(Map.of(toolName, tool(Kind.FILE, "bin/node", null))), Set.of(), List.of(), null)
+        .inputs()).isPresent();
+    verify(context).prefetchInputsAndWait();
   }
 
   @Test
@@ -468,6 +643,12 @@ public final class DarwinCloneWorkerMappedInputsTest {
     assertThat(result.requestFlagFiles().getVirtualInputDigests()).containsKey(flag);
     assertThat(result.regular().inputs().getFiles()).isEmpty();
     assertThat(result.expandedArguments()).containsExactly("--opt=value");
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+    assertThat(WorkerSpawnRunner.prefetchAndSplitClonePrivateInputs(
+        context, mapping, all, metadata, root, snapshot, Set.of(flagPath),
+        List.of("@pkg/flags"), null).inputs()).isPresent();
+    verify(context).prefetchInputsAndWait();
+
     write("pkg/flags", "--opt=changed\n");
     assertThat(result.expandedArguments()).containsExactly("--opt=value");
     assertThat(DarwinCloneWorkerMappedInputs.split(
@@ -629,6 +810,84 @@ public final class DarwinCloneWorkerMappedInputsTest {
     assertThat(DarwinCloneWorkerMappedInputs.split(
         mapping, all, metadata, execRoot, snapshot, Set.of(), List.of("@pkg/flags.params")))
         .isEmpty();
+  }
+
+  @Test
+  public void sharedWorkspaceAliasRechecksAfterMappedSelection() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    java.nio.file.Path tmp = java.nio.file.Path.of(TestUtils.tmpDir());
+    assumeTrue(Files.getFileStore(tmp).type().equalsIgnoreCase("apfs"));
+    Path parent = new UnixFileSystem(DigestHashFunction.SHA256, "")
+        .getPath(Files.createTempDirectory(tmp, "clone-workspace-group-").toString())
+        .resolveSymbolicLinks();
+    Path execRoot = parent.getRelative("execroot/_main");
+    execRoot.createDirectoryAndParents();
+    Path workspace = parent.getChild("workspace");
+    PathFragment firstName = PathFragment.create("sources/first.ts");
+    PathFragment secondName = PathFragment.create("sources/second.ts");
+    PathFragment directName = PathFragment.create("local/direct.ts");
+    Path first = workspace.getRelative(firstName);
+    Path second = workspace.getRelative(secondName);
+    first.getParentDirectory().createDirectoryAndParents();
+    Files.writeString(first.getPathFile().toPath(), "first");
+    Files.writeString(second.getPathFile().toPath(), "second");
+    Path alias = execRoot.getChild("sources");
+    alias.createSymbolicLink(workspace.getChild("sources").asFragment());
+    Path direct = execRoot.getRelative(directName);
+    direct.getParentDirectory().createDirectoryAndParents();
+    Files.writeString(direct.getPathFile().toPath(), "direct");
+    Path toolSource = execRoot.getRelative("bin/node");
+    toolSource.getParentDirectory().createDirectoryAndParents();
+    Files.writeString(toolSource.getPathFile().toPath(), "tool");
+    SourceArtifact firstInput = new SourceArtifact(
+        ArtifactRoot.asSourceRoot(Root.fromPath(workspace)), firstName, ArtifactOwner.NULL_OWNER);
+    SourceArtifact secondInput = new SourceArtifact(
+        ArtifactRoot.asSourceRoot(Root.fromPath(workspace)), secondName, ArtifactOwner.NULL_OWNER);
+    SourceArtifact directInput = new SourceArtifact(
+        ArtifactRoot.asSourceRoot(Root.fromPath(execRoot)), directName, ArtifactOwner.NULL_OWNER);
+    FileArtifactValue firstValue = mock(FileArtifactValue.class);
+    FileArtifactValue secondValue = mock(FileArtifactValue.class);
+    FileArtifactValue directValue = mock(FileArtifactValue.class);
+    when(firstValue.getType()).thenReturn(FileStateType.REGULAR_FILE);
+    when(secondValue.getType()).thenReturn(FileStateType.REGULAR_FILE);
+    when(directValue.getType()).thenReturn(FileStateType.REGULAR_FILE);
+    when(firstValue.getDigest()).thenReturn(first.getDigest());
+    when(secondValue.getDigest()).thenReturn(second.getDigest());
+    when(directValue.getDigest()).thenReturn(direct.getDigest());
+    when(metadata.getInputMetadataChecked(firstInput)).thenReturn(firstValue);
+    when(metadata.getInputMetadataChecked(secondInput)).thenReturn(secondValue);
+    when(metadata.getInputMetadataChecked(directInput)).thenReturn(directValue);
+    PathFragment toolPath = PathFragment.create("tools/node");
+    var mapping = mapped(toolPath.getPathString(), ActionInputHelper.fromPath("bin/node"),
+        firstName.getPathString(), firstInput, secondName.getPathString(), secondInput,
+        directName.getPathString(), directInput);
+    var all = inputs(Map.of(toolPath, toolSource, firstName, execRoot.getRelative(firstName),
+        secondName, execRoot.getRelative(secondName), directName, direct));
+    var snapshot = tools(Map.of(toolPath, tool(Kind.FILE, "bin/node", null)));
+    var split = DarwinCloneWorkerMappedInputs.split(
+        mapping, all, metadata, execRoot, snapshot, Set.of(), List.of()).orElseThrow();
+    assertThat(split.regular().inputs().getFiles()).containsExactly(
+        firstName, first, secondName, second, directName, direct);
+
+    Path outside = parent.getChild("outside");
+    outside.createDirectory();
+    AtomicInteger metadataReads = new AtomicInteger();
+    when(metadata.getInputMetadataChecked(firstInput)).thenAnswer(invocation -> {
+      if (metadataReads.incrementAndGet() == 2) {
+        alias.delete();
+        alias.createSymbolicLink(outside.asFragment());
+      }
+      return firstValue;
+    });
+    when(metadata.getInputMetadataChecked(secondInput)).thenAnswer(invocation -> {
+      if (metadataReads.incrementAndGet() == 2) {
+        alias.delete();
+        alias.createSymbolicLink(outside.asFragment());
+      }
+      return secondValue;
+    });
+    assertThat(DarwinCloneWorkerMappedInputs.split(
+        mapping, all, metadata, execRoot, snapshot, Set.of(), List.of())).isEmpty();
   }
 
   @Test

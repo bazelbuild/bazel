@@ -103,10 +103,13 @@ explicitly marked, singleplex protobuf workers and their marked preparation
 actions. It needs no additional host service or filesystem mount. Rule authors
 must declare the complete physical tool and input closure and provide a
 verified Node adapter or the restricted native SWC inline adapter. Both return
-one direct output of at most 1 MiB. Other actions retain their existing
-strategies and security properties: this does **not** make stock Node, SWC,
-TypeScript, or other workers compatible, and unmarked local actions are not
-confined. Persistent workers are not isolated from their own earlier requests.
+one direct output of at most 1 MiB; separately marked native SWC actions may
+return an exactly declared JS file and its source map, within the same combined
+limit. Other actions retain their existing strategies and security properties:
+this does **not** make stock Node, SWC, TypeScript, or other workers compatible,
+and unmarked local actions are not confined. The native SWC adapter requires a
+worker-capable SWC binary; existing CLI-only SWC releases cannot use it.
+Persistent workers are not isolated from their own earlier requests.
 Adding a marker to an arbitrary worker does not enable this route.
 
 Marked actions fail closed if this opt-in is off or their selected strategies

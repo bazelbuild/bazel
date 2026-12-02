@@ -278,6 +278,94 @@ public final class DarwinCloneWorkerIncrementalInputsTest {
   }
 
   @Test
+  public void largeWorkspaceStageChecksAllParallelClonesAndCleansUpOnBadDigest()
+      throws Exception {
+    Path workspace = host.getParentDirectory().getChild("workspace");
+    workspace.createDirectory();
+    workspace.getChild("sources").createDirectory();
+    Files.createSymbolicLink(
+        host.getChild("sources").getPathFile().toPath(),
+        workspace.getChild("sources").getPathFile().toPath());
+    var group = DarwinCloneWorkerInputs.WorkspaceSource.CaptureGroup.capture(
+        host, workspace, PathFragment.create("sources/input_0.ts"));
+    var files = ImmutableMap.<PathFragment, Path>builderWithExpectedSize(1024);
+    var proofs = ImmutableMap.<PathFragment, WorkspaceSource>builderWithExpectedSize(1024);
+    var digests = ImmutableMap.<PathFragment, byte[]>builderWithExpectedSize(1024);
+    for (int i = 0; i < 1024; i++) {
+      PathFragment sourceName = PathFragment.create("sources/input_" + i + ".ts");
+      PathFragment destination = PathFragment.create("mapped/input_" + i + ".ts");
+      Path source = workspace.getRelative(sourceName);
+      write(source, "value-" + i);
+      files.put(destination, source);
+      proofs.put(destination, group.captureSource(sourceName, source));
+      digests.put(destination, sha256("value-" + i));
+    }
+    SandboxInputs inputs = files(files.buildOrThrow());
+    ImmutableMap<PathFragment, WorkspaceSource> workspaceSources = proofs.buildOrThrow();
+    ImmutableMap<PathFragment, byte[]> expected = digests.buildOrThrow();
+    PreparedStage stage = DarwinCloneWorkerIncrementalInputs.stageFullWithTrustedDigests(
+        true, base, worker, host, inputs, expected, workspaceSources);
+    assertThat(read(stage.stagedInputs().getRelative("mapped/input_0.ts"))).isEqualTo("value-0");
+    assertThat(read(stage.stagedInputs().getRelative("mapped/input_1023.ts")))
+        .isEqualTo("value-1023");
+    DarwinCloneWorkerInputSwap.disposeOldInputs(base, stage.stagedInputs());
+
+    Path extraLink = workspace.getRelative("sources/extra-hardlink.ts");
+    Files.createLink(
+        extraLink.getPathFile().toPath(),
+        workspace.getRelative("sources/input_0.ts").getPathFile().toPath());
+    assertThrows(IOException.class, () ->
+        DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+            base, worker, host, inputs, workspaceSources));
+    assertThat(base.getDirectoryEntries()).containsExactly(worker);
+    extraLink.delete();
+
+    var wrong = ImmutableMap.<PathFragment, byte[]>builderWithExpectedSize(1024);
+    for (var item : expected.entrySet()) {
+      wrong.put(item.getKey(), item.getKey().equals(PathFragment.create("mapped/input_0.ts"))
+          ? sha256("incorrect") : item.getValue());
+    }
+    assertThrows(IOException.class, () ->
+        DarwinCloneWorkerIncrementalInputs.stageFullWithTrustedDigests(
+            true, base, worker, host, inputs, wrong.buildOrThrow(), workspaceSources));
+    assertThat(base.getDirectoryEntries()).containsExactly(worker);
+  }
+
+  @Test
+  public void sharedWorkspaceAliasRejectsNestedLinksAndRechecksAlias() throws Exception {
+    Path workspace = host.getParentDirectory().getChild("workspace");
+    workspace.createDirectory();
+    PathFragment firstName = PathFragment.create("sources/first.ts");
+    PathFragment secondName = PathFragment.create("sources/nested/second.ts");
+    Path first = workspace.getRelative(firstName);
+    Path second = workspace.getRelative(secondName);
+    write(first, "first");
+    write(second, "second");
+    Path alias = host.getChild("sources");
+    Files.createSymbolicLink(
+        alias.getPathFile().toPath(), workspace.getChild("sources").getPathFile().toPath());
+
+    var group = DarwinCloneWorkerInputs.WorkspaceSource.CaptureGroup.capture(
+        host, workspace, firstName);
+    WorkspaceSource firstProof = group.captureSource(firstName, first);
+    WorkspaceSource secondProof = group.captureSource(secondName, second);
+    assertThat(firstProof.aliasIno()).isEqualTo(secondProof.aliasIno());
+    group.verify();
+
+    Path nested = workspace.getRelative("sources/nested");
+    second.delete();
+    nested.delete();
+    Path outside = host.getParentDirectory().getChild("outside");
+    write(outside.getChild("second.ts"), "host-only");
+    Files.createSymbolicLink(nested.getPathFile().toPath(), outside.getPathFile().toPath());
+    assertThrows(IOException.class, () -> group.captureSource(secondName, second));
+
+    alias.delete();
+    Files.createSymbolicLink(alias.getPathFile().toPath(), outside.getPathFile().toPath());
+    assertThrows(IOException.class, group::verify);
+  }
+
+  @Test
   public void workspaceSourceCannotCloneFromWorkerBase() throws Exception {
     PathFragment name = PathFragment.create("sources/entry.ts");
     Path source = worker.getRelative(name);

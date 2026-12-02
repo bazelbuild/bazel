@@ -160,6 +160,7 @@ java_library(
         "AbstractContainerizingSandboxedSpawn.java",
         "ContainedCopyingSandboxedSpawn.java",
         "CopyingSandboxedSpawn.java",
+        "DarwinCloneExecutableCache.java",
         "DarwinCloneWorkerInlineOutputs.java",
         "DarwinCloneWorkerInputSwap.java",
         "DarwinCloneWorkerIncrementalInputs.java",

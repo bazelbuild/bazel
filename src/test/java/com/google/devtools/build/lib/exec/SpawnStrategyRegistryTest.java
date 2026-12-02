@@ -848,6 +848,25 @@ public class SpawnStrategyRegistryTest {
   }
 
   @Test
+  public void validStagingMarkerWithoutCloneGuardCannotFallBackToLocal() throws Exception {
+    NoopAbstractStrategy local = new NoopAbstractStrategy("local");
+    NoopStrategy darwin = new NoopStrategy("darwin");
+    SpawnStrategyRegistry registry =
+        SpawnStrategyRegistry.builder()
+            .registerStrategy(local, "local")
+            .registerStrategy(darwin, "darwin-sandbox")
+            .setDefaultStrategies(ImmutableList.of("local", "darwin-sandbox"))
+            .setRemoteLocalFallbackStrategyIdentifier("local")
+            .build();
+    Spawn marked =
+        createSpawnWithExecutionInfo(
+            ImmutableMap.of("requires-darwin-clone-private-staging", "1"), "SWCCompile", "");
+
+    assertThat(registry.getStrategies(marked, null)).isEmpty();
+    assertThat(registry.getRemoteLocalFallbackStrategy(marked)).isNull();
+  }
+
+  @Test
   public void malformedBootstrapMarkersAreRejectedEvenWhenOptInIsOff() throws Exception {
     NoopAbstractStrategy local = new NoopAbstractStrategy("local");
     SpawnStrategyRegistry unguarded =

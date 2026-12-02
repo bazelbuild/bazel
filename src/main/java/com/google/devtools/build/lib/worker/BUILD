@@ -99,7 +99,9 @@ java_library(
         "//src/main/protobuf:worker_protocol_java_proto",
         "//third_party/java/flogger",
         "//third_party/java/guava:collect",
+        "//third_party/java/guava:hash",
         "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -341,6 +343,7 @@ java_library(
         "WorkerPoolImpl.java",
     ],
     deps = [
+        ":darwin_clone_singleplex_worker",
         ":worker",
         ":worker_factory",
         ":worker_key",

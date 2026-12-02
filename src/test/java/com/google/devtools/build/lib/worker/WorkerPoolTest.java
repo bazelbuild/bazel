@@ -19,9 +19,11 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -117,6 +119,75 @@ public class WorkerPoolTest {
     assertThat(worker1.getWorkerId()).isEqualTo(1);
     assertThat(worker2.getWorkerId()).isEqualTo(2);
     verify(factoryMock, times(2)).create(workerKey);
+  }
+
+  @Test
+  public void clonePrivatePoolDefaultsToOneInstanceUnlessExplicitlyConfigured() {
+    WorkerKey privateKey = clonePrivateKey(0);
+    WorkerKey ordinaryKey = createWorkerKey(fileSystem, "mnem", false);
+    WorkerPoolImpl defaults =
+        new WorkerPoolImpl(
+            factoryMock, new WorkerPoolConfig(ImmutableList.of(), ImmutableList.of()));
+    assertThat(defaults.getMaxTotalPerKey(privateKey)).isEqualTo(1);
+    assertThat(defaults.getMaxTotalPerKey(ordinaryKey)).isEqualTo(4);
+    assertThat(workerPool.getMaxTotalPerKey(privateKey)).isEqualTo(2);
+    WorkerPoolImpl explicitAuto =
+        new WorkerPoolImpl(
+            factoryMock,
+            new WorkerPoolConfig(
+                ImmutableList.of(Maps.immutableEntry("mnem", (Integer) null)),
+                ImmutableList.of()));
+    assertThat(explicitAuto.getMaxTotalPerKey(privateKey)).isEqualTo(4);
+  }
+
+  @Test
+  public void nativeClonePrivateSwcDefaultsToTwoButExplicitLimitWins() {
+    WorkerKey nativeSwc = mock(WorkerKey.class);
+    when(nativeSwc.isClonePrivate()).thenReturn(true);
+    when(nativeSwc.getMnemonic()).thenReturn("SWCCompile");
+    when(nativeSwc.getArgs()).thenReturn(ImmutableList.of(
+        "external/swc/swcx-worker", "--clone-private-inline", "--persistent_worker"));
+    WorkerPoolImpl defaults = new WorkerPoolImpl(
+        factoryMock, new WorkerPoolConfig(ImmutableList.of(), ImmutableList.of()));
+    assertThat(defaults.getMaxTotalPerKey(nativeSwc)).isEqualTo(2);
+
+    WorkerPoolImpl explicit = new WorkerPoolImpl(
+        factoryMock, new WorkerPoolConfig(
+            ImmutableList.of(Maps.immutableEntry("SWCCompile", 1)), ImmutableList.of()));
+    assertThat(explicit.getMaxTotalPerKey(nativeSwc)).isEqualTo(1);
+
+    WorkerKey otherClonePrivate = mock(WorkerKey.class);
+    when(otherClonePrivate.isClonePrivate()).thenReturn(true);
+    when(otherClonePrivate.getMnemonic()).thenReturn("SWCCompile");
+    when(otherClonePrivate.getArgs()).thenReturn(ImmutableList.of("tools/node", "--persistent_worker"));
+    assertThat(defaults.getMaxTotalPerKey(otherClonePrivate)).isEqualTo(1);
+  }
+
+  @Test
+  public void clonePrivateDefaultQueuesAndReusesOneWorker() throws Exception {
+    WorkerKey key = clonePrivateKey(0);
+    WorkerPoolImpl defaults =
+        new WorkerPoolImpl(
+            factoryMock, new WorkerPoolConfig(ImmutableList.of(), ImmutableList.of()));
+    Worker first = defaults.borrowWorker(key);
+    TestThread next =
+        new TestThread(
+            () -> {
+              Worker reused = defaults.borrowWorker(key);
+              assertThat(reused).isSameInstanceAs(first);
+              defaults.returnWorker(key, reused);
+            });
+    next.start();
+    try {
+      waitUntilWaiting(next);
+      defaults.returnWorker(key, first);
+      next.joinAndAssertState(5000);
+      assertThat(defaults.getNumActive(key)).isEqualTo(0);
+      verify(factoryMock, times(1)).create(key);
+    } finally {
+      next.interrupt();
+      defaults.close();
+    }
   }
 
   @Test

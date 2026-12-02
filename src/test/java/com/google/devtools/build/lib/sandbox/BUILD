@@ -274,6 +274,22 @@ java_test(
 )
 
 java_test(
+    name = "DarwinCloneExecutableCacheTest",
+    size = "small",
+    srcs = ["DarwinCloneExecutableCacheTest.java"],
+    test_class = "com.google.devtools.build.lib.sandbox.DarwinCloneExecutableCacheTest",
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/sandbox:sandboxed_spawns",
+        "//src/main/java/com/google/devtools/build/lib/unix:unix_file_system",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/test/java/com/google/devtools/build/lib/testutil:TestUtils",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "DarwinCloneWorkerInputsTest",
     size = "small",
     srcs = ["DarwinCloneWorkerInputsTest.java"],
@@ -406,6 +422,26 @@ java_test(
     size = "small",
     srcs = ["DarwinCloneWorkerInlineOutputsTest.java"],
     test_class = "com.google.devtools.build.lib.sandbox.DarwinCloneWorkerInlineOutputsTest",
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/sandbox:sandbox_helpers",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:sandboxed_spawns",
+        "//src/main/java/com/google/devtools/build/lib/unix:native_posix_files",
+        "//src/main/java/com/google/devtools/build/lib/unix:unix_file_system",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/test/java/com/google/devtools/build/lib/testutil:TestUtils",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
+    name = "DarwinCloneWorkerInlinePairTest",
+    size = "small",
+    srcs = ["DarwinCloneWorkerInlinePairTest.java"],
+    test_class = "com.google.devtools.build.lib.sandbox.DarwinCloneWorkerInlinePairTest",
     deps = [
         "//src/main/java/com/google/devtools/build/lib/sandbox:sandbox_helpers",
         "//src/main/java/com/google/devtools/build/lib/sandbox:sandboxed_spawns",

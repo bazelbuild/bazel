@@ -123,6 +123,7 @@ import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.OutputService.ActionFileSystemType;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.XattrProvider;
@@ -620,9 +621,21 @@ public final class SkyframeActionExecutor {
   }
 
   static boolean isDarwinClonePrivateWorkerAction(Action action) {
-    // Staging spawns and opted-in workers both depend on the private-worker execution mode.
+    // Only opted-in actions depend on the clone-private execution mode.
     return action.getExecutionInfo().containsKey("supports-darwin-clone-private-worker-bootstrap")
-        || action.getExecutionInfo().containsKey("requires-darwin-clone-private-staging");
+        || action.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable")
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime");
+  }
+
+  private static boolean validCachedRuntimePath(String runtime) {
+    if (runtime == null || runtime.isEmpty() || !PathFragment.isNormalized(runtime)) {
+      return false;
+    }
+    PathFragment path = PathFragment.create(runtime);
+    return !path.isAbsolute()
+        && !path.containsUplevelReferences()
+        && path.getPathString().equals(runtime);
   }
 
   private String actionExecutionSalt(Action action) {
@@ -631,6 +644,10 @@ public final class SkyframeActionExecutor {
 
   static String actionExecutionSalt(Action action, String globalSalt, String clonePrivateSalt) {
     String invalidMarker = null;
+    String runtime = action.getExecutionInfo().get("supports-darwin-clone-cached-runtime");
+    boolean conflictingCacheMarkers =
+        action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
+            && action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable");
     if (action.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
         && !"1".equals(action.getExecutionInfo().get("requires-darwin-clone-private-staging"))) {
       invalidMarker = "requires-darwin-clone-private-staging";
@@ -638,16 +655,26 @@ public final class SkyframeActionExecutor {
         && !"1".equals(
             action.getExecutionInfo().get("supports-darwin-clone-private-worker-bootstrap"))) {
       invalidMarker = "supports-darwin-clone-private-worker-bootstrap";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable")
+        && !"1".equals(
+            action.getExecutionInfo().get("supports-darwin-clone-cached-executable"))) {
+      invalidMarker = "supports-darwin-clone-cached-executable";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
+        && (!validCachedRuntimePath(runtime) || conflictingCacheMarkers)) {
+      invalidMarker = "supports-darwin-clone-cached-runtime";
     }
     if (invalidMarker != null) {
       String value = action.getExecutionInfo().get(invalidMarker);
-      return new Fingerprint()
+      Fingerprint fingerprint = new Fingerprint()
           .addString("Bazel invalid Darwin clone-private action cache v2")
           .addString(clonePrivateSalt)
           .addString(invalidMarker)
           .addBoolean(value != null)
-          .addString(value == null ? "" : value)
-          .hexDigestAndReset();
+          .addString(value == null ? "" : value);
+      if (conflictingCacheMarkers) {
+        fingerprint.addString("conflicting cached executable/runtime markers");
+      }
+      return fingerprint.hexDigestAndReset();
     }
     return isDarwinClonePrivateWorkerAction(action) ? clonePrivateSalt : globalSalt;
   }

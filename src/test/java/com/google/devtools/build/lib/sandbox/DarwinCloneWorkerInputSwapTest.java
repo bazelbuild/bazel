@@ -26,9 +26,13 @@ import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.file.Files;
+import java.time.Instant;
+import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -88,6 +92,77 @@ public final class DarwinCloneWorkerInputSwapTest {
       assertThat(read(active.getChild("input.txt"))).isEqualTo("new");
       assertThat(new String(retained.readAllBytes(), UTF_8)).isEqualTo("old");
     }
+  }
+
+  @Test(timeout = 30000)
+  public void survivingChildCannotMutatePublishedInputThroughOldFd() throws Exception {
+    Path oldInput = active.getChild("input.txt");
+    Path ready = base.getChild("child-ready");
+    Path release = base.getChild("child-release");
+    Path observed = base.getChild("child-observed");
+    write(oldInput, "old\n");
+    write(stage.getChild("input.txt"), "new\n");
+
+    // The shell exits while its background child keeps a writable pre-swap input fd.
+    String childScript =
+        "exec 3<> \"$1\"; printf ready > \"$2\"; "
+            + "i=0; while test \"$i\" -lt 500; do "
+            + "if test -e \"$3\"; then "
+            + "IFS= read -r value <&3; printf 'poison\\n' >&3; "
+            + "printf '%s\\n' \"$value\" > \"$4\"; exit 0; "
+            + "fi; i=$((i + 1)); /bin/sleep 0.02; done; exit 1";
+    Process wrapper =
+        new ProcessBuilder(
+                "/bin/sh", "-c", "/bin/sh -c \"$5\" sh \"$1\" \"$2\" \"$3\" \"$4\" & echo $!",
+                "sh", oldInput.getPathString(), ready.getPathString(),
+                release.getPathString(), observed.getPathString(), childScript)
+            .start();
+    ProcessHandle child = null;
+    Instant childStart = null;
+    try {
+      long pid;
+      try (BufferedReader output =
+          new BufferedReader(new InputStreamReader(wrapper.getInputStream(), UTF_8))) {
+        pid = Long.parseLong(output.readLine());
+      }
+      assertThat(wrapper.waitFor(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(wrapper.exitValue()).isEqualTo(0);
+      child = ProcessHandle.of(pid).orElseThrow();
+      childStart = child.info().startInstant().orElse(null);
+      waitForFile(ready);
+      assertThat(child.isAlive()).isTrue();
+
+      DarwinCloneWorkerInputSwap.publish(base, worker, stage);
+      DarwinCloneWorkerInputSwap.disposeOldInputs(base, stage);
+      assertThat(stage.exists(Symlinks.NOFOLLOW)).isFalse();
+      assertThat(read(active.getChild("input.txt"))).isEqualTo("new\n");
+      write(release, "go");
+      waitForFile(observed);
+      child.onExit().get(5, TimeUnit.SECONDS);
+      assertThat(read(observed)).isEqualTo("old\n");
+      assertThat(read(active.getChild("input.txt"))).isEqualTo("new\n");
+    } finally {
+      write(release, "go");
+      if (child != null) {
+        if (child.isAlive() && childStart != null
+            && childStart.equals(child.info().startInstant().orElse(null))) {
+          child.destroyForcibly();
+        }
+        // If macOS omits startInstant, wait for the bounded child script instead of risking a
+        // signal to an unrelated process after PID reuse.
+        child.onExit().get(15, TimeUnit.SECONDS);
+      }
+      wrapper.destroyForcibly();
+      wrapper.waitFor(5, TimeUnit.SECONDS);
+    }
+  }
+
+  private static void waitForFile(Path file) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (!file.exists(Symlinks.NOFOLLOW) && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertThat(file.exists(Symlinks.NOFOLLOW)).isTrue();
   }
 
   @Test

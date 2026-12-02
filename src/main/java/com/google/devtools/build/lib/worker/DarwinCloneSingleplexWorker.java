@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.worker;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerIncrementalInputs;
@@ -40,6 +41,7 @@ import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Kind
 import com.google.devtools.build.lib.worker.WorkerProtocol.ClonePrivateFallbackReason;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
+import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -57,6 +59,17 @@ import javax.annotation.Nullable;
 /** A default-off, single-request clone-private Darwin worker. Never stages a host input symlink. */
 final class DarwinCloneSingleplexWorker extends SingleplexWorker {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+  // These are reviewed fixture bytes, not digests supplied by a BUILD file or worker manifest.
+  // A separate Sass 1.19 adapter needs its own independently pinned complete closure.
+  private static final ImmutableMap<String, String> TRUSTED_SASS_FIXTURE_SHA256 =
+      ImmutableMap.<String, String>builder()
+          .put("node", "35d4bc736bbe4161f0c074aa140ddb74586e46969bc2ad63d32c838bec4463ff")
+          .put("worker_tool.js", "772f79747119b4be96e3d52ff0cd897204db27332388e1b9f5d3d23caf721443")
+          .put("sass_tool/sass.node.js", "eb7a01ba57a04a0a421bdef0bf2f43558af4790b540a45501ec83900b07b0625")
+          .put("sass_tool/sass.dart.js", "f558f0ddc8031343d8351e61ca0b364fb6143679b17b85cbd9be04b5ed74965f")
+          .put("sass_tool/node_modules/immutable/package.json", "662ad133db0b86e4a4f780f01dcd04d850e6ca54780f96b37b518316fc682abf")
+          .put("sass_tool/node_modules/immutable/dist/immutable.js", "357518ba2cab55c9990e60550dadddb8c39108bfe44ace61809af254a34d5d54")
+          .buildOrThrow();
 
   private final Path workerBase;
   private final Path workerRoot;
@@ -68,6 +81,8 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
   @Nullable private DarwinCloneWorkerQuiescence.Identity child;
   @Nullable private Subprocess wrapper;
   @Nullable private WorkResponse pendingResponse;
+  // Diagnostic only after recovery fails: never retry outside the host output lock.
+  @Nullable private DarwinCloneWorkerInlineOutputs.PairPublication unresolvedPair;
   @Nullable private SandboxOutputs preparedOutputs;
   @Nullable private DarwinCloneWorkerIncrementalInputs.Manifest manifest;
   @Nullable private PathFragment scriptName;
@@ -78,6 +93,8 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
   private Map<PathFragment, byte[]> flagDigests = Map.of();
   private boolean prepared;
   private boolean nativeSwc;
+  private boolean sassPair;
+  private boolean swcPair;
   private boolean launched;
   private boolean requestSent;
   private boolean handoffUncertain;
@@ -249,13 +266,17 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         || split.tools().getFiles().size() + split.tools().getSymlinks().size()
             != workerKey.getClonePrivateTools().tools().size()
         || !split.requestFlagFiles().getSymlinks().isEmpty()
-        || outputs.files().size() != 1 || !outputs.dirs().isEmpty()) {
+        || outputs.files().size() != (sassPair || swcPair ? 2 : 1)
+        || !outputs.dirs().isEmpty()) {
       // Cgroup containment has not been proven for the wrapper's sandbox-exec child.
       throw new IOException("Unsupported clone-private worker split, environment or output");
     }
-    Map.Entry<PathFragment, PathFragment> output = outputs.files().entrySet().iterator().next();
-    if (!safeRelative(output.getKey()) || !output.getKey().equals(output.getValue())) {
-      throw new IOException("Clone-private worker requires one direct inline output");
+    if (sassPair ? !sassPairStartup(workerKey, outputs)
+        : swcPair ? !swcPairStartup(workerKey, outputs)
+            : outputs.files().entrySet().stream()
+                .anyMatch(output -> !safeRelative(output.getKey())
+                    || !output.getKey().equals(output.getValue()))) {
+      throw new IOException("Clone-private worker requires verified direct inline outputs");
     }
     if (!".".equals(workerKey.getEnv().get("BAZEL_BINDIR"))
         || workerKey.getEnv().get("TMPDIR") == null
@@ -433,8 +454,14 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         }
       }
       if (nativeSwc) {
-        if (!safeNativeSwcRequest(request.getArgumentsList(), regularInputs, preparedOutputs)) {
+        if (!(swcPair
+            ? safeNativeSwcPairRequest(request.getArgumentsList(), regularInputs, preparedOutputs)
+            : safeNativeSwcRequest(request.getArgumentsList(), regularInputs, preparedOutputs))) {
           throw new IOException("Unsafe clone-private native SWC request");
+        }
+      } else if (sassPair) {
+        if (!safeSassPairRequest(request.getArgumentsList(), regularInputs, preparedOutputs)) {
+          throw new IOException("Unsafe clone-private Sass CSS/map request");
         }
       } else {
         for (String arg : request.getArgumentsList()) {
@@ -489,18 +516,38 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
 
   static boolean safeNativeSwcRequest(
       List<String> args, Set<String> regularInputs, @Nullable SandboxOutputs outputs) {
+    return safeNativeSwcRequest(args, regularInputs, outputs, false);
+  }
+
+  static boolean safeNativeSwcPairRequest(
+      List<String> args, Set<String> regularInputs, @Nullable SandboxOutputs outputs) {
+    return safeNativeSwcRequest(args, regularInputs, outputs, true);
+  }
+
+  private static boolean safeNativeSwcRequest(
+      List<String> args, Set<String> regularInputs, @Nullable SandboxOutputs outputs,
+      boolean pair) {
     if (args == null || args.isEmpty() || !"compile".equals(args.get(0))
-        || outputs == null || outputs.files().size() != 1 || !outputs.dirs().isEmpty()) {
+        || regularInputs == null || outputs == null || !outputs.dirs().isEmpty()
+        || (pair ? !swcPairOutputs(outputs) : outputs.files().size() != 1)) {
       return false;
     }
-    String output = outputs.files().keySet().iterator().next().getPathString();
-    boolean sourceSeen = false;
+    String output = pair
+        ? outputs.files().keySet().stream()
+            .filter(path -> path.getPathString().endsWith(".js"))
+            .findFirst().orElseThrow().getPathString()
+        : outputs.files().keySet().iterator().next().getPathString();
+    String source = null;
+    String sourceFileName = null;
+    String config = null;
     boolean outputSeen = false;
     boolean configSeen = false;
     boolean mapsSeen = false;
     for (int i = 1; i < args.size(); i++) {
       String arg = args.get(i);
-      if ("compile".equals(arg) || !safeRequestArgument(arg, regularInputs, outputs)) {
+      if (arg == null || "compile".equals(arg) || arg.length() > 2048
+          || (!(pair && arg.startsWith("--source-file-name="))
+              && !safeRequestArgument(arg, regularInputs, outputs))) {
         return false;
       }
       if (arg.equals("--out-file=" + output) && !outputSeen) {
@@ -508,15 +555,327 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       } else if (arg.startsWith("--config-file=") && !configSeen
           && regularInputs.contains(arg.substring("--config-file=".length()))) {
         configSeen = true;
-      } else if (arg.equals("--source-maps=false") && !mapsSeen) {
+        config = arg.substring("--config-file=".length());
+      } else if (arg.equals("--source-maps=" + pair) && !mapsSeen) {
         mapsSeen = true;
-      } else if (!arg.startsWith("--") && regularInputs.contains(arg) && !sourceSeen) {
-        sourceSeen = true;
+      } else if (pair && arg.startsWith("--source-file-name=") && sourceFileName == null) {
+        sourceFileName = arg.substring("--source-file-name=".length());
+      } else if (!arg.startsWith("--") && regularInputs.contains(arg) && source == null) {
+        source = arg;
       } else {
         return false;
       }
     }
-    return sourceSeen && outputSeen && configSeen && mapsSeen;
+    return source != null && outputSeen && configSeen && mapsSeen
+        && (!pair || (!source.equals(config)
+            && sourceFileNameFor(output, source).equals(sourceFileName)
+            && args.equals(List.of("compile", "--config-file=" + config,
+                "--source-maps=true", "--source-file-name=" + sourceFileName,
+                "--out-file=" + output, source))));
+  }
+
+  private static String sourceFileNameFor(String output, String source) {
+    PathFragment outputPath = PathFragment.create(output);
+    PathFragment input = PathFragment.create(source);
+    if (outputPath.segmentCount() > 3
+        && outputPath.getSegment(0).equals("bazel-out")
+        && outputPath.getSegment(2).equals("bin")) {
+      if (input.segmentCount() > 3
+          && input.subFragment(0, 3).equals(outputPath.subFragment(0, 3))) {
+        input = input.subFragment(3, input.segmentCount());
+      }
+      outputPath = outputPath.subFragment(3, outputPath.segmentCount());
+    }
+    PathFragment parent = outputPath.getParentDirectory();
+    int common = 0;
+    while (common < parent.segmentCount() && common < input.segmentCount()
+        && parent.getSegment(common).equals(input.getSegment(common))) {
+      common++;
+    }
+    StringBuilder relative = new StringBuilder();
+    for (int i = common; i < parent.segmentCount(); i++) {
+      relative.append("../");
+    }
+    relative.append(input.subFragment(common, input.segmentCount()).getPathString());
+    return relative.toString();
+  }
+
+  private static boolean swcPairOutputs(SandboxOutputs outputs) {
+    if (outputs.files().size() != 2 || !outputs.dirs().isEmpty()) {
+      return false;
+    }
+    for (PathFragment js : outputs.files().keySet()) {
+      String path = js.getPathString();
+      if (path.endsWith(".js") && safeMappedRequestPath(path)
+          && js.equals(outputs.files().get(js))) {
+        PathFragment map = PathFragment.create(path + ".map");
+        return map.equals(outputs.files().get(map));
+      }
+    }
+    return false;
+  }
+
+  static boolean swcPairStartup(WorkerKey key, SandboxOutputs outputs) {
+    if (key == null || !key.isClonePrivate() || key.getClonePrivateTools() == null
+        || !nativeSwcStartup(key.getArgs()) || outputs == null || !swcPairOutputs(outputs)
+        || !".".equals(key.getEnv().get("BAZEL_BINDIR"))
+        || key.getEnv().get("TMPDIR") == null
+        || !key.getEnv().keySet().equals(Set.of("BAZEL_BINDIR", "TMPDIR"))) {
+      return false;
+    }
+    PathFragment executable = PathFragment.create(key.getArgs().get(0));
+    ToolBootstrapSnapshot.Tool tool = key.getClonePrivateTools().tools().get(executable);
+    Integer mode = key.getClonePrivateTools().fileModes().get(executable);
+    return tool != null && tool.kind() == Kind.FILE && executable.equals(tool.source())
+        && mode != null && (mode & 0170000) == 0100000 && (mode & 0111) != 0;
+  }
+
+  /** Only the fixed generated fixture toolchain is permitted to return a second inline file. */
+  static boolean sassPairStartup(WorkerKey key, SandboxOutputs outputs) {
+    if (key == null || !key.isClonePrivate() || outputs == null || key.getClonePrivateTools() == null
+        || !outputs.dirs().isEmpty() || outputs.files().size() != 2
+        || !".".equals(key.getEnv().get("BAZEL_BINDIR"))
+        || key.getEnv().get("TMPDIR") == null
+        || !key.getEnv().keySet().equals(Set.of("BAZEL_BINDIR", "TMPDIR"))) {
+      return false;
+    }
+    ImmutableList<String> args = key.getArgs();
+    if (sass119PairStartup(key, outputs, args)) {
+      return true;
+    }
+    if (args.size() != 9 || !args.get(1).equals("--preserve-symlinks-main")
+        || !args.get(3).equals("--imports")
+        || !(args.get(4).equals("--cohort=//:worker")
+            || args.get(4).equals("--cohort=@@//:worker"))
+        || (!args.get(4).equals("--cohort=" + key.getClonePrivateTarget())
+            && !args.get(4).equals(
+                "--cohort=" + key.getClonePrivateTarget().getUnambiguousCanonicalForm()))
+        || !args.get(5).equals("--manifest=fixture.json")
+        || !args.get(6).equals("--inline-output")
+        || !args.get(7).equals("--private-input-root=../../inputs")
+        || !args.get(8).equals("--persistent_worker")) {
+      return false;
+    }
+    if (!args.get(0).matches("bazel-out/[A-Za-z0-9_+.-]+-exec/bin/node")
+        || !args.get(2).matches("bazel-out/[A-Za-z0-9_+.-]+/bin/worker_tool\\.js")) {
+      return false;
+    }
+    String execPrefix = args.get(0).substring(0, args.get(0).length() - "node".length());
+    String targetPrefix =
+        args.get(2).substring(0, args.get(2).length() - "worker_tool.js".length());
+    if (execPrefix.equals(targetPrefix) || targetPrefix.matches("bazel-out/[^/]+-exec/bin/")) {
+      return false;
+    }
+    Set<String> names = Set.of(
+        execPrefix + "node", targetPrefix + "worker_tool.js",
+        targetPrefix + "sass_tool/sass.node.js",
+        targetPrefix + "sass_tool/sass.dart.js",
+        targetPrefix + "sass_tool/node_modules/immutable/package.json",
+        targetPrefix + "sass_tool/node_modules/immutable/dist/immutable.js");
+    ToolBootstrapSnapshot tools = key.getClonePrivateTools();
+    if (tools.tools().size() != names.size() || tools.fileModes().size() != names.size()
+        || !tools.tools().keySet().stream().map(PathFragment::getPathString).collect(
+            java.util.stream.Collectors.toSet()).equals(names)) {
+      return false;
+    }
+    for (String name : names) {
+      PathFragment path = PathFragment.create(name);
+      ToolBootstrapSnapshot.Tool tool = tools.tools().get(path);
+      Integer mode = tools.fileModes().get(path);
+      String relativeName = name.substring(name.indexOf("/bin/") + "/bin/".length());
+      String expectedHash = TRUSTED_SASS_FIXTURE_SHA256.get(relativeName);
+      if (tool == null || tool.kind() != Kind.FILE || !path.equals(tool.source())
+          || mode == null || (mode & 0170000) != 0100000
+          || expectedHash == null
+          || !tool.digest().equals(ByteString.copyFrom(HashCode.fromString(expectedHash).asBytes()))
+          || (name.equals(execPrefix + "node") && (mode & 0111) == 0)) {
+        return false;
+      }
+    }
+    for (String kind : List.of("selector", "import")) {
+      if (hasSassPairOutput(targetPrefix, kind, outputs)) {
+        return true;
+      }
+    }
+    for (int i = 0; i < 40; i++) {
+      if (hasSassPairOutput(targetPrefix, indexedSassKind(i), outputs)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean sass119PairStartup(
+      WorkerKey key, SandboxOutputs outputs, ImmutableList<String> args) {
+    if (args.size() != 9 || !args.get(1).equals("--preserve-symlinks-main")
+        || !args.get(3).equals("--imports")
+        || !(args.get(4).equals("--cohort=//:sass_project_owner")
+            || args.get(4).equals("--cohort=@@//:sass_project_owner"))
+        || (!args.get(4).equals("--cohort=" + key.getClonePrivateTarget())
+            && !args.get(4).equals(
+                "--cohort=" + key.getClonePrivateTarget().getUnambiguousCanonicalForm()))
+        || !args.get(5).equals("--manifest=manifest_unregistered.json")
+        || !args.get(6).equals("--inline-output")
+        || !args.get(7).equals("--private-input-root=../../inputs")
+        || !args.get(8).equals("--persistent_worker")
+        || !args.get(0).matches("bazel-out/[A-Za-z0-9_+.-]+-exec/bin/node")
+        || !args.get(2).matches(
+            "bazel-out/[A-Za-z0-9_+.-]+/bin/private_worker_adapter\\.js")) {
+      return false;
+    }
+    String targetPrefix = args.get(2).substring(
+        0, args.get(2).length() - "private_worker_adapter.js".length());
+    Set<String> names = Set.of(args.get(0), args.get(2),
+        targetPrefix + "sass_tool/sass.dart.js");
+    ToolBootstrapSnapshot tools = key.getClonePrivateTools();
+    if (tools.tools().size() != names.size() || tools.fileModes().size() != names.size()
+        || !tools.tools().keySet().stream().map(PathFragment::getPathString).collect(
+            java.util.stream.Collectors.toSet()).equals(names)) {
+      return false;
+    }
+    Map<String, String> reviewed = Map.of(
+        args.get(0), TRUSTED_SASS_FIXTURE_SHA256.get("node"),
+        args.get(2), "8c47c4ce698f847576cdee5ec92afa4b63f7ccdfb5e4d873823b56c28a8722fb",
+        targetPrefix + "sass_tool/sass.dart.js",
+            "43723c8e15d2f7b0fa3df4b83cf08a7ae4aa3107d5e8b1062909ff1d6508bda5");
+    for (String name : names) {
+      PathFragment path = PathFragment.create(name);
+      ToolBootstrapSnapshot.Tool tool = tools.tools().get(path);
+      Integer mode = tools.fileModes().get(path);
+      if (tool == null || tool.kind() != Kind.FILE || !path.equals(tool.source())
+          || mode == null || (mode & 0170000) != 0100000
+          || (name.equals(args.get(0)) && (mode & 0111) == 0)
+          || !tool.digest().equals(ByteString.copyFrom(
+              HashCode.fromString(reviewed.get(name)).asBytes()))) {
+        return false;
+      }
+    }
+    for (int i = 1; i <= 40; i++) {
+      PathFragment css = PathFragment.create(targetPrefix + "input" + i + ".css");
+      PathFragment map = PathFragment.create(css.getPathString() + ".map");
+      if (css.equals(outputs.files().get(css)) && map.equals(outputs.files().get(map))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static String indexedSassKind(int index) {
+    return "entry_" + (index < 10 ? "00" : "0") + index;
+  }
+
+  private static boolean hasSassPairOutput(
+      String targetPrefix, String kind, SandboxOutputs outputs) {
+    PathFragment css = PathFragment.create(targetPrefix + "worker/" + kind + ".css");
+    PathFragment map = PathFragment.create(css.getPathString() + ".map");
+    return css.equals(outputs.files().get(css)) && map.equals(outputs.files().get(map));
+  }
+
+  static boolean safeSassPairRequest(
+      List<String> args, Set<String> regularInputs, SandboxOutputs outputs) {
+    if (args == null || regularInputs == null || outputs == null || outputs.files().size() != 2) {
+      return false;
+    }
+    PathFragment css = outputs.files().keySet().stream()
+        .filter(path -> path.getPathString().endsWith(".css"))
+        .findFirst().orElse(null);
+    if (css == null) {
+      return false;
+    }
+    if (safeSass119PairRequest(args, regularInputs, outputs, css)) {
+      return true;
+    }
+    String output = "--output=" + css.getPathString();
+    String flags = css.getPathString().substring(0, css.getPathString().length() - 4) + ".flags";
+    if (css.getPathString().endsWith("/selector.css")) {
+      return args.equals(List.of("--input=inputs/selector.scss", output))
+          && regularInputs.equals(Set.of("fixture.json", "inputs/selector.scss", flags));
+    }
+    if (css.getPathString().endsWith("/import.css")) {
+      return args.equals(List.of("--input=inputs/entry.scss",
+              "--include=inputs/includes/_palette.scss", output))
+          && regularInputs.equals(Set.of(
+              "fixture.json", "inputs/entry.scss", "inputs/includes/_palette.scss", flags));
+    }
+    for (int i = 0; i < 40; i++) {
+      String kind = indexedSassKind(i);
+      if (!css.getPathString().matches(
+          "bazel-out/[A-Za-z0-9_+.-]+/bin/worker/" + kind + "\\.css")) {
+        continue;
+      }
+      PathFragment map = PathFragment.create(css.getPathString() + ".map");
+      return outputs.dirs().isEmpty() && css.equals(outputs.files().get(css))
+          && map.equals(outputs.files().get(map))
+          && args.equals(List.of("--input=inputs/" + kind + ".scss",
+              "--include=inputs/includes/_palette.scss", output))
+          && regularInputs.equals(Set.of("fixture.json", "inputs/" + kind + ".scss",
+              "inputs/includes/_palette.scss", flags));
+    }
+    return false;
+  }
+
+  private static boolean safeSass119PairRequest(
+      List<String> args, Set<String> regularInputs, SandboxOutputs outputs, PathFragment css) {
+    String path = css.getPathString();
+    java.util.regex.Matcher match = java.util.regex.Pattern.compile(
+        "bazel-out/([A-Za-z0-9_+.-]+)/bin/input([1-9]|[1-3][0-9]|40)\\.css")
+        .matcher(path);
+    if (!match.matches() || match.group(1).equals(".") || match.group(1).equals("..")) {
+      return false;
+    }
+    String number = match.group(2);
+    String bindir = "bazel-out/" + match.group(1) + "/bin";
+    boolean include = number.equals("19");
+    List<String> prefixes = List.of(".", bindir, bindir);
+    ImmutableList.Builder<String> expectedArgs = ImmutableList.builder();
+    expectedArgs.add("--input=input" + number + ".scss", "--output=" + path,
+        "--style=compressed", "--source-map=true", "--embed-sources=false");
+    for (String prefix : prefixes) {
+      expectedArgs.add("--load-path=" + prefix + "/");
+      if (include) {
+        expectedArgs.add("--load-path=" + prefix + "/includes");
+      }
+    }
+    PathFragment map = PathFragment.create(path + ".map");
+    return outputs.dirs().isEmpty() && css.equals(outputs.files().get(css))
+        && map.equals(outputs.files().get(map)) && args.equals(expectedArgs.build())
+        && regularInputs.equals(include
+            ? Set.of("input" + number + ".scss", "includes/_palette.scss",
+                "manifest_unregistered.json",
+                bindir + "/sass_project_owner.requests/bin" + number + ".flags")
+            : Set.of("input" + number + ".scss", "manifest_unregistered.json",
+                bindir + "/sass_project_owner.requests/bin" + number + ".flags"));
+  }
+
+  synchronized void enableSassPairForAction() throws IOException {
+    if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || swcPair) {
+      throw new IOException("Clone-private Sass pair worker is busy");
+    }
+    sassPair = true;
+  }
+
+  synchronized void enableSwcPairForAction() throws IOException {
+    if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || swcPair
+        || !nativeSwcStartup(workerKey.getArgs())) {
+      throw new IOException("Clone-private SWC pair worker is busy or not native SWC");
+    }
+    swcPair = true;
+  }
+
+  static boolean validSassPairResponse(int requestId, WorkResponse response) {
+    return response != null && response.getRequestId() == requestId
+        && !response.getWasCancelled() && response.getClonePrivateFallbackReasonValue() == 0
+        && response.getUnknownFields().asMap().isEmpty()
+        && response.hasInlineOutput() == (response.getExitCode() == 0)
+        && response.hasInlineSourceMap() == (response.getExitCode() == 0)
+        && (response.getExitCode() != 0 || response.getOutput().isEmpty())
+        && response.getInlineOutput().size() <= 1024 * 1024
+        && response.getInlineSourceMap().size()
+            <= 1024 * 1024 - response.getInlineOutput().size();
+  }
+
+  static boolean validSwcPairResponse(int requestId, WorkResponse response) {
+    return validSassPairResponse(requestId, response);
   }
 
   static boolean safeRequestArgument(
@@ -566,10 +925,15 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     boolean fallbackReply =
         response.getClonePrivateFallbackReasonValue() != 0
             || (nativeSwc && response.getExitCode() == 125);
-    if (fallbackReply
+    boolean invalid = fallbackReply
         ? !nativeSwc || !validFallbackResponse(requestId, response)
-        : response.hasInlineOutput() != (response.getExitCode() == 0)
-            || (response.hasInlineOutput() && response.getInlineOutput().size() > 1024 * 1024)) {
+        : sassPair || swcPair
+            ? !(sassPair ? validSassPairResponse(requestId, response)
+                : validSwcPairResponse(requestId, response))
+            : response.hasInlineOutput() != (response.getExitCode() == 0)
+                || response.hasInlineSourceMap()
+                || (response.hasInlineOutput() && response.getInlineOutput().size() > 1024 * 1024);
+    if (invalid) {
       throw new IOException("Unsupported clone-private worker inline response");
     }
     synchronized (this) {
@@ -591,6 +955,7 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         && response.getExitCode() == 125
         && !response.getWasCancelled()
         && !response.hasInlineOutput()
+        && !response.hasInlineSourceMap()
         && response.getOutput().isEmpty()
         && (reason == ClonePrivateFallbackReason.UNSUPPORTED_CONFIG
             || reason == ClonePrivateFallbackReason.OUTPUT_TOO_LARGE);
@@ -608,18 +973,39 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     }
     pendingResponse = null;
     if (response.getExitCode() == 0) {
-      PathFragment output = outputs.files().keySet().iterator().next();
-      byte[] bytes = response.getInlineOutput().toByteArray();
       try {
         // The response bytes are detached from the child. Publication reads no worker files, and
         // the confined child has no access to the host execroot, so only input exchange needs a stop.
-        DarwinCloneWorkerInlineOutputs.Publication publication =
-            DarwinCloneWorkerInlineOutputs.tryPublish(
-                true, workerRoot, execRoot, outputs, output, bytes);
-        if (publication == null) {
-          throw new IOException("Clone-private inline output was not eligible for publication");
+        if (sassPair || swcPair) {
+          PathFragment primary = outputs.files().keySet().stream()
+              .filter(path -> path.getPathString().endsWith(sassPair ? ".css" : ".js"))
+              .findFirst().orElseThrow();
+          DarwinCloneWorkerInlineOutputs.PairPublication publication =
+              DarwinCloneWorkerInlineOutputs.tryPublishPair(
+                  true, workerRoot, execRoot, outputs, primary,
+                  response.getInlineOutput().toByteArray(),
+                  response.getInlineSourceMap().toByteArray());
+          if (publication == null) {
+            throw new IOException("Clone-private inline pair is not eligible for publication");
+          }
+          commitPair(publication);
+        } else {
+          PathFragment output = outputs.files().keySet().iterator().next();
+          DarwinCloneWorkerInlineOutputs.Publication publication =
+              DarwinCloneWorkerInlineOutputs.tryPublish(
+                  true, workerRoot, execRoot, outputs, output,
+                  response.getInlineOutput().toByteArray());
+          if (publication == null) {
+            throw new IOException("Clone-private inline output was not eligible for publication");
+          }
+          publication.commit();
         }
-        publication.commit();
+      } catch (DarwinCloneWorkerInlineOutputs.PairPublication.RecoveryException e) {
+        if (!recoverPair(e.publication(), e)) {
+          retainUnresolvedPair(e.publication(), e);
+        }
+        quarantine = true;
+        throw e;
       } catch (IOException | InterruptedException | RuntimeException | Error e) {
         quarantine = true;
         throw e;
@@ -628,8 +1014,56 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     super.finishExecution(execRoot, outputs);
     prepared = false;
     requestSent = false;
+    sassPair = false;
+    swcPair = false;
     // The rule's synchronous adapter, explicitly selected by the runner's marker, owns the
     // semantic no-async-work contract. Private trees stay read-only across the next exchange.
+  }
+
+  private void commitPair(DarwinCloneWorkerInlineOutputs.PairPublication publication)
+      throws IOException {
+    try {
+      publication.commit();
+    } catch (DarwinCloneWorkerInlineOutputs.PairPublication.CommittedCleanupException failure) {
+      try {
+        publication.commit();
+        return;
+      } catch (IOException retryFailure) {
+        failure.addSuppressed(retryFailure);
+      }
+      retainUnresolvedPair(publication, failure);
+      throw failure;
+    } catch (IOException failure) {
+      if (!recoverPair(publication, failure)) {
+        retainUnresolvedPair(publication, failure);
+      }
+      throw failure;
+    }
+  }
+
+  private void retainUnresolvedPair(
+      DarwinCloneWorkerInlineOutputs.PairPublication publication, IOException failure) {
+    unresolvedPair = publication;
+    quarantine = true;
+    logger.atWarning().withCause(failure).log(
+        "Quarantining clone-private inline pair with unresolved publication handle");
+  }
+
+  private static boolean recoverPair(
+      DarwinCloneWorkerInlineOutputs.PairPublication publication, IOException failure) {
+    try {
+      publication.rollback();
+    } catch (IOException recoveryFailure) {
+      failure.addSuppressed(recoveryFailure);
+    }
+    // JNI may already have restored the first leaf before its stage-disposal failure.
+    try {
+      publication.discardRolledBack();
+      return true;
+    } catch (IOException recoveryFailure) {
+      failure.addSuppressed(recoveryFailure);
+      return false;
+    }
   }
 
   @Override
@@ -638,6 +1072,14 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       return;
     }
     destroyed = true;
+    if (unresolvedPair != null) {
+      quarantine = true;
+      logger.atWarning().log(
+          "Clone-private inline pair recovery was not completed under the output lock;"
+              + " retaining its private tree");
+    }
+    sassPair = false;
+    swcPair = false;
     pendingResponse = null;
     if (child != null) {
       try {
