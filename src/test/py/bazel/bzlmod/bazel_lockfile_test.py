@@ -4594,21 +4594,27 @@ class BazelLockfileTest(test_base.TestBase):
     all_targets = ['//pa:t', '//p0:t', '//p1:t', '//p2:t']
     self.RunBazel(['build', '--nobuild'] + all_targets)
 
-    # Rerunning ext_a rewrites the hidden lockfile, so the next command sees
-    # every node that depends on the lockfile as dirty.
-    self.ScratchFile('input_a.txt', ['2'])
-    self.RunBazel(['build', '--nobuild'] + all_targets)
+    def assert_reloaded_packages(input_a, flags, expected):
+      # Rerunning ext_a rewrites the hidden lockfile, so the next command sees
+      # every node that depends on the lockfile as dirty.
+      self.ScratchFile('input_a.txt', [input_a])
+      self.RunBazel(['build', '--nobuild'] + flags + all_targets)
+      # The narrow build only verifies the dirty nodes of p0, which change
+      # prune.
+      self.RunBazel(['build', '--nobuild'] + flags + ['//p0:t'])
+      _, _, stderr = self.RunBazel(['build', '--nobuild'] + flags + all_targets)
+      stderr = '\n'.join(stderr)
+      match = re.search(r'Analyzed \d+ targets \((\d+) packages loaded', stderr)
+      self.assertIsNotNone(match, stderr)
+      self.assertEqual(match.group(1), expected, stderr)
 
-    # The narrow build only verifies the dirty nodes of p0, which change prune.
-    # The dirty-node GC must keep the nodes of p1 and p2 since they would also
-    # change prune.
-    self.RunBazel(['build', '--nobuild', '//p0:t'])
-    _, _, stderr = self.RunBazel(['build', '--nobuild'] + all_targets)
-    stderr = '\n'.join(stderr)
-    match = re.search(r'Analyzed \d+ targets \((\d+) packages loaded', stderr)
-    self.assertIsNotNone(match, stderr)
+    # Without the flag, the dirty-node GC deletes the nodes of p1 and p2 even
+    # though they would change prune.
+    assert_reloaded_packages(
+        '2', ['--noexperimental_keep_change_prunable_nodes_during_gc'], '3'
+    )
     # Only pa is reloaded since the narrow build didn't rerun ext_a.
-    self.assertEqual(match.group(1), '1', stderr)
+    assert_reloaded_packages('3', [], '1')
 
 
 if __name__ == '__main__':
