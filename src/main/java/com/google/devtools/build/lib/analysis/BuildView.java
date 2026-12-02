@@ -346,16 +346,17 @@ public class BuildView {
                   + " (--nocheck_visibility)."));
     }
 
-    var configurationKey = topLevelConfig.getKey();
     ImmutableList<ConfiguredTargetKey> topLevelCtKeys =
-        labelToTargetMap.keySet().stream()
-            .map(
-                label ->
-                    ConfiguredTargetKey.builder()
-                        .setLabel(label)
-                        .setConfigurationKey(configurationKey)
-                        .build())
-            .collect(toImmutableList());
+        createConfiguredTargetKeys(labelToTargetMap.keySet(), topLevelConfig);
+    // test_suite targets that were expanded into their constituent tests during the loading phase.
+    // They are analyzed, but neither built nor reported as top-level targets, so that the
+    // visibility of the targets referenced by their `tests` attribute is checked, just like it is
+    // with --noexpand_test_suites. That's all they're analyzed for, so they're skipped when
+    // visibility checking is disabled.
+    ImmutableList<ConfiguredTargetKey> analysisOnlyCtKeys =
+        topLevelConfig.checkVisibility()
+            ? createConfiguredTargetKeys(loadingResult.getExpandedTestSuiteLabels(), topLevelConfig)
+            : ImmutableList.of();
 
     ImmutableList<TopLevelAspectsKey> aspectKeys =
         createTopLevelAspectKeys(
@@ -390,6 +391,7 @@ public class BuildView {
             skyframeBuildView.analyzeAndExecuteTargets(
                 eventHandler,
                 topLevelCtKeys,
+                analysisOnlyCtKeys,
                 aspectKeys,
                 loadingResult.getTestsToRunLabels(),
                 labelToTargetMap,
@@ -418,6 +420,7 @@ public class BuildView {
                 eventHandler,
                 labelToTargetMap,
                 topLevelCtKeys,
+                analysisOnlyCtKeys,
                 aspectKeys,
                 topLevelOptions,
                 eventBus,
@@ -524,6 +527,19 @@ public class BuildView {
       builder.put(label, target);
     }
     return builder.buildOrThrow();
+  }
+
+  private static ImmutableList<ConfiguredTargetKey> createConfiguredTargetKeys(
+      ImmutableSet<Label> labels, BuildConfigurationValue configuration) {
+    var configurationKey = configuration.getKey();
+    return labels.stream()
+        .map(
+            label ->
+                ConfiguredTargetKey.builder()
+                    .setLabel(label)
+                    .setConfigurationKey(configurationKey)
+                    .build())
+        .collect(toImmutableList());
   }
 
   private ImmutableList<TopLevelAspectsKey> createTopLevelAspectKeys(

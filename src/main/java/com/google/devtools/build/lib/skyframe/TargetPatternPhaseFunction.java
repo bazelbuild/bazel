@@ -131,6 +131,9 @@ final class TargetPatternPhaseFunction implements SkyFunction {
     ImmutableSet<Target> filteredTargets = targets.getFilteredTargets();
     ImmutableSet<Target> testsToRun = null;
     ImmutableSet<Target> testFilteredTargets = ImmutableSet.of();
+    // Suites already expanded by determineTests (regardless of --expand_test_suites) and replaced
+    // in `targets` by their tests, due to --build_tests_only.
+    ImmutableSet<Label> testSuitesReplacedByTests = ImmutableSet.of();
 
     if (testTargets != null) {
       // Parse the targets to get the tests.
@@ -150,6 +153,11 @@ final class TargetPatternPhaseFunction implements SkyFunction {
         allFilteredTargets.addAll(testTargets.getFilteredTargets());
         testFilteredTargets = ImmutableSet.copyOf(allFilteredTargets);
         filteredTargets = ImmutableSet.of();
+        testSuitesReplacedByTests =
+            targets.getTargets().stream()
+                .filter(TargetUtils::isTestSuiteRule)
+                .map(Target::getLabel)
+                .collect(toImmutableSet());
 
         targets =
             ResolvedTargets.<Target>builder()
@@ -210,6 +218,8 @@ final class TargetPatternPhaseFunction implements SkyFunction {
       }
     }
     ResolvedTargets<Label> targetLabels = expandedLabelsBuilder.build();
+    ImmutableMap<Label, ImmutableSet<Label>> testSuiteExpansionsMap =
+        testSuiteExpansions.buildOrThrow();
     ResolvedTargets<Target> expandedTargets =
         TestsForTargetPatternFunction.labelsToTargets(
             env, targetLabels.getTargets(), targetLabels.hasError());
@@ -222,6 +232,15 @@ final class TargetPatternPhaseFunction implements SkyFunction {
     }
     ImmutableSet<Label> removedTargetLabels =
         testSuiteTargets.stream().map(Target::getLabel).collect(ImmutableSet.toImmutableSet());
+    // The expanded suites are analyzed (but not built) so that the visibility of their `tests` is
+    // checked, as it would be with --noexpand_test_suites.
+    ImmutableSet<Label> expandedTestSuiteLabels =
+        options.isCheckVisibilityOfExpandedTestSuites()
+            ? ImmutableSet.<Label>builder()
+                .addAll(testSuiteExpansionsMap.keySet())
+                .addAll(testSuitesReplacedByTests)
+                .build()
+            : ImmutableSet.of();
     TargetPatternPhaseValue result =
         new TargetPatternPhaseValue(
             targetLabels.getTargets(),
@@ -229,6 +248,7 @@ final class TargetPatternPhaseFunction implements SkyFunction {
             Objects.equals(nonExpandedLabels, targetLabels.getTargets())
                 ? targetLabels.getTargets()
                 : nonExpandedLabels,
+            expandedTestSuiteLabels,
             targets.hasError(),
             expandedTargets.hasError());
 
@@ -242,7 +262,7 @@ final class TargetPatternPhaseFunction implements SkyFunction {
                 expandedTargets.getTargets(),
                 ImmutableList.copyOf(failedPatterns),
                 mapOriginalPatternsToLabels(expandedPatterns, targets.getTargets()),
-                testSuiteExpansions.buildOrThrow()));
+                testSuiteExpansionsMap));
     env.getListener()
         .post(
             new LoadingPhaseCompleteEvent(

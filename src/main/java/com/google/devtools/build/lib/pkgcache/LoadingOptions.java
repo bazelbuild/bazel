@@ -166,4 +166,17 @@ public abstract class LoadingOptions extends OptionsBase {
               + " useful when top-level aspects are applied at command line: then they can analyze"
               + " test_suite targets.")
   public abstract boolean getExpandTestSuites();
+
+  @Option(
+      name = "incompatible_check_visibility_of_expanded_test_suites",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
+      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
+      metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},
+      help =
+          "If true, test_suite targets that are expanded into their constituent tests (see"
+              + " --expand_test_suites) are still analyzed, so that the visibility of the targets"
+              + " referenced by their `tests` attribute is checked. The suites are neither built"
+              + " nor reported as top-level targets.")
+  public abstract boolean getCheckVisibilityOfExpandedTestSuites();
 }

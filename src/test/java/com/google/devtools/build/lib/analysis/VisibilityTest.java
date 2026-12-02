@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.base.Joiner;
+import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.configuredtargets.OutputFileConfiguredTarget;
 import com.google.devtools.build.lib.analysis.util.AnalysisTestCase;
 import com.google.devtools.build.lib.events.EventKind;
@@ -2668,6 +2669,62 @@ public class VisibilityTest extends AnalysisTestCase {
           "load('//test_defs:foo_library.bzl', 'foo_library')",
           packageToLines.get(pkg).toString());
     }
+  }
+
+  private void writeTestSuiteReferencingPrivateTest() throws Exception {
+    scratch.file(
+        "testpkg/defs.bzl",
+        """
+        def _impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".sh")
+            ctx.actions.write(out, "", is_executable = True)
+            return [DefaultInfo(executable = out)]
+
+        my_test = rule(implementation = _impl, test = True)
+        """);
+    scratch.file(
+        "testpkg/BUILD",
+        """
+        load(":defs.bzl", "my_test")
+
+        my_test(
+            name = "private_test",
+            visibility = ["//visibility:private"],
+        )
+        """);
+    scratch.file(
+        "suitepkg/BUILD",
+        """
+        test_suite(
+            name = "the_suite",
+            tests = ["//testpkg:private_test"],
+        )
+        """);
+  }
+
+  @Test
+  public void testExpandedTestSuiteIsVisibilityChecked() throws Exception {
+    writeTestSuiteReferencingPrivateTest();
+    useConfiguration("--incompatible_check_visibility_of_expanded_test_suites");
+    reporter.removeHandler(failFastHandler);
+
+    assertThrows(ViewCreationFailedException.class, () -> update("//suitepkg:the_suite"));
+    assertIllegalDependency("//suitepkg:the_suite", "//testpkg:private_test");
+  }
+
+  // Expanded test suites are only analyzed to check visibility, so they aren't analyzed at all when
+  // visibility checking is disabled.
+  @Test
+  public void testExpandedTestSuiteIsNotAnalyzedWithoutVisibilityChecking() throws Exception {
+    writeTestSuiteReferencingPrivateTest();
+    useConfiguration(
+        "--incompatible_check_visibility_of_expanded_test_suites", "--nocheck_visibility");
+
+    update("//suitepkg:the_suite");
+
+    assertThat(eventCollector.filtered(EventKind.ERROR)).isEmpty();
+    assertNumberOfAnalyzedConfigurationsOfTargets(
+        ImmutableMap.of("//suitepkg:the_suite", 0, "//testpkg:private_test", 1));
   }
 
   private void assertIllegalDependency(String from, String to) {

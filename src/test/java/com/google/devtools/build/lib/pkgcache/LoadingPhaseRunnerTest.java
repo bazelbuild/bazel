@@ -568,6 +568,104 @@ public final class LoadingPhaseRunnerTest {
         .containsExactlyElementsIn(getLabels("//cc:tests", "//cc:my_test"));
     assertThat(tester.getTestSuiteTargets())
         .containsExactly(Label.parseCanonicalUnchecked("//cc:tests"));
+    // Only recorded with --incompatible_check_visibility_of_expanded_test_suites.
+    assertThat(loadingResult.getExpandedTestSuiteLabels()).isEmpty();
+  }
+
+  @Test
+  public void testTestSuiteExpansionWithVisibilityCheck() throws Exception {
+    tester.addFile(
+        "cc/BUILD",
+        """
+        fake_cc_test(
+            name = "my_test",
+            srcs = ["test.cc"],
+        )
+
+        test_suite(
+            name = "tests",
+            tests = [":my_test"],
+        )
+        """);
+    tester.useLoadingOptions("--incompatible_check_visibility_of_expanded_test_suites");
+    TargetPatternPhaseValue loadingResult = assertNoErrors(tester.loadTests("//cc:tests"));
+    assertThat(loadingResult.getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//cc:my_test"));
+    assertThat(loadingResult.getExpandedTestSuiteLabels())
+        .containsExactlyElementsIn(getLabels("//cc:tests"));
+  }
+
+  @Test
+  public void testTestSuiteExpansionWithVisibilityCheckAndBuildTestsOnly() throws Exception {
+    tester.addFile(
+        "cc/BUILD",
+        """
+        fake_cc_test(
+            name = "my_test",
+            srcs = ["test.cc"],
+        )
+
+        test_suite(
+            name = "tests",
+            tests = [":my_test"],
+        )
+        """);
+    tester.useLoadingOptions(
+        "--build_tests_only", "--incompatible_check_visibility_of_expanded_test_suites");
+    TargetPatternPhaseValue loadingResult = assertNoErrors(tester.loadTests("//cc:tests"));
+    assertThat(loadingResult.getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//cc:my_test"));
+    assertThat(loadingResult.getExpandedTestSuiteLabels())
+        .containsExactlyElementsIn(getLabels("//cc:tests"));
+  }
+
+  // --build_tests_only always replaces suites by their tests, even with --noexpand_test_suites.
+  @Test
+  public void testTestSuiteNotExpandedWithVisibilityCheckAndBuildTestsOnly() throws Exception {
+    tester.addFile(
+        "cc/BUILD",
+        """
+        fake_cc_test(
+            name = "my_test",
+            srcs = ["test.cc"],
+        )
+
+        test_suite(
+            name = "tests",
+            tests = [":my_test"],
+        )
+        """);
+    tester.useLoadingOptions(
+        "--build_tests_only",
+        "--noexpand_test_suites",
+        "--incompatible_check_visibility_of_expanded_test_suites");
+    TargetPatternPhaseValue loadingResult = assertNoErrors(tester.loadTests("//cc:tests"));
+    assertThat(loadingResult.getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//cc:my_test"));
+    assertThat(loadingResult.getExpandedTestSuiteLabels())
+        .containsExactlyElementsIn(getLabels("//cc:tests"));
+  }
+
+  @Test
+  public void testTestSuiteNotExpanded() throws Exception {
+    tester.addFile(
+        "cc/BUILD",
+        """
+        fake_cc_test(
+            name = "my_test",
+            srcs = ["test.cc"],
+        )
+
+        test_suite(
+            name = "tests",
+            tests = [":my_test"],
+        )
+        """);
+    tester.useLoadingOptions(
+        "--noexpand_test_suites", "--incompatible_check_visibility_of_expanded_test_suites");
+    TargetPatternPhaseValue loadingResult = assertNoErrors(tester.load("//cc:tests"));
+    assertThat(loadingResult.getTargetLabels()).containsExactlyElementsIn(getLabels("//cc:tests"));
+    assertThat(loadingResult.getExpandedTestSuiteLabels()).isEmpty();
   }
 
   @Test
@@ -1051,8 +1149,12 @@ public final class LoadingPhaseRunnerTest {
             srcs = ["test.cc"],
         )
         """);
+    tester.useLoadingOptions("--incompatible_check_visibility_of_expanded_test_suites");
     TargetPatternPhaseValue result = assertNoErrors(tester.load("//suite:a"));
     assertThat(result.getTargetLabels()).containsExactlyElementsIn(getLabels("//suite:c"));
+    // Only the requested suite is expanded away; the nested suite is reached through it.
+    assertThat(result.getExpandedTestSuiteLabels())
+        .containsExactlyElementsIn(getLabels("//suite:a"));
   }
 
   @Test
