@@ -24,7 +24,6 @@ import com.google.common.collect.Lists;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
-import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.compression.Zstd;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
 import io.netty.handler.codec.http.HttpContent;
@@ -42,7 +41,6 @@ import io.netty.handler.timeout.ReadTimeoutException;
 import io.netty.util.AsciiString;
 import io.netty.util.internal.StringUtil;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Map.Entry;
@@ -72,7 +70,7 @@ final class HttpDownloadHandler extends AbstractHttpHandler<HttpObject> {
   @Override
   protected void channelRead0(ChannelHandlerContext ctx, HttpObject msg) throws Exception {
     if (!msg.decoderResult().isSuccess()) {
-      failAndClose(new IOException("Failed to parse the HTTP response."), ctx);
+      failAndClose(failedDecodeException(msg), ctx);
       return;
     }
     if (!(msg instanceof HttpResponse) && !(msg instanceof HttpContent)) {
@@ -183,8 +181,6 @@ final class HttpDownloadHandler extends AbstractHttpHandler<HttpObject> {
     if (t instanceof ReadTimeoutException) {
       super.exceptionCaught(
           ctx, new DownloadTimeoutException(unicodeToInternal(path), bytesReceived, contentLength));
-    } else if (t instanceof TooLongFrameException) {
-      super.exceptionCaught(ctx, new IOException("HTTP response too large", t));
     } else {
       super.exceptionCaught(ctx, t);
     }
@@ -210,17 +206,6 @@ final class HttpDownloadHandler extends AbstractHttpHandler<HttpObject> {
       reset(ctx);
     } finally {
       promise.setSuccess();
-    }
-  }
-
-  @SuppressWarnings("FutureReturnValueIgnored")
-  private void failAndClose(Throwable t, ChannelHandlerContext ctx) {
-    ChannelPromise promise = userPromise;
-    userPromise = null;
-    try {
-      ctx.close();
-    } finally {
-      promise.setFailure(t);
     }
   }
 
