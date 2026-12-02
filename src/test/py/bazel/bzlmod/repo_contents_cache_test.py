@@ -779,6 +779,53 @@ class RepoContentsCacheTest(test_base.TestBase):
     with open(os.path.join(workspace, 'bazel-bin/out.txt'), 'r') as f:
       self.assertEqual(f.read(), 'hello world5\n')
 
+  def testCacheEntryContentsDeleted(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    repo_dir = self.repoDir('my_repo')
+    self.assertRepoCached(repo_dir)
+
+    # Delete the contents of the cache entry, but keep its recorded inputs
+    # file, as if another process removed the directory between two commands.
+    contents_dir = os.path.realpath(repo_dir)
+    self.assertTrue(os.path.exists(contents_dir + '.recorded_inputs'))
+    # Avoid access denied on Windows due to files being read-only by moving to
+    # a different location instead.
+    os.rename(contents_dir, self.ScratchDir('deleted_entry') + '/contents')
+
+    # The missing entry is a cache miss in the running server.
+    _, _, stderr = self.RunBazel(['query', '@my_repo//...'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertRepoCached(repo_dir)
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+    # And in a fresh server.
+    contents_dir = os.path.realpath(repo_dir)
+    self.RunBazel(['shutdown'])
+    os.rename(contents_dir, self.ScratchDir('deleted_entry_again') + '/contents')
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertRepoCached(repo_dir)
+
   def testRepoContentsCacheDeleted_withCheckExternalRepositoryFiles(self):
     self.doTestRepoContentsCacheDeleted(check_external_repository_files=True)
 
