@@ -10168,6 +10168,43 @@ r = rule(_r_impl, attrs = { 'dep' : attr.label(aspects = [a])})
     assertThat(topLevelAspectsNode).isNull();
   }
 
+  @Test
+  public void aspectOnNoConfigDep_aspectKeyNotCreated() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        """
+        def _a_impl(target, ctx):
+          return []
+        a = aspect(
+          implementation = _a_impl,
+          attr_aspects = ['*'],
+        )
+
+        def _rule_impl(ctx):
+          pass
+        r1 = rule(
+          implementation = _rule_impl,
+          attrs = {
+            'dep': attr.label(),
+            'noconfig_dep': attr.label(cfg = config.none()),
+          },
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load('//test:defs.bzl', 'r1')
+        r1(name = 't1', dep = ':t2', noconfig_dep = ':t3')
+        r1(name = 't2')
+        r1(name = 't3')
+        """);
+
+    var _ = update(ImmutableList.of("//test:defs.bzl%a"), "//test:t1");
+
+    assertThat(getAspectKeys("//test:t2", "//test:defs.bzl%a")).hasSize(1);
+    assertThat(getAspectKeys("//test:t3", "//test:defs.bzl%a")).isEmpty();
+  }
+
   private void writeAspectOnAliasTestFiles() throws Exception {
     scratch.file(
         "test/config_setting/BUILD", "config_setting(name='defines', values={'define': 'foo=1'})");

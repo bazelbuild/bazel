@@ -17,7 +17,6 @@ import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.devtools.build.lib.analysis.AspectResolutionHelpers.computeAspectCollection;
 import static com.google.devtools.build.lib.analysis.AspectResolutionHelpers.computeAspectCollectionNoAspectsFiltering;
-import static com.google.devtools.build.lib.analysis.producers.AttributeConfiguration.Kind.NULL_TRANSITION_KEYS;
 import static com.google.devtools.build.lib.analysis.producers.AttributeConfiguration.Kind.VISIBILITY;
 import static com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData.SPLIT_DEP_ORDERING;
 import static java.util.Arrays.copyOfRange;
@@ -289,6 +288,13 @@ final class PrerequisitesProducer
       ImmutableList<Aspect> propagatingAspects,
       ImmutableList<Aspect> execAspects,
       ConfiguredTargetAndData prerequisite) {
+    var configuration = prerequisite.getConfiguration();
+    // AspectFunction turns aspects on noconfig targets into no-ops, which ConfiguredAspectProducer
+    // then drops, so don't request them.
+    if (configuration != null && configuration.getOptions().hasNoConfig()) {
+      return ImmutableList.of();
+    }
+
     if (prerequisite.isTargetOutputFile()) {
       return propagatingAspects.stream()
           .filter(aspect -> aspect.getDefinition().applyToGeneratingRules())
@@ -299,7 +305,7 @@ final class PrerequisitesProducer
       return ImmutableList.of();
     }
 
-    if (prerequisite.getConfiguration().isExecConfiguration()) {
+    if (configuration.isExecConfiguration()) {
       return ImmutableList.<Aspect>builder().addAll(propagatingAspects).addAll(execAspects).build();
     }
 
