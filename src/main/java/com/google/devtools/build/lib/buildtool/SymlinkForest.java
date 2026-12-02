@@ -98,8 +98,6 @@ public class SymlinkForest {
   @ThreadSafe
   static void deleteTreesBelowNotPrefixed(Path dir, String prefix) throws IOException {
     for (Path p : dir.getDirectoryEntries()) {
-      // Intentionally case-sensitive: keeps Bazel's own lowercase-prefixed entries (e.g.
-      // bazel-out) while still removing any stale mixed-case symlinks.
       if (p.getBaseName().startsWith(prefix)) {
         continue;
       }
@@ -388,15 +386,9 @@ public class SymlinkForest {
       String prefix, IgnoredSubdirectories ignoredSubdirectories, String baseName, Path target) {
     // Create any links that don't start with bazel-, and ignore external/ directory if
     // user has it in the source tree because it conflicts with external repository location.
-    // Match ASCII case-insensitively so entries like External/ or Bazel-* cannot shadow reserved
-    // execroot directories on case-insensitive filesystems. ASCII folding is complete for
-    // "external", "bazel-", and "blaze-" because the only non-ASCII Unicode simple case folds to
-    // ASCII are U+212A (KELVIN SIGN -> 'k') and U+017F (LONG S -> 's').
-    String external = LabelConstants.EXTERNAL_PATH_PREFIX.getBaseName();
-    return !(baseName.length() >= prefix.length()
-            && Ascii.equalsIgnoreCase(baseName.substring(0, prefix.length()), prefix))
+    return !baseName.startsWith(prefix)
         && ignoredSubdirectories.matchingEntry(target.asFragment().toRelative()) == null
-        && !Ascii.equalsIgnoreCase(baseName, external);
+        && !baseName.equals(LabelConstants.EXTERNAL_PATH_PREFIX.getBaseName());
   }
 
   /**
@@ -417,13 +409,9 @@ public class SymlinkForest {
     // to   <output_base>/external/<external repo name>
     Path execrootLink = execroot.getRelative(repository.getExecPath());
 
-    if (alreadyPlantedExternalRepoLinks.contains(execrootLink)) {
-      return Optional.empty();
+    if (alreadyPlantedExternalRepoLinks.isEmpty()) {
+      execroot.getRelative(LabelConstants.EXTERNAL_PATH_PREFIX).createDirectoryAndParents();
     }
-    execroot.createDirectoryAndParents();
-    // Use createDirectory() rather than createDirectoryAndParents() so an existing symlink at
-    // <execroot>/external is rejected instead of followed into another directory.
-    execroot.getRelative(LabelConstants.EXTERNAL_PATH_PREFIX).createDirectory();
     // Prevent re-creating existing symlinks.
     if (!alreadyPlantedExternalRepoLinks.add(execrootLink)) {
       return Optional.empty();

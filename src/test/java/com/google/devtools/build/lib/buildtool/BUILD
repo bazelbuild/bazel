@@ -81,8 +81,6 @@ java_test(
         "//src/main/java/com/google/devtools/build/lib/vfs/inmemoryfs",
         "//src/test/java/com/google/devtools/build/lib/testutil",
         "//src/test/java/com/google/devtools/build/lib/testutil:TestConstants",
-        "//src/test/java/com/google/devtools/build/lib/vfs/util",
-        "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/junit",
         "//third_party/java/truth",
