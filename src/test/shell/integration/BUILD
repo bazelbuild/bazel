@@ -933,6 +933,17 @@ sh_test(
 )
 
 sh_test(
+    name = "shared_action_test",
+    size = "small",
+    timeout = "long",
+    srcs = ["shared_action_test.sh"],
+    data = [
+        ":test-deps",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+)
+
+sh_test(
     name = "skyframe_integration_test",
     size = "medium",
     timeout = "long",
