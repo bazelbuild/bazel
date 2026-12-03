@@ -189,7 +189,7 @@ public final class SelectorValue implements StarlarkValue, HasBinary {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       // The inferred type is a select of the type of the operator applied to the value types of the
       // operands (if selector types) or the operand types themselves (otherwise). The main
       // complication is that we need to unfold unions ourselves, replicating part of the logic of
@@ -217,7 +217,7 @@ public final class SelectorValue implements StarlarkValue, HasBinary {
           StarlarkType lhsValueType = thisLeft ? thisValueType : thatValueType;
           StarlarkType rhsValueType = thisLeft ? thatValueType : thisValueType;
           StarlarkType result =
-              StarlarkType.inferBinaryOperator(lhsValueType, operator, rhsValueType);
+              StarlarkType.inferBinaryOperator(lhsValueType, operator, rhsValueType, context);
           if (result != null) {
             resultTypes.add(result);
           } else {
