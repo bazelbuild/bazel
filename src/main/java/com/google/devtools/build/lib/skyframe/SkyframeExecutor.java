@@ -4317,11 +4317,11 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
           diffPackageRootsUnderWhichToCheck,
           batchDirtyResult,
           /* numSourceFilesCheckedIfDiffWasMissing= */ batchDirtyResult.getNumKeysChecked());
-      // We use the knowledge gained during the graph scan that just completed. Otherwise, naively,
-      // once an external file gets into the Skyframe graph, we'll overly-conservatively always
-      // think the graph needs to be scanned.
-      externalFilesHelper.setExternalFilesKnowledge(
-          tmpExternalFilesHelper.getExternalFilesKnowledge());
+      if (externalDirtinessChecker != null) {
+        // Forget paths no longer in the graph only after a successful external scan.
+        externalFilesHelper.setExternalFilesKnowledge(
+            tmpExternalFilesHelper.getExternalFilesKnowledge());
+      }
     } else if (checkExternalOtherFiles
         && !externalFilesKnowledge.externalOtherFilesSeen.isEmpty()) {
       logger.atInfo().log(
