@@ -547,7 +547,7 @@ action_configs = [action_config(
     assertThat(commandLine).hasSize(12);
     assertThat(commandLine.get(0)).endsWith("custom/crosstool/scripts/link_dynamic_library.sh");
     assertThat(commandLine.get(7)).isEqualTo("yes");
-    assertThat(commandLine.get(8)).endsWith("tools/cpp/build_interface_so");
+    assertThat(commandLine.get(8)).endsWith("cc/private/toolchain/build_interface_so");
     assertThat(commandLine.get(9)).endsWith("foo.so");
     assertThat(commandLine.get(10)).endsWith("bin/foo/libfoo.ifso");
     assertThat(commandLine.get(11)).isEqualTo("dynamic_library_linker_tool");

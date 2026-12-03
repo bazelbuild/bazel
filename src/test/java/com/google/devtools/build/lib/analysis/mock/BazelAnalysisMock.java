@@ -71,6 +71,9 @@ public final class BazelAnalysisMock extends AnalysisMock {
         "build_bazel_apple_support/MODULE.bazel", "module(name = 'build_bazel_apple_support')");
     config.create("apple_support_workspace/MODULE.bazel", "module(name = 'apple_support')");
     config.create(
+        "apple_support_workspace/xcode/providers.bzl",
+        "XcodeVersionInfo = apple_common.XcodeVersionConfig");
+    config.create(
         "apple_support_workspace/xcode/BUILD",
         """
         alias(
