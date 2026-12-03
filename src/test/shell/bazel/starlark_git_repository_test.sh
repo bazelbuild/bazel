@@ -918,5 +918,102 @@ EOF
   fi
 }
 
+# Creates a Git repository with the given object format at the given path with
+# two commits:
+#   * the first one, tagged "v1" and branched as "feature", has an "info" file
+#     with contents "tagged";
+#   * the second one, at the default branch, has an "info" file with contents
+#     "head".
+# Returns 1 if the installed version of Git doesn't support the object format.
+function create_repo_with_object_format() {
+  local repo_dir="$1"
+  local object_format="$2"
+  mkdir -p "$repo_dir"
+  git -C "$repo_dir" init -q --object-format="$object_format" || return 1
+  cat > "$repo_dir/BUILD.bazel" <<'EOF'
+exports_files(["info"])
+EOF
+  echo "tagged" > "$repo_dir/info"
+  git -C "$repo_dir" add .
+  git -C "$repo_dir" -c user.name=bazel -c user.email=bazel@example.com \
+    commit -qm tagged
+  git -C "$repo_dir" tag v1
+  git -C "$repo_dir" branch feature
+  echo "head" > "$repo_dir/info"
+  git -C "$repo_dir" -c user.name=bazel -c user.email=bazel@example.com \
+    commit -qam head
+}
+
+# Sets up git_repository rules fetching the repository created by
+# create_repo_with_object_format by commit, tag, branch and default branch as
+# well as a genrule concatenating their "info" files.
+function set_up_object_format_test() {
+  local repo_dir="$1"
+  local commit_hash="$2"
+  cat >> MODULE.bazel <<EOF
+git_repository = use_repo_rule('@bazel_tools//tools/build_defs/repo:git.bzl', 'git_repository')
+git_repository(name = "by_commit", remote = "$repo_dir", commit = "$commit_hash")
+git_repository(name = "by_tag", remote = "$repo_dir", tag = "v1")
+git_repository(name = "by_branch", remote = "$repo_dir", branch = "feature")
+git_repository(name = "by_default_branch", remote = "$repo_dir")
+EOF
+  cat > BUILD.bazel <<'EOF'
+genrule(
+    name = "info",
+    srcs = [
+        "@by_commit//:info",
+        "@by_tag//:info",
+        "@by_branch//:info",
+        "@by_default_branch//:info",
+    ],
+    outs = ["info.txt"],
+    cmd = "cat $(SRCS) > $@",
+)
+EOF
+}
+
+function assert_object_format_test_output() {
+  cat > expected.txt <<'EOF'
+head
+tagged
+tagged
+head
+EOF
+  diff bazel-bin/info.txt expected.txt || fail "Unexpected contents of info.txt"
+}
+
+function test_git_repository_sha256_object_format() {
+  local repo_dir="$TEST_TMPDIR/repos/sha256"
+  if ! create_repo_with_object_format "$repo_dir" sha256; then
+    echo "Git $(git --version) doesn't support SHA-256 repositories. Skipping test."
+    return
+  fi
+  local commit_hash
+  commit_hash="$(git -C "$repo_dir" rev-parse HEAD)"
+  [[ ${#commit_hash} -eq 64 ]] || fail "Expected a SHA-256 commit hash, got $commit_hash"
+  set_up_object_format_test "$repo_dir" "$commit_hash"
+
+  bazel build //:info >& "$TEST_log" || fail "Expected build to succeed"
+  assert_object_format_test_output
+}
+
+function test_git_repository_sha1_object_format_with_sha256_default() {
+  local repo_dir="$TEST_TMPDIR/repos/sha1"
+  if ! create_repo_with_object_format "$repo_dir" sha1; then
+    echo "Git $(git --version) doesn't support --object-format. Skipping test."
+    return
+  fi
+  local commit_hash
+  commit_hash="$(git -C "$repo_dir" rev-parse HEAD)"
+  [[ ${#commit_hash} -eq 40 ]] || fail "Expected a SHA-1 commit hash, got $commit_hash"
+  set_up_object_format_test "$repo_dir" "$commit_hash"
+
+  # Git 3.0 will default to SHA-256 for new repositories, which must not affect
+  # fetching SHA-1 repositories.
+  bazel build --repo_env=GIT_DEFAULT_HASH=sha256 //:info >& "$TEST_log" \
+    || fail "Expected build to succeed"
+  assert_object_format_test_output
+}
+
 run_suite "Starlark git_repository tests"
 
