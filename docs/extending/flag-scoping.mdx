@@ -286,6 +286,8 @@ A build setting whose value should be determined by the target platform can set
 a transition changes `--platforms`, unless the build setting is one of the
 transition's outputs. In that case, the value returned by the transition is used
 instead, even if it is the value the build setting had before the transition.
+For a transition composed with `and_then`, this applies to each composed
+transition separately.
 The new platform's
 [`flags`](/reference/be/platforms-and-toolchains#platform.flags) are applied
 afterwards, so a value set by the new platform takes effect. The `platform` scope

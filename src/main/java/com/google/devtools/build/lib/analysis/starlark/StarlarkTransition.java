@@ -241,10 +241,12 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
    *
    * @param root transition that was applied
    * @param details a StarlarkBuildSettingsDetailsValue whose corresponding key was all the input
-   *     and output settings of root. Used to unalias the outputs of {@code root}.
-   * @param sourceFlagDetails the details of the Starlark flags of {@code fromOptions}. Used to find
-   *     the build settings with {@code scope = "platform"}. Build settings that {@code fromOptions}
-   *     doesn't set are outputs of {@code root}, which aren't reset.
+   *     and output settings of root or the composition it is part of. Used to unalias the outputs of
+   *     {@code root} and to find the scopes of the build settings set by earlier transitions in the
+   *     composition.
+   * @param sourceFlagDetails the details of the Starlark flags of the configuration that {@code
+   *     root} or the composition it is part of was applied to. Used to find the scopes of these
+   *     flags.
    * @param flagsAliases a list of starlark flag aliases defined via --flag_alias.
    * @param fromOptions the options {@code root} was applied to
    * @param toOptions result of applying {@code root}, as returned by {@link #validate}
@@ -278,7 +280,7 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
       BuildOptions options = entry.getValue();
       BuildOptions resetOptions =
           resetPlatformScopedSettingsIfPlatformsChanged(
-              options, fromPlatforms, outputSettings, sourceFlagDetails);
+              options, fromPlatforms, outputSettings, details, sourceFlagDetails);
       changed |= resetOptions != options;
       resetOptionsMap.put(entry.getKey(), resetOptions);
     }
@@ -296,6 +298,7 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
       BuildOptions options,
       List<Label> fromPlatforms,
       Set<Label> outputSettings,
+      StarlarkBuildSettingsDetailsValue details,
       StarlarkBuildSettingsDetailsValue sourceFlagDetails) {
     if (!changesPlatforms(options, fromPlatforms)) {
       return options;
@@ -303,8 +306,11 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
     BuildOptions.Builder resetOptions = null;
     for (Label setting : options.getStarlarkOptions().keySet()) {
       Label actual = sourceFlagDetails.aliasToActual().getOrDefault(setting, setting);
-      if (!sourceFlagDetails.scopeTypeOf(actual).equals(Scope.ScopeType.PLATFORM)
-          || outputSettings.contains(actual)) {
+      // Build settings set by an earlier transition in a composition are only covered by details.
+      boolean platformScoped =
+          sourceFlagDetails.scopeTypeOf(actual).equals(Scope.ScopeType.PLATFORM)
+              || details.scopeTypeOf(actual).equals(Scope.ScopeType.PLATFORM);
+      if (!platformScoped || outputSettings.contains(actual)) {
         continue;
       }
       if (resetOptions == null) {
