@@ -796,6 +796,13 @@ public class CombinedCache extends AbstractReferenceCounted {
     }
 
     if (!options.remoteDownloadSymlinkTemplate.isEmpty()) {
+      // Reject non-hex digest hashes so server-controlled digests cannot inject path separators or
+      // '..' into the symlink target.
+      try {
+        var unused = DigestUtil.toBinaryDigest(digest);
+      } catch (IllegalArgumentException e) {
+        throw new IOException("Invalid digest hash: " + digest.getHash(), e);
+      }
       // Don't actually download files from the CAS. Instead, create a
       // symbolic link that points to a location where CAS objects may
       // be found. This could, for example, be a FUSE file system.
