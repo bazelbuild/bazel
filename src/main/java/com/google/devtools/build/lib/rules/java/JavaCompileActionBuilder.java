@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
+import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.analysis.RuleContext;
@@ -154,10 +155,17 @@ public final class JavaCompileActionBuilder {
             .getActionEnvironment()
             .withAdditionalFixedVariables(utf8Environment);
 
+    ActionOwner owner = ruleContext.getActionOwner(execGroup);
+    boolean separateSpawnOutputDepsProto =
+        JavaCompileAction.hasSeparateSpawnOutputDepsProto(
+            ruleContext.getConfiguration(),
+            MNEMONIC,
+            owner,
+            ruleContext.getConfiguration().modifiedExecutionInfo(executionInfo, MNEMONIC));
     return new JavaCompileAction(
         /* mnemonic= */ MNEMONIC,
         /* insertDependencies= */ false,
-        /* owner= */ ruleContext.getActionOwner(execGroup),
+        /* owner= */ owner,
         /* tools= */ tools,
         /* progressMessage= */ new JavaCompileProgressMessage(
             /* output= */ outputs.output(),
@@ -171,7 +179,7 @@ public final class JavaCompileActionBuilder {
         /* env= */ actionEnvironment,
         /* executionInfo= */ executionInfo,
         /* executableLine= */ executableLine,
-        /* flagLine= */ buildParamFileContents(javacOpts),
+        /* flagLine= */ buildParamFileContents(javacOpts, separateSpawnOutputDepsProto),
         /* extraCommandLineArgs= */ extraCommandLineArgs,
         /* configuration= */ ruleContext.getConfiguration(),
         /* dependencyArtifacts= */ compileTimeDependencyArtifacts,
@@ -189,7 +197,8 @@ public final class JavaCompileActionBuilder {
     return result.build();
   }
 
-  private CustomCommandLine buildParamFileContents(ImmutableList<String> javacOpts)
+  private CustomCommandLine buildParamFileContents(
+      ImmutableList<String> javacOpts, boolean separateSpawnOutputDepsProto)
       throws RuleErrorException, InterruptedException {
 
     CustomCommandLine.Builder result = CustomCommandLine.builder();
@@ -201,7 +210,12 @@ public final class JavaCompileActionBuilder {
     if (compressJar) {
       result.add("--compress_jar");
     }
-    result.addExecPath("--output_deps_proto", outputs.depsProto());
+    result.addFormattedExecPath(
+        "--output_deps_proto",
+        separateSpawnOutputDepsProto
+            ? JavaCompileAction.SEPARATE_SPAWN_OUTPUT_DEPS_PROTO_FORMAT
+            : "%s",
+        outputs.depsProto());
     result.addExecPaths("--bootclasspath", bootClassPath.bootclasspath());
     if (bootClassPath.systemPath().isPresent()) {
       result.addPath("--system", bootClassPath.systemPath().get());

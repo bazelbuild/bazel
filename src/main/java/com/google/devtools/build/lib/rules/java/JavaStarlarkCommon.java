@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Interner;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
+import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
@@ -474,6 +475,7 @@ public class JavaStarlarkCommon
       Dict<?, ?> executionRequirementsUnchecked,
       Object toolchainUnchecked,
       Object outputDepsProto,
+      Object outputDepsProtoFlag,
       Depset dependencyArtifacts,
       boolean insertDependencies,
       boolean enableDirectClasspath,
@@ -534,6 +536,38 @@ public class JavaStarlarkCommon
     @Nullable
     Artifact outputDepsProtoArtifact =
         outputDepsProto instanceof Artifact artifact ? artifact : null;
+    if ((outputDepsProtoArtifact == null) != (outputDepsProtoFlag == Starlark.NONE)) {
+      throw Starlark.errorf("output_deps_proto and output_deps_proto_flag must be set together");
+    }
+    ImmutableMap<String, String> executionRequirements =
+        TargetUtils.getFilteredExecutionInfo(
+            executionRequirementsUnchecked,
+            ruleContext.getRule(),
+            thread
+                .getSemantics()
+                .getBool(BuildLanguageOptions.INCOMPATIBLE_ALLOW_TAGS_PROPAGATION));
+    toolchainUnchecked = ctx.maybeOverrideToolchain(toolchainUnchecked);
+    String execGroup =
+        StarlarkActionFactory.determineExecGroup(ruleContext, Starlark.NONE, toolchainUnchecked);
+    ActionOwner owner = ruleContext.getActionOwner(execGroup);
+    if (outputDepsProtoArtifact != null) {
+      if (arguments.isEmpty()) {
+        throw Starlark.errorf("output_deps_proto requires at least one element in arguments");
+      }
+      Sequence.cast(arguments, Args.class, "arguments")
+          .getFirst()
+          .addArgument(
+              outputDepsProtoFlag,
+              outputDepsProtoArtifact,
+              JavaCompileAction.hasSeparateSpawnOutputDepsProto(
+                      configuration,
+                      mnemonic,
+                      owner,
+                      configuration.modifiedExecutionInfo(executionRequirements, mnemonic))
+                  ? JavaCompileAction.SEPARATE_SPAWN_OUTPUT_DEPS_PROTO_FORMAT
+                  : Starlark.NONE,
+              thread);
+    }
 
     NestedSetBuilder<Artifact> mandatoryInputsBuilder =
         NestedSetBuilder.fromNestedSet(
@@ -606,18 +640,6 @@ public class JavaStarlarkCommon
     ActionEnvironment actionEnvironment =
         configuration.getActionEnvironment().withAdditionalFixedVariables(env);
 
-    ImmutableMap<String, String> executionRequirements =
-        TargetUtils.getFilteredExecutionInfo(
-            executionRequirementsUnchecked,
-            ruleContext.getRule(),
-            thread
-                .getSemantics()
-                .getBool(BuildLanguageOptions.INCOMPATIBLE_ALLOW_TAGS_PROPAGATION));
-
-    toolchainUnchecked = ctx.maybeOverrideToolchain(toolchainUnchecked);
-    String execGroup =
-        StarlarkActionFactory.determineExecGroup(ruleContext, Starlark.NONE, toolchainUnchecked);
-
     NestedSet<Artifact> dependencyArtifactsSet =
         classpathMode != JavaClasspathMode.OFF
             ? Depset.cast(dependencyArtifacts, Artifact.class, "dependency_artifacts")
@@ -627,7 +649,7 @@ public class JavaStarlarkCommon
         new JavaCompileAction(
             /* mnemonic= */ mnemonic,
             /* insertDependencies= */ insertDependencies,
-            /* owner= */ ruleContext.getActionOwner(execGroup),
+            /* owner= */ owner,
             /* tools= */ tools,
             /* progressMessage= */ progressMessage.contains("%{")
                 ? progressMessageInterner.intern(progressMessage)
