@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.bazel.bzlmod;
 import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.devtools.build.lib.cmdline.Label;
 import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -30,8 +31,17 @@ public final class OwnLockfileWritesTest {
   @Test
   public void registryInputsVersion_unchangedByWriteWithSameRegistryInputs() {
     var writes = new OwnLockfileWrites();
-    // Facts and extension results are irrelevant to the registries.
-    var written = EMPTY.toBuilder().setFactsVersions(ImmutableMap.of()).build();
+    // Facts versions are irrelevant to the registries.
+    var written =
+        EMPTY.toBuilder()
+            .setFactsVersions(
+                ImmutableMap.of(
+                    ModuleExtensionId.create(
+                        Label.parseCanonicalUnchecked("@@foo+//:ext.bzl"),
+                        "ext",
+                        Optional.empty()),
+                    1))
+            .build();
     long before = writes.registryInputsVersion();
 
     writes.recordWrite(BazelLockFileValue.KEY, null, EMPTY, written, /* success= */ true);
