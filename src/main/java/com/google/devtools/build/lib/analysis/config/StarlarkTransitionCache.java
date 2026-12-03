@@ -214,13 +214,11 @@ public final class StarlarkTransitionCache {
                       options,
                       flagsAliases,
                       details,
+                      sourceFlagDetails,
                       handlerWithErrorStatus));
     } finally {
       handlerWithErrorStatus.replayOn(eventHandler);
     }
-    result =
-        StarlarkTransition.resetPlatformScopedSettings(
-            transition, details, sourceFlagDetails, flagsAliases, fromOptions, result);
     // If the transition errored (like bad Starlark code), this method already exited with an
     // exception so the results won't go into the cache. We still want to collect non-error events
     // like print() output.
@@ -235,6 +233,7 @@ public final class StarlarkTransitionCache {
       BuildOptions fromOptions,
       ImmutableMap<String, Label> flagsAliases,
       StarlarkBuildSettingsDetailsValue details,
+      StarlarkBuildSettingsDetailsValue sourceFlagDetails,
       StoredEventHandler handlerWithErrorStatus)
       throws TransitionException, InterruptedException {
     BuildOptions adjustedOptions =
@@ -254,7 +253,9 @@ public final class StarlarkTransitionCache {
     if (handlerWithErrorStatus.hasErrors()) {
       throw new TransitionException("Errors encountered while applying Starlark transition");
     }
-    return StarlarkTransition.validate(transition, details, flagsAliases, result);
+    result = StarlarkTransition.validate(transition, details, flagsAliases, result);
+    return StarlarkTransition.resetPlatformScopedSettings(
+        transition, details, sourceFlagDetails, flagsAliases, fromOptions, result);
   }
 
   public void clear() {

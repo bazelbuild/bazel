@@ -3415,6 +3415,26 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
             ],
         )
 
+        def _set_flag_impl(settings, attr):
+            return {"//test/flags:platform_flag": attr.flag_value}
+
+        _set_flag = transition(
+            implementation = _set_flag_impl,
+            inputs = [],
+            outputs = ["//test/flags:platform_flag"],
+        )
+
+        def _copy_flag_impl(settings, attr):
+            return {
+                "//test/flags:target_flag": "copied_" + settings["//test/flags:platform_flag"],
+            }
+
+        _copy_flag = transition(
+            implementation = _copy_flag_impl,
+            inputs = ["//test/flags:platform_flag"],
+            outputs = ["//test/flags:target_flag"],
+        )
+
         def _impl(ctx):
             return []
 
@@ -3432,6 +3452,23 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
                 "dep": attr.label(cfg = _change_platform_and_flag),
                 "platform": attr.string(),
                 "flag_value": attr.string(),
+            },
+        )
+
+        set_flag_then_change_platform = rule(
+            implementation = _impl,
+            attrs = {
+                "dep": attr.label(cfg = _set_flag.and_then(_change_platform)),
+                "platform": attr.string(),
+                "flag_value": attr.string(),
+            },
+        )
+
+        change_platform_then_copy_flag = rule(
+            implementation = _impl,
+            attrs = {
+                "dep": attr.label(cfg = _change_platform.and_then(_copy_flag)),
+                "platform": attr.string(),
             },
         )
 
@@ -3465,6 +3502,51 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
     assertThat(getStarlarkOption(dep, "//test/flags:platform_flag")).isNull();
     // Flags without platform scope keep the value set by the previous platform.
     assertThat(getStarlarkOption(dep, "//test/flags:target_flag")).isEqualTo("from_a");
+  }
+
+  @Test
+  public void testPlatformScopedFlag_resetByEachComposedTransition() throws Exception {
+    writePlatformScopedFlagFiles();
+    scratch.file(
+        "test/starlark/BUILD",
+        """
+        load(
+            "//test/starlark:rules.bzl",
+            "change_platform_then_copy_flag",
+            "set_flag_then_change_platform",
+            "simple_rule",
+        )
+
+        set_flag_then_change_platform(
+            name = "set_then_change",
+            dep = ":dep",
+            flag_value = "from_transition",
+            platform = "//platforms:b_alias",
+        )
+
+        change_platform_then_copy_flag(
+            name = "change_then_copy",
+            dep = ":dep",
+            platform = "//platforms:b",
+        )
+
+        simple_rule(name = "dep")
+        """);
+
+    // The source configuration doesn't set the flag, so only the transition knows its scope.
+    useConfiguration("--platforms=//platforms:b");
+    ConfiguredTarget setThenChangeDep =
+        getDirectPrerequisite(
+            getConfiguredTarget("//test/starlark:set_then_change"), "//test/starlark:dep");
+    assertThat(getStarlarkOption(setThenChangeDep, "//test/flags:platform_flag")).isNull();
+
+    // The second transition reads the value after the reset by the first one.
+    useConfiguration("--platforms=//platforms:a");
+    ConfiguredTarget changeThenCopyDep =
+        getDirectPrerequisite(
+            getConfiguredTarget("//test/starlark:change_then_copy"), "//test/starlark:dep");
+    assertThat(getStarlarkOption(changeThenCopyDep, "//test/flags:target_flag"))
+        .isEqualTo("copied_default");
   }
 
   @Test
