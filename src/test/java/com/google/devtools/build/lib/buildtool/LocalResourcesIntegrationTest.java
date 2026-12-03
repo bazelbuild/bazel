@@ -27,7 +27,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-/** Integration tests for configuring local resources through a Starlark function. */
+/** Integration tests for configuring local resources through a Starlark dictionary. */
 @RunWith(TestParameterInjector.class)
 public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCase {
 
@@ -44,18 +44,17 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
         """);
   }
 
-  private void writeFunction(String result) throws Exception {
-    write("resources.bzl", "def local_resources():", "    return " + result);
-    addOptions("--local_resources_function=//:resources.bzl%local_resources");
+  private void writeResources(String value) throws Exception {
+    write("resources.bzl", "LOCAL_RESOURCES = " + value);
+    addOptions("--local_resources_from_starlark=//:resources.bzl%LOCAL_RESOURCES");
   }
 
   @Test
-  public void functionSetsLocalResources(@TestParameter boolean mergedAnalysisExecution)
+  public void dictionarySetsLocalResources(@TestParameter boolean mergedAnalysisExecution)
       throws Exception {
-    writeFunction("{'cpu': 2, 'gpu-2': 1.5, 'gpu-memory': '16'}");
+    writeResources("{'cpu': 2, 'gpu-1': 0.5, 'gpu-2': 1.5, 'gpu-memory': '16'}");
     addOptions(
         "--experimental_merged_skyframe_analysis_execution=" + mergedAnalysisExecution,
-        "--local_resources=cpu=3",
         "--local_resources=gpu-2=2",
         "--local_resources=extra=7");
 
@@ -65,7 +64,8 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
         getCommandEnvironment().getLocalResourceManager().getAvailableResources();
     assertThat(resources).isNotNull();
     assertThat(resources.get("cpu")).isEqualTo(2.0);
-    assertThat(resources.get("gpu-2")).isEqualTo(1.5);
+    assertThat(resources.get("gpu-1")).isEqualTo(0.5);
+    assertThat(resources.get("gpu-2")).isEqualTo(2.0);
     assertThat(resources.get("gpu-memory")).isEqualTo(16.0);
     assertThat(resources.get("extra")).isEqualTo(7.0);
     assertThat(resources.get("memory"))
@@ -74,7 +74,7 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
 
   @Test
   public void emptyDictionaryPreservesCommandLineResources() throws Exception {
-    writeFunction("{}");
+    writeResources("{}");
     addOptions("--local_resources=cpu=3", "--local_resources=gpu=2");
 
     buildTarget("//:out");
@@ -86,7 +86,7 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
   }
 
   @Test
-  public void functionLoadedFromGeneratedRepository(
+  public void dictionaryLoadedFromGeneratedRepository(
       @TestParameter({"@resources", "@@+resources_ext+generated"}) String repo) throws Exception {
     write(
         "repo.bzl",
@@ -96,8 +96,7 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
             ctx.file("values.bzl", "GPU_MEMORY = 24")
             ctx.file("resources.bzl", '''
         load(":values.bzl", "GPU_MEMORY")
-        def local_resources():
-            return {"gpu-memory": GPU_MEMORY}
+        LOCAL_RESOURCES = {"gpu-memory": GPU_MEMORY}
         ''')
 
         resources_repo = repository_rule(implementation = _repo_impl)
@@ -111,7 +110,7 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
         getWorkspace().getRelative("MODULE.bazel"),
         "ext = use_extension('//:repo.bzl', 'resources_ext')",
         "use_repo(ext, resources = 'generated')");
-    addOptions("--local_resources_function=" + repo + "//:resources.bzl%local_resources");
+    addOptions("--local_resources_from_starlark=" + repo + "//:resources.bzl%LOCAL_RESOURCES");
 
     buildTarget("//:out");
 
@@ -129,9 +128,8 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
     write(
         "resources.bzl",
         "load(':values.bzl', 'GPU_MEMORY')",
-        "def local_resources():",
-        "    return {'gpu-memory': GPU_MEMORY}");
-    addOptions("--local_resources_function=//:resources.bzl%local_resources");
+        "LOCAL_RESOURCES = {'gpu-memory': GPU_MEMORY}");
+    addOptions("--local_resources_from_starlark=//:resources.bzl%LOCAL_RESOURCES");
     buildTarget("//:out");
 
     write("values.bzl", "GPU_MEMORY = 32");
@@ -146,12 +144,12 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
   }
 
   @Test
-  public void clearingFunctionRemovesPreviousResources() throws Exception {
-    writeFunction("{'gpu': 2}");
+  public void clearingFlagRemovesPreviousResources() throws Exception {
+    writeResources("{'gpu': 2}");
     addOptions("--local_resources=cpu=3");
     buildTarget("//:out");
 
-    addOptions("--local_resources_function=");
+    addOptions("--local_resources_from_starlark=");
     buildTarget("//:out");
 
     ResourceSet resources =
@@ -160,7 +158,7 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
     assertThat(resources.getResources()).doesNotContainKey("gpu");
   }
 
-  private void assertInvalidFunction(String message) {
+  private void assertInvalidResources(String message) {
     assertThat(assertThrows(InvalidConfigurationException.class, () -> buildTarget("//:out")))
         .hasMessageThat()
         .contains(message);
@@ -168,64 +166,42 @@ public final class LocalResourcesIntegrationTest extends BuildIntegrationTestCas
 
   @Test
   public void malformedReference(
-      @TestParameter({"//:resources.bzl", "//:resources.bzl%", "%fn", "//:resources.bzl%fn%fn"})
+      @TestParameter({"//:resources.bzl", "//:resources.bzl%", "%x", "//:resources.bzl%x%x"})
           String reference) {
-    addOptions("--local_resources_function=" + reference);
-    assertInvalidFunction("expected //pkg:file.bzl%function");
+    addOptions("--local_resources_from_starlark=" + reference);
+    assertInvalidResources("expected //pkg:file.bzl%symbol");
   }
 
   @Test
   public void missingFile() {
-    addOptions("--local_resources_function=//:missing.bzl%local_resources");
-    assertInvalidFunction("failed to load //:missing.bzl");
+    addOptions("--local_resources_from_starlark=//:missing.bzl%LOCAL_RESOURCES");
+    assertInvalidResources("failed to load //:missing.bzl");
   }
 
   @Test
-  public void missingFunction() throws Exception {
+  public void missingSymbol() throws Exception {
     write("resources.bzl", "other = 1");
-    addOptions("--local_resources_function=//:resources.bzl%local_resources");
-    assertInvalidFunction("function 'local_resources' not found");
+    addOptions("--local_resources_from_starlark=//:resources.bzl%LOCAL_RESOURCES");
+    assertInvalidResources("symbol 'LOCAL_RESOURCES' not found");
   }
 
   @Test
-  public void symbolMustBeFunction() throws Exception {
-    write("resources.bzl", "local_resources = {'gpu': 1}");
-    addOptions("--local_resources_function=//:resources.bzl%local_resources");
-    assertInvalidFunction("must be a Starlark function, got dict");
-  }
-
-  @Test
-  public void functionMustTakeNoArguments() throws Exception {
-    write("resources.bzl", "def local_resources(ctx):", "    return {}");
-    addOptions("--local_resources_function=//:resources.bzl%local_resources");
-    assertInvalidFunction("missing 1 required positional argument: ctx");
-  }
-
-  @Test
-  public void functionFailureReportsStack() throws Exception {
-    write("resources.bzl", "def local_resources():", "    fail('cannot detect resources')");
-    addOptions("--local_resources_function=//:resources.bzl%local_resources");
-    assertInvalidFunction("cannot detect resources");
-  }
-
-  @Test
-  public void returnValueMustBeDictionary(@TestParameter({"None", "[]", "1"}) String value)
+  public void symbolMustBeDictionary(@TestParameter({"None", "[]", "1", "lambda: {}"}) String value)
       throws Exception {
-    writeFunction(value);
-    assertInvalidFunction("local resources");
+    writeResources(value);
+    assertInvalidResources("local resources");
   }
 
   @Test
   public void resourceNamesMustBeStrings() throws Exception {
-    writeFunction("{1: 2}");
-    assertInvalidFunction("local resources");
+    writeResources("{1: 2}");
+    assertInvalidResources("local resources");
   }
 
   @Test
-  public void invalidResourceValue(
-      @TestParameter({"True", "[]", "'HOST_CPUS*-1'"}) String value)
+  public void invalidResourceValue(@TestParameter({"True", "[]", "'HOST_CPUS*-1'"}) String value)
       throws Exception {
-    writeFunction("{'gpu': " + value + "}");
-    assertInvalidFunction("local resource 'gpu'");
+    writeResources("{'gpu': " + value + "}");
+    assertInvalidResources("local resource 'gpu'");
   }
 }

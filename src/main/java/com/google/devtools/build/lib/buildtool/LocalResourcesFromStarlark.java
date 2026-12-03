@@ -19,8 +19,6 @@ import com.google.devtools.build.lib.analysis.config.InvalidConfigurationExcepti
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
-import com.google.devtools.build.lib.events.Event;
-import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.skyframe.BzlLoadValue;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
@@ -33,17 +31,13 @@ import java.util.Map;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
-import net.starlark.java.eval.Mutability;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkFloat;
-import net.starlark.java.eval.StarlarkFunction;
 import net.starlark.java.eval.StarlarkInt;
-import net.starlark.java.eval.StarlarkThread;
-import net.starlark.java.eval.SymbolGenerator;
 
-/** Loads and calls the function specified by {@code --local_resources_function}. */
-final class LocalResourcesFunction {
-  private LocalResourcesFunction() {}
+/** Loads the resource dictionary specified by {@code --local_resources_from_starlark}. */
+final class LocalResourcesFromStarlark {
+  private LocalResourcesFromStarlark() {}
 
   static ImmutableMap<String, Double> load(CommandEnvironment env, @Nullable String reference)
       throws InvalidConfigurationException, InterruptedException {
@@ -51,13 +45,13 @@ final class LocalResourcesFunction {
       return ImmutableMap.of();
     }
 
-    String context = "Invalid --local_resources_function='" + reference + "': ";
+    String context = "Invalid --local_resources_from_starlark='" + reference + "': ";
     int delimiter = reference.indexOf('%');
     if (delimiter <= 0
         || delimiter == reference.length() - 1
         || reference.indexOf('%', delimiter + 1) >= 0) {
       throw new InvalidConfigurationException(
-          context + "expected //pkg:file.bzl%function or @repo//pkg:file.bzl%function");
+          context + "expected //pkg:file.bzl%symbol or @repo//pkg:file.bzl%symbol");
     }
 
     var executor = env.getSkyframeExecutor();
@@ -88,38 +82,15 @@ final class LocalResourcesFunction {
     }
 
     BzlLoadValue value = (BzlLoadValue) result.get(key);
-    String functionName = reference.substring(delimiter + 1);
-    Object symbol = value.getModule().getGlobal(functionName);
+    String symbolName = reference.substring(delimiter + 1);
+    Object symbol = value.getModule().getGlobal(symbolName);
     if (symbol == null) {
       throw new InvalidConfigurationException(
-          context + "function '" + functionName + "' not found in " + label);
+          context + "symbol '" + symbolName + "' not found in " + label);
     }
-    if (!(symbol instanceof StarlarkFunction function)) {
-      throw new InvalidConfigurationException(
-          context
-              + "'"
-              + functionName
-              + "' must be a Starlark function, got "
-              + Starlark.type(symbol));
-    }
-
-    // Call once per build, before execution strategies and the resource manager are configured.
-    // Skyframe tracks the .bzl file and its transitive loads, including repository-generated files.
-    try (Mutability mutability = Mutability.create("local_resources_function")) {
-      StarlarkThread thread =
-          StarlarkThread.create(
-              mutability,
-              executor.getEffectiveStarlarkSemantics(
-                  env.getOptions().getOptions(BuildLanguageOptions.class)),
-              "local_resources_function",
-              SymbolGenerator.createTransient());
-      thread.setPrintHandler(Event.makeDebugPrintHandler(env.getReporter()));
+    try {
       Dict<String, Object> resources =
-          Dict.cast(
-              Starlark.positionalOnlyCall(thread, function),
-              String.class,
-              Object.class,
-              "local resources");
+          Dict.cast(symbol, String.class, Object.class, "local resources");
       ImmutableMap.Builder<String, Double> parsedResources = ImmutableMap.builder();
       var converter = new ResourceConverter.AssignmentConverter();
       for (Map.Entry<String, Object> resource : resources.entrySet()) {
@@ -148,7 +119,7 @@ final class LocalResourcesFunction {
       }
       return parsedResources.buildOrThrow();
     } catch (EvalException e) {
-      throw new InvalidConfigurationException(context + e.getMessageWithStack(), e);
+      throw new InvalidConfigurationException(context + e.getMessage(), e);
     }
   }
 }

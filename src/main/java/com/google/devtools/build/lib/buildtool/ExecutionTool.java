@@ -167,8 +167,8 @@ public class ExecutionTool {
     }
 
     this.starlarkResources =
-        LocalResourcesFunction.load(
-            env, request.getOptions(ExecutionOptions.class).getLocalResourcesFunction());
+        LocalResourcesFromStarlark.load(
+            env, request.getOptions(ExecutionOptions.class).getLocalResourcesFromStarlark());
     setAvailableResources(env.getLocalResourceManager(), request, starlarkResources);
 
     ExecutorBuilder executorBuilder = new ExecutorBuilder();
