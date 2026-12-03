@@ -2627,6 +2627,96 @@ public final class TypeCheckerTest {
         y : list[int] = [0]
         y[0] = x
         """);
+
+    // If a local variable shadows a loaded symbol, the local variable's type prevails.
+    assertValid(
+        """
+        load("//x:x.bzl", "x")
+        def f() -> float:
+            x = 3.14
+            return x
+        """);
+  }
+
+  @Test
+  public void capturedLoadedVariables_haveCorrectType() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.of(
+                "loaded_int", Types.INT, "loaded_int_or_str", Types.union(Types.INT, Types.STR));
+
+    assertValid(
+        """
+        load("//x:x.bzl", "loaded_int")
+        def outer() -> int:
+            x = loaded_int
+            def inner() -> int:
+                return loaded_int
+            fn = lambda: x + 1
+            return inner() + fn()
+        """);
+    assertInvalid(
+        ":3:12: f() declares return type 'int' but may return 'int | str'",
+        """
+        load("//x:x.bzl", "loaded_int_or_str")
+        def f() -> int:
+            return loaded_int_or_str
+        """);
+    assertInvalid(
+        ":4:16: inner() declares return type 'int' but may return 'int | str'",
+        """
+        load("//x:x.bzl", "loaded_int_or_str")
+        def outer():
+            def inner() -> int:
+                return loaded_int_or_str
+        """);
+    assertInvalid(
+        ":5:16: inner() declares return type 'int' but may return 'int | str'",
+        """
+        load("//x:x.bzl", "loaded_int_or_str")
+        def outer() -> None:
+            x = loaded_int_or_str
+            def inner() -> int:
+                return x
+        """);
+  }
+
+  @Test
+  public void capturedLocalNonLoadedVariables_haveCorrectType() throws Exception {
+    assertValid(
+        """
+        def outer() -> int:
+            x: int = 1
+            y = "abc"
+            def inner() -> int:
+                z: str = y
+                return x
+            fn = lambda: x + 1
+            return inner() + fn()
+        """);
+    assertInvalid(
+        ":4:16: inner() declares return type 'str' but may return 'int'",
+        """
+        def outer() -> None:
+            x: int = 1
+            def inner() -> str:
+                return x
+        """);
+    assertInvalid(
+        ":4:16: inner() declares return type 'str' but may return 'int'",
+        """
+        def outer() -> None:
+            x = 1
+            def inner() -> str:
+                return x
+        """);
+    assertInvalid(
+        ":3:20: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        def outer() -> None:
+            x: int = 1
+            fn = lambda: x + "abc"
+        """);
   }
 
   @Test

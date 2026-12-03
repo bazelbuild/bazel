@@ -157,9 +157,10 @@ public final class TypeTagger extends NodeVisitor {
     var scope = binding.getScope();
     @Nullable TypeConstructor constructor = null;
     if (!(scope == Scope.UNIVERSAL || scope == Scope.PREDECLARED || scope == Scope.GLOBAL)) {
-      // Non-file-level local names cannot be types. Don't allow `x: Foo` to succeed if Foo is a
-      // local shadowing a type name.
-      if (binding.isToplevelLocal()) {
+      // A non-file-level local names cannot be a type (unless it's a FREE binding that captures a
+      // load()-ed file-level local). Don't allow `x: Foo` to succeed if Foo is a local shadowing a
+      // type name.
+      if (binding.isToplevelLocal() || scope == Scope.FREE) {
         constructor = typeTable.getTypeConstructor(binding);
       }
       if (constructor != null) {
