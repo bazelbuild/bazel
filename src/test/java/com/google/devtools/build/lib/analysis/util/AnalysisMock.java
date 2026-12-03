@@ -250,7 +250,8 @@ public abstract class AnalysisMock extends LoadingMock {
             BazelLockFileFunction.HIDDEN_LOCKFILE_STATE,
             BazelLockFileFunction.LockfileState.NONEXISTENT),
         PrecomputedValue.injected(OwnLockfileWrites.WORKSPACE_LOCKFILE_GENERATION, 0L),
-        PrecomputedValue.injected(OwnLockfileWrites.HIDDEN_LOCKFILE_GENERATION, 0L));
+        PrecomputedValue.injected(OwnLockfileWrites.HIDDEN_LOCKFILE_GENERATION, 0L),
+        PrecomputedValue.injected(OwnLockfileWrites.REGISTRY_INPUTS_VERSION, 0L));
   }
 
   /** Returns the built-in modules. */

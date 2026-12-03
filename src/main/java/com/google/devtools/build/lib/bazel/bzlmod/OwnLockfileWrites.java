@@ -54,6 +54,17 @@ public final class OwnLockfileWrites {
   public static final Precomputed<Long> HIDDEN_LOCKFILE_GENERATION =
       new Precomputed<>("hidden_lockfile_generation");
 
+  /**
+   * Changes whenever a recorded write changes the registry file hashes or the selected yanked
+   * versions of a lockfile. With {@code --lockfile_mode=refresh}, the registries (and thus the
+   * yanked versions) are rebuilt when this changes, as they were when the lockfile write
+   * invalidated the lockfile value, but not after writes that leave these unchanged.
+   */
+  public static final Precomputed<Long> REGISTRY_INPUTS_VERSION =
+      new Precomputed<>("registry_inputs_version");
+
+  private long registryInputsVersion = 0;
+
   private final TrackedLockfile workspaceLockfile = new TrackedLockfile();
   private final TrackedLockfile hiddenLockfile = new TrackedLockfile();
 
@@ -79,6 +90,11 @@ public final class OwnLockfileWrites {
     lockfile.injectedState = state;
     lockfile.knownState = state;
     return lockfile.injectedState;
+  }
+
+  /** Returns the version to inject as {@link #REGISTRY_INPUTS_VERSION} for the current command. */
+  public synchronized long registryInputsVersion() {
+    return registryInputsVersion;
   }
 
   /**
@@ -137,8 +153,18 @@ public final class OwnLockfileWrites {
    * in the given directory, or failed to do so.
    */
   public synchronized void recordWrite(
-      SkyKey lockfileKey, Path lockfileRoot, BazelLockFileValue written, boolean success) {
+      SkyKey lockfileKey,
+      Path lockfileRoot,
+      BazelLockFileValue previous,
+      BazelLockFileValue written,
+      boolean success) {
     TrackedLockfile lockfile = get(lockfileKey);
+    // Also bump if the write failed, as the file's contents are then unknown.
+    if (!success
+        || !previous.getRegistryFileHashes().equals(written.getRegistryFileHashes())
+        || !previous.getSelectedYankedVersions().equals(written.getSelectedYankedVersions())) {
+      registryInputsVersion++;
+    }
     if (success) {
       lockfile.knownState = LockfileState.read(lockfileRoot);
       lockfile.ownWrite = written;

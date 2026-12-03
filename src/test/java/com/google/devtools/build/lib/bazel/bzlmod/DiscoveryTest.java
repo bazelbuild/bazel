@@ -223,6 +223,7 @@ public class DiscoveryTest extends FoundationTestCase {
         differencer, BazelLockFileFunction.LockfileState.NONEXISTENT);
     OwnLockfileWrites.WORKSPACE_LOCKFILE_GENERATION.set(differencer, 0L);
     OwnLockfileWrites.HIDDEN_LOCKFILE_GENERATION.set(differencer, 0L);
+    OwnLockfileWrites.REGISTRY_INPUTS_VERSION.set(differencer, 0L);
     RegistryFunction.MODULE_MIRRORS.set(differencer, ImmutableMap.of());
     RegistryFunction.WATCHED_REGISTRIES.set(differencer, ImmutableSet.of());
   }

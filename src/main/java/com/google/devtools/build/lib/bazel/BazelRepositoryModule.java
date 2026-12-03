@@ -166,6 +166,7 @@ public class BazelRepositoryModule extends BlazeModule {
   private LockfileState hiddenLockfileState = LockfileState.NONEXISTENT;
   private long workspaceLockfileGeneration = 0;
   private long hiddenLockfileGeneration = 0;
+  private long registryInputsVersion = 0;
 
   private Optional<Path> vendorDirectory = Optional.empty();
   private List<String> allowedYankedVersions = ImmutableList.of();
@@ -313,6 +314,7 @@ public class BazelRepositoryModule extends BlazeModule {
         ownLockfileWrites.stateToInject(BazelLockFileValue.HIDDEN_KEY, env.getOutputBase());
     workspaceLockfileGeneration = ownLockfileWrites.generation(BazelLockFileValue.KEY);
     hiddenLockfileGeneration = ownLockfileWrites.generation(BazelLockFileValue.HIDDEN_KEY);
+    registryInputsVersion = ownLockfileWrites.registryInputsVersion();
     PackageOptions pkgOptions = env.getOptions().getOptions(PackageOptions.class);
     fetchDisabled = pkgOptions != null && !pkgOptions.getFetch();
 
@@ -879,6 +881,8 @@ public class BazelRepositoryModule extends BlazeModule {
             OwnLockfileWrites.WORKSPACE_LOCKFILE_GENERATION, workspaceLockfileGeneration),
         PrecomputedValue.injected(
             OwnLockfileWrites.HIDDEN_LOCKFILE_GENERATION, hiddenLockfileGeneration),
+        PrecomputedValue.injected(
+            OwnLockfileWrites.REGISTRY_INPUTS_VERSION, registryInputsVersion),
         PrecomputedValue.injected(RepositoryDirectoryValue.IS_VENDOR_COMMAND, false),
         PrecomputedValue.injected(RepositoryDirectoryValue.VENDOR_DIRECTORY, vendorDirectory),
         PrecomputedValue.injected(

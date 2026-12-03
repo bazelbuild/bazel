@@ -90,6 +90,11 @@ public class RegistryFunction implements SkyFunction {
 
     if (lockfileMode == LockfileMode.REFRESH) {
       LAST_INVALIDATION.get(env);
+      // Lockfile writes by this server don't invalidate the lockfile value, so refetching yanked
+      // versions after the lockfile's registry inputs changed is requested explicitly.
+      if (OwnLockfileWrites.REGISTRY_INPUTS_VERSION.get(env) == null) {
+        return null;
+      }
     }
 
     BazelLockFileValue lockfile = (BazelLockFileValue) env.getValue(BazelLockFileValue.KEY);

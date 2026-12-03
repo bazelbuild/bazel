@@ -202,6 +202,7 @@ public class BazelLockFileModule extends BlazeModule {
                 ownLockfileWrites.recordWrite(
                     BazelLockFileValue.KEY,
                     workspaceRoot,
+                    oldLockfileFinal,
                     newLockfile,
                     updateLockfile(workspaceRoot, newLockfile));
               }
@@ -231,6 +232,7 @@ public class BazelLockFileModule extends BlazeModule {
                 ownLockfileWrites.recordWrite(
                     BazelLockFileValue.HIDDEN_KEY,
                     outputBase,
+                    oldHiddenLockfileFinal,
                     newHiddenLockfile,
                     updateLockfile(outputBase, newHiddenLockfile));
               }
