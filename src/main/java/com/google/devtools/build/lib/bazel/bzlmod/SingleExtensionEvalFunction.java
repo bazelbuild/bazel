@@ -271,7 +271,7 @@ public class SingleExtensionEvalFunction implements SkyFunction {
         throw new SingleExtensionEvalFunctionException(error);
       }
       env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
-      // The extension may have failed before it could discover all its inputs.
+      // The extension may have failed before it could record all its inputs.
       throw new SingleExtensionEvalFunctionException(error, Transience.TRANSIENT);
     } catch (ExternalDepsException e) {
       throw new SingleExtensionEvalFunctionException(e);
