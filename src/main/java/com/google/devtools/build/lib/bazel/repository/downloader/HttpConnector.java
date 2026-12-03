@@ -61,6 +61,10 @@ class HttpConnector {
   private static final int MAX_ATTEMPTS = 8;
   private static final int MAX_REDIRECTS = 40;
   private static final int MIN_RETRY_DELAY_MS = 100;
+  // Leave a margin beyond the JVM's default negative DNS cache lifetime.
+  private static final int FIRST_UNKNOWN_HOST_RETRY_DELAY_MS = 11_000;
+  // A genuinely nonexistent host should give way to mirrors without the full HTTP retry budget.
+  private static final int MAX_UNKNOWN_HOST_RETRIES = 2;
   private static final int MIN_CONNECT_TIMEOUT_MS = 1000;
   private static final int MAX_CONNECT_TIMEOUT_MS = 10000;
   private static final int READ_TIMEOUT_MS = 20000;
@@ -123,6 +127,7 @@ class HttpConnector {
     }
     List<Throwable> suppressions = new ArrayList<>();
     int retries = 0;
+    int unknownHostRetries = 0;
     int redirects = 0;
     int connectTimeout = scale(MIN_CONNECT_TIMEOUT_MS);
     while (true) {
@@ -185,12 +190,6 @@ class HttpConnector {
           // Otherwise, treat it as a potentially transient network error and let it fall through
           // to the standard IOException handler for retries.
           throw e;
-        } catch (UnknownHostException e) {
-          String message = "Unknown host: " + e.getMessage();
-          eventHandler.handle(Event.progress(message));
-          IOException httpException = new UnrecoverableHttpException(message);
-          httpException.addSuppressed(e);
-          throw httpException;
         } catch (IllegalArgumentException e) {
           // This will happen if the user does something like specify a port greater than 2^16-1.
           throw new UnrecoverableHttpException(e.getMessage());
@@ -259,15 +258,12 @@ class HttpConnector {
           // download that large file twice.
           connection.disconnect();
         }
-        // We don't respect the Retry-After header (RFC7231 § 7.1.3) because it's rarely used and
-        // tends to be too conservative when it is. We're already being good citizens by using
-        // exponential backoff with jitter. Furthermore RFC law didn't use the magic word "MUST".
-        double rawTimeout = Math.scalb((double) MIN_RETRY_DELAY_MS, retries);
-        if (!maxRetryTimeout.isZero()) {
-          rawTimeout = Math.min(rawTimeout, (double) maxRetryTimeout.toMillis());
-        }
-        int timeout = (int) ((0.75 + Math.random() / 2) * rawTimeout);
-        if (e instanceof SocketTimeoutException) {
+        boolean unknownHost = e instanceof UnknownHostException;
+        int timeout;
+        if (unknownHost) {
+          eventHandler.handle(Event.progress("Unknown host: " + e.getMessage()));
+          timeout = FIRST_UNKNOWN_HOST_RETRY_DELAY_MS << unknownHostRetries;
+        } else if (e instanceof SocketTimeoutException) {
           eventHandler.handle(Event.progress("Timeout connecting to " + url));
           connectTimeout = Math.min(connectTimeout * 2, scale(MAX_CONNECT_TIMEOUT_MS));
           // If we got connect timeout, we're already doing exponential backoff, so no point
@@ -276,16 +272,33 @@ class HttpConnector {
         } else if (e instanceof InterruptedIOException) {
           // Please note that SocketTimeoutException is a subtype of InterruptedIOException.
           throw e;
+        } else {
+          // We don't respect the Retry-After header (RFC7231 § 7.1.3) because it's rarely used and
+          // tends to be too conservative when it is. We're already being good citizens by using
+          // exponential backoff with jitter. Furthermore RFC law didn't use the magic word "MUST".
+          double rawTimeout = Math.scalb((double) MIN_RETRY_DELAY_MS, retries);
+          if (!maxRetryTimeout.isZero()) {
+            rawTimeout = Math.min(rawTimeout, (double) maxRetryTimeout.toMillis());
+          }
+          timeout = (int) ((0.75 + Math.random() / 2) * rawTimeout);
         }
-        if (++retries == maxAttempts) {
-          if (e instanceof SocketTimeoutException) {
+        if (++retries == maxAttempts
+            || (unknownHost
+                && (unknownHostRetries == MAX_UNKNOWN_HOST_RETRIES
+                    || (!maxRetryTimeout.isZero()
+                        && maxRetryTimeout.compareTo(Duration.ofMillis(timeout)) < 0)))) {
+          if (unknownHost) {
+            IOException failure = new UnrecoverableHttpException("Unknown host: " + e.getMessage());
+            failure.addSuppressed(e);
+            e = failure;
+          } else if (e instanceof SocketTimeoutException) {
             // SocketTimeoutExceptions are InterruptedIOExceptions; however they do not signify
             // an external interruption, but simply a failed download due to some server timing
             // out. So rethrow them as ordinary IOExceptions.
             e = new IOException(e.getMessage(), e);
           } else {
-            eventHandler
-                .handle(Event.progress(format("Error connecting to %s: %s", url, e.getMessage())));
+            eventHandler.handle(
+                Event.progress(format("Error connecting to %s: %s", url, e.getMessage())));
           }
           for (Throwable suppressed : suppressions) {
             e.addSuppressed(suppressed);
@@ -294,9 +307,17 @@ class HttpConnector {
         }
         // Java 7 allows us to create a tree of all errors that led to the ultimate failure.
         suppressions.add(e);
+        // A DNS retry can follow a redirect to a URL with a signed query.
         eventHandler.handle(
-            Event.progress(format("Failed to connect to %s trying again in %,dms", url, timeout)));
-        url = originalUrl;
+            Event.progress(
+                format(
+                    "Failed to connect to %s trying again in %,dms",
+                    unknownHost ? url.getHost() : url, timeout)));
+        if (unknownHost) {
+          unknownHostRetries++;
+        } else {
+          url = originalUrl;
+        }
         try {
           sleeper.sleepMillis(timeout);
         } catch (InterruptedException translated) {
