@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions.OutputGroupFileModes;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.buildeventstream.BuildEventTransport;
+import com.google.devtools.build.lib.buildeventstream.MpscBlockingDeque;
 import com.google.devtools.build.lib.buildeventstream.PathConverter;
 import com.google.devtools.build.lib.server.FailureDetails.BuildProgress;
 import com.google.devtools.build.lib.server.FailureDetails.BuildProgress.Code;
@@ -43,11 +44,9 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -108,8 +107,8 @@ abstract class FileTransport implements BuildEventTransport {
     private final SettableFuture<Void> closeFuture = SettableFuture.create();
 
     @VisibleForTesting
-    final BlockingQueue<ListenableFuture<BuildEventStreamProtos.BuildEvent>> pendingWrites =
-        new LinkedBlockingDeque<>();
+    final MpscBlockingDeque<ListenableFuture<BuildEventStreamProtos.BuildEvent>> pendingWrites =
+        new MpscBlockingDeque<>();
 
     private ScheduledExecutorService timeoutExecutor;
 
@@ -133,7 +132,8 @@ abstract class FileTransport implements BuildEventTransport {
       ListenableFuture<BuildEventStreamProtos.BuildEvent> buildEventF;
       try {
         Instant prevFlush = Instant.now();
-        while ((buildEventF = pendingWrites.poll(FLUSH_INTERVAL.toMillis(), TimeUnit.MILLISECONDS))
+        while ((buildEventF =
+                pendingWrites.pollFirst(FLUSH_INTERVAL.toMillis(), TimeUnit.MILLISECONDS))
             != CLOSE_EVENT_FUTURE) {
           if (buildEventF != null) {
             BuildEventStreamProtos.BuildEvent buildEvent = buildEventF.get();
@@ -189,7 +189,7 @@ abstract class FileTransport implements BuildEventTransport {
                       .setBuildProgress(BuildProgress.newBuilder().setCode(getBuildProgressCode(e)))
                       .build()),
               e));
-      pendingWrites.clear();
+      pendingWrites.clearInbound();
       logger.atSevere().withCause(e).log("%s", message);
     }
 
@@ -214,8 +214,8 @@ abstract class FileTransport implements BuildEventTransport {
       if (closeFuture.isDone()) {
         return;
       }
-      pendingWrites.clear();
-      pendingWrites.add(CLOSE_EVENT_FUTURE);
+      pendingWrites.clearInbound();
+      pendingWrites.addLast(CLOSE_EVENT_FUTURE);
     }
 
     ListenableFuture<Void> close() {
@@ -234,7 +234,7 @@ abstract class FileTransport implements BuildEventTransport {
           },
           MoreExecutors.directExecutor());
 
-      pendingWrites.add(CLOSE_EVENT_FUTURE);
+      pendingWrites.addLast(CLOSE_EVENT_FUTURE);
       return closeFuture;
     }
 
@@ -249,9 +249,7 @@ abstract class FileTransport implements BuildEventTransport {
       return;
     }
     try {
-      if (!writer.pendingWrites.add(asStreamProto(event, namer))) {
-        logger.atSevere().log("Failed to add BEP event to the write queue");
-      }
+      writer.pendingWrites.addLast(asStreamProto(event, namer));
     } catch (RejectedExecutionException e) {
       // If early shutdown races with this event, log but otherwise ignore.
       logger.atWarning().withCause(e).log("Event upload started after shutdown");

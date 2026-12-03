@@ -736,16 +736,18 @@ public class BuildEventStreamer {
       clearMissingStartEvent(event.getEventId());
     }
 
-    if (event instanceof BuildConfigurationEvent) {
-      maybeReportConfiguration(event);
-    } else {
-      post(event);
-    }
-
-    // Reconsider all events blocked by the event just posted.
     Set<BuildEvent> blockedEventsFifo;
     synchronized (this) {
-      blockedEventsFifo = pendingEvents.removeAll(event.getEventId());
+      if (event instanceof BuildConfigurationEvent) {
+        maybeReportConfiguration(event);
+      } else {
+        post(event);
+      }
+      // Reconsider all events blocked by the event just posted.
+      blockedEventsFifo =
+          pendingEvents.isEmpty()
+              ? ImmutableSet.of()
+              : pendingEvents.removeAll(event.getEventId());
     }
     for (BuildEvent freedEvent : blockedEventsFifo) {
       // Replaceable events have been replaced, so can be silently dropped.
@@ -1062,7 +1064,7 @@ public class BuildEventStreamer {
   }
 
   @Nullable
-  private synchronized RetentionDecision decideBufferedForReplacementEvent(BuildEvent event) {
+  private RetentionDecision decideBufferedForReplacementEvent(BuildEvent event) {
     if (!(event instanceof ReplaceableBuildEvent replaceableBuiltEvent)) {
       return null;
     }
@@ -1070,11 +1072,11 @@ public class BuildEventStreamer {
       // The event's class is replaceable but this instance isn't. Treat it normally.
       return RetentionDecision.POST;
     }
-    if (isPosted(event.getEventId())) {
-      // This event type has already been posted, so the replaceable event is outdated.
-      return RetentionDecision.DISCARD;
-    }
     synchronized (this) {
+      if (isPosted(event.getEventId())) {
+        // This event type has already been posted, so the replaceable event is outdated.
+        return RetentionDecision.DISCARD;
+      }
       Verify.verify(
           pendingEvents.get(event.getEventId()).stream()
               .filter(e -> e instanceof ReplaceableBuildEvent)
@@ -1087,15 +1089,21 @@ public class BuildEventStreamer {
     return RetentionDecision.BUFFERED_FOR_REPLACEMENT;
   }
 
-  private synchronized boolean bufferUntilPrerequisitesReceived(BuildEvent event) {
+  private boolean bufferUntilPrerequisitesReceived(BuildEvent event) {
     if (!(event instanceof BuildEventWithOrderConstraint buildEventWithOrderConstraint)) {
       return false;
     }
-    // Check if all prerequisite events are posted already.
-    for (BuildEventId prerequisiteId : buildEventWithOrderConstraint.postedAfter()) {
-      if (!isPosted(prerequisiteId)) {
-        pendingEvents.put(prerequisiteId, event);
-        return true;
+    Collection<BuildEventId> prerequisites = buildEventWithOrderConstraint.postedAfter();
+    if (prerequisites.isEmpty()) {
+      return false;
+    }
+    synchronized (this) {
+      // Check if all prerequisite events are posted already.
+      for (BuildEventId prerequisiteId : prerequisites) {
+        if (!isPosted(prerequisiteId)) {
+          pendingEvents.put(prerequisiteId, event);
+          return true;
+        }
       }
     }
     return false;
