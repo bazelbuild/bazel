@@ -61,8 +61,8 @@ jobs:
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: block
-          # play.googleapis.com:443 is needed for Antigravity CLI telemetry uploads on shutdown;
-          # blocking it causes 4x35s timeout retries (~2m overhead) with no flag to disable it.
+          # play.googleapis.com:443 is used for Antigravity CLI background telemetry uploads;
+          # blocking it logs periodic i/o timeout errors and adds a 5s shutdown timeout.
           allowed-endpoints: >
             generativelanguage.googleapis.com:443
             play.googleapis.com:443
