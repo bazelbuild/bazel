@@ -140,6 +140,157 @@ public final class DarwinCloneSingleplexWorkerTest {
         "--inline-output", "--private-input-root=../../inputs", "--persistent_worker");
   }
 
+  private static final String PROJECT_TOOL_ROOT =
+      SASS_EXEC_PREFIX + "pkgs/theme/owner_sass_worker_tools";
+  private static final String PROJECT_CSS = SASS_PREFIX + "pkgs/theme/theme.css";
+
+  private static ImmutableList<String> sassProjectArgs() {
+    return ImmutableList.of(
+        PROJECT_TOOL_ROOT + "/bin/node", "--preserve-symlinks-main",
+        PROJECT_TOOL_ROOT + "/worker.js", "--imports", "--cohort=//pkgs/theme:owner",
+        "--manifest=" + SASS_PREFIX + "pkgs/theme/owner.manifest", "--inline-output",
+        "--private-input-root=../../inputs", "--persistent_worker");
+  }
+
+  private static Map<String, Tool> sassProjectTools() {
+    Map<String, Tool> result = new HashMap<>();
+    for (String name : List.of("bin/node", "worker.js", "sass/sass.dart.js")) {
+      PathFragment path = PathFragment.create(PROJECT_TOOL_ROOT + "/" + name);
+      result.put(path.getPathString(),
+          new Tool(Kind.FILE, path, null, ByteString.copyFrom(new byte[32])));
+    }
+    return result;
+  }
+
+  private static SandboxOutputs sassProjectOutputs() {
+    PathFragment css = PathFragment.create(PROJECT_CSS);
+    PathFragment map = PathFragment.create(PROJECT_CSS + ".map");
+    return SandboxOutputs.create(ImmutableMap.of(css, css, map, map), ImmutableMap.of());
+  }
+
+  @Test
+  public void sassProjectPairRequiresDeclaredSeparateMarker() throws Exception {
+    Spawn spawn = mock(Spawn.class);
+    ActionExecutionMetadata owner = mock(ActionExecutionMetadata.class);
+    when(spawn.getResourceOwner()).thenReturn(owner);
+    WorkerKey key = sassKey(sassProjectArgs(), sassProjectTools(), "/tmp", "//pkgs/theme:owner");
+    ImmutableMap<String, String> markers = ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1",
+        "supports-darwin-clone-private-sass-project-pair", "1");
+    when(spawn.getExecutionInfo()).thenReturn(markers);
+    when(owner.getExecutionInfo()).thenReturn(markers);
+    assertThat(WorkerSpawnRunner.checkedSassProjectPairAction(
+        spawn, key, sassProjectOutputs(), true)).isTrue();
+    assertThat(WorkerSpawnRunner.checkedSassPairAction(
+        spawn, key, sassProjectOutputs(), true)).isFalse();
+    assertThrows(IOException.class, () -> WorkerSpawnRunner.checkedSassProjectPairAction(
+        spawn, key, sassProjectOutputs(), false));
+    when(owner.getExecutionInfo()).thenReturn(ImmutableMap.of());
+    assertThrows(IOException.class, () -> WorkerSpawnRunner.checkedSassProjectPairAction(
+        spawn, key, sassProjectOutputs(), true));
+    when(owner.getExecutionInfo()).thenReturn(markers);
+    when(spawn.getExecutionInfo()).thenReturn(ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1",
+        "supports-darwin-clone-private-sass-project-pair", "1",
+        "supports-darwin-clone-private-sass-pair", "1"));
+    assertThrows(IOException.class, () -> WorkerSpawnRunner.checkedSassProjectPairAction(
+        spawn, key, sassProjectOutputs(), true));
+  }
+
+  @Test
+  public void sassProjectPairStartupChecksOwnerToolTreeAndAdjacentOutputs() {
+    Map<String, Tool> tools = sassProjectTools();
+    ImmutableList<String> args = sassProjectArgs();
+    SandboxOutputs outputs = sassProjectOutputs();
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(args, tools, "/tmp", "//pkgs/theme:owner"), outputs)).isTrue();
+    Map<String, Tool> modernTools = new HashMap<>(tools);
+    for (String name : List.of("sass/sass.node.js", "node_modules/immutable/package.json",
+        "node_modules/immutable/dist/immutable.js")) {
+      PathFragment path = PathFragment.create(PROJECT_TOOL_ROOT + "/" + name);
+      modernTools.put(path.getPathString(),
+          new Tool(Kind.FILE, path, null, ByteString.copyFrom(new byte[32])));
+    }
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(args, modernTools, "/tmp", "//pkgs/theme:owner"), outputs)).isTrue();
+    modernTools.remove(PROJECT_TOOL_ROOT + "/node_modules/immutable/package.json");
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(args, modernTools, "/tmp", "//pkgs/theme:owner"), outputs)).isFalse();
+    Map<String, Tool> changedCompiler = new HashMap<>(tools);
+    PathFragment compiler = PathFragment.create(PROJECT_TOOL_ROOT + "/sass/sass.dart.js");
+    byte[] changedDigest = new byte[32];
+    changedDigest[0] = 1;
+    changedCompiler.put(compiler.getPathString(), new Tool(Kind.FILE, compiler, null,
+        ByteString.copyFrom(changedDigest)));
+    WorkerKey first = sassKey(args, tools, "/tmp", "//pkgs/theme:owner");
+    WorkerKey changed = sassKey(args, changedCompiler, "/tmp", "//pkgs/theme:owner");
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        changed, outputs)).isTrue();
+    assertThat(first.getClonePrivateTools().sameManifest(changed.getClonePrivateTools()))
+        .isFalse();
+    Map<String, Tool> aliasedAdapter = new HashMap<>(tools);
+    PathFragment script = PathFragment.create(PROJECT_TOOL_ROOT + "/worker.js");
+    aliasedAdapter.put(script.getPathString(),
+        new Tool(Kind.LINK, script, PathFragment.create("sass/sass.dart.js"), null));
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(args, aliasedAdapter, "/tmp", "//pkgs/theme:owner"), outputs)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(args, tools, "/tmp", "//other:owner"), outputs)).isFalse();
+    String foreignRoot = SASS_EXEC_PREFIX + "other/evil_sass_worker_tools";
+    ImmutableList<String> foreignArgs = args.stream()
+        .map(arg -> arg.replace(PROJECT_TOOL_ROOT, foreignRoot))
+        .collect(ImmutableList.toImmutableList());
+    Map<String, Tool> foreignTools = new HashMap<>();
+    tools.keySet().forEach(name -> {
+      PathFragment path = PathFragment.create(name.replace(PROJECT_TOOL_ROOT, foreignRoot));
+      foreignTools.put(path.getPathString(),
+          new Tool(Kind.FILE, path, null, ByteString.copyFrom(new byte[32])));
+    });
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(foreignArgs, foreignTools, "/tmp", "//pkgs/theme:owner"), outputs)).isFalse();
+    Map<String, Tool> externalTool = new HashMap<>(tools);
+    PathFragment outside = PathFragment.create(SASS_EXEC_PREFIX + "other/extra.js");
+    externalTool.put(outside.getPathString(),
+        new Tool(Kind.FILE, outside, null, ByteString.copyFrom(new byte[32])));
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(args, externalTool, "/tmp", "//pkgs/theme:owner"), outputs)).isFalse();
+    Map<String, Tool> unexpectedTool = new HashMap<>(tools);
+    PathFragment extra = PathFragment.create(PROJECT_TOOL_ROOT + "/other.js");
+    unexpectedTool.put(extra.getPathString(),
+        new Tool(Kind.FILE, extra, null, ByteString.copyFrom(new byte[32])));
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(args, unexpectedTool, "/tmp", "//pkgs/theme:owner"), outputs)).isFalse();
+    PathFragment foreignMap = PathFragment.create(SASS_PREFIX + "other/theme.css.map");
+    PathFragment css = PathFragment.create(PROJECT_CSS);
+    assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(
+        sassKey(args, tools, "/tmp", "//pkgs/theme:owner"),
+        SandboxOutputs.create(ImmutableMap.of(css, css, foreignMap, foreignMap),
+            ImmutableMap.of()))).isFalse();
+  }
+
+  @Test
+  public void sassProjectPairRequestRequiresDeclaredSourceImportsAndExactOutput() {
+    List<String> args = List.of("--input=pkgs/theme/theme.scss", "--output=" + PROJECT_CSS,
+        "--style=compressed", "--source-map=true", "--embed-sources=false",
+        "--import=pkgs/theme/includes/_palette.scss");
+    Set<String> inputs = Set.of("pkgs/theme/theme.scss", "pkgs/theme/includes/_palette.scss");
+    SandboxOutputs outputs = sassProjectOutputs();
+    assertThat(DarwinCloneSingleplexWorker.safeSassProjectPairRequest(args, inputs, outputs))
+        .isTrue();
+    assertThat(DarwinCloneSingleplexWorker.safeSassProjectPairRequest(
+        args, Set.of("pkgs/theme/theme.scss"), outputs)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.safeSassProjectPairRequest(
+        ImmutableList.<String>builder().addAll(args).add(args.get(5)).build(), inputs, outputs))
+        .isFalse();
+    assertThat(DarwinCloneSingleplexWorker.safeSassProjectPairRequest(
+        List.of("--input=../outside.scss", "--output=" + PROJECT_CSS,
+            "--style=compressed", "--source-map=true", "--embed-sources=false"),
+        Set.of("../outside.scss"), outputs)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.safeSassProjectPairRequest(
+        List.of(args.get(0), "--output=" + SASS_PREFIX + "other/theme.css",
+            args.get(2), args.get(3), args.get(4)), inputs, outputs)).isFalse();
+  }
+
   private static Map<String, Tool> sass119Tools() {
     Map<String, Tool> result = new HashMap<>();
     Map<String, String> digests = Map.of(

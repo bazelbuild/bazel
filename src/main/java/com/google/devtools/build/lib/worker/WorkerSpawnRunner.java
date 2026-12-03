@@ -111,6 +111,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
   // A deliberate action-level probe, not a worker strategy option or a launch route.
   private static final String CLONE_PRIVATE_BOOTSTRAP = "supports-darwin-clone-private-worker-bootstrap";
   private static final String CLONE_PRIVATE_SASS_PAIR = "supports-darwin-clone-private-sass-pair";
+  private static final String CLONE_PRIVATE_SASS_PROJECT_PAIR =
+      "supports-darwin-clone-private-sass-project-pair";
   private static final String CLONE_PRIVATE_SWC_PAIR = "supports-darwin-clone-private-swc-pair";
   private static final String CLONE_PRIVATE_SWC_ADDON_PAIR =
       "supports-darwin-clone-private-swc-addon-pair";
@@ -381,6 +383,15 @@ final class WorkerSpawnRunner implements SpawnRunner {
         && "1".equals(declared.get(CLONE_PRIVATE_SASS_PAIR));
   }
 
+  static boolean hasDeclaredSassProjectPair(Spawn spawn) {
+    if (spawn == null || spawn.getResourceOwner() == null) {
+      return false;
+    }
+    Map<String, String> declared = spawn.getResourceOwner().getExecutionInfo();
+    return declared != null && "1".equals(declared.get(CLONE_PRIVATE_BOOTSTRAP))
+        && "1".equals(declared.get(CLONE_PRIVATE_SASS_PROJECT_PAIR));
+  }
+
   static boolean hasDeclaredSwcPair(Spawn spawn) {
     if (spawn == null || spawn.getResourceOwner() == null) {
       return false;
@@ -405,7 +416,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
     Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
     boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR);
     if (!marked && info != null && (info.containsKey(CLONE_PRIVATE_SWC_PAIR)
-        || info.containsKey(CLONE_PRIVATE_SASS_PAIR))) {
+        || info.containsKey(CLONE_PRIVATE_SASS_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR))) {
       return false;
     }
     if (!marked && (key == null || !key.isClonePrivate()
@@ -415,6 +427,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
     if (!marked || !"1".equals(info.get(CLONE_PRIVATE_SWC_ADDON_PAIR))
         || !bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
         || info.containsKey(CLONE_PRIVATE_SWC_PAIR) || info.containsKey(CLONE_PRIVATE_SASS_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
         || !hasDeclaredSwcAddonPair(spawn)
         || !DarwinCloneSingleplexWorker.swcAddonPairStartup(key, outputs)) {
       throw new IOException("Clone-private SWC addon JS/map action has no verified pair grant");
@@ -428,7 +441,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
     Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
     boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SWC_PAIR);
     if (info != null && (info.containsKey(CLONE_PRIVATE_SASS_PAIR)
-        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR))) {
+        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR))) {
       if (marked) {
         throw new IOException("Conflicting clone-private inline pair markers");
       }
@@ -454,7 +468,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
     Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
     boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SASS_PAIR);
     if (!marked && info != null && (info.containsKey(CLONE_PRIVATE_SWC_PAIR)
-        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR))) {
+        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR))) {
       return false;
     }
     if (!marked && (key == null || !key.isClonePrivate()
@@ -471,6 +486,32 @@ final class WorkerSpawnRunner implements SpawnRunner {
     }
     if (!DarwinCloneSingleplexWorker.sassPairStartup(key, outputs)) {
       throw new IOException("Clone-private Sass CSS/map startup or output proof failed");
+    }
+    return true;
+  }
+
+  /** A workspace tool's CSS semantics are not authenticated by this structural grant. */
+  static boolean checkedSassProjectPairAction(
+      Spawn spawn, WorkerKey key, SandboxOutputs outputs, boolean bootstrapEnabled)
+      throws IOException {
+    Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
+    boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR);
+    if (!marked && info != null && (info.containsKey(CLONE_PRIVATE_SASS_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR))) {
+      return false;
+    }
+    if (!marked && (key == null || !key.isClonePrivate()
+        || outputs == null || outputs.files().size() != 2)) {
+      return false;
+    }
+    if (!marked || !"1".equals(info.get(CLONE_PRIVATE_SASS_PROJECT_PAIR))
+        || !bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
+        || info.containsKey(CLONE_PRIVATE_SASS_PAIR) || info.containsKey(CLONE_PRIVATE_SWC_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
+        || !hasDeclaredSassProjectPair(spawn)
+        || !DarwinCloneSingleplexWorker.sassProjectPairStartup(key, outputs)) {
+      throw new IOException("Clone-private Sass project CSS/map action has no structural pair grant");
     }
     return true;
   }
@@ -539,14 +580,25 @@ final class WorkerSpawnRunner implements SpawnRunner {
       if (executionInfo.containsKey(CLONE_PRIVATE_SASS_PAIR)
           && (!"1".equals(executionInfo.get(CLONE_PRIVATE_SASS_PAIR))
               || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
-              || !hasDeclaredSassPair(spawn))) {
+              || !hasDeclaredSassPair(spawn)
+              || executionInfo.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR))) {
         throw new IOException("Invalid clone-private Sass pair marker; both markers must be declared");
+      }
+      if (executionInfo.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
+          && (!"1".equals(executionInfo.get(CLONE_PRIVATE_SASS_PROJECT_PAIR))
+              || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
+              || !hasDeclaredSassProjectPair(spawn)
+              || executionInfo.containsKey(CLONE_PRIVATE_SASS_PAIR)
+              || executionInfo.containsKey(CLONE_PRIVATE_SWC_PAIR)
+              || executionInfo.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR))) {
+        throw new IOException("Invalid clone-private Sass project pair marker");
       }
       if (executionInfo.containsKey(CLONE_PRIVATE_SWC_PAIR)
           && (!"1".equals(executionInfo.get(CLONE_PRIVATE_SWC_PAIR))
               || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
               || !hasDeclaredSwcPair(spawn)
               || executionInfo.containsKey(CLONE_PRIVATE_SASS_PAIR)
+              || executionInfo.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
               || executionInfo.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR))) {
         throw new IOException("Invalid clone-private SWC pair marker; both markers must be declared");
       }
@@ -555,6 +607,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
               || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
               || !hasDeclaredSwcAddonPair(spawn)
               || executionInfo.containsKey(CLONE_PRIVATE_SASS_PAIR)
+              || executionInfo.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
               || executionInfo.containsKey(CLONE_PRIVATE_SWC_PAIR))) {
         throw new IOException("Invalid clone-private SWC addon pair marker; both markers must be declared");
       }
@@ -601,6 +654,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
       checkedSwcAddonPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
       checkedSwcPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
       checkedSassPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+      checkedSassProjectPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
       List<String> flagFiles = workerConfig.getFlagFiles();
 
       DarwinCloneWorkerMappedInputs.SplitInputs cloneInputs = null;
@@ -1049,7 +1103,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
     ClonePrivateSwcFallbackException fallback = null;
     boolean swcPair = checkedSwcAddonPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled)
         || checkedSwcPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
-    boolean sassPair = checkedSassPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+    boolean sassPair = checkedSassPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled)
+        || checkedSassProjectPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
 
     if (prefetchedInputsTime == null) {
       try (SilentCloseable c =

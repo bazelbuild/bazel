@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.worker;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -50,6 +51,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.MessageDigest;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -69,18 +71,32 @@ public final class DarwinCloneSingleplexIntegrationTest {
       PathFragment.create("bazel-out/darwin_arm64-opt-exec/bin/probe_worker_tools/bin/node");
   private static final PathFragment PAIR_SCRIPT =
       PathFragment.create("bazel-out/darwin_arm64-opt-exec/bin/probe_worker_tools/worker.js");
+  private static final PathFragment SASS_NODE = PathFragment.create(
+      "bazel-out/darwin_arm64-opt-exec/bin/clone_integration_worker_sass_worker_tools/bin/node");
+  private static final PathFragment SASS_SCRIPT = PathFragment.create(
+      "bazel-out/darwin_arm64-opt-exec/bin/clone_integration_worker_sass_worker_tools/worker.js");
+  private static final PathFragment SASS_COMPILER = PathFragment.create(
+      "bazel-out/darwin_arm64-opt-exec/bin/clone_integration_worker_sass_worker_tools/sass/sass.dart.js");
   private static final PathFragment SOURCE = PathFragment.create("src/data.txt");
+  private static final PathFragment SASS_SOURCE = PathFragment.create("src/data.scss");
   private static final PathFragment MANIFEST = PathFragment.create("bazel-out/adapter.json");
   private static final PathFragment FLAG = PathFragment.create("flags/request.txt");
   private static final PathFragment RESULT = PathFragment.create("result.txt");
   private static final PathFragment PAIR_RESULT =
       PathFragment.create("bazel-out/darwin_arm64-fastbuild/bin/result.js");
   private static final PathFragment PAIR_MAP = PathFragment.create(PAIR_RESULT + ".map");
+  private static final PathFragment SASS_RESULT =
+      PathFragment.create("bazel-out/darwin_arm64-fastbuild/bin/result.css");
+  private static final PathFragment SASS_MAP = PathFragment.create(SASS_RESULT + ".map");
   private static final SandboxOutputs OUTPUTS =
       SandboxOutputs.create(ImmutableMap.of(RESULT, RESULT), ImmutableMap.of());
   private static final SandboxOutputs PAIR_OUTPUTS =
       SandboxOutputs.create(
           ImmutableMap.of(PAIR_RESULT, PAIR_RESULT, PAIR_MAP, PAIR_MAP),
+          ImmutableMap.of());
+  private static final SandboxOutputs SASS_OUTPUTS =
+      SandboxOutputs.create(
+          ImmutableMap.of(SASS_RESULT, SASS_RESULT, SASS_MAP, SASS_MAP),
           ImmutableMap.of());
 
   // Only synchronous readSync/writeSync are used. No subprocess, helper, async callback or
@@ -179,7 +195,8 @@ public final class DarwinCloneSingleplexIntegrationTest {
             && denied(() => fs.writeFileSync(link, 'modified'))
             && denied(() => fs.writeFileSync(secret, 'modified'));
         if (config.pair) fs.writeFileSync(path.join(root, '..', 'out', 'undeclared.txt'), 'private');
-        const content = fs.readFileSync(path.join(root, 'src/data.txt'), 'utf8').trim();
+        const content = fs.readFileSync(path.join(root,
+            config.project ? 'src/data.scss' : 'src/data.txt'), 'utf8').trim();
         const inline = Buffer.from(process.pid + '|' + content + '|' + blocked + '\\n');
         const output = Buffer.from(config.pair ? '' : String(process.pid));
         const map = Buffer.from('{"version":3}');
@@ -209,19 +226,26 @@ public final class DarwinCloneSingleplexIntegrationTest {
   private static DarwinCloneWorkerMappedInputs.SplitInputs split(
       Path host, InputMetadataProvider metadata, ActionInput nodeInput, ActionInput scriptInput,
       ActionInput sourceInput, ActionInput manifestInput, VirtualActionInput virtual,
-      WorkerKey key, PathFragment nodePath, PathFragment scriptPath) throws Exception {
+      WorkerKey key, PathFragment nodePath, PathFragment scriptPath, PathFragment sourcePath,
+      PathFragment extraPath, ActionInput extraInput) throws Exception {
     SortedMap<PathFragment, ActionInput> mapping =
         new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
     mapping.put(nodePath, nodeInput);
     mapping.put(scriptPath, scriptInput);
-    mapping.put(SOURCE, sourceInput);
+    mapping.put(sourcePath, sourceInput);
     mapping.put(MANIFEST, manifestInput);
     mapping.put(FLAG, virtual);
+    Map<PathFragment, Path> files = new HashMap<>(Map.of(
+        nodePath, host.getRelative(nodePath), scriptPath, host.getRelative(scriptPath),
+        sourcePath, host.getRelative(sourcePath), MANIFEST, host.getRelative(MANIFEST),
+        FLAG, host.getRelative(FLAG)));
+    if (extraInput != null) {
+      mapping.put(extraPath, extraInput);
+      files.put(extraPath, host.getRelative(extraPath));
+    }
     SandboxInputs inputs =
         new SandboxInputs(
-            Map.of(nodePath, host.getRelative(nodePath), scriptPath, host.getRelative(scriptPath),
-                SOURCE, host.getRelative(SOURCE), MANIFEST, host.getRelative(MANIFEST),
-                FLAG, host.getRelative(FLAG)),
+            files,
             Map.of(virtual, digest(FileSystemUtils.readContent(host.getRelative(FLAG)))),
             Map.of());
     return DarwinCloneWorkerMappedInputs.split(
@@ -229,12 +253,19 @@ public final class DarwinCloneSingleplexIntegrationTest {
         Set.of(FLAG), List.of("@" + FLAG.getPathString())).orElseThrow();
   }
 
-  private static WorkRequest request(int id, boolean pair) {
+  private static WorkRequest request(int id, boolean pair, boolean project) {
     WorkRequest.Builder request = WorkRequest.newBuilder()
         .setRequestId(id)
-        .addInputs(WorkerProtocol.Input.newBuilder().setPath(SOURCE.getPathString()))
+        .addInputs(WorkerProtocol.Input.newBuilder().setPath(
+            (project ? SASS_SOURCE : SOURCE).getPathString()))
         .addInputs(WorkerProtocol.Input.newBuilder().setPath(FLAG.getPathString()));
-    if (pair) {
+    if (project) {
+      request.addArguments("--input=" + SASS_SOURCE)
+          .addArguments("--output=" + SASS_RESULT)
+          .addArguments("--style=compressed")
+          .addArguments("--source-map=true")
+          .addArguments("--embed-sources=false");
+    } else if (pair) {
       request.addArguments("--src=" + SOURCE)
           .addArguments("--out-file=" + PAIR_RESULT)
           .addArguments("--source-maps=true")
@@ -247,15 +278,21 @@ public final class DarwinCloneSingleplexIntegrationTest {
 
   @Test(timeout = 180000)
   public void twoRequestsReuseCapturedChildAndPublishOnlyInlineBytes() throws Exception {
-    runContainedWorker(false);
+    runContainedWorker(false, false);
   }
 
   @Test(timeout = 180000)
   public void addonPairPublishesOnlyDeclaredFilesDespitePrivateOutputSymlink() throws Exception {
-    runContainedWorker(true);
+    runContainedWorker(true, false);
   }
 
-  private void runContainedWorker(boolean pair) throws Exception {
+  @Test(timeout = 180000)
+  public void sassProjectPairRemainsPrivateAcrossRequestsAndPublishesOnlyDeclaredFiles()
+      throws Exception {
+    runContainedWorker(true, true);
+  }
+
+  private void runContainedWorker(boolean pair, boolean project) throws Exception {
     assumeTrue(OS.getCurrent() == OS.DARWIN);
     java.nio.file.Path tmp = java.nio.file.Path.of(TestUtils.tmpDir());
     assumeTrue(Files.getFileStore(tmp).type().equalsIgnoreCase("apfs"));
@@ -280,21 +317,27 @@ public final class DarwinCloneSingleplexIntegrationTest {
             .resolveSymbolicLinks();
     Path host = root.getChild("host");
     host.createDirectory();
-    Path source = host.getRelative(SOURCE);
+    PathFragment sourcePath = project ? SASS_SOURCE : SOURCE;
+    Path source = host.getRelative(sourcePath);
     Path manifest = host.getRelative(MANIFEST);
     Path secret = host.getChild("secret.txt");
     write(source, "first\n");
     write(secret, "host-secret\n");
-    write(manifest, "{\"secret\":\"" + secret + "\",\"pair\":" + pair + "}\n");
-    write(host.getRelative(FLAG), pair
+    write(manifest, "{\"secret\":\"" + secret + "\",\"pair\":" + pair
+        + ",\"project\":" + project + "}\n");
+    write(host.getRelative(FLAG), project
+        ? "--input=" + SASS_SOURCE + "\n--output=" + SASS_RESULT
+            + "\n--style=compressed\n--source-map=true\n--embed-sources=false\n"
+        : pair
         ? "--src=src/data.txt\n--out-file=" + PAIR_RESULT
             + "\n--source-maps=true\n--source-file-name=src/data.txt\n"
         : "--input=src/data.txt\n--output=result.txt\n");
-    PathFragment nodePath = pair ? PAIR_NODE : NODE;
-    PathFragment scriptPath = pair ? PAIR_SCRIPT : SCRIPT;
-    SandboxOutputs outputs = pair ? PAIR_OUTPUTS : OUTPUTS;
+    PathFragment nodePath = project ? SASS_NODE : pair ? PAIR_NODE : NODE;
+    PathFragment scriptPath = project ? SASS_SCRIPT : pair ? PAIR_SCRIPT : SCRIPT;
+    SandboxOutputs outputs = project ? SASS_OUTPUTS : pair ? PAIR_OUTPUTS : OUTPUTS;
     if (pair) {
-      host.getRelative(PAIR_RESULT).getParentDirectory().createDirectoryAndParents();
+      host.getRelative(project ? SASS_RESULT : PAIR_RESULT)
+          .getParentDirectory().createDirectoryAndParents();
     }
     Path node = host.getRelative(nodePath);
     node.getParentDirectory().createDirectoryAndParents();
@@ -302,11 +345,16 @@ public final class DarwinCloneSingleplexIntegrationTest {
     node.setExecutable(true);
     Path script = host.getRelative(scriptPath);
     write(script, ADAPTER);
+    if (project) {
+      write(host.getRelative(SASS_COMPILER), "module.exports = {};\n");
+    }
 
     ActionInput nodeInput = ActionInputHelper.fromPath(nodePath.getPathString());
     ActionInput scriptInput = ActionInputHelper.fromPath(scriptPath.getPathString());
-    ActionInput sourceInput = ActionInputHelper.fromPath(SOURCE.getPathString());
+    ActionInput sourceInput = ActionInputHelper.fromPath(sourcePath.getPathString());
     ActionInput manifestInput = ActionInputHelper.fromPath(MANIFEST.getPathString());
+    ActionInput extraInput = project
+        ? ActionInputHelper.fromPath(SASS_COMPILER.getPathString()) : null;
     VirtualActionInput virtual = mock(VirtualActionInput.class);
     when(virtual.getExecPath()).thenReturn(FLAG);
     InputMetadataProvider metadata = mock(InputMetadataProvider.class);
@@ -314,23 +362,35 @@ public final class DarwinCloneSingleplexIntegrationTest {
     when(metadata.getInputMetadata(scriptInput)).thenReturn(metadata(script));
     when(metadata.getInputMetadataChecked(sourceInput)).thenAnswer(unused -> metadata(source));
     when(metadata.getInputMetadataChecked(manifestInput)).thenAnswer(unused -> metadata(manifest));
+    if (project) {
+      when(metadata.getInputMetadata(extraInput))
+          .thenReturn(metadata(host.getRelative(SASS_COMPILER)));
+    }
     SortedMap<PathFragment, ActionInput> toolMapping =
         new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
     toolMapping.put(nodePath, nodeInput);
     toolMapping.put(scriptPath, scriptInput);
-    toolMapping.put(SOURCE, sourceInput);
+    toolMapping.put(sourcePath, sourceInput);
     toolMapping.put(MANIFEST, manifestInput);
     toolMapping.put(FLAG, virtual);
+    Map<PathFragment, Path> files = new HashMap<>(Map.of(
+        nodePath, node, scriptPath, script, sourcePath, source, MANIFEST, manifest,
+        FLAG, host.getRelative(FLAG)));
+    if (project) {
+      toolMapping.put(SASS_COMPILER, extraInput);
+      files.put(SASS_COMPILER, host.getRelative(SASS_COMPILER));
+    }
     SandboxInputs allInputs =
         new SandboxInputs(
-            Map.of(nodePath, node, scriptPath, script, SOURCE, source, MANIFEST, manifest,
-                FLAG, host.getRelative(FLAG)),
+            files,
             Map.of(virtual, digest(FileSystemUtils.readContent(host.getRelative(FLAG)))), Map.of());
-    var proof =
-        DarwinCloneWorkerTools.captureColdVerified(
-            new SpawnBuilder(nodePath.getPathString())
-                .withTool(nodeInput).withTool(scriptInput).build(),
-            toolMapping, allInputs, metadata, host);
+    SpawnBuilder builder = new SpawnBuilder(nodePath.getPathString())
+        .withTool(nodeInput).withTool(scriptInput);
+    if (project) {
+      builder.withTool(extraInput);
+    }
+    var proof = DarwinCloneWorkerTools.captureColdVerified(
+        builder.build(), toolMapping, allInputs, metadata, host);
     ClonePrivateToolProofStore store = new ClonePrivateToolProofStore(host);
     store.register(TARGET, "test-cohort", proof);
     WorkerKey key =
@@ -343,6 +403,9 @@ public final class DarwinCloneSingleplexIntegrationTest {
                 HashCode.fromInt(0), new TreeMap<>(), true, false, false, false,
                 WorkerProtocolFormat.PROTO)
             .forClonePrivateTarget(TARGET, "test-cohort", proof.snapshot());
+    if (project) {
+      assertThat(DarwinCloneSingleplexWorker.sassProjectPairStartup(key, outputs)).isTrue();
+    }
     var receipt = store.resolve(key);
     assertThat(receipt).isNotNull();
     Path base = root.getChild("private-worker");
@@ -362,14 +425,22 @@ public final class DarwinCloneSingleplexIntegrationTest {
         if (index == 1) {
           write(source, "second\n");
         }
-        if (pair) {
+        if (project) {
+          worker.enableSassPairForAction();
+        } else if (pair) {
           worker.enableSwcPairForAction();
         }
         worker.prepareClonePrivateExecution(
             split(host, metadata, nodeInput, scriptInput, sourceInput, manifestInput, virtual, key,
-                nodePath, scriptPath), outputs, ImmutableMap.of());
+                nodePath, scriptPath, sourcePath, SASS_COMPILER, extraInput),
+            outputs, ImmutableMap.of());
         assertThat(base.getChild("child.pid").isFile(Symlinks.NOFOLLOW)).isTrue();
-        worker.putRequest(request(index + 1, pair));
+        if (project) {
+          WorkRequest invalid = request(index + 1, pair, true).toBuilder()
+              .setArguments(0, "--input=../host-secret.scss").build();
+          assertThrows(IOException.class, () -> worker.putRequest(invalid));
+        }
+        worker.putRequest(request(index + 1, pair, project));
         WorkResponse response = worker.getResponse(index + 1);
         String inline = new String(response.getInlineOutput().toByteArray(), UTF_8);
         long responsePid = Long.parseLong(pair ? inline.split("\\|", 2)[0] : response.getOutput());
@@ -391,7 +462,7 @@ public final class DarwinCloneSingleplexIntegrationTest {
         synchronized (host) {
           worker.finishExecution(host, outputs);
         }
-        Path result = host.getRelative(pair ? PAIR_RESULT : RESULT);
+        Path result = host.getRelative(project ? SASS_RESULT : pair ? PAIR_RESULT : RESULT);
         assertThat(new String(FileSystemUtils.readContent(result), UTF_8))
             .isEqualTo(pid + "|" + (index == 0 ? "first" : "second") + "|true\n");
         assertThat(Files.getPosixFilePermissions(result.getPathFile().toPath()))
@@ -401,7 +472,8 @@ public final class DarwinCloneSingleplexIntegrationTest {
         assertThat(host.getChild("host-link").exists(Symlinks.NOFOLLOW)).isFalse();
         assertThat(workerRoot.getRelative("out/host-link").isSymbolicLink()).isTrue();
         if (pair) {
-          assertThat(new String(FileSystemUtils.readContent(host.getRelative(PAIR_MAP)), UTF_8))
+          assertThat(new String(FileSystemUtils.readContent(
+              host.getRelative(project ? SASS_MAP : PAIR_MAP)), UTF_8))
               .isEqualTo("{\"version\":3}");
           assertThat(host.getChild("undeclared.txt").exists(Symlinks.NOFOLLOW)).isFalse();
           assertThat(workerRoot.getRelative("out/undeclared.txt").isFile(Symlinks.NOFOLLOW))

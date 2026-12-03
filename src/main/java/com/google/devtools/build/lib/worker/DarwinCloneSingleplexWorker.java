@@ -271,7 +271,8 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       // Cgroup containment has not been proven for the wrapper's sandbox-exec child.
       throw new IOException("Unsupported clone-private worker split, environment or output");
     }
-    if (sassPair ? !sassPairStartup(workerKey, outputs)
+    if (sassPair ? !(sassPairStartup(workerKey, outputs)
+            || sassProjectPairStartup(workerKey, outputs))
         : swcPair ? !(swcPairStartup(workerKey, outputs)
             || swcAddonPairStartup(workerKey, outputs))
             : outputs.files().entrySet().stream()
@@ -461,7 +462,9 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
           throw new IOException("Unsafe clone-private native SWC request");
         }
       } else if (sassPair) {
-        if (!safeSassPairRequest(request.getArgumentsList(), regularInputs, preparedOutputs)) {
+        if (!(sassProjectPairStartup(workerKey, preparedOutputs)
+            ? safeSassProjectPairRequest(request.getArgumentsList(), regularInputs, preparedOutputs)
+            : safeSassPairRequest(request.getArgumentsList(), regularInputs, preparedOutputs))) {
           throw new IOException("Unsafe clone-private Sass CSS/map request");
         }
       } else if (swcPair) {
@@ -666,6 +669,122 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     return tool != null && tool.kind() == Kind.FILE && path.equals(tool.source())
         && mode != null && (mode & 0170000) == 0100000
         && (!executable || (mode & 0111) != 0);
+  }
+
+  /** A structural grant: workspace-provided Sass tools remain responsible for CSS semantics. */
+  static boolean sassProjectPairStartup(WorkerKey key, SandboxOutputs outputs) {
+    if (key == null || !key.isClonePrivate() || key.getClonePrivateTools() == null
+        || outputs == null || outputs.files().size() != 2 || !outputs.dirs().isEmpty()
+        || !".".equals(key.getEnv().get("BAZEL_BINDIR"))
+        || key.getEnv().get("TMPDIR") == null
+        || !key.getEnv().keySet().equals(Set.of("BAZEL_BINDIR", "TMPDIR"))) {
+      return false;
+    }
+    ImmutableList<String> args = key.getArgs();
+    if (args.size() != 9 || !args.get(1).equals("--preserve-symlinks-main")
+        || !args.get(3).equals("--imports")
+        || (!args.get(4).equals("--cohort=" + key.getClonePrivateTarget())
+            && !args.get(4).equals(
+                "--cohort=" + key.getClonePrivateTarget().getUnambiguousCanonicalForm()))
+        || !args.get(5).startsWith("--manifest=")
+        || !safeMappedRequestPath(args.get(5).substring("--manifest=".length()))
+        || !args.get(6).equals("--inline-output")
+        || !args.get(7).equals("--private-input-root=../../inputs")
+        || !args.get(8).equals("--persistent_worker")) {
+      return false;
+    }
+    String nodeName = args.get(0);
+    if (!nodeName.matches(
+        "bazel-out/[A-Za-z0-9_+.-]+-exec/bin/(?:[A-Za-z0-9_+.-]+/)*"
+            + "[A-Za-z0-9_+.-]+_sass_worker_tools/bin/node")) {
+      return false;
+    }
+    String toolRoot = nodeName.substring(0, nodeName.length() - "/bin/node".length());
+    String ownerPackage = key.getClonePrivateTarget().getPackageFragment().getPathString();
+    String ownerName = key.getClonePrivateTarget().getName();
+    String execPrefix = nodeName.substring(0, nodeName.indexOf("/bin/") + 5);
+    if (!ownerName.matches("[A-Za-z0-9_+.-]+")
+        || !toolRoot.equals(execPrefix + (ownerPackage.isEmpty() ? "" : ownerPackage + "/")
+            + ownerName + "_sass_worker_tools")) {
+      return false;
+    }
+    if (!safeMappedRequestPath(args.get(2))) {
+      return false;
+    }
+    PathFragment node = PathFragment.create(nodeName);
+    PathFragment script = PathFragment.create(args.get(2));
+    ToolBootstrapSnapshot tools = key.getClonePrivateTools();
+    Set<String> legacyTools = Set.of(
+        toolRoot + "/bin/node", toolRoot + "/worker.js", toolRoot + "/sass/sass.dart.js");
+    Set<String> modernTools = Set.of(
+        toolRoot + "/bin/node", toolRoot + "/worker.js", toolRoot + "/sass/sass.dart.js",
+        toolRoot + "/sass/sass.node.js",
+        toolRoot + "/node_modules/immutable/package.json",
+        toolRoot + "/node_modules/immutable/dist/immutable.js");
+    Set<String> names = tools.tools().keySet().stream().map(PathFragment::getPathString)
+        .collect(java.util.stream.Collectors.toSet());
+    if (!args.get(2).equals(toolRoot + "/worker.js")
+        || !directRegularTool(tools, node, true)
+        || !directRegularTool(tools, script, false)
+        || !(names.equals(legacyTools) || names.equals(modernTools))
+        || !tools.tools().keySet().stream().allMatch(path ->
+            safeMappedRequestPath(path.getPathString())
+                && directRegularTool(tools, path, path.equals(node)))) {
+      return false;
+    }
+    for (PathFragment css : outputs.files().keySet()) {
+      String path = css.getPathString();
+      if (!safeMappedRequestPath(path)
+          || !path.matches(
+              "bazel-out/[A-Za-z0-9_+.-]+/bin/(?:[A-Za-z0-9_+.-]+/)*"
+                  + "[A-Za-z0-9_+.-]+\\.css")) {
+        continue;
+      }
+      String prefix = path.substring(0, path.indexOf("/bin/") + 5);
+      if (!path.startsWith(prefix + (ownerPackage.isEmpty() ? "" : ownerPackage + "/"))) {
+        continue;
+      }
+      PathFragment map = PathFragment.create(path + ".map");
+      return css.equals(outputs.files().get(css)) && map.equals(outputs.files().get(map));
+    }
+    return false;
+  }
+
+  static boolean safeSassProjectPairRequest(
+      List<String> args, Set<String> regularInputs, @Nullable SandboxOutputs outputs) {
+    if (args == null || args.size() < 5 || regularInputs == null || outputs == null
+        || outputs.files().size() != 2 || args.subList(0, 5).stream().anyMatch(a -> a == null)) {
+      return false;
+    }
+    String source = args.get(0).startsWith("--input=") ? args.get(0).substring(8) : "";
+    String output = args.get(1).startsWith("--output=") ? args.get(1).substring(9) : "";
+    if (!safeMappedRequestPath(source) || !regularInputs.contains(source)
+        || !(source.endsWith(".scss") || source.endsWith(".sass"))
+        || !safeMappedRequestPath(output) || !output.endsWith(".css")
+        || args.get(0).length() > 2048 || args.get(1).length() > 2048
+        || !PathFragment.create(output).equals(
+            outputs.files().get(PathFragment.create(output)))
+        || !PathFragment.create(output + ".map")
+            .equals(outputs.files().get(PathFragment.create(output + ".map")))
+        || !(args.get(2).equals("--style=compressed") || args.get(2).equals("--style=expanded"))
+        || !args.get(3).equals("--source-map=true")
+        || !(args.get(4).equals("--embed-sources=true")
+            || args.get(4).equals("--embed-sources=false"))) {
+      return false;
+    }
+    Set<String> imports = new HashSet<>();
+    for (int i = 5; i < args.size(); i++) {
+      String arg = args.get(i);
+      if (arg == null || !arg.startsWith("--import=") || arg.length() > 2048) {
+        return false;
+      }
+      String imported = arg.substring("--import=".length());
+      if (!safeMappedRequestPath(imported) || !regularInputs.contains(imported)
+          || !imports.add(imported) || imported.equals(source)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static boolean safeSwcAddonPairRequest(
