@@ -84,7 +84,11 @@ public class BazelFileSystemModule extends BlazeModule {
                     .build()),
             e);
       }
-      fs = new WindowsFileSystem(digestHashFunction, options.enableWindowsSymlinks);
+      fs =
+          new WindowsFileSystem(
+              digestHashFunction,
+              options.enableWindowsSymlinks,
+              options.enableWindowsDirectorySymlinks);
     } else {
       if (JniLoader.isJniAvailable()) {
         fs = new UnixFileSystem(digestHashFunction, options.unixDigestHashAttributeName);

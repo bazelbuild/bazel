@@ -558,6 +558,11 @@ static vector<string> GetServerExeArgs(const blaze_util::Path &jvm_path,
   } else {
     result.push_back("--nowindows_enable_symlinks");
   }
+  if (startup_options.windows_enable_directory_symlinks) {
+    result.push_back("--windows_enable_directory_symlinks");
+  } else {
+    result.push_back("--nowindows_enable_directory_symlinks");
+  }
   if (startup_options.remote_repo_contents_cache) {
     result.push_back("--experimental_remote_repo_contents_cache");
     // Don't set the flag to false if it's not set - non-OSS Blaze does not know
