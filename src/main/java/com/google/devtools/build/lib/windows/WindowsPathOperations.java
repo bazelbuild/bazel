@@ -72,11 +72,11 @@ public final class WindowsPathOperations {
     }
   }
 
-  /** Adds a UNC prefix (if not present) and converts slashes to backslashes. */
+  /** Adds a UNC prefix to an absolute path and converts slashes to backslashes. */
   static String addUncPrefixAndUseBackslashes(String path) {
-    return !path.startsWith("\\\\?\\")
-        ? ("\\\\?\\" + path.replace('/', '\\'))
-        : path.replace('/', '\\');
+    path = path.replace('/', '\\');
+    boolean isAbsolute = path.length() >= 3 && path.charAt(1) == ':' && path.charAt(2) == '\\';
+    return isAbsolute ? "\\\\?\\" + path : path;
   }
 
   private static boolean hasUncPrefix(String p) {
