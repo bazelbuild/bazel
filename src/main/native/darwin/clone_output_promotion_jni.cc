@@ -249,6 +249,98 @@ static int StageSymlinkOutput(int source_parent, const char* source_name,
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
+Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_promotePrivateStagedRegularFile(
+    JNIEnv* env, jclass, jstring stage_root, jstring source_relative,
+    jstring host_exec_root, jstring target_relative) {
+  JStringLatin1Holder stage_chars(env, stage_root);
+  if (env->ExceptionCheck()) return JNI_FALSE;
+  JStringLatin1Holder source_chars(env, source_relative);
+  if (env->ExceptionCheck()) return JNI_FALSE;
+  JStringLatin1Holder host_chars(env, host_exec_root);
+  if (env->ExceptionCheck()) return JNI_FALSE;
+  JStringLatin1Holder target_chars(env, target_relative);
+  if (env->ExceptionCheck()) return JNI_FALSE;
+
+  std::string source_name;
+  bool missing_parent = false;
+  const int source_parent = OpenSandboxParent(
+      stage_chars, source_chars, &source_name, /*create_missing=*/false, &missing_parent);
+  if (source_parent < 0) {
+    if (!missing_parent) PostNativePosixFilesException(env, errno, "open staged output parent");
+    return JNI_FALSE;
+  }
+  int source_fd = -1;
+  int target_parent = -1;
+  auto finish = [&](jboolean result, int error, const char* operation) {
+    if (target_parent >= 0) ::close(target_parent);
+    if (source_fd >= 0) ::close(source_fd);
+    ::close(source_parent);
+    if (error != 0) PostNativePosixFilesException(env, error, operation);
+    return result;
+  };
+
+  struct stat source_stat;
+  if (::fstatat(source_parent, source_name.c_str(), &source_stat,
+                AT_SYMLINK_NOFOLLOW) == -1) {
+    const int error = errno;
+    return finish(JNI_FALSE, error == ENOENT ? 0 : error, "stat staged output");
+  }
+  if (!S_ISREG(source_stat.st_mode) || source_stat.st_nlink != 1) {
+    return finish(JNI_FALSE, 0, "");
+  }
+  source_fd = ::openat(source_parent, source_name.c_str(),
+                       O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (source_fd < 0) return finish(JNI_FALSE, errno, "open staged output");
+  struct stat opened;
+  if (::fstat(source_fd, &opened) == -1) {
+    return finish(JNI_FALSE, errno, "stat opened staged output");
+  }
+  if (opened.st_dev != source_stat.st_dev || opened.st_ino != source_stat.st_ino ||
+      (opened.st_mode & S_IFMT) != (source_stat.st_mode & S_IFMT) ||
+      opened.st_nlink != 1) {
+    return finish(JNI_FALSE, ESTALE, "staged output changed before promotion");
+  }
+
+  std::string target_name;
+  target_parent = OpenSandboxParent(host_chars, target_chars, &target_name,
+                                    /*create_missing=*/true);
+  if (target_parent < 0) return finish(JNI_FALSE, errno, "open host output parent");
+  if (source_name == target_name) {
+    struct stat source_dir, target_dir;
+    if (::fstat(source_parent, &source_dir) == -1 ||
+        ::fstat(target_parent, &target_dir) == -1) {
+      return finish(JNI_FALSE, errno, "stat promotion parents");
+    }
+    if (source_dir.st_dev == target_dir.st_dev && source_dir.st_ino == target_dir.st_ino) {
+      return finish(JNI_FALSE, ESTALE, "staged output aliases host output");
+    }
+  }
+
+  // The name must still identify the verified private inode before renameat publishes it.
+  struct stat current;
+  if (::fstatat(source_parent, source_name.c_str(), &current,
+                AT_SYMLINK_NOFOLLOW) == -1) {
+    return finish(JNI_FALSE, errno, "recheck staged output");
+  }
+  if (current.st_dev != opened.st_dev || current.st_ino != opened.st_ino ||
+      (current.st_mode & S_IFMT) != (opened.st_mode & S_IFMT) ||
+      current.st_nlink != 1) {
+    return finish(JNI_FALSE, ESTALE, "staged output changed before promotion");
+  }
+
+  if (::renameat(source_parent, source_name.c_str(), target_parent,
+                 target_name.c_str()) == -1) {
+    const int error = errno;
+    if (error == EXDEV || error == EEXIST || error == ENOTEMPTY ||
+        error == EISDIR || error == ENOTDIR) {
+      return finish(JNI_FALSE, 0, "");
+    }
+    return finish(JNI_FALSE, error, "promote private staged regular file");
+  }
+  return finish(JNI_TRUE, 0, "");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_movePromotedOutput(
     JNIEnv* env, jclass, jstring host_exec_root, jstring source_relative,
     jstring stage_root, jstring target_relative) {

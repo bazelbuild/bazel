@@ -21,6 +21,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
@@ -31,6 +32,7 @@ import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -262,6 +264,74 @@ public final class DarwinCloneWorkerSandboxPolicyTest {
     assertWithMessage("sandbox-exec stderr: %s", FileSystemUtils.readContent(stderr, UTF_8))
         .that(exitCode)
         .isEqualTo(0);
+  }
+
+  @Test
+  public void legacyPolicyDeniesPrivateCloneOutputStageDespiteWritableTemp() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path privateStage = root.getRelative("darwin-clone-private/stage");
+    privateStage.createDirectoryAndParents();
+    Path stagedFile = privateStage.getChild("result.txt");
+    FileSystemUtils.writeContentAsLatin1(stagedFile, "private\n");
+    Path alias = worker.getChild("stage-alias");
+    alias.createSymbolicLink(privateStage.asFragment());
+    Path allowed = worker.getChild("allowed.txt");
+    FileSystemUtils.writeContentAsLatin1(allowed, "allowed\n");
+    Path moved = worker.getChild("moved.txt");
+    DarwinSandboxedSpawnRunner.writeConfig(
+        policy, Set.of(root), Set.of(), /* allowNetwork= */ false,
+        /* statisticsPath= */ null, /* hostExecRoot= */ null,
+        /* hostWorkspace= */ null, /* sandboxPath= */ null,
+        /* outErr= */ null, /* cloneProcessWrapper= */ null, root);
+
+    runWorker(
+        "/bin/mv \"$4\" \"$5\" || exit 40; "
+            + "if /bin/cat \"$1\" >/dev/null 2>&1; then exit 41; fi; "
+            + "if /bin/cat \"$2\" >/dev/null 2>&1; then exit 42; fi; "
+            + "if printf escaped > \"$1\" 2>/dev/null; then exit 43; fi; "
+            + "if /bin/mv \"$3\" \"$6\" 2>/dev/null; then exit 44; fi; "
+            + "test \"$(/bin/cat \"$5\")\" = allowed",
+        stagedFile.getPathString(), alias.getRelative("result.txt").getPathString(),
+        privateStage.getParentDirectory().getPathString(), allowed.getPathString(),
+        moved.getPathString(), root.getChild("relocated").getPathString());
+    assertThat(FileSystemUtils.readContent(stagedFile, UTF_8)).isEqualTo("private\n");
+  }
+
+  @Test
+  public void clonePolicyDeniesSiblingPrivateOutputStage() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path privateRoot = root.getChild("darwin-clone-private");
+    privateRoot.createDirectory();
+    Path privateWorker = privateRoot.getChild("worker");
+    worker.renameTo(privateWorker);
+    worker = privateWorker;
+    executable = worker.getChild("worker-sh");
+    policy = worker.getChild("worker.sb");
+    stdout = worker.getChild("stdout");
+    stderr = worker.getChild("stderr");
+    Path privateStage = privateRoot.getChild("stage");
+    privateStage.createDirectoryAndParents();
+    Path stagedFile = privateStage.getChild("result.txt");
+    FileSystemUtils.writeContentAsLatin1(stagedFile, "private\n");
+    Path alias = worker.getChild("stage-alias");
+    alias.createSymbolicLink(privateStage.asFragment());
+    Path allowed = worker.getChild("allowed.txt");
+    DarwinSandboxedSpawnRunner.writeConfig(
+        policy, Set.of(root), Set.of(), /* allowNetwork= */ false,
+        /* statisticsPath= */ null, host, workspace, worker,
+        new FileOutErr(stdout, stderr), executable, root);
+
+    runWorker(
+        "if /bin/cat \"$1\" >/dev/null 2>&1; then exit 41; fi; "
+            + "if /bin/cat \"$2\" >/dev/null 2>&1; then exit 42; fi; "
+            + "if printf escaped > \"$1\" 2>/dev/null; then exit 43; fi; "
+            + "if /bin/mv \"$3\" \"$4\" 2>/dev/null; then exit 44; fi; "
+            + "printf allowed > \"$5\"",
+        stagedFile.getPathString(), alias.getRelative("result.txt").getPathString(),
+        privateStage.getParentDirectory().getPathString(), root.getChild("relocated").getPathString(),
+        allowed.getPathString());
+    assertThat(FileSystemUtils.readContent(stagedFile, UTF_8)).isEqualTo("private\n");
+    assertThat(FileSystemUtils.readContent(allowed, UTF_8)).isEqualTo("allowed");
   }
 
   @Test

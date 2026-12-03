@@ -421,7 +421,10 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
               /* allowStash= */ false,
               /* restrictOutputLinksToStagedOutputs= */
                   "1".equals(
-                      spawn.getExecutionInfo().get("requires-darwin-clone-private-staging"))) {
+                      spawn.getExecutionInfo().get("requires-darwin-clone-private-staging")),
+              /* protectedStageBase= */ cloneAllInputs || clonePrivateWorkers
+                  ? sandboxBase.getChild(CLONE_PRIVATE_SANDBOX_DIR)
+                  : null) {
             @Override
             public void createFileSystem() throws IOException, InterruptedException {
               super.createFileSystem();
@@ -472,7 +475,7 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
             /* sandboxPath= */ null,
             /* outErr= */ null,
             /* cloneProcessWrapper= */ null,
-            /* sandboxBase= */ clonePrivateWorkers ? sandboxBase : null,
+            /* sandboxBase= */ cloneAllInputs || clonePrivateWorkers ? sandboxBase : null,
             privateWorkerBase,
             executableCacheBase,
             /* cachedExecutable= */ null);

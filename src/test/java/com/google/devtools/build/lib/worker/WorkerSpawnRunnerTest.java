@@ -68,6 +68,7 @@ import com.google.devtools.build.lib.exec.SpawnExecutingEvent;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
+import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerTools.WarmToolProof;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.util.io.FileOutErr;
@@ -90,6 +91,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -1541,6 +1543,45 @@ public class WorkerSpawnRunnerTest {
       releaseCold.countDown();
       executor.shutdownNow();
     }
+  }
+
+  @Test
+  public void warmProofsRetainSeventeenInterleavedOwnersButEvictAtThirtyThree() {
+    var proofs = new WorkerSpawnRunner.VerifiedToolProofs();
+    WarmToolProof proof = mock(WarmToolProof.class);
+    var owners = new ArrayList<WorkerSpawnRunner.ClonePrivateProofKey>();
+    for (int i = 0; i < 33; i++) {
+      owners.add(
+          new WorkerSpawnRunner.ClonePrivateProofKey(
+              Label.parseCanonicalUnchecked("//pkg:owner" + i), "cfg/platform"));
+    }
+
+    int cold = 0;
+    int warm = 0;
+    for (int pass = 0; pass < 2; pass++) {
+      for (int i = 0; i < 17; i++) {
+        var key = owners.get(i);
+        if (proofs.get(key) == null) {
+          cold++;
+          proofs.putIfCurrent(key, proof, proofs.generation());
+        } else {
+          warm++;
+        }
+      }
+    }
+    assertThat(cold).isEqualTo(17);
+    assertThat(warm).isEqualTo(17);
+
+    for (int i = 17; i < 33; i++) {
+      proofs.putIfCurrent(owners.get(i), proof, proofs.generation());
+    }
+    assertThat(proofs.get(owners.get(0))).isNull();
+    assertThat(proofs.get(owners.get(16))).isSameInstanceAs(proof);
+    long generation = proofs.generation();
+    proofs.clear();
+    assertThat(proofs.get(owners.get(16))).isNull();
+    proofs.putIfCurrent(owners.get(0), proof, generation);
+    assertThat(proofs.get(owners.get(0))).isNull();
   }
 
   @Test

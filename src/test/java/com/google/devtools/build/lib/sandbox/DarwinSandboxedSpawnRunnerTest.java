@@ -330,6 +330,11 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
     assertThat(policy).contains("(deny file-read* " + protectedCache + ")");
     assertThat(policy).contains("(deny file-write* " + protectedCache + ")");
     assertThat(policy).contains("(deny process-exec " + protectedCache + ")");
+    String protectedStage =
+        "(subpath \"" + sandboxBase.getChild("darwin-clone-private").getPathString() + "\")";
+    assertThat(policy).contains("(deny file-read* " + protectedStage + ")");
+    assertThat(policy).contains("(deny file-write* " + protectedStage + ")");
+    assertThat(policy).contains("(deny process-exec " + protectedStage + ")");
 
     Path deniedCacheBase = hostRoot.getChild("cache-base");
     Path deniedLeaf = deniedCacheBase.getRelative(

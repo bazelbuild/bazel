@@ -64,6 +64,7 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
   @Nullable private Set<Path> declaredOutputSourcePaths;
   private final boolean trackForReuse;
   private final boolean restrictOutputLinksToStagedOutputs;
+  @Nullable private final Path protectedStageBase;
   private final String mnemonic;
   @Nullable private final Label targetLabel;
 
@@ -117,6 +118,27 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
       @Nullable Label targetLabel,
       boolean allowStash,
       boolean restrictOutputLinksToStagedOutputs) {
+    this(
+        sandboxPath, sandboxExecRoot, arguments, environment, inputs, outputs, writableDirs,
+        treeDeleter, statisticsPath, mnemonic, targetLabel, allowStash,
+        restrictOutputLinksToStagedOutputs, /* protectedStageBase= */ null);
+  }
+
+  ContainedCopyingSandboxedSpawn(
+      Path sandboxPath,
+      Path sandboxExecRoot,
+      ImmutableList<String> arguments,
+      ImmutableMap<String, String> environment,
+      SandboxInputs inputs,
+      SandboxOutputs outputs,
+      Set<Path> writableDirs,
+      TreeDeleter treeDeleter,
+      @Nullable Path statisticsPath,
+      String mnemonic,
+      @Nullable Label targetLabel,
+      boolean allowStash,
+      boolean restrictOutputLinksToStagedOutputs,
+      @Nullable Path protectedStageBase) {
     super(
         sandboxPath,
         sandboxExecRoot,
@@ -133,6 +155,7 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
     this.mnemonic = mnemonic;
     this.targetLabel = targetLabel;
     this.restrictOutputLinksToStagedOutputs = restrictOutputLinksToStagedOutputs;
+    this.protectedStageBase = protectedStageBase;
     this.trackForReuse =
         allowStash && SandboxStash.gotInstance() && SandboxStash.useInMemoryStashes();
   }
@@ -152,7 +175,11 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
       String sandboxExecRoot, String sourceRelative, String hostExecRoot, String targetRelative)
       throws NativePosixFilesException;
 
-  private static native boolean movePromotedOutput(
+  static native boolean promotePrivateStagedRegularFile(
+      String stageRoot, String sourceRelative, String hostExecRoot, String targetRelative)
+      throws NativePosixFilesException;
+
+  static native boolean movePromotedOutput(
       String hostExecRoot, String sourceRelative, String stageRoot, String targetRelative)
       throws NativePosixFilesException;
 
@@ -160,21 +187,35 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
   public void copyOutputs(Path execRoot) throws IOException, InterruptedException {
     String sourceRoot = sandboxExecRoot.getPathString();
     Path physicalExecRoot = execRoot.resolveSymbolicLinks();
-    // The action may write inside sandboxPath; its sibling is outside the action's allowed tree.
-    Path stageRoot =
-        sandboxPath.getParentDirectory().getChild(".bazel-clone-output-stage-" + UUID.randomUUID());
+    Path stageBase = sandboxPath.getParentDirectory();
+    if (protectedStageBase != null) {
+      if (protectedStageBase.isSymbolicLink()) {
+        throw new IOException("Cloned output stage base must not be a symlink: " + protectedStageBase);
+      }
+      protectedStageBase.createDirectoryAndParents();
+      FileStatus stat = protectedStageBase.statIfFound(Symlinks.NOFOLLOW);
+      if (stat == null
+          || !stat.isDirectory()
+          || !protectedStageBase.resolveSymbolicLinks().equals(protectedStageBase)) {
+        throw new IOException("Cloned output stage base must be physical: " + protectedStageBase);
+      }
+      stageBase = protectedStageBase;
+    }
+    // Only the action's sandbox is writable under the clone policy, not this private sibling.
+    Path stageRoot = stageBase.getChild(".bazel-clone-output-stage-" + UUID.randomUUID());
     List<Map.Entry<PathFragment, PathFragment>> staged = new ArrayList<>();
+    Map<PathFragment, PathFragment> recoveryPaths = new HashMap<>();
     stageRoot.createDirectory();
     Throwable failure = null;
     try {
-      copyStagedOutputs(sourceRoot, physicalExecRoot, stageRoot, staged);
+      copyStagedOutputs(sourceRoot, physicalExecRoot, stageRoot, staged, recoveryPaths);
     } catch (IOException | InterruptedException | RuntimeException | Error e) {
       failure = e;
       for (var output : staged) {
         try {
           moveClonedOutput(
               stageRoot.getPathString(),
-              output.getKey().getPathString(),
+              recoveryPaths.getOrDefault(output.getKey(), output.getKey()).getPathString(),
               sourceRoot,
               output.getValue().getPathString());
         } catch (NativePosixFilesException restoreFailure) {
@@ -200,7 +241,8 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
       String sourceRoot,
       Path physicalExecRoot,
       Path stageRoot,
-      List<Map.Entry<PathFragment, PathFragment>> staged)
+      List<Map.Entry<PathFragment, PathFragment>> staged,
+      Map<PathFragment, PathFragment> recoveryPaths)
       throws IOException, InterruptedException {
     String targetRoot = physicalExecRoot.getPathString();
     for (var output : Iterables.concat(outputs.files().entrySet(), outputs.dirs().entrySet())) {
@@ -255,11 +297,16 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
             backup.getPathString())) {
           previous.put(path, backup);
         }
-        if (moveClonedOutput(
-            stageRoot.getPathString(),
-            path.getPathString(),
-            targetRoot,
-            path.getPathString())) {
+        // A private stage has no action-writable aliases, so moving its verified inode is safe.
+        boolean promotedPrivateFile =
+            protectedStageBase != null
+                && promotePrivateStagedRegularFile(
+                    stageRoot.getPathString(), path.getPathString(), targetRoot,
+                    path.getPathString());
+        if (promotedPrivateFile
+            || moveClonedOutput(
+                stageRoot.getPathString(), path.getPathString(), targetRoot,
+                path.getPathString())) {
           promoted.add(path);
         } else {
           throw new IOException("Staged cloned sandbox output disappeared: " + path);
@@ -270,15 +317,19 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
       Set<PathFragment> notMoved = new HashSet<>();
       for (int i = promoted.size() - 1; i >= 0; i--) {
         PathFragment path = promoted.get(i);
+        PathFragment recovery = PathFragment.create(".rollback-" + UUID.randomUUID());
         try {
+          // Fallback promotion may leave its staged source behind; use an unoccupied name.
           if (!movePromotedOutput(
               targetRoot,
               path.getPathString(),
               stageRoot.getPathString(),
-              ".rollback-" + UUID.randomUUID())) {
+              recovery.getPathString())) {
             failure.addSuppressed(new IOException("Promoted cloned output disappeared: " + path));
             notMoved.add(path);
             restored = false;
+          } else {
+            recoveryPaths.put(path, recovery);
           }
         } catch (NativePosixFilesException moveFailure) {
           failure.addSuppressed(moveFailure);

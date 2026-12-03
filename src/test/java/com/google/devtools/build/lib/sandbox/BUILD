@@ -214,6 +214,7 @@ java_test(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_sandbox",
         "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//src/main/java/com/google/devtools/build/lib/util/io",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//third_party/java/junit",
         "//third_party/java/truth",

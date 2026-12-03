@@ -143,6 +143,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
   /** Server-lifetime, bounded receipts; action mappings and metadata are never retained. */
   static final class VerifiedToolProofs {
     private static final int MAX_ACTIVE_OWNER_GUARDS = 64;
+    private static final int MAX_WARM_PROOFS = 32;
 
     @FunctionalInterface
     interface CheckedCapture<T> {
@@ -161,11 +162,11 @@ final class WorkerSpawnRunner implements SpawnRunner {
     private long generation;
     private final Map<ClonePrivateProofKey, WarmToolProof> proofs =
         Collections.synchronizedMap(
-            new LinkedHashMap<ClonePrivateProofKey, WarmToolProof>(16, 0.75f, true) {
+            new LinkedHashMap<ClonePrivateProofKey, WarmToolProof>(MAX_WARM_PROOFS, 0.75f, true) {
               @Override
               protected boolean removeEldestEntry(
                   Map.Entry<ClonePrivateProofKey, WarmToolProof> entry) {
-                return size() > 16;
+                return size() > MAX_WARM_PROOFS;
               }
             });
 
