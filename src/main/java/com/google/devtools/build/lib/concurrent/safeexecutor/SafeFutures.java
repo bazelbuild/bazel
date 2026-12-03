@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.concurrent.safeexecutor;
 
 import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
+import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 
 import com.google.common.base.Function;
 import com.google.common.util.concurrent.AsyncCallable;
@@ -49,7 +50,7 @@ public final class SafeFutures {
    */
   public static <T> ListenableFuture<T> submit(Callable<T> callable, SafeExecutor safeExecutor) {
     try {
-      return Futures.submit(callable, safeExecutor.getInternalUnsafeExecutor());
+      return Futures.submit(callable, getInternalUnsafeExecutor(safeExecutor));
     } catch (RejectedExecutionException e) {
       return immediateFailedFuture(e);
     }
@@ -66,7 +67,7 @@ public final class SafeFutures {
   public static <T> ListenableFuture<T> submitAsync(
       AsyncCallable<T> callable, SafeExecutor safeExecutor) {
     try {
-      return Futures.submitAsync(callable, safeExecutor.getInternalUnsafeExecutor());
+      return Futures.submitAsync(callable, getInternalUnsafeExecutor(safeExecutor));
     } catch (RejectedExecutionException e) {
       return immediateFailedFuture(e);
     }
@@ -77,7 +78,7 @@ public final class SafeFutures {
       ListenableFuture<I> input,
       Function<? super I, ? extends O> function,
       SafeExecutor safeExecutor) {
-    return Futures.transform(input, function, safeExecutor.getInternalUnsafeExecutor());
+    return Futures.transform(input, function, getInternalUnsafeExecutor(safeExecutor));
   }
 
   /** Wraps {@link Futures#transformAsync(ListenableFuture, AsyncFunction, Executor)}. */
@@ -85,18 +86,28 @@ public final class SafeFutures {
       ListenableFuture<I> input,
       AsyncFunction<? super I, ? extends O> function,
       SafeExecutor safeExecutor) {
-    return Futures.transformAsync(input, function, safeExecutor.getInternalUnsafeExecutor());
+    return Futures.transformAsync(input, function, getInternalUnsafeExecutor(safeExecutor));
   }
 
   /** Wraps {@link Futures.FutureCombiner#call(Callable, Executor)}. */
   public static <C> ListenableFuture<C> call(
       Futures.FutureCombiner<?> combiner, Callable<C> callable, SafeExecutor safeExecutor) {
-    return combiner.call(callable, safeExecutor.getInternalUnsafeExecutor());
+    return combiner.call(callable, getInternalUnsafeExecutor(safeExecutor));
   }
 
   /** Wraps {@link Futures.FutureCombiner#callAsync(AsyncCallable, Executor)}. */
   public static <C> ListenableFuture<C> callAsync(
       Futures.FutureCombiner<?> combiner, AsyncCallable<C> callable, SafeExecutor safeExecutor) {
-    return combiner.callAsync(callable, safeExecutor.getInternalUnsafeExecutor());
+    return combiner.callAsync(callable, getInternalUnsafeExecutor(safeExecutor));
+  }
+
+  private static Executor getInternalUnsafeExecutor(SafeExecutor safeExecutor) {
+    return switch (safeExecutor) {
+      case SafeExecutorOwner owner -> owner.getInternalUnsafeExecutor();
+      case SafeDirectExecutor _ -> directExecutor();
+      default ->
+          throw new UnsupportedOperationException(
+              "Unsupported SafeExecutor implementation: " + safeExecutor.getClass().getName());
+    };
   }
 }

@@ -65,7 +65,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Predicate;
@@ -712,11 +711,6 @@ public final class FileOpNodeMemoizingLookupTest extends BuildIntegrationTestCas
               ListenableFuture<V> future, FutureCallback<? super V> callback) {
             callback.onFailure(new CancellationException("injected dep cancellation"));
           }
-
-          @Override
-          public Executor getInternalUnsafeExecutor() {
-            return Runnable::run;
-          }
         };
     ActionLookupKey parentKey = unbuiltKey("//pkg:parent");
     var lookup = newLookup(cancellingCallbackExecutor, ImmutableSet.of(parentKey));
@@ -771,11 +765,6 @@ public final class FileOpNodeMemoizingLookupTest extends BuildIntegrationTestCas
     public synchronized <V> void addCallback(
         ListenableFuture<V> future, FutureCallback<? super V> callback) {
       pendingCallbacks.add(callback);
-    }
-
-    @Override
-    public Executor getInternalUnsafeExecutor() {
-      return Runnable::run;
     }
 
     /** Fails the one callback registered so far. */

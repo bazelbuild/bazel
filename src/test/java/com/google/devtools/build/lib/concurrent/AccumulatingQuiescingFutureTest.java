@@ -31,7 +31,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -150,11 +149,6 @@ public final class AccumulatingQuiescingFutureTest {
           public <T> void addCallback(
               ListenableFuture<T> future, FutureCallback<? super T> callback) {
             throw rejectionException;
-          }
-
-          @Override
-          public Executor getInternalUnsafeExecutor() {
-            return null;
           }
         };
 
