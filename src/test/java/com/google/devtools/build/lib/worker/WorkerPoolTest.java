@@ -26,6 +26,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -161,6 +162,48 @@ public class WorkerPoolTest {
     when(otherClonePrivate.getMnemonic()).thenReturn("SWCCompile");
     when(otherClonePrivate.getArgs()).thenReturn(ImmutableList.of("tools/node", "--persistent_worker"));
     assertThat(defaults.getMaxTotalPerKey(otherClonePrivate)).isEqualTo(1);
+  }
+
+  @Test
+  public void clonePrivateSwcAddonDefaultsToTwoButExplicitLimitWins() {
+    String toolRoot = "bazel-out/darwin_arm64-opt-exec/bin/pkg/addon_worker_tools";
+    PathFragment node = PathFragment.create(toolRoot + "/bin/node");
+    PathFragment script = PathFragment.create(toolRoot + "/worker.js");
+    WorkerKey addon = mock(WorkerKey.class);
+    when(addon.isClonePrivate()).thenReturn(true);
+    when(addon.getMnemonic()).thenReturn("SWCWorkerCompile");
+    when(addon.getClonePrivateTarget()).thenReturn(Label.parseCanonicalUnchecked("//:worker"));
+    when(addon.getEnv()).thenReturn(ImmutableMap.of(
+        "BAZEL_BINDIR", ".", "TMPDIR", "/tmp"));
+    when(addon.getArgs()).thenReturn(ImmutableList.of(node.getPathString(),
+        "--preserve-symlinks-main", script.getPathString(), "--imports", "--cohort=//:worker",
+        "--manifest=bazel-out/darwin_arm64-fastbuild/bin/pkg/worker.json", "--inline-output",
+        "--private-input-root=../../inputs", "--persistent_worker"));
+    when(addon.getClonePrivateTools()).thenReturn(new ToolBootstrapSnapshot(
+        Map.of(node, new Tool(Kind.FILE, node, null, ByteString.copyFrom(new byte[32])),
+            script, new Tool(Kind.FILE, script, null, ByteString.copyFrom(new byte[32]))),
+        Map.of(node, 0100755, script, 0100644)));
+
+    WorkerPoolImpl defaults = new WorkerPoolImpl(
+        factoryMock, new WorkerPoolConfig(ImmutableList.of(), ImmutableList.of()));
+    assertThat(defaults.getMaxTotalPerKey(addon)).isEqualTo(2);
+    WorkerPoolImpl explicit = new WorkerPoolImpl(
+        factoryMock, new WorkerPoolConfig(
+            ImmutableList.of(Maps.immutableEntry("SWCWorkerCompile", 1)), ImmutableList.of()));
+    assertThat(explicit.getMaxTotalPerKey(addon)).isEqualTo(1);
+    when(addon.getMnemonic()).thenReturn("SWCWorkerCompileSmall");
+    assertThat(new WorkerPoolImpl(factoryMock,
+        new WorkerPoolConfig(ImmutableList.of(), ImmutableList.of()))
+        .getMaxTotalPerKey(addon)).isEqualTo(1);
+    when(addon.getMnemonic()).thenReturn("SWCWorkerCompile");
+    ToolBootstrapSnapshot nonExecutable = new ToolBootstrapSnapshot(
+        Map.of(node, new Tool(Kind.FILE, node, null, ByteString.copyFrom(new byte[32])),
+            script, new Tool(Kind.FILE, script, null, ByteString.copyFrom(new byte[32]))),
+        Map.of(node, 0100644, script, 0100644));
+    when(addon.getClonePrivateTools()).thenReturn(nonExecutable);
+    assertThat(new WorkerPoolImpl(factoryMock,
+        new WorkerPoolConfig(ImmutableList.of(), ImmutableList.of()))
+        .getMaxTotalPerKey(addon)).isEqualTo(1);
   }
 
   @Test

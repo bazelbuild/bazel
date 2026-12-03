@@ -272,7 +272,8 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       throw new IOException("Unsupported clone-private worker split, environment or output");
     }
     if (sassPair ? !sassPairStartup(workerKey, outputs)
-        : swcPair ? !swcPairStartup(workerKey, outputs)
+        : swcPair ? !(swcPairStartup(workerKey, outputs)
+            || swcAddonPairStartup(workerKey, outputs))
             : outputs.files().entrySet().stream()
                 .anyMatch(output -> !safeRelative(output.getKey())
                     || !output.getKey().equals(output.getValue()))) {
@@ -463,6 +464,10 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         if (!safeSassPairRequest(request.getArgumentsList(), regularInputs, preparedOutputs)) {
           throw new IOException("Unsafe clone-private Sass CSS/map request");
         }
+      } else if (swcPair) {
+        if (!safeSwcAddonPairRequest(request.getArgumentsList(), regularInputs, preparedOutputs)) {
+          throw new IOException("Unsafe clone-private Node SWC JS/map request");
+        }
       } else {
         for (String arg : request.getArgumentsList()) {
           // No response-file expansion, absolute path, traversal, or unverified host path can be
@@ -613,6 +618,92 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       }
     }
     return false;
+  }
+
+  static boolean swcAddonPairStartup(WorkerKey key, SandboxOutputs outputs) {
+    return outputs != null && swcPairOutputs(outputs) && swcAddonStartup(key);
+  }
+
+  static boolean swcAddonStartup(WorkerKey key) {
+    if (key == null || !key.isClonePrivate() || key.getClonePrivateTools() == null
+        || !".".equals(key.getEnv().get("BAZEL_BINDIR"))
+        || key.getEnv().get("TMPDIR") == null
+        || !key.getEnv().keySet().equals(Set.of("BAZEL_BINDIR", "TMPDIR"))) {
+      return false;
+    }
+    ImmutableList<String> args = key.getArgs();
+    if (args.size() != 9 || !args.get(1).equals("--preserve-symlinks-main")
+        || !args.get(3).equals("--imports")
+        || (!args.get(4).equals("--cohort=" + key.getClonePrivateTarget())
+            && !args.get(4).equals(
+                "--cohort=" + key.getClonePrivateTarget().getUnambiguousCanonicalForm()))
+        || !args.get(5).startsWith("--manifest=")
+        || !safeMappedRequestPath(args.get(5).substring("--manifest=".length()))
+        || !args.get(6).equals("--inline-output")
+        || !args.get(7).equals("--private-input-root=../../inputs")
+        || !args.get(8).equals("--persistent_worker")) {
+      return false;
+    }
+    PathFragment node = PathFragment.create(args.get(0));
+    PathFragment script = PathFragment.create(args.get(2));
+    ToolBootstrapSnapshot tools = key.getClonePrivateTools();
+    String nodeName = node.getPathString();
+    if (!nodeName.matches(
+        "bazel-out/[A-Za-z0-9_+.-]+-exec/bin/(?:[A-Za-z0-9_+.-]+/)*"
+            + "[A-Za-z0-9_+.-]+_worker_tools/bin/node")) {
+      return false;
+    }
+    String toolRoot = nodeName.substring(0, nodeName.length() - "/bin/node".length());
+    return script.getPathString().equals(toolRoot + "/worker.js")
+        && safeMappedRequestPath(args.get(0)) && safeMappedRequestPath(args.get(2))
+        && directRegularTool(tools, node, true) && directRegularTool(tools, script, false);
+  }
+
+  private static boolean directRegularTool(
+      ToolBootstrapSnapshot tools, PathFragment path, boolean executable) {
+    ToolBootstrapSnapshot.Tool tool = tools.tools().get(path);
+    Integer mode = tools.fileModes().get(path);
+    return tool != null && tool.kind() == Kind.FILE && path.equals(tool.source())
+        && mode != null && (mode & 0170000) == 0100000
+        && (!executable || (mode & 0111) != 0);
+  }
+
+  static boolean safeSwcAddonPairRequest(
+      List<String> args, Set<String> regularInputs, @Nullable SandboxOutputs outputs) {
+    if (args == null || regularInputs == null || outputs == null || !swcPairOutputs(outputs)
+        || args.size() < 4 || args.get(0) == null || args.get(1) == null
+        || args.get(2) == null || args.get(3) == null) {
+      return false;
+    }
+    String source = args.get(0).startsWith("--src=") ? args.get(0).substring(6) : "";
+    String output = outputs.files().keySet().stream()
+        .filter(path -> path.getPathString().endsWith(".js"))
+        .findFirst().orElseThrow().getPathString();
+    if (!regularInputs.contains(source) || !safeMappedRequestPath(source)
+        || args.get(0).length() > 2048 || args.get(1).length() > 2048
+        || !args.get(1).equals("--out-file=" + output)
+        || !args.get(2).equals("--source-maps=true")) {
+      return false;
+    }
+    // This is a logical map spelling, not a path used for file access.
+    String logicalSource = sourceFileNameFor(output, source);
+    if (args.get(3).length() > 2048
+        || !args.get(3).equals("--source-file-name=" + logicalSource)) {
+      return false;
+    }
+    Set<String> seen = new HashSet<>();
+    for (int i = 4; i < args.size(); i++) {
+      String arg = args.get(i);
+      if (arg == null || !arg.startsWith("--import=")) {
+        return false;
+      }
+      String imported = arg.substring("--import=".length());
+      if (!safeMappedRequestPath(imported) || !regularInputs.contains(imported)
+          || !seen.add(imported) || arg.length() > 2048) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static boolean swcPairStartup(WorkerKey key, SandboxOutputs outputs) {
@@ -856,8 +947,8 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
 
   synchronized void enableSwcPairForAction() throws IOException {
     if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || swcPair
-        || !nativeSwcStartup(workerKey.getArgs())) {
-      throw new IOException("Clone-private SWC pair worker is busy or not native SWC");
+        || !(nativeSwcStartup(workerKey.getArgs()) || swcAddonStartup(workerKey))) {
+      throw new IOException("Clone-private SWC pair worker is busy or has unsupported startup");
     }
     swcPair = true;
   }

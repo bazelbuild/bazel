@@ -167,7 +167,10 @@ public class WorkerPoolImpl implements WorkerPool {
             singleplexMaxInstances,
             key.getMnemonic(),
             key.isClonePrivate()
-                ? (DarwinCloneSingleplexWorker.nativeSwcStartup(key.getArgs()) ? 2 : 1)
+                ? (DarwinCloneSingleplexWorker.nativeSwcStartup(key.getArgs())
+                        || (key.getMnemonic().equals("SWCWorkerCompile")
+                            && DarwinCloneSingleplexWorker.swcAddonStartup(key))
+                    ? 2 : 1)
                 : DEFAULT_MAX_SINGLEPLEX_WORKERS));
   }
 

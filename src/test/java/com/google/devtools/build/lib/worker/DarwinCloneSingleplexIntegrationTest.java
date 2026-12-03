@@ -65,15 +65,26 @@ public final class DarwinCloneSingleplexIntegrationTest {
   private static final Label TARGET = Label.parseCanonicalUnchecked("//:clone_integration_worker");
   private static final PathFragment NODE = PathFragment.create("bin/node");
   private static final PathFragment SCRIPT = PathFragment.create("bin/adapter.js");
+  private static final PathFragment PAIR_NODE =
+      PathFragment.create("bazel-out/darwin_arm64-opt-exec/bin/probe_worker_tools/bin/node");
+  private static final PathFragment PAIR_SCRIPT =
+      PathFragment.create("bazel-out/darwin_arm64-opt-exec/bin/probe_worker_tools/worker.js");
   private static final PathFragment SOURCE = PathFragment.create("src/data.txt");
   private static final PathFragment MANIFEST = PathFragment.create("bazel-out/adapter.json");
   private static final PathFragment FLAG = PathFragment.create("flags/request.txt");
   private static final PathFragment RESULT = PathFragment.create("result.txt");
+  private static final PathFragment PAIR_RESULT =
+      PathFragment.create("bazel-out/darwin_arm64-fastbuild/bin/result.js");
+  private static final PathFragment PAIR_MAP = PathFragment.create(PAIR_RESULT + ".map");
   private static final SandboxOutputs OUTPUTS =
       SandboxOutputs.create(ImmutableMap.of(RESULT, RESULT), ImmutableMap.of());
+  private static final SandboxOutputs PAIR_OUTPUTS =
+      SandboxOutputs.create(
+          ImmutableMap.of(PAIR_RESULT, PAIR_RESULT, PAIR_MAP, PAIR_MAP),
+          ImmutableMap.of());
 
   // Only synchronous readSync/writeSync are used. No subprocess, helper, async callback or
-  // filesystem output participates in the reply. The two host probes must both be denied.
+  // filesystem output participates in the reply. All host probes must be denied.
   private static final String ADAPTER =
       """
       const fs = require('fs');
@@ -158,7 +169,8 @@ public final class DarwinCloneSingleplexIntegrationTest {
         const frame = readFrame();
         if (frame === null) break;
         const id = decode(frame);
-        const secret = JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8')).secret;
+        const config = JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8'));
+        const secret = config.secret;
         const link = path.join(root, '..', 'out', 'host-link');
         try { fs.symlinkSync(secret, link); } catch (e) {
           if (e.code !== 'EEXIST') throw e;
@@ -166,13 +178,16 @@ public final class DarwinCloneSingleplexIntegrationTest {
         const blocked = denied(() => fs.readFileSync(link))
             && denied(() => fs.writeFileSync(link, 'modified'))
             && denied(() => fs.writeFileSync(secret, 'modified'));
+        if (config.pair) fs.writeFileSync(path.join(root, '..', 'out', 'undeclared.txt'), 'private');
         const content = fs.readFileSync(path.join(root, 'src/data.txt'), 'utf8').trim();
         const inline = Buffer.from(process.pid + '|' + content + '|' + blocked + '\\n');
-        const output = Buffer.from(String(process.pid));
+        const output = Buffer.from(config.pair ? '' : String(process.pid));
+        const map = Buffer.from('{"version":3}');
         const body = Buffer.concat([
           Buffer.from([18]), varint(output.length), output,
           Buffer.from([24]), varint(id),
-          Buffer.from([42]), varint(inline.length), inline
+          Buffer.from([42]), varint(inline.length), inline,
+          ...(config.pair ? [Buffer.from([58]), varint(map.length), map] : [])
         ]);
         fs.writeSync(1, Buffer.concat([varint(body.length), body]));
       }
@@ -194,17 +209,17 @@ public final class DarwinCloneSingleplexIntegrationTest {
   private static DarwinCloneWorkerMappedInputs.SplitInputs split(
       Path host, InputMetadataProvider metadata, ActionInput nodeInput, ActionInput scriptInput,
       ActionInput sourceInput, ActionInput manifestInput, VirtualActionInput virtual,
-      WorkerKey key) throws Exception {
+      WorkerKey key, PathFragment nodePath, PathFragment scriptPath) throws Exception {
     SortedMap<PathFragment, ActionInput> mapping =
         new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
-    mapping.put(NODE, nodeInput);
-    mapping.put(SCRIPT, scriptInput);
+    mapping.put(nodePath, nodeInput);
+    mapping.put(scriptPath, scriptInput);
     mapping.put(SOURCE, sourceInput);
     mapping.put(MANIFEST, manifestInput);
     mapping.put(FLAG, virtual);
     SandboxInputs inputs =
         new SandboxInputs(
-            Map.of(NODE, host.getRelative(NODE), SCRIPT, host.getRelative(SCRIPT),
+            Map.of(nodePath, host.getRelative(nodePath), scriptPath, host.getRelative(scriptPath),
                 SOURCE, host.getRelative(SOURCE), MANIFEST, host.getRelative(MANIFEST),
                 FLAG, host.getRelative(FLAG)),
             Map.of(virtual, digest(FileSystemUtils.readContent(host.getRelative(FLAG)))),
@@ -214,29 +229,44 @@ public final class DarwinCloneSingleplexIntegrationTest {
         Set.of(FLAG), List.of("@" + FLAG.getPathString())).orElseThrow();
   }
 
-  private static WorkRequest request(int id) {
-    return WorkRequest.newBuilder()
+  private static WorkRequest request(int id, boolean pair) {
+    WorkRequest.Builder request = WorkRequest.newBuilder()
         .setRequestId(id)
-        .addArguments("--input=" + SOURCE)
-        .addArguments("--output=" + RESULT)
         .addInputs(WorkerProtocol.Input.newBuilder().setPath(SOURCE.getPathString()))
-        .addInputs(WorkerProtocol.Input.newBuilder().setPath(FLAG.getPathString()))
-        .build();
+        .addInputs(WorkerProtocol.Input.newBuilder().setPath(FLAG.getPathString()));
+    if (pair) {
+      request.addArguments("--src=" + SOURCE)
+          .addArguments("--out-file=" + PAIR_RESULT)
+          .addArguments("--source-maps=true")
+          .addArguments("--source-file-name=" + SOURCE);
+    } else {
+      request.addArguments("--input=" + SOURCE).addArguments("--output=" + RESULT);
+    }
+    return request.build();
   }
 
   @Test(timeout = 180000)
   public void twoRequestsReuseCapturedChildAndPublishOnlyInlineBytes() throws Exception {
+    runContainedWorker(false);
+  }
+
+  @Test(timeout = 180000)
+  public void addonPairPublishesOnlyDeclaredFilesDespitePrivateOutputSymlink() throws Exception {
+    runContainedWorker(true);
+  }
+
+  private void runContainedWorker(boolean pair) throws Exception {
     assumeTrue(OS.getCurrent() == OS.DARWIN);
     java.nio.file.Path tmp = java.nio.file.Path.of(TestUtils.tmpDir());
     assumeTrue(Files.getFileStore(tmp).type().equalsIgnoreCase("apfs"));
     String runfiles = System.getenv("TEST_SRCDIR");
     String workspace = System.getenv("TEST_WORKSPACE");
-    String nodePath = System.getenv("DARWIN_CLONE_NODE_BINARY");
-    assumeTrue("Node must be supplied for the macOS integration test", nodePath != null);
+    String nodeBinaryPath = System.getenv("DARWIN_CLONE_NODE_BINARY");
+    assumeTrue("Node must be supplied for the macOS integration test", nodeBinaryPath != null);
     assertThat(runfiles).isNotNull();
     assertThat(workspace).isNotNull();
     java.nio.file.Path runfilesRoot = java.nio.file.Path.of(runfiles);
-    java.nio.file.Path nodeBinary = java.nio.file.Path.of(nodePath).toRealPath();
+    java.nio.file.Path nodeBinary = java.nio.file.Path.of(nodeBinaryPath).toRealPath();
     assertThat(nodeBinary.isAbsolute()).isTrue();
     assertThat(Files.isExecutable(nodeBinary)).isTrue();
     java.nio.file.Path wrapperBinary =
@@ -255,17 +285,26 @@ public final class DarwinCloneSingleplexIntegrationTest {
     Path secret = host.getChild("secret.txt");
     write(source, "first\n");
     write(secret, "host-secret\n");
-    write(manifest, "{\"secret\":\"" + secret + "\"}\n");
-    write(host.getRelative(FLAG), "--input=src/data.txt\n--output=result.txt\n");
-    Path node = host.getRelative(NODE);
+    write(manifest, "{\"secret\":\"" + secret + "\",\"pair\":" + pair + "}\n");
+    write(host.getRelative(FLAG), pair
+        ? "--src=src/data.txt\n--out-file=" + PAIR_RESULT
+            + "\n--source-maps=true\n--source-file-name=src/data.txt\n"
+        : "--input=src/data.txt\n--output=result.txt\n");
+    PathFragment nodePath = pair ? PAIR_NODE : NODE;
+    PathFragment scriptPath = pair ? PAIR_SCRIPT : SCRIPT;
+    SandboxOutputs outputs = pair ? PAIR_OUTPUTS : OUTPUTS;
+    if (pair) {
+      host.getRelative(PAIR_RESULT).getParentDirectory().createDirectoryAndParents();
+    }
+    Path node = host.getRelative(nodePath);
     node.getParentDirectory().createDirectoryAndParents();
     Files.copy(nodeBinary, node.getPathFile().toPath());
     node.setExecutable(true);
-    Path script = host.getRelative(SCRIPT);
+    Path script = host.getRelative(scriptPath);
     write(script, ADAPTER);
 
-    ActionInput nodeInput = ActionInputHelper.fromPath(NODE.getPathString());
-    ActionInput scriptInput = ActionInputHelper.fromPath(SCRIPT.getPathString());
+    ActionInput nodeInput = ActionInputHelper.fromPath(nodePath.getPathString());
+    ActionInput scriptInput = ActionInputHelper.fromPath(scriptPath.getPathString());
     ActionInput sourceInput = ActionInputHelper.fromPath(SOURCE.getPathString());
     ActionInput manifestInput = ActionInputHelper.fromPath(MANIFEST.getPathString());
     VirtualActionInput virtual = mock(VirtualActionInput.class);
@@ -277,27 +316,27 @@ public final class DarwinCloneSingleplexIntegrationTest {
     when(metadata.getInputMetadataChecked(manifestInput)).thenAnswer(unused -> metadata(manifest));
     SortedMap<PathFragment, ActionInput> toolMapping =
         new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
-    toolMapping.put(NODE, nodeInput);
-    toolMapping.put(SCRIPT, scriptInput);
+    toolMapping.put(nodePath, nodeInput);
+    toolMapping.put(scriptPath, scriptInput);
     toolMapping.put(SOURCE, sourceInput);
     toolMapping.put(MANIFEST, manifestInput);
     toolMapping.put(FLAG, virtual);
     SandboxInputs allInputs =
         new SandboxInputs(
-            Map.of(NODE, node, SCRIPT, script, SOURCE, source, MANIFEST, manifest,
+            Map.of(nodePath, node, scriptPath, script, SOURCE, source, MANIFEST, manifest,
                 FLAG, host.getRelative(FLAG)),
             Map.of(virtual, digest(FileSystemUtils.readContent(host.getRelative(FLAG)))), Map.of());
     var proof =
         DarwinCloneWorkerTools.captureColdVerified(
-            new SpawnBuilder(NODE.getPathString())
+            new SpawnBuilder(nodePath.getPathString())
                 .withTool(nodeInput).withTool(scriptInput).build(),
             toolMapping, allInputs, metadata, host);
     ClonePrivateToolProofStore store = new ClonePrivateToolProofStore(host);
     store.register(TARGET, "test-cohort", proof);
     WorkerKey key =
         new WorkerKey(
-                ImmutableList.of(NODE.getPathString(), "--preserve-symlinks-main",
-                    SCRIPT.getPathString(), "--imports",
+                ImmutableList.of(nodePath.getPathString(), "--preserve-symlinks-main",
+                    scriptPath.getPathString(), "--imports",
                     "--cohort=" + TARGET.getUnambiguousCanonicalForm(), "--manifest=" + MANIFEST,
                     "--inline-output", "--private-input-root=../../inputs", "--persistent_worker"),
                 ImmutableMap.of("BAZEL_BINDIR", ".", "TMPDIR", "/tmp"), host, "CloneInline",
@@ -323,13 +362,17 @@ public final class DarwinCloneSingleplexIntegrationTest {
         if (index == 1) {
           write(source, "second\n");
         }
+        if (pair) {
+          worker.enableSwcPairForAction();
+        }
         worker.prepareClonePrivateExecution(
-            split(host, metadata, nodeInput, scriptInput, sourceInput, manifestInput, virtual, key),
-            OUTPUTS, ImmutableMap.of());
+            split(host, metadata, nodeInput, scriptInput, sourceInput, manifestInput, virtual, key,
+                nodePath, scriptPath), outputs, ImmutableMap.of());
         assertThat(base.getChild("child.pid").isFile(Symlinks.NOFOLLOW)).isTrue();
-        worker.putRequest(request(index + 1));
+        worker.putRequest(request(index + 1, pair));
         WorkResponse response = worker.getResponse(index + 1);
-        long responsePid = Long.parseLong(response.getOutput());
+        String inline = new String(response.getInlineOutput().toByteArray(), UTF_8);
+        long responsePid = Long.parseLong(pair ? inline.split("\\|", 2)[0] : response.getOutput());
         assertThat(responsePid).isGreaterThan(0);
         assertThat(responsePid).isNotEqualTo(worker.getProcessId());
         assertThat(Files.readString(base.getChild("child.pid").getPathFile().toPath()).trim())
@@ -338,12 +381,17 @@ public final class DarwinCloneSingleplexIntegrationTest {
           assertThat(responsePid).isEqualTo(pid);
         }
         pid = responsePid;
-        assertThat(new String(response.getInlineOutput().toByteArray(), UTF_8))
+        assertThat(inline)
             .isEqualTo(pid + "|" + (index == 0 ? "first" : "second") + "|true\n");
-        synchronized (host) {
-          worker.finishExecution(host, OUTPUTS);
+        if (pair) {
+          assertThat(response.getOutput()).isEmpty();
+          assertThat(new String(response.getInlineSourceMap().toByteArray(), UTF_8))
+              .isEqualTo("{\"version\":3}");
         }
-        Path result = host.getRelative(RESULT);
+        synchronized (host) {
+          worker.finishExecution(host, outputs);
+        }
+        Path result = host.getRelative(pair ? PAIR_RESULT : RESULT);
         assertThat(new String(FileSystemUtils.readContent(result), UTF_8))
             .isEqualTo(pid + "|" + (index == 0 ? "first" : "second") + "|true\n");
         assertThat(Files.getPosixFilePermissions(result.getPathFile().toPath()))
@@ -352,6 +400,13 @@ public final class DarwinCloneSingleplexIntegrationTest {
             .isEqualTo("host-secret\n");
         assertThat(host.getChild("host-link").exists(Symlinks.NOFOLLOW)).isFalse();
         assertThat(workerRoot.getRelative("out/host-link").isSymbolicLink()).isTrue();
+        if (pair) {
+          assertThat(new String(FileSystemUtils.readContent(host.getRelative(PAIR_MAP)), UTF_8))
+              .isEqualTo("{\"version\":3}");
+          assertThat(host.getChild("undeclared.txt").exists(Symlinks.NOFOLLOW)).isFalse();
+          assertThat(workerRoot.getRelative("out/undeclared.txt").isFile(Symlinks.NOFOLLOW))
+              .isTrue();
+        }
         assertThat(((Number) Files.getAttribute(result.getPathFile().toPath(), "unix:nlink",
             LinkOption.NOFOLLOW_LINKS)).longValue()).isEqualTo(1L);
       }

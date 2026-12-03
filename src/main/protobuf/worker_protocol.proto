@@ -98,7 +98,7 @@ message WorkResponse {
   // WorkResponse or with one where was_cancelled = true.
   bool was_cancelled = 4;
 
-  // Optional bytes for an explicitly negotiated, single-file clone-private worker response.
+  // Optional bytes for an explicitly negotiated clone-private worker response.
   // Absence differs from a present, empty file. This is not diagnostic output or an output path.
   optional bytes inline_output = 5;
 
@@ -106,7 +106,7 @@ message WorkResponse {
   // an output path or a retry instruction for ordinary worker failures; absence means NONE.
   ClonePrivateFallbackReason clone_private_fallback_reason = 6;
 
-  // Present only for the explicitly gated clone-private Sass CSS + adjacent map pair.
+  // Present only for an explicitly granted clone-private primary file + adjacent map pair.
   // Absence differs from a present, empty source map. Never an output path.
   optional bytes inline_source_map = 7;
 }

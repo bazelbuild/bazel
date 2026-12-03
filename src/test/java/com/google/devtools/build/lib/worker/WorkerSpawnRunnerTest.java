@@ -589,6 +589,127 @@ public class WorkerSpawnRunnerTest {
                     ByteString.copyFrom(new byte[32]))), Map.of(executable, 0100755)));
   }
 
+  private WorkerKey swcAddonPairKey() {
+    String root = "bazel-out/darwin_arm64-opt-exec/bin/pkg/addon_worker_tools";
+    PathFragment node = PathFragment.create(root + "/bin/node");
+    PathFragment script = PathFragment.create(root + "/worker.js");
+    return new WorkerKey(
+        ImmutableList.of(node.getPathString(), "--preserve-symlinks-main", script.getPathString(),
+            "--imports", "--cohort=//pkg:target", "--manifest=pkg/manifest.json",
+            "--inline-output", "--private-input-root=../../inputs", "--persistent_worker"),
+        ImmutableMap.of("BAZEL_BINDIR", ".", "TMPDIR", "/tmp"),
+        fs.getPath("/execRoot"), "SWCWorkerCompile", com.google.common.hash.HashCode.fromInt(1),
+        com.google.common.collect.ImmutableSortedMap.of(), true, false, false, false,
+        WorkerProtocolFormat.PROTO)
+        .forClonePrivateTarget(Label.parseCanonicalUnchecked("//pkg:target"), "cfg-a",
+            new ToolBootstrapSnapshot(
+                Map.of(node, new Tool(Kind.FILE, node, null, ByteString.copyFrom(new byte[32])),
+                    script, new Tool(Kind.FILE, script, null, ByteString.copyFrom(new byte[32]))),
+                Map.of(node, 0100755, script, 0100644)));
+  }
+
+  @Test
+  public void swcAddonPairRequiresActionAndOwnerGrantAndRejectsConflicts() throws Exception {
+    WorkerKey key = swcAddonPairKey();
+    SandboxOutputs outputs = swcPairOutputs();
+    ActionExecutionMetadata owner = mock(ActionExecutionMetadata.class);
+    when(spawn.getResourceOwner()).thenReturn(owner);
+    ImmutableMap<String, String> markers = ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1",
+        "supports-darwin-clone-private-swc-addon-pair", "1");
+    when(spawn.getExecutionInfo()).thenReturn(markers);
+    when(owner.getExecutionInfo()).thenReturn(markers);
+    assertThat(WorkerSpawnRunner.checkedSwcAddonPairAction(spawn, key, outputs, true)).isTrue();
+    assertThat(WorkerSpawnRunner.checkedSwcPairAction(spawn, key, outputs, true)).isFalse();
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcAddonPairAction(spawn, key, outputs, false));
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcAddonPairAction(spawn, nativeSwcPairKey(), outputs, true));
+    when(owner.getExecutionInfo()).thenReturn(ImmutableMap.of());
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcAddonPairAction(spawn, key, outputs, true));
+    when(owner.getExecutionInfo()).thenReturn(markers);
+    when(spawn.getExecutionInfo()).thenReturn(ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1"));
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcAddonPairAction(spawn, key, outputs, true));
+    when(spawn.getExecutionInfo()).thenReturn(ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1",
+        "supports-darwin-clone-private-swc-addon-pair", "0"));
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcAddonPairAction(spawn, key, outputs, true));
+    when(spawn.getExecutionInfo()).thenReturn(ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1",
+        "supports-darwin-clone-private-swc-addon-pair", "1",
+        "supports-darwin-clone-private-swc-pair", "1"));
+    assertThrows(IOException.class,
+        () -> WorkerSpawnRunner.checkedSwcAddonPairAction(spawn, key, outputs, true));
+  }
+
+  @Test
+  public void markedSwcAddonPairUsesPairValidationAndOutputLock() throws Exception {
+    WorkerSpawnRunner runner = swcPairRunner();
+    DarwinCloneSingleplexWorker nodeWorker = mockNativeSwcWorker();
+    when(nodeWorker.isNativeSwc()).thenReturn(false);
+    ActionExecutionMetadata owner = mock(ActionExecutionMetadata.class);
+    when(spawn.getResourceOwner()).thenReturn(owner);
+    ImmutableMap<String, String> markers = ImmutableMap.of(
+        "supports-darwin-clone-private-worker-bootstrap", "1",
+        "supports-darwin-clone-private-swc-addon-pair", "1");
+    when(spawn.getExecutionInfo()).thenReturn(markers);
+    when(owner.getExecutionInfo()).thenReturn(markers);
+    when(nodeWorker.getResponse(anyInt())).thenAnswer(invocation ->
+        WorkResponse.newBuilder().setRequestId(invocation.getArgument(0))
+            .setInlineOutput(ByteString.copyFromUtf8("js"))
+            .setInlineSourceMap(ByteString.copyFromUtf8("map")).build());
+    runner.execInWorker(spawn, swcAddonPairKey(), context,
+        new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+        swcPairOutputs(), ImmutableList.of(), inputFileCache, spawnMetrics, emptyCloneInputs());
+    verify(nodeWorker).enableSwcPairForAction();
+    verify(context).lockOutputFiles(eq(0), eq(""), ArgumentMatchers.isNull());
+    verify(nodeWorker).finishExecution(any(), any());
+
+    org.mockito.Mockito.reset(context, resourceHandle, nodeWorker);
+    when(resourceManager.acquireResources(any(), any(), any())).thenReturn(resourceHandle);
+    when(resourceHandle.getWorker()).thenReturn(nodeWorker);
+    when(nodeWorker.getExitValue()).thenReturn(Optional.empty());
+    when(nodeWorker.getLogFile()).thenReturn(fs.getPath("/worker.log"));
+    when(nodeWorker.getResponse(anyInt())).thenAnswer(invocation ->
+        WorkResponse.newBuilder().setRequestId(invocation.getArgument(0))
+            .setInlineOutput(ByteString.copyFromUtf8("js")).build());
+    assertThrows(UserExecException.class,
+        () -> runner.execInWorker(spawn, swcAddonPairKey(), context,
+            new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+            swcPairOutputs(), ImmutableList.of(), inputFileCache, spawnMetrics,
+            emptyCloneInputs()));
+    verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+    verify(nodeWorker, never()).finishExecution(any(), any());
+    verify(resourceHandle).invalidateAndClose(any());
+  }
+
+  @Test
+  public void unmarkedNodeStaysSingleOutputAndRejectsMap() throws Exception {
+    WorkerSpawnRunner runner = swcPairRunner();
+    DarwinCloneSingleplexWorker nodeWorker = mockNativeSwcWorker();
+    when(nodeWorker.isNativeSwc()).thenReturn(false);
+    PathFragment js = PathFragment.create("dist/conversion/convert.js");
+    SandboxOutputs single = SandboxOutputs.create(ImmutableMap.of(js, js), ImmutableMap.of());
+    when(spawn.getExecutionInfo()).thenReturn(ImmutableMap.of());
+    assertThat(WorkerSpawnRunner.checkedSwcAddonPairAction(
+        spawn, swcAddonPairKey(), single, true)).isFalse();
+    when(nodeWorker.getResponse(anyInt())).thenAnswer(invocation ->
+        WorkResponse.newBuilder().setRequestId(invocation.getArgument(0))
+            .setInlineOutput(ByteString.copyFromUtf8("js"))
+            .setInlineSourceMap(ByteString.EMPTY).build());
+    assertThrows(UserExecException.class,
+        () -> runner.execInWorker(spawn, swcAddonPairKey(), context,
+            new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+            single, ImmutableList.of(), inputFileCache, spawnMetrics, emptyCloneInputs()));
+    verify(nodeWorker, never()).enableSwcPairForAction();
+    verify(nodeWorker, never()).finishExecution(any(), any());
+    verify(context, never()).lockOutputFiles(anyInt(), any(), any());
+  }
+
   private static SandboxOutputs swcPairOutputs() {
     PathFragment js = PathFragment.create("dist/conversion/convert.js");
     PathFragment map = PathFragment.create(js.getPathString() + ".map");

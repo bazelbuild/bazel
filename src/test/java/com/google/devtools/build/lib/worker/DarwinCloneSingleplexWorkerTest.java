@@ -59,6 +59,7 @@ public final class DarwinCloneSingleplexWorkerTest {
               PathFragment.create("bazel-out/result.js")), ImmutableMap.of());
   private static final String SASS_PREFIX = "bazel-out/darwin_arm64-fastbuild/bin/";
   private static final String SASS_EXEC_PREFIX = "bazel-out/darwin_arm64-opt-exec/bin/";
+  private static final String ADDON_TOOL_ROOT = SASS_EXEC_PREFIX + "pkg/addon_worker_tools";
   private static final String SWC_JS = "dist/conversion/convert.js";
   private static final String SWC_SOURCE = "src/conversion/convert.ts";
   private static final String SWC_CONFIG = "bazel-out/arm64/bin/time-utils/generated.swcrc";
@@ -119,7 +120,9 @@ public final class DarwinCloneSingleplexWorkerTest {
     suppliedTools.forEach((name, tool) -> {
       PathFragment path = PathFragment.create(name);
       tools.put(path, tool);
-      modes.put(path, name.endsWith("/node") ? 0100755 : 0100644);
+      if (tool.kind() == Kind.FILE) {
+        modes.put(path, name.endsWith("/node") ? 0100755 : 0100644);
+      }
     });
     return new WorkerKey(
         args, ImmutableMap.of("BAZEL_BINDIR", ".", "TMPDIR", tmpdir),
@@ -636,6 +639,97 @@ public final class DarwinCloneSingleplexWorkerTest {
         swcOutputs("../dist/conversion/convert.js", "../dist/conversion/convert.js.map"))) {
       assertThat(DarwinCloneSingleplexWorker.swcPairStartup(key, bad)).isFalse();
     }
+  }
+
+  private static WorkerKey addonPairKey(ImmutableList<String> args, Map<String, Tool> tools) {
+    return sassKey(args, tools);
+  }
+
+  private static ImmutableList<String> addonArgs() {
+    return ImmutableList.of(ADDON_TOOL_ROOT + "/bin/node", "--preserve-symlinks-main",
+        ADDON_TOOL_ROOT + "/worker.js", "--imports", "--cohort=//:worker",
+        "--manifest=" + SASS_PREFIX + "manifest.json", "--inline-output",
+        "--private-input-root=../../inputs", "--persistent_worker");
+  }
+
+  private static Map<String, Tool> addonTools() {
+    Map<String, Tool> tools = new HashMap<>();
+    for (String name : List.of(ADDON_TOOL_ROOT + "/bin/node", ADDON_TOOL_ROOT + "/worker.js")) {
+      PathFragment path = PathFragment.create(name);
+      tools.put(name, new Tool(Kind.FILE, path, null, ByteString.copyFrom(new byte[32])));
+    }
+    return tools;
+  }
+
+  @Test
+  public void addonPairStartupRequiresExactNodeAdapterAndDirectOutputs() {
+    SandboxOutputs pair = swcOutputs(SWC_JS, SWC_JS + ".map");
+    assertThat(DarwinCloneSingleplexWorker.swcAddonPairStartup(
+        addonPairKey(addonArgs(), addonTools()), pair)).isTrue();
+    for (int i = 0; i < addonArgs().size(); i++) {
+      ImmutableList.Builder<String> changed = ImmutableList.builder();
+      for (int j = 0; j < addonArgs().size(); j++) {
+        changed.add(i == j ? "--untrusted" : addonArgs().get(j));
+      }
+      assertWithMessage("startup arg %s", i).that(DarwinCloneSingleplexWorker.swcAddonPairStartup(
+          addonPairKey(changed.build(), addonTools()), pair)).isFalse();
+    }
+    for (SandboxOutputs bad : List.of(OUTPUTS,
+        swcOutputs(SWC_JS, "dist/conversion/other.js.map"),
+        swcOutputs("../dist/conversion/convert.js", "../dist/conversion/convert.js.map"))) {
+      assertThat(DarwinCloneSingleplexWorker.swcAddonPairStartup(
+          addonPairKey(addonArgs(), addonTools()), bad)).isFalse();
+    }
+    Map<String, Tool> symlink = addonTools();
+    PathFragment script = PathFragment.create(ADDON_TOOL_ROOT + "/worker.js");
+    symlink.put(script.getPathString(),
+        new Tool(Kind.LINK, script, PathFragment.create("bin/node"), null));
+    assertThat(DarwinCloneSingleplexWorker.swcAddonPairStartup(
+        addonPairKey(addonArgs(), symlink), pair)).isFalse();
+    Map<String, Tool> redirected = addonTools();
+    redirected.put(script.getPathString(), new Tool(Kind.FILE,
+        PathFragment.create("outside/worker.js"), null, ByteString.copyFrom(new byte[32])));
+    assertThat(DarwinCloneSingleplexWorker.swcAddonPairStartup(
+        addonPairKey(addonArgs(), redirected), pair)).isFalse();
+    ImmutableList<String> arbitraryScript = ImmutableList.<String>builder()
+        .addAll(addonArgs().subList(0, 2)).add(ADDON_TOOL_ROOT + "/arbitrary.js")
+        .addAll(addonArgs().subList(3, addonArgs().size())).build();
+    Map<String, Tool> arbitraryTools = addonTools();
+    PathFragment arbitrary = PathFragment.create(ADDON_TOOL_ROOT + "/arbitrary.js");
+    arbitraryTools.put(arbitrary.getPathString(),
+        new Tool(Kind.FILE, arbitrary, null, ByteString.copyFrom(new byte[32])));
+    assertThat(DarwinCloneSingleplexWorker.swcAddonPairStartup(
+        addonPairKey(arbitraryScript, arbitraryTools), pair)).isFalse();
+  }
+
+  @Test
+  public void addonPairRequestRequiresDeclaredSourceDirectOutputAndLogicalMapName() {
+    String js = "bazel-out/darwin_arm64-fastbuild/bin/pkg/worker/foo.js";
+    String src = "pkg/foo.ts";
+    SandboxOutputs outputs = swcOutputs(js, js + ".map");
+    Set<String> inputs = Set.of(src, "pkg/import.ts", "pkg/worker/manifest.json");
+    List<String> args = List.of("--src=" + src, "--out-file=" + js,
+        "--source-maps=true", "--source-file-name=../foo.ts", "--import=pkg/import.ts");
+    assertThat(DarwinCloneSingleplexWorker.safeSwcAddonPairRequest(args, inputs, outputs)).isTrue();
+    assertThat(DarwinCloneSingleplexWorker.safeSwcAddonPairRequest(
+        args.subList(0, 4), inputs, outputs)).isTrue();
+    for (List<String> bad : List.of(
+        List.of("--src=pkg/missing.ts", args.get(1), args.get(2), args.get(3)),
+        List.of("--src=../pkg/foo.ts", args.get(1), args.get(2), args.get(3)),
+        List.of(args.get(0), "--out-file=pkg/other.js", args.get(2), args.get(3)),
+        List.of(args.get(0), args.get(1), "--source-maps=false", args.get(3)),
+        List.of(args.get(0), args.get(1), args.get(2), "--source-file-name=../../foo.ts"),
+        List.of(args.get(0), args.get(1), args.get(2), "--import=pkg/import.ts"),
+        List.of(args.get(0), args.get(1), args.get(2), args.get(3), "--import=../outside"),
+        List.of(args.get(0), args.get(1), args.get(2), args.get(3), "@flags"),
+        List.of(args.get(0), args.get(1), args.get(2), args.get(3),
+            "--import=pkg/import.ts", "--import=pkg/import.ts"))) {
+      assertWithMessage("request %s", bad)
+          .that(DarwinCloneSingleplexWorker.safeSwcAddonPairRequest(bad, inputs, outputs))
+          .isFalse();
+    }
+    assertThat(DarwinCloneSingleplexWorker.safeSwcAddonPairRequest(
+        args, inputs, swcOutputs(js, "pkg/else.js.map"))).isFalse();
   }
 
   @Test
