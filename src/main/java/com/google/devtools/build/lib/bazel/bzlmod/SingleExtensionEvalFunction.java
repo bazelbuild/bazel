@@ -67,6 +67,7 @@ public class SingleExtensionEvalFunction implements SkyFunction {
   private final BlazeDirectories directories;
   private final Supplier<ImmutableMap<String, String>> repoEnvSupplier;
   private final Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier;
+  private final OwnLockfileWrites ownLockfileWrites;
 
   private double timeoutScaling = 1.0;
   @Nullable private ProcessWrapper processWrapper = null;
@@ -77,9 +78,18 @@ public class SingleExtensionEvalFunction implements SkyFunction {
       BlazeDirectories directories,
       Supplier<ImmutableMap<String, String>> repoEnvSupplier,
       Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier) {
+    this(directories, repoEnvSupplier, nonstrictRepoEnvSupplier, new OwnLockfileWrites());
+  }
+
+  public SingleExtensionEvalFunction(
+      BlazeDirectories directories,
+      Supplier<ImmutableMap<String, String>> repoEnvSupplier,
+      Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier,
+      OwnLockfileWrites ownLockfileWrites) {
     this.directories = directories;
     this.repoEnvSupplier = repoEnvSupplier;
     this.nonstrictRepoEnvSupplier = nonstrictRepoEnvSupplier;
+    this.ownLockfileWrites = ownLockfileWrites;
   }
 
   public void setDownloadManager(DownloadManager downloadManager) {
@@ -192,6 +202,13 @@ public class SingleExtensionEvalFunction implements SkyFunction {
           (BazelLockFileValue) lockfiles.get(BazelLockFileValue.KEY);
       BazelLockFileValue hiddenLockfile =
           (BazelLockFileValue) lockfiles.get(BazelLockFileValue.HIDDEN_KEY);
+      if (workspaceLockfile == null || hiddenLockfile == null) {
+        return null;
+      }
+      workspaceLockfile =
+          ownLockfileWrites.currentContents(env, BazelLockFileValue.KEY, workspaceLockfile);
+      hiddenLockfile =
+          ownLockfileWrites.currentContents(env, BazelLockFileValue.HIDDEN_KEY, hiddenLockfile);
       if (workspaceLockfile == null || hiddenLockfile == null) {
         return null;
       }

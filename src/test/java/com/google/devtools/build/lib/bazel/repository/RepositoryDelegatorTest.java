@@ -35,6 +35,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.FakeRegistry;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionRepoMappingEntriesFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.OwnLockfileWrites;
 import com.google.devtools.build.lib.bazel.bzlmod.RegistryFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.RepoSpecFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionEvalFunction;
@@ -245,6 +246,12 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
     RepoMetadataRequirements.REQUIRE_REPO_EXTENSION_METADATA.set(
         differencer, RequireRepoExtensionMetadataMode.FALSE);
     BazelLockFileFunction.LOCKFILE_MODE.set(differencer, LockfileMode.UPDATE);
+    BazelLockFileFunction.WORKSPACE_LOCKFILE_STATE.set(
+        differencer, BazelLockFileFunction.LockfileState.NONEXISTENT);
+    BazelLockFileFunction.HIDDEN_LOCKFILE_STATE.set(
+        differencer, BazelLockFileFunction.LockfileState.NONEXISTENT);
+    OwnLockfileWrites.WORKSPACE_LOCKFILE_GENERATION.set(differencer, 0L);
+    OwnLockfileWrites.HIDDEN_LOCKFILE_GENERATION.set(differencer, 0L);
   }
 
   @Test

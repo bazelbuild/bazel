@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.FakeRegistry;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
+import com.google.devtools.build.lib.bazel.bzlmod.OwnLockfileWrites;
 import com.google.devtools.build.lib.bazel.bzlmod.RegistryFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.Version;
 import com.google.devtools.build.lib.bazel.bzlmod.YankedVersionsUtil;
@@ -283,7 +284,15 @@ public class PrepareDepsOfPatternsFunctionTest extends BuildViewTestCase {
         PrecomputedValue.injected(YankedVersionsUtil.ALLOWED_YANKED_VERSIONS, ImmutableList.of()),
         PrecomputedValue.injected(
             BazelModuleResolutionFunction.BAZEL_COMPATIBILITY_MODE, BazelCompatibilityMode.ERROR),
-        PrecomputedValue.injected(BazelLockFileFunction.LOCKFILE_MODE, LockfileMode.UPDATE));
+        PrecomputedValue.injected(BazelLockFileFunction.LOCKFILE_MODE, LockfileMode.UPDATE),
+        PrecomputedValue.injected(
+            BazelLockFileFunction.WORKSPACE_LOCKFILE_STATE,
+            BazelLockFileFunction.LockfileState.NONEXISTENT),
+        PrecomputedValue.injected(
+            BazelLockFileFunction.HIDDEN_LOCKFILE_STATE,
+            BazelLockFileFunction.LockfileState.NONEXISTENT),
+        PrecomputedValue.injected(OwnLockfileWrites.WORKSPACE_LOCKFILE_GENERATION, 0L),
+        PrecomputedValue.injected(OwnLockfileWrites.HIDDEN_LOCKFILE_GENERATION, 0L));
   }
 
   // Helpers:
