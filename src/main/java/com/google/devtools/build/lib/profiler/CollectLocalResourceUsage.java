@@ -192,6 +192,9 @@ public class CollectLocalResourceUsage implements LocalResourceCollector {
         }
         Duration nextElapsed = stopwatch.elapsed();
         double deltaNanos = nextElapsed.minus(previousElapsed).toNanos();
+        if (deltaNanos <= 0) {
+          continue;
+        }
         Duration finalPreviousElapsed = previousElapsed;
         synchronized (CollectLocalResourceUsage.this) {
           for (var collector : collectors) {
