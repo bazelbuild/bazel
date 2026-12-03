@@ -441,6 +441,47 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
   }
 
   @Test
+  public void staleOutputFilesDeletedAfterExpansionChanges() throws Exception {
+    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
+    write(
+        "test/rule_def.bzl",
+        """
+        load(":helpers.bzl", "simple_map_impl")
+
+        def rule_impl(ctx):
+            input_dir = ctx.actions.declare_directory(ctx.attr.name + "_input_dir")
+            ctx.actions.run_shell(
+                inputs = [ctx.file.data],
+                outputs = [input_dir],
+                command = "while read n; do echo $n > %s/$n; done < %s" % (
+                    input_dir.path, ctx.file.data.path),
+            )
+            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
+            ctx.actions.map_directory(
+                implementation = simple_map_impl,
+                input_directories = {
+                    "input_dir": input_dir,
+                },
+                output_directories = {
+                    "output_dir": output_dir,
+                },
+                tools = {
+                    "cat_tool": ctx.attr.cat_tool.files_to_run,
+                },
+            )
+            return [DefaultInfo(files = depset([output_dir]))]
+        """);
+    write("test/data.txt", "a", "b", "c");
+    buildTarget("//test:target");
+    var outputTree = assertTreeBuilt("test/target_output_dir");
+    assertThat(getEntryNames(outputTree, "")).containsExactly("a.out", "b.out", "c.out");
+
+    write("test/data.txt", "c", "d");
+    buildTarget("//test:target");
+    assertThat(getEntryNames(outputTree, "")).containsExactly("c.out", "d.out");
+  }
+
+  @Test
   public void executionRequirementsPropagatedToExpandedActions() throws Exception {
     SkyframeExecutorTestHelper.process(getSkyframeExecutor());
     write(
@@ -1091,6 +1132,17 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
       TreeArtifact tree, TreeArtifactValue treeValue) {
     return treeValue.getChildren().stream()
         .map(child -> child.getExecPath().relativeTo(tree.getExecPath()))
+        .collect(toImmutableSet());
+  }
+
+  private ImmutableSet<String> getEntryNames(TreeArtifact tree, String relativeDir)
+      throws Exception {
+    return directories
+        .getExecRoot()
+        .getRelative(tree.getExecPath().getRelative(relativeDir))
+        .getDirectoryEntries()
+        .stream()
+        .map(Path::getBaseName)
         .collect(toImmutableSet());
   }
 
