@@ -26,6 +26,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSortedMap;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
@@ -35,12 +36,15 @@ import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.SpawnResult.Status;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.exec.SpawnCache.CacheHandle;
+import com.google.devtools.build.lib.exec.SpawnRunner.AbstractSpawnExecutionContext;
+import com.google.devtools.build.lib.exec.SpawnRunner.ProgressStatus;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn.Code;
 import com.google.devtools.build.lib.testutil.ManualClock;
+import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
@@ -49,9 +53,11 @@ import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.Options;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.SortedMap;
 import java.util.function.Supplier;
+import javax.annotation.Nullable;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -342,5 +348,65 @@ public class AbstractSpawnStrategyTest {
             eq(actionFs),
             eq(Duration.ZERO),
             eq(spawnResult));
+  }
+
+  @Test
+  public void testSpawnExecutionContextIds_sharedAcrossSubclasses() throws Exception {
+    when(actionExecutionContext.getContext(eq(SpawnCache.class))).thenReturn(SpawnCache.NO_CACHE);
+    when(actionExecutionContext.getExecRoot()).thenReturn(execRoot);
+    List<Integer> capturedIds = new ArrayList<>();
+    when(spawnRunner.exec(any(Spawn.class), any(SpawnExecutionContext.class)))
+        .thenAnswer(invocation -> {
+          capturedIds.add(invocation.getArgument(1, SpawnExecutionContext.class).getId());
+          return new SpawnResult.Builder().setStatus(Status.SUCCESS).setRunnerName("test").build();
+        });
+
+    assertThat(new TestedSpawnStrategy(spawnRunner).exec(SIMPLE_SPAWN, actionExecutionContext))
+        .hasSize(1);
+    AbstractSpawnExecutionContext customContext =
+        new AbstractSpawnExecutionContext(SIMPLE_SPAWN, actionExecutionContext) {
+          @Override
+          public void setDigest(Protos.Digest digest) {}
+
+          @Override
+          @Nullable
+          public Protos.Digest getDigest() {
+            return null;
+          }
+
+          @Override
+          public InputMetadataProvider getInputMetadataProvider() {
+            return actionExecutionContext.getInputMetadataProvider();
+          }
+
+          @Override
+          public void lockOutputFiles(int exitCode, String errorMessage, FileOutErr outErr) {}
+
+          @Override
+          public boolean speculating() {
+            return false;
+          }
+
+          @Override
+          public Duration getTimeout() {
+            return Duration.ZERO;
+          }
+
+          @Override
+          public SortedMap<PathFragment, ActionInput> getInputMapping(
+              boolean willAccessRepeatedly) {
+            return ImmutableSortedMap.of();
+          }
+
+          @Override
+          public void report(ProgressStatus progress) {}
+        };
+    capturedIds.add(customContext.getId());
+    assertThat(new TestedSpawnStrategy(spawnRunner).exec(SIMPLE_SPAWN, actionExecutionContext))
+        .hasSize(1);
+
+    assertThat(capturedIds).hasSize(3);
+    assertThat(capturedIds).containsNoDuplicates();
+    assertThat(capturedIds).isInStrictOrder();
   }
 }

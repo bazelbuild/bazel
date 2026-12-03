@@ -51,6 +51,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.SortedMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 
 /**
@@ -297,6 +298,16 @@ public interface SpawnRunner {
 
   /** Partial implementation of {@link SpawnExecutionContext}. */
   abstract class AbstractSpawnExecutionContext implements SpawnExecutionContext {
+    /**
+     * Last unique identifier assigned to a spawn across this server instance.
+     *
+     * <p>These identifiers must be unique within the context of a server instance to avoid
+     * cross-contamination across actions (such as sandbox directories and cgroups) even when
+     * multiple strategies share a {@link SpawnRunner} or perform asynchronous deletions.
+     */
+    private static final AtomicInteger execCount = new AtomicInteger();
+
+    private final int id = execCount.incrementAndGet();
     protected final Spawn spawn;
     protected final ActionExecutionContext actionExecutionContext;
 
@@ -304,6 +315,11 @@ public interface SpawnRunner {
         Spawn spawn, ActionExecutionContext actionExecutionContext) {
       this.spawn = checkNotNull(spawn);
       this.actionExecutionContext = checkNotNull(actionExecutionContext);
+    }
+
+    @Override
+    public final int getId() {
+      return id;
     }
 
     @Override
