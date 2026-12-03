@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.worker;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.sandbox.SynchronousTreeDeleter;
@@ -23,9 +24,12 @@ import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.io.IOException;
 import java.nio.charset.Charset;
+import java.util.HashSet;
+import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -207,5 +211,251 @@ public class WorkerExecRootTest {
     assertThat(
             FileSystemUtils.readContent(workDir.getRelative("some_file"), Charset.defaultCharset()))
         .isEmpty();
+  }
+
+  /**
+   * A file system that, like Windows without symlink support, stages copies instead of symlinks and
+   * cannot delete files that a running process holds open.
+   */
+  private static final class CopyingFileSystem extends InMemoryFileSystem {
+    private final Set<PathFragment> openFiles = new HashSet<>();
+
+    CopyingFileSystem() {
+      super(DigestHashFunction.SHA256);
+    }
+
+    @Override
+    public void createSymbolicLink(
+        PathFragment linkPath, PathFragment targetFragment, SymlinkTargetType type)
+        throws IOException {
+      PathFragment target = linkPath.getParentDirectory().getRelative(targetFragment);
+      Path link = getPath(linkPath);
+      FileSystemUtils.copyFile(getPath(target), link);
+      link.setLastModifiedTimeNanos(getPath(target).getLastModifiedTimeNanos());
+    }
+
+    @Override
+    public boolean supportsSymbolicLinksNatively(PathFragment path) {
+      return false;
+    }
+
+    @Override
+    public boolean delete(PathFragment path) throws IOException {
+      if (openFiles.contains(path)) {
+        throw new IOException(path + " (Permission denied)");
+      }
+      return super.delete(path);
+    }
+  }
+
+  /** Sets up {@code execRoot} and {@code workDir} on {@code fileSystem}. */
+  private void setupTestDirs(FileSystem fileSystem) throws IOException {
+    Path testRoot = fileSystem.getPath(TestUtils.tmpDir());
+    execRoot = testRoot.getRelative("workspace");
+    execRoot.createDirectoryAndParents();
+    workDir = execRoot.getRelative("sandbox/execroot/__main__");
+    workDir.createDirectoryAndParents();
+  }
+
+  @Test
+  public void keepsUnchangedCopiesOfWorkerFiles() throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("worker.exe", "worker.exe", "worker")
+            .addWorkerFile("worker.exe");
+    WorkerExecRoot workerExecRoot =
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper.getSandboxInputs(),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+    assertThat(workDir.getRelative("worker.exe").isSymbolicLink()).isFalse();
+
+    // The running worker holds its own executable open.
+    fileSystem.openFiles.add(workDir.getRelative("worker.exe").asFragment());
+
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper.getSandboxInputs(),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("worker.exe"), ISO_8859_1))
+        .isEqualTo("worker");
+  }
+
+  @Test
+  public void recopiesChangedInputWithSameSizeAndModificationTime() throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("worker.exe", "worker.exe", "worker")
+            .addWorkerFile("worker.exe")
+            .addAndCreateInputFile("input.txt", "input.txt", "old");
+    WorkerExecRoot workerExecRoot =
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper.getSandboxInputs(),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    // Change an input without changing its size or modification time, as extracting an archive
+    // with fixed timestamps does.
+    Path input = execRoot.getRelative("input.txt");
+    long modificationTime = input.getLastModifiedTimeNanos();
+    FileSystemUtils.writeContentAsLatin1(input, "new");
+    input.setLastModifiedTimeNanos(modificationTime);
+
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper.getSandboxInputs(),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("input.txt"), ISO_8859_1))
+        .isEqualTo("new");
+  }
+
+  @Test
+  public void keepsUnchangedCopiesOfInputsWithKnownDigest() throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("worker.exe", "worker.exe", "worker")
+            .addWorkerFile("worker.exe")
+            .addAndCreateInputFile("lib.jar", "lib.jar", "lib")
+            .addAndCreateInputFile("app.jar", "app.jar", "old");
+    WorkerExecRoot workerExecRoot =
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper.getSandboxInputs(),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    // The worker holds a classpath jar of the previous request open, as Scalac does.
+    fileSystem.openFiles.add(workDir.getRelative("lib.jar").asFragment());
+    // Another input changes without changing its size or modification time.
+    Path appJar = execRoot.getRelative("app.jar");
+    long modificationTime = appJar.getLastModifiedTimeNanos();
+    FileSystemUtils.writeContentAsLatin1(appJar, "new");
+    appJar.setLastModifiedTimeNanos(modificationTime);
+
+    // Like the action's input metadata, report the current digests of the inputs.
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper
+            .getSandboxInputs()
+            .withInputDigests(input -> execRoot.getRelative(input).getDigest()),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("lib.jar"), ISO_8859_1))
+        .isEqualTo("lib");
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("app.jar"), ISO_8859_1))
+        .isEqualTo("new");
+  }
+
+  @Test
+  public void keepsCopiesOfWorkerFilesWithSameContentAndNewModificationTime() throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("worker.exe", "worker.exe", "worker")
+            .addWorkerFile("worker.exe");
+    WorkerExecRoot workerExecRoot =
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper.getSandboxInputs(),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    fileSystem.openFiles.add(workDir.getRelative("worker.exe").asFragment());
+    // The tool is extracted again with the same content but a new modification time.
+    Path workerExe = execRoot.getRelative("worker.exe");
+    workerExe.setLastModifiedTimeNanos(workerExe.getLastModifiedTimeNanos() + 60_000_000_000L);
+
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper
+            .getSandboxInputs()
+            .withInputDigests(input -> execRoot.getRelative(input).getDigest()),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("worker.exe"), ISO_8859_1))
+        .isEqualTo("worker");
+  }
+
+  @Test
+  public void doesNotReuseDirectoryOfEarlierWorker() throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("worker.exe", "worker.exe", "worker")
+            .addWorkerFile("worker.exe");
+    // An earlier worker with the same ID, e.g. of a killed server, left a copy of a different
+    // worker.exe with the same size and modification time.
+    Path staleCopy = workDir.getRelative("worker.exe");
+    FileSystemUtils.writeContentAsLatin1(staleCopy, "stale!");
+    staleCopy.setLastModifiedTimeNanos(
+        execRoot.getRelative("worker.exe").getLastModifiedTimeNanos());
+
+    WorkerExecRoot workerExecRoot =
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper.getSandboxInputs(),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("worker.exe"), ISO_8859_1))
+        .isEqualTo("worker");
+  }
+
+  @Test
+  public void keepsUnchangedCopiesWithInMemoryTracking() throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("lib.jar", "lib.jar", "lib")
+            .addAndCreateInputFile("app.jar", "app.jar", "old");
+    WorkerExecRoot workerExecRoot =
+        new WorkerExecRoot(
+            workDir, execRoot, ImmutableList.of(), /* useInMemoryTracking= */ true);
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper.getSandboxInputs(),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    fileSystem.openFiles.add(workDir.getRelative("lib.jar").asFragment());
+    Path appJar = execRoot.getRelative("app.jar");
+    long modificationTime = appJar.getLastModifiedTimeNanos();
+    FileSystemUtils.writeContentAsLatin1(appJar, "new");
+    appJar.setLastModifiedTimeNanos(modificationTime);
+
+    workerExecRoot.createFileSystem(
+        sandboxHelper.getWorkerFiles(),
+        sandboxHelper
+            .getSandboxInputs()
+            .withInputDigests(input -> execRoot.getRelative(input).getDigest()),
+        sandboxHelper.getSandboxOutputs(),
+        new SynchronousTreeDeleter());
+
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("lib.jar"), ISO_8859_1))
+        .isEqualTo("lib");
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("app.jar"), ISO_8859_1))
+        .isEqualTo("new");
   }
 }
