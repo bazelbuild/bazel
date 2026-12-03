@@ -19,6 +19,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.transitions.BaselineOptionsValue;
+import com.google.devtools.build.lib.analysis.test.TestTrimmingLogic;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.skyframe.SkyFunction;
@@ -60,6 +61,10 @@ public final class BaselineOptionsFunction implements SkyFunction {
     // In that case, is not worth doing any special processing of the baseline.
     if (rawBaselineOptions.hasNoConfig()) {
       return BaselineOptionsValue.create(rawBaselineOptions);
+    }
+
+    if (key.trimTestOptions()) {
+      rawBaselineOptions = TestTrimmingLogic.trim(rawBaselineOptions);
     }
 
     // First, make sure platform_mappings applied to the top-level baseline option.
