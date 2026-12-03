@@ -211,7 +211,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case IN, NOT_IN ->
             // If we are the LHS, fall through to RHS's inferBinaryOperator; RHS determines whether
@@ -375,7 +375,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS, MINUS, PERCENT, SLASH_SLASH -> NUMERIC.getTypes().contains(that) ? that : null;
         case SLASH -> NUMERIC.getTypes().contains(that) ? Types.FLOAT : null;
@@ -417,7 +417,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS, MINUS, PERCENT, SLASH, SLASH_SLASH, STAR ->
             NUMERIC.getTypes().contains(that) ? Types.FLOAT : null;
@@ -453,7 +453,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS -> that.equals(STR) ? STR : null;
         case PERCENT ->
@@ -1320,14 +1320,14 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS ->
             that instanceof BaseListType thatList
                 ? listRvalue(union(getElementType(), thatList.getElementType()))
                 : null;
         case STAR -> that.equals(Types.INT) ? this.toRvalue() : null;
-        default -> super.inferBinaryOperator(operator, that, thisLeft);
+        default -> super.inferBinaryOperator(operator, that, thisLeft, context);
       };
     }
 
@@ -1532,7 +1532,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case AMPERSAND, MINUS ->
             // TODO: #27370 - we may want to tighten the type of a set intersection, but it's
@@ -1542,7 +1542,7 @@ public final class Types {
             that instanceof SetType thatSet
                 ? set(union(getElementType(), thatSet.getElementType()))
                 : null;
-        default -> super.inferBinaryOperator(operator, that, thisLeft);
+        default -> super.inferBinaryOperator(operator, that, thisLeft, context);
       };
     }
 
@@ -1579,12 +1579,12 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS -> that instanceof TupleType rhsTuple ? concatenate(rhsTuple) : null;
         // Special case handled by TypeChecker.inferTupleRepetition.
         case STAR -> null;
-        default -> super.inferBinaryOperator(operator, that, thisLeft);
+        default -> super.inferBinaryOperator(operator, that, thisLeft, context);
       };
     }
   }
@@ -1796,7 +1796,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         // `in` and `not in` are always valid for collections on the RHS.
         case IN, NOT_IN -> thisLeft ? null : BOOL;
@@ -1957,7 +1957,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType rhs, boolean thisLeft) {
+        TokenKind operator, StarlarkType rhs, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PIPE ->
             // TODO: #27370 - mypy supports dict | dict, but doesn't support the | operator for
@@ -1969,7 +1969,7 @@ public final class Types {
                     union(getKeyType(), rhsMapping.getKeyType()),
                     union(getValueType(), rhsMapping.getValueType()))
                 : null;
-        default -> super.inferBinaryOperator(operator, rhs, thisLeft);
+        default -> super.inferBinaryOperator(operator, rhs, thisLeft, context);
       };
     }
   }

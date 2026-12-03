@@ -825,7 +825,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
 
     @Override
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       if (operator == TokenKind.PLUS && addsTo.test(that) && thisLeft == this.thisLeft) {
         return result;
       }
@@ -843,31 +843,35 @@ public class StarlarkTypesTest extends BuildViewTestCase {
       TokenKind operator,
       StarlarkType rhsArgToSelect,
       StarlarkType expectedArgToSelect) {
+    TypeContext typeContext = getTypeContext();
     assertThat(
             StarlarkType.inferBinaryOperator(
                 SelectorValue.Type.of(lhsArgToSelec),
                 operator,
-                SelectorValue.Type.of(rhsArgToSelect)))
+                SelectorValue.Type.of(rhsArgToSelect),
+                typeContext))
         .isEqualTo(SelectorValue.Type.of(expectedArgToSelect));
     assertThat(
             StarlarkType.inferBinaryOperator(
-                SelectorValue.Type.of(lhsArgToSelec), operator, rhsArgToSelect))
+                SelectorValue.Type.of(lhsArgToSelec), operator, rhsArgToSelect, typeContext))
         .isEqualTo(SelectorValue.Type.of(expectedArgToSelect));
     assertThat(
             StarlarkType.inferBinaryOperator(
-                lhsArgToSelec, operator, SelectorValue.Type.of(rhsArgToSelect)))
+                lhsArgToSelec, operator, SelectorValue.Type.of(rhsArgToSelect), typeContext))
         .isEqualTo(SelectorValue.Type.of(expectedArgToSelect));
   }
 
   @Test
   public void select_inferBinaryOperator() throws Exception {
+    TypeContext typeContext = getTypeContext();
     // Basic cases
     assertThat(
-            SelectorValue.Type.of(Types.INT).inferBinaryOperator(TokenKind.PLUS, Types.INT, true))
+            SelectorValue.Type.of(Types.INT)
+                .inferBinaryOperator(TokenKind.PLUS, Types.INT, true, typeContext))
         .isEqualTo(SelectorValue.Type.of(Types.INT));
     assertThat(
             SelectorValue.Type.of(Types.list(Types.INT))
-                .inferBinaryOperator(TokenKind.PLUS, Types.list(Types.STR), true))
+                .inferBinaryOperator(TokenKind.PLUS, Types.list(Types.STR), true, typeContext))
         .isEqualTo(SelectorValue.Type.of(Types.list(Types.union(Types.INT, Types.STR))));
 
     // Distinct types which add to str on the left, producing int and float respectively.
@@ -886,11 +890,11 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     // error, so we forbid it statically too.
     assertThat(
             SelectorValue.Type.of(Types.FLOAT)
-                .inferBinaryOperator(TokenKind.PLUS, Types.INT, false))
+                .inferBinaryOperator(TokenKind.PLUS, Types.INT, false, typeContext))
         .isNull();
     assertThat(
             SelectorValue.Type.of(Types.INT)
-                .inferBinaryOperator(TokenKind.PLUS, Types.FLOAT, false))
+                .inferBinaryOperator(TokenKind.PLUS, Types.FLOAT, false, typeContext))
         .isNull();
   }
 
