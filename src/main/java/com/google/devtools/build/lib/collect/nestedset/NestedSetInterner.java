@@ -119,7 +119,7 @@ public final class NestedSetInterner {
               return Arrays.hashCode(array);
             }
           });
-  private static final Cache<Equivalence.Wrapper<Object[]>, NestedSet<?>> unownedSets =
+  private static final Cache<Object, NestedSet<?>> unownedSets =
       Caffeine.newBuilder().maximumSize(10000).build();
 
   private static boolean enabled() {
@@ -155,9 +155,12 @@ public final class NestedSetInterner {
     if (!enabled() || set.isEmpty()) {
       return set;
     }
-    // Singleton keys can't collide with children arrays, which have at least two elements.
-    Object[] key = set.children instanceof Object[] array ? array : new Object[] {set.children};
-    NestedSet<?> canonical = unownedSets.get(equalityInterner.equivalence.wrap(key), unused -> set);
+    // A singleton is keyed by its element, which never equals a wrapped children array.
+    Object key =
+        set.children instanceof Object[] array
+            ? equalityInterner.equivalence.wrap(array)
+            : set.children;
+    NestedSet<?> canonical = unownedSets.get(key, unused -> set);
     return canonical.getOrder() == set.getOrder() ? (NestedSet<E>) canonical : set;
   }
 
