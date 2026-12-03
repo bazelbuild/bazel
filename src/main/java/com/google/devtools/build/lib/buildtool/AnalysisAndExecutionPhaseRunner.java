@@ -199,6 +199,7 @@ public final class AnalysisAndExecutionPhaseRunner {
             request.reportIncompatibleTargets(),
             env.getReporter(),
             env.getEventBus(),
+            env.getMakeEnvironmentListener(),
             env.getRuntime().getBugReporter(),
             /* includeExecutionPhase= */ true,
             env.getLocalResourceManager(),

@@ -186,6 +186,7 @@ public class CommandEnvironment {
   @Nullable private String originatingUser;
 
   private UiEventHandler uiEventHandler;
+  @Nullable private volatile Consumer<Map<String, String>> makeEnvironmentListener;
 
   /**
    * Gets the {@link RemoteAnalysisCachingEventListener} for this invocation.
@@ -1156,5 +1157,21 @@ public class CommandEnvironment {
 
   public UiEventHandler getUiEventHandler() {
     return checkNotNull(uiEventHandler, "UiEventHandler was not set");
+  }
+
+  /**
+   * Registers a listener to be notified once the global make environment map is available.
+   *
+   * <p>Only a single listener may be registered per command invocation; calling this method when a
+   * listener has already been set throws {@link IllegalStateException}.
+   */
+  public void setMakeEnvironmentListener(Consumer<Map<String, String>> listener) {
+    checkState(this.makeEnvironmentListener == null, "MakeEnvironmentListener already set");
+    this.makeEnvironmentListener = checkNotNull(listener);
+  }
+
+  public Consumer<Map<String, String>> getMakeEnvironmentListener() {
+    Consumer<Map<String, String>> listener = this.makeEnvironmentListener;
+    return listener != null ? listener : unused -> {};
   }
 }

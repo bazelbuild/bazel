@@ -248,6 +248,7 @@ public class BuildViewForTesting {
         /* reportIncompatibleTargets= */ true,
         eventHandler,
         eventBus,
+        /* makeEnvironmentListener= */ unused -> {},
         BugReporter.defaultInstance(),
         /* includeExecutionPhase= */ false,
         /* resourceManager= */ null,

@@ -314,6 +314,7 @@ public final class AnalysisPhaseRunner {
               request.reportIncompatibleTargets(),
               env.getReporter(),
               env.getEventBus(),
+              env.getMakeEnvironmentListener(),
               env.getRuntime().getBugReporter(),
               /* includeExecutionPhase= */ false,
               /* resourceManager= */ null,

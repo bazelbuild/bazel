@@ -489,7 +489,6 @@ java_library(
         ":blaze_directories",
         ":configured_target",
         ":extra_action_artifacts_provider",
-        ":make_environment_event",
         ":provider_collection",
         ":test/coverage_report_action_factory",
         ":test/test_trimming_transition_factory",
@@ -763,12 +762,6 @@ java_library(
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
     ],
-)
-
-java_library(
-    name = "make_environment_event",
-    srcs = ["MakeEnvironmentEvent.java"],
-    deps = ["//third_party/java/guava:collect"],
 )
 
 java_library(
