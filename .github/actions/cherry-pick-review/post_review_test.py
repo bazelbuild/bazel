@@ -176,6 +176,22 @@ class PostReviewTest(unittest.TestCase):
 
         self.assertEqual(calls, ["APPROVE", "COMMENT"])
 
+        # Non-self-review HTTP 422 (e.g., stale commit_id) must NOT fall back to COMMENT with a self-review banner.
+        calls.clear()
+
+        def fake_stale_422(endpoint, payload):
+            calls.append(payload["event"])
+            res = MagicMock()
+            res.returncode = 1
+            res.stdout = '{"message": "Unprocessable Entity"}'
+            res.stderr = "gh: Commit could not be resolved (HTTP 422)"
+            return res
+
+        with patch.object(post_review, "gh_api_post", side_effect=fake_stale_422):
+            self.assertEqual(post_review.main(), 1)
+
+        self.assertEqual(calls, ["APPROVE"])
+
     def test_should_post_false_skips_when_existing_review_present_but_posts_on_initial_or_manual(self):
         review_obj = {
             "should_post": False,
@@ -365,7 +381,26 @@ class PostReviewTest(unittest.TestCase):
             self.assertEqual(post_review.main(), 0)
         self.assertEqual(posted[-1]["event"], "APPROVE")
 
+        # High-risk signals cap APPROVE -> COMMENT even for trusted MEMBER authors.
+        for risk_kwargs in (
+            {"has_reverted_mainline": True},
+            {"breaking_change_signals": ["RELNOTES[INC]: break"]},
+            {"files_truncated": True},
+        ):
+            self._write_context(
+                overall_cherry_pick_classification="CLEAN",
+                pr_author="wyv",
+                pr_author_association="MEMBER",
+                **risk_kwargs,
+            )
+            with patch.object(post_review, "gh_api_post", side_effect=fake_post):
+                self.assertEqual(post_review.main(), 0)
+            self.assertEqual(posted[-1]["event"], "COMMENT")
+            self.assertIn("high-risk signals", posted[-1]["body"])
+            self.assertNotIn(post_review.SELF_REVIEW_REASON_SNIPPET, posted[-1]["body"])
+
         # 4) Native --json-schema `structured_output` in CLI envelope is consumed directly (and review_schema.json is valid)
+        self._write_context(pr_author="wyv", pr_author_association="MEMBER")
         schema_path = pathlib.Path(__file__).resolve().parent / "review_schema.json"
         schema_doc = json.loads(schema_path.read_text(encoding="utf-8"))
         self.assertEqual(schema_doc["type"], "object")

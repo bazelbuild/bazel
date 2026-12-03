@@ -60,7 +60,12 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            generativelanguage.googleapis.com:443
+            api.github.com:443
+            github.com:443
+            storage.googleapis.com:443
 
       - name: Checkout repository
         # SECURITY: Always check out the default branch (`master`) rather than the untrusted PR head

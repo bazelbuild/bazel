@@ -435,10 +435,13 @@ def submit_review_with_fallbacks(endpoint, head_sha, decision, body, inline_comm
         text = err_text(res)
         return "422" in text or "Unprocessable" in text
 
+    def is_self_review(res):
+        return "own pull request" in err_text(res).lower()
+
     cur_event, cur_body, cur_comments = decision, body, list(inline_comments)
     res = post(cur_event, cur_body, cur_comments)
 
-    if res.returncode != 0 and cur_comments and is_422(res) and "own pull request" not in err_text(res).lower():
+    if res.returncode != 0 and cur_comments and is_422(res) and not is_self_review(res):
         print(
             f"Warning: GitHub rejected inline comment position(s) ({err_text(res)}); "
             "retrying with inline comments folded into the top-level review body."
@@ -447,7 +450,7 @@ def submit_review_with_fallbacks(endpoint, head_sha, decision, body, inline_comm
         cur_comments = []
         res = post(cur_event, cur_body, cur_comments)
 
-    if res.returncode != 0 and cur_event in ("APPROVE", "REQUEST_CHANGES") and is_422(res):
+    if res.returncode != 0 and cur_event in ("APPROVE", "REQUEST_CHANGES") and is_422(res) and is_self_review(res):
         print(f"Warning: GitHub rejected event={cur_event} ({err_text(res)}); falling back directly to event=COMMENT.")
         cur_body = (
             f"{AUTOMATED_DECISION_PREFIX} `{decision}`** "
@@ -544,15 +547,17 @@ def main():
         bool(context.get("is_patch_release"))
         and int(context.get("non_lockfile_line_changes") or 0) > MAX_EXTERNAL_PATCH_RELEASE_LINES
     )
+    has_high_risk_signal = (
+        bool(context.get("files_truncated"))
+        or bool(context.get("breaking_change_signals"))
+        or bool(context.get("has_reverted_mainline"))
+    )
     is_clean_unflagged = (
         classification == "CLEAN"
-        and not bool(context.get("files_truncated"))
         and not bool(context.get("has_lockfile_changes"))
-        and not bool(context.get("breaking_change_signals"))
-        and not bool(context.get("has_reverted_mainline"))
         and not oversized_patch_backport
     )
-    can_approve = not no_mainline and (is_clean_unflagged or is_trusted_author)
+    can_approve = not no_mainline and not has_high_risk_signal and (is_clean_unflagged or is_trusted_author)
 
     if not should_post:
         had_active_approval = last_state == "APPROVED" or bool(context.get("has_prior_active_approval"))
@@ -604,14 +609,22 @@ def main():
     if decision == "APPROVE" and not can_approve:
         print(
             f"Privilege guardrail: capping APPROVE to COMMENT "
-            f"(classification={classification!r}, no_mainline={no_mainline}, author_association={author_assoc!r})."
+            f"(classification={classification!r}, no_mainline={no_mainline}, "
+            f"has_high_risk_signal={has_high_risk_signal}, author_association={author_assoc!r})."
         )
         decision = "COMMENT"
-        detail = (
-            "because no matching mainline commit on `master` was found; please verify this release-branch change before merging"
-            if no_mainline
-            else "so a maintainer can verify any adaptations, lockfile updates, scope, or API changes before merging"
-        )
+        if no_mainline:
+            detail = (
+                "because no matching mainline commit on `master` was found; "
+                "please verify this release-branch change before merging"
+            )
+        elif has_high_risk_signal:
+            detail = (
+                "because high-risk signals (truncated diff, reverted mainline commit, or potential breaking change) "
+                "require maintainer verification before merging"
+            )
+        else:
+            detail = "so a maintainer can verify any adaptations, lockfile updates, scope, or API changes before merging"
         note = f"{AUTOMATED_DECISION_PREFIX} `APPROVE`** *(posted as `COMMENT` {detail})*"
         body = f"{note}\n\n{body}" if body else note
 
