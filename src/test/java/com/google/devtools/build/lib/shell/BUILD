@@ -275,6 +275,7 @@ java_test(
         "no_windows",
         "shell",
     ],
+    test_class = "com.google.devtools.build.lib.shell.CommandUsingLinuxSandboxTest",
     deps = [
         "//src/main/java/com/google/devtools/build/lib/bazel:main",
         "//src/main/java/com/google/devtools/build/lib/runtime:process_wrapper",

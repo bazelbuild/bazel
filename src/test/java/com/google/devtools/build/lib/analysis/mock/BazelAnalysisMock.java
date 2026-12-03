@@ -718,6 +718,9 @@ launcher_flag_alias(
             _toolchain_type_in_rules_cc = False,
             cc_common_is_in_rules_cc = True,
           ),
+          java = struct(
+            _toolchain_type_in_rules_java = False,
+          ),
           rules = struct(
             _has_launcher_maker_toolchain = False,
           ),
