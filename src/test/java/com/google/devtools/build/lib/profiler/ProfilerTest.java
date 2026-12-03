@@ -370,6 +370,7 @@ public final class ProfilerTest {
             /* collectResourceManagerEstimation= */ false,
             /* collectPressureStallIndicators= */ false,
             /* collectSkyframeCounts= */ false));
+    clock.advanceMillis(1000);
     metricsCollected.await(10, TimeUnit.SECONDS);
     profiler.stop();
 
