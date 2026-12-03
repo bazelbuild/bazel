@@ -519,6 +519,7 @@ public class SymlinkForest {
   @Nullable
   private static String findEntryWithNodeId(Path dir, long nodeId) throws IOException {
     // The file system may not support node IDs.
+    // TODO(fmeum): Add support for Windows.
     if (nodeId == -1) {
       return null;
     }
