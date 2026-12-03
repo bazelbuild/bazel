@@ -34,8 +34,10 @@ import com.google.devtools.build.skyframe.SkyKey;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import javax.annotation.Nullable;
 
 /**
@@ -157,14 +159,18 @@ public class ParallelSkyQueryUtils {
       Collection<PathFragment> fileIdentifiers,
       QueryExpressionContext<Target> context,
       Callback<Target> callback) throws QueryException, InterruptedException {
+    // The consumer may start another visitation on the visitors' shared fixed pool and block on it
+    // (allrdeps does), which deadlocks if it runs on that pool. So collect here and hand over below.
+    Queue<Target> results = new ConcurrentLinkedQueue<>();
     RBuildFilesVisitor visitor =
         new RBuildFilesVisitor(
             env,
             /*visitUniquifier=*/ env.createSkyKeyUniquifier(),
             /*resultUniquifier=*/ env.createSkyKeyUniquifier(),
             context,
-            callback);
+            partialResult -> Iterables.addAll(results, partialResult));
     visitor.visitFileIdentifiersAndWaitForCompletion(env.graph, fileIdentifiers);
+    callback.process(results);
   }
 
   static QueryTaskFuture<Void> getDepsUnboundedParallel(

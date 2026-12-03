@@ -276,6 +276,24 @@ EOF
   expect_log "//foo:BUILD"
 }
 
+function test_allrdeps_of_rbuildfiles_with_one_cpu() {
+  rm -rf foo
+  mkdir -p foo || fail "Couldn't mkdir"
+  cat > foo/defs.bzl << EOF || fail "Couldn't write defs.bzl"
+def noop():
+    pass
+EOF
+  cat > foo/BUILD << EOF || fail "Couldn't write BUILD"
+load(":defs.bzl", "noop")
+filegroup(name = "foo")
+EOF
+  # With one CPU the parallel visitors share a single thread.
+  bazel --host_jvm_args=-XX:ActiveProcessorCount=1 query --order_output=no \
+      --universe_scope=//foo/... 'allrdeps(rbuildfiles(foo/defs.bzl))' \
+      >& $TEST_log || fail "Expected success"
+  expect_log "//foo:BUILD"
+}
+
 function test_outside_universe_ok() {
   rm -rf foo
   rm -rf bar
