@@ -143,4 +143,87 @@ public final class PlatformUtilsTest {
     assertThat(PlatformUtils.getPlatformProto(spawn, remoteOptions())).isEqualTo(expected);
     assertThat(PlatformUtils.getPlatformProto(spawn, null)).isNull();
   }
+
+  @Test
+  public void getPlatformProto_propagateRequiresNetwork_disabledByDefault() throws Exception {
+    Spawn spawn = new SpawnBuilder("dummy").withExecutionInfo("requires-network", "").build();
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+
+    assertThat(PlatformUtils.getPlatformProto(spawn, options)).isNull();
+  }
+
+  @Test
+  public void getPlatformProto_propagateRequiresNetwork_addsProperty() throws Exception {
+    Spawn spawn = new SpawnBuilder("dummy").withExecutionInfo("requires-network", "").build();
+    RemoteOptions options = remoteOptions();
+    options.setRemotePropagateRequiresNetwork(true);
+
+    Platform expected =
+        Platform.newBuilder()
+            .addProperties(Platform.Property.newBuilder().setName("a").setValue("1"))
+            .addProperties(Platform.Property.newBuilder().setName("b").setValue("2"))
+            .addProperties(Platform.Property.newBuilder().setName("requires-network").setValue(""))
+            .build();
+    assertThat(PlatformUtils.getPlatformProto(spawn, options)).isEqualTo(expected);
+  }
+
+  @Test
+  public void getPlatformProto_propagateRequiresNetwork_withoutTag_notAdded() throws Exception {
+    Spawn spawn = new SpawnBuilder("dummy").build();
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemotePropagateRequiresNetwork(true);
+
+    assertThat(PlatformUtils.getPlatformProto(spawn, options)).isNull();
+  }
+
+  @Test
+  public void getPlatformProto_propagateRequiresNetwork_overriddenByBlockNetwork()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-network", "")
+            .withExecutionInfo("block-network", "")
+            .build();
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemotePropagateRequiresNetwork(true);
+
+    assertThat(PlatformUtils.getPlatformProto(spawn, options)).isNull();
+  }
+
+  @Test
+  public void getPlatformProto_propagateRequiresNetwork_doesNotClobberExplicitExecProperty()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-network", "")
+            .withCombinedExecProperties(ImmutableMap.of("requires-network", "1"))
+            .build();
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemotePropagateRequiresNetwork(true);
+
+    Platform expected =
+        Platform.newBuilder()
+            .addProperties(Platform.Property.newBuilder().setName("requires-network").setValue("1"))
+            .build();
+    assertThat(PlatformUtils.getPlatformProto(spawn, options)).isEqualTo(expected);
+  }
+
+  @Test
+  public void getPlatformProto_propagateRequiresNetwork_preservesAdditionalProperties()
+      throws Exception {
+    Spawn spawn = new SpawnBuilder("dummy").withExecutionInfo("requires-network", "").build();
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemotePropagateRequiresNetwork(true);
+
+    Platform expected =
+        Platform.newBuilder()
+            .addProperties(
+                Platform.Property.newBuilder().setName("persistentWorkerKey").setValue("abc"))
+            .addProperties(Platform.Property.newBuilder().setName("requires-network").setValue(""))
+            .build();
+    assertThat(
+            PlatformUtils.getPlatformProto(
+                spawn, options, ImmutableMap.of("persistentWorkerKey", "abc")))
+        .isEqualTo(expected);
+  }
 }

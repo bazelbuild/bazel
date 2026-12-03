@@ -25,6 +25,7 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Ordering;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.Spawn;
+import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.util.StringEncoding;
@@ -118,6 +119,11 @@ public final class PlatformUtils {
       properties.putAll(platformExecProperties);
     } else {
       properties.putAll(defaultExecProperties);
+    }
+    if (remoteOptions != null
+        && remoteOptions.getRemotePropagateRequiresNetwork()
+        && Spawns.requiresNetwork(spawn, /* defaultSandboxDisallowNetwork= */ false)) {
+      properties.putIfAbsent(ExecutionRequirements.REQUIRES_NETWORK, "");
     }
     properties.putAll(additionalProperties);
 
