@@ -21,6 +21,7 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.truth.BooleanSubject;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
@@ -857,7 +858,13 @@ public class TypeTaggerTest {
     loader =
         importName ->
             TestUtils.LoadableModule.ofTypesAndConstructors(
-                "numeric", Types.ANY, Types.wrapType("numeric", Types.NUMERIC));
+                "numeric",
+                Types.ANY,
+                Types.wrapType("numeric", Types.NUMERIC),
+                "not_a_type",
+                Types.INT,
+                null);
+
     Result result =
         tagFile(
             """
@@ -865,6 +872,115 @@ public class TypeTaggerTest {
             x: numeric = 1
             """);
     assertThat(result.getType("x")).isEqualTo(Types.NUMERIC);
+
+    assertInvalid(
+        "local symbol 'not_a_type' cannot be used as a type",
+        """
+        load("//x:x.bzl", "not_a_type")
+        x: not_a_type = 1
+        """);
+  }
+
+  @Test
+  public void freeBinding_capturingLoadedTypeConstructor_canBeUsedAsType() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.ofTypesAndConstructors(
+                "numeric", Types.ANY, Types.wrapType("numeric", Types.NUMERIC));
+    // Uses of a loaded symbol in function bodies are FREE bindings that capture the symbol. If that
+    // symbol is a type constructor, the FREE bindings can be used as types.
+    Result result =
+        tagFile(
+            """
+            load("//x:x.bzl", "numeric")
+
+            def outer(a: numeric) -> numeric:
+                outer_local: numeric = a
+                def inner(b: numeric) -> numeric:
+                    inner_local: numeric = cast(numeric, b)
+                    return inner_local
+                return inner(outer_local)
+            """);
+    DefStatement outer = (DefStatement) result.file().getStatements().get(1);
+    AssignmentStatement localAssign = (AssignmentStatement) outer.getBody().get(0);
+    DefStatement inner = (DefStatement) outer.getBody().get(1);
+    AssignmentStatement nestedAssign = (AssignmentStatement) inner.getBody().get(0);
+    CastExpression cast = (CastExpression) nestedAssign.getRHS();
+
+    assertThat(result.getType((Identifier) localAssign.getLHS())).isEqualTo(Types.NUMERIC);
+    assertThat(result.getType((Identifier) nestedAssign.getLHS())).isEqualTo(Types.NUMERIC);
+    assertThat(cast.getStarlarkType()).isEqualTo(Types.NUMERIC);
+    assertThat(result.getType(inner))
+        .isEqualTo(
+            Types.generalCallable(
+                ImmutableList.of("b"),
+                ImmutableList.of(Types.NUMERIC),
+                /* numPositionalOnlyParameters= */ 0,
+                /* numPositionalParameters= */ 1,
+                ImmutableSet.of("b"),
+                /* varargsType= */ null,
+                /* kwargsType= */ null,
+                Types.NUMERIC));
+  }
+
+  @Test
+  public void localVariable_shadowingLoadedTypeConstructor_rejectedAsType() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.ofTypesAndConstructors(
+                "numeric", Types.ANY, Types.wrapType("numeric", Types.NUMERIC));
+    assertInvalid(
+        ":4:8: local symbol 'numeric' cannot be used as a type",
+        """
+        load("//x:x.bzl", "numeric")
+        def outer():
+            numeric = 123
+            x: numeric = 1
+        """);
+  }
+
+  @Test
+  public void freeBinding_notCapturingLoadedTypeConstructor_rejectedAsType() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.ofTypesAndConstructors(
+                "numeric",
+                Types.ANY,
+                Types.wrapType("numeric", Types.NUMERIC),
+                "not_a_type",
+                Types.INT,
+                null);
+
+    // A FREE binding that captures a loaded symbol that is not a type constructor is not a type.
+    assertInvalid(
+        ":3:8: local symbol 'not_a_type' cannot be used as a type",
+        """
+        load("//x:x.bzl", "not_a_type")
+        def fn():
+            x: not_a_type = 1
+        """);
+
+    // A FREE binding that captures a local that shadows a type constructor is not a type.
+    assertInvalid(
+        ":5:12: local symbol 'numeric' cannot be used as a type",
+        """
+        load("//x:x.bzl", "numeric")
+        def outer():
+            numeric = 123
+            def inner():
+                x: numeric = 1
+        """);
+
+    // A FREE binding that captures an ordinary local variable from an enclosing function is most
+    // certainly not a type either.
+    assertInvalid(
+        ":4:12: local symbol 'ordinary_local' cannot be used as a type",
+        """
+        def outer():
+            ordinary_local = 123
+            def inner():
+                x: ordinary_local = 1
+        """);
   }
 
   @Test

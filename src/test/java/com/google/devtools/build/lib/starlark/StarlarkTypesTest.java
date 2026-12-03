@@ -1299,5 +1299,14 @@ public class StarlarkTypesTest extends BuildViewTestCase {
         def f(other: MyOtherInfo) -> MyInfo:
             return other
         """);
+
+    checkInvalid(
+        "cannot assign type 'MyOtherInfo' to 'bad' of type 'MyInfo'",
+        """
+        load("//lib:provider.bzl", "MyInfo", "MyOtherInfo")
+
+        def f(other: MyOtherInfo):
+            bad: MyInfo = other
+        """);
   }
 }
