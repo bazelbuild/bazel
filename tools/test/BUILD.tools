@@ -6,9 +6,12 @@ package(default_visibility = ["//visibility:public"])
 # The mandatory toolchain requirement of the default "test" exec group defined
 # on every test rule.
 # Register a toolchain for this type to influence the selection of the
-# execution platform based on the target platform. ToolchainInfo provided by
-# toolchain implementations is generally ignored, but test rules are free to
-# define their own test toolchain types and specify different behavior.
+# execution platform based on the target platform. On POSIX, an optional
+# ToolchainInfo.test_shell field (DefaultInfo.files_to_run of a Bash-compatible
+# executable) supplies the interpreter for test-setup.sh and generate-xml.sh.
+# Both spawns receive its runfiles. A launcher can locate its own tools next
+# to its executable and set PATH before starting Bash. RUNFILES_DIR belongs
+# to the test. Omitting test_shell uses the scripts' shebangs.
 toolchain_type(
     name = "default_test_toolchain_type",
     no_match_error = """By default, tests are executed on the first execution platform that \

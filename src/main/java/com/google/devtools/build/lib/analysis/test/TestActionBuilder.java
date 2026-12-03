@@ -56,6 +56,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.List;
 import java.util.TreeMap;
 import javax.annotation.Nullable;
+import net.starlark.java.eval.EvalException;
 
 /** Helper class to create test actions. */
 public final class TestActionBuilder {
@@ -198,6 +199,32 @@ public final class TestActionBuilder {
         PlatformConfiguration.toolchainResolutionDebugFilter(testToolchainType.typeLabel()));
   }
 
+  @Nullable
+  private FilesToRunProvider getTestShell() {
+    var contexts = ruleContext.getToolchainContexts();
+    if (contexts == null || !contexts.hasToolchainContext(getTestExecGroupName())) {
+      return null;
+    }
+    var toolchain =
+        contexts
+            .getToolchainContext(getTestExecGroupName())
+            .forToolchainType(PlatformConstants.DEFAULT_TEST_TOOLCHAIN_TYPE);
+    if (toolchain == null) {
+      return null;
+    }
+    try {
+      var shell = toolchain.getNoneableValue("test_shell", FilesToRunProvider.class);
+      if (shell != null && shell.getExecutable() == null) {
+        ruleContext.ruleError("test_shell must refer to an executable");
+        return null;
+      }
+      return shell;
+    } catch (EvalException e) {
+      ruleContext.ruleError(e.getMessage());
+      return null;
+    }
+  }
+
   public static int getShardCount(RuleContext ruleContext) {
     int explicitShardCount =
         ruleContext.attributes().get("shard_count", Type.INTEGER).toIntUnchecked();
@@ -246,6 +273,10 @@ public final class TestActionBuilder {
     inputsBuilder.addTransitive(
         NestedSetBuilder.create(Order.STABLE_ORDER, runfilesSupport.getRunfilesTreeArtifact()));
 
+    FilesToRunProvider testShell = isExecutedOnWindows ? null : getTestShell();
+    if (testShell != null) {
+      inputsBuilder.addTransitive(testShell.getFilesToRun());
+    }
     if (!isExecutedOnWindows) {
       NestedSet<Artifact> testRuntime =
           PrerequisiteArtifacts.nestedSet(
@@ -450,6 +481,7 @@ public final class TestActionBuilder {
                 runfilesSupport.getRunfilesTreeArtifact(),
                 testActionExecutable,
                 testXmlGeneratorExecutable,
+                testShell,
                 collectCoverageScript,
                 testLog,
                 testXml,

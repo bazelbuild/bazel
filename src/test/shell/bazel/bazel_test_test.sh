@@ -1444,4 +1444,56 @@ EOF
   expect_not_log "my_rule is being analyzed"
 }
 
+function test_declared_shell_for_setup_and_xml() {
+  add_rules_shell MODULE.bazel
+  mkdir -p runtime
+  cat > runtime/toolchain.bzl <<'EOF'
+def _impl(ctx):
+    return [platform_common.ToolchainInfo(test_shell = ctx.attr.shell[DefaultInfo].files_to_run)]
+
+runtime = rule(
+    implementation = _impl,
+    attrs = {"shell": attr.label(executable = True, cfg = "exec", mandatory = True)},
+)
+EOF
+  cat > runtime/BUILD <<'EOF'
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":toolchain.bzl", "runtime")
+
+sh_binary(name = "shell", srcs = ["shell.sh"], data = ["marker"])
+runtime(name = "runtime", shell = ":shell")
+toolchain(
+    name = "toolchain",
+    toolchain = ":runtime",
+    toolchain_type = "@bazel_tools//tools/test:default_test_toolchain_type",
+)
+sh_test(name = "probe", srcs = ["probe.sh"])
+EOF
+  echo declared > runtime/marker
+  cat > runtime/shell.sh <<'EOF'
+#!/bin/bash
+set -eu
+read -r marker < "$0.runfiles/_main/runtime/marker"
+case "$1" in
+  */test-setup.sh) export SETUP_MARKER="$marker" ;;
+  */generate-xml.sh)
+    bash "$@"
+    echo "<!-- xml-$marker -->" >> "$3"
+    exit 0 ;;
+  *) exit 1 ;;
+esac
+exec bash "$@"
+EOF
+  cat > runtime/probe.sh <<'EOF'
+#!/bin/bash
+[[ "$SETUP_MARKER" == declared ]]
+EOF
+  chmod +x runtime/{shell,probe}.sh
+  bazel test --spawn_strategy=sandboxed --extra_toolchains=//runtime:toolchain \
+    //runtime:probe >"$TEST_log" 2>&1 || fail "test with declared shell failed"
+  grep -F '<!-- xml-declared -->' bazel-testlogs/runtime/probe/test.xml ||
+    fail "XML generation did not use the declared shell and its runfiles"
+}
+
 run_suite "bazel test tests"

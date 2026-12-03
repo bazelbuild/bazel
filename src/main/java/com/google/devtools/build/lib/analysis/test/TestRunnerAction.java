@@ -121,6 +121,7 @@ public class TestRunnerAction extends AbstractAction
   private final Artifact runfilesTree;
   private final Artifact testSetupScript;
   private final Artifact testXmlGeneratorScript;
+  @Nullable private final FilesToRunProvider testShell;
   private final FilesToRunProvider collectCoverageScript;
   private final BuildConfigurationValue configuration;
   private final TestConfiguration testConfiguration;
@@ -208,6 +209,7 @@ public class TestRunnerAction extends AbstractAction
       Artifact runfilesTree,
       Artifact testSetupScript, // Must be in inputs
       Artifact testXmlGeneratorScript, // Must be in inputs
+      @Nullable FilesToRunProvider testShell,
       @Nullable
           FilesToRunProvider collectCoverageScript, // filesToRun must be in input, if not null
       Artifact testLog,
@@ -244,6 +246,7 @@ public class TestRunnerAction extends AbstractAction
     this.runfilesTree = runfilesTree;
     this.testSetupScript = testSetupScript;
     this.testXmlGeneratorScript = testXmlGeneratorScript;
+    this.testShell = testShell;
     this.collectCoverageScript = collectCoverageScript;
     this.configuration = checkNotNull(configuration);
     this.testConfiguration = checkNotNull(configuration.getFragment(TestConfiguration.class));
@@ -531,6 +534,9 @@ public class TestRunnerAction extends AbstractAction
       throws CommandLineExpansionException, InterruptedException {
     // TODO(b/150305897): use addUUID?
     fp.addString(GUID);
+    if (testShell != null) {
+      fp.addString(testShell.getExecutable().getExecPathString());
+    }
     fp.addIterableStrings(executionSettings.getArgs().arguments());
     fp.addString(Strings.nullToEmpty(executionSettings.getTestFilter()));
     fp.addBoolean(executionSettings.getTestRunnerFailFast());
@@ -1130,6 +1136,11 @@ public class TestRunnerAction extends AbstractAction
 
   Artifact getTestSetupScript() {
     return testSetupScript;
+  }
+
+  @Nullable
+  public FilesToRunProvider getTestShell() {
+    return testShell;
   }
 
   public Artifact getTestXmlGeneratorScript() {
