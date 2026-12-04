@@ -112,6 +112,8 @@ def _rust_bootstrap_aspect_impl(target, ctx):
     # derived/repository_cache using their upstream Cargo.toml, so stop here.
     if crate_info.owner.repo_name:
         version = getattr(ctx.rule.attr, "version", "")
+        if version in ("", "0.0.0") and "CARGO_PKG_VERSION" in crate_info.rustc_env:
+            version = crate_info.rustc_env["CARGO_PKG_VERSION"]
         return [_RustBootstrapInfo(
             crate = struct(
                 is_external = True,
@@ -127,10 +129,15 @@ def _rust_bootstrap_aspect_impl(target, ctx):
             group_crates = [],
         )]
 
-    if not crate_info.root.short_path.startswith("src/rust/"):
-        fail("Stage 1 Rust bootstrap requires first-party crates under src/rust/: {}".format(
+    if not crate_info.root.is_source or not crate_info.root.short_path.startswith("src/rust/"):
+        fail("Stage 1 Rust bootstrap requires checked-in first-party crates under src/rust/: {}".format(
             crate_info.root.short_path,
         ))
+    for src in crate_info.srcs.to_list():
+        if not src.is_source or not src.short_path.startswith("src/rust/"):
+            fail("Stage 1 Rust bootstrap requires checked-in first-party sources under src/rust/: {}".format(
+                src.short_path,
+            ))
     if getattr(ctx.rule.attr, "rustc_flags", []):
         fail("Stage 1 Rust bootstrap does not support first-party rustc_flags: {}".format(
             crate_info.owner,
@@ -145,6 +152,7 @@ def _rust_bootstrap_aspect_impl(target, ctx):
 
     local_deps = []
     ext_deps = []
+    seen_deps = {}
     dep_crates = []
     dep_umbrella_crates = []
 
@@ -168,6 +176,20 @@ def _rust_bootstrap_aspect_impl(target, ctx):
             candidates = ([info.crate] if info.crate else []) + info.group_crates
             for dc in candidates:
                 ext_name = alias_map.get(dep.label, alias_map.get(dc.owner, dc.name)) if dc == info.crate else dc.name
+                dep_spec = (
+                    dc.is_external,
+                    dc.pkg_name if dc.is_external else dc.key,
+                    dc.version if dc.is_external else "",
+                    dc.features,
+                )
+                if ext_name in seen_deps:
+                    if seen_deps[ext_name] != dep_spec:
+                        fail("Conflicting dependency name '{}' in Stage 1 Rust bootstrap crate: {}".format(
+                            ext_name,
+                            crate_info.owner,
+                        ))
+                    continue
+                seen_deps[ext_name] = dep_spec
                 if dc.is_external:
                     ext_deps.append((ext_name, dc.pkg_name, dc.version, dc.features))
                 else:
