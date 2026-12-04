@@ -29,8 +29,15 @@ import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -492,6 +499,225 @@ public class ArtifactFactoryTest {
     ImmutableList<Artifact.SourceArtifact> result =
         artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(path, MAIN);
     assertThat(result).containsExactly(newArtifact);
+  }
+
+  @Test
+  public void testExactCaseOperationsDoNotInitializeCaseInsensitiveIndex() throws Exception {
+    artifactFactory.noteAnalysisStarting();
+    Artifact.SourceArtifact foo = artifactFactory.getSourceArtifact(fooRelative, clientRoot);
+    assertThat(artifactFactory.resolveSourceArtifact(fooRelative, MAIN)).isSameInstanceAs(foo);
+
+    MockPackageRootResolver resolver = new MockPackageRootResolver();
+    resolver.setPackageRoots(ImmutableMap.of(fooPackage, clientRoot, barPackage, clientRoRoot));
+    Map<PathFragment, Artifact.SourceArtifact> resolved =
+        artifactFactory.resolveSourceArtifacts(
+            ImmutableList.of(fooRelative, barRelative), resolver);
+
+    assertThat(resolved).containsEntry(fooRelative, foo);
+    assertThat(resolved.get(barRelative)).isNotNull();
+    assertThat(artifactFactory.hasCaseInsensitiveIndex()).isFalse();
+  }
+
+  @Test
+  public void testLazyCaseInsensitiveIndexBackfillsExistingAndTracksSubsequentInserts() {
+    artifactFactory.noteAnalysisStarting();
+    PathFragment lower = PathFragment.create("foo/header.h");
+    PathFragment upper = PathFragment.create("foo/Header.h");
+    Artifact.SourceArtifact lowerArtifact = artifactFactory.getSourceArtifact(lower, clientRoot);
+    Artifact.SourceArtifact upperArtifact = artifactFactory.getSourceArtifact(upper, clientRoot);
+    assertThat(artifactFactory.hasCaseInsensitiveIndex()).isFalse();
+
+    assertThat(
+            artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(
+                PathFragment.create("foo/HEADER.h"), MAIN))
+        .containsExactly(lowerArtifact, upperArtifact);
+    assertThat(artifactFactory.hasCaseInsensitiveIndex()).isTrue();
+
+    // New casing variant of an existing case-insensitive equivalence class.
+    PathFragment allCaps = PathFragment.create("foo/HEADER.H");
+    Artifact.SourceArtifact allCapsArtifact =
+        artifactFactory.getSourceArtifact(allCaps, clientRoot);
+    assertThat(artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(lower, MAIN))
+        .containsExactly(lowerArtifact, upperArtifact, allCapsArtifact);
+
+    // Brand-new path inserted after index initialization.
+    PathFragment laterPath = PathFragment.create("foo/LaterFile.h");
+    Artifact.SourceArtifact laterArtifact =
+        artifactFactory.getSourceArtifact(laterPath, clientRoot);
+    assertThat(
+            artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(
+                PathFragment.create("foo/laterfile.h"), MAIN))
+        .containsExactly(laterArtifact);
+  }
+
+  @Test
+  public void testClearResetsLazyCaseInsensitiveIndex() {
+    artifactFactory.noteAnalysisStarting();
+    PathFragment path = PathFragment.create("foo/header.h");
+    var unused = artifactFactory.getSourceArtifact(path, clientRoot);
+    assertThat(artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(path, MAIN)).hasSize(1);
+    assertThat(artifactFactory.hasCaseInsensitiveIndex()).isTrue();
+
+    artifactFactory.clear();
+    assertThat(artifactFactory.hasCaseInsensitiveIndex()).isFalse();
+
+    setupRoots();
+    artifactFactory.noteAnalysisStarting();
+    Artifact.SourceArtifact recreated = artifactFactory.getSourceArtifact(path, clientRoot);
+    assertThat(artifactFactory.hasCaseInsensitiveIndex()).isFalse();
+    assertThat(
+            artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(
+                PathFragment.create("foo/HEADER.h"), MAIN))
+        .containsExactly(recreated);
+    assertThat(artifactFactory.hasCaseInsensitiveIndex()).isTrue();
+  }
+
+  @Test
+  public void testConcurrentWritesDuringLazyCaseInsensitiveIndexInit() throws Exception {
+    int writerCount = 4;
+    int readerCount = 4;
+    int pathsPerWriter = 100;
+    ExecutorService executor = Executors.newFixedThreadPool(writerCount + readerCount);
+    try {
+      for (int round = 0; round < 5; round++) {
+        artifactFactory.clear();
+        setupRoots();
+        artifactFactory.noteAnalysisStarting();
+
+        // Pre-populate a few entries so backfill has work to do concurrently with new writes.
+        List<Artifact.SourceArtifact> prePopulated = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+          prePopulated.add(
+              artifactFactory.getSourceArtifact(
+                  PathFragment.create("foo/pre_" + i + ".h"), clientRoot));
+        }
+
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        List<Artifact.SourceArtifact> expectedPerThread = new ArrayList<>();
+        Object expectedLock = new Object();
+
+        for (int w = 0; w < writerCount; w++) {
+          int writerId = w;
+          futures.add(
+              executor.submit(
+                  () -> {
+                    start.await();
+                    List<Artifact.SourceArtifact> created = new ArrayList<>(pathsPerWriter * 2);
+                    for (int i = 0; i < pathsPerWriter; i++) {
+                      // Unique path per writer + shared case-colliding path across writers.
+                      created.add(
+                          artifactFactory.getSourceArtifact(
+                              PathFragment.create("foo/w" + writerId + "_file_" + i + ".h"),
+                              clientRoot));
+                      String variant =
+                          switch (writerId % 4) {
+                            case 0 -> "foo/shared_" + i + ".h";
+                            case 1 -> "foo/Shared_" + i + ".h";
+                            case 2 -> "foo/SHARED_" + i + ".h";
+                            default -> "foo/sHaReD_" + i + ".h";
+                          };
+                      created.add(
+                          artifactFactory.getSourceArtifact(
+                              PathFragment.create(variant), clientRoot));
+                    }
+                    synchronized (expectedLock) {
+                      expectedPerThread.addAll(created);
+                    }
+                    return null;
+                  }));
+        }
+
+        for (int r = 0; r < readerCount; r++) {
+          int readerId = r;
+          futures.add(
+              executor.submit(
+                  () -> {
+                    start.await();
+                    for (int i = 0; i < pathsPerWriter; i++) {
+                      artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(
+                          PathFragment.create("foo/PRE_" + ((i + readerId) % prePopulated.size()) + ".H"),
+                          MAIN);
+                      artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(
+                          PathFragment.create("foo/shared_" + ((i + readerId) % pathsPerWriter) + ".h"),
+                          MAIN);
+                    }
+                    return null;
+                  }));
+        }
+
+        start.countDown();
+        for (Future<?> future : futures) {
+          future.get(30, TimeUnit.SECONDS);
+        }
+
+        assertThat(artifactFactory.hasCaseInsensitiveIndex()).isTrue();
+        for (int i = 0; i < prePopulated.size(); i++) {
+          assertThat(
+                  artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(
+                      PathFragment.create("foo/PRE_" + i + ".H"), MAIN))
+              .containsExactly(prePopulated.get(i));
+        }
+        for (int w = 0; w < writerCount; w++) {
+          for (int i = 0; i < pathsPerWriter; i++) {
+            PathFragment exact = PathFragment.create("foo/w" + w + "_file_" + i + ".h");
+            ImmutableList<Artifact.SourceArtifact> found =
+                artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(
+                    PathFragment.create("foo/W" + w + "_FILE_" + i + ".H"), MAIN);
+            assertThat(found).hasSize(1);
+            assertThat(found.get(0).getExecPath()).isEqualTo(exact);
+          }
+        }
+        for (int i = 0; i < pathsPerWriter; i++) {
+          ImmutableList<Artifact.SourceArtifact> shared =
+              artifactFactory.resolveSourceArtifactsAsciiCaseInsensitively(
+                  PathFragment.create("foo/shared_" + i + ".H"), MAIN);
+          assertThat(shared).hasSize(writerCount);
+          assertThat(shared).containsNoDuplicates();
+        }
+        assertThat(expectedPerThread).hasSize(writerCount * pathsPerWriter * 2);
+      }
+    } finally {
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+    }
+  }
+
+  @Test
+  public void testResolveSourceArtifacts_collectionAndNonCollectionIterable() throws Exception {
+    artifactFactory.noteAnalysisStarting();
+    MockPackageRootResolver resolver = new MockPackageRootResolver();
+    resolver.setPackageRoots(ImmutableMap.of(fooPackage, clientRoot));
+
+    List<PathFragment> paths = new ArrayList<>();
+    for (int i = 0; i < 120; i++) {
+      PathFragment p = PathFragment.create("foo/file_" + i + ".txt");
+      if (i % 2 == 0) {
+        var unused = artifactFactory.getSourceArtifact(p, clientRoot);
+      }
+      paths.add(p);
+    }
+    PathFragment derived = PathFragment.create("bazel-out/x/bin/foo/gen.txt");
+    PathFragment uplevel = PathFragment.create("../escape.txt");
+    paths.add(derived);
+    paths.add(uplevel);
+
+    Map<PathFragment, Artifact.SourceArtifact> fromCollection =
+        artifactFactory.resolveSourceArtifacts(paths, resolver);
+    Iterable<PathFragment> nonCollectionIterable = paths::iterator;
+    Map<PathFragment, Artifact.SourceArtifact> fromIterable =
+        artifactFactory.resolveSourceArtifacts(nonCollectionIterable, resolver);
+
+    assertThat(fromCollection).hasSize(paths.size());
+    assertThat(fromIterable).isEqualTo(fromCollection);
+    assertThat(fromCollection.get(derived)).isNull();
+    assertThat(fromCollection.get(uplevel)).isNull();
+    for (int i = 0; i < 120; i++) {
+      PathFragment p = PathFragment.create("foo/file_" + i + ".txt");
+      assertThat(fromCollection.get(p)).isNotNull();
+      assertThat(fromCollection.get(p).getExecPath()).isEqualTo(p);
+    }
+    assertThat(artifactFactory.hasCaseInsensitiveIndex()).isFalse();
   }
 
   private static class MockPackageRootResolver implements PackageRootResolver {
