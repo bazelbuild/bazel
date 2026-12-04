@@ -1089,6 +1089,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // Prevent stale Skycache configuration from persisting between builds.
     skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
     skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
+    if (workspaceInfoFromDiffReceiver != null) {
+      workspaceInfoFromDiffReceiver.noteCommandStart();
+    }
   }
 
   /**
