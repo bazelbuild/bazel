@@ -997,13 +997,10 @@ public class RemoteExecutionService {
 
   private void createSymlinks(Iterable<SymlinkMetadata> symlinks) throws IOException {
     for (SymlinkMetadata symlink : symlinks) {
-      // Ensure the symlink is materialized inside the exec root. The local path is derived from an
-      // ActionResult output symlink path via execRoot.getRelative(...), which returns an absolute
-      // path verbatim, so without this check an absolute (or otherwise escaping) symlink path would
-      // be created outside the output tree. Output files already enforce containment via
-      // file.path.relativeTo(execRoot) in downloadOutputs(); apply the same guarantee to output
-      // symlinks (including tree-nested symlinks, which also flow through here).
-      if (!symlink.path().startsWith(execRoot)) {
+      // Defense-in-depth: ensure the symlink is a strict descendant of the exec root even though
+      // parseActionResultMetadata already confines output paths to declared spawn outputs and
+      // single-segment Tree children.
+      if (!symlink.path().startsWith(execRoot) || symlink.path().equals(execRoot)) {
         throw new IOException(
             String.format(
                 "Failed to create symlink %s: the output path escapes the output tree %s",
@@ -1143,6 +1140,28 @@ public class RemoteExecutionService {
     }
   }
 
+  private static Path resolveDeclaredOutputPath(
+      String outputPath,
+      RemotePathResolver remotePathResolver,
+      Predicate<PathFragment> allowExecPath)
+      throws IOException {
+    Path localPath;
+    try {
+      localPath = remotePathResolver.outputPathToLocalPath(outputPath);
+    } catch (IllegalArgumentException e) {
+      throw new IOException(
+          String.format("Action result output path '%s' is invalid", outputPath), e);
+    }
+    PathFragment execPath = remotePathResolver.localPathToExecPath(localPath.asFragment());
+    if (!allowExecPath.test(execPath)) {
+      throw new IOException(
+          String.format(
+              "Action result contains undeclared or colliding output path '%s' (resolved to '%s')",
+              outputPath, execPath));
+    }
+    return localPath;
+  }
+
   private static DirectoryMetadata parseDirectory(
       Path parent, Directory dir, Map<Digest, Directory> childDirectoriesMap) throws IOException {
     ImmutableList.Builder<FileMetadata> filesBuilder = ImmutableList.builder();
@@ -1199,11 +1218,18 @@ public class RemoteExecutionService {
       throws IOException, InterruptedException {
     checkNotNull(combinedCache, "combinedCache can't be null");
 
+    Spawn spawn = context.getSpawn();
+    Set<PathFragment> remainingDeclaredOutputs =
+        new HashSet<>(
+            Collections2.transform(outputsExcludingStdout(spawn), ActionInput::getExecPath));
+
     Map<Path, ListenableFuture<Tree>> dirMetadataDownloads =
         Maps.newHashMapWithExpectedSize(result.getOutputDirectoriesCount());
     for (OutputDirectory dir : result.getOutputDirectoriesList()) {
       var outputPath = unicodeToInternal(dir.getPath());
-      var localPath = remotePathResolver.outputPathToLocalPath(outputPath);
+      var localPath =
+          resolveDeclaredOutputPath(
+              outputPath, remotePathResolver, remainingDeclaredOutputs::remove);
       if (dir.getTreeDigest().getSizeBytes() == 2) {
         // A valid Tree message contains at least a non-empty root field. The only way for a Tree
         // message to have a size of 2 bytes is if the root field is the only non-empty field and
@@ -1246,7 +1272,10 @@ public class RemoteExecutionService {
     ImmutableMap.Builder<Path, FileMetadata> files = ImmutableMap.builder();
     for (OutputFile outputFile : result.getOutputFilesList()) {
       Path localPath =
-          remotePathResolver.outputPathToLocalPath(unicodeToInternal(outputFile.getPath()));
+          resolveDeclaredOutputPath(
+              unicodeToInternal(outputFile.getPath()),
+              remotePathResolver,
+              remainingDeclaredOutputs::remove);
       files.put(
           localPath,
           new FileMetadata(
@@ -1256,7 +1285,7 @@ public class RemoteExecutionService {
               outputFile.getContents()));
     }
 
-    Artifact stdoutArtifact = context.getSpawn().getStdout();
+    Artifact stdoutArtifact = spawn.getStdout();
     if (stdoutArtifact != null) {
       Path localPath = stdoutArtifact.getPath();
       files.put(
@@ -1276,7 +1305,10 @@ public class RemoteExecutionService {
             result.getOutputSymlinksList());
     for (var symlink : outputSymlinks) {
       var localPath =
-          remotePathResolver.outputPathToLocalPath(unicodeToInternal(symlink.getPath()));
+          resolveDeclaredOutputPath(
+              unicodeToInternal(symlink.getPath()),
+              remotePathResolver,
+              remainingDeclaredOutputs::contains);
       var target = PathFragment.create(unicodeToInternal(symlink.getTarget()));
       var existingMetadata = symlinkMap.get(localPath);
       if (existingMetadata != null) {
