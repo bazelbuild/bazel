@@ -26,27 +26,20 @@ import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.Label.RepoContext;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
-import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.BuildType;
-import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.NonconfigurableAttributeMapper;
-import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicies;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
 import com.google.devtools.build.lib.rules.platform.ToolchainRule;
-import com.google.devtools.build.lib.skyframe.PackageValue;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
-import com.google.devtools.build.skyframe.EvaluationResult;
-import com.google.devtools.build.skyframe.SkyValue;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import javax.annotation.Nullable;
 
 /**
  * Collects the toolchains that modules register, for {@code mod show_toolchains}.
@@ -58,7 +51,6 @@ final class ToolchainCollector extends RegistrationCollector {
 
   private final ModuleKey baseModule;
   private final ImmutableList<String> toolchainTypes;
-  private final Map<PackageIdentifier, Package> packages = new HashMap<>();
 
   /**
    * Creates a collector that only keeps toolchains of the given types, which are labels relative to
@@ -93,22 +85,27 @@ final class ToolchainCollector extends RegistrationCollector {
 
     var repoContext = RepoContext.of(repo(baseModule), depGraph.getFullRepoMapping(baseModule));
     var types = new HashSet<Label>();
-    for (String type : toolchainTypes) {
-      try {
-        Label label = Label.parseWithRepoContext(type, repoContext);
-        if (!label.getRepository().isVisible()) {
+    do {
+      for (String type : toolchainTypes) {
+        try {
+          Label label = Label.parseWithRepoContext(type, repoContext);
+          if (!label.getRepository().isVisible()) {
+            throw new ResolutionException(
+                String.format(
+                    "No repository visible as '@%s' from %s",
+                    label.getRepository().getName(),
+                    label.getRepository().getContextRepoDisplayString()));
+          }
+          Rule rule = resolveAliases(label, "toolchain_type");
+          if (rule != null) {
+            types.add(rule.getLabel());
+          }
+        } catch (LabelSyntaxException | ResolutionException e) {
           throw new ResolutionException(
-              String.format(
-                  "No repository visible as '@%s' from %s",
-                  label.getRepository().getName(),
-                  label.getRepository().getContextRepoDisplayString()));
+              String.format("In --toolchain_type %s option: %s", type, e.getMessage()));
         }
-        types.add(resolveAliases(label, "toolchain_type").getLabel());
-      } catch (LabelSyntaxException | ResolutionException e) {
-        throw new ResolutionException(
-            String.format("In --toolchain_type %s option: %s", type, e.getMessage()));
       }
-    }
+    } while (loadMissingPackages());
 
     var result = ImmutableList.<ModuleRegistrations>builder();
     for (var module : super.collect(modules)) {
@@ -149,28 +146,41 @@ final class ToolchainCollector extends RegistrationCollector {
   }
 
   @Override
-  protected RegisteredTarget registeredTarget(Label label) throws InterruptedException {
+  @Nullable
+  protected RegisteredTarget registeredTarget(Label label) {
     try {
       Rule toolchain = resolveAliases(label, ToolchainRule.RULE_NAME);
-      Label type =
+      if (toolchain == null) {
+        return null;
+      }
+      Rule type =
           resolveAliases(
-                  NonconfigurableAttributeMapper.of(toolchain)
-                      .get(ToolchainRule.TOOLCHAIN_TYPE_ATTR, BuildType.LABEL),
-                  "toolchain_type")
-              .getLabel();
-      RepositoryName ownerRepo = depGraph.getOwningModuleRepo(type.getRepository());
+              NonconfigurableAttributeMapper.of(toolchain)
+                  .get(ToolchainRule.TOOLCHAIN_TYPE_ATTR, BuildType.LABEL),
+              "toolchain_type");
+      if (type == null) {
+        return null;
+      }
+      RepositoryName ownerRepo = depGraph.getOwningModuleRepo(type.getLabel().getRepository());
       return new RegisteredTarget.Toolchain(
-          label, type, depGraph.getCanonicalRepoNameLookup().get(ownerRepo));
+          label, type.getLabel(), depGraph.getCanonicalRepoNameLookup().get(ownerRepo));
     } catch (ResolutionException e) {
       return new RegisteredTarget.Unresolved(label, e.getMessage());
     }
   }
 
-  private Rule resolveAliases(Label label, String ruleClass)
-      throws ResolutionException, InterruptedException {
+  /**
+   * Returns the rule of the given class that the label refers to through aliases, or null if {@link
+   * #getTarget} returned null on the way.
+   */
+  @Nullable
+  private Rule resolveAliases(Label label, String ruleClass) throws ResolutionException {
     var seen = new HashSet<Label>();
     while (seen.add(label)) {
-      var target = getTarget(label);
+      Target target = getTarget(label);
+      if (target == null) {
+        return null;
+      }
       if (target instanceof Rule rule) {
         if (rule.getRuleClass().equals(ruleClass)) {
           return rule;
@@ -194,28 +204,5 @@ final class ToolchainCollector extends RegistrationCollector {
     }
     throw new ResolutionException(
         String.format("%s is part of an alias cycle", label.getUnambiguousCanonicalForm()));
-  }
-
-  private Target getTarget(Label label) throws ResolutionException, InterruptedException {
-    var packageId = label.getPackageIdentifier();
-    Package pkg = packages.get(packageId);
-    if (pkg == null) {
-      EvaluationResult<SkyValue> result = evaluate(ImmutableList.of(packageId));
-      String error = errorMessage(result.getError(packageId));
-      if (error != null) {
-        throw new ResolutionException(error);
-      }
-      pkg = ((PackageValue) result.get(packageId)).getPackage();
-      packages.put(packageId, pkg);
-    }
-    if (pkg.containsErrors()) {
-      throw new ResolutionException(
-          String.format("package %s contains errors", packageId.getUnambiguousCanonicalForm()));
-    }
-    try {
-      return pkg.getTarget(label.getName());
-    } catch (NoSuchTargetException e) {
-      throw new ResolutionException(e.getMessage());
-    }
   }
 }

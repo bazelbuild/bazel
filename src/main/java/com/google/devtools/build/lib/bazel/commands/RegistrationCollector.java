@@ -13,6 +13,8 @@
 // limitations under the License.
 package com.google.devtools.build.lib.bazel.commands;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
+
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -24,13 +26,18 @@ import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.RegisteredTarget;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.Registration;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.cmdline.ResolvedTargets;
 import com.google.devtools.build.lib.cmdline.SignedTargetPattern;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.cmdline.TargetPattern;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
+import com.google.devtools.build.lib.packages.NoSuchTargetException;
+import com.google.devtools.build.lib.packages.Package;
+import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
+import com.google.devtools.build.lib.skyframe.PackageValue;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.TargetPatternValue;
 import com.google.devtools.build.lib.skyframe.TargetPatternValue.TargetPatternKey;
@@ -40,6 +47,10 @@ import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 /**
@@ -54,6 +65,9 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
   private final int threads;
   private final ExtendedEventHandler eventHandler;
   protected final BazelDepGraphValue depGraph;
+  private final Map<PackageIdentifier, Package> packages = new HashMap<>();
+  private final Map<PackageIdentifier, String> packageErrors = new HashMap<>();
+  private final Set<PackageIdentifier> missingPackages = new HashSet<>();
 
   RegistrationCollector(
       SkyframeExecutor skyframeExecutor,
@@ -72,8 +86,12 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
   /** Returns the policy that selects the registered targets among those a pattern matches. */
   protected abstract FilteringPolicy filteringPolicy();
 
-  /** Returns the given target that a registered pattern expands to. */
-  protected abstract RegisteredTarget registeredTarget(Label label) throws InterruptedException;
+  /**
+   * Returns the given target that a registered pattern expands to, or null if {@link #getTarget}
+   * returned null.
+   */
+  @Nullable
+  protected abstract RegisteredTarget registeredTarget(Label label);
 
   /**
    * Returns the registrations of the given modules in the order in which Bazel considers them, or
@@ -112,6 +130,18 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
     }
 
     EvaluationResult<SkyValue> expansions = evaluate(patternKeys.values());
+    var targets = new HashMap<Label, RegisteredTarget>();
+    do {
+      for (var key : patternKeys.values()) {
+        if (expansions.get(key) instanceof TargetPatternValue expansion
+            && !expansion.getTargets().hasError()) {
+          for (var label : expansion.getTargets().getTargets()) {
+            targets.computeIfAbsent(label, this::registeredTarget);
+          }
+        }
+      }
+    } while (loadMissingPackages());
+
     var result = ImmutableList.<ModuleRegistrations>builder();
     for (var module : selected) {
       var registrations = ImmutableList.<Registration>builder();
@@ -134,18 +164,68 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
                   pattern, "target pattern matched a package containing errors"));
           continue;
         }
-        var targets = ImmutableList.<RegisteredTarget>builder();
-        for (var label : resolved.getTargets()) {
-          targets.add(registeredTarget(label));
-        }
-        registrations.add(new Registration.Expanded(pattern, targets.build()));
+        registrations.add(
+            new Registration.Expanded(
+                pattern,
+                resolved.getTargets().stream().map(targets::get).collect(toImmutableList())));
       }
       result.add(new ModuleRegistrations(module.getKey(), registrations.build()));
     }
     return result.build();
   }
 
-  protected EvaluationResult<SkyValue> evaluate(Iterable<? extends SkyKey> keys)
+  /**
+   * Returns the target with the given label, or null if its package hasn't been loaded yet. {@link
+   * #loadMissingPackages} loads it.
+   */
+  @Nullable
+  protected Target getTarget(Label label) throws ResolutionException {
+    var packageId = label.getPackageIdentifier();
+    String error = packageErrors.get(packageId);
+    if (error != null) {
+      throw new ResolutionException(error);
+    }
+    Package pkg = packages.get(packageId);
+    if (pkg == null) {
+      missingPackages.add(packageId);
+      return null;
+    }
+    try {
+      return pkg.getTarget(label.getName());
+    } catch (NoSuchTargetException e) {
+      throw new ResolutionException(e.getMessage());
+    }
+  }
+
+  /**
+   * Loads the packages for which {@link #getTarget} returned null in parallel and returns whether
+   * there were any.
+   */
+  protected boolean loadMissingPackages() throws InterruptedException {
+    if (missingPackages.isEmpty()) {
+      return false;
+    }
+    EvaluationResult<SkyValue> result = evaluate(missingPackages);
+    for (var packageId : missingPackages) {
+      String error = errorMessage(result.getError(packageId));
+      if (error != null) {
+        packageErrors.put(packageId, error);
+        continue;
+      }
+      Package pkg = ((PackageValue) result.get(packageId)).getPackage();
+      if (pkg.containsErrors()) {
+        packageErrors.put(
+            packageId,
+            String.format("package %s contains errors", packageId.getUnambiguousCanonicalForm()));
+      } else {
+        packages.put(packageId, pkg);
+      }
+    }
+    missingPackages.clear();
+    return true;
+  }
+
+  private EvaluationResult<SkyValue> evaluate(Iterable<? extends SkyKey> keys)
       throws InterruptedException {
     return skyframeExecutor.evaluate(keys, /* keepGoing= */ true, threads, eventHandler);
   }
@@ -155,7 +235,7 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
   }
 
   @Nullable
-  protected static String errorMessage(@Nullable ErrorInfo error) {
+  private static String errorMessage(@Nullable ErrorInfo error) {
     if (error == null) {
       return null;
     }
