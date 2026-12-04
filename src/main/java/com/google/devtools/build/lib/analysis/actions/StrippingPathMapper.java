@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.analysis.actions;
 
+import static com.google.common.base.Preconditions.checkElementIndex;
+
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
@@ -89,6 +91,8 @@ import javax.annotation.Nullable;
 public final class StrippingPathMapper implements PathMapper {
   public static final String GUID = "8eb2ad5a-85d4-435b-858f-5c192e91997d";
 
+  // Keep the configuration segment, but replace it with a fixed string to improve cacheability
+  // while preserving the general segment structure of the execution path.
   private static final String FIXED_CONFIG_SEGMENT = "cfg";
   private static final String ARCHIVED_TREE_ARTIFACTS_SEGMENT = ":archived_tree_artifacts";
 
@@ -455,12 +459,21 @@ public final class StrippingPathMapper implements PathMapper {
   }
 
   private static PathFragment strip(PathFragment execPath) {
-    int configIndex = getConfigSegmentIndex(execPath);
-    return execPath
-        .subFragment(0, configIndex)
-        // Keep the config segment, but replace it with a fixed string to improve cacheability while
-        // still preserving the general segment structure of the execpath.
-        .getRelative(FIXED_CONFIG_SEGMENT)
-        .getRelative(execPath.subFragment(configIndex + 1));
+    String path = execPath.getPathString();
+    int start = checkElementIndex(path.indexOf('/'), path.length()) + 1;
+    if (isArchivedTreeArtifactPath(execPath)) {
+      start = path.indexOf('/', start) + 1;
+    }
+    int end = path.indexOf('/', start);
+    if (end < 0) {
+      end = path.length();
+    }
+    // Execution paths are relative; replacing one segment preserves their normalized form.
+    return PathFragment.createAlreadyNormalized(
+        new StringBuilder(path.length() - (end - start) + FIXED_CONFIG_SEGMENT.length())
+            .append(path, 0, start)
+            .append(FIXED_CONFIG_SEGMENT)
+            .append(path, end, path.length())
+            .toString());
   }
 }
