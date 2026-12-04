@@ -196,6 +196,7 @@ EOF
   bazel cquery \
       --toolchain_resolution_debug=tools/jdk:runtime_toolchain_type \
       --java_runtime_version=local_jdk_8 \
+      --@rules_java//toolchains:incompatible_language_version_bootclasspath=false \
       //java/main:JavaExample &>"${TEST_log}" || fail "Autodetecting a fake JDK version 8 and selecting it failed"
   expect_log "@@bazel_tools//tools/jdk:runtime_toolchain_type -> toolchain @@rules_java+.*+toolchains+local_jdk//:jdk"
 
