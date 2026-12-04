@@ -1845,6 +1845,8 @@ class ModCommandTest(test_base.TestBase):
             '  rctx.file("BUILD", """',
             'toolchain(name = "own", toolchain_type = "@foo//:type", toolchain = ":impl")',
             'toolchain(name = "foreign", toolchain_type = "@bar//:type", toolchain = ":impl")',
+            'toolchain_type(name = "type")',
+            'toolchain(name = "local", toolchain_type = ":type", toolchain = ":impl")',
             'filegroup(name = "impl")',
             '""")',
             'hub = repository_rule(_hub_impl)',
@@ -1878,6 +1880,7 @@ class ModCommandTest(test_base.TestBase):
             '  @@foo+//:own (type @@foo+//:type)',
             '@hub//:all',
             '  @@foo++ext+hub//:foreign (type @@bar+//:type from bar@_)',
+            '  @@foo++ext+hub//:local (type @@foo++ext+hub//:type)',
             '  @@foo++ext+hub//:own (type @@foo+//:type)',
             '//:alias_tc',
             '  @@foo+//:alias_tc (type @@bar+//:type from bar@_)',
@@ -1933,6 +1936,11 @@ class ModCommandTest(test_base.TestBase):
                                 'label': '@@foo++ext+hub//:foreign',
                                 'toolchain_type': '@@bar+//:type',
                                 'toolchain_type_owner': 'bar@_',
+                            },
+                            {
+                                'label': '@@foo++ext+hub//:local',
+                                'toolchain_type': '@@foo++ext+hub//:type',
+                                'toolchain_type_owner': 'foo@_',
                             },
                             {
                                 'label': '@@foo++ext+hub//:own',

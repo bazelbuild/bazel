@@ -155,7 +155,7 @@ public abstract class BazelDepGraphValue implements SkyValue {
     }
     return getModuleExtensionForRepo(repo)
         .map(extensionId -> extensionId.bzlFileLabel().getRepository())
-        .orElseThrow();
+        .orElseThrow(() -> new IllegalArgumentException("No module owns repository " + repo));
   }
 
   static RepositoryMapping getRepositoryMapping(
