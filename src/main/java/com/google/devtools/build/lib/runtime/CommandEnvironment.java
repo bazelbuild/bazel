@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.bazel.repository.downloader.DelegatingDownloader;
 import com.google.devtools.build.lib.bazel.repository.downloader.HttpDownloader;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -187,6 +188,7 @@ public class CommandEnvironment {
 
   private UiEventHandler uiEventHandler;
   @Nullable private volatile Consumer<Map<String, String>> makeEnvironmentListener;
+  @Nullable private volatile BuildMetrics buildMetrics;
 
   /**
    * Gets the {@link RemoteAnalysisCachingEventListener} for this invocation.
@@ -1158,7 +1160,6 @@ public class CommandEnvironment {
   public UiEventHandler getUiEventHandler() {
     return checkNotNull(uiEventHandler, "UiEventHandler was not set");
   }
-
   /**
    * Registers a listener to be notified once the global make environment map is available.
    *
@@ -1173,5 +1174,14 @@ public class CommandEnvironment {
   public Consumer<Map<String, String>> getMakeEnvironmentListener() {
     Consumer<Map<String, String>> listener = this.makeEnvironmentListener;
     return listener != null ? listener : unused -> {};
+  }
+
+  public void setBuildMetrics(BuildMetrics buildMetrics) {
+    this.buildMetrics = checkNotNull(buildMetrics);
+  }
+
+  @Nullable
+  public BuildMetrics getBuildMetrics() {
+    return buildMetrics;
   }
 }

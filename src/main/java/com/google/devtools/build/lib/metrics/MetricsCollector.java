@@ -335,7 +335,9 @@ class MetricsCollector {
   @SuppressWarnings("unused")
   @Subscribe
   public void onCommandPrecompleteEvent(CommandPrecompleteEvent event) {
-    env.getEventBus().post(new BuildMetricsEvent(createBuildMetrics()));
+    BuildMetrics buildMetrics = createBuildMetrics();
+    env.setBuildMetrics(buildMetrics);
+    env.getEventBus().post(new BuildMetricsEvent(buildMetrics));
   }
 
   @Subscribe
