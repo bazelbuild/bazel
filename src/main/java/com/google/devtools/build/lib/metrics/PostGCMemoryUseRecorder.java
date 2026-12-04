@@ -19,6 +19,7 @@ import com.google.common.base.Supplier;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSortedMap;
+import com.google.common.eventbus.AllowConcurrentEvents;
 import com.google.common.eventbus.Subscribe;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.analysis.AnalysisPhaseCompleteEvent;
@@ -131,8 +132,7 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
   @GuardedBy("this")
   private boolean analysisComplete;
 
-  @GuardedBy("this")
-  private boolean executionStarted;
+  private volatile boolean executionStarted;
 
   private boolean triggerGcBeforeDiscardAnalysisCache;
 
@@ -155,7 +155,8 @@ public final class PostGCMemoryUseRecorder implements NotificationListener {
   }
 
   @Subscribe
-  private synchronized void executionStartedSkymeld(SomeExecutionStartedEvent event) {
+  @AllowConcurrentEvents
+  private void executionStartedSkymeld(SomeExecutionStartedEvent event) {
     executionStarted = true;
   }
 

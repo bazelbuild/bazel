@@ -263,6 +263,7 @@ public class ExecutionGraphModule extends BlazeModule {
   }
 
   @Subscribe
+  @AllowConcurrentEvents
   public void someExecutionStarted(@SuppressWarnings("unused") SomeExecutionStartedEvent event) {
     if (executionStarted.compareAndSet(/* expectedValue= */ false, /* newValue= */ true)) {
       handleExecutionBegin();

@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.analysis.AnalysisPhaseCompleteEvent;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.skyframe.SkymeldModule;
+import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.SomeExecutionStartedEvent;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TopLevelEntityAnalysisConcludedEvent;
 import com.google.devtools.build.lib.util.io.RecordingOutErr;
 import com.google.devtools.build.lib.vfs.Path;
@@ -1116,6 +1117,33 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
     events.assertContainsError("is a prefix of the other");
   }
 
+  @Test
+  public void someExecutionStartedEvent_postedOncePerBuildAndResetsAcrossBuilds() throws Exception {
+    writeMyRuleBzl();
+    write(
+        "foo/BUILD",
+        """
+        load("//foo:my_rule.bzl", "my_rule")
+
+        my_rule(name = "a", srcs = ["a.in"])
+        my_rule(name = "b", srcs = ["b.in"])
+        my_rule(name = "c", srcs = ["c.in"])
+        """);
+    write("foo/a.in", "a");
+    write("foo/b.in", "b");
+    write("foo/c.in", "c");
+
+    buildTarget("//foo:a", "//foo:b", "//foo:c");
+    assertThat(eventsSubscriber.getCountedSomeExecutionStartedEvents()).hasSize(1);
+    assertSingleAnalysisPhaseCompleteEventWithLabels("//foo:a", "//foo:b", "//foo:c");
+
+    // A second build must reset the once-per-build guard and post exactly one event again.
+    eventsSubscriber.clear();
+    write("foo/a.in", "a2");
+    buildTarget("//foo:a", "//foo:b", "//foo:c");
+    assertThat(eventsSubscriber.getCountedSomeExecutionStartedEvents()).hasSize(1);
+  }
+
   private void assertSingleAnalysisPhaseCompleteEventWithLabels(String... labels) {
     assertThat(eventsSubscriber.getAnalysisPhaseCompleteEvents()).hasSize(1);
     AnalysisPhaseCompleteEvent analysisPhaseCompleteEvent =
@@ -1148,7 +1176,16 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
     private final List<AnalysisPhaseCompleteEvent> analysisPhaseCompleteEvents =
         Collections.synchronizedList(new ArrayList<>());
 
+    private final List<SomeExecutionStartedEvent> someExecutionStartedEvents =
+        Collections.synchronizedList(new ArrayList<>());
+
     EventsSubscriber() {}
+
+    void clear() {
+      topLevelEntityAnalysisConcludedEvents.clear();
+      analysisPhaseCompleteEvents.clear();
+      someExecutionStartedEvents.clear();
+    }
 
     @Subscribe
     void recordTopLevelEntityAnalysisConcludedEvent(TopLevelEntityAnalysisConcludedEvent event) {
@@ -1164,8 +1201,21 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
       return topLevelEntityAnalysisConcludedEvents;
     }
 
+    @Subscribe
+    void recordSomeExecutionStartedEvent(SomeExecutionStartedEvent event) {
+      someExecutionStartedEvents.add(event);
+    }
+
     public List<AnalysisPhaseCompleteEvent> getAnalysisPhaseCompleteEvents() {
       return analysisPhaseCompleteEvents;
+    }
+
+    public ImmutableList<SomeExecutionStartedEvent> getCountedSomeExecutionStartedEvents() {
+      synchronized (someExecutionStartedEvents) {
+        return someExecutionStartedEvents.stream()
+            .filter(SomeExecutionStartedEvent::countedInExecutionTime)
+            .collect(ImmutableList.toImmutableList());
+      }
     }
   }
 }
