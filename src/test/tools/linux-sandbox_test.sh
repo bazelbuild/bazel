@@ -194,4 +194,42 @@ test_leaked_fd_closed_with_debug() {
   fi
 }
 
+test_cgroup_mount_match() {
+  # test whether cgroup directories get mounted in the sandbox matching the host
+  # cgroup config.
+
+  local cgroupfs=$(stat -fc %T /sys/fs/cgroup)
+
+  if [ "$(stat -fc %T /sys/fs/cgroup)" = "cgroup2fs" ]; then
+    # check if cgroup namespaces can be made, if not cgroup mount silently fails in the sandbox.
+    if unshare --user --cgroup true >/dev/null 2>&1; then
+      # check the cgroup filesystem type with and without new network namespace
+      # these both should be cgroupv2
+      newnetnamespace="$(${LINUX_SANDBOX} -n -- /bin/sh -c 'stat -fc %T /sys/fs/cgroup')"
+      hostnetnamespace="$(${LINUX_SANDBOX} -- /bin/sh -c 'stat -fc %T /sys/fs/cgroup')"
+      
+      if [ $newnetnamespace != $hostnetnamespace ]; then
+        fail sandbox cgroup filesystem type does not match host cgroup filesystem type
+      fi
+    fi
+  elif [ "$(stat -fc %T /sys/fs/cgroup)" = "tmpfs" ]; then
+    # If the host uses cgroupv1
+    # these both should be tmpfs
+    newnetnamespace="$(${LINUX_SANDBOX} -n -- /bin/sh -c 'stat -fc %T /sys/fs/cgroup')"
+    hostnetnamespace="$(${LINUX_SANDBOX} -- /bin/sh -c 'stat -fc %T /sys/fs/cgroup')"
+    if [ $newnetnamespace != $hostnetnamespace ]; then
+      fail sandbox cgroup filesystem type does not match host cgroup filesystem type
+    fi
+  else
+
+  # these both should not contain any cgroup directory
+  if "$(${LINUX_SANDBOX} -n -- /bin/sh -c 'stat -fc %T /sys/fs/cgroup')"; then
+    fail no cgroup directory should be present
+  fi
+  if "$(${LINUX_SANDBOX} -- /bin/sh -c 'stat -fc %T /sys/fs/cgroup')"; then
+    fail no cgroup directory should be present
+  fi
+fi
+}
+
 run_suite "linux-sandbox mounts tests"
