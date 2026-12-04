@@ -945,13 +945,8 @@ public class RemoteExecutionService {
             try {
               String outputPath = ((OutputDigestMismatchException) suppressed).getOutputPath();
               Path localPath = ((OutputDigestMismatchException) suppressed).getLocalPath();
-              Path dst = captureCorruptedOutputsDir.getRelative(outputPath);
-              dst.createDirectoryAndParents();
-
-              // Make sure dst is still under captureCorruptedOutputsDir, otherwise
-              // IllegalArgumentException will be thrown.
-              dst.relativeTo(captureCorruptedOutputsDir);
-
+              Path dst = captureCorruptedOutputsDir.getRelativeDescendant(outputPath);
+              dst.getParentDirectory().createDirectoryAndParents();
               FileSystemUtils.copyFile(localPath, dst);
             } catch (Exception ee) {
               e.addSuppressed(ee);
@@ -2273,15 +2268,15 @@ public class RemoteExecutionService {
       for (Map.Entry<String, LogFile> e : resp.getServerLogsMap().entrySet()) {
         if (e.getValue().getHumanReadable()) {
           String key = unicodeToInternal(e.getKey());
-          Path lastLogPath = serverLogs.directory.getRelative(key);
-          if (!lastLogPath.startsWith(serverLogs.directory)) {
+          try {
+            serverLogs.lastLogPath = serverLogs.directory.getRelativeDescendant(key);
+          } catch (IllegalArgumentException ex) {
             throw new IOException(
                 String.format(
-                    "Path traversal detected in server log key: %s (resolved: %s, expected"
-                        + " descendant of %s)",
-                    key, lastLogPath, serverLogs.directory));
+                    "Path traversal detected in server log key: %s (expected descendant of %s)",
+                    key, serverLogs.directory),
+                ex);
           }
-          serverLogs.lastLogPath = lastLogPath;
           serverLogs.logCount++;
           getFromFuture(
               combinedCache.downloadFile(
