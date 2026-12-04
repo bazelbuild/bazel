@@ -95,6 +95,7 @@ public final class TargetSummaryPublisher {
    * with the {@link TopLevelTargetPendingExecutionEvent} that is posted for the same target.
    */
   @Subscribe
+  @AllowConcurrentEvents
   public void toplevelAspectsIdentified(ToplevelAspectsIdentifiedEvent event) {
     ConfiguredTargetKey targetKey = event.baseConfiguredTargetKey();
     int numTopLevelAspects = event.numTopLevelAspects();

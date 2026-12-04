@@ -234,7 +234,8 @@ class MetricsCollector {
   // Skymeld-specific: we don't have an ExecutionStartingEvent for skymeld, so we have to use
   // TopLevelTargetExecutionStartedEvent
   @Subscribe
-  public synchronized void handleExecutionPhaseStart(
+  @AllowConcurrentEvents
+  public void handleExecutionPhaseStart(
       @SuppressWarnings("unused") TopLevelTargetPendingExecutionEvent event) {
     if (buildAccountedFor.compareAndSet(/* expectedValue= */ false, /* newValue= */ true)) {
       numBuilds.getAndIncrement();
@@ -242,6 +243,7 @@ class MetricsCollector {
   }
 
   @Subscribe
+  @AllowConcurrentEvents
   public void onSomeExecutionStarted(SomeExecutionStartedEvent event) {
     if (event.countedInExecutionTime()) {
       if (executionStarted.compareAndSet(false, true)) {

@@ -13,11 +13,13 @@
 // limitations under the License.
 package com.google.devtools.build.lib.analysis;
 
+import com.google.common.eventbus.AllowConcurrentEvents;
 import com.google.common.eventbus.EventBus;
 import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TopLevelEntityAnalysisConcludedEvent;
 import com.google.devtools.build.skyframe.SkyKey;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A watcher for analysis-related work that sends out a signal when all such work in the build is
@@ -27,6 +29,7 @@ public class AnalysisOperationWatcher implements AutoCloseable {
   // Since the events are fired from within a SkyFunction, it's possible that the same event is
   // fired multiple times. A simple counter would therefore not suffice.
   private final Set<SkyKey> threadSafeExpectedKeys;
+  private final AtomicInteger remainingKeys;
   private final EventBus eventBus;
   private final AnalysisOperationWatcherFinisher finisher;
 
@@ -35,6 +38,7 @@ public class AnalysisOperationWatcher implements AutoCloseable {
       EventBus eventBus,
       AnalysisOperationWatcherFinisher finisher) {
     this.threadSafeExpectedKeys = threadSafeExpectedKeys;
+    this.remainingKeys = new AtomicInteger(threadSafeExpectedKeys.size());
     this.eventBus = eventBus;
     this.finisher = finisher;
   }
@@ -51,13 +55,13 @@ public class AnalysisOperationWatcher implements AutoCloseable {
   }
 
   @Subscribe
+  @AllowConcurrentEvents
   public void handleTopLevelEntityAnalysisConcluded(TopLevelEntityAnalysisConcludedEvent e) {
-    if (threadSafeExpectedKeys.isEmpty()) {
+    if (remainingKeys.get() == 0) {
       return;
     }
-    threadSafeExpectedKeys.remove(e.getAnalyzedTopLevelKey());
-
-    if (threadSafeExpectedKeys.isEmpty()) {
+    if (threadSafeExpectedKeys.remove(e.getAnalyzedTopLevelKey())
+        && remainingKeys.decrementAndGet() == 0) {
       try {
         finisher.analysisFinishedCallback();
       } catch (InterruptedException exception) {

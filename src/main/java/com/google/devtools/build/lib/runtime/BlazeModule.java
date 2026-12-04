@@ -265,6 +265,9 @@ public abstract class BlazeModule implements OptionsSupplier {
   /**
    * Called after Bazel analyzes a single top-level target.
    *
+   * <p>May be invoked concurrently from multiple Skyframe threads under Skymeld; overrides must be
+   * thread-safe.
+   *
    * @param env the command environment
    * @param request the build request
    * @param buildOptions the build's top-level options
@@ -277,10 +280,22 @@ public abstract class BlazeModule implements OptionsSupplier {
       ConfiguredTarget configuredTarget)
       throws InterruptedException, ViewCreationFailedException {}
 
+  /**
+   * Called after Bazel analyzes a single top-level aspect. May be invoked concurrently from
+   * multiple Skyframe threads under Skymeld; overrides must be thread-safe.
+   */
   public void afterSingleAspectAnalysis(BuildRequest request, ConfiguredAspect configuredTarget) {}
 
+  /**
+   * Called after Bazel analyzes a single test target. May be invoked concurrently from multiple
+   * Skyframe threads under Skymeld; overrides must be thread-safe.
+   */
   public void afterSingleTestAnalysis(BuildRequest request, ConfiguredTarget configuredTarget) {}
 
+  /**
+   * Called when coverage artifacts for a target become known. May be invoked concurrently from
+   * multiple Skyframe threads under Skymeld; overrides must be thread-safe.
+   */
   public void coverageArtifactsKnown(ImmutableSet<Artifact> coverageArtifacts) {}
 
   /**

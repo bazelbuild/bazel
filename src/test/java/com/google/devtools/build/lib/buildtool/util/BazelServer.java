@@ -856,7 +856,7 @@ public class BazelServer implements TestRule, AutoCloseable {
     private final EventCollectionApparatus events;
     private CommandEnvironment env;
     private BuildResultListener buildResultListener;
-    private BuildConfigurationValue targetConfiguration;
+    private volatile BuildConfigurationValue targetConfiguration;
 
     ServerModule(EventCollectionApparatus events) {
       this.events = events;

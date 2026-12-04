@@ -1214,6 +1214,20 @@ java_test(
     ],
 )
 
+java_test(
+    name = "AnalysisOperationWatcherTest",
+    srcs = ["AnalysisOperationWatcherTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/analysis:analysis_operation_watcher",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:top_level_status_events",
+        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:eventbus",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
 test_suite(
     name = "AllAnalysisTests",
 )

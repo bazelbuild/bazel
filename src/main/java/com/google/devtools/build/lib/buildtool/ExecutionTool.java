@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
+import com.google.common.eventbus.AllowConcurrentEvents;
 import com.google.common.eventbus.Subscribe;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.Action;
@@ -1053,6 +1054,7 @@ public class ExecutionTool {
 
     private final Stopwatch executionUnstartedTimer;
     private final AtomicBoolean progressReceiverStarted = new AtomicBoolean(false);
+    private final AtomicBoolean executionTimerStarted = new AtomicBoolean(false);
 
     private final int progressReportInterval;
 
@@ -1068,6 +1070,7 @@ public class ExecutionTool {
     }
 
     @Subscribe
+    @AllowConcurrentEvents
     public void setupExecutionProgressReceiver(SomeExecutionStartedEvent event) {
       if (progressReceiverStarted.compareAndSet(false, true)) {
         // TODO(leba): count test actions
@@ -1089,9 +1092,10 @@ public class ExecutionTool {
                     statusReporter, skyframeExecutor.getIsBuildingExclusiveArtifacts()),
                 progressReportInterval));
       }
-      // no lock necessary since this method is thread-safe.
-      if (event.countedInExecutionTime() && !executionUnstartedTimer.isRunning()) {
-        executionUnstartedTimer.start();
+      if (event.countedInExecutionTime() && executionTimerStarted.compareAndSet(false, true)) {
+        if (!executionUnstartedTimer.isRunning()) {
+          executionUnstartedTimer.start();
+        }
         env.getEventBus().unregister(this);
       }
     }

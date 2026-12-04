@@ -697,6 +697,7 @@ public final class UiEventHandler implements EventHandler {
   }
 
   @Subscribe
+  @AllowConcurrentEvents
   public void executionPhaseStarted(SomeExecutionStartedEvent event) {
     if (event.countedInExecutionTime()) {
       stateTracker.executionPhaseStarted();
@@ -927,6 +928,7 @@ public final class UiEventHandler implements EventHandler {
   }
 
   @Subscribe
+  @AllowConcurrentEvents
   public void singleTestAnalyzed(TestAnalyzedEvent event) {
     stateTracker.singleTestAnalyzed(event);
     refreshSoon();
