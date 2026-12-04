@@ -3147,10 +3147,12 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
-  public void buildRemoteAction_propagateRequiresNetwork_disabledByDefault() throws Exception {
+  public void buildRemoteAction_propagateExecutionRequirements_disabledByDefault()
+      throws Exception {
     Spawn spawn =
         new SpawnBuilder("some/path/cmd")
             .withExecutionInfo(ExecutionRequirements.REQUIRES_NETWORK, "")
+            .withExecutionInfo("requires-kvm", "")
             .build();
     FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
     RemoteExecutionService service = newRemoteExecutionService();
@@ -3161,38 +3163,47 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
-  public void buildRemoteAction_propagateRequiresNetwork_enabled() throws Exception {
-    Spawn networkedSpawn =
+  public void buildRemoteAction_propagateExecutionRequirements_enabled() throws Exception {
+    Spawn taggedSpawn =
         new SpawnBuilder("some/path/cmd")
             .withExecutionInfo(ExecutionRequirements.REQUIRES_NETWORK, "")
+            .withExecutionInfo("requires-kvm", "")
+            .withExecutionInfo("resources:cpu", "4")
+            .withExecutionInfo("unlisted-req", "ignored")
             .build();
-    Spawn offlineSpawn = new SpawnBuilder("some/path/cmd").build();
-    remoteOptions.setRemotePropagateRequiresNetwork(true);
+    Spawn plainSpawn = new SpawnBuilder("some/path/cmd").build();
+    remoteOptions.setRemotePropagateExecutionRequirements(
+        ImmutableList.of(
+            ExecutionRequirements.REQUIRES_NETWORK, "requires-kvm", "resources:cpu"));
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
-    RemoteAction networkedAction =
-        service.buildRemoteAction(networkedSpawn, newSpawnExecutionContext(networkedSpawn));
-    RemoteAction offlineAction =
-        service.buildRemoteAction(offlineSpawn, newSpawnExecutionContext(offlineSpawn));
+    RemoteAction taggedAction =
+        service.buildRemoteAction(taggedSpawn, newSpawnExecutionContext(taggedSpawn));
+    RemoteAction plainAction =
+        service.buildRemoteAction(plainSpawn, newSpawnExecutionContext(plainSpawn));
 
-    assertThat(networkedAction.getAction().getPlatform().getPropertiesList())
+    assertThat(taggedAction.getAction().getPlatform().getPropertiesList())
         .containsExactly(
-            Platform.Property.newBuilder().setName("requires-network").setValue("").build());
-    assertThat(networkedAction.getCommand().getPlatform())
-        .isEqualTo(networkedAction.getAction().getPlatform());
-    assertThat(offlineAction.getAction().getPlatform().getPropertiesList()).isEmpty();
-    assertThat(networkedAction.getActionKey()).isNotEqualTo(offlineAction.getActionKey());
+            Platform.Property.newBuilder().setName("requires-kvm").setValue("").build(),
+            Platform.Property.newBuilder().setName("requires-network").setValue("").build(),
+            Platform.Property.newBuilder().setName("resources:cpu").setValue("4").build())
+        .inOrder();
+    assertThat(taggedAction.getCommand().getPlatform())
+        .isEqualTo(taggedAction.getAction().getPlatform());
+    assertThat(plainAction.getAction().getPlatform().getPropertiesList()).isEmpty();
+    assertThat(taggedAction.getActionKey()).isNotEqualTo(plainAction.getActionKey());
   }
 
   @Test
-  public void buildRemoteAction_propagateRequiresNetwork_overriddenByBlockNetwork()
+  public void buildRemoteAction_propagateExecutionRequirements_requiresNetworkOverriddenByBlock()
       throws Exception {
     Spawn spawn =
         new SpawnBuilder("some/path/cmd")
             .withExecutionInfo(ExecutionRequirements.REQUIRES_NETWORK, "")
             .withExecutionInfo(ExecutionRequirements.BLOCK_NETWORK, "")
             .build();
-    remoteOptions.setRemotePropagateRequiresNetwork(true);
+    remoteOptions.setRemotePropagateExecutionRequirements(
+        ImmutableList.of(ExecutionRequirements.REQUIRES_NETWORK));
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
     RemoteAction remoteAction = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
@@ -3201,7 +3212,7 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
-  public void buildRemoteAction_propagateRequiresNetwork_doesNotClobberExplicitExecProperty()
+  public void buildRemoteAction_propagateExecutionRequirements_doesNotClobberExplicitExecProperty()
       throws Exception {
     Spawn spawn =
         new SpawnBuilder("some/path/cmd")
@@ -3209,7 +3220,8 @@ public class RemoteExecutionServiceTest {
             .withCombinedExecProperties(
                 ImmutableMap.of(ExecutionRequirements.REQUIRES_NETWORK, "1"))
             .build();
-    remoteOptions.setRemotePropagateRequiresNetwork(true);
+    remoteOptions.setRemotePropagateExecutionRequirements(
+        ImmutableList.of(ExecutionRequirements.REQUIRES_NETWORK));
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
     RemoteAction remoteAction = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
@@ -3220,7 +3232,7 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
-  public void buildRemoteAction_propagateRequiresNetwork_withPersistentWorkerProperties()
+  public void buildRemoteAction_propagateExecutionRequirements_withPersistentWorkerProperties()
       throws Exception {
     var toolInput = ActionsTestUtil.createArtifact(artifactRoot, "worker_input");
     fakeFileCache.createScratchInput(toolInput, "worker value");
@@ -3233,7 +3245,8 @@ public class RemoteExecutionServiceTest {
             .withTools(toolInput)
             .build();
     remoteOptions.setMarkToolInputs(true);
-    remoteOptions.setRemotePropagateRequiresNetwork(true);
+    remoteOptions.setRemotePropagateExecutionRequirements(
+        ImmutableList.of(ExecutionRequirements.REQUIRES_NETWORK));
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
     RemoteAction remoteAction = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));

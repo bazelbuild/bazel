@@ -778,19 +778,21 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
   public abstract void setMarkToolInputs(boolean value);
 
   @Option(
-      name = "experimental_remote_propagate_requires_network",
-      defaultValue = "false",
+      name = "experimental_remote_propagate_execution_requirements",
+      defaultValue = "",
+      converter = Converters.CommaSeparatedNonEmptyOptionListConverter.class,
       documentationCategory = OptionDocumentationCategory.REMOTE,
       effectTags = {OptionEffectTag.AFFECTS_OUTPUTS, OptionEffectTag.EXECUTION},
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
       help =
-          "If set to true, Bazel propagates the `requires-network` execution requirement (unless"
-              + " overridden by `block-network`) to the REAPI `Platform.properties` as"
-              + " `requires-network` with an empty value when not already set via"
-              + " `exec_properties`.")
-  public abstract boolean getRemotePropagateRequiresNetwork();
+          "Comma-separated list of execution requirement names (from target `tags`,"
+              + " `execution_requirements`, or `--modify_execution_info`) to propagate to REAPI"
+              + " `Platform.properties` when not already set via `exec_properties` or"
+              + " `--remote_default_exec_properties`. For `requires-network`, `block-network`"
+              + " still takes precedence. An empty value disables propagation.")
+  public abstract List<String> getRemotePropagateExecutionRequirements();
 
-  public abstract void setRemotePropagateRequiresNetwork(boolean value);
+  public abstract void setRemotePropagateExecutionRequirements(List<String> value);
 
   @Option(
       name = "experimental_remote_discard_merkle_trees",

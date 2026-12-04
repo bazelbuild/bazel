@@ -145,39 +145,56 @@ public final class PlatformUtilsTest {
   }
 
   @Test
-  public void getPlatformProto_propagateRequiresNetwork_disabledByDefault() throws Exception {
-    Spawn spawn = new SpawnBuilder("dummy").withExecutionInfo("requires-network", "").build();
+  public void getPlatformProto_propagateExecutionRequirements_disabledByDefault() throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-network", "")
+            .withExecutionInfo("requires-kvm", "")
+            .build();
     RemoteOptions options = Options.getDefaults(RemoteOptions.class);
 
     assertThat(PlatformUtils.getPlatformProto(spawn, options)).isNull();
   }
 
   @Test
-  public void getPlatformProto_propagateRequiresNetwork_addsProperty() throws Exception {
-    Spawn spawn = new SpawnBuilder("dummy").withExecutionInfo("requires-network", "").build();
+  public void getPlatformProto_propagateExecutionRequirements_addsListedPropertiesOnly()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-network", "")
+            .withExecutionInfo("requires-kvm", "")
+            .withExecutionInfo("resources:cpu", "4")
+            .withExecutionInfo("no-sandbox", "")
+            .withExecutionInfo("requires-x11", "")
+            .build();
     RemoteOptions options = remoteOptions();
-    options.setRemotePropagateRequiresNetwork(true);
+    options.setRemotePropagateExecutionRequirements(
+        ImmutableList.of("requires-network", "requires-kvm", "resources:cpu", "requires-gpu"));
 
     Platform expected =
         Platform.newBuilder()
             .addProperties(Platform.Property.newBuilder().setName("a").setValue("1"))
             .addProperties(Platform.Property.newBuilder().setName("b").setValue("2"))
+            .addProperties(Platform.Property.newBuilder().setName("requires-kvm").setValue(""))
             .addProperties(Platform.Property.newBuilder().setName("requires-network").setValue(""))
+            .addProperties(Platform.Property.newBuilder().setName("resources:cpu").setValue("4"))
             .build();
     assertThat(PlatformUtils.getPlatformProto(spawn, options)).isEqualTo(expected);
   }
 
   @Test
-  public void getPlatformProto_propagateRequiresNetwork_withoutTag_notAdded() throws Exception {
+  public void getPlatformProto_propagateExecutionRequirements_withoutMatchingRequirement_notAdded()
+      throws Exception {
     Spawn spawn = new SpawnBuilder("dummy").build();
     RemoteOptions options = Options.getDefaults(RemoteOptions.class);
-    options.setRemotePropagateRequiresNetwork(true);
+    options.setRemotePropagateExecutionRequirements(
+        ImmutableList.of("requires-network", "requires-kvm"));
 
     assertThat(PlatformUtils.getPlatformProto(spawn, options)).isNull();
   }
 
   @Test
-  public void getPlatformProto_propagateRequiresNetwork_overriddenByBlockNetwork()
+  public void getPlatformProto_propagateExecutionRequirements_requiresNetworkOverriddenByBlock()
       throws Exception {
     Spawn spawn =
         new SpawnBuilder("dummy")
@@ -185,35 +202,99 @@ public final class PlatformUtilsTest {
             .withExecutionInfo("block-network", "")
             .build();
     RemoteOptions options = Options.getDefaults(RemoteOptions.class);
-    options.setRemotePropagateRequiresNetwork(true);
+    options.setRemotePropagateExecutionRequirements(ImmutableList.of("requires-network"));
 
     assertThat(PlatformUtils.getPlatformProto(spawn, options)).isNull();
   }
 
   @Test
-  public void getPlatformProto_propagateRequiresNetwork_doesNotClobberExplicitExecProperty()
+  public void getPlatformProto_propagateExecutionRequirements_blockNetworkListedStillBlocksNetwork()
       throws Exception {
     Spawn spawn =
         new SpawnBuilder("dummy")
             .withExecutionInfo("requires-network", "")
-            .withCombinedExecProperties(ImmutableMap.of("requires-network", "1"))
+            .withExecutionInfo("block-network", "")
             .build();
     RemoteOptions options = Options.getDefaults(RemoteOptions.class);
-    options.setRemotePropagateRequiresNetwork(true);
+    options.setRemotePropagateExecutionRequirements(
+        ImmutableList.of("requires-network", "block-network"));
 
     Platform expected =
         Platform.newBuilder()
+            .addProperties(Platform.Property.newBuilder().setName("block-network").setValue(""))
+            .build();
+    assertThat(PlatformUtils.getPlatformProto(spawn, options)).isEqualTo(expected);
+  }
+
+  @Test
+  public void getPlatformProto_propagateExecutionRequirements_preservesNonEmptyValues()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-network", "1")
+            .withExecutionInfo("cpu-architecture", "arm64")
+            .build();
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemotePropagateExecutionRequirements(
+        ImmutableList.of("requires-network", "cpu-architecture"));
+
+    Platform expected =
+        Platform.newBuilder()
+            .addProperties(
+                Platform.Property.newBuilder().setName("cpu-architecture").setValue("arm64"))
             .addProperties(Platform.Property.newBuilder().setName("requires-network").setValue("1"))
             .build();
     assertThat(PlatformUtils.getPlatformProto(spawn, options)).isEqualTo(expected);
   }
 
   @Test
-  public void getPlatformProto_propagateRequiresNetwork_preservesAdditionalProperties()
+  public void getPlatformProto_propagateExecutionRequirements_doesNotClobberExplicitExecProperty()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-network", "")
+            .withExecutionInfo("resources:cpu", "4")
+            .withCombinedExecProperties(
+                ImmutableMap.of("requires-network", "1", "resources:cpu", "8"))
+            .build();
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemotePropagateExecutionRequirements(
+        ImmutableList.of("requires-network", "resources:cpu"));
+
+    Platform expected =
+        Platform.newBuilder()
+            .addProperties(Platform.Property.newBuilder().setName("requires-network").setValue("1"))
+            .addProperties(Platform.Property.newBuilder().setName("resources:cpu").setValue("8"))
+            .build();
+    assertThat(PlatformUtils.getPlatformProto(spawn, options)).isEqualTo(expected);
+  }
+
+  @Test
+  public void getPlatformProto_propagateExecutionRequirements_doesNotClobberDefaultExecProperty()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("a", "override")
+            .withExecutionInfo("requires-kvm", "")
+            .build();
+    RemoteOptions options = remoteOptions();
+    options.setRemotePropagateExecutionRequirements(ImmutableList.of("a", "requires-kvm"));
+
+    Platform expected =
+        Platform.newBuilder()
+            .addProperties(Platform.Property.newBuilder().setName("a").setValue("1"))
+            .addProperties(Platform.Property.newBuilder().setName("b").setValue("2"))
+            .addProperties(Platform.Property.newBuilder().setName("requires-kvm").setValue(""))
+            .build();
+    assertThat(PlatformUtils.getPlatformProto(spawn, options)).isEqualTo(expected);
+  }
+
+  @Test
+  public void getPlatformProto_propagateExecutionRequirements_preservesAdditionalProperties()
       throws Exception {
     Spawn spawn = new SpawnBuilder("dummy").withExecutionInfo("requires-network", "").build();
     RemoteOptions options = Options.getDefaults(RemoteOptions.class);
-    options.setRemotePropagateRequiresNetwork(true);
+    options.setRemotePropagateExecutionRequirements(ImmutableList.of("requires-network"));
 
     Platform expected =
         Platform.newBuilder()

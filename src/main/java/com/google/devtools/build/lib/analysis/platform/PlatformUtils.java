@@ -121,9 +121,21 @@ public final class PlatformUtils {
       properties.putAll(defaultExecProperties);
     }
     if (remoteOptions != null
-        && remoteOptions.getRemotePropagateRequiresNetwork()
-        && Spawns.requiresNetwork(spawn, /* defaultSandboxDisallowNetwork= */ false)) {
-      properties.putIfAbsent(ExecutionRequirements.REQUIRES_NETWORK, "");
+        && remoteOptions.getRemotePropagateExecutionRequirements() != null
+        && !remoteOptions.getRemotePropagateExecutionRequirements().isEmpty()) {
+      Map<String, String> executionInfo = spawn.getExecutionInfo();
+      for (String requirement : remoteOptions.getRemotePropagateExecutionRequirements()) {
+        if (requirement.equals(ExecutionRequirements.REQUIRES_NETWORK)) {
+          if (Spawns.requiresNetwork(spawn, /* defaultSandboxDisallowNetwork= */ false)) {
+            properties.putIfAbsent(requirement, executionInfo.getOrDefault(requirement, ""));
+          }
+          continue;
+        }
+        String value = executionInfo.get(requirement);
+        if (value != null) {
+          properties.putIfAbsent(requirement, value);
+        }
+      }
     }
     properties.putAll(additionalProperties);
 
