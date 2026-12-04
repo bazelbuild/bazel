@@ -22,6 +22,7 @@ import java.util.Arrays;
 public class BitField {
 
   private byte[] bytes;
+  private int byteLength;
 
   private static final int[] BIT_COUNT_LOOKUP = new int[256];
 
@@ -36,11 +37,13 @@ public class BitField {
   }
 
   public BitField() {
-    this(new byte[0]);
+    this.bytes = new byte[0];
+    this.byteLength = 0;
   }
 
   public BitField(byte[] bytes) {
     this.bytes = bytes.clone();
+    this.byteLength = this.bytes.length;
   }
 
   /**
@@ -49,7 +52,7 @@ public class BitField {
    * @return byte array copy
    */
   public byte[] getBytes() {
-    return bytes.clone();
+    return Arrays.copyOf(bytes, byteLength);
   }
 
   /**
@@ -70,7 +73,12 @@ public class BitField {
     int byteIndex = index / 8;
     int newByteSize = byteIndex + 1;
     if (bytes.length < newByteSize) {
-      bytes = Arrays.copyOf(bytes, newByteSize);
+      int newCapacity =
+          bytes.length == 0 ? Math.max(8, newByteSize) : Math.max(bytes.length * 2, newByteSize);
+      bytes = Arrays.copyOf(bytes, newCapacity);
+    }
+    if (byteLength < newByteSize) {
+      byteLength = newByteSize;
     }
 
     int bitIndex = index % 8;
@@ -101,7 +109,7 @@ public class BitField {
   public boolean isBitSet(int index) {
     int byteIndex = index / 8;
 
-    if (byteIndex >= bytes.length) {
+    if (byteIndex >= byteLength) {
       return false;
     }
 
@@ -112,7 +120,7 @@ public class BitField {
 
   /** Performs a non-destructive bit-wise "and" of this bit field with another one. */
   public BitField and(BitField other) {
-    int size = Math.min(bytes.length, other.bytes.length);
+    int size = Math.min(byteLength, other.byteLength);
     byte[] result = new byte[size];
 
     for (int i = 0; i < size; i++) {
@@ -130,19 +138,25 @@ public class BitField {
    */
   public BitField or(BitField other) {
     byte[] largerArray;
+    int largerLength;
     byte[] smallerArray;
-    if (bytes.length < other.bytes.length) {
+    int smallerLength;
+    if (byteLength < other.byteLength) {
       largerArray = other.bytes;
+      largerLength = other.byteLength;
       smallerArray = bytes;
+      smallerLength = byteLength;
     } else {
       largerArray = bytes;
+      largerLength = byteLength;
       smallerArray = other.bytes;
+      smallerLength = other.byteLength;
     }
 
     // Start out with a copy of the larger of the two arrays.
-    byte[] result = Arrays.copyOf(largerArray, largerArray.length);
+    byte[] result = Arrays.copyOf(largerArray, largerLength);
 
-    for (int i = 0; i < smallerArray.length; i++) {
+    for (int i = 0; i < smallerLength; i++) {
       result[i] |= smallerArray[i];
     }
 
@@ -163,7 +177,16 @@ public class BitField {
     if (!(obj instanceof BitField)) {
       return false;
     }
-    return Arrays.equals(bytes, ((BitField) obj).bytes);
+    BitField other = (BitField) obj;
+    if (byteLength != other.byteLength) {
+      return false;
+    }
+    for (int i = 0; i < byteLength; i++) {
+      if (bytes[i] != other.bytes[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -173,34 +196,46 @@ public class BitField {
    * @return true if the underlying byte array is equal to the given byte array
    */
   public boolean equals(byte[] other) {
-    return Arrays.equals(bytes, other);
+    if (other == null || other.length != byteLength) {
+      return false;
+    }
+    for (int i = 0; i < byteLength; i++) {
+      if (bytes[i] != other[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @Override
   public int hashCode() {
-    return Arrays.hashCode(bytes);
+    int result = 1;
+    for (int i = 0; i < byteLength; i++) {
+      result = 31 * result + bytes[i];
+    }
+    return result;
   }
 
   public int countBitsSet() {
     int count = 0;
-    for (byte b : bytes) {
+    for (int i = 0; i < byteLength; i++) {
       // JAVA doesn't have the concept of unsigned byte; need to & with 255
       // to avoid exception of IndexOutOfBoundException when b < 0.
-      count += BIT_COUNT_LOOKUP[0xFF & b];
+      count += BIT_COUNT_LOOKUP[0xFF & bytes[i]];
     }
     return count;
   }
 
   public BitField not() {
-    byte[] invertedBytes = new byte[bytes.length];
-    for (int i = 0; i < bytes.length; i++) {
-      invertedBytes[i] = Integer.valueOf(~bytes[i]).byteValue();
+    byte[] invertedBytes = new byte[byteLength];
+    for (int i = 0; i < byteLength; i++) {
+      invertedBytes[i] = (byte) ~bytes[i];
     }
     return new BitField(invertedBytes);
   }
 
   public int sizeInBits() {
-    return bytes.length * 8;
+    return byteLength * 8;
   }
 
   /**
@@ -209,11 +244,11 @@ public class BitField {
    * @return whether length of bit field is zero
    */
   public boolean isEmpty() {
-    return sizeInBits() == 0;
+    return byteLength == 0;
   }
 
   public boolean any() {
-    for (int i = 0; i < bytes.length; i++) {
+    for (int i = 0; i < byteLength; i++) {
       if (bytes[i] != (byte) 0) {
         return true;
       }

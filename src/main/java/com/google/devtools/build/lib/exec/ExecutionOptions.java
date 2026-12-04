@@ -332,9 +332,10 @@ public abstract class ExecutionOptions extends OptionsBase {
           - `errors` to also print test logs for failed tests,
           - `all` to print summaries and logs for all tests and
           - `streamed` to output logs for all tests in real time (this will force tests to be
-            executed locally one at a time via `--test_strategy=exclusive`, disabling parallel
+            executed one at a time via `--test_strategy=exclusive`, disabling parallel
             execution and sharding. For parallel execution of multiple tests, use `errors` or
-            `all`).
+            `all`). With remote execution, output is streamed while a test runs only if the
+            remote executor supports live output streams.
           """)
   public abstract TestOutputFormat getTestOutput();
 
@@ -367,12 +368,13 @@ public abstract class ExecutionOptions extends OptionsBase {
       help =
           """
           Specifies the desired format of the test summary. Valid values are;
-          - `short` to list all tests that ran to completion.
-          - `short_uncached` to list tests that ran to completion, omitting cached tests.
+          - `short` to list all tests that ran to completion, omitting skipped tests.
+          - `short_uncached` to list tests that ran to completion, omitting cached and skipped
+            tests.
           - `terse` to list only failed and flaky tests.
           - `detailed` to list tests that ran to completion and their test cases.
           - `detailed_uncached` to list tests that ran to completion and their test cases,
-            omitting cached tests.
+            omitting cached and skipped tests.
           - `testcase` to print summary in test case resolution without detailed information about
             failed test cases.
           - `none` to omit the summary.
@@ -472,20 +474,6 @@ public abstract class ExecutionOptions extends OptionsBase {
   }
 
   @Option(
-      name = "cache_computed_file_digests",
-      defaultValue = "50000",
-      converter = Converters.NonNegativeIntegerConverter.class,
-      documentationCategory = OptionDocumentationCategory.BUILD_TIME_OPTIMIZATION,
-      effectTags = {OptionEffectTag.UNKNOWN},
-      help =
-          "If greater than 0, configures Bazel to cache file digests in memory based on their "
-              + "metadata instead of recomputing the digests from disk every time they are needed. "
-              + "Setting this to 0 ensures correctness because not all file changes can be noted "
-              + "from file metadata. When not 0, the number indicates the size of the cache as the "
-              + "number of file digests to be cached.")
-  public abstract int getCacheSizeForComputedFileDigests();
-
-  @Option(
       name = "experimental_enable_critical_path_profiling",
       defaultValue = "true",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
@@ -495,14 +483,6 @@ public abstract class ExecutionOptions extends OptionsBase {
               + " has a slight overhead in RAM and CPU, and may prevent Bazel from making certain"
               + " aggressive RAM optimizations in some cases.")
   public abstract boolean getEnableCriticalPathProfiling();
-
-  @Option(
-      name = "experimental_stats_summary",
-      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
-      effectTags = {OptionEffectTag.TERMINAL_OUTPUT},
-      defaultValue = "false",
-      help = "Enable a modernized summary of the build stats.")
-  public abstract boolean getStatsSummary();
 
   @Option(
       name = "execution_log_binary_file",

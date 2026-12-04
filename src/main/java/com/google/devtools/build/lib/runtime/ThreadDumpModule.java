@@ -13,14 +13,12 @@
 // limitations under the License.
 package com.google.devtools.build.lib.runtime;
 
-import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import com.google.common.eventbus.Subscribe;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Uninterruptibles;
-import com.google.devtools.build.lib.actions.ActionExecutionInactivityEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildtool.BuildResult.BuildToolLogCollection;
@@ -135,11 +133,14 @@ public final class ThreadDumpModule extends BlazeModule {
         cause);
   }
 
-  @Subscribe
-  public void onActionExecutionInactivityEvent(ActionExecutionInactivityEvent event) {
+  /**
+   * Notifies the module that action execution appears inactive since {@code lastActionCompletedAt}.
+   */
+  public void onActionExecutionInactivity(Instant lastActionCompletedAt) {
     var threadDumpTask = threadDumpTaskRef.get();
-    checkNotNull(threadDumpTask);
-    threadDumpTask.onActionExecutionInactivityEvent(event);
+    if (threadDumpTask != null) {
+      threadDumpTask.onActionExecutionInactivity(lastActionCompletedAt);
+    }
   }
 
   @Subscribe
@@ -226,24 +227,16 @@ public final class ThreadDumpModule extends BlazeModule {
       lastDumpAt = clock.now();
     }
 
-    private boolean shouldDumpForActionExecutionInactivity(ActionExecutionInactivityEvent event) {
+    void onActionExecutionInactivity(Instant lastActionCompletedAt) {
       if (threadDumpActionExecutionInactivityDuration.isZero()) {
-        return false;
+        return;
       }
-
       var now = clock.now();
-      if (now.isBefore(
-          event.lastActionCompletedAt().plus(threadDumpActionExecutionInactivityDuration))) {
-        return false;
+      if (now.isBefore(lastActionCompletedAt.plus(threadDumpActionExecutionInactivityDuration))
+          || !now.isAfter(lastDumpAt.plus(threadDumpActionExecutionInactivityDuration))) {
+        return;
       }
-
-      return now.isAfter(lastDumpAt.plus(threadDumpActionExecutionInactivityDuration));
-    }
-
-    void onActionExecutionInactivityEvent(ActionExecutionInactivityEvent event) {
-      if (shouldDumpForActionExecutionInactivity(event)) {
-        var unused = scheduledExecutor.schedule(this, 0, MILLISECONDS);
-      }
+      var unused = scheduledExecutor.schedule(this, 0, MILLISECONDS);
     }
 
     void shutdown(@Nullable BuildToolLogCollection buildToolLogCollection) {

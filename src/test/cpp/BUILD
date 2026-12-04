@@ -27,7 +27,10 @@ cc_test(
         "//src/main/cpp/util:filesystem",
         "@com_google_googletest//:gtest",
         "@com_google_googletest//:gtest_main",
-    ],
+    ] + select({
+        "//src/conditions:windows": ["@abseil-cpp//absl/strings"],
+        "//conditions:default": [],
+    }),
 )
 
 cc_test(
@@ -72,7 +75,7 @@ cc_test(
     deps = [
         "//src/main/cpp:blaze_util",
         "//src/main/cpp:option_processor",
-        "//src/main/cpp:sem_ver",
+        "//src/main/cpp:rc_file",
         "//src/main/cpp:workspace_layout",
         "//src/main/cpp/util:filesystem",
         "@com_google_googletest//:gtest",

@@ -34,15 +34,18 @@ import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.authandtls.StaticCredentials;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.ByteArrayInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringReader;
 import java.net.ConnectException;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -56,10 +59,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.After;
 import org.junit.Ignore;
@@ -864,7 +869,9 @@ public class HttpDownloaderTest {
                       Optional.of(
                           Checksum.fromString(
                               DownloadCache.KeyType.SHA256,
-                              Hashing.sha256().hashString("hello", UTF_8).toString())),
+                              Hashing.sha256()
+                                  .hashBytes(StringUnsafe.getInternalStringBytes("hello"))
+                                  .toString())),
                       eventHandler,
                       ImmutableMap.of()),
                   UTF_8))
@@ -896,7 +903,7 @@ public class HttpDownloaderTest {
 
       var e =
           assertThrows(
-              UnrecoverableHttpException.class,
+              IOException.class,
               () ->
                   httpDownloader.downloadAndRead(
                       ImmutableList.of(
@@ -910,6 +917,55 @@ public class HttpDownloaderTest {
                       eventHandler,
                       ImmutableMap.of()));
       assertThat(e).hasMessageThat().contains("Checksum was");
+      assertThat(e.getSuppressed()).hasLength(1);
+      assertThat(e.getSuppressed()[0]).isInstanceOf(UnrecoverableHttpException.class);
+    }
+  }
+
+  @Test
+  public void downloadAndRead_twoUrlsNotFound_suppressesEachFailure() throws IOException {
+    try (ServerSocket server1 = new ServerSocket(0, 1, InetAddress.getByName(null));
+        ServerSocket server2 = new ServerSocket(0, 1, InetAddress.getByName(null))) {
+      for (ServerSocket server : ImmutableList.of(server1, server2)) {
+        @SuppressWarnings("unused")
+        Future<?> possiblyIgnoredError =
+            executor.submit(() -> {
+              try (Socket socket = server.accept()) {
+                readHttpRequest(socket.getInputStream());
+                sendLines(
+                    socket,
+                    "HTTP/1.1 404 Not Found",
+                    "Date: Fri, 31 Dec 1999 23:59:59 GMT",
+                    "Connection: close",
+                    "Content-Type: text/plain",
+                    "Content-Length: 0",
+                    "",
+                    "");
+              }
+              return null;
+            });
+      }
+
+      var e =
+          assertThrows(
+              FileNotFoundException.class,
+              () ->
+                  httpDownloader.downloadAndRead(
+                      ImmutableList.of(
+                          URI.create(
+                              String.format("http://localhost:%d/foo", server1.getLocalPort())),
+                          URI.create(
+                              String.format("http://localhost:%d/foo", server2.getLocalPort()))),
+                      StaticCredentials.EMPTY,
+                      Optional.empty(),
+                      eventHandler,
+                      ImmutableMap.of()));
+      // As with download(), every per-URL failure is attached to the thrown exception, so that
+      // DownloadManager sees the same structure for both when deciding whether to retry.
+      assertThat(e.getSuppressed()).hasLength(2);
+      for (Throwable suppressed : e.getSuppressed()) {
+        assertThat(suppressed).isInstanceOf(FileNotFoundException.class);
+      }
     }
   }
 
@@ -1371,6 +1427,166 @@ public class HttpDownloaderTest {
       assertThat(server2Headers).doesNotContainKey("cookie2");
       assertThat(server2Headers).containsKey("custom-header");
       assertThat(server2Headers.get("custom-header")).containsExactly("custom-value");
+    }
+  }
+
+  @Test
+  public void download_limitAppliesPerHost() throws Exception {
+    HttpDownloader limitedDownloader = new HttpDownloader(0, Duration.ZERO, 1, .1f);
+    CountDownLatch blockedRequestReceived = new CountDownLatch(1);
+    CountDownLatch otherDownloadDone = new CountDownLatch(1);
+    try (ServerSocket blockedServer = new ServerSocket(0, 1, InetAddress.getByName(null));
+        ServerSocket otherServer = new ServerSocket(0, 1, InetAddress.getByName(null))) {
+      @SuppressWarnings("unused")
+      Future<?> possiblyIgnoredError =
+          executor.submit(() -> {
+            try (Socket socket = blockedServer.accept()) {
+              readHttpRequest(socket.getInputStream());
+              blockedRequestReceived.countDown();
+              otherDownloadDone.await();
+              sendLines(
+                  socket,
+                  "HTTP/1.1 200 OK",
+                  "Connection: close",
+                  "Content-Length: 7",
+                  "",
+                  "blocked");
+            }
+            return null;
+          });
+      @SuppressWarnings("unused")
+      Future<?> possiblyIgnoredError2 =
+          executor.submit(() -> {
+            try (Socket socket = otherServer.accept()) {
+              readHttpRequest(socket.getInputStream());
+              sendLines(
+                  socket, "HTTP/1.1 200 OK", "Connection: close", "Content-Length: 5", "", "other");
+            }
+            return null;
+          });
+
+      Path blockedDestination = fs.getPath(workingDir.newFile().getAbsolutePath());
+      FutureTask<Void> blockedDownload =
+          new FutureTask<>(() -> {
+            limitedDownloader.download(
+                ImmutableList.of(
+                    URI.create(
+                        String.format(
+                            "http://localhost:%d/blocked", blockedServer.getLocalPort()))),
+                ImmutableMap.of(),
+                StaticCredentials.EMPTY,
+                Optional.empty(),
+                "testCanonicalId",
+                blockedDestination,
+                eventHandler,
+                ImmutableMap.of(),
+                Optional.empty(),
+                "testRepo");
+            return null;
+          });
+      new Thread(blockedDownload).start();
+      blockedRequestReceived.await();
+
+      String otherHost =
+          otherServer.getInetAddress() instanceof Inet6Address ? "[::1]" : "127.0.0.1";
+      Path otherDestination = fs.getPath(workingDir.newFile().getAbsolutePath());
+      limitedDownloader.download(
+          ImmutableList.of(
+              URI.create(
+                  String.format("http://%s:%d/other", otherHost, otherServer.getLocalPort()))),
+          ImmutableMap.of(),
+          StaticCredentials.EMPTY,
+          Optional.empty(),
+          "testCanonicalId",
+          otherDestination,
+          eventHandler,
+          ImmutableMap.of(),
+          Optional.empty(),
+          "testRepo");
+      otherDownloadDone.countDown();
+      blockedDownload.get();
+
+      assertThat(new String(FileSystemUtils.readContent(otherDestination), UTF_8))
+          .isEqualTo("other");
+      assertThat(new String(FileSystemUtils.readContent(blockedDestination), UTF_8))
+          .isEqualTo("blocked");
+    }
+  }
+
+  private ServerSocket startSingleResponseServer(byte[] body) throws IOException {
+    ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName(null));
+    @SuppressWarnings("unused")
+    Future<?> possiblyIgnoredError =
+        executor.submit(() -> {
+          try (Socket socket = server.accept()) {
+            readHttpRequest(socket.getInputStream());
+            sendLines(
+                socket,
+                "HTTP/1.1 200 OK",
+                "Connection: close",
+                "Content-Length: " + body.length,
+                "",
+                new String(body, UTF_8));
+          }
+          return null;
+        });
+    return server;
+  }
+
+  private void httpDownload(int port, Path destination, Optional<Checksum> checksum)
+      throws IOException, InterruptedException {
+    httpDownloader.download(
+        ImmutableList.of(URI.create(String.format("http://localhost:%d/payload", port))),
+        ImmutableMap.of(),
+        StaticCredentials.EMPTY,
+        checksum,
+        "testCanonicalId",
+        destination,
+        eventHandler,
+        ImmutableMap.of(),
+        Optional.empty(),
+        "testRepo");
+  }
+
+  @Test
+  public void downloadChecksumMismatch_largePayload_leavesDestinationUntouched()
+      throws IOException, InterruptedException, Checksum.InvalidChecksumException {
+    byte[] payload = "a".repeat(HttpStream.PRECHECK_BYTES + 1024).getBytes(UTF_8);
+    Checksum wrongChecksum =
+        Checksum.fromString(
+            DownloadCache.KeyType.SHA256,
+            "0000000000000000000000000000000000000000000000000000000000000000");
+
+    try (ServerSocket server = startSingleResponseServer(payload)) {
+      Path dir = fs.getPath(workingDir.newFolder().getAbsolutePath());
+      Path destination = dir.getChild("out.txt");
+      FileSystemUtils.writeContent(destination, UTF_8, "original");
+
+      IOException thrown =
+          assertThrows(
+              IOException.class,
+              () -> httpDownload(server.getLocalPort(), destination, Optional.of(wrongChecksum)));
+      assertThat(thrown).hasMessageThat().contains("Checksum was");
+      assertThat(new String(FileSystemUtils.readContent(destination), UTF_8)).isEqualTo("original");
+      assertThat(dir.getDirectoryEntries()).containsExactly(destination);
+    }
+  }
+
+  @Test
+  public void downloadToSymlink_replacesSymlinkWithoutModifyingTarget()
+      throws IOException, InterruptedException {
+    try (ServerSocket server = startSingleResponseServer("newbody".getBytes(UTF_8))) {
+      Path outsideFile = fs.getPath(workingDir.newFile().getAbsolutePath());
+      FileSystemUtils.writeContent(outsideFile, UTF_8, "protected");
+      Path destination = fs.getPath(workingDir.newFolder().getAbsolutePath()).getChild("link");
+      destination.createSymbolicLink(outsideFile);
+
+      httpDownload(server.getLocalPort(), destination, Optional.empty());
+
+      assertThat(destination.isSymbolicLink()).isFalse();
+      assertThat(new String(FileSystemUtils.readContent(destination), UTF_8)).isEqualTo("newbody");
+      assertThat(new String(FileSystemUtils.readContent(outsideFile), UTF_8))
+          .isEqualTo("protected");
     }
   }
 

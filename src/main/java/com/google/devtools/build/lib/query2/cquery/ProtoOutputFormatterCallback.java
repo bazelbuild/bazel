@@ -15,7 +15,9 @@ package com.google.devtools.build.lib.query2.cquery;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
+import com.google.common.base.Verify;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Ordering;
@@ -35,6 +37,7 @@ import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.Attribute;
 import com.google.devtools.build.lib.packages.AttributeFormatter;
 import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper;
+import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper.ValidationException;
 import com.google.devtools.build.lib.packages.LabelPrinter;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
@@ -54,6 +57,8 @@ import com.google.protobuf.TextFormat;
 import com.google.protobuf.util.JsonFormat;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -127,8 +132,8 @@ class ProtoOutputFormatterCallback extends CqueryThreadsafeCallback {
         for (Map.Entry<String, String> option : fragmentOptionsForOutput.getOptions().entrySet()) {
           AnalysisProtosV2.Option optionProto =
               AnalysisProtosV2.Option.newBuilder()
-                  .setName(option.getKey())
-                  .setValue(option.getValue())
+                  .setName(internalToUnicode(option.getKey()))
+                  .setValue(internalToUnicode(option.getValue()))
                   .build();
           fragmentOptions.addOptions(optionProto);
         }
@@ -252,8 +257,10 @@ class ProtoOutputFormatterCallback extends CqueryThreadsafeCallback {
       case DELIMITED_BINARY -> message.writeDelimitedTo(outputStream);
       case TEXT -> TextFormat.printer().print(message, printStream);
       case JSON -> {
-        jsonPrinter.appendTo(message, printStream);
-        printStream.append('\n');
+        Writer writer = new OutputStreamWriter(outputStream, UTF_8);
+        jsonPrinter.appendTo(message, writer);
+        writer.append('\n');
+        writer.flush();
       }
     }
   }
@@ -279,7 +286,9 @@ class ProtoOutputFormatterCallback extends CqueryThreadsafeCallback {
       Target target = accessor.getTarget(keyedConfiguredTarget);
       Build.Target.Builder targetBuilder =
           formatter.toTargetProtoBuffer(target, labelPrinter).toBuilder();
-      if (target instanceof Rule && !Transitions.NONE.equals(options.getTransitions())) {
+      if (target instanceof Rule
+          && (options.getProtoIncludeConfigurations()
+              || !options.getTransitions().equals(Transitions.NONE))) {
         // To set configured_rule_input dependencies, use ConfiguredTargetAccessor.getPrerequisites.
         // Note that both that and CqueryTransitionResolver can get a target's direct deps. We use
         // the former because it implements cquery's "canonical" view of the dependency graph, which
@@ -295,10 +304,11 @@ class ProtoOutputFormatterCallback extends CqueryThreadsafeCallback {
               Build.ConfiguredRuleInput.newBuilder()
                   .setLabel(internalToUnicode(labelPrinter.toString(dep.getOriginalLabel())));
           if (dep.getConfigurationChecksum() != null) {
-            configuredRuleInput
-                .setConfigurationChecksum(dep.getConfigurationChecksum())
-                .setConfigurationId(
-                    configurationCache.getId(dep.getConfigurationKey().getOptions()));
+            configuredRuleInput.setConfigurationChecksum(dep.getConfigurationChecksum());
+            if (options.getProtoIncludeConfigurations()) {
+              configuredRuleInput.setConfigurationId(
+                  configurationCache.getId(dep.getConfigurationKey().getOptions()));
+            }
           }
           targetBuilder.getRuleBuilder().addConfiguredRuleInput(configuredRuleInput);
         }
@@ -359,11 +369,28 @@ class ProtoOutputFormatterCallback extends CqueryThreadsafeCallback {
               configConditions,
               currentTarget.getConfigurationKey().getOptionsChecksum(),
               /* alwaysSucceed= */ false);
+      boolean incompatible = isIncompatible(currentTarget);
       for (Attribute attr : sortAttributes(rule.getAttributes())) {
         if (!shouldIncludeAttribute(rule, attr)) {
           continue;
         }
-        Object attributeValue = attributeMapper.get(attr.getName(), attr.getType());
+        Object attributeValue;
+        if (incompatible) {
+          try {
+            attributeValue = attributeMapper.getAndValidate(attr.getName(), attr.getType());
+          } catch (ValidationException e) {
+            // Only a select() fails validation. Output it as written, without a resolved value.
+            attributeValue =
+                Verify.verifyNotNull(
+                    attributeMapper.getSelectorList(attr.getName(), attr.getType()),
+                    "%s: %s",
+                    attr.getName(),
+                    e.getMessage());
+          }
+        } else {
+          // Analysis validated every select() of a compatible target.
+          attributeValue = attributeMapper.get(attr.getName(), attr.getType());
+        }
         Build.Attribute serializedAttribute =
             AttributeFormatter.getAttributeProto(
                 attr,

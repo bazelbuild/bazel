@@ -46,7 +46,6 @@ import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.SocketException;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -385,8 +384,7 @@ public class DownloadManager {
     // HttpConnector already retries connection attempts. Retrying a final ConnectException here
     // repeats its entire backoff sequence.
     return e instanceof ContentLengthMismatchException
-        || (e instanceof SocketException && !(e instanceof ConnectException))
-        || e instanceof UnknownHostException;
+        || (e instanceof SocketException && !(e instanceof ConnectException));
   }
 
   /**

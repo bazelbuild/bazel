@@ -63,6 +63,7 @@ import com.google.devtools.build.lib.actions.extra.ExtraActionInfo;
 import com.google.devtools.build.lib.actions.extra.SpawnInfo;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.CoreOptions.OutputPathsMode;
+import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.starlark.Args;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -78,15 +79,12 @@ import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import com.google.devtools.build.lib.starlarkbuildapi.CommandLineArgsApi;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
-import com.google.devtools.build.lib.util.OnDemandString;
 import com.google.devtools.build.lib.util.ShellEscaper;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.google.errorprone.annotations.CompileTimeConstant;
 import com.google.errorprone.annotations.ForOverride;
-import com.google.errorprone.annotations.FormatMethod;
-import com.google.errorprone.annotations.FormatString;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -219,12 +217,7 @@ public class SpawnAction extends AbstractAction implements CommandAction {
 
   @Override
   public List<String> getArguments() throws CommandLineExpansionException, InterruptedException {
-    return commandLines.allArguments(
-        PathMappers.create(
-            this,
-            getOutputPathsMode(),
-            this instanceof StarlarkAction,
-            /* inputMetadataProvider= */ null));
+    return commandLines.allArguments(getPathMapper(/* inputMetadataProvider= */ null));
   }
 
   @Override
@@ -378,12 +371,7 @@ public class SpawnAction extends AbstractAction implements CommandAction {
       Map<String, String> clientEnv,
       boolean reportOutputs)
       throws CommandLineExpansionException, InterruptedException {
-    PathMapper pathMapper =
-        PathMappers.create(
-            this,
-            getOutputPathsMode(),
-            this instanceof StarlarkAction,
-            actionExecutionContext.getInputMetadataProvider());
+    PathMapper pathMapper = getPathMapper(actionExecutionContext.getInputMetadataProvider());
     ExpandedCommandLines expandedCommandLines =
         commandLines.expand(
             actionExecutionContext.getInputMetadataProvider(),
@@ -399,6 +387,18 @@ public class SpawnAction extends AbstractAction implements CommandAction {
         expandedCommandLines.getParamFiles(),
         reportOutputs,
         pathMapper);
+  }
+
+  /**
+   * Returns the {@link PathMapper} to use for this action's command line and spawn execution.
+   *
+   * @param inputMetadataProvider metadata provider used during execution, or {@code null} when
+   *     expanding arguments outside execution (such as {@link #getArguments()}).
+   */
+  @ForOverride
+  protected PathMapper getPathMapper(@Nullable InputMetadataProvider inputMetadataProvider) {
+    return PathMappers.create(
+        this, getOutputPathsMode(), this instanceof StarlarkAction, inputMetadataProvider);
   }
 
   @ForOverride
@@ -625,33 +625,30 @@ public class SpawnAction extends AbstractAction implements CommandAction {
 
   public static ActionEnvironment createActionEnvironment(
       BuildConfigurationValue configuration,
+      @Nullable PlatformInfo executionPlatform,
       boolean useDefaultShellEnvironment,
       ImmutableMap<String, String> environment) {
     ActionEnvironment env;
+    ActionEnvironment defaultEnv = configuration.getActionEnvironment(executionPlatform);
     if (useDefaultShellEnvironment && !environment.isEmpty()) {
       // Inherited variables override fixed variables in ActionEnvironment. Since we want the
       // fixed part of the action-provided environment to override the inherited part of the
       // user-provided environment, we have to explicitly filter the inherited part.
       var userFilteredInheritedEnv =
-          Sets.difference(
-                  configuration.getActionEnvironment().getInheritedEnv(), environment.keySet())
-              .immutableCopy();
+          Sets.difference(defaultEnv.getInheritedEnv(), environment.keySet()).immutableCopy();
       // Do not create a new ActionEnvironment in the common case where no vars have been filtered
       // out.
-      if (userFilteredInheritedEnv.size()
-          == configuration.getActionEnvironment().getInheritedEnv().size()) {
-        env = configuration.getActionEnvironment();
+      if (userFilteredInheritedEnv.size() == defaultEnv.getInheritedEnv().size()) {
+        env = defaultEnv;
       } else {
         env =
             ActionEnvironment.create(
-                configuration.getActionEnvironment().getFixedEnv(),
-                userFilteredInheritedEnv,
-                configuration.getActionEnvironment().getUnsetEnv());
+                defaultEnv.getFixedEnv(), userFilteredInheritedEnv, defaultEnv.getUnsetEnv());
       }
       env = env.withAdditionalFixedVariables(environment);
     } else if (useDefaultShellEnvironment) {
       // This produces the same result as the previous case, but without the overhead.
-      env = configuration.getActionEnvironment();
+      env = defaultEnv;
     } else {
       env = ActionEnvironment.create(environment);
     }
@@ -731,7 +728,8 @@ public class SpawnAction extends AbstractAction implements CommandAction {
       }
       CommandLines commandLines = result.build();
       ActionEnvironment env =
-          createActionEnvironment(configuration, useDefaultShellEnvironment, environment);
+          createActionEnvironment(
+              configuration, owner.getExecutionPlatform(), useDefaultShellEnvironment, environment);
       return buildSpawnAction(owner, commandLines, configuration, env);
     }
 
@@ -1160,83 +1158,6 @@ public class SpawnAction extends AbstractAction implements CommandAction {
      */
     @CanIgnoreReturnValue
     public Builder setProgressMessage(@CompileTimeConstant String progressMessage) {
-      this.progressMessage = progressMessage;
-      return this;
-    }
-
-    /**
-     * Sets the progress message. The string is lazily evaluated.
-     *
-     * @param progressMessage The message to display
-     * @param subject Passed to {@link String#format}
-     * @deprecated Use {@link #setProgressMessage(String)} with provided patterns.
-     */
-    @FormatMethod
-    @Deprecated
-    @CanIgnoreReturnValue
-    public Builder setProgressMessage(@FormatString String progressMessage, Object subject) {
-      return setProgressMessage(
-          new OnDemandString() {
-            @Override
-            public String toString() {
-              return String.format(progressMessage, subject);
-            }
-          });
-    }
-
-    /**
-     * Sets the progress message. The string is lazily evaluated.
-     *
-     * @param progressMessage The message to display
-     * @param subject0 Passed to {@link String#format}
-     * @param subject1 Passed to {@link String#format}
-     * @deprecated Use {@link #setProgressMessage(String)} with provided patterns.
-     */
-    @FormatMethod
-    @Deprecated
-    @CanIgnoreReturnValue
-    public Builder setProgressMessage(
-        @FormatString String progressMessage, Object subject0, Object subject1) {
-      return setProgressMessage(
-          new OnDemandString() {
-            @Override
-            public String toString() {
-              return String.format(progressMessage, subject0, subject1);
-            }
-          });
-    }
-
-    /**
-     * Sets the progress message. The string is lazily evaluated.
-     *
-     * @param progressMessage The message to display
-     * @param subject0 Passed to {@link String#format}
-     * @param subject1 Passed to {@link String#format}
-     * @param subject2 Passed to {@link String#format}
-     * @deprecated Use {@link #setProgressMessage(String)} with provided patterns.
-     */
-    @FormatMethod
-    @Deprecated
-    @CanIgnoreReturnValue
-    public Builder setProgressMessage(
-        @FormatString String progressMessage, Object subject0, Object subject1, Object subject2) {
-      return setProgressMessage(
-          new OnDemandString() {
-            @Override
-            public String toString() {
-              return String.format(progressMessage, subject0, subject1, subject2);
-            }
-          });
-    }
-
-    /**
-     * Sets a lazily computed progress message.
-     *
-     * <p>When possible, prefer use of one of the overloads that use {@link String#format}. If you
-     * do use this overload, take care not to capture anything expensive.
-     */
-    @CanIgnoreReturnValue
-    private Builder setProgressMessage(OnDemandString progressMessage) {
       this.progressMessage = progressMessage;
       return this;
     }

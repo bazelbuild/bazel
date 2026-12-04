@@ -36,6 +36,7 @@ import com.google.devtools.build.lib.analysis.test.InstrumentedFilesInfo;
 import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.analysis.util.DummyTestFragment;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.packages.util.Crosstool.CcToolchainConfig;
@@ -334,7 +335,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             FileType.filter(getFilesToBuild(hello).toList(), CppFileTypes.SHARED_LIBRARY));
     SpawnAction action = (SpawnAction) getGeneratingAction(sharedObject);
     for (String option : action.getArguments()) {
-      assertThat(option).doesNotContain("-Wl,-soname");
+      assertThat(option).doesNotContain("-soname");
     }
 
     // With interface shared libraries.
@@ -346,7 +347,14 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             .iterator()
             .next();
     action = (SpawnAction) getGeneratingAction(sharedObject);
-    assertThat(action.getArguments()).contains("-Wl,-soname=libhello_Slibhello.so");
+    if (analysisMock.isThisBazel()) {
+      // Bazel's MODULE.bazel pins rules_cc 0.2.25, which passes a single -Wl,-soname= flag.
+      assertThat(action.getArguments()).contains("-Wl,-soname=libhello_Slibhello.so");
+    } else {
+      assertThat(action.getArguments())
+          .containsAtLeast("-Xlinker", "-soname=libhello_Slibhello.so")
+          .inOrder();
+    }
   }
 
   @Test
@@ -2411,7 +2419,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             "-Xlinker",
             "-rpath",
             "-Xlinker",
-            "$ORIGIN/main.runfiles/" + ruleClassProvider.getRunfilesPrefix() + "/_solib_k8/")
+            "$ORIGIN/main.runfiles/" + LabelConstants.MAIN_REPO_DIR_NAME + "/_solib_k8/")
         .inOrder();
     assertThat(linkArgv)
         .contains("-L" + TestConstants.PRODUCT_NAME + "-out/k8-fastbuild/bin/_solib_k8");
@@ -2489,7 +2497,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             "-Xlinker",
             "-rpath",
             "-Xlinker",
-            "$ORIGIN/main.runfiles/" + ruleClassProvider.getRunfilesPrefix() + "/_solib_k8/")
+            "$ORIGIN/main.runfiles/" + LabelConstants.MAIN_REPO_DIR_NAME + "/_solib_k8/")
         .inOrder();
     assertThat(Joiner.on(" ").join(linkArgv))
         .contains("-Xlinker -rpath -Xlinker $ORIGIN/../../../k8-fastbuild-ST-");

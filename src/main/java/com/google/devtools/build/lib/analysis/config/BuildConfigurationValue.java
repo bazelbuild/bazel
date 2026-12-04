@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.analysis.config;
 
+import static com.google.devtools.build.lib.analysis.constraints.ConstraintConstants.getOsFromConstraintsOrHost;
+
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import com.google.common.cache.CacheBuilder;
@@ -30,6 +32,8 @@ import com.google.devtools.build.lib.actions.BuildConfigurationEvent;
 import com.google.devtools.build.lib.actions.CommandLineLimits;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions.IncludeConfigFragmentsEnum;
+import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent;
@@ -95,14 +99,15 @@ public class BuildConfigurationValue
 
   /** Global state necessary to build a BuildConfiguration. */
   public interface GlobalStateProvider {
-    /** Computes the default shell environment for actions from the command line options. */
-    ActionEnvironment getActionEnvironment(BuildOptions options);
+    /**
+     * Computes the default shell environment for actions that execute on {@code executionOs} from
+     * the command line options.
+     */
+    ActionEnvironment getActionEnvironment(BuildOptions options, OS executionOs);
 
     FragmentRegistry getFragmentRegistry();
 
     ImmutableSet<String> getReservedActionMnemonics();
-
-    String getRunfilesPrefix();
   }
 
   private final OutputDirectories outputDirectories;
@@ -110,7 +115,6 @@ public class BuildConfigurationValue
   private final ImmutableSortedMap<Class<? extends Fragment>, Fragment> fragments;
 
   private final ImmutableMap<String, Class<? extends Fragment>> starlarkVisibleFragments;
-  private final String workspaceName;
   private final ImmutableSet<String> reservedActionMnemonics;
   private final CommandLineLimits commandLineLimits;
 
@@ -120,7 +124,12 @@ public class BuildConfigurationValue
    */
   private final ImmutableMap<String, String> globalMakeEnv;
 
+  /** The default action environment for each execution OS. */
+  private final ImmutableMap<OS, ActionEnvironment> actionEnvironments;
+
+  /** The default action environment for actions that execute on the host OS. */
   private final ActionEnvironment actionEnv;
+
   private final ActionEnvironment testEnv;
 
   private final BuildOptions buildOptions;
@@ -177,6 +186,17 @@ public class BuildConfigurationValue
                     coreOptions.getCpu(),
                     Joiner.on(", ").join(coreOptions.getAllowedCpuValues()))));
       }
+    }
+    if (coreOptions.getTrimConfiguredTargets()
+        && coreOptions.getIncludeRequiredConfigFragmentsProvider()
+            != IncludeConfigFragmentsEnum.TRANSITIVE
+        && coreOptions.getIncludeRequiredConfigFragmentsProvider()
+            != IncludeConfigFragmentsEnum.TRANSITIVE_STARLARK_ONLY) {
+      reporter.handle(
+          Event.error(
+              "--trim_configured_targets requires"
+                  + " --include_config_fragments_provider=transitive or"
+                  + " --include_config_fragments_provider=transitive_starlark_only"));
     }
 
     for (Fragment fragment : fragments.values()) {
@@ -246,11 +266,10 @@ public class BuildConfigurationValue
         mnemonic.dependsOnBaseline(),
         platformCpu,
         starlarkFlagDetails,
-        globalProvider.getRunfilesPrefix(),
         directories,
         fragments,
         globalProvider.getReservedActionMnemonics(),
-        globalProvider.getActionEnvironment(buildOptions));
+        computeActionEnvironments(buildOptions, globalProvider));
   }
 
   // TODO(blaze-configurability-team): Ideally tests use the above create; however,
@@ -280,11 +299,19 @@ public class BuildConfigurationValue
         /* mnemonicDependsOnBaseline= */ false,
         "",
         StarlarkBuildSettingsDetailsValue.EMPTY,
-        globalProvider.getRunfilesPrefix(),
         directories,
         fragments,
         globalProvider.getReservedActionMnemonics(),
-        globalProvider.getActionEnvironment(buildOptions));
+        computeActionEnvironments(buildOptions, globalProvider));
+  }
+
+  private static ImmutableMap<OS, ActionEnvironment> computeActionEnvironments(
+      BuildOptions buildOptions, GlobalStateProvider globalProvider) {
+    ImmutableMap.Builder<OS, ActionEnvironment> result = ImmutableMap.builder();
+    for (OS os : OS.values()) {
+      result.put(os, globalProvider.getActionEnvironment(buildOptions, os));
+    }
+    return result.buildOrThrow();
   }
 
   private static ImmutableSortedMap<Class<? extends Fragment>, Fragment> getConfigurationFragments(
@@ -309,11 +336,10 @@ public class BuildConfigurationValue
       String platformCpu,
       StarlarkBuildSettingsDetailsValue starlarkFlagDetails,
       // Arguments below this are either server-global and constant or completely dependent values.
-      String workspaceName,
       BlazeDirectories directories,
       ImmutableMap<Class<? extends Fragment>, Fragment> fragments,
       ImmutableSet<String> reservedActionMnemonics,
-      ActionEnvironment actionEnvironment) {
+      ImmutableMap<OS, ActionEnvironment> actionEnvironments) {
     this.fragments =
         fragmentsInterner.intern(
             ImmutableSortedMap.copyOf(fragments, FragmentClassSet.LEXICAL_FRAGMENT_SORTER));
@@ -325,8 +351,7 @@ public class BuildConfigurationValue
     this.options = buildOptions.get(CoreOptions.class);
     this.outputDirectories =
         new OutputDirectories(
-            directories, options, buildOptions.get(PlatformOptions.class), mnemonic, workspaceName);
-    this.workspaceName = workspaceName;
+            directories, options, buildOptions.get(PlatformOptions.class), mnemonic);
 
     // We can't use an ImmutableMap.Builder here; we need the ability to add entries with keys that
     // are already in the map so that the same define can be specified on the command line twice,
@@ -334,7 +359,8 @@ public class BuildConfigurationValue
     commandLineBuildVariables =
         ImmutableMap.copyOf(options.getNormalizedCommandLineBuildVariables());
 
-    this.actionEnv = actionEnvironment;
+    this.actionEnvironments = actionEnvironments;
+    this.actionEnv = actionEnvironments.get(OS.getCurrent());
     this.testEnv = setupTestEnvironment();
     this.buildOptionDetails =
         BuildOptionDetails.forOptions(
@@ -371,7 +397,6 @@ public class BuildConfigurationValue
     // Only considering arguments that are non-dependent and non-server-global, plus the Starlark
     // flag details. hashCode skips the latter since hashing them is expensive.
     return this.buildOptions.equals(otherVal.buildOptions)
-        && this.workspaceName.equals(otherVal.workspaceName)
         && this.mnemonic.equals(otherVal.mnemonic)
         && Objects.equals(this.platformCpu, otherVal.platformCpu)
         && this.starlarkFlagDetails.equals(otherVal.starlarkFlagDetails);
@@ -384,7 +409,7 @@ public class BuildConfigurationValue
 
   @Override
   public int hashCode() {
-    return Objects.hash(buildOptions, workspaceName, mnemonic, platformCpu);
+    return Objects.hash(buildOptions, mnemonic, platformCpu);
   }
 
   private ImmutableMap<String, Class<? extends Fragment>> buildIndexOfStarlarkVisibleFragments() {
@@ -509,10 +534,6 @@ public class BuildConfigurationValue
     return outputDirectories.getHostPathSeparator();
   }
 
-  public String getWorkspaceName() {
-    return workspaceName;
-  }
-
   @Override
   public String getMnemonic() {
     return outputDirectories.getMnemonic();
@@ -558,8 +579,23 @@ public class BuildConfigurationValue
     out.printf("  %s\n", this.options);
   }
 
-  public ActionEnvironment getActionEnvironment() {
+  /**
+   * Returns the default environment for actions that execute on the host OS.
+   *
+   * <p>Prefer {@link #getActionEnvironment(PlatformInfo)} when the action's execution platform is
+   * known.
+   */
+  public ActionEnvironment getHostActionEnvironment() {
     return actionEnv;
+  }
+
+  /**
+   * Returns the default environment for actions that execute on {@code executionPlatform}.
+   *
+   * <p>Falls back to the host OS's environment if the platform is null or has no OS constraint.
+   */
+  public ActionEnvironment getActionEnvironment(@Nullable PlatformInfo executionPlatform) {
+    return actionEnvironments.get(getOsFromConstraintsOrHost(executionPlatform));
   }
 
   /**

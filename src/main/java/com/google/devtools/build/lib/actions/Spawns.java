@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.actions;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 import com.google.common.base.CharMatcher;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -26,6 +28,12 @@ import javax.annotation.Nullable;
 
 /** Helper methods relating to implementations of {@link Spawn}. */
 public final class Spawns {
+  private static final CharMatcher WORKER_KEY_MNEMONIC_MATCHER =
+      CharMatcher.inRange('a', 'z')
+          .or(CharMatcher.inRange('A', 'Z'))
+          .or(CharMatcher.inRange('0', '9'))
+          .or(CharMatcher.anyOf("-_"));
+
   private Spawns() {}
 
   /** Returns {@code true} if the result of {@code spawn} may be cached. */
@@ -164,21 +172,20 @@ public final class Spawns {
     }
   }
 
+  /** Validates that {@code mnemonic} is a valid {@code worker-key-mnemonic}. */
+  public static void validateWorkerKeyMnemonic(String mnemonic) {
+    checkArgument(
+        !mnemonic.isEmpty() && WORKER_KEY_MNEMONIC_MATCHER.matchesAllOf(mnemonic),
+        "worker-key-mnemonic must only contain letters, digits, underscores, and/or hyphens,"
+            + " and have non-zero length, was: \"%s\"",
+        mnemonic);
+  }
+
   /** Returns the mnemonic that should be used in the worker's key. */
   public static String getWorkerKeyMnemonic(Spawn spawn) {
     String customValue = spawn.getExecutionInfo().get(ExecutionRequirements.WORKER_KEY_MNEMONIC);
     String mnemonic = customValue != null ? customValue : spawn.getMnemonic();
-    if (!CharMatcher.inRange('a', 'z')
-        .or(CharMatcher.inRange('A', 'Z'))
-        .or(CharMatcher.inRange('0', '9'))
-        .or(CharMatcher.anyOf("-_"))
-        .matchesAllOf(mnemonic)) {
-      throw new IllegalArgumentException(
-          String.format(
-              "worker-key-mnemonic must only contain letters, digits, underscores, and/or hyphens,"
-                  + " was: \"%s\"",
-              mnemonic));
-    }
+    validateWorkerKeyMnemonic(mnemonic);
     return mnemonic;
   }
 

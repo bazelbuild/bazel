@@ -13,25 +13,38 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
-import com.google.devtools.build.lib.skybridge.SkybridgeInterface;
+import static com.google.common.base.Preconditions.checkArgument;
+import static java.util.Objects.requireNonNull;
+
+import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
+import com.google.protobuf.ByteString;
 import javax.annotation.Nullable;
 
-/** The result of a remote analysis cache lookup. */
-@SuppressWarnings("ArrayRecordComponent") // To keep the SkybridgeInterface simple.
-@SkybridgeInterface
-public interface LookupResult {
-  /** The serialized SkyValue, or empty if the lookup missed. */
-  byte[] value();
+/**
+ * The result of a remote analysis cache lookup.
+ *
+ * @param value The serialized SkyValue, or null if the lookup missed.
+ * @param invalidationFingerprint The invalidation fingerprint of the node, or null if missing.
+ * @param missReason The reason for a cache miss, or {@link MissReason#MISS_REASON_UNSPECIFIED} on
+ *     hit.
+ */
+public record LookupResult(
+    @Nullable ByteString value,
+    @Nullable ByteString invalidationFingerprint,
+    MissReason missReason) {
+  public LookupResult {
+    checkArgument(value == null || !value.isEmpty(), "value must be null or non-empty");
+    checkArgument(
+        invalidationFingerprint == null || !invalidationFingerprint.isEmpty(),
+        "invalidationFingerprint must be null or non-empty");
+    requireNonNull(missReason);
+  }
 
-  /** The invalidation fingerprint of the node, or null if missing. */
-  @Nullable
-  byte[] invalidationFingerprint();
+  public LookupResult(ByteString value) {
+    this(value, null, MissReason.MISS_REASON_UNSPECIFIED);
+  }
 
-  /**
-   * Corresponds to com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason.
-   * We use an int instead of the proto to keep the SkybridgeInterface simple. Since older LCs may
-   * not know about the new enum values, consumers must check for possible version skews and map the
-   * value to MISS_REASON_UNSPECIFIED.
-   */
-  int missReason();
+  public LookupResult(@Nullable ByteString value, MissReason missReason) {
+    this(value, null, missReason);
+  }
 }

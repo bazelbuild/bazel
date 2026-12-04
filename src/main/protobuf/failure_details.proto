@@ -154,6 +154,8 @@ message FailureDetail {
     JniLinking jni_linking = 190;
   }
 
+  reserved 178;  // Deleted GoogleLicenseChecking
+
   reserved 102; // For internal use
   reserved 105; // For internal use
   reserved 109; // For internal use
@@ -169,7 +171,6 @@ message FailureDetail {
   reserved 165; // For internal use
   reserved 170 to 171; // For internal use
   reserved 176; // For internal use
-  reserved 178; // For internal use
   reserved 180; // For internal use
   reserved 187; // For internal use
   reserved 188; // For internal use
@@ -1309,6 +1310,9 @@ message Analysis {
     ANALYSIS_CACHE_DISCARDED = 21 [(metadata) = { exit_code: 1 }];
     INVALID_RUNFILES_TREE = 22 [(metadata) = { exit_code: 1 }];
     UNKNOWN_OUTPUT_GROUP = 23 [(metadata) = { exit_code: 1 }];
+    // A top-level target exceeds a limit on its transitive analysis nodes or
+    // actions.
+    ANALYSIS_LIMIT_EXCEEDED = 24 [(metadata) = { exit_code: 1 }];
   }
 
   Code code = 1;

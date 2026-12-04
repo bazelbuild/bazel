@@ -33,6 +33,7 @@ filegroup(
         "//third_party/java/auth_kit:srcs",
         "//third_party/java/auto:srcs",
         "//third_party/java/auto_value_gson:srcs",
+        "//third_party/java/bytebuddy:srcs",
         "//third_party/java/caffeine:srcs",
         "//third_party/java/checker_framework_annotations:srcs",
         "//third_party/java/commonmark:srcs",
@@ -50,13 +51,11 @@ filegroup(
         "//third_party/java/java_diff_utils:srcs",
         "//third_party/java/javapoet:srcs",
         "//third_party/java/jcommander:srcs",
-        "//third_party/java/jimfs:srcs",
         "//third_party/java/jmh:srcs",
         "//third_party/java/jol:srcs",
         "//third_party/java/jspecify_annotations:srcs",
         "//third_party/java/jsr250_annotations:srcs",
         "//third_party/java/jsr305_annotations:srcs",
-        "//third_party/java/jsr330_inject:srcs",
         "//third_party/java/junit:srcs",
         "//third_party/java/mockito:srcs",
         "//third_party/java/netty4:srcs",
@@ -65,7 +64,6 @@ filegroup(
         "//third_party/java/protobuf/util:srcs",
         "//third_party/java/roaringbitmap:srcs",
         "//third_party/java/rxjava3:srcs",
-        "//third_party/java/snakeyaml:srcs",
         "//third_party/java/testparameterinjector:srcs",
         "//third_party/java/truth:srcs",
         "//third_party/java/truth/extensions:srcs",
@@ -108,19 +106,6 @@ alias(
 alias(
     name = "apache_velocity",
     actual = "@maven//:org_apache_velocity_velocity",
-)
-
-java_library(
-    name = "api_client",
-    exports = [
-        "@maven//:com_google_api_client_google_api_client",
-        "@maven//:com_google_api_client_google_api_client_gson",
-        "@maven//:com_google_http_client_google_http_client",
-        "@maven//:com_google_http_client_google_http_client_gson",
-    ],
-    runtime_deps = [
-        ":gson",
-    ],
 )
 
 exports_files(
@@ -175,8 +160,9 @@ java_library(
         "@maven//:com_google_auth_google_auth_library_oauth2_http",
     ],
     runtime_deps = [
-        ":api_client",
         ":guava",
+        "@maven//:com_google_http_client_google_http_client",
+        "@maven//:com_google_http_client_google_http_client_gson",
     ],
 )
 
@@ -416,11 +402,6 @@ distrib_jar_filegroup(
     enable_distributions = ["debian"],
 )
 
-alias(
-    name = "pcollections",
-    actual = "@maven//:org_pcollections_pcollections",
-)
-
 # For bootstrapping JavaBuilder
 filegroup(
     name = "bootstrap_guava_and_error_prone-jars",
@@ -495,11 +476,6 @@ distrib_jar_filegroup(
     enable_distributions = ["debian"],
 )
 
-alias(
-    name = "javax_activation",
-    actual = "@maven//:javax_activation_javax_activation_api",
-)
-
 # javax.annotation.Generated is not included in the default root modules in 9,
 # see: http://openjdk.java.net/jeps/320.
 java_library(
@@ -529,11 +505,6 @@ distrib_jar_filegroup(
     name = "jsr305-jars",
     srcs = ["@maven//:com_google_code_findbugs_jsr305_file"],
     enable_distributions = ["debian"],
-)
-
-alias(
-    name = "jsr330_inject",
-    actual = "@maven//:javax_inject_javax_inject",
 )
 
 distrib_java_import(
@@ -578,6 +549,12 @@ alias(
 # Testing
 
 alias(
+    name = "bytebuddy",
+    testonly = 1,
+    actual = "@maven//:net_bytebuddy_byte_buddy",
+)
+
+alias(
     name = "compile_testing",
     testonly = 1,
     actual = "@maven//:com_google_testing_compile_compile_testing",
@@ -596,12 +573,6 @@ java_library(
         "@maven//:junit_junit",
         "@maven//:org_hamcrest_hamcrest_core",
     ],
-)
-
-alias(
-    name = "jimfs",
-    testonly = 1,
-    actual = "@maven//:com_google_jimfs_jimfs",
 )
 
 alias(
@@ -624,7 +595,6 @@ java_library(
     name = "truth",
     testonly = 1,
     exports = [
-        "@maven//:com_google_truth_extensions_truth_java8_extension",
         "@maven//:com_google_truth_extensions_truth_proto_extension",
         "@maven//:com_google_truth_truth",
     ],

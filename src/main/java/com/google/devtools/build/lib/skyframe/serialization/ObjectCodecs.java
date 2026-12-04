@@ -17,7 +17,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ClassToInstanceMap;
 import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.Maps;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
@@ -81,9 +80,9 @@ public class ObjectCodecs {
 
   @VisibleForTesting // private
   public SharedValueSerializationContext getSharedValueSerializationContextForTesting(
-      CompressionService compressionService, FingerprintValueService fingerprintValueService) {
+      FingerprintValueService fingerprintValueService) {
     return SharedValueSerializationContext.createForTesting(
-        getCodecRegistry(), getDependencies(), compressionService, fingerprintValueService);
+        getCodecRegistry(), getDependencies(), fingerprintValueService);
   }
 
   @VisibleForTesting // private
@@ -113,9 +112,9 @@ public class ObjectCodecs {
 
   @VisibleForTesting // private
   public SharedValueDeserializationContext getSharedValueDeserializationContextForTesting(
-      CompressionService compressionService, FingerprintValueService fingerprintValueService) {
+      FingerprintValueService fingerprintValueService) {
     return SharedValueDeserializationContext.createForTesting(
-        getCodecRegistry(), getDependencies(), compressionService, fingerprintValueService);
+        getCodecRegistry(), getDependencies(), fingerprintValueService);
   }
 
   /**
@@ -177,14 +176,12 @@ public class ObjectCodecs {
 
   /** Serializes {@code subject} using a {@link SharedValueSerializationContext}. */
   public SerializationResult<ByteString> serializeMemoizedAndBlocking(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       Object subject)
       throws SerializationException {
     return SharedValueSerializationContext.serializeToResult(
         getCodecRegistry(),
         getDependencies(),
-        compressionService,
         fingerprintValueService,
         subject);
   }
@@ -195,7 +192,6 @@ public class ObjectCodecs {
    * @param dependencyOverrides dependencies to override, see {@link #overrideDependencies}
    */
   public SerializationResult<ByteString> serializeMemoizedAndBlocking(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       ImmutableClassToInstanceMap<?> dependencyOverrides,
       Object subject)
@@ -203,20 +199,17 @@ public class ObjectCodecs {
     return SharedValueSerializationContext.serializeToResult(
         getCodecRegistry(),
         overrideDependencies(getDependencies(), dependencyOverrides),
-        compressionService,
         fingerprintValueService,
         subject);
   }
 
   public AsyncSerializationTask serializeMemoizedAsync(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       Object subject,
       @Nullable ProfileCollector profileCollector) {
     return SharedValueSerializationContext.serializeToResultAsync(
         getCodecRegistry(),
         getDependencies(),
-        compressionService,
         fingerprintValueService,
         subject,
         profileCollector);
@@ -245,16 +238,14 @@ public class ObjectCodecs {
   }
 
   public Object deserializeMemoizedAndBlocking(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       ByteString data)
       throws SerializationException {
     return SharedValueDeserializationContext.deserializeWithSharedValues(
-        getCodecRegistry(), getDependencies(), compressionService, fingerprintValueService, data);
+        getCodecRegistry(), getDependencies(), fingerprintValueService, data);
   }
 
   public Object deserializeMemoizedAndBlocking(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       ByteString data,
       ImmutableClassToInstanceMap<?> dependencyOverrides)
@@ -262,7 +253,6 @@ public class ObjectCodecs {
     return SharedValueDeserializationContext.deserializeWithSharedValues(
         getCodecRegistry(),
         overrideDependencies(getDependencies(), dependencyOverrides),
-        compressionService,
         fingerprintValueService,
         data);
   }
@@ -275,7 +265,6 @@ public class ObjectCodecs {
    */
   @Nullable
   public Object deserializeWithSkyframe(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       ByteString data)
       throws SerializationException {
@@ -283,24 +272,20 @@ public class ObjectCodecs {
     return SharedValueDeserializationContext.deserializeWithSkyframe(
         getCodecRegistry(),
         getDependencies(),
-        compressionService,
         fingerprintValueService,
         codedIn);
   }
 
   @Nullable
   public Object deserializeWithSkyframe(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       CodedInputStream codedIn)
       throws SerializationException {
-    return deserializeWithSkyframe(
-        compressionService, fingerprintValueService, codedIn, /* debugContext= */ null);
+    return deserializeWithSkyframe(fingerprintValueService, codedIn, /* debugContext= */ null);
   }
 
   @Nullable
   public Object deserializeWithSkyframe(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       CodedInputStream codedIn,
       @Nullable DebugContext debugContext)
@@ -308,7 +293,6 @@ public class ObjectCodecs {
     return SharedValueDeserializationContext.deserializeWithSkyframe(
         getCodecRegistry(),
         getDependencies(),
-        compressionService,
         fingerprintValueService,
         codedIn,
         debugContext);

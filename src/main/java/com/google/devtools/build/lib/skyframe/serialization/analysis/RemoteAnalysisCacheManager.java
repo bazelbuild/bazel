@@ -34,7 +34,7 @@ import javax.annotation.Nullable;
 
 /** A collection of dependencies and minor bits of functionality for remote analysis caching. */
 // Non-final for mockability
-public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependenciesProvider {
+public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
   private final RemoteAnalysisCacheMode mode;
 
   private final Future<? extends RemoteAnalysisCacheClient> analysisCacheClient;
@@ -49,17 +49,32 @@ public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependen
   private boolean bailedOut;
 
   private final boolean minimizeMemory;
+  private final boolean keepGoing;
 
   private final SettablePlatformConfigurationProvider platformConfigurationProvider;
 
+  private final RemoteAnalysisCachingServerState currentInvocationState;
+
   /**
-   * A collection of various parts of this class that various parts of Bazel (cache reading, cache
-   * writing, in-memory bookkeeping) need.
+   * Bundles the three Skycache dependency views for a build invocation:
+   *
+   * <ul>
+   *   <li>{@code skycacheCoordinator}: manages build-level Skycache setup, metadata lookup,
+   *       invalidation, and memory minimization.
+   *   <li>{@code readerDeps}: provides cache retrieval dependencies to SkyFunctions during analysis
+   *       and execution.
+   *   <li>{@code writerDeps}: provides serialization and upload dependencies for writing frontier
+   *       values and build metadata.
+   * </ul>
+   *
+   * <p>{@code readerDeps} and {@code writerDeps} remain separate interfaces even though {@link
+   * SkycacheDeps} currently backs both, keeping reader and writer responsibilities decoupled at
+   * call sites.
    */
   public record AnalysisDeps(
-      RemoteAnalysisCachingDependenciesProvider deps,
-      RemoteAnalysisCacheReaderDepsProvider readerDeps,
-      SerializationDependenciesProvider serializationDeps) {}
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider readerDeps,
+      SkycacheWriterDepsProvider writerDeps) {}
 
   public static RemoteAnalysisCacheManager createDisabled() {
     return new RemoteAnalysisCacheManager();
@@ -71,9 +86,11 @@ public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependen
     this.analysisCacheInvalidator = null;
     this.topLevelTargets = ImmutableList.of();
     this.minimizeMemory = false;
+    this.keepGoing = false;
     this.eventHandler = null;
     this.skycacheMetadataParams = null;
     this.platformConfigurationProvider = null;
+    this.currentInvocationState = RemoteAnalysisCachingServerState.initializeEmpty();
   }
 
   RemoteAnalysisCacheManager(
@@ -85,14 +102,40 @@ public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependen
       Collection<Label> topLevelTargets,
       boolean minimizeMemory,
       SettablePlatformConfigurationProvider platformConfigurationProvider) {
+    this(
+        mode,
+        eventHandler,
+        skycacheMetadataParams,
+        analysisCacheClient,
+        analysisCacheInvalidator,
+        topLevelTargets,
+        minimizeMemory,
+        /* keepGoing= */ false,
+        platformConfigurationProvider,
+        RemoteAnalysisCachingServerState.initializeEmpty());
+  }
+
+  RemoteAnalysisCacheManager(
+      RemoteAnalysisCacheMode mode,
+      ExtendedEventHandler eventHandler,
+      SkycacheMetadataParams skycacheMetadataParams,
+      Future<? extends RemoteAnalysisCacheClient> analysisCacheClient,
+      Future<? extends AnalysisCacheInvalidator> analysisCacheInvalidator,
+      Collection<Label> topLevelTargets,
+      boolean minimizeMemory,
+      boolean keepGoing,
+      SettablePlatformConfigurationProvider platformConfigurationProvider,
+      RemoteAnalysisCachingServerState currentInvocationState) {
     this.mode = mode;
     this.analysisCacheClient = analysisCacheClient;
     this.analysisCacheInvalidator = analysisCacheInvalidator;
     this.topLevelTargets = topLevelTargets;
     this.minimizeMemory = minimizeMemory;
+    this.keepGoing = keepGoing;
     this.eventHandler = eventHandler;
     this.skycacheMetadataParams = skycacheMetadataParams;
     this.platformConfigurationProvider = platformConfigurationProvider;
+    this.currentInvocationState = Preconditions.checkNotNull(currentInvocationState);
   }
 
   @Override
@@ -112,8 +155,7 @@ public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependen
     } else {
       try {
         RemoteAnalysisCacheClient client =
-            RemoteAnalysisCacheDeps.resolveWithTimeout(
-                analysisCacheClient, "analysis cache client");
+            SkycacheDeps.resolveWithTimeout(analysisCacheClient, "analysis cache client");
         if (client == null) {
           bailedOut = true;
           eventHandler.handle(
@@ -129,12 +171,7 @@ public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependen
                 skycacheMetadataParams.getUseFakeStampData(),
                 skycacheMetadataParams.getBazelVersion());
 
-        TopLevelTargetsMatchStatus matchStatus =
-            TopLevelTargetsMatchStatus.forNumber(result.status());
-        if (matchStatus == null) {
-          // Possible version skew: the old LC doesn't know about the new enum value.
-          matchStatus = TopLevelTargetsMatchStatus.MATCH_STATUS_UNSPECIFIED;
-        }
+        TopLevelTargetsMatchStatus matchStatus = result.status();
         if (matchStatus != TopLevelTargetsMatchStatus.MATCH_STATUS_MATCH) {
           bailedOut = true;
         }
@@ -163,8 +200,7 @@ public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependen
       throws InterruptedException {
     checkEnabled();
     AnalysisCacheInvalidator invalidator =
-        RemoteAnalysisCacheDeps.resolveWithTimeout(
-            analysisCacheInvalidator, "analysis cache invalidator");
+        SkycacheDeps.resolveWithTimeout(analysisCacheInvalidator, "analysis cache invalidator");
     if (invalidator == null) {
       // We need to know which keys to invalidate but we don't have an invalidator, presumably
       // because the backend services couldn't be contacted. Play if safe and invalidate every
@@ -172,6 +208,11 @@ public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependen
       return keysToLookupSupplier.get();
     }
     return invalidator.lookupKeysToInvalidate(keysToLookupSupplier, remoteAnalysisCachingState);
+  }
+
+  @Override
+  public RemoteAnalysisCachingServerState currentInvocationState() {
+    return currentInvocationState;
   }
 
   @Override
@@ -183,7 +224,7 @@ public class RemoteAnalysisCacheManager implements RemoteAnalysisCachingDependen
   @Override
   public void computeSelectionAndMinimizeMemory(InMemoryGraph graph) {
     checkEnabled();
-    FrontierSerializer.computeSelectionAndMinimizeMemory(graph, topLevelTargets);
+    FrontierSerializer.computeSelectionAndMinimizeMemory(graph, topLevelTargets, keepGoing);
   }
 
   @Override

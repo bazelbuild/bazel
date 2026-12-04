@@ -30,9 +30,11 @@
 #include "absl/algorithm/container.h"
 #include "absl/functional/function_ref.h"
 #include "absl/memory/memory.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
+#include "absl/strings/str_replace.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -62,10 +64,10 @@ const LazyRE2 kBazelVersionCmpOp = {R"((<=?|>=?|==|!=|~)(\S+))"};
 /*static*/ std::unique_ptr<RcFile> RcFile::Parse(
     const std::string& filename, const WorkspaceLayout* workspace_layout,
     const std::string& workspace, const std::string& build_label,
-    const std::optional<SemVer>& sem_ver, ParseError* error,
-    std::string* error_text, int max_import_depth, ReadFileFn read_file,
-    CanonicalizePathFn canonicalize_path) {
+    ParseError* error, std::string* error_text, int max_import_depth,
+    ReadFileFn read_file, CanonicalizePathFn canonicalize_path) {
   auto rcfile = absl::WrapUnique(new RcFile());
+  const std::optional<SemVer> sem_ver = SemVer::Parse(build_label);
   std::vector<std::string> initial_import_stack = {filename};
   *error = rcfile->ParseFile(filename, workspace, *workspace_layout,
                              build_label, sem_ver, read_file, canonicalize_path,
@@ -78,9 +80,8 @@ const LazyRE2 kBazelVersionCmpOp = {R"((<=?|>=?|==|!=|~)(\S+))"};
     const std::string& filename, const WorkspaceLayout* workspace_layout,
     const std::string& workspace, ParseError* error, std::string* error_text,
     ReadFileFn read_file, CanonicalizePathFn canonicalize_path) {
-  return Parse(filename, workspace_layout, workspace, /*build_label=*/"",
-               /*sem_ver=*/std::nullopt, error, error_text,
-               /*max_import_depth=*/MaxImportDepth, read_file,
+  return Parse(filename, workspace_layout, workspace, /*build_label=*/"", error,
+               error_text, /*max_import_depth=*/MaxImportDepth, read_file,
                canonicalize_path);
 }
 
@@ -117,12 +118,11 @@ RcFile::ParseError RcFile::ParseFile(
   canonical_rcfile_paths_.push_back(canonical_filename);
 
   // A '\' at the end of a line continues the line.
-  blaze_util::Replace("\\\r\n", "", &contents);
-  blaze_util::Replace("\\\n", "", &contents);
+  contents = absl::StrReplaceAll(contents, {{"\\\r\n", ""}, {"\\\n", ""}});
 
   std::vector<std::string> lines = absl::StrSplit(contents, '\n');
   for (std::string& line : lines) {
-    blaze_util::StripWhitespace(&line);
+    absl::StripAsciiWhitespace(&line);
 
     // Check for an empty line.
     if (line.empty()) continue;
@@ -272,18 +272,6 @@ RcFile::ParseError RcFile::ParseFile(
   }
 
   return ParseError::NONE;
-}
-
-RcFile::ParseError RcFile::ParseFile(
-    const std::string& filename, const std::string& workspace,
-    const WorkspaceLayout& workspace_layout, ReadFileFn read_file,
-    CanonicalizePathFn canonicalize_path,
-    std::vector<std::string>& import_stack, std::string* error_text) {
-  return ParseFile(filename, workspace, workspace_layout, /*build_label=*/"",
-                   /*sem_ver=*/std::nullopt, read_file, canonicalize_path,
-                   import_stack, error_text,
-                   /*max_import_depth=*/RcFile::MaxImportDepth,
-                   /*current_depth=*/0);
 }
 
 bool RcFile::ReadFileDefault(const std::string& filename, std::string* contents,

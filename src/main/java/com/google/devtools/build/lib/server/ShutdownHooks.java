@@ -49,7 +49,7 @@ public class ShutdownHooks {
   private Runnable pidFileCleanup = null;
 
   @GuardedBy("this")
-  private final List<Runnable> finalCleanups = new ArrayList<>();
+  private Runnable outputBaseCleanup = null;
 
   private ShutdownHooks() {}
 
@@ -59,11 +59,16 @@ public class ShutdownHooks {
   }
 
   /**
-   * Schedules {@code cleanup} to run at JVM exit, after the PID file watcher has been stopped and
-   * all other registered files have been deleted.
+   * Schedules output base deletion to run at JVM exit, after the PID file watcher has been stopped
+   * and all other registered files have been deleted.
    */
-  public synchronized void runLastAtExit(Runnable cleanup) {
-    finalCleanups.add(cleanup);
+  public synchronized void deleteOutputBaseAtExit(Runnable cleanup) {
+    outputBaseCleanup = cleanup;
+  }
+
+  /** Cancels any pending output base deletion registered via {@link #deleteOutputBaseAtExit}. */
+  synchronized void cancelOutputBaseDeletion() {
+    outputBaseCleanup = null;
   }
 
   /**
@@ -97,13 +102,13 @@ public class ShutdownHooks {
     }
 
     List<Path> files;
-    List<Runnable> cleanups;
+    Runnable outputBaseCleanupToRun;
     synchronized (this) {
       if (pidFileCleanup != null) {
         pidFileCleanup.run();
       }
       files = new ArrayList<>(filesToDeleteAtExit);
-      cleanups = new ArrayList<>(finalCleanups);
+      outputBaseCleanupToRun = outputBaseCleanup;
     }
     for (Path path : files) {
       try {
@@ -112,8 +117,8 @@ public class ShutdownHooks {
         printStack(e);
       }
     }
-    for (Runnable cleanup : cleanups) {
-      cleanup.run();
+    if (outputBaseCleanupToRun != null) {
+      outputBaseCleanupToRun.run();
     }
   }
 

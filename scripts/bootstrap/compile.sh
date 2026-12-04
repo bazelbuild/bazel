@@ -29,7 +29,7 @@ LIBRARY_JARS=$(find $ADDITIONAL_JARS -name '*.jar' | sort | grep -Fv JavaBuilder
 MAVEN_JARS=$(find "derived/maven" -name '*.jar' | sort | tr "\n" " ")
 LIBRARY_JARS="${LIBRARY_JARS} ${MAVEN_JARS}"
 
-ANNOTATION_PROCESSOR_FILES=$(echo src/main/java/com/google/devtools/common/options/processor/OptionsClassProcessor.java src/main/java/com/google/devtools/build/lib/skybridge/SkybridgeInterface.java src/main/java/com/google/devtools/common/options/{Option.java,OptionMetadataTag.java,OptionEffectTag.java,OptionDocumentationCategory.java,OptionsClass.java,Converter.java,OptionsParsingException.java,processor/OptionProcessorException.java,processor/ProcessorUtils.java})
+ANNOTATION_PROCESSOR_FILES=$(echo src/main/java/com/google/devtools/common/options/processor/OptionsClassProcessor.java src/main/java/com/google/devtools/common/options/{Option.java,OptionMetadataTag.java,OptionEffectTag.java,OptionDocumentationCategory.java,OptionsClass.java,Converter.java,OptionsParsingException.java,processor/OptionProcessorException.java,processor/ProcessorUtils.java})
 ANNOTATION_PROCESSORS="com.google.devtools.common.options.processor.OptionsClassProcessor,com.google.auto.value.processor.AutoValueProcessor,com.google.auto.value.processor.AutoBuilderProcessor,com.google.auto.value.processor.AutoOneOfProcessor,com.google.auto.service.processor.AutoServiceProcessor"
 DIRS=$(echo src/{java_tools/singlejar/java/com/google/devtools/build/zip,main/java,tools/starlark/java} tools/java/runfiles ${OUTPUT_DIR}/src)
 # Exclude source files that are not needed for Bazel itself, which avoids dependencies like truth.
@@ -173,27 +173,37 @@ function build_jni() {
 
   log "Building JNI library..."
 
-  local output
+  local output rust_output
   if [[ $PLATFORM == "windows" ]]; then
     output="${output_dir}/classes/main/native/windows/windows_jni.dll"
+    rust_output="${output_dir}/classes/main/native/rust_ffi.dll"
   elif [[ $PLATFORM == "darwin" ]]; then
     output="${output_dir}/classes/main/native/libunix_jni.dylib"
+    rust_output="${output_dir}/classes/main/native/librust_ffi.dylib"
   else
     output="${output_dir}/classes/main/native/libunix_jni.so"
+    rust_output="${output_dir}/classes/main/native/librust_ffi.so"
   fi
 
   local -r tmp_output="${NEW_TMPDIR}/jni/$(basename "${output}")"
+  local -r tmp_rust_output="${NEW_TMPDIR}/jni/$(basename "${rust_output}")"
   mkdir -p "$(dirname "$tmp_output")"
   mkdir -p "$(dirname "$output")"
+  mkdir -p "$(dirname "$rust_output")"
 
   if [[ $PLATFORM == "windows" ]]; then
-    scripts/bootstrap/build_windows_jni.sh "$tmp_output"
+    scripts/bootstrap/build_windows_jni.sh "$tmp_output" "$tmp_rust_output"
   else
     scripts/bootstrap/build_unix_jni.sh "$JAVA_HOME" "$PLATFORM" "$tmp_output"
+    scripts/bootstrap/build_rust_ffi.sh "$PLATFORM" "$tmp_rust_output"
   fi
 
   cp "$tmp_output" "$output"
   chmod 0555 "$output"
+  if [[ -f "$tmp_rust_output" ]]; then
+    cp "$tmp_rust_output" "$rust_output"
+    chmod 0555 "$rust_output"
+  fi
 }
 
 # Create the deploy JAR
@@ -338,7 +348,6 @@ EOF
 
   # Create @bazel_tools//tools/sh
   mkdir -p ${BAZEL_TOOLS_REPO}/tools/sh
-  link_file "${PWD}/tools/sh/sh_toolchain.bzl" "${BAZEL_TOOLS_REPO}/tools/sh/sh_toolchain.bzl"
   link_file "${PWD}/tools/sh/BUILD.tools" "${BAZEL_TOOLS_REPO}/tools/sh/BUILD"
 
   # Create @bazel_tools//tools/jdk
@@ -410,12 +419,15 @@ function run_bazel_jar() {
     fi
   done
 
+  # --enable-native-access avoids JDK 24+ restricted-method warnings (JEP 454 /
+  # JEP 472) for JNI and java.lang.foreign calls on plain system JDKs.
   "${JAVA_HOME}/bin/java" \
       -XX:+HeapDumpOnOutOfMemoryError -Xverify:none -Dfile.encoding=ISO-8859-1 \
       -XX:HeapDumpPath=${OUTPUT_DIR} \
       -Djava.util.logging.config.file=${OUTPUT_DIR}/javalog.properties \
       --add-opens java.base/java.lang=ALL-UNNAMED \
       --add-exports java.base/jdk.internal.misc=ALL-UNNAMED \
+      --enable-native-access=ALL-UNNAMED \
       -jar ${ARCHIVE_DIR}/libblaze.jar \
       --batch \
       --install_base=${ARCHIVE_DIR} \

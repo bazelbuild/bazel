@@ -209,7 +209,8 @@ public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
    *     operators on certain built-in types (e.g. tuple multiplication).
    */
   @Nullable
-  public StarlarkType inferBinaryOperator(TokenKind operator, StarlarkType that, boolean thisLeft) {
+  public StarlarkType inferBinaryOperator(
+      TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
     return null;
   }
 
@@ -225,10 +226,10 @@ public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
    */
   @Nullable
   public static StarlarkType inferBinaryOperator(
-      StarlarkType lhs, TokenKind operator, StarlarkType rhs) {
-    StarlarkType result = lhs.inferBinaryOperator(operator, rhs, true);
+      StarlarkType lhs, TokenKind operator, StarlarkType rhs, TypeContext context) {
+    StarlarkType result = lhs.inferBinaryOperator(operator, rhs, true, context);
     if (result == null) {
-      result = rhs.inferBinaryOperator(operator, lhs, false);
+      result = rhs.inferBinaryOperator(operator, lhs, false, context);
     }
     return result;
   }

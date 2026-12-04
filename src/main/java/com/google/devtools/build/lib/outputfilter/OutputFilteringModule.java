@@ -18,6 +18,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
+import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.events.OutputFilter;
 import com.google.devtools.build.lib.events.OutputFilter.RegexOutputFilter;
 import com.google.devtools.build.lib.pkgcache.TargetParsingCompleteEvent;
 import com.google.devtools.build.lib.runtime.BlazeModule;
@@ -28,6 +30,7 @@ import com.google.devtools.common.options.OptionEffectTag;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsClass;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * Blaze module implementing output filtering.
@@ -102,7 +105,15 @@ public final class OutputFilteringModule extends BlazeModule {
   @SuppressWarnings("unused")
   public void targetParsingComplete(TargetParsingCompleteEvent event) {
     if (autoOutputFilter != null) {
-      env.getReporter().setOutputFilter(autoOutputFilter.getFilter(event.getLabels()));
+      OutputFilter filter;
+      try {
+        filter = autoOutputFilter.getFilter(event.getLabels());
+      } catch (PatternSyntaxException e) {
+        env.getReporter()
+            .handle(Event.warn("Failed to compile output filter regex: " + e.getMessage()));
+        filter = OutputFilter.OUTPUT_EVERYTHING;
+      }
+      env.getReporter().setOutputFilter(filter);
     }
   }
 }

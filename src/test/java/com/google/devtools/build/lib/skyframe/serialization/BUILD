@@ -9,12 +9,26 @@ filegroup(
     testonly = 0,
     srcs = glob(["**"]) + [
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:srcs",
+        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:srcs",
+        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/bytecode:srcs",
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/strings:srcs",
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/testutils:srcs",
     ],
     visibility = [
         "//src/test/java/com/google/devtools/build/lib:__pkg__",
         "//src/test/java/com/google/devtools/build/lib/skyframe:__pkg__",
+    ],
+)
+
+java_test(
+    name = "WireTypeTest",
+    size = "small",
+    srcs = ["WireTypeTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:wire_type",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
     ],
 )
 
@@ -151,8 +165,6 @@ java_test(
     srcs = ["StarlarkInfoCodecTest.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service_impl",
         "//src/main/java/com/google/devtools/build/lib/packages:provider",
         "//src/main/java/com/google/devtools/build/lib/skyframe:bzl_load_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
@@ -198,7 +210,6 @@ java_test(
     size = "small",
     srcs = ["IntegerCodecTest.java"],
     deps = [
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/testutils",
         "//third_party/java/junit",
     ],
@@ -220,7 +231,6 @@ java_test(
     size = "small",
     srcs = ["BooleanCodecTest.java"],
     deps = [
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/testutils",
         "//third_party/java/junit",
     ],
@@ -341,8 +351,6 @@ java_test(
     srcs = ["ModuleCodecTest.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service_impl",
         "//src/main/java/com/google/devtools/build/lib/packages",
         "//src/main/java/com/google/devtools/build/lib/skyframe:bzl_load_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_core",
@@ -409,8 +417,6 @@ java_test(
     size = "small",
     srcs = ["ProfileCollectorTest.java"],
     deps = [
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service_impl",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:write_statuses",
         "//third_party/java/error_prone:annotations",
@@ -455,24 +461,55 @@ java_test(
     ],
 )
 
+java_test(
+    name = "CodecScannerTest",
+    size = "small",
+    srcs = ["CodecScannerTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/bytebuddy",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_library(
+    name = "serialization-subjects",
+    srcs = [
+        "ArrayTypesSubject.java",
+        "NestedArrayTypesSubject.java",
+        "PrimitiveTypesSubject.java",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
+    ],
+)
+
 java_library(
     name = "serialization-tests",
     testonly = 1,
     srcs = glob(
         ["*.java"],
         exclude = [
+            "ArrayTypesSubject.java",
             "AspectCodecsTest.java",
             "ChunkedValueSerializationTest.java",
+            "CodecScannerTest.java",
+            "NestedArrayTypesSubject.java",
             "PackageLookupValueCodecTest.java",
+            "PrimitiveTypesSubject.java",
             "MutableListCodecTest.java",
             "SingletonCodecTest.java",
             "StarlarkListCodecTest.java",
+            "StarlarkProviderIdentifierCodecTest.java",
             "StarlarkSetCodecTest.java",
+            "StarlarkValueCodecTest.java",
             "TupleCodecTest.java",
             "TransitiveTraversalValueCodecTest.java",
-            "WorkspaceNameValueCodecTest.java",
             "MemoizerTest.java",
             "FileSymlinkExceptionCodecTest.java",
+            "FrontierNodeVersionTest.java",
             "DirectoryListingValueCodecTest.java",
             "NoSuchTargetExceptionCodecTest.java",
             "NoSuchPackageExceptionCodecTest.java",
@@ -499,13 +536,12 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/collect:iterable_codecs",
     ],
     deps = [
+        ":serialization-subjects",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_options",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:common_options",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:core_options",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service_impl",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/skyframe:precomputed_value",
@@ -518,11 +554,11 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:serialization_registry_setup_helpers",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skyvalue_retriever",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:visible-for-serialization",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:wire_type",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:write_status",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:write_statuses",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:client_id",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:lookup_result",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:lookup_result_impl",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:remote_analysis_cache_client",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_channel_state_advisor",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_miss_reason_java_proto",
@@ -539,6 +575,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//src/main/protobuf:build_java_proto",
         "//src/test/java/com/google/devtools/build/lib/testutil:TestUtils",
+        "//third_party/java/auto:auto_value",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
@@ -561,8 +598,10 @@ java_test(
     size = "small",
     srcs = ["FrontierNodeVersionTest.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/analysis:blaze_version_info",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:frontier_node_version",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//third_party/java/guava:collect",
         "//third_party/java/guava:hash",
         "//third_party/java/junit",
         "//third_party/java/truth",
@@ -590,12 +629,39 @@ java_test(
     size = "small",
     srcs = ["ChunkedValueSerializationTest.java"],
     deps = [
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service_impl",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:write_status",
         "//third_party/java/guava:collect",
         "//third_party/java/junit",
+        "//third_party/java/truth",
+        "//third_party/java/zstd_jni",
+    ],
+)
+
+java_test(
+    name = "StarlarkProviderIdentifierCodecTest",
+    size = "small",
+    srcs = ["StarlarkProviderIdentifierCodecTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/packages:provider",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/testutils",
+        "//src/main/java/net/starlark/java/eval",
+        "//src/main/java/net/starlark/java/syntax",
+        "//third_party/java/junit",
+    ],
+)
+
+java_test(
+    name = "StarlarkValueCodecTest",
+    size = "small",
+    srcs = ["StarlarkValueCodecTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/testutils:round-tripping",
+        "//src/main/java/net/starlark/java/eval",
+        "//third_party/java/junit",
+        "//third_party/java/protobuf:protobuf_lite",
         "//third_party/java/truth",
     ],
 )

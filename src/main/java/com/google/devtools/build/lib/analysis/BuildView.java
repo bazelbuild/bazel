@@ -94,13 +94,14 @@ import com.google.devtools.build.lib.skyframe.SkyframeBuildView.BuildDriverKeyTe
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BaselineConfigurations;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
+import com.google.devtools.build.lib.skyframe.TransitiveTargetCounter;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.DefaultPlatformConfigurationProvider;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheDeps;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheManager;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheMode;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingDependenciesProvider;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SettablePlatformConfigurationProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheCoordinator;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheDeps;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.RegexFilter;
@@ -114,6 +115,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -237,6 +239,7 @@ public class BuildView {
       boolean reportIncompatibleTargets,
       ExtendedEventHandler eventHandler,
       EventBus eventBus,
+      Consumer<Map<String, String>> makeEnvironmentListener,
       BugReporter bugReporter,
       boolean includeExecutionPhase,
       @Nullable ResourceManager resourceManager,
@@ -244,9 +247,10 @@ public class BuildView {
       @Nullable ExecutionSetup executionSetupCallback,
       @Nullable BuildConfigurationsCreated buildConfigurationsCreatedCallback,
       @Nullable BuildDriverKeyTestContext buildDriverKeyTestContext,
+      @Nullable Consumer<ImmutableSet<Artifact>> coverageArtifactsKnownCallback,
       Optional<AdditionalConfigurationChangeEvent> additionalConfigurationChangeEvent,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider readerDeps)
       throws ViewCreationFailedException,
           InvalidConfigurationException,
           InterruptedException,
@@ -257,259 +261,299 @@ public class BuildView {
     pollInterruptedStatus();
 
     skyframeBuildView.resetProgressReceiver();
-
-    ImmutableMap<Label, Target> labelToTargetMap = constructLabelToTargetMap(loadingResult);
-    eventBus.post(new AnalysisPhaseStartedEvent(labelToTargetMap.values()));
-
-    // Prepare the analysis phase
-    BuildConfigurationValue topLevelConfig;
-    BuildOptions topLevelConfigurationTrimmedOfTestOptions;
-    boolean shouldDiscardAnalysisCache;
-    if (skyframeExecutor.getAndIncrementAnalysisCount() != 0
-        && remoteAnalysisCachingDependenciesProvider.mode().isSyncUpload()) {
-      throw new AbruptExitException(
-          DetailedExitCode.of(
-              FailureDetail.newBuilder()
-                  .setMessage(UPLOAD_BUILDS_MUST_BE_COLD)
-                  .setRemoteAnalysisCaching(
-                      FailureDetails.RemoteAnalysisCaching.newBuilder()
-                          .setCode(FailureDetails.RemoteAnalysisCaching.Code.INCOMPATIBLE_OPTIONS)
-                          .build())
-                  .build()));
-    }
-    // Configuration creation.
-    // TODO(gregce): Consider dropping this phase and passing on-the-fly target / exec configs as
-    // needed. This requires cleaning up the invalidation in SkyframeBuildView.setConfigurations.
-    try (SilentCloseable c = Profiler.instance().profile("createConfigurations")) {
-      shouldDiscardAnalysisCache =
-          skyframeBuildView.shouldDiscardAnalysisCache(
-              eventHandler,
-              targetOptions,
-              viewOptions.getMaxConfigChangesToShow(),
-              viewOptions.getAllowAnalysisCacheDiscards(),
-              additionalConfigurationChangeEvent);
-      BaselineConfigurations baselines =
-          skyframeExecutor.setBaselineConfiguration(targetOptions, eventHandler);
-      topLevelConfig = skyframeExecutor.createConfiguration(eventHandler, targetOptions, keepGoing);
-
-      Label topLevelPlatform =
-          topLevelConfig.getOptions().get(PlatformOptions.class).computeTargetPlatform();
-
-      SettablePlatformConfigurationProvider platformConfigProvider =
-          remoteAnalysisCachingDependenciesProvider.getPlatformConfigurationProvider();
-      if (platformConfigProvider != null) {
-        platformConfigProvider.setOnce(
-            new DefaultPlatformConfigurationProvider(
-                topLevelPlatform, baselines.targetBaseline(), baselines.execBaseline()));
-      }
-    }
-
-    if (remoteAnalysisCachingDependenciesProvider.mode() == RemoteAnalysisCacheMode.DOWNLOAD) {
-      try (SilentCloseable c = Profiler.instance().profile("skycache.metadataQuery")) {
-        remoteAnalysisCachingDependenciesProvider.queryMetadataAndMaybeBailout();
-      }
-      if (remoteAnalysisCachingDependenciesProvider.mode() != RemoteAnalysisCacheMode.OFF
-          && remoteAnalysisCachingDependenciesProvider.bailedOut()) {
-        remoteAnalysisCachingDependenciesProvider = RemoteAnalysisCacheManager.createDisabled();
-        remoteAnalysisCacheReaderDeps = RemoteAnalysisCacheDeps.createDisabled();
-      } else {
-        eventBus.post(new RemoteAnalysisCachingEnabledEvent());
-      }
-    }
-
-    topLevelConfigurationTrimmedOfTestOptions =
-        getTopLevelConfigurationTrimmedOfTestOptions(topLevelConfig.getOptions(), eventHandler);
-    eventBus.post(
-        new TopLevelConfigRequestedEvent(
-            topLevelConfig, topLevelConfigurationTrimmedOfTestOptions));
-
-    if (buildConfigurationsCreatedCallback != null) {
-      buildConfigurationsCreatedCallback.run(topLevelConfig);
-    }
-
-    skyframeBuildView.setConfiguration(topLevelConfig, targetOptions, shouldDiscardAnalysisCache);
-
-    eventBus.post(new MakeEnvironmentEvent(topLevelConfig.getMakeEnvironment()));
-    eventBus.post(topLevelConfig.toBuildEvent());
-
-    // Lightly chastize the user for disabling visibility checking. (Previously, we spammed them for
-    // every visibility failure; #16767.)
-    if (!topLevelConfig.checkVisibility()) {
-      eventHandler.handle(
-          Event.warn(
-              "This build has globally disabled target visibility checking"
-                  + " (--nocheck_visibility)."));
-    }
-
-    var configurationKey = topLevelConfig.getKey();
-    ImmutableList<ConfiguredTargetKey> topLevelCtKeys =
-        labelToTargetMap.keySet().stream()
-            .map(
-                label ->
-                    ConfiguredTargetKey.builder()
-                        .setLabel(label)
-                        .setConfigurationKey(configurationKey)
-                        .build())
-            .collect(toImmutableList());
-
-    ImmutableList<TopLevelAspectsKey> aspectKeys =
-        createTopLevelAspectKeys(
-            aspects, aspectsParameters, labelToTargetMap, topLevelConfig, eventHandler);
-
-    skyframeExecutor.setRemoteAnalysisCachingDependenciesProvider(
-        remoteAnalysisCachingDependenciesProvider, remoteAnalysisCacheReaderDeps);
-    skyframeExecutor.invalidateWithExternalService(eventHandler);
-
-    getArtifactFactory().noteAnalysisStarting();
-    SkyframeAnalysisResult skyframeAnalysisResult;
+    // Without incremental state, the analysis graph cannot be read from Skyframe after analysis, so
+    // it is recorded for analysis limit checking. This must happen before configurations are
+    // created, because that already requires some analysis.
+    TransitiveTargetCounter transitiveTargetCounter =
+        skyframeBuildView.getTransitiveTargetCounter();
+    long maxAnalysisNodes = viewOptions.getMaxTransitiveAnalysisNodes();
+    transitiveTargetCounter.startAnalysis(
+        maxAnalysisNodes > 0,
+        new TransitiveTargetCounter.Limits(maxAnalysisNodes),
+        skyframeExecutor.tracksStateForIncrementality());
+    AnalysisResult result = null;
     try {
+
+      ImmutableMap<Label, Target> labelToTargetMap = constructLabelToTargetMap(loadingResult);
+      eventBus.post(new AnalysisPhaseStartedEvent(labelToTargetMap.values()));
+
+      // Prepare the analysis phase
+      BuildConfigurationValue topLevelConfig;
+      BuildOptions topLevelConfigurationTrimmedOfTestOptions;
+      boolean shouldDiscardAnalysisCache;
+      if (skyframeExecutor.getAndIncrementAnalysisCount() != 0
+          && skycacheCoordinator.mode().isSyncUpload()) {
+        throw new AbruptExitException(
+            DetailedExitCode.of(
+                FailureDetail.newBuilder()
+                    .setMessage(UPLOAD_BUILDS_MUST_BE_COLD)
+                    .setRemoteAnalysisCaching(
+                        FailureDetails.RemoteAnalysisCaching.newBuilder()
+                            .setCode(FailureDetails.RemoteAnalysisCaching.Code.INCOMPATIBLE_OPTIONS)
+                            .build())
+                    .build()));
+      }
+      if (skycacheCoordinator.mode() == RemoteAnalysisCacheMode.DOWNLOAD) {
+        try (SilentCloseable c = Profiler.instance().profile("skycache.metadataQuery")) {
+          skycacheCoordinator.queryMetadataAndMaybeBailout();
+        }
+        if (skycacheCoordinator.mode() != RemoteAnalysisCacheMode.OFF
+            && skycacheCoordinator.bailedOut()) {
+          skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
+          readerDeps = SkycacheDeps.createDisabled();
+        } else {
+          eventBus.post(new RemoteAnalysisCachingEnabledEvent());
+        }
+      }
+
+      // Configuration creation.
+      // TODO(gregce): Consider dropping this phase and passing on-the-fly target / exec configs as
+      // needed. This requires cleaning up the invalidation in SkyframeBuildView.setConfigurations.
+      try (SilentCloseable c = Profiler.instance().profile("createConfigurations")) {
+        shouldDiscardAnalysisCache =
+            skyframeBuildView.shouldDiscardAnalysisCache(
+                eventHandler,
+                targetOptions,
+                viewOptions.getMaxConfigChangesToShow(),
+                viewOptions.getAllowAnalysisCacheDiscards(),
+                additionalConfigurationChangeEvent);
+        BaselineConfigurations baselines =
+            skyframeExecutor.setBaselineConfiguration(targetOptions, eventHandler);
+
+        SettablePlatformConfigurationProvider platformConfigProvider =
+            skycacheCoordinator.getPlatformConfigurationProvider();
+        if (platformConfigProvider != null) {
+          Label topLevelPlatform =
+              skyframeExecutor.resolveTopLevelPlatform(eventHandler, targetOptions);
+          platformConfigProvider.setOnce(
+              new DefaultPlatformConfigurationProvider(
+                  topLevelPlatform, baselines.targetBaseline(), baselines.execBaseline()));
+        }
+
+        // Set up remote analysis caching and invalidate stale deserialized nodes before creating
+        // the
+        // top-level configuration, because configuration creation can read cached platform targets.
+        skyframeExecutor.setSkycacheDeps(skycacheCoordinator, readerDeps);
+        skyframeExecutor.invalidateWithExternalService(eventHandler);
+
+        topLevelConfig =
+            skyframeExecutor.createConfiguration(eventHandler, targetOptions, keepGoing);
+      }
+
+      topLevelConfigurationTrimmedOfTestOptions =
+          getTopLevelConfigurationTrimmedOfTestOptions(topLevelConfig.getOptions(), eventHandler);
+      eventBus.post(
+          new TopLevelConfigRequestedEvent(
+              topLevelConfig, topLevelConfigurationTrimmedOfTestOptions));
+
+      if (buildConfigurationsCreatedCallback != null) {
+        buildConfigurationsCreatedCallback.run(topLevelConfig);
+      }
+
+      skyframeBuildView.setConfiguration(topLevelConfig, targetOptions, shouldDiscardAnalysisCache);
+
+      makeEnvironmentListener.accept(topLevelConfig.getMakeEnvironment());
+      eventBus.post(topLevelConfig.toBuildEvent());
+
+      // Lightly chastize the user for disabling visibility checking. (Previously, we spammed them
+      // for
+      // every visibility failure; #16767.)
+      if (!topLevelConfig.checkVisibility()) {
+        eventHandler.handle(
+            Event.warn(
+                "This build has globally disabled target visibility checking"
+                    + " (--nocheck_visibility)."));
+      }
+
+      var configurationKey = topLevelConfig.getKey();
+      ImmutableList<ConfiguredTargetKey> topLevelCtKeys =
+          labelToTargetMap.keySet().stream()
+              .map(label ->
+                  ConfiguredTargetKey.builder()
+                      .setLabel(label)
+                      .setConfigurationKey(configurationKey)
+                      .build())
+              .collect(toImmutableList());
+
+      ImmutableList<TopLevelAspectsKey> aspectKeys =
+          createTopLevelAspectKeys(
+              aspects, aspectsParameters, labelToTargetMap, topLevelConfig, eventHandler);
+
+      getArtifactFactory().noteAnalysisStarting();
+      SkyframeAnalysisResult skyframeAnalysisResult;
+      try {
+        if (includeExecutionPhase) {
+          skyframeExecutor.setExtraActionFilter(viewOptions.getExtraActionFilter());
+          skyframeExecutor.setRuleContextConstraintSemantics(
+              (RuleContextConstraintSemantics) ruleClassProvider.getConstraintSemantics());
+          // We wait until now to setup for execution, in case the artifact factory was reset
+          // due to a config change.
+          try (SilentCloseable c = Profiler.instance().profile("prepareForExecution")) {
+            checkNotNull(executionSetupCallback).prepareForExecution();
+          }
+          boolean discardAnalysisCacheAfterAnalysis =
+              viewOptions.getDiscardAnalysisCache()
+                  || !skyframeExecutor.tracksStateForIncrementality();
+          if (discardAnalysisCacheAfterAnalysis
+              && skycacheCoordinator.mode().isRetrievalEnabled()) {
+            // When remote analysis value retrieval is enabled, it is possible for analysis to occur
+            // during the logical execution phase. In Skymeld mode, discarding the analysis cache
+            // while analysis/execution nodes are in flight can lead to crashes (see b/575886997).
+            //
+            // TODO: b/466388360 - consider alternatives
+            eventHandler.handle(
+                Event.warn(
+                    "Remote analysis caching is enabled. Not discarding the analysis cache."));
+            discardAnalysisCacheAfterAnalysis = false;
+          }
+          skyframeAnalysisResult =
+              skyframeBuildView.analyzeAndExecuteTargets(
+                  eventHandler,
+                  topLevelCtKeys,
+                  aspectKeys,
+                  loadingResult.getTestsToRunLabels(),
+                  labelToTargetMap,
+                  topLevelOptions,
+                  explicitTargetPatterns,
+                  eventBus,
+                  bugReporter,
+                  checkNotNull(resourceManager), // non-null for skymeld.
+                  checkNotNull(buildResultListener), // non-null for skymeld.
+                  (configuredTargets, allTargetsToTest) ->
+                      memoizedGetCoverageArtifactsHelper(
+                          configuredTargets, allTargetsToTest, eventHandler, eventBus),
+                  coverageArtifactsKnownCallback,
+                  keepGoing,
+                  skipIncompatibleExplicitTargets,
+                  checkForActionConflicts,
+                  viewOptions.getExtraActionTopLevelOnly(),
+                  executors,
+                  /* shouldDiscardAnalysisCache= */ discardAnalysisCacheAfterAnalysis,
+                  // Analysis uploads happen after the build and use the syscall cache, so it should
+                  // not be cleared mid-build. The cache is still cleared upon command completion.
+                  /* shouldClearSyscallCache= */ !skycacheCoordinator.mode().isSyncUpload(),
+                  buildDriverKeyTestContext);
+        } else {
+          skyframeAnalysisResult =
+              skyframeBuildView.configureTargets(
+                  eventHandler,
+                  labelToTargetMap,
+                  topLevelCtKeys,
+                  aspectKeys,
+                  topLevelOptions,
+                  eventBus,
+                  bugReporter,
+                  keepGoing,
+                  executors,
+                  checkForActionConflicts);
+          setArtifactRoots(skyframeAnalysisResult.getPackageRoots());
+          if (skyframeExecutor.getSkycacheCoordinator().mode().isSyncUpload()) {
+            skyframeExecutor.clearPackageValues();
+          }
+        }
+      } finally {
+        skyframeBuildView.clearInvalidatedActionLookupKeys();
+      }
+
+      int numTargetsToAnalyze = labelToTargetMap.size();
+      int numSuccessful = skyframeAnalysisResult.getConfiguredTargets().size();
+      if (0 < numSuccessful && numSuccessful < numTargetsToAnalyze) {
+        String msg =
+            String.format(
+                "%s succeeded for only %d of %d top-level targets",
+                includeExecutionPhase ? "Build" : "Analysis", numSuccessful, numTargetsToAnalyze);
+        eventHandler.handle(Event.info(msg));
+        logger.atInfo().log("%s", msg);
+      }
+
       if (includeExecutionPhase) {
-        skyframeExecutor.setExtraActionFilter(viewOptions.getExtraActionFilter());
-        skyframeExecutor.setRuleContextConstraintSemantics(
-            (RuleContextConstraintSemantics) ruleClassProvider.getConstraintSemantics());
-        // We wait until now to setup for execution, in case the artifact factory was reset
-        // due to a config change.
-        try (SilentCloseable c = Profiler.instance().profile("prepareForExecution")) {
-          checkNotNull(executionSetupCallback).prepareForExecution();
-        }
-        boolean discardAnalysisCacheAfterAnalysis =
-            viewOptions.getDiscardAnalysisCache()
-                || !skyframeExecutor.tracksStateForIncrementality();
-        if (discardAnalysisCacheAfterAnalysis
-            && remoteAnalysisCachingDependenciesProvider.mode().isRetrievalEnabled()) {
-          // When remote analysis value retrieval is enabled, it is possible for analysis to occur
-          // during the logical execution phase. In Skymeld mode, discarding the analysis cache
-          // while analysis/execution nodes are in flight can lead to crashes (see b/575886997).
-          //
-          // TODO: b/466388360 - consider alternatives
-          eventHandler.handle(
-              Event.warn("Remote analysis caching is enabled. Not discarding the analysis cache."));
-          discardAnalysisCacheAfterAnalysis = false;
-        }
-        skyframeAnalysisResult =
-            skyframeBuildView.analyzeAndExecuteTargets(
+        // TODO(b/199053098): Also consider targets with errors like below.
+        result =
+            createResult(
                 eventHandler,
-                topLevelCtKeys,
-                aspectKeys,
-                loadingResult.getTestsToRunLabels(),
-                labelToTargetMap,
-                topLevelOptions,
-                explicitTargetPatterns,
                 eventBus,
-                bugReporter,
-                checkNotNull(resourceManager), // non-null for skymeld.
-                checkNotNull(buildResultListener), // non-null for skymeld.
-                (configuredTargets, allTargetsToTest) ->
-                    memoizedGetCoverageArtifactsHelper(
-                        configuredTargets, allTargetsToTest, eventHandler, eventBus),
-                keepGoing,
-                skipIncompatibleExplicitTargets,
-                checkForActionConflicts,
-                viewOptions.getExtraActionTopLevelOnly(),
-                executors,
-                /* shouldDiscardAnalysisCache= */ discardAnalysisCacheAfterAnalysis,
-                // Analysis uploads happen after the build and use the syscall cache, so it should
-                // not be cleared mid-build. The cache is still cleared upon command completion.
-                /* shouldClearSyscallCache= */ !remoteAnalysisCachingDependenciesProvider
-                    .mode()
-                    .isSyncUpload(),
-                buildDriverKeyTestContext,
-                buildRequestOptions.getSkymeldAnalysisOverlapPercentage());
+                loadingResult,
+                topLevelConfig,
+                topLevelOptions,
+                viewOptions,
+                buildRequestOptions,
+                skyframeAnalysisResult,
+                /* targetsToSkip= */ ImmutableSet.of(),
+                labelToTargetMap,
+                /* includeExecutionPhase= */ true);
       } else {
-        skyframeAnalysisResult =
-            skyframeBuildView.configureTargets(
-                eventHandler,
-                labelToTargetMap,
-                topLevelCtKeys,
-                aspectKeys,
-                topLevelOptions,
-                eventBus,
-                bugReporter,
-                keepGoing,
-                executors,
-                checkForActionConflicts);
-        setArtifactRoots(skyframeAnalysisResult.getPackageRoots());
-        if (skyframeExecutor.getRemoteAnalysisCachingDependenciesProvider().mode().isSyncUpload()) {
-          skyframeExecutor.clearPackageValues();
+        ImmutableSet<ConfiguredTarget> targetsToSkip = ImmutableSet.of();
+        if (reportIncompatibleTargets) {
+          TopLevelConstraintSemantics topLevelConstraintSemantics =
+              new TopLevelConstraintSemantics(
+                  (RuleContextConstraintSemantics) ruleClassProvider.getConstraintSemantics(),
+                  skyframeExecutor.getPackageManager(),
+                  skyframeExecutor.getEvaluator(),
+                  eventHandler);
+
+          PlatformRestrictionsResult platformRestrictions =
+              topLevelConstraintSemantics.checkPlatformRestrictions(
+                  skyframeAnalysisResult.getConfiguredTargets(),
+                  explicitTargetPatterns,
+                  keepGoing,
+                  skipIncompatibleExplicitTargets);
+
+          if (!platformRestrictions.targetsWithErrors().isEmpty()) {
+            // If there are any errored targets (e.g. incompatible targets that are explicitly
+            // specified on the command line), remove them from the list of targets to be built.
+            skyframeAnalysisResult =
+                skyframeAnalysisResult.withAdditionalErroredTargets(
+                    platformRestrictions.targetsWithErrors());
+          }
+
+          targetsToSkip =
+              Sets.union(
+                      topLevelConstraintSemantics.checkTargetEnvironmentRestrictions(
+                          skyframeAnalysisResult.getConfiguredTargets()),
+                      platformRestrictions.targetsToSkip())
+                  .immutableCopy();
         }
+
+        result =
+            createResult(
+                eventHandler,
+                eventBus,
+                loadingResult,
+                topLevelConfig,
+                topLevelOptions,
+                viewOptions,
+                buildRequestOptions,
+                skyframeAnalysisResult,
+                targetsToSkip,
+                labelToTargetMap,
+                /* includeExecutionPhase= */ false);
       }
     } finally {
-      skyframeBuildView.clearInvalidatedActionLookupKeys();
+      // The end of the analysis phase without Skymeld, and with Skymeld if not all top-level
+      // targets were analyzed (e.g. because analysis failed). Otherwise, Skymeld already ended it
+      // in SkyframeBuildView#analysisFinishedCallback, so this does nothing. The top-level targets
+      // are only counted if analysis succeeded.
+      transitiveTargetCounter.analysisEnded(
+          skyframeExecutor.getEvaluator().getInMemoryGraph(),
+          result != null ? result.getTargetsToBuild() : null);
     }
-
-    int numTargetsToAnalyze = labelToTargetMap.size();
-    int numSuccessful = skyframeAnalysisResult.getConfiguredTargets().size();
-    if (0 < numSuccessful && numSuccessful < numTargetsToAnalyze) {
-      String msg =
-          String.format(
-              "%s succeeded for only %d of %d top-level targets",
-              includeExecutionPhase ? "Build" : "Analysis", numSuccessful, numTargetsToAnalyze);
-      eventHandler.handle(Event.info(msg));
-      logger.atInfo().log("%s", msg);
-    }
-
-    AnalysisResult result;
-    if (includeExecutionPhase) {
-      // TODO(b/199053098): Also consider targets with errors like below.
-      result =
-          createResult(
-              eventHandler,
-              eventBus,
-              loadingResult,
-              topLevelConfig,
-              topLevelOptions,
-              viewOptions,
-              buildRequestOptions,
-              skyframeAnalysisResult,
-              /* targetsToSkip= */ ImmutableSet.of(),
-              labelToTargetMap,
-              /* includeExecutionPhase= */ true);
-    } else {
-      ImmutableSet<ConfiguredTarget> targetsToSkip = ImmutableSet.of();
-      if (reportIncompatibleTargets) {
-        TopLevelConstraintSemantics topLevelConstraintSemantics =
-            new TopLevelConstraintSemantics(
-                (RuleContextConstraintSemantics) ruleClassProvider.getConstraintSemantics(),
-                skyframeExecutor.getPackageManager(),
-                skyframeExecutor.getEvaluator(),
-                eventHandler);
-
-        PlatformRestrictionsResult platformRestrictions =
-            topLevelConstraintSemantics.checkPlatformRestrictions(
-                skyframeAnalysisResult.getConfiguredTargets(),
-                explicitTargetPatterns,
-                keepGoing,
-                skipIncompatibleExplicitTargets);
-
-        if (!platformRestrictions.targetsWithErrors().isEmpty()) {
-          // If there are any errored targets (e.g. incompatible targets that are explicitly
-          // specified on the command line), remove them from the list of targets to be built.
-          skyframeAnalysisResult =
-              skyframeAnalysisResult.withAdditionalErroredTargets(
-                  platformRestrictions.targetsWithErrors());
-        }
-
-        targetsToSkip =
-            Sets.union(
-                    topLevelConstraintSemantics.checkTargetEnvironmentRestrictions(
-                        skyframeAnalysisResult.getConfiguredTargets()),
-                    platformRestrictions.targetsToSkip())
-                .immutableCopy();
+    // With Skymeld, this is only after the execution phase, because a limit violation found while
+    // the evaluation is running cannot fail the build right away (we batch the checks over all
+    // top-level targets for performance)
+    String limitViolation = transitiveTargetCounter.getLimitViolation();
+    if (limitViolation != null) {
+      FailureDetail failureDetail =
+          FailureDetail.newBuilder()
+              .setMessage(limitViolation)
+              .setAnalysis(Analysis.newBuilder().setCode(Analysis.Code.ANALYSIS_LIMIT_EXCEEDED))
+              .build();
+      if (!keepGoing) {
+        throw new ViewCreationFailedException(limitViolation, failureDetail);
       }
-
-      result =
-          createResult(
-              eventHandler,
-              eventBus,
-              loadingResult,
-              topLevelConfig,
-              topLevelOptions,
-              viewOptions,
-              buildRequestOptions,
-              skyframeAnalysisResult,
-              targetsToSkip,
-              labelToTargetMap,
-              /* includeExecutionPhase= */ false);
+      // Like other errors with --keep_going, the limit violation is only thrown when the build is
+      // over, so that it does not hide earlier errors (with Skymeld, also execution errors).
+      eventHandler.handle(Event.error(limitViolation));
+      result = result.withFailureDetailIfAbsent(failureDetail);
     }
     logger.atInfo().log("Finished analysis");
     return result;
@@ -1057,8 +1101,7 @@ public class BuildView {
             allTargetsToTest,
             getArtifactFactory(),
             skyframeExecutor.getActionKeyContext(),
-            CoverageReportValue.COVERAGE_REPORT_KEY,
-            ruleClassProvider.getRunfilesPrefix());
+            CoverageReportValue.COVERAGE_REPORT_KEY);
     if (actionsWrapper == null) {
       return ImmutableSet.of();
     }

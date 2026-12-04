@@ -32,8 +32,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.hash.HashCode;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec.DeferredValue;
 import com.google.devtools.build.lib.skyframe.serialization.DependOnFutureShim.ObservedFutureStatus;
 import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.PeerFailedException;
@@ -50,7 +48,6 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Wa
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForLookupContinuation;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.SnapshotClientId;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.LookupResult;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.LookupResultImpl;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheChannelStateAdvisor;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
@@ -88,7 +85,6 @@ import org.junit.runner.RunWith;
 @RunWith(TestParameterInjector.class)
 public final class SkyValueRetrieverTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   /** Default implementation that errors if any keys are requested. */
   private static final EnvironmentForUtilities NO_LOOKUP_ENVIRONMENT =
@@ -113,7 +109,6 @@ public final class SkyValueRetrieverTest {
       FrontierNodeVersion frontierNodeVersion,
       SkycacheChannelStateAdvisor channelStateAdvisor) {
     return new SkyValueRetriever(
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         codecs,
         frontierNodeVersion,
@@ -257,8 +252,7 @@ public final class SkyValueRetrieverTest {
 
     var key = new TrivialKey("a");
     var value = new TrivialValue("abc");
-    uploadKeyValuePair(
-        key, value, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
 
     // Build invocation 1: scheduling hashes are exhausted due to a transient backend issue.
     SkycacheChannelStateAdvisor firstInvocationAdvisor = new SkycacheChannelStateAdvisor(5);
@@ -317,7 +311,7 @@ public final class SkyValueRetrieverTest {
 
     var key = new TrivialKey("a");
     SerializationResult<ByteString> keyBytes =
-        codecs.serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, key);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, key);
     assertThat(keyBytes.getFutureToBlockWritesOn()).isNull();
 
     if (testCase.equals(InitialQueryCases.IMMEDIATE_EMPTY_VALUE)) {
@@ -362,8 +356,7 @@ public final class SkyValueRetrieverTest {
     var key = new TrivialKey("a");
     var value = new TrivialValue("abc");
 
-    uploadKeyValuePair(
-        key, value, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
 
     RetrievalResult result =
         createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
@@ -441,8 +434,7 @@ public final class SkyValueRetrieverTest {
     var v4 = new ValueWithReference(4, v3);
 
     PackedFingerprint skyValueFingerprint =
-        uploadKeyValuePair(
-            key, v4, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+        uploadKeyValuePair(key, v4, fingerprintValueService, analysisCacheServiceData);
     PackedFingerprint v1Fingerprint = fingerprintObject(fingerprintValueService, v1);
 
     store.remove(v1Fingerprint);
@@ -486,8 +478,7 @@ public final class SkyValueRetrieverTest {
 
     var key = new TrivialKey("a");
     var value = new TrivialValue("abc");
-    uploadKeyValuePair(
-        key, value, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
 
     RetrievalResult result =
         createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
@@ -502,36 +493,6 @@ public final class SkyValueRetrieverTest {
   }
 
   @Test
-  public void tryRetrieve_withInvalidMissReason_defaultsToUnspecified() throws Exception {
-    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
-    RetrievalContext state = new RetrievalContext();
-    var key = new TrivialKey("a");
-
-    RemoteAnalysisCacheClient analysisCacheClient = mock(RemoteAnalysisCacheClient.class);
-    when(analysisCacheClient.lookup(any()))
-        .thenReturn(
-            immediateFuture(
-                new LookupResultImpl(
-                    /* value= */ new byte[0], /* missReason= */ 999))); // invalid miss reason
-
-    RetrievalResult result =
-        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
-            .tryRetrieve(
-                NO_LOOKUP_ENVIRONMENT,
-                SkyValueRetrieverTest::dependOnFutureImpl,
-                analysisCacheClient,
-                key,
-                state);
-
-    result =
-        maybeWaitForAnalysisCacheService(
-            fingerprintValueService, analysisCacheClient, state, key, result);
-
-    assertThat(state.getState()).isInstanceOf(NoCachedData.class);
-    assertThat(((NoCachedData) result).reason()).isEqualTo(MissReason.MISS_REASON_UNSPECIFIED);
-  }
-
-  @Test
   public void tryRetrieve_withSkyframeRestart_completes() throws Exception {
     var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
     var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
@@ -541,8 +502,7 @@ public final class SkyValueRetrieverTest {
 
     var key = new ExampleKey("a");
     var value = new ExampleValue(key, 10);
-    uploadKeyValuePair(
-        key, value, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
 
     var capturedKey = new SkyKey[1];
 
@@ -671,8 +631,7 @@ public final class SkyValueRetrieverTest {
 
     var key = new ExampleKey("a");
     var value = new ExampleValue(key, 10);
-    uploadKeyValuePair(
-        key, value, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
 
     var capturedKey = new SkyKey[1];
 
@@ -736,7 +695,6 @@ public final class SkyValueRetrieverTest {
     uploadKeyValuePair(
         key,
         multiLookupValue,
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         analysisCacheServiceData);
 
@@ -815,7 +773,6 @@ public final class SkyValueRetrieverTest {
     uploadKeyValuePair(
         key,
         multiLookupValue,
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         analysisCacheServiceData);
 
@@ -893,7 +850,6 @@ public final class SkyValueRetrieverTest {
     uploadKeyValuePair(
         key,
         multiLookupValue,
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         analysisCacheServiceData);
 
@@ -968,7 +924,6 @@ public final class SkyValueRetrieverTest {
     uploadKeyValuePair(
         key,
         multiLookupValue,
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         analysisCacheServiceData);
 
@@ -1041,13 +996,11 @@ public final class SkyValueRetrieverTest {
     uploadKeyValuePair(
         key1,
         multiLookupValue1,
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         analysisCacheServiceData);
     uploadKeyValuePair(
         key2,
         multiLookupValue2,
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         analysisCacheServiceData);
 
@@ -1134,7 +1087,6 @@ public final class SkyValueRetrieverTest {
         uploadKeyValuePair(
             key,
             multiLookupValue,
-            COMPRESSION_SERVICE,
             fingerprintValueService,
             analysisCacheServiceData);
 
@@ -1157,9 +1109,9 @@ public final class SkyValueRetrieverTest {
     captured
         .get(0)
         .set(
-            new LookupResultImpl(
-                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes())).toByteArray(),
-                MissReason.MISS_REASON_UNSPECIFIED.getNumber()));
+            new LookupResult(
+                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes())),
+                MissReason.MISS_REASON_UNSPECIFIED));
 
     var thrown =
         assertThrows(
@@ -1192,7 +1144,6 @@ public final class SkyValueRetrieverTest {
     uploadKeyValuePair(
         key,
         multiLookupValue,
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         analysisCacheServiceData);
 
@@ -1291,8 +1242,7 @@ public final class SkyValueRetrieverTest {
 
     var key = new TrivialKey("k");
     var value = new TrivialValue("v");
-    uploadKeyValuePair(
-        key, value, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
 
     var thrown =
         assertThrows(
@@ -1344,8 +1294,7 @@ public final class SkyValueRetrieverTest {
 
     var key = new TrivialKey("k");
     var value = new TrivialValue("v");
-    uploadKeyValuePair(
-        key, value, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
 
     var retriever = createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING);
     var thrown =
@@ -1416,8 +1365,7 @@ public final class SkyValueRetrieverTest {
 
     var key = new TrivialKey("k");
     var value = new TrivialValue("v");
-    uploadKeyValuePair(
-        key, value, COMPRESSION_SERVICE, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
 
     var thrown =
         assertThrows(
@@ -1636,7 +1584,6 @@ public final class SkyValueRetrieverTest {
   private PackedFingerprint uploadKeyValuePair(
       SkyKey key,
       SkyValue value,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       @Nullable Map<ByteString, ByteString> analysisCacheServiceData)
       throws SerializationException, InterruptedException, ExecutionException {
@@ -1644,7 +1591,6 @@ public final class SkyValueRetrieverTest {
         key,
         CONSTANT_FOR_TESTING,
         value,
-        compressionService,
         fingerprintValueService,
         analysisCacheServiceData);
   }
@@ -1654,19 +1600,18 @@ public final class SkyValueRetrieverTest {
       SkyKey key,
       FrontierNodeVersion version,
       SkyValue value,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       @Nullable Map<ByteString, ByteString> analysisCacheServiceData)
       throws SerializationException, InterruptedException, ExecutionException {
     SerializationResult<ByteString> keyBytes =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, key);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, key);
     ListenableFuture<?> writeStatus = keyBytes.getFutureToBlockWritesOn();
     if (writeStatus != null) {
       var unused = writeStatus.get();
     }
 
     SerializationResult<ByteString> valueBytes =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, value);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, value);
     writeStatus = keyBytes.getFutureToBlockWritesOn();
     if (writeStatus != null) {
       var unused = writeStatus.get();
@@ -1693,17 +1638,16 @@ public final class SkyValueRetrieverTest {
       Map<ByteString, ByteString> data) {
     RemoteAnalysisCacheClient result = mock(RemoteAnalysisCacheClient.class);
     when(result.lookup(any()))
-        .thenAnswer(
-            invocation -> {
-              ByteString key = ByteString.copyFrom((byte[]) invocation.getArgument(0));
-              ByteString value = data.getOrDefault(key, ByteString.empty());
-              return immediateFuture(
-                  new LookupResultImpl(
-                      value.toByteArray(),
-                      value.isEmpty()
-                          ? MissReason.MISS_REASON_SKYVALUE_MISS.getNumber()
-                          : MissReason.MISS_REASON_UNSPECIFIED.getNumber()));
-            });
+        .thenAnswer(invocation -> {
+          ByteString key = invocation.getArgument(0);
+          ByteString value = data.get(key);
+          return immediateFuture(
+              new LookupResult(
+                  value,
+                  value == null
+                      ? MissReason.MISS_REASON_SKYVALUE_MISS
+                      : MissReason.MISS_REASON_UNSPECIFIED));
+        });
 
     return result;
   }

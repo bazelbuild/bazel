@@ -103,8 +103,6 @@ public class RemoteAnalysisCachingEventListener {
   private RemoteAnalysisCacheClient.Stats remoteAnalysisCacheStats =
       RemoteAnalysisCacheClient.EMPTY_STATS;
 
-  @Nullable private ClientId clientId;
-
   @Subscribe
   @AllowConcurrentEvents
   @SuppressWarnings("unused")
@@ -258,14 +256,6 @@ public class RemoteAnalysisCachingEventListener {
 
   public FrontierNodeVersion getSkyValueVersion() {
     return skyValueVersion.get();
-  }
-
-  public void setClientId(ClientId clientId) {
-    this.clientId = clientId;
-  }
-
-  public ClientId getClientId() {
-    return clientId;
   }
 
   public void setInvalidationLookupMetrics(InvalidationLookupMetrics invalidationLookupMetrics) {

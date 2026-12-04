@@ -213,7 +213,7 @@ public abstract class GenRuleBase implements RuleConfiguredTargetFactory {
             inputs.build(),
             filesToBuild.toSet(),
             CommandLines.of(argv),
-            ruleContext.getConfiguration().getActionEnvironment(),
+            ruleContext.getConfiguration().getActionEnvironment(ruleContext.getExecutionPlatform()),
             ImmutableMap.copyOf(executionInfo),
             progressMessage));
 
@@ -224,9 +224,7 @@ public abstract class GenRuleBase implements RuleConfiguredTargetFactory {
             // We only need to consider the outputs of a genrule. No need to visit the dependencies
             // of a genrule. They cross from the target into the exec configuration, because the
             // dependencies of a genrule are always built for the exec configuration.
-            new Runfiles.Builder(ruleContext.getWorkspaceName())
-                .addTransitiveArtifacts(filesToBuild)
-                .build());
+            new Runfiles.Builder().addTransitiveArtifacts(filesToBuild).build());
 
     return new RuleConfiguredTargetBuilder(ruleContext)
         .setFilesToBuild(filesToBuild)

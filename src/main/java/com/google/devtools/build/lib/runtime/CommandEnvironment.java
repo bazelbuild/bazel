@@ -183,8 +183,10 @@ public class CommandEnvironment {
   @Nullable // Optionally set in `beforeCommand` phase.
   private LongVersionGetter versionGetter;
   private boolean useFakeStampData = false;
+  @Nullable private String originatingUser;
 
   private UiEventHandler uiEventHandler;
+  @Nullable private volatile Consumer<Map<String, String>> makeEnvironmentListener;
 
   /**
    * Gets the {@link RemoteAnalysisCachingEventListener} for this invocation.
@@ -686,10 +688,6 @@ public class CommandEnvironment {
     return directories.getWorkingDirectory();
   }
 
-  public String getWorkspaceName() {
-    return runtime.getRuleClassProvider().getRunfilesPrefix();
-  }
-
   /**
    * Returns the output base directory associated with this Blaze server process. This is the base
    * directory for shared Blaze state as well as tool and strategy specific subdirectories.
@@ -703,7 +701,7 @@ public class CommandEnvironment {
    * all input and output files visible to the actual build reside.
    */
   public Path getExecRoot() {
-    return directories.getExecRoot(getWorkspaceName());
+    return directories.getExecRoot();
   }
 
   /**
@@ -1141,6 +1139,15 @@ public class CommandEnvironment {
     return useFakeStampData;
   }
 
+  public void setOriginatingUser(@Nullable String originatingUser) {
+    this.originatingUser = originatingUser;
+  }
+
+  @Nullable
+  public String getOriginatingUser() {
+    return originatingUser;
+  }
+
   public void setUiEventHandler(UiEventHandler uiEventHandler) {
     checkState(this.uiEventHandler == null, "UiEventHandler already set");
     this.uiEventHandler = checkNotNull(uiEventHandler);
@@ -1150,5 +1157,21 @@ public class CommandEnvironment {
 
   public UiEventHandler getUiEventHandler() {
     return checkNotNull(uiEventHandler, "UiEventHandler was not set");
+  }
+
+  /**
+   * Registers a listener to be notified once the global make environment map is available.
+   *
+   * <p>Only a single listener may be registered per command invocation; calling this method when a
+   * listener has already been set throws {@link IllegalStateException}.
+   */
+  public void setMakeEnvironmentListener(Consumer<Map<String, String>> listener) {
+    checkState(this.makeEnvironmentListener == null, "MakeEnvironmentListener already set");
+    this.makeEnvironmentListener = checkNotNull(listener);
+  }
+
+  public Consumer<Map<String, String>> getMakeEnvironmentListener() {
+    Consumer<Map<String, String>> listener = this.makeEnvironmentListener;
+    return listener != null ? listener : unused -> {};
   }
 }

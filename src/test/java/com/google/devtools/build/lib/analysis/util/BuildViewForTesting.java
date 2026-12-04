@@ -78,8 +78,8 @@ import com.google.devtools.build.lib.skyframe.SkyframeBuildView;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.StarlarkBuiltinsValue;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheDeps;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheManager;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheDeps;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
 import com.google.devtools.build.lib.util.AbruptExitException;
@@ -163,43 +163,41 @@ public class BuildViewForTesting {
     var proxyNodeKeys = ImmutableSet.<ConfiguredTargetKey>builder();
     ImmutableMap<ActionLookupKey, Version> newMap =
         graph.getAllNodeEntries().stream()
-            .filter(
-                entry -> {
-                  SkyKey key = entry.getKey();
-                  if (!(key instanceof ActionLookupKey)) {
-                    return false;
-                  }
-                  if (!key.functionName().equals(SkyFunctions.CONFIGURED_TARGET)) {
-                    return true;
-                  }
+            .filter(entry -> {
+              SkyKey key = entry.getKey();
+              if (!SkyframeExecutor.isAnalysisPhaseActionLookupKey(key)) {
+                return false;
+              }
+              if (!key.functionName().equals(SkyFunctions.CONFIGURED_TARGET)) {
+                return true;
+              }
 
-                  var ctKey = (ConfiguredTargetKey) key;
+              var ctKey = (ConfiguredTargetKey) key;
 
-                  if (!entry.isDone()) {
-                    if (previousProxyNodeKeys.contains(ctKey)) {
-                      // The node is dirty and was a proxy previously. Filters the entry as long as
-                      // it remains not done.
-                      proxyNodeKeys.add(ctKey);
-                      return false;
-                    }
-                    return true;
-                  }
+              if (!entry.isDone()) {
+                if (previousProxyNodeKeys.contains(ctKey)) {
+                  // The node is dirty and was a proxy previously. Filters the entry as long as
+                  // it remains not done.
+                  proxyNodeKeys.add(ctKey);
+                  return false;
+                }
+                return true;
+              }
 
-                  var value = (ConfiguredTargetValue) entry.getValue();
-                  if (value == null) {
-                    // The node has an error. No filtering is applied in this case.
-                    return true;
-                  }
-                  if (!Objects.equals(
-                      ctKey.getConfigurationKey(),
-                      value.getConfiguredTarget().getConfigurationKey())) {
-                    // The configurations are not equal so the node is only performing delegation
-                    // and doesn't own the configured target.
-                    proxyNodeKeys.add(ctKey);
-                    return false;
-                  }
-                  return true;
-                })
+              var value = (ConfiguredTargetValue) entry.getValue();
+              if (value == null) {
+                // The node has an error. No filtering is applied in this case.
+                return true;
+              }
+              if (!Objects.equals(
+                  ctKey.getConfigurationKey(), value.getConfiguredTarget().getConfigurationKey())) {
+                // The configurations are not equal so the node is only performing delegation
+                // and doesn't own the configured target.
+                proxyNodeKeys.add(ctKey);
+                return false;
+              }
+              return true;
+            })
             .collect(toImmutableMap(e -> (ActionLookupKey) e.getKey(), NodeEntry::getVersion));
     previousProxyNodeKeys = proxyNodeKeys.build();
     MapDifference<ActionLookupKey, Version> difference =
@@ -250,6 +248,7 @@ public class BuildViewForTesting {
         /* reportIncompatibleTargets= */ true,
         eventHandler,
         eventBus,
+        /* makeEnvironmentListener= */ unused -> {},
         BugReporter.defaultInstance(),
         /* includeExecutionPhase= */ false,
         /* resourceManager= */ null,
@@ -257,10 +256,10 @@ public class BuildViewForTesting {
         /* executionSetupCallback= */ null,
         /* buildConfigurationsCreatedCallback= */ null,
         /* buildDriverKeyTestContext= */ null,
+        /* coverageArtifactsKnownCallback= */ null,
         /* additionalConfigurationChangeEvent= */ Optional.empty(),
-        /* remoteAnalysisCachingDependenciesProvider= */ RemoteAnalysisCacheManager
-            .createDisabled(),
-        RemoteAnalysisCacheDeps.createDisabled());
+        /* skycacheCoordinator= */ RemoteAnalysisCacheManager.createDisabled(),
+        SkycacheDeps.createDisabled());
   }
 
   /** Sets the configuration. Not thread-safe. */

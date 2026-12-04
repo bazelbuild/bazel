@@ -19,6 +19,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.base.Ascii;
+import com.google.common.base.CharMatcher;
 import com.google.common.base.Splitter;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
@@ -64,6 +65,8 @@ import com.google.devtools.build.lib.util.OsUtils;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStatus;
+import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
+import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -71,6 +74,7 @@ import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
+import com.google.devtools.build.skyframe.SkyKey;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.ForOverride;
 import java.io.File;
@@ -81,8 +85,10 @@ import java.net.URISyntaxException;
 import java.nio.file.InvalidPathException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -109,6 +115,7 @@ import net.starlark.java.eval.StarlarkInt;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.StarlarkValue;
+import net.starlark.java.eval.Tuple;
 import net.starlark.java.syntax.Location;
 
 /** A common base class for Starlark "ctx" objects related to external dependencies. */
@@ -161,7 +168,6 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
   protected final String identifyingStringForLogging;
   protected final Label.RepoMappingRecorder repoMappingRecorder;
   private final LinkedHashMap<RepoRecordedInput, String> recordedInputs = new LinkedHashMap<>();
-  private final Set<RepoRecordedInput> inputsChangedDuringEvaluation = new HashSet<>();
   private final RepositoryRemoteExecutor remoteExecutor;
   private final List<AsyncTask> asyncTasks;
   private final boolean allowWatchingPathsOutsideWorkspace;
@@ -241,44 +247,38 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
   }
 
   /**
-   * Records the given value for the given input and returns the recorded value, which is the value
-   * observed first if the input has already been recorded.
+   * Records the given value for the given input unless the input has already been recorded.
+   *
+   * <p>A fetch or evaluation that modifies one of its own inputs is thus re-evaluated the next time
+   * Bazel runs.
    */
-  @CanIgnoreReturnValue
-  @Nullable
-  protected String recordInputWithValue(RepoRecordedInput input, @Nullable String value) {
+  protected void recordInputWithValue(RepoRecordedInput input, @Nullable String value) {
     // Don't use putIfAbsent as null is a legitimate value.
     if (!recordedInputs.containsKey(input)) {
       recordedInputs.put(input, value);
-      return value;
     }
-    String recordedValue = recordedInputs.get(input);
-    if (!Objects.equals(recordedValue, value) && inputsChangedDuringEvaluation.add(input)) {
-      env.getListener()
-          .handle(
-              Event.warn(
-                  """
-                  %s during the evaluation of %s, which will cause it to be re-evaluated the next \
-                  time Bazel is run. Report this issue to its maintainers.\
-                  """
-                      .formatted(
-                          input.describeChange(recordedValue, value),
-                          identifyingStringForLogging)));
-    }
-    return recordedValue;
   }
 
   @CanIgnoreReturnValue
   @Nullable
   protected String getValueAndRecordInput(RepoRecordedInput input)
       throws InterruptedException, NeedsSkyframeRestartException, IOException {
-    var maybeValue = input.getValue(env, directories);
+    return recordInput(input, input.getValue(env, directories));
+  }
+
+  @CanIgnoreReturnValue
+  @Nullable
+  private String recordInput(RepoRecordedInput input, MaybeValue maybeValue)
+      throws NeedsSkyframeRestartException, IOException {
     if (env.valuesMissing()) {
       throw new NeedsSkyframeRestartException();
     }
     return switch (maybeValue) {
       case MaybeValue.Invalid(String reason) -> throw new IOException(reason);
-      case MaybeValue.Valid(String value) -> recordInputWithValue(input, value);
+      case MaybeValue.Valid(String value) -> {
+        recordInputWithValue(input, value);
+        yield value;
+      }
     };
   }
 
@@ -320,12 +320,148 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
 
   protected void checkInOutputDirectory(String operation, StarlarkPath path)
       throws RepositoryFunctionException {
-    if (!path.getPath().startsWith(workingDirectory)) {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ false);
+  }
+
+  protected void checkInOutputDirectory(String operation, StarlarkPath path, boolean checkLeaf)
+      throws RepositoryFunctionException {
+    Path target = path.getPath();
+    if (!target.startsWith(workingDirectory)) {
+      throw outsideOutputDirectoryException(operation, path);
+    }
+    try {
+      if (!workingDirectory.exists(Symlinks.NOFOLLOW)) {
+        return;
+      }
+      Path canonicalRoot = workingDirectory.resolveSymbolicLinks();
+      PathFragment rel = target.relativeTo(workingDirectory);
+      if (rel.isEmpty()) {
+        return;
+      }
+      PathFragment pathToCheck = checkLeaf ? rel : rel.getParentDirectory();
+      if (pathToCheck != null && !pathToCheck.isEmpty()) {
+        checkPathWithinRoot(canonicalRoot, pathToCheck, operation, path);
+      }
+    } catch (FileSymlinkLoopException e) {
       throw new RepositoryFunctionException(
           Starlark.errorf(
-              "Cannot %s outside of the repository directory for path %s", operation, path),
+              "Cannot %s due to symlink loop for path %s: %s", operation, path, e.getMessage()),
           Transience.PERSISTENT);
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(e, Transience.TRANSIENT);
     }
+  }
+
+  private void checkPathWithinRoot(
+      Path canonicalRoot, PathFragment rel, String operation, StarlarkPath originalPath)
+      throws IOException, RepositoryFunctionException {
+    Deque<String> remaining = new ArrayDeque<>(rel.splitToListOfSegments());
+    Path current = canonicalRoot;
+    int symlinksFollowed = 0;
+    int missingDepth = 0;
+    boolean ignoreCase = workingDirectory.getFileSystem().mayBeCaseOrNormalizationInsensitive();
+    while (!remaining.isEmpty()) {
+      String segment = remaining.removeFirst();
+      if (segment.isEmpty() || segment.equals(".")) {
+        continue;
+      }
+      if (segment.equals("..")) {
+        if (missingDepth > 0) {
+          missingDepth--;
+        } else if (current.equals(canonicalRoot)) {
+          throw outsideOutputDirectoryException(operation, originalPath);
+        }
+        current = current.getParentDirectory();
+        continue;
+      }
+      current = current.getChild(segment);
+      if (missingDepth > 0) {
+        missingDepth++;
+        continue;
+      }
+      if (current.isSymbolicLink()) {
+        if (++symlinksFollowed > FileSystem.MAX_SYMLINKS) {
+          throw new FileSymlinkLoopException(originalPath + " (Too many levels of symbolic links)");
+        }
+        String rawTarget = current.readSymbolicLinkRaw();
+        List<String> nextSegments;
+        if (isRawAbsolute(rawTarget)) {
+          nextSegments = stripRawRootPrefix(rawTarget, workingDirectory, ignoreCase);
+          if (nextSegments == null) {
+            nextSegments = stripRawRootPrefix(rawTarget, canonicalRoot, ignoreCase);
+          }
+          if (nextSegments == null) {
+            throw outsideOutputDirectoryException(operation, originalPath);
+          }
+          current = canonicalRoot;
+        } else {
+          current = current.getParentDirectory();
+          nextSegments = splitRawSegments(rawTarget);
+        }
+        for (int i = nextSegments.size() - 1; i >= 0; i--) {
+          remaining.addFirst(nextSegments.get(i));
+        }
+        continue;
+      }
+      if (!remaining.isEmpty() && !current.isDirectory(Symlinks.NOFOLLOW)) {
+        // Track depth below non-existent or non-directory components so subsequent ".."
+        // segments can still climb back into existing directories (or escape canonicalRoot).
+        missingDepth = 1;
+      }
+    }
+  }
+
+  private static boolean isRawAbsolute(String rawTarget) {
+    if (rawTarget.startsWith("/")) {
+      return true;
+    }
+    if (File.separatorChar == '\\') {
+      return rawTarget.startsWith("\\")
+          || (rawTarget.length() >= 2
+              && Character.isLetter(rawTarget.charAt(0))
+              && rawTarget.charAt(1) == ':');
+    }
+    return false;
+  }
+
+  private static List<String> splitRawSegments(String rawPath) {
+    Splitter splitter =
+        File.separatorChar == '\\' ? Splitter.on(CharMatcher.anyOf("/\\")) : Splitter.on('/');
+    return splitter.omitEmptyStrings().splitToList(rawPath);
+  }
+
+  @Nullable
+  private static List<String> stripRawRootPrefix(String rawTarget, Path root, boolean ignoreCase) {
+    String normalizedSeparators =
+        File.separatorChar == '\\' ? rawTarget.replace('\\', '/') : rawTarget;
+    String drive = root.asFragment().getDriveStr();
+    if (!normalizedSeparators.regionMatches(ignoreCase, 0, drive, 0, drive.length())) {
+      return null;
+    }
+    List<String> rawSegments = splitRawSegments(normalizedSeparators.substring(drive.length()));
+    ImmutableList<String> rootSegments = root.asFragment().splitToListOfSegments();
+    int rawIdx = 0;
+    for (String rootSeg : rootSegments) {
+      while (rawIdx < rawSegments.size() && rawSegments.get(rawIdx).equals(".")) {
+        rawIdx++;
+      }
+      if (rawIdx >= rawSegments.size()) {
+        return null;
+      }
+      String rawSeg = rawSegments.get(rawIdx++);
+      if (ignoreCase ? !rawSeg.equalsIgnoreCase(rootSeg) : !rawSeg.equals(rootSeg)) {
+        return null;
+      }
+    }
+    return rawSegments.subList(rawIdx, rawSegments.size());
+  }
+
+  private static RepositoryFunctionException outsideOutputDirectoryException(
+      String operation, StarlarkPath path) {
+    return new RepositoryFunctionException(
+        Starlark.errorf(
+            "Cannot %s outside of the repository directory for path %s", operation, path),
+        Transience.PERSISTENT);
   }
 
   /**
@@ -845,8 +981,11 @@ When <code>sha256</code> or <code>integrity</code> is user specified, setting an
     env.getListener().post(w);
 
     try {
-      checkInOutputDirectory("write", outputPath);
+      checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
       makeDirectories(outputPath.getPath());
+      if (outputPath.getPath().isSymbolicLink()) {
+        outputPath.getPath().delete();
+      }
     } catch (IOException e) {
       download =
           new PendingDownload(
@@ -1117,7 +1256,7 @@ Strip the given number of leading components from file paths on extraction. Only
             thread.getCallerLocation());
 
     StarlarkPath outputPath = getPath(output, thread);
-    checkInOutputDirectory("write", outputPath);
+    checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
     createDirectory(outputPath.getPath());
 
     Path downloadedPath;
@@ -1376,7 +1515,7 @@ Strip the given number of leading components from file paths on extraction. Only
     maybeWatch(archivePath, ShouldWatch.fromString(watchArchive));
 
     StarlarkPath outputPath = getPath(output, thread);
-    checkInOutputDirectory("write", outputPath);
+    checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
 
     Map<String, String> renameFilesMap =
         Dict.cast(renameFiles, String.class, String.class, "rename_files");
@@ -1784,8 +1923,8 @@ Strip the given number of leading components from file paths on extraction. Only
       case String s -> new StarlarkPath(this, workingDirectory.getRelative(s));
       case Label label -> getPathFromLabel(label, /* materialize= */ true, thread);
       case StarlarkPath starlarkPath -> starlarkPath;
-      // This can never happen because we check it in the Starlark interpreter.
-      default -> throw new IllegalArgumentException("expected string or label for path");
+      default ->
+          throw Starlark.errorf("expected a string, Label, or path, got %s", Starlark.type(path));
     };
   }
 
@@ -1972,8 +2111,8 @@ Strip the given number of leading components from file paths on extraction. Only
       name = "watch",
       doc =
           """
-          Tells Bazel to watch for changes to the given path, whether or not it exists, or \
-          whether it's a file or a directory. Any changes to the file or directory will \
+          Tells Bazel to watch for changes to the given paths, whether or not they exist, or \
+          whether they are files or directories. A change to any watched path will \
           invalidate this repository or module extension, and cause it to be refetched or \
           re-evaluated next time.<p>"Changes" include changes to the contents of the file \
           (if the path is a file); if the path was a file but is now a directory, or vice \
@@ -1985,20 +2124,39 @@ Strip the given number of leading components from file paths on extraction. Only
           result in an error. A module extension attempting to watch a path outside the \
           current Bazel workspace will also result in an error.
           """,
-      parameters = {
-        @Param(
-            name = "path",
-            allowedTypes = {
-              @ParamType(type = String.class),
-              @ParamType(type = Label.class),
-              @ParamType(type = StarlarkPath.class)
-            },
-            doc = "Path of the file to watch."),
-      },
+      extraPositionals =
+          @Param(
+              name = "paths",
+              doc =
+                  "The paths to watch, each a <code>string</code>, <code>Label</code>, or"
+                      + " <code>path</code>."),
       useStarlarkThread = true)
-  public void watchForStarlark(Object path, StarlarkThread thread)
+  public void watchForStarlark(Tuple paths, StarlarkThread thread)
       throws RepositoryFunctionException, EvalException, InterruptedException {
-    maybeWatch(getPath(path, thread), ShouldWatch.YES);
+    if (paths.isEmpty()) {
+      return;
+    }
+    if (paths.size() == 1) {
+      maybeWatch(getPath(paths.get(0), thread), ShouldWatch.YES);
+      return;
+    }
+    var inputs = LinkedHashMap.<RepoRecordedInput.File, SkyKey>newLinkedHashMap(paths.size());
+    for (Object path : paths) {
+      var input =
+          new RepoRecordedInput.File(
+              toRepoCacheFriendlyPath(getPath(path, thread).getPath(), ShouldWatch.YES));
+      inputs.computeIfAbsent(input, file -> file.getSkyKey(directories));
+    }
+    var results = env.getValuesAndExceptions(inputs.values());
+    try {
+      for (var entry : inputs.entrySet()) {
+        var input = entry.getKey();
+        var key = entry.getValue();
+        recordInput(input, input.toMarkerValue(key, results.get(key)));
+      }
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(e, Transience.TRANSIENT);
+    }
   }
 
   // Create parent directories for the given path

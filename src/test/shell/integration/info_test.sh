@@ -63,6 +63,7 @@ function test_info() {
 
   # Make sure that hidden keys are not shown.
   expect_not_log 'used-heap-size-after-gc'
+  expect_not_log 'peak-rust-heap-size'
   expect_not_log 'starlark-semantics'
 }
 
@@ -89,6 +90,13 @@ function test_starlark_semantics() {
   bazel info starlark-semantics >$TEST_log \
     || fail "${PRODUCT_NAME} info failed"
   expect_log 'StarlarkSemantics{.*}'
+}
+
+function test_peak_rust_heap_size() {
+  bazel info peak-rust-heap-size >$TEST_log \
+    || fail "${PRODUCT_NAME} info failed"
+  grep -Eq '^(unknown|[0-9]+[KMG]?B)$' "$TEST_log" \
+    || fail "Unexpected peak-rust-heap-size output: $(cat "$TEST_log")"
 }
 
 function test_multiple_keys() {
@@ -128,7 +136,11 @@ function test_invalid_flag_error() {
 function test_info_outside_workspace() {
   outside_dir="$(mktemp -d /tmp/outside_workspace.XXXXXX)"
 
-  (cd "${outside_dir}" && bazel info) &> "$TEST_log" \
+  local extra_flags=""
+  if [[ "$PRODUCT_NAME" == "bazel" ]]; then
+    extra_flags="--downloader_config=workspace-only.cfg"
+  fi
+  (cd "${outside_dir}" && bazel info $extra_flags) &> "$TEST_log" \
     || fail "Expected info to work outside a workspace"
 
   # Workspace-independent keys should be present.

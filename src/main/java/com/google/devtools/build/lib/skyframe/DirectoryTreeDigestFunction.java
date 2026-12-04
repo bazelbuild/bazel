@@ -107,6 +107,9 @@ public final class DirectoryTreeDigestFunction implements SkyFunction {
           byte[] digest = fileValue.realFileStateValue().getDigest();
           if (digest == null) {
             // Fast digest not available, or it would have been in the FileValue.
+            // On a UTF-8 host, a file read via java.nio can replace invalid filename bytes with
+            // U+FFFD. If another file has the resulting name, we accept that a change to the
+            // original file may be missed instead of refetching the repository on every command.
             digest = fileValue.realRootedPath(direntRootedPath).asPath().getDigest();
           }
           fp.addBytes(digest);

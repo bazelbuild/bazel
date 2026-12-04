@@ -66,6 +66,7 @@ import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnInputs;
 import com.google.devtools.build.lib.actions.StaticInputMetadataProvider;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.concurrent.TaskDeduplicator;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
@@ -185,7 +186,6 @@ public final class MerkleTreeComputer {
   @Nullable private final MerkleTreeUploader merkleTreeUploader;
   private final String buildRequestId;
   private final String commandId;
-  private final String workspaceName;
   private final Digest emptyDigest;
   private final MerkleTree.Uploadable emptyTree;
   private final TaskDeduplicator<InFlightCacheKey, InFlightAttributes, MerkleTree.RootOnly>
@@ -196,13 +196,11 @@ public final class MerkleTreeComputer {
       DigestUtil digestUtil,
       @Nullable MerkleTreeUploader remoteExecutionCache,
       String buildRequestId,
-      String commandId,
-      String workspaceName) {
+      String commandId) {
     this.digestUtil = digestUtil;
     this.merkleTreeUploader = remoteExecutionCache;
     this.buildRequestId = buildRequestId;
     this.commandId = commandId;
-    this.workspaceName = workspaceName;
     var emptyBlob = new byte[0];
     this.emptyDigest = digestUtil.compute(emptyBlob);
     this.emptyTree =
@@ -385,7 +383,8 @@ public final class MerkleTreeComputer {
             spawnExecutionContext,
             metadata,
             CachePolicy.REMOTE_CACHE_ONLY,
-            CachePolicy.NO_CACHE);
+            // Inputs missing from the remote cache may be uploaded from the disk cache.
+            CachePolicy.DISK_CACHE_ONLY);
     try {
       return getFromFuture(
           build(
@@ -434,6 +433,22 @@ public final class MerkleTreeComputer {
     }
   }
 
+  static Path resolveInputPath(ActionInput input, RemoteActionExecutionContext context) {
+    // Trees built by buildForFiles have no spawn. Their inputs carry the file paths directly.
+    var spawnContext = context.getSpawnExecutionContext();
+    return resolveInputPath(
+        input, spawnContext == null ? PATH_ACTION_INPUT_RESOLVER : spawnContext.getPathResolver());
+  }
+
+  private static Path resolveInputPath(ActionInput input, ArtifactPathResolver pathResolver) {
+    if (input instanceof ChildActionInput child) {
+      // Read children from the directory that was enumerated. A cached external repository can
+      // be available through the parent artifact without a corresponding execroot symlink.
+      return pathResolver.toPath(child.parent).getRelative(child.relativePath);
+    }
+    return pathResolver.toPath(input);
+  }
+
   /**
    * Adapts a {@link Path} to an {@link ActionInput}.
    *
@@ -464,7 +479,7 @@ public final class MerkleTreeComputer {
     }
   }
 
-  static final ArtifactPathResolver PATH_ACTION_INPUT_RESOLVER =
+  private static final ArtifactPathResolver PATH_ACTION_INPUT_RESOLVER =
       new ArtifactPathResolver() {
         @Override
         public Path toPath(ActionInput actionInput) {
@@ -734,8 +749,12 @@ public final class MerkleTreeComputer {
         default -> {
           // The input is not represented by a known subtype of ActionInput. Bare ActionInputs
           // arise from exploded source directories, repository rules or tests.
-          var resolvedPath = artifactPathResolver.toPath(input);
-          var digest = digestUtil.compute(resolvedPath, resolvedPath.stat());
+          var inputPath = resolveInputPath(input, artifactPathResolver);
+          // The path of a PathActionInput in the input root isn't an exec path.
+          var digest =
+              input instanceof PathActionInput
+                  ? digestUtil.compute(inputPath, inputPath.stat())
+                  : digestUtil.compute(input.getExecPath(), inputPath, inputPath.stat());
           addFile(currentDirectory, name, digest, nodeProperties);
           if (blobPolicy != BlobPolicy.DISCARD && digest.getSizeBytes() != 0) {
             blobs.putIfAbsent(digest, input);
@@ -942,7 +961,7 @@ public final class MerkleTreeComputer {
             mappedExecPath);
     var fullPath =
         mappedExecPath
-            .getChild(workspaceName)
+            .getChild(LabelConstants.MAIN_REPO_DIR_NAME)
             .getRelative(artifactAtCanonicalLocation.getRunfilesPath());
     boolean isTool = isToolInput.test(fullPath);
     // mappedExecPath and isToolInput must not be used below as they aren't part of the cache key -

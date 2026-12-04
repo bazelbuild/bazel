@@ -17,14 +17,11 @@ import static java.util.Objects.requireNonNull;
 
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
-import com.google.devtools.build.lib.runtime.BlazeService;
-import com.google.devtools.build.lib.skybridge.SkybridgeInterface;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.SkycacheMetadataParams;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
+import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.common.options.OptionsProvider;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
@@ -38,11 +35,8 @@ import javax.annotation.Nullable;
  *
  * <p>Updating parameters is not thread safe. This class assumes that such updates are performed
  * synchronously. Subsequent service get calls are thread safe.
- *
- * <p>Skybridge: this is the main boundary between the SC and the LC for Skycache.
  */
-@SkybridgeInterface
-public interface RemoteAnalysisCachingServicesSupplier extends BlazeService {
+public interface RemoteAnalysisCachingServicesSupplier {
 
   /**
    * Service definitions and parameters depend on the command options, which are allowed to vary
@@ -54,8 +48,9 @@ public interface RemoteAnalysisCachingServicesSupplier extends BlazeService {
       OptionsProvider optionsProvider,
       RemoteAnalysisCacheMode mode,
       @Nullable ClientId clientId,
-      String buildId)
-      throws SerializedAbruptExitException {
+      String buildId,
+      @Nullable String originatingUser)
+      throws AbruptExitException {
     // Does nothing by default.
   }
 
@@ -65,7 +60,7 @@ public interface RemoteAnalysisCachingServicesSupplier extends BlazeService {
       RemoteAnalysisCacheMode mode,
       ClientId clientId,
       String buildId)
-      throws SerializedAbruptExitException {
+      throws AbruptExitException {
     // Does nothing by default.
   }
 
@@ -110,42 +105,10 @@ public interface RemoteAnalysisCachingServicesSupplier extends BlazeService {
   }
 
   /** Represents a remote service peer. */
-  public static final class Peer {
-    private final String serviceName;
-    private final String id;
-
-    public Peer(String serviceName, String id) {
-      this.serviceName = requireNonNull(serviceName);
-      this.id = requireNonNull(id);
-    }
-
-    public String serviceName() {
-      return serviceName;
-    }
-
-    public String id() {
-      return id;
-    }
-
-    @Override
-    public boolean equals(Object o) {
-      if (this == o) {
-        return true;
-      }
-      if (!(o instanceof Peer peer)) {
-        return false;
-      }
-      return serviceName.equals(peer.serviceName) && id.equals(peer.id);
-    }
-
-    @Override
-    public int hashCode() {
-      return Objects.hash(serviceName, id);
-    }
-
-    @Override
-    public String toString() {
-      return "Peer[serviceName=" + serviceName + ", id=" + id + "]";
+  record Peer(String serviceName, String id) {
+    public Peer {
+      requireNonNull(serviceName);
+      requireNonNull(id);
     }
   }
 

@@ -14,12 +14,15 @@
 
 package com.google.devtools.build.lib.windows;
 
+import static com.google.devtools.build.lib.util.StringEncoding.platformToInternal;
+
 import com.google.devtools.build.lib.jni.JniLoader;
 import com.google.devtools.build.lib.vfs.FileSystem.NotASymlinkException;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryNotEmptyException;
 
 /** File operations on Windows. */
 public class WindowsFileOperations {
@@ -75,7 +78,6 @@ public class WindowsFileOperations {
   // Keep CREATE_SYMLINK_* values in sync with src/main/native/windows/file.h.
   private static final int CREATE_SYMLINK_SUCCESS = 0;
   // CREATE_SYMLINK_ERROR = 1;
-  private static final int CREATE_SYMLINK_TARGET_IS_DIRECTORY = 2;
 
   // Keep DELETE_PATH_* values in sync with src/main/native/windows/file.h.
   private static final int DELETE_PATH_SUCCESS = 0;
@@ -99,7 +101,8 @@ public class WindowsFileOperations {
 
   private static native int nativeCreateJunction(String name, String target, String[] error);
 
-  private static native int nativeCreateSymlink(String name, String target, String[] error);
+  private static native int nativeCreateSymlink(
+      String name, String target, boolean isDirectory, String[] error);
 
   private static native int nativeReadSymlinkOrJunction(
       String name, String[] result, String[] error);
@@ -115,13 +118,14 @@ public class WindowsFileOperations {
       case IS_SYMLINK_OR_JUNCTION_SUCCESS:
         return result[0];
       case IS_SYMLINK_OR_JUNCTION_DOES_NOT_EXIST:
-        throw new FileNotFoundException(path);
+        throw new FileNotFoundException(platformToInternal(path));
       default:
         // This is IS_SYMLINK_OR_JUNCTION_ERROR (1). The JNI code puts a custom message in
         // 'error[0]'.
         break;
     }
-    throw new IOException(String.format("Cannot tell if '%s' is link: %s", path, error[0]));
+    throw new IOException(
+        platformToInternal(String.format("Cannot tell if '%s' is link: %s", path, error[0])));
   }
 
   /**
@@ -140,14 +144,16 @@ public class WindowsFileOperations {
       case GET_CHANGE_TIME_SUCCESS:
         return result[0];
       case GET_CHANGE_TIME_DOES_NOT_EXIST:
-        throw new FileNotFoundException(path);
+        throw new FileNotFoundException(platformToInternal(path));
       case GET_CHANGE_TIME_ACCESS_DENIED:
-        throw new AccessDeniedException(path);
+        throw new AccessDeniedException(platformToInternal(path));
       default:
         // This is GET_CHANGE_TIME_ERROR (1). The JNI code puts a custom message in 'error[0]'.
         break;
     }
-    throw new IOException(String.format("Cannot get last change time of '%s': %s", path, error[0]));
+    throw new IOException(
+        platformToInternal(
+            String.format("Cannot get last change time of '%s': %s", path, error[0])));
   }
 
   /**
@@ -190,45 +196,63 @@ public class WindowsFileOperations {
         break;
     }
     throw new IOException(
-        String.format("Cannot create junction (name=%s, target=%s): %s", name, target, error[0]));
+        platformToInternal(
+            String.format(
+                "Cannot create junction (name=%s, target=%s): %s", name, target, error[0])));
   }
 
-  public static void createSymlink(String name, String target) throws IOException {
+  /**
+   * Creates a symlink at {@code name}, pointing to {@code target}.
+   *
+   * <p>The caller must set {@code isDirectory} to the target's type, or its expected type if the
+   * target does not exist yet.
+   */
+  public static void createSymlink(String name, String target, boolean isDirectory)
+      throws IOException {
     String[] error = new String[] {null};
     switch (nativeCreateSymlink(
         WindowsPathOperations.addUncPrefixAndUseBackslashes(name),
         WindowsPathOperations.addUncPrefixAndUseBackslashes(target),
+        isDirectory,
         error)) {
       case CREATE_SYMLINK_SUCCESS:
         return;
-      case CREATE_SYMLINK_TARGET_IS_DIRECTORY:
-        error[0] = "symlink target is a directory, use a junction";
-        break;
       default:
         // this is CREATE_SYMLINK_ERROR (1). The JNI code puts a custom message in 'error[0]'.
         break;
     }
     throw new IOException(
-        String.format("Cannot create symlink (name=%s, target=%s): %s", name, target, error[0]));
+        platformToInternal(
+            String.format(
+                "Cannot create symlink (name=%s, target=%s): %s", name, target, error[0])));
   }
 
   public static String readSymlinkOrJunction(String name) throws IOException {
+    return WindowsPathOperations.removeUncPrefixAndUseSlashes(readSymlinkOrJunctionTarget(name));
+  }
+
+  public static String readSymlinkOrJunctionRaw(String name) throws IOException {
+    return WindowsPathOperations.formatSymlinkTarget(readSymlinkOrJunctionTarget(name));
+  }
+
+  private static String readSymlinkOrJunctionTarget(String name) throws IOException {
     String[] target = new String[] {null};
     String[] error = new String[] {null};
     switch (nativeReadSymlinkOrJunction(
         WindowsPathOperations.addUncPrefixAndUseBackslashes(name), target, error)) {
       case READ_SYMLINK_OR_JUNCTION_SUCCESS:
-        return WindowsPathOperations.removeUncPrefixAndUseSlashes(target[0]);
+        return target[0];
       case READ_SYMLINK_OR_JUNCTION_ACCESS_DENIED:
-        throw new AccessDeniedException(name);
+        throw new AccessDeniedException(platformToInternal(name));
       case READ_SYMLINK_OR_JUNCTION_DOES_NOT_EXIST:
-        throw new FileNotFoundException(name);
+        throw new FileNotFoundException(platformToInternal(name));
       case READ_SYMLINK_OR_JUNCTION_NOT_A_LINK:
-        throw new NotASymlinkException(PathFragment.create(name));
+        throw new NotASymlinkException(PathFragment.create(platformToInternal(name)));
       default:
         // This is READ_SYMLINK_OR_JUNCTION_ERROR (1). The JNI code puts a custom message in
         // 'error[0]'.
-        throw new IOException(String.format("Cannot read link (name=%s): %s", name, error[0]));
+        throw new IOException(
+            platformToInternal(String.format("Cannot read link (name=%s): %s", name, error[0])));
     }
   }
 
@@ -241,12 +265,13 @@ public class WindowsFileOperations {
       case DELETE_PATH_DOES_NOT_EXIST:
         return false;
       case DELETE_PATH_DIRECTORY_NOT_EMPTY:
-        throw new java.nio.file.DirectoryNotEmptyException(path);
+        throw new DirectoryNotEmptyException(platformToInternal(path));
       case DELETE_PATH_ACCESS_DENIED:
-        throw new java.nio.file.AccessDeniedException(path);
+        throw new AccessDeniedException(platformToInternal(path));
       default:
         // This is DELETE_PATH_ERROR (1). The JNI code puts a custom message in 'error[0]'.
-        throw new IOException(String.format("Cannot delete path '%s': %s", path, error[0]));
+        throw new IOException(
+            platformToInternal(String.format("Cannot delete path '%s': %s", path, error[0])));
     }
   }
 }

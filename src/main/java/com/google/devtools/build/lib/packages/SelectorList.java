@@ -34,6 +34,7 @@ import net.starlark.java.annot.Param;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.annot.StarlarkLibrary;
 import net.starlark.java.annot.StarlarkMethod;
+import net.starlark.java.eval.CallUtils;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.HasBinary;
@@ -332,7 +333,8 @@ public final class SelectorList implements StarlarkValue, HasBinary {
       } else {
         overallType =
             checkNotNull(
-                StarlarkType.inferBinaryOperator(overallType, operator, elementType),
+                StarlarkType.inferBinaryOperator(
+                    overallType, operator, elementType, CallUtils.getBuiltinManager(semantics)),
                 "In %s, cannot apply %s operator to element types '%s' and '%s'. This is a bug in"
                     + " SelectorList machinery.",
                 Starlark.repr(this, semantics),

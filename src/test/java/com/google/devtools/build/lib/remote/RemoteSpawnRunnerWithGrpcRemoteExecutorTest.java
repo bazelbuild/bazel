@@ -92,7 +92,6 @@ import com.google.devtools.build.lib.remote.util.FakeSpawnExecutionContext;
 import com.google.devtools.build.lib.remote.util.TestUtils;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.server.FailureDetails;
-import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.util.io.FileOutErr;
@@ -174,7 +173,7 @@ public class RemoteSpawnRunnerWithGrpcRemoteExecutorTest {
 
   private static final OutputFile DUMMY_OUTPUT =
       OutputFile.newBuilder()
-          .setPath("dummy.txt")
+          .setPath("foo")
           .setDigest(
               Digest.newBuilder()
                   .setHash("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
@@ -197,7 +196,7 @@ public class RemoteSpawnRunnerWithGrpcRemoteExecutorTest {
 
   private static final OutputDirectory DUMMY_OUTPUT_DIRECTORY =
       OutputDirectory.newBuilder()
-          .setPath("dummy")
+          .setPath("bar")
           .setTreeDigest(DIGEST_UTIL.compute(DUMMY_OUTPUT_TREE))
           .build();
 
@@ -357,7 +356,6 @@ public class RemoteSpawnRunnerWithGrpcRemoteExecutorTest {
             RemotePathResolver.createDefault(execRoot),
             "build-req-id",
             "command-id",
-            TestConstants.WORKSPACE_NAME,
             DIGEST_UTIL,
             remoteOptions,
             Options.getDefaults(ExecutionOptions.class),

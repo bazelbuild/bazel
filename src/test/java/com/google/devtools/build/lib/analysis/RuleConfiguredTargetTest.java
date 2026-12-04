@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTa
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.analysis.util.DummyTestFragment;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.packages.RuleClassProvider;
 import com.google.devtools.build.lib.skyframe.PrerequisitePackageFunction;
@@ -785,10 +784,7 @@ public final class RuleConfiguredTargetTest extends BuildViewTestCase {
             new ObjectCodecs(
                 initializeAnalysisCodecRegistryBuilder(
                         getRuleClassProvider(),
-                        makeReferenceConstants(
-                            directories,
-                            getRuleClassProvider(),
-                            directories.getWorkspace().getBaseName()))
+                        makeReferenceConstants(directories, getRuleClassProvider()))
                     .build(),
                 ImmutableClassToInstanceMap.builder()
                     .put(
@@ -809,7 +805,6 @@ public final class RuleConfiguredTargetTest extends BuildViewTestCase {
                             ImmutableList.of(CoreOptions.class)))
                     .put(PlatformConfigurationProvider.class, getPlatformConfigurationProvider())
                     .build()),
-            new CompressionServiceImpl(),
             FingerprintValueService.createForTesting(),
             key -> {
               try {

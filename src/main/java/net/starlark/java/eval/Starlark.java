@@ -1446,7 +1446,11 @@ public final class Starlark {
         StarlarkFunction.ofToplevel(
             rfn, prog.getTypeTable(), module, globalIndex, thread.getNextIdentityToken());
     Object result = Starlark.positionalOnlyCall(thread, toplevel);
-    if (prog.getTypeTable() != null) {
+    if (prog.getTypeTable() != null && prog.getTypeTable().toplevelUsesTypeSyntax()) {
+      // Only export global symbol types if the file uses type syntax. Untyped files do not export
+      // types for their globals so that refactoring an untyped file cannot break static type
+      // checking in modules that load() it.
+      //
       // For globals that don't have a declared static type, we export the value's dynamic type.
       // We export the dynamic type of the value (rather than the inferred static type) because it's
       // likely to be more useful to users who load() this module; they would want to type-check
@@ -1539,7 +1543,17 @@ public final class Starlark {
    *     operating system's profiling resources for this process are already in use.
    */
   public static boolean startCpuProfile(OutputStream out, Duration period) {
-    return CpuProfiler.start(out, period);
+    return CpuProfiler.start(out, period, /* utf8ByteStrings= */ false);
+  }
+
+  /**
+   * Like {@link #startCpuProfile(OutputStream, Duration)}, but for file and function names that are
+   * UTF-8 byte strings if {@code utf8ByteStrings} is true, see {@link
+   * StarlarkSemantics#INTERNAL_BAZEL_ONLY_UTF_8_BYTE_STRINGS}.
+   */
+  public static boolean startCpuProfile(
+      OutputStream out, Duration period, boolean utf8ByteStrings) {
+    return CpuProfiler.start(out, period, utf8ByteStrings);
   }
 
   /**

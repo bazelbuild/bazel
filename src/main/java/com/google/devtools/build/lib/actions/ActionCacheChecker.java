@@ -83,14 +83,14 @@ public class ActionCacheChecker {
     abstract boolean storeOutputMetadata();
 
     /**
-     * Optional target for which all actions are unconditionally executed, as requested by {@code
+     * Targets for which all actions are unconditionally executed, as requested by {@code
      * --bust_action_caches}.
      */
-    @Nullable
-    abstract Label bustActionCachesTarget();
+    abstract ImmutableSet<Label> bustActionCachesTargets();
 
     public static Builder builder() {
-      return new AutoValue_ActionCacheChecker_CacheConfig.Builder();
+      return new AutoValue_ActionCacheChecker_CacheConfig.Builder()
+          .setBustActionCachesTargets(ImmutableSet.of());
     }
 
     /** Builder for ActionCacheChecker.CacheConfig. */
@@ -100,7 +100,7 @@ public class ActionCacheChecker {
 
       public abstract Builder setStoreOutputMetadata(boolean value);
 
-      public abstract Builder setBustActionCachesTarget(@Nullable Label value);
+      public abstract Builder setBustActionCachesTargets(ImmutableSet<Label> value);
 
       public abstract CacheConfig build();
     }
@@ -305,8 +305,7 @@ public class ActionCacheChecker {
       checkState(action.isVolatile());
       return true;
     }
-    Label target = cacheConfig.bustActionCachesTarget();
-    return target != null && target.equals(action.getOwner().getLabel());
+    return cacheConfig.bustActionCachesTargets().contains(action.getOwner().getLabel());
   }
 
   private static ImmutableMap<String, String> computeEffectiveEnvironment(
@@ -339,12 +338,12 @@ public class ActionCacheChecker {
     ImmutableMap.Builder<Artifact, FileArtifactValue> mergedFileMetadata = ImmutableMap.builder();
     ImmutableMap.Builder<TreeArtifact, TreeArtifactValue> mergedTreeMetadata =
         ImmutableMap.builder();
-    ImmutableSet<String> proxyOutputs = ImmutableSet.copyOf(entry.getProxyOutputs());
+    ImmutableSet<PathFragment> proxyOutputs = ImmutableSet.copyOf(entry.getProxyOutputs());
 
     for (Artifact artifact : action.getOutputs()) {
       if (artifact instanceof TreeArtifact parent) {
 
-        if (proxyOutputs.contains(parent.getExecPathString())) {
+        if (proxyOutputs.contains(parent.getExecPath())) {
           try {
             TreeArtifactValue metadata = constructProxyTreeMetadata(parent);
             mergedTreeMetadata.put(parent, metadata);
@@ -402,7 +401,7 @@ public class ActionCacheChecker {
         mergedTreeMetadata.put(parent, merged.build());
       } else {
         FileArtifactValue cachedMetadata;
-        if (proxyOutputs.contains(artifact.getExecPathString())) {
+        if (proxyOutputs.contains(artifact.getExecPath())) {
           try {
             cachedMetadata = proxyMetadataFactory.createProxyMetadata(artifact);
           } catch (IOException e) {
@@ -418,7 +417,7 @@ public class ActionCacheChecker {
 
         FileArtifactValue filesystemMetadata;
         try {
-          filesystemMetadata = getOutputMetadataOrConstant(outputMetadataStore, artifact);
+          filesystemMetadata = outputMetadataStore.getOutputMetadata(artifact);
         } catch (FileNotFoundException ignored) {
           filesystemMetadata = null;
         } catch (IOException e) {
@@ -625,15 +624,6 @@ public class ActionCacheChecker {
         : metadata;
   }
 
-  private static FileArtifactValue getOutputMetadataOrConstant(
-      OutputMetadataStore outputMetadataStore, Artifact artifact)
-      throws IOException, InterruptedException {
-    FileArtifactValue metadata = outputMetadataStore.getOutputMetadata(artifact);
-    return (metadata != null && artifact.isConstantMetadata())
-        ? FileArtifactValue.ConstantMetadataValue.INSTANCE
-        : metadata;
-  }
-
   // TODO(ulfjack): It's unclear to me why we're ignoring all IOExceptions. In some cases, we want
   // to trigger a re-execution, so we should catch the IOException explicitly there. In others, we
   // should propagate the exception, because it is unexpected (e.g., bad file system state).
@@ -655,7 +645,7 @@ public class ActionCacheChecker {
       OutputMetadataStore outputMetadataStore, Artifact artifact) throws InterruptedException {
     checkArgument(!artifact.isTreeArtifact());
     try {
-      return getOutputMetadataOrConstant(outputMetadataStore, artifact);
+      return outputMetadataStore.getOutputMetadata(artifact);
     } catch (IOException e) {
       return null;
     }
@@ -683,7 +673,7 @@ public class ActionCacheChecker {
       throws IOException, InterruptedException {
     checkState(cacheConfig.enabled(), "cache unexpectedly disabled, action: %s", action);
     Preconditions.checkArgument(token != null, "token unexpectedly null, action: %s", action);
-    String key = token.cacheKey;
+    PathFragment key = token.cacheKey;
     if (actionCache.get(key) != null) {
       // This cache entry has already been updated by a shared action. We don't need to do it again.
       return;
@@ -711,7 +701,7 @@ public class ActionCacheChecker {
 
     for (Artifact output : action.getOutputs()) {
       // Remove old records from the cache if they used different key.
-      String execPath = output.getExecPathString();
+      PathFragment execPath = output.getExecPath();
       if (!key.equals(execPath)) {
         actionCache.remove(execPath);
       }
@@ -720,11 +710,12 @@ public class ActionCacheChecker {
           TreeArtifactValue metadata = outputMetadataStore.getTreeArtifactValue(parent);
           builder.addOutputTree(parent, metadata, cacheConfig.storeOutputMetadata());
         } else {
-          // Output files *must* exist and be accessible after successful action execution. We use
-          // the 'constant' metadata for the volatile workspace status output. The volatile output
-          // contains information such as timestamps, and even when --stamp is enabled, we don't
-          // want to rebuild everything if only that file changes.
-          FileArtifactValue metadata = getOutputMetadataOrConstant(outputMetadataStore, output);
+          // Output files *must* exist and be accessible after successful action execution. Pass
+          // the real metadata so remote or proxy metadata is saved even for constant-metadata
+          // outputs (needed for --check_up_to_date on unconditional volatile actions as well as
+          // cached reloads). Entry.Builder still hashes them with the constant sentinel so
+          // volatile content changes do not trigger rebuilds.
+          FileArtifactValue metadata = outputMetadataStore.getOutputMetadata(output);
           checkState(metadata != null);
           builder.addOutputFile(output, metadata, cacheConfig.storeOutputMetadata());
         }
@@ -765,8 +756,7 @@ public class ActionCacheChecker {
     }
     List<PathFragment> inputExecPaths = new ArrayList<>();
     if (entry.discoversInputs()) {
-      for (String path : entry.getDiscoveredInputPaths()) {
-        PathFragment execPath = PathFragment.create(path);
+      for (PathFragment execPath : entry.getDiscoveredInputPaths()) {
         // Code assumes that action has only 1-2 outputs and ArrayList.contains() will be most
         // efficient.
         if (!outputs.contains(execPath)) {
@@ -892,7 +882,7 @@ public class ActionCacheChecker {
   public static final class Token {
 
     /** The primary output's path, used as the key for {@link ActionCache} . */
-    private final String cacheKey;
+    private final PathFragment cacheKey;
 
     /** The result of calling {@link Action#getKey}, or {@code null} if it was not called. */
     @Nullable private String actionKey;
@@ -912,7 +902,7 @@ public class ActionCacheChecker {
     @Nullable private volatile byte[] inputDigest;
 
     private Token(Action action) {
-      this.cacheKey = action.getPrimaryOutput().getExecPathString();
+      this.cacheKey = action.getPrimaryOutput().getExecPath();
     }
 
     @Nullable

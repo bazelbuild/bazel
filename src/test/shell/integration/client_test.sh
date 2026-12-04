@@ -1138,4 +1138,187 @@ function test_delete_output_base_on_shutdown_idle_timeout() {
   assert_output_base_deleted "${my_output_base}"
 }
 
+function test_delete_output_base_on_shutdown_flag_change_preserves_output_base() {
+  local my_output_base="${TEST_TMPDIR}/my_ob_flag_change"
+  local pid1
+  pid1=$(bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown --host_jvm_args="-Dtest_flag=alpha" info server_pid 2>> "$TEST_log") || fail "Expected success"
+  touch "${my_output_base}/canary1"
+
+  # Changing startup option restarts the server while preserving output_base.
+  local pid2
+  pid2=$(bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown --host_jvm_args="-Dtest_flag=beta" info server_pid 2>> "$TEST_log") || fail "Expected success after startup option change"
+  assert_not_equals "$pid1" "$pid2"
+  [[ -f "${my_output_base}/canary1" ]] || fail "Canary file should have survived startup option change"
+  assert_equals "$pid2" "$(bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown --host_jvm_args="-Dtest_flag=beta" info server_pid 2>> "$TEST_log")"
+
+  # Switching to --nodelete_output_base_on_shutdown restarts the server while preserving
+  # output_base, and the replacement server does not delete output_base on shutdown.
+  local pid3
+  pid3=$(bazel --output_base="${my_output_base}" --nodelete_output_base_on_shutdown --host_jvm_args="-Dtest_flag=beta" info server_pid 2>> "$TEST_log") || fail "Expected success after changing to --nodelete_output_base_on_shutdown"
+  assert_not_equals "$pid2" "$pid3"
+  [[ -f "${my_output_base}/canary1" ]] || fail "Canary file should have survived switch to --nodelete_output_base_on_shutdown"
+  bazel --output_base="${my_output_base}" shutdown >& "$TEST_log" || fail "Shutdown failed"
+  [[ -f "${my_output_base}/canary1" ]] || fail "Output base should be retained after shutting down server with --nodelete_output_base_on_shutdown"
+}
+
+function test_delete_output_base_on_shutdown_version_change_preserves_output_base() {
+  local my_output_base="${TEST_TMPDIR}/my_ob_version_change"
+  local pid1
+  pid1=$(bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown info server_pid 2>> "$TEST_log") || fail "Expected success"
+  touch "${my_output_base}/canary_version"
+
+  # Removing the install symlink simulates an install_base version mismatch in EnsureCorrectRunningVersion.
+  rm -f "${my_output_base}/install"
+  local pid2
+  pid2=$(bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown info server_pid 2>> "$TEST_log") || fail "Expected success after version mismatch restart"
+  assert_not_equals "$pid1" "$pid2"
+  [[ -L "${my_output_base}/install" ]] || fail "Install symlink should have been recreated"
+  [[ -f "${my_output_base}/canary_version" ]] || fail "Canary file should have survived version mismatch restart"
+  assert_equals "$pid2" "$(bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown info server_pid 2>> "$TEST_log")"
+
+  # Shutdown when install symlink is missing should kill the running server and delete output_base.
+  rm -f "${my_output_base}/install"
+  bazel --output_base="${my_output_base}" shutdown >& "$TEST_log" || fail "Shutdown failed"
+  assert_output_base_deleted "${my_output_base}"
+}
+
+function test_delete_output_base_on_shutdown_batch_mode_preserves_output_base() {
+  local my_output_base="${TEST_TMPDIR}/my_ob_batch_preserve"
+  bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown info >& "$TEST_log" || fail "Expected success"
+  touch "${my_output_base}/canary_batch"
+
+  # Batch mode without --delete_output_base_on_shutdown kills the running server while preserving output_base.
+  bazel --output_base="${my_output_base}" --batch info >& "$TEST_log" || fail "Batch mode failed after server kill"
+  [[ -f "${my_output_base}/canary_batch" ]] || fail "Canary file should have survived --batch command"
+
+  # Batch mode with --delete_output_base_on_shutdown preserves output_base across the daemon kill,
+  # then deletes it when the batch process exits.
+  bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown info >& "$TEST_log" || fail "Expected success"
+  bazel --output_base="${my_output_base}" --batch --delete_output_base_on_shutdown info >& "$TEST_log" || fail "Batch mode with --delete_output_base_on_shutdown failed"
+  assert_output_base_deleted "${my_output_base}"
+
+  # Batch shutdown kills running server and deletes output_base without recreating it.
+  bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown info >& "$TEST_log" || fail "Expected success"
+  bazel --output_base="${my_output_base}" --batch shutdown >& "$TEST_log" || fail "Batch shutdown failed"
+  assert_output_base_deleted "${my_output_base}"
+}
+
+function test_delete_output_base_on_shutdown_nonexistent_ob_early_exit() {
+  local my_output_base="${TEST_TMPDIR}/my_ob_nonexistent"
+  bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown shutdown >& "$TEST_log" || fail "Shutdown failed"
+  [[ ! -e "${my_output_base}" ]] || fail "Shutdown recreated output base when it did not exist"
+
+  bazel --output_base="${my_output_base}" --batch --delete_output_base_on_shutdown shutdown >& "$TEST_log" || fail "Batch shutdown failed"
+  [[ ! -e "${my_output_base}" ]] || fail "Batch shutdown recreated output base when it did not exist"
+}
+
+function test_delete_output_base_on_shutdown_moved_cwd() {
+  local my_output_base="${TEST_TMPDIR}/my_ob_moved_cwd"
+  local subdir="my_subdir/${WORKSPACE_NAME}"
+  local i=0
+  recreate_subdir() {
+    if [[ -d my_subdir ]]; then
+      mv my_subdir "my_subdir_old_$((++i))"
+    fi
+    mkdir -p "${subdir}"
+    touch "${subdir}/MODULE.bazel" "${subdir}/WORKSPACE"
+  }
+
+  recreate_subdir
+  local pid1
+  pid1=$(cd "${subdir}" && bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown info server_pid 2>> "$TEST_log") || fail "Expected success"
+  touch "${my_output_base}/canary_cwd"
+
+  # Moving the workspace directory aside and recreating it causes RunClientServerMode to
+  # kill the server while preserving output_base, and start a new server.
+  recreate_subdir
+  local pid2
+  pid2=$(cd "${subdir}" && bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown info server_pid 2>> "$TEST_log") || fail "Expected success after moved cwd restart"
+  assert_not_equals "$pid1" "$pid2"
+  [[ -f "${my_output_base}/canary_cwd" ]] || fail "Canary file should have survived workspace directory recreation"
+
+  # Moving cwd aside and running shutdown with identical startup options kills the server and
+  # exits early without recreating output_base.
+  recreate_subdir
+  (cd "${subdir}" && bazel --output_base="${my_output_base}" --delete_output_base_on_shutdown shutdown) >& "$TEST_log" || fail "Shutdown failed"
+  assert_output_base_deleted "${my_output_base}"
+  rm -rf my_subdir my_subdir_old_*
+}
+
+function test_no_command_outside_workspace() {
+  local outside_dir
+  outside_dir="$(mktemp -d /tmp/outside_workspace.XXXXXX)"
+  (cd "$outside_dir" && bazel) &> "$TEST_log" \
+    && fail "Expected failure outside a workspace"
+  assert_equals 2 "$?"
+  expect_log "^FATAL: B\\(azel\\|laze\\) must be invoked from within a workspace (below a directory having a MODULE\\.bazel file)\\.$"
+}
+
+function test_clean_outside_workspace() {
+  local outside_dir
+  outside_dir="$(mktemp -d /tmp/outside_workspace.XXXXXX)"
+  (cd "$outside_dir" && bazel clean) &> "$TEST_log" \
+    && fail "Expected failure outside a workspace"
+  assert_equals 2 "$?"
+  expect_log "^FATAL: B\\(azel\\|laze\\) 'clean' must be invoked from within a workspace (below a directory having a MODULE\\.bazel file)\\.$"
+}
+
+function test_error_in_output_directory() {
+  local workspace
+  workspace="$(pwd)"
+
+  # Earlier tests' tear_down runs `clean`, which deletes `execroot/` including
+  # `DO_NOT_BUILD_HERE` while keeping the server alive. Restart the server so
+  # `BlazeWorkspace` recreates `execroot/DO_NOT_BUILD_HERE`.
+  bazel shutdown >& "$TEST_log" || fail "bazel shutdown failed"
+
+  bazel info >& "$TEST_log" \
+    || fail "bazel info does not work in workspace directory"
+
+  mkdir -p level1
+  cat >level1/BUILD <<'EOF'
+genrule(name = "level1", outs = ["level1"], cmd = "touch $@")
+EOF
+
+  # Run a build command to create the execroot directory.
+  bazel build --genrule_strategy=local //level1 >& "$TEST_log" \
+    || fail "bazel build does not work in workspace directory"
+
+  local execroot
+  execroot="$(bazel info execution_root)"
+  (
+    cd "$execroot" || fail "Could not cd to $execroot"
+    bazel info >& "$TEST_log" \
+      && fail "bazel info works in output directory"
+    expect_log "${PRODUCT_NAME} should not be called from a ${PRODUCT_NAME} output directory"
+    expect_log "The pertinent workspace directory is: '$workspace'"
+
+    # Fake the symlink to the workspace Bazel usually creates
+    [[ -e level1 ]] || ln -s "$workspace/level1" level1
+    bazel query //level1 >& "$TEST_log" \
+      && fail "bazel query works in output directory"
+    true # reset $?, otherwise test would fail
+  ) || fail "test_error_in_output_directory failed"
+}
+
+function test_clean_expunge_async_shell_metacharacters() {
+  local ob_parent="${TEST_TMPDIR}/clean_meta"
+  mkdir -p "${ob_parent}"
+  # Cover leading `-` (option injection in find/chmod/rm), `;` (unquoted
+  # command separation), `$(...)` (double-quoted command substitution), and
+  # `'` (breaking out of single quotes).
+  # Uses the POSIX `:` builtin with redirection so it triggers even with an
+  # empty PATH.
+  local my_output_base="${ob_parent}/-ob;:>p1;\$(:>p2)';:>p3;'"
+  bazel --output_base="${my_output_base}" info >& "$TEST_log" || fail "Expected success"
+  mkdir -p "${my_output_base}/ro"
+  touch "${my_output_base}/ro/f"
+  chmod 0555 "${my_output_base}/ro"
+  bazel --output_base="${my_output_base}" clean --expunge_async >& "$TEST_log" || fail "Expected success"
+  assert_output_base_deleted "${my_output_base}"
+  if [[ -e "${ob_parent}/p1" || -e "${ob_parent}/p2" || -e "${ob_parent}/p3" ]]; then
+    fail "Shell metacharacters in output_base were executed: $(ls -la "${ob_parent}")"
+  fi
+}
+
 run_suite "Tests of the bazel client."

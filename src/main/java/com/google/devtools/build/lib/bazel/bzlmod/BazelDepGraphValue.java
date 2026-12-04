@@ -108,6 +108,22 @@ public abstract class BazelDepGraphValue implements SkyValue {
    */
   public abstract ImmutableBiMap<ModuleExtensionId, String> getExtensionUniqueNames();
 
+  /** Returns the module extension whose unique name prefixes the canonical repository name. */
+  public final Optional<ModuleExtensionId> getModuleExtensionForRepo(
+      RepositoryName repositoryName) {
+    var extensionsByName = getExtensionUniqueNames().inverse();
+    String name = repositoryName.getName();
+    // Unique extension names followed by '+' are prefix-free. Check earlier delimiters as well
+    // so a nonexistent repository name containing an extra '+' still identifies its extension.
+    for (int end = name.lastIndexOf('+'); end >= 0; end = name.lastIndexOf('+', end - 1)) {
+      ModuleExtensionId id = extensionsByName.get(name.substring(0, end));
+      if (id != null) {
+        return Optional.of(id);
+      }
+    }
+    return Optional.empty();
+  }
+
   /**
    * For each module extension, a mapping from the name of the repo exported by the extension to the
    * canonical name of the repo that should override it (if any).
@@ -126,17 +142,6 @@ public abstract class BazelDepGraphValue implements SkyValue {
         getExtensionUniqueNames(),
         getCanonicalRepoNameLookup(),
         getRepoOverrides());
-  }
-
-  /** Returns the ID of the module extension that generates the given repo, if any. */
-  public final Optional<ModuleExtensionId> getModuleExtensionForRepo(RepositoryName repo) {
-    // Extension repos are named "<unique name>+<name>", where <name> can't contain "+".
-    int separator = repo.getName().lastIndexOf('+');
-    if (separator == -1) {
-      return Optional.empty();
-    }
-    return Optional.ofNullable(
-        getExtensionUniqueNames().inverse().get(repo.getName().substring(0, separator)));
   }
 
   /**

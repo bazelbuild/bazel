@@ -43,8 +43,6 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.packages.AspectClass;
 import com.google.devtools.build.lib.packages.AspectDefinition;
 import com.google.devtools.build.lib.packages.StarlarkAspectClass;
@@ -87,7 +85,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public class StarlarkDefinedAspectsTest extends AnalysisTestCase {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   protected boolean keepGoing() {
     return false;
@@ -1387,6 +1384,49 @@ my_rule = rule(
         OutputGroupInfo.get(Iterables.getOnlyElement(analysisResult.getTargetsToBuild()));
     assertThat(getOutputGroupContents(outputGroupInfo, "a1_group"))
         .containsExactly("test/base_a1.txt");
+  }
+
+  @Test
+  public void mergedAspectFiles_areOwnedByTheMergedAspects() throws Exception {
+    scratch.file(
+        "test/aspect.bzl",
+        """
+        def _a1_impl(target, ctx):
+          f = ctx.actions.declare_file(target.label.name + '_a1.txt')
+          ctx.actions.write(f, 'f')
+          return [DefaultInfo(files = depset([f]))]
+
+        a1 = aspect(implementation=_a1_impl, attr_aspects = ['dep'])
+        def _rule_impl(ctx):
+          if not ctx.attr.dep:
+            f = ctx.actions.declare_file(ctx.label.name + '.txt')
+            ctx.actions.write(f, 'f')
+            return [DefaultInfo(files = depset([f]))]
+          return [OutputGroupInfo(merged = ctx.attr.dep.files)]
+        my_rule1 = rule(_rule_impl, attrs = { 'dep' : attr.label(aspects = [a1]) })
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load(':aspect.bzl', 'my_rule1')
+        my_rule1(name = 'base')
+        my_rule1(name = 'top', dep = ':base')
+        """);
+
+    AnalysisResult analysisResult = update("//test:top");
+    NestedSet<Artifact> merged =
+        OutputGroupInfo.get(Iterables.getOnlyElement(analysisResult.getTargetsToBuild()))
+            .getOutputGroup("merged");
+
+    assertThat(ActionsTestUtil.baseArtifactNames(merged))
+        .containsExactly("base.txt", "base_a1.txt");
+    // Merging happens outside the analysis of any target. The merged set is owned by the keys of
+    // the merged aspects, so that copies of it compare equal.
+    assertThat(merged.getOwner()).isInstanceOf(ImmutableList.class);
+    AspectKey aspectKey =
+        (AspectKey) Iterables.getOnlyElement((ImmutableList<?>) merged.getOwner());
+    assertThat(aspectKey.getLabel()).isEqualTo(Label.parseCanonical("//test:base"));
+    assertThat(aspectKey.getAspectClass().getName()).isEqualTo("//test:aspect.bzl%a1");
   }
 
   @Test
@@ -10128,6 +10168,43 @@ r = rule(_r_impl, attrs = { 'dep' : attr.label(aspects = [a])})
     assertThat(topLevelAspectsNode).isNull();
   }
 
+  @Test
+  public void aspectOnNoConfigDep_aspectKeyNotCreated() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        """
+        def _a_impl(target, ctx):
+          return []
+        a = aspect(
+          implementation = _a_impl,
+          attr_aspects = ['*'],
+        )
+
+        def _rule_impl(ctx):
+          pass
+        r1 = rule(
+          implementation = _rule_impl,
+          attrs = {
+            'dep': attr.label(),
+            'noconfig_dep': attr.label(cfg = config.none()),
+          },
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load('//test:defs.bzl', 'r1')
+        r1(name = 't1', dep = ':t2', noconfig_dep = ':t3')
+        r1(name = 't2')
+        r1(name = 't3')
+        """);
+
+    var _ = update(ImmutableList.of("//test:defs.bzl%a"), "//test:t1");
+
+    assertThat(getAspectKeys("//test:t2", "//test:defs.bzl%a")).hasSize(1);
+    assertThat(getAspectKeys("//test:t3", "//test:defs.bzl%a")).isEmpty();
+  }
+
   private void writeAspectOnAliasTestFiles() throws Exception {
     scratch.file(
         "test/config_setting/BUILD", "config_setting(name='defines', values={'define': 'foo=1'})");
@@ -10380,8 +10457,7 @@ r = rule(_r_impl, attrs = { 'dep' : attr.label(aspects = [a])})
     var myAspect =
         (StarlarkDefinedAspect) checkNotNull(aspectBzl.getModule().getGlobal("MyAspect"));
 
-    var deserialized =
-        RoundTripping.roundTripWithSkyframe(COMPRESSION_SERVICE, this::getDoneValue, myAspect);
+    var deserialized = RoundTripping.roundTripWithSkyframe(this::getDoneValue, myAspect);
     assertThat(myAspect).isSameInstanceAs(deserialized);
   }
 

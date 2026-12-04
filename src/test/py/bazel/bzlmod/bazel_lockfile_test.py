@@ -1362,6 +1362,55 @@ class BazelLockfileTest(test_base.TestBase):
     self.assertIn('I am running the extension', stderr)
     self.assertIn('I have changed now!', stderr)
 
+  def testModuleExtensionWatchesMultiplePaths(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            (
+                'local ='
+                ' use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl",'
+                ' "local_repository")'
+            ),
+            'local(name = "other", path = "other")',
+            'ext = use_extension("extension.bzl", "ext")',
+            'use_repo(ext, "watched")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile('present.txt', ['initial'])
+    self.ScratchFile('other/MODULE.bazel', ['module(name = "other")'])
+    self.ScratchFile('other/BUILD.bazel')
+    self.ScratchFile('other/watched.txt', ['initial'])
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def _repo_impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\'target\')")',
+            '_repo = repository_rule(implementation=_repo_impl)',
+            'def _ext_impl(ctx):',
+            '    root = ctx.path(Label("//:BUILD.bazel")).dirname',
+            '    present = root.get_child("present.txt")',
+            '    ctx.watch()',
+            '    missing = str(root.get_child("missing.txt"))',
+            '    ctx.watch(present, missing, Label("@other//:watched.txt"))',
+            '    print("batch watch executed")',
+            '    _repo(name="watched")',
+            'ext = module_extension(implementation=_ext_impl)',
+        ],
+    )
+    query = ['query', '@watched//:target']
+    _, _, stderr = self.RunBazel(query)
+    self.assertIn('batch watch executed', ''.join(stderr))
+
+    self.ScratchFile('unrelated.txt')
+    _, _, stderr = self.RunBazel(query)
+    self.assertNotIn('batch watch executed', ''.join(stderr))
+
+    for path in ('present.txt', 'missing.txt', 'other/watched.txt'):
+      self.ScratchFile(path, ['updated'])
+      _, _, stderr = self.RunBazel(query)
+      self.assertIn('batch watch executed', ''.join(stderr))
+
   def testModuleExtensionWithCopiedFile(self):
     self.ScratchFile(
         'MODULE.bazel',
@@ -1512,13 +1561,6 @@ class BazelLockfileTest(test_base.TestBase):
     stderr = '\n'.join(stderr)
     self.assertIn('before: original', stderr)
     self.assertIn('after: modified', stderr)
-    self.assertIn(
-        'WARNING: file info or contents of @@//data.txt changed during the'
-        ' evaluation of module extension @@//:extension.bzl%ext, which will'
-        ' cause it to be re-evaluated the next time Bazel is run. Report this'
-        ' issue to its maintainers.',
-        stderr,
-    )
 
     # The recorded digest no longer matches the file on disk, so the lockfile
     # is out of date and --lockfile_mode=error rejects it instead of
@@ -1539,12 +1581,11 @@ class BazelLockfileTest(test_base.TestBase):
 
     # The file was modified by the extension itself, which invalidates the
     # recorded digest and thus results in a re-evaluation. This time, the
-    # extension doesn't change the file's contents, so there is no warning.
+    # extension doesn't change the file's contents.
     _, _, stderr = self.RunBazel(['build', '@repo'])
     stderr = '\n'.join(stderr)
     self.assertIn('before: modified', stderr)
     self.assertIn('after: modified', stderr)
-    self.assertNotIn('WARNING: file info or contents', stderr)
 
     # The re-evaluation left the file unchanged, so the extension is now stable
     # and the lockfile is up to date.
@@ -1552,7 +1593,6 @@ class BazelLockfileTest(test_base.TestBase):
     stderr = '\n'.join(stderr)
     self.assertNotIn('before:', stderr)
     self.assertNotIn('after:', stderr)
-    self.assertNotIn('WARNING: file info or contents', stderr)
 
   def testOldVersion(self):
     self.ScratchFile('MODULE.bazel')
@@ -2623,6 +2663,179 @@ class BazelLockfileTest(test_base.TestBase):
             'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
             'ext = use_extension(":ext.bzl", "ext")',
             'ext.tag(label = "@repo_name//:lib_foo")',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('ran the extension!', stderr)
+    self.assertIn('STR=@@bar+//:lib_foo', stderr)
+
+  def testExtensionRepoMappingChange_tagDefault(self):
+    # Same as above, except that the label is the default of the tag attribute.
+    self.main_registry.createShModule('foo', '1.0')
+    self.main_registry.createShModule('bar', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0",repo_name="repo_name")',
+            'bazel_dep(name="bar",version="1.0")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'ext.tag()',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD.bazel',
+        [
+            'load("@repo//:defs.bzl", "STR")',
+            'print("STR="+STR)',
+            'filegroup(name="lol")',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD")',
+            '  rctx.file("defs.bzl", "STR = " + repr(str(rctx.attr.value)))',
+            'repo = repository_rule(_repo_impl,attrs={"value":attr.label()})',
+            'def _ext_impl(mctx):',
+            '  print("ran the extension!")',
+            '  repo(name = "repo", value = mctx.modules[0].tags.tag[0].label)',
+            'tag = tag_class(',
+            '  attrs = {',
+            '    "label": attr.label(default = "@repo_name//:lib_foo"),',
+            '  },',
+            ')',
+            'ext = module_extension(_ext_impl, tag_classes={"tag": tag})',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    self.assertIn('STR=@@foo+//:lib_foo', '\n'.join(stderr))
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    self.assertNotIn('ran the extension!', '\n'.join(stderr))
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    # Now, for something spicy: let repo_name point to bar and change nothing
+    # else. The extension should rerun despite the lockfile being present, and
+    # no usages or .bzl files having changed.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0")',
+            'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'ext.tag()',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('ran the extension!', stderr)
+    self.assertIn('STR=@@bar+//:lib_foo', stderr)
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    # More spicy! change the repo_name of foo, but nothing else.
+    # The extension should NOT rerun, since it never used the @other_name repo
+    # mapping.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0",repo_name="other_name")',
+            'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'ext.tag()',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('ran the extension!', stderr)
+    self.assertIn('STR=@@bar+//:lib_foo', stderr)
+
+  def testExtensionRepoMappingChange_repoRuleStringAttr(self):
+    # Same as above, except that the label is passed to the repo rule as a
+    # string. Labels of other repos generated by the extension don't use the
+    # repo mapping of the .bzl file.
+    self.main_registry.createShModule('foo', '1.0')
+    self.main_registry.createShModule('bar', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0",repo_name="repo_name")',
+            'bazel_dep(name="bar",version="1.0")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD.bazel',
+        [
+            'load("@repo//:defs.bzl", "STR")',
+            'print("STR="+STR)',
+            'filegroup(name="lol")',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD")',
+            '  rctx.file("defs.bzl", "STR = " + repr(str(rctx.attr.value)))',
+            'repo = repository_rule(_repo_impl,attrs={"value":attr.label()})',
+            'def _ext_impl(mctx):',
+            '  print("ran the extension!")',
+            '  repo(name = "repo", value = "@repo_name//:lib_foo")',
+            '  repo(name = "other", value = "@other//:lib_foo")',
+            'ext = module_extension(_ext_impl)',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    self.assertIn('STR=@@foo+//:lib_foo', '\n'.join(stderr))
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    self.assertNotIn('ran the extension!', '\n'.join(stderr))
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    # Now, for something spicy: let repo_name point to bar and change nothing
+    # else. The extension should rerun despite the lockfile being present, and
+    # no usages or .bzl files having changed.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0")',
+            'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('ran the extension!', stderr)
+    self.assertIn('STR=@@bar+//:lib_foo', stderr)
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    # More spicy! change the repo_name of foo, but nothing else.
+    # The extension should NOT rerun, since it never used the @other_name repo
+    # mapping.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0",repo_name="other_name")',
+            'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
+            'ext = use_extension(":ext.bzl", "ext")',
             'use_repo(ext, "repo")',
         ],
     )

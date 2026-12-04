@@ -70,20 +70,19 @@ public class ShutdownHooksTest {
   }
 
   @Test
-  public void testRunsFinalCleanupAfterDeletingRegisteredPaths() throws IOException {
+  public void testRunsOutputBaseCleanupAfterDeletingRegisteredPaths() throws IOException {
     Path toDelete = fileSystem.getPath("/some-path-to-delete");
     toDelete.createDirectoryAndParents();
 
     List<Boolean> existedDuringCleanup = new ArrayList<>();
     ShutdownHooks underTest = ShutdownHooks.createUnregistered();
-    underTest.runLastAtExit(
-        () -> {
-          try {
-            existedDuringCleanup.add(toDelete.exists());
-          } catch (IOException e) {
-            throw new UncheckedIOException(e);
-          }
-        });
+    underTest.deleteOutputBaseAtExit(() -> {
+      try {
+        existedDuringCleanup.add(toDelete.exists());
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    });
     underTest.deleteAtExit(toDelete);
     underTest.runHooks();
 
@@ -91,13 +90,29 @@ public class ShutdownHooksTest {
   }
 
   @Test
-  public void testSkipFinalCleanupIfDisabled() {
+  public void testSkipOutputBaseCleanupIfDisabled() {
     List<String> ran = new ArrayList<>();
     ShutdownHooks underTest = ShutdownHooks.createUnregistered();
-    underTest.runLastAtExit(() -> ran.add("cleanup"));
+    underTest.deleteOutputBaseAtExit(() -> ran.add("cleanup"));
     underTest.disable();
     underTest.runHooks();
 
+    assertThat(ran).isEmpty();
+  }
+
+  @Test
+  public void testSkipOutputBaseCleanupIfCanceled() throws IOException {
+    Path toDelete = fileSystem.getPath("/some-path-to-delete");
+    toDelete.createDirectoryAndParents();
+
+    List<String> ran = new ArrayList<>();
+    ShutdownHooks underTest = ShutdownHooks.createUnregistered();
+    underTest.deleteAtExit(toDelete);
+    underTest.deleteOutputBaseAtExit(() -> ran.add("cleanup"));
+    underTest.cancelOutputBaseDeletion();
+    underTest.runHooks();
+
+    assertThat(toDelete.exists()).isFalse();
     assertThat(ran).isEmpty();
   }
 }

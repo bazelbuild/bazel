@@ -39,10 +39,6 @@ public final class CpuProfilerTest {
 
   private CpuProfilerTest() {} // uninstantiable
 
-  static {
-    CpuProfiler.setNativeSupport(new CpuProfilerNativeSupportImpl());
-  }
-
   public static void main(String[] args) throws Exception {
     // This test will fail during profiling of the Java tests
     // because a process (the JVM) can have only one profiler.

@@ -407,5 +407,20 @@ TEST(WindowsUtilTest, TestAsExecutablePathForCreateProcessFallback) {
   ASSERT_SHORTENING_FAILS(dir + L"\\..\\foo.exe", L"path is not normalized");
 }
 
+TEST(WindowsUtilTest, TestIsBatchFile) {
+  for (const wchar_t* path :
+       {L"foo.bat", L"foo.cmd", L"foo.btm", L"FOO.BAT", L"FOO.CMD", L"FOO.BTM",
+        L"c:\\path\\to\\foo.bat", L"c:\\path\\to\\foo.btm", L"foo.bat.",
+        L"foo.bat ", L"foo.cmd . "}) {
+    EXPECT_TRUE(IsBatchFile(path)) << path;
+  }
+
+  for (const wchar_t* path :
+       {L"", L"...", L"c:\\foo.bat\\.", L"foo.exe", L"foo.sh", L"bat",
+        L"foo.bat.exe", L"cmd.exe", L"cmd"}) {
+    EXPECT_FALSE(IsBatchFile(path)) << path;
+  }
+}
+
 }  // namespace windows
 }  // namespace bazel

@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.vfs;
 import static com.google.devtools.build.lib.skyframe.serialization.strings.UnsafeStringCodec.stringCodec;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 
+import com.google.common.base.Ascii;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.skyframe.serialization.LeafDeserializationContext;
@@ -333,6 +334,26 @@ public abstract sealed class PathFragment
   }
 
   /**
+   * Returns a strict descendant of this {@link PathFragment} formed by resolving {@code other}
+   * relative to this path.
+   *
+   * <p>Internal {@code ..} segments that stay within {@code other} (e.g. {@code "a/../b"}) are
+   * normalized away before joining with {@code this}, while paths that escape above {@code this}
+   * (e.g. {@code "../b/c"}) are rejected even if they would lexically re-enter {@code this}.
+   *
+   * @throws IllegalArgumentException if {@code other} is absolute, escapes above {@code this}, or
+   *     normalizes to empty (e.g. {@code ""}, {@code "."}, {@code "a/.."})
+   */
+  public PathFragment getRelativeDescendant(String other) {
+    PathFragment relative = create(Preconditions.checkNotNull(other));
+    Preconditions.checkArgument(
+        !relative.isAbsolute() && !relative.containsUplevelReferences() && !relative.isEmpty(),
+        "Path '%s' is not a relative descendant",
+        other);
+    return getRelative(relative);
+  }
+
+  /**
    * Returns the parent directory of this {@link PathFragment}.
    *
    * <p>If this is called on an single directory for a relative path, this returns an empty relative
@@ -532,6 +553,36 @@ public abstract sealed class PathFragment
   @Override
   public int compareTo(PathFragment o) {
     return this.normalizedPath.compareTo(o.normalizedPath);
+  }
+
+  /**
+   * Compares the path strings of this and {@code other} in the same way as {@link
+   * String#CASE_INSENSITIVE_ORDER} compares their {@linkplain StringEncoding#internalToUnicode
+   * Unicode} representations.
+   *
+   * <p>This operation does not allocate if both path strings are ASCII.
+   */
+  public int compareToIgnoringCase(PathFragment other) {
+    byte[] b1 = StringUnsafe.getInternalStringBytes(normalizedPath);
+    byte[] b2 = StringUnsafe.getInternalStringBytes(other.normalizedPath);
+    int n = Math.min(b1.length, b2.length);
+    for (int i = 0; i < n; i++) {
+      byte c1 = b1[i];
+      byte c2 = b2[i];
+      if (c1 < 0 || c2 < 0) {
+        // Non-ASCII characters require decoding.
+        return internalToUnicode(normalizedPath)
+            .compareToIgnoreCase(internalToUnicode(other.normalizedPath));
+      }
+      if (c1 != c2) {
+        char lower1 = Ascii.toLowerCase((char) c1);
+        char lower2 = Ascii.toLowerCase((char) c2);
+        if (lower1 != lower2) {
+          return lower1 - lower2;
+        }
+      }
+    }
+    return b1.length - b2.length;
   }
 
   ////////////////////////////////////////////////////////////////////////
@@ -1005,6 +1056,11 @@ public abstract sealed class PathFragment
     @Override
     public Class<PathFragment> getEncodedClass() {
       return PathFragment.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override

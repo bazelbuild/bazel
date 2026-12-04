@@ -19,7 +19,6 @@
 #include "src/main/native/windows/file.h"
 
 #include <stdint.h>  // uint8_t
-#include <versionhelpers.h>
 #include <winbase.h>
 #include <windows.h>
 #include <winioctl.h>
@@ -45,21 +44,6 @@ namespace windows {
 
 using std::unique_ptr;
 using std::wstring;
-
-DWORD DetermineSymlinkPrivilegeFlag() {
-  DWORD val = 0;
-  DWORD valSize = sizeof(val);
-  // Check if developer mode is disabled
-  if (RegGetValueW(
-          HKEY_LOCAL_MACHINE,
-          L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock",
-          L"AllowDevelopmentWithoutDevLicense", RRF_RT_DWORD, nullptr, &val,
-          &valSize) != ERROR_SUCCESS ||
-      val == 0) {
-    return 0;
-  }
-  return SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
-}
 
 wstring AddUncPrefixMaybe(const wstring& path) {
   return path.empty() || IsDevNull(path.c_str()) || HasUncPrefix(path.c_str())
@@ -500,7 +484,7 @@ int CreateJunction(const wstring& junction_name, const wstring& junction_target,
 }
 
 int CreateSymlink(const wstring& symlink_name, const wstring& symlink_target,
-                   wstring* error) {
+                  bool is_directory, wstring* error) {
   if (!IsAbsoluteNormalizedWindowsPath(symlink_name)) {
     if (error) {
       *error = MakeErrorMessage(
@@ -521,22 +505,11 @@ int CreateSymlink(const wstring& symlink_name, const wstring& symlink_target,
   const wstring name = AddUncPrefixMaybe(symlink_name);
   const wstring target = AddUncPrefixMaybe(symlink_target);
 
-  DWORD attrs = GetFileAttributesW(target.c_str());
-  if ((attrs != INVALID_FILE_ATTRIBUTES) &&
-      (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-    // Instead of creating a symlink to a directory use a Junction.
-    return CreateSymlinkResult::kTargetIsDirectory;
-  }
+  DWORD dir_flag = is_directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0;
 
-  if (!CreateSymbolicLinkW(name.c_str(), target.c_str(),
-                           symlinkPrivilegeFlag)) {
-    if (GetLastError() == ERROR_INVALID_PARAMETER) {
-      // We are on a version of Windows that does not support this flag.
-      // Retry without the flag and return to error handling if necessary.
-      if (CreateSymbolicLinkW(name.c_str(), target.c_str(), 0)) {
-        return CreateSymlinkResult::kSuccess;
-      }
-    }
+  if (!CreateSymbolicLinkW(
+          name.c_str(), target.c_str(),
+          SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE | dir_flag)) {
     *error = MakeErrorMessage(
         WSTR(__FILE__), __LINE__, L"CreateSymlink", symlink_target,
         GetLastError() == ERROR_PRIVILEGE_NOT_HELD

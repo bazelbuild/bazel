@@ -14,7 +14,6 @@
 
 package com.google.devtools.build.lib.runtime.commands;
 
-import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.devtools.build.lib.runtime.Command.BuildPhase.NONE;
 import static java.util.Comparator.comparing;
 
@@ -38,7 +37,6 @@ import com.google.devtools.build.lib.buildtool.SkyframeMemoryDumper.DumpFailedEx
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.packages.Attribute;
@@ -89,7 +87,6 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.MemoryAccountant.Stats;
 import com.google.devtools.build.lib.util.RegexFilter;
 import com.google.devtools.build.lib.util.RegexFilter.RegexFilterConverter;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Root.RootCodecDependencies;
@@ -512,12 +509,11 @@ public class DumpCommand implements BlazeCommand {
               /* clientId= */ dummyClientId,
               /* buildId= */ dummyBuildId);
           failure = dumpSkycacheEntry(env, supplier, dumpOptions.getSkycacheFingerprint(), out);
-        } catch (SerializedAbruptExitException e) {
-          AbruptExitException abruptExit = AbruptExitException.fromSerialized(e);
+        } catch (AbruptExitException e) {
           failure =
               Optional.of(
                   createFailureResult(
-                      "Error connecting to remote analysis cache: " + abruptExit.getMessage(),
+                      "Error connecting to remote analysis cache: " + e.getMessage(),
                       Code.DUMP_COMMAND_UNKNOWN));
         }
       }
@@ -1004,17 +1000,11 @@ public class DumpCommand implements BlazeCommand {
 
     ObjectCodecs codecs = getObjectCodecs(env);
 
-    CompressionService compressionService =
-        checkNotNull(
-            env.getRuntime().getBlazeService(CompressionService.class),
-            "expected CompressionService to be available");
-
     try {
       ImmutableList<Edge> edges =
           GraphDumper.collectEdgesForSkyValue(
               env.getSkyframeExecutor().getEvaluator().getInMemoryGraph(),
               codecs,
-              compressionService,
               store,
               entry,
               targetFingerprint);
@@ -1024,7 +1014,6 @@ public class DumpCommand implements BlazeCommand {
         graphResult =
             GraphDumper.collectInvalidationGraph(
                 entry.dependencyFingerprint(),
-                compressionService,
                 store,
                 env.getBlazeWorkspace().getFingerprinterForAnalysisCaching());
       } else {

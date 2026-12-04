@@ -121,6 +121,20 @@ public class Path implements Comparable<Path>, FileType.HasFileType {
   }
 
   /**
+   * Returns a strict descendant of this {@link Path} formed by resolving {@code other} relative to
+   * this path.
+   *
+   * <p>See {@link PathFragment#getRelativeDescendant(String)} for details.
+   *
+   * @throws IllegalArgumentException if {@code other} is absolute, escapes above {@code this}, or
+   *     normalizes to empty (e.g. {@code ""}, {@code "."}, {@code "a/.."})
+   */
+  public Path getRelativeDescendant(String other) {
+    checkNotNull(other);
+    return new Path(pathFragment.getRelativeDescendant(other), fileSystem);
+  }
+
+  /**
    * Returns a {@link Path} instance representing the relative path between this {@link Path} and
    * the given path.
    */
@@ -566,6 +580,14 @@ public class Path implements Comparable<Path>, FileType.HasFileType {
    */
   public PathFragment readSymbolicLink() throws IOException {
     return fileSystem.readSymbolicLink(asFragment());
+  }
+
+  /**
+   * Returns the raw, unnormalized target string of a symbolic link without collapsing {@code ..}
+   * components.
+   */
+  public String readSymbolicLinkRaw() throws IOException {
+    return fileSystem.readSymbolicLinkRaw(asFragment());
   }
 
   /**

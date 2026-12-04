@@ -813,6 +813,52 @@ public abstract class QueryTest extends AbstractQueryTest<Target> {
   }
 
   @Test
+  public void testInheritedDefaultVisibility_noImplicitDeps() throws Exception {
+    writeFile("defs/BUILD");
+    writeFile(
+        "defs/defs.bzl",
+        """
+        def _impl(ctx):
+            pass
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {"out": attr.output()},
+        )
+        """);
+    writeFile("foo/in.txt");
+    writeFile(
+        "foo/BUILD",
+        """
+        load("//defs:defs.bzl", "my_rule")
+        package(default_visibility = [":default_pg"])
+        exports_files(["in.txt"], visibility = [":explicit_pg"])
+        package_group(name = "default_pg", packages = ["//foo/..."])
+        package_group(name = "explicit_pg", packages = ["//foo/..."])
+        my_rule(name = "inherits", out = "gen.out")
+        my_rule(name = "explicit", visibility = [":explicit_pg"])
+        """);
+    helper.setQuerySettings(Setting.NO_IMPLICIT_DEPS);
+
+    assertThat(evalToListOfStrings("deps(//foo:inherits)")).containsExactly("//foo:inherits");
+    assertThat(evalToListOfStrings("deps(//foo:inherits, 1)")).containsExactly("//foo:inherits");
+    assertThat(evalToListOfStrings("deps(//foo:explicit)"))
+        .containsExactly("//foo:explicit", "//foo:explicit_pg");
+    assertThat(evalToListOfStrings("deps(//foo:gen.out)"))
+        .containsExactly("//foo:gen.out", "//foo:inherits", "//foo:default_pg");
+    assertThat(evalToListOfStrings("deps(//foo:BUILD)"))
+        .containsExactly("//foo:BUILD", "//foo:default_pg");
+    assertThat(evalToListOfStrings("deps(//foo:in.txt)"))
+        .containsExactly("//foo:in.txt", "//foo:explicit_pg");
+    assertThat(evalToListOfStrings("rdeps(//foo:*, //foo:default_pg)"))
+        .containsExactly("//foo:BUILD", "//foo:gen.out", "//foo:default_pg");
+    assertThat(evalToListOfStrings("rdeps(//foo:*, //foo:default_pg, 1)"))
+        .containsExactly("//foo:BUILD", "//foo:gen.out", "//foo:default_pg");
+    assertThat(evalToListOfStrings("rdeps(//foo:*, //foo:explicit_pg)"))
+        .containsExactly("//foo:in.txt", "//foo:explicit", "//foo:explicit_pg");
+  }
+
+  @Test
   public void testDormantDepsAreReturned() throws Exception {
     writeFile(
         "a/a.bzl",

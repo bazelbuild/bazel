@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import com.google.common.io.CharStreams;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
+import com.google.devtools.build.lib.util.StringEncoding;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -588,6 +589,15 @@ public abstract class FileSystem {
   public abstract PathFragment readSymbolicLink(PathFragment path) throws IOException;
 
   /**
+   * Returns the raw, unnormalized target string of a symbolic link without collapsing {@code ..}
+   * components. Defaults to {@link #readSymbolicLink(PathFragment)} for virtual filesystems that
+   * only store normalized {@link PathFragment} targets.
+   */
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
+    return readSymbolicLink(path).getPathString();
+  }
+
+  /**
    * Returns the target of a symbolic link, under the assumption that the given path is indeed a
    * symbolic link (this assumption permits efficient implementations). See {@link
    * Path#readSymbolicLinkUnchecked} for specification.
@@ -889,10 +899,10 @@ public abstract class FileSystem {
     }
     String prefix = "";
     if (fileSystemException.getFile() != null) {
-      prefix = fileSystemException.getFile();
+      prefix = StringEncoding.platformToInternal(fileSystemException.getFile());
     }
     if (fileSystemException.getOtherFile() != null) {
-      prefix += " -> " + fileSystemException.getOtherFile();
+      prefix += " -> " + StringEncoding.platformToInternal(fileSystemException.getOtherFile());
     }
     return switch (e) {
       case AccessDeniedException unused -> {
@@ -916,7 +926,12 @@ public abstract class FileSystem {
       // FileSystemExceptions and are thus included in reasonToUnixError.
       case FileSystemException fse -> {
         String unixError = reasonToUnixError.get(fse.getReason());
-        yield unixError != null ? new IOException(prefix + unixError, e) : fileSystemException;
+        if (unixError != null) {
+          yield new IOException(prefix + unixError, e);
+        }
+        yield fse.getMessage() != null
+            ? new IOException(StringEncoding.platformToInternal(fse.getMessage()), e)
+            : fileSystemException;
       }
       default -> fileSystemException;
     };

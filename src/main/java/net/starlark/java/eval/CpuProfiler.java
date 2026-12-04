@@ -14,14 +14,17 @@
 
 package net.starlark.java.eval;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.MICROSECONDS;
 
 import com.google.common.flogger.GoogleLogger;
 import java.io.ByteArrayOutputStream;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.Charset;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -90,22 +93,26 @@ import net.starlark.java.syntax.Location;
 // allowing profiling of a portion of a long-running computation.
 
 /** A CPU profiler for Starlark (POSIX only for now). */
-public final class CpuProfiler {
+final class CpuProfiler {
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
-  private final PprofWriter pprof;
+  private static final boolean SUPPORTED;
 
-  // Native profiler support, if available.
-  private static volatile CpuProfilerNativeSupport nativeSupport = null;
-
-  /** Installs native profiler support. */
-  public static void setNativeSupport(CpuProfilerNativeSupport nativeSupport) {
-    CpuProfiler.nativeSupport = nativeSupport;
+  static {
+    // Check os.name directly rather than using Bazel's OS utility, since net.starlark.java must not
+    // depend on Bazel (and cpu_profiler_posix.cc only supports Linux and macOS).
+    String osName = System.getProperty("os.name");
+    SUPPORTED = "Linux".equals(osName) || "Mac OS X".equals(osName);
+    if (SUPPORTED) {
+      JNI.load();
+    }
   }
 
-  private CpuProfiler(OutputStream out, Duration period) {
-    this.pprof = new PprofWriter(out, period);
+  private final PprofWriter pprof;
+
+  private CpuProfiler(OutputStream out, Duration period, boolean utf8ByteStrings) {
+    this.pprof = new PprofWriter(out, period, utf8ByteStrings ? ISO_8859_1 : UTF_8);
   }
 
   // The active profiler, if any.
@@ -119,7 +126,7 @@ public final class CpuProfiler {
 
   // Cache the native thread ID to avoid repeated JNI calls when registering Starlark threads.
   private static final ThreadLocal<Integer> threadId =
-      ThreadLocal.withInitial(() -> nativeSupport.getThreadId());
+      ThreadLocal.withInitial(CpuProfiler::getThreadId);
 
   // Reuse each OS thread's slot for this profiling session instead of allocating a map entry
   // for every top-level call. Slots hold only counters, not Starlark evaluation contexts.
@@ -151,8 +158,8 @@ public final class CpuProfiler {
   }
 
   /** Start the profiler. */
-  static boolean start(OutputStream out, Duration period) {
-    if (nativeSupport == null) {
+  static boolean start(OutputStream out, Duration period, boolean utf8ByteStrings) {
+    if (!SUPPORTED) {
       logger.atWarning().log("--starlark_cpu_profile is unsupported on this platform");
       return false;
     }
@@ -161,11 +168,11 @@ public final class CpuProfiler {
     }
 
     startRouter();
-    if (!nativeSupport.startTimer(MICROSECONDS.convert(period))) {
+    if (!startTimer(MICROSECONDS.convert(period))) {
       throw new IllegalStateException("profile signal handler already in use");
     }
 
-    instance = new CpuProfiler(out, period);
+    instance = new CpuProfiler(out, period, utf8ByteStrings);
     return true;
   }
 
@@ -178,7 +185,7 @@ public final class CpuProfiler {
     CpuProfiler profiler = instance;
     instance = null;
 
-    nativeSupport.stopTimer();
+    stopTimer();
 
     // Finish writing the file and fail if there were any I/O errors.
     profiler.pprof.writeEnd();
@@ -197,7 +204,7 @@ public final class CpuProfiler {
   // On return, it is safe to install the signal handler.
   private static synchronized void startRouter() {
     if (pipe == null) {
-      pipe = new FileInputStream(nativeSupport.createPipe());
+      pipe = new FileInputStream(createPipe());
       Thread router = new Thread(CpuProfiler::router, "SIGPROF router");
       router.setDaemon(true);
       router.start();
@@ -254,6 +261,24 @@ public final class CpuProfiler {
     return b[0] << 24 | (b[1] & 0xff) << 16 | (b[2] & 0xff) << 8 | (b[3] & 0xff);
   }
 
+  // --- native code (see cpu_profiler_posix.cc) ---
+
+  // Returns the read end of a pipe from which profile events may be read.
+  // Each event is an operating system thread ID as returned by getThreadId(),
+  // encoded as uint32be.
+  private static native FileDescriptor createPipe();
+
+  // Starts the operating system's interval timer.
+  // The period must be a positive number of microseconds.
+  // Returns false if SIGPROF is already in use.
+  private static native boolean startTimer(long periodMicros);
+
+  // Stops the operating system's interval timer.
+  private static native void stopTimer();
+
+  // Returns the operating system's identifier for the calling thread.
+  private static native int getThreadId();
+
   // Encoder for pprof format profiles.
   // See https://github.com/google/pprof/tree/master/proto
   // We encode the protocol messages by hand to avoid
@@ -261,12 +286,14 @@ public final class CpuProfiler {
   private static final class PprofWriter {
 
     private final Duration period;
+    private final Charset stringCharset;
     private final long startNano;
     private GZIPOutputStream gz;
     private IOException error; // the first write error, if any; reported during stop()
 
-    PprofWriter(OutputStream out, Duration period) {
+    PprofWriter(OutputStream out, Duration period, Charset stringCharset) {
       this.period = period;
+      this.stringCharset = stringCharset;
       this.startNano = System.nanoTime();
 
       try {
@@ -328,11 +355,6 @@ public final class CpuProfiler {
       writeVarint(out, x);
     }
 
-    private static void writeString(OutputStream out, int fieldNumber, String x)
-        throws IOException {
-      writeByteArray(out, fieldNumber, x.getBytes(UTF_8));
-    }
-
     private static void writeByteArray(OutputStream out, int fieldNumber, byte[] x)
         throws IOException {
       writeVarint(out, (fieldNumber << 3) | 2); // wire type 2 = length-delimited
@@ -391,7 +413,7 @@ public final class CpuProfiler {
     private long getStringID(String s) throws IOException {
       Long i = stringIDs.putIfAbsent(s, Long.valueOf(stringIDs.size()));
       if (i == null) {
-        writeString(gz, PROFILE_STRING_TABLE, s);
+        writeByteArray(gz, PROFILE_STRING_TABLE, s.getBytes(stringCharset));
         return stringIDs.size() - 1L;
       }
       return i;

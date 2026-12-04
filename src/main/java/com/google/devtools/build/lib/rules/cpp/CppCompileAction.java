@@ -68,6 +68,7 @@ import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetOwnerScope;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadCompatible;
 import com.google.devtools.build.lib.exec.SpawnStrategyResolver;
@@ -204,8 +205,8 @@ public class CppCompileAction extends AbstractAction
 
   /**
    * Used modules that are not transitively used through other topLevelModules. This field can be
-   * written and read concurrently, please use {@link #getTopLevelModules} and {@link
-   * #setTopLevelModules} for accessing it.
+   * written and read concurrently, please use {@link #getTopLevelModules}, {@link
+   * #setTopLevelModules}, and {@link #setTopLevelModulesIfNull} for accessing it.
    *
    * <p>We choose synchronized methods over {@code AtomicReference} to avoid the memory overhead.
    */
@@ -485,7 +486,7 @@ public class CppCompileAction extends AbstractAction
 
   @Override
   public ActionEnvironment getEnvironment() {
-    return configuration.getActionEnvironment();
+    return configuration.getActionEnvironment(getOwner().getExecutionPlatform());
   }
 
   @Override
@@ -574,6 +575,12 @@ public class CppCompileAction extends AbstractAction
     this.topLevelModules = value;
   }
 
+  private synchronized void setTopLevelModulesIfNull(NestedSet<Artifact> value) {
+    if (this.topLevelModules == null) {
+      this.topLevelModules = value;
+    }
+  }
+
   private synchronized NestedSet<Artifact> getTopLevelModules() {
     return this.topLevelModules;
   }
@@ -651,7 +658,12 @@ public class CppCompileAction extends AbstractAction
 
     NestedSet<Artifact> topLevelModules = topLevelModulesBuilder.build();
     discoveredModulesBuilder.addTransitive(topLevelModules);
-    return new CppDiscoveredModules(discoveredModulesBuilder.buildInterruptibly(), topLevelModules);
+    NestedSet<Artifact> transitivelyUsed;
+    // TODO: b/542300922 - Remove once --experimental_skycache_analysis_only is the only mode.
+    try (var _ = NestedSetOwnerScope.enterWithoutIdentity()) {
+      transitivelyUsed = discoveredModulesBuilder.buildInterruptibly();
+    }
+    return new CppDiscoveredModules(transitivelyUsed, topLevelModules);
   }
 
   // TODO(b/213594908): Remove this method from Action interface once CppCompileAction is immutable.
@@ -1320,11 +1332,14 @@ public class CppCompileAction extends AbstractAction
     super.updateInputs(inputs);
     if (getPrimaryOutput().isFileType(CppFileTypes.CPP_MODULE)
         && !isCpp20ModuleCompilationAction(actionName)) {
-      discoveredModules =
-          NestedSetBuilder.wrap(
-              Order.STABLE_ORDER,
-              Iterables.filter(
-                  inputs.toList(), input -> input.isFileType(CppFileTypes.CPP_MODULE)));
+      // TODO: b/542300922 - Remove once --experimental_skycache_analysis_only is the only mode.
+      try (var _ = NestedSetOwnerScope.enterWithoutIdentity()) {
+        discoveredModules =
+            NestedSetBuilder.wrap(
+                Order.STABLE_ORDER,
+                Iterables.filter(
+                    inputs.toList(), input -> input.isFileType(CppFileTypes.CPP_MODULE)));
+      }
     }
   }
 
@@ -1631,9 +1646,13 @@ public class CppCompileAction extends AbstractAction
       throw new ActionExecutionException(message, this, /* catastrophe= */ false, code);
     }
     List<String> args = null; // null means use a param file.
-    if (!featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE)) {
+    // On-demand param files take precedence so that toolchains can also enable
+    // COMPILER_PARAM_FILE for Bazel versions that don't support them.
+    boolean paramFileOnDemand =
+        featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE_ON_DEMAND);
+    if (paramFileOnDemand || !featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE)) {
       args = compileCommandLine.getArgumentsWithCompilerOptions(pathMapper, compilerOptions);
-      if (featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE_ON_DEMAND)) {
+      if (paramFileOnDemand) {
         int totalLength = 0;
         for (String arg : args) {
           totalLength += (arg.length() + 1);
@@ -1652,7 +1671,7 @@ public class CppCompileAction extends AbstractAction
               .getExecPath()
               .getParentDirectory()
               .getChild(outputFile.getFilename() + ".params");
-      String paramFileArg = "@" + paramFilePath.getSafePathString();
+      String paramFileArg = "@" + pathMapper.map(paramFilePath).getSafePathString();
       paramFileActionInput =
           new ParamFileActionInput(
               paramFilePath,
@@ -2017,8 +2036,9 @@ public class CppCompileAction extends AbstractAction
       if (requiredModules == null) {
         return null;
       }
-      // Update state used when forming the command line.
-      setTopLevelModules(requiredModules.topLevel());
+      // Update the state that shadowing actions use to form their command line (getArguments()),
+      // unless discoverInputs() has already populated topLevelModules for this compile action.
+      setTopLevelModulesIfNull(requiredModules.topLevel());
 
       // Note that we do not update discoveredModules here even though it would allow to avoid
       // waste by sharing work with action execution (see discoverInputs).

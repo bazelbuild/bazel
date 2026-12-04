@@ -174,4 +174,25 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
           "If true, Skycache console messages may include developer-focused guidance. If false,"
               + " they are written for an automated environment.")
   public abstract boolean getInteractiveMessages();
+
+  @Option(
+      name = "skycache_in_snapshot_workspaces",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "If false, Skycache is disabled for builds in workspaces that report a snapshot of their"
+              + " state, as opposed to workspaces identified only by the version they are synced"
+              + " to. Has no effect in workspaces without snapshots.")
+  public abstract boolean getSkycacheInSnapshotWorkspaces();
+
+  @Option(
+      name = "experimental_skycache_check_nested_set_owner",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "If true, Skycache serialization fails when encountering a non-empty NestedSet without"
+              + " an owner.")
+  public abstract boolean getCheckNestedSetOwner();
 }
