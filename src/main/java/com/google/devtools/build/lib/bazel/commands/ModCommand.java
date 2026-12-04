@@ -225,6 +225,11 @@ public final class ModCommand implements BlazeCommand {
             Code.INVALID_ARGUMENTS);
       }
     }
+    if (subcommand != ModSubcommand.SHOW_TOOLCHAINS && !modOptions.getToolchainTypes().isEmpty()) {
+      throw new InvalidArgumentException(
+          String.format("the '%s' command doesn't take the --toolchain_type option", subcommand),
+          Code.INVALID_ARGUMENTS);
+    }
   }
 
   private BlazeCommandResult execInternal(CommandEnvironment env, OptionsParsingResult options) {
