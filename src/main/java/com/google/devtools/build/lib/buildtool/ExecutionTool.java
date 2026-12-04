@@ -85,6 +85,7 @@ import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.InstrumentationOutput;
 import com.google.devtools.build.lib.runtime.InstrumentationOutputFactory.DestinationRelativeTo;
+import com.google.devtools.build.lib.runtime.ThreadDumpModule;
 import com.google.devtools.build.lib.runtime.UiOptions;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.Execution;
@@ -113,11 +114,13 @@ import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -964,7 +967,14 @@ public class ExecutionTool {
         env.getFileCache(),
         prefetcher,
         env.getOutputDirectoryHelper(),
-        env.getRuntime().getBugReporter());
+        env.getRuntime().getBugReporter(),
+        createActionExecutionInactivityCallback(runtime));
+  }
+
+  @Nullable
+  private static Consumer<Instant> createActionExecutionInactivityCallback(BlazeRuntime runtime) {
+    ThreadDumpModule threadDumpModule = runtime.getBlazeModule(ThreadDumpModule.class);
+    return threadDumpModule != null ? threadDumpModule::onActionExecutionInactivity : null;
   }
 
   @VisibleForTesting
@@ -1086,7 +1096,9 @@ public class ExecutionTool {
             new ActionExecutionInactivityWatchdog(
                 executionProgressReceiver.createInactivityMonitor(statusReporter),
                 executionProgressReceiver.createInactivityReporter(
-                    statusReporter, skyframeExecutor.getIsBuildingExclusiveArtifacts()),
+                    statusReporter,
+                    skyframeExecutor.getIsBuildingExclusiveArtifacts(),
+                    createActionExecutionInactivityCallback(env.getRuntime())),
                 progressReportInterval));
       }
       // no lock necessary since this method is thread-safe.

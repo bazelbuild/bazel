@@ -849,7 +849,6 @@ java_library(
         ":blaze_command_cluster",
         ":common_command_options",
         ":instrumentation_output",
-        "//src/main/java/com/google/devtools/build/lib/actions:action_execution_inactivity_event",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
         "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
