@@ -202,6 +202,8 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
   // Null if a command is not in progress.
   @Nullable private volatile CommandEnvironment env = null;
 
+  @Nullable private volatile UUID mostRecentInvocationId = null;
+
   // We pass this through here to make it available to the MasterLogWriter.
   private final OptionsParsingResult startupOptionsProvider;
 
@@ -580,6 +582,23 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
    */
   public UUID getInstanceId() {
     return instanceId;
+  }
+
+  /**
+   * Returns the invocation ID of the most recently started command, or {@code null} if no command
+   * has started yet.
+   *
+   * <p>The ID is intentionally not cleared when a command finishes so that crash reporting
+   * infrastructure can still attribute crashes during asynchronous post-invocation work (or idle
+   * periods) to the preceding invocation.
+   */
+  @Nullable
+  public UUID getMostRecentInvocationId() {
+    return mostRecentInvocationId;
+  }
+
+  void setMostRecentInvocationId(UUID invocationId) {
+    this.mostRecentInvocationId = invocationId;
   }
 
   public BlazeWorkspace getWorkspace() {
