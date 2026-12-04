@@ -2063,6 +2063,35 @@ class ModCommandTest(test_base.TestBase):
         [json.loads(line) for line in stdout],
     )
 
+  def testShowToolchainsIgnoresUnrelatedExtensions(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:ext.bzl", "ext")',
+            'use_repo(ext, "broken")',
+            'register_toolchains("//:tc")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD',
+        [
+            'toolchain_type(name = "type")',
+            'toolchain(name = "tc", toolchain_type = ":type", toolchain = ":impl")',
+            'filegroup(name = "impl")',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        ['ext = module_extension(lambda mctx: fail("broken extension"))'],
+    )
+    _, stdout, _ = self.RunBazel(
+        ['mod', 'show_toolchains', '<root>'], rstrip=True
+    )
+    self.assertListEqual(
+        ['## <root>:', '//:tc', '  @@//:tc (type @@//:type)', ''],
+        stdout,
+    )
+
   def testShowToolchainsReportsErrors(self):
     self.setUpRegistrations(
         extra_foo_registrations=[

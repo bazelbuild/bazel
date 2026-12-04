@@ -53,6 +53,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions.ModSubco
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleArg;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleArg.ModuleArgConverter;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations;
+import com.google.devtools.build.lib.bazel.bzlmod.modcommand.RegistrationOutputFormatter;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionValue;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
@@ -305,6 +306,9 @@ public final class ModCommand implements BlazeCommand {
         keys.addAll(repoMappingKeys);
       } else if (subcommand.equals(ModSubcommand.TIDY)) {
         keys.add(BazelModTidyValue.KEY);
+      } else if (subcommand == ModSubcommand.SHOW_TOOLCHAINS
+          || subcommand == ModSubcommand.SHOW_EXECUTION_PLATFORMS) {
+        keys.add(BazelDepGraphValue.KEY);
       } else {
         keys.add(BazelDepGraphValue.KEY, BazelModuleInspectorValue.KEY);
       }
@@ -383,6 +387,13 @@ public final class ModCommand implements BlazeCommand {
       try (SilentCloseable c =
           Profiler.instance().profile(ProfilerTask.BZLMOD, "execute mod " + subcommand)) {
         return runTidy(env, modTidyValue);
+      }
+    } else if (subcommand == ModSubcommand.SHOW_TOOLCHAINS
+        || subcommand == ModSubcommand.SHOW_EXECUTION_PLATFORMS) {
+      try (SilentCloseable c =
+          Profiler.instance().profile(ProfilerTask.BZLMOD, "execute mod " + subcommand)) {
+        return showRegistrations(
+            env, subcommand, modOptions, args, depGraphValue, threadsOption.getThreads());
       }
     }
 
@@ -584,28 +595,7 @@ public final class ModCommand implements BlazeCommand {
     }
 
     ImmutableMap<String, RepoDefinitionValue> targetRepoDefinitions = null;
-    ImmutableList<ModuleRegistrations> registrations = null;
     try {
-      registrations =
-          switch (subcommand) {
-            case SHOW_TOOLCHAINS ->
-                new ToolchainCollector(
-                        skyframeExecutor,
-                        threadsOption.getThreads(),
-                        env.getReporter(),
-                        depGraphValue,
-                        baseModuleKey,
-                        modOptions.getToolchainTypes())
-                    .collect(argsAsModules);
-            case SHOW_EXECUTION_PLATFORMS ->
-                new ExecutionPlatformCollector(
-                        skyframeExecutor,
-                        threadsOption.getThreads(),
-                        env.getReporter(),
-                        depGraphValue)
-                    .collect(argsAsModules);
-            default -> null;
-          };
       if (subcommand == ModSubcommand.SHOW_REPO) {
         ImmutableSet<SkyKey> skyKeys =
             argsAsRepos.values().stream().map(RepoDefinitionValue::key).collect(toImmutableSet());
@@ -633,8 +623,6 @@ public final class ModCommand implements BlazeCommand {
         }
         targetRepoDefinitions = resultBuilder.buildOrThrow();
       }
-    } catch (RegistrationCollector.ResolutionException e) {
-      return reportAndCreateFailureResult(env, e.getMessage(), Code.INVALID_ARGUMENTS);
     } catch (InterruptedException e) {
       String errorMessage = "mod command interrupted: " + e.getMessage();
       env.getReporter().handle(Event.error(errorMessage));
@@ -676,26 +664,12 @@ public final class ModCommand implements BlazeCommand {
                     .getOutputBase()
                     .getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION));
         case SHOW_EXTENSION -> modExecutor.showExtension(argsAsExtensions, usageKeys);
-        case SHOW_TOOLCHAINS, SHOW_EXECUTION_PLATFORMS ->
-            modExecutor.showRegistrations(registrations);
         default -> throw new IllegalStateException("Unexpected subcommand: " + subcommand);
       }
     } catch (InvalidArgumentException e) {
       return reportAndCreateFailureResult(env, e.getMessage(), Code.INVALID_ARGUMENTS);
     }
 
-    if (registrations != null) {
-      int errors = registrations.stream().mapToInt(ModuleRegistrations::errorCount).sum();
-      if (errors > 0) {
-        return reportAndCreateFailureResult(
-            env,
-            String.format(
-                "Results are incomplete as %d registered pattern%s or target%s couldn't be"
-                    + " analyzed.",
-                errors, errors == 1 ? "" : "s", errors == 1 ? "" : "s"),
-            Code.ERROR_DURING_GRAPH_INSPECTION);
-      }
-    }
     if (moduleInspector.errors().isEmpty()) {
       return BlazeCommandResult.success();
     } else {
@@ -771,6 +745,86 @@ public final class ModCommand implements BlazeCommand {
       }
     }
     return targetToRepoName.buildKeepingLast();
+  }
+
+  private static BlazeCommandResult showRegistrations(
+      CommandEnvironment env,
+      ModSubcommand subcommand,
+      ModOptions modOptions,
+      List<String> args,
+      BazelDepGraphValue depGraph,
+      int threads) {
+    ModuleKey baseModule;
+    try {
+      ImmutableSet<ModuleKey> keys =
+          modOptions.getBaseModule().resolveToUsedModuleKeys(depGraph, ModuleKey.ROOT);
+      if (keys.size() > 1) {
+        throw new InvalidArgumentException(
+            String.format(
+                "The --base_module option can only specify exactly one module version, choose one"
+                    + " of: %s.",
+                keys.stream().map(ModuleKey::toString).collect(joining(", "))),
+            Code.INVALID_ARGUMENTS);
+      }
+      baseModule = Iterables.getOnlyElement(keys);
+    } catch (InvalidArgumentException e) {
+      return reportAndCreateFailureResult(
+          env,
+          String.format(
+              "In --base_module %s option: %s", modOptions.getBaseModule(), e.getMessage()),
+          Code.INVALID_ARGUMENTS);
+    }
+
+    var modules = ImmutableSet.<ModuleKey>builder();
+    for (String arg : args) {
+      try {
+        modules.addAll(
+            ModuleArgConverter.INSTANCE.convert(arg).resolveToUsedModuleKeys(depGraph, baseModule));
+      } catch (InvalidArgumentException | OptionsParsingException e) {
+        return reportAndCreateFailureResult(
+            env,
+            String.format("In module argument %s: %s", arg, e.getMessage()),
+            Code.INVALID_ARGUMENTS);
+      }
+    }
+
+    RegistrationCollector collector =
+        subcommand == ModSubcommand.SHOW_TOOLCHAINS
+            ? new ToolchainCollector(
+                env.getSkyframeExecutor(),
+                threads,
+                env.getReporter(),
+                depGraph,
+                baseModule,
+                modOptions.getToolchainTypes())
+            : new ExecutionPlatformCollector(
+                env.getSkyframeExecutor(), threads, env.getReporter(), depGraph);
+    ImmutableList<ModuleRegistrations> registrations;
+    try {
+      registrations = collector.collect(modules.build());
+    } catch (RegistrationCollector.ResolutionException e) {
+      return reportAndCreateFailureResult(env, e.getMessage(), Code.INVALID_ARGUMENTS);
+    } catch (InterruptedException e) {
+      String errorMessage = "mod command interrupted: " + e.getMessage();
+      env.getReporter().handle(Event.error(errorMessage));
+      return BlazeCommandResult.detailedExitCode(
+          InterruptedFailureDetails.detailedExitCode(errorMessage));
+    }
+
+    new RegistrationOutputFormatter(
+            env.getReporter().getOutErr().getOutputStream(), modOptions.getOutputFormat())
+        .print(registrations);
+    int errors = registrations.stream().mapToInt(ModuleRegistrations::errorCount).sum();
+    if (errors > 0) {
+      return reportAndCreateFailureResult(
+          env,
+          String.format(
+              "Results are incomplete as %d registered pattern%s or target%s couldn't be"
+                  + " analyzed.",
+              errors, errors == 1 ? "" : "s", errors == 1 ? "" : "s"),
+          Code.ERROR_DURING_GRAPH_INSPECTION);
+    }
+    return BlazeCommandResult.success();
   }
 
   private BlazeCommandResult runTidy(CommandEnvironment env, BazelModTidyValue modTidyValue) {
