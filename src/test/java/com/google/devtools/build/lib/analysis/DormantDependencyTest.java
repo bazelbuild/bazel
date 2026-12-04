@@ -1042,7 +1042,10 @@ binary = rule(
           implementation = _binary_impl,
           attrs = {
               "deps": attr.label_list(for_dependency_resolution = True),
-              "_first": attr.label_list(materializer = _first_hop, for_dependency_resolution = True),
+              "_first": attr.label_list(
+                  materializer = _first_hop,
+                  for_dependency_resolution = True,
+              ),
               "_second": attr.label_list(materializer = _second_hop),
           })
         """);
@@ -1061,6 +1064,64 @@ binary = rule(
     ConfiguredTarget target = getConfiguredTarget("//dormant:bin");
     NestedSet<Artifact> filesToBuild = target.getProvider(FileProvider.class).getFilesToBuild();
     assertThat(ActionsTestUtil.baseArtifactNames(filesToBuild)).containsExactly("c.txt");
+  }
+
+  @Test
+  public void testChainedMaterializersRunInDeclarationOrder() throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        LazyInfo = provider(fields = ["lazy"])
+
+        def _component_impl(ctx):
+          return [LazyInfo(lazy = depset(ctx.attr.lazy))]
+
+        component = rule(
+          implementation = _component_impl,
+          attrs = {"lazy": attr.dormant_label_list()},
+          dependency_resolution_rule = True,
+        )
+
+        def _lazy_of(targets):
+          return depset(transitive = [t[LazyInfo].lazy for t in targets]).to_list()
+
+        def _hop_z(ctx):
+          return _lazy_of(ctx.attr.deps)
+
+        def _hop_a(ctx):
+          return _lazy_of(ctx.attr._hop_z)
+
+        def _last(ctx):
+          return _lazy_of(ctx.attr._hop_a)
+
+        def _binary_impl(ctx):
+          return [DefaultInfo(files = depset(ctx.files._last))]
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_hop_z": attr.label_list(materializer = _hop_z, for_dependency_resolution = True),
+              "_hop_a": attr.label_list(materializer = _hop_a, for_dependency_resolution = True),
+              "_last": attr.label_list(materializer = _last),
+          })
+        """);
+
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "binary", "component")
+        component(name = "a", lazy = [":b"])
+        component(name = "b", lazy = [":c"])
+        component(name = "c", lazy = [":d"])
+        filegroup(name = "d", srcs = ["d.txt"])
+        binary(name = "bin", deps = [":a"])
+        """);
+
+    update("//dormant:bin");
+    ConfiguredTarget target = getConfiguredTarget("//dormant:bin");
+    NestedSet<Artifact> filesToBuild = target.getProvider(FileProvider.class).getFilesToBuild();
+    assertThat(ActionsTestUtil.baseArtifactNames(filesToBuild)).containsExactly("d.txt");
   }
 
   @Test
