@@ -90,6 +90,12 @@ java_library(
 )
 
 java_library(
+    name = "object_to_int_map",
+    srcs = ["ObjectToIntMap.java"],
+    deps = ["//third_party:guava"],
+)
+
+java_library(
     name = "simple_target_pattern_matcher",
     srcs = ["SimpleTargetPatternMatcher.java"],
     deps = [

@@ -234,7 +234,19 @@ public class IndexRegistry implements Registry {
         Profiler.instance().profile(ProfilerTask.BZLMOD, () -> "download file: " + rawUrl)) {
       return downloadManager.downloadAndReadOneUrlForBzlmod(url, clientEnv, checksum);
     } catch (FileNotFoundException e) {
-      throw new NotFoundException(String.format("%s: not found", rawUrl));
+      if (checksum.isEmpty()) {
+        throw new NotFoundException(String.format("%s: not found", rawUrl));
+      }
+      throw new IOException(
+          String.format(
+              "Failed to fetch registry file %s recorded in %s: %s. If this file was intentionally"
+                  + " removed from the registry, delete its entry from %s and run `bazel mod"
+                  + " deps`.",
+              rawUrl,
+              LabelConstants.MODULE_LOCKFILE_NAME,
+              e.getMessage(),
+              LabelConstants.MODULE_LOCKFILE_NAME),
+          e);
     } catch (IOException e) {
       // Include the URL in the exception message for easier debugging.
       throw new IOException(
@@ -294,6 +306,7 @@ public class IndexRegistry implements Registry {
     Map<String, String> patches;
     int patchStrip;
     String stripPrefix;
+    String addPrefix;
   }
 
   /**
@@ -592,6 +605,7 @@ public class IndexRegistry implements Registry {
         .setInitSubmodules(sourceJson.initSubmodules)
         .setVerbose(sourceJson.verbose)
         .setStripPrefix(sourceJson.stripPrefix)
+        .setAddPrefix(sourceJson.addPrefix)
         .setRemoteModuleFile(
             new RemoteFile(
                 moduleFileChecksum.toSubresourceIntegrity(), ImmutableList.of(moduleFileUrl)))

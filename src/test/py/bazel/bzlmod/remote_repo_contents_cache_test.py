@@ -15,6 +15,7 @@
 # pylint: disable=g-long-ternary
 # pylint: disable=g-bad-todo
 
+import hashlib
 import json
 import os
 import re
@@ -480,6 +481,39 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
     self.assertFalse(os.path.exists(os.path.join(repo_dir, 'BUILD')))
     with open(self.Path('bazel-bin/platform.txt')) as f:
       self.assertEqual(f.read().strip(), 'macOS')
+
+  def testRecordedInputs_labelWithSpace(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel', ['exports_files(["input with space.txt"])'])
+    self.ScratchFile('input with space.txt', ['input'])
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            (
+                '  rctx.file("data.txt", rctx.read(Label("//:input with'
+                ' space.txt")))'
+            ),
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The recorded input with a space in its name is found in the cache.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
 
   def testRecordedInputs_missingRepoMapping(self):
     # Constructing a Label with an apparent repo name that isn't mapped records
@@ -1547,13 +1581,9 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
     # and then fully materialized because other accesses it.
     self.RunBazel(['clean', '--expunge'])
     _, _, stderr = self.RunBazel(['build', '@other//:haha'])
-    stderr = '\n'.join(stderr)
-    self.assertNotIn('JUST FETCHED', stderr)
-    self.assertIn(
-        'other_repo.bzl:2:41: Materializing remote repo @@+repo+my_repo',
-        stderr,
-    )
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
     full_layout = snapshot()
+    self.assertEqual(full_layout['data.txt'], ('file', 'hello'))
 
     # Lazy action-input materialization: my_repo is restored from the cache into
     # the overlay and only the symlink consumed by the local action (and its
@@ -1581,6 +1611,142 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
       self.assertEqual(
           os.readlink(os.path.join(repo_dir, 'link1.txt')), 'data.txt'
       )
+
+  def doTestInputBelowSymlinkedDirectories(self, name):
+    # The symlinks at the directories above an input of a local action must be
+    # reproduced on disk rather than created as regular directories, which
+    # would no longer match the contents of the repo and make its full
+    # materialization fail.
+    if self.IsWindows():
+      self.ScratchFile(
+          '.bazelrc',
+          ['startup --windows_enable_symlinks'],
+          mode='a',
+      )
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+            (
+                'other_repo_rule ='
+                ' use_repo_rule("//:other_repo.bzl", "other_repo_rule")'
+            ),
+            'other_repo_rule(name = "other", build_file = "@my_repo//:BUILD")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            (
+                '  rctx.file("BUILD", "exports_files('
+                "['alias/inner_link/nested.txt'])\\n"
+                "filegroup(name='inner_dir', srcs=['alias/inner_link'],"
+                " visibility=['//visibility:public'])\")"
+            ),
+            '  rctx.file("real/file.txt", "file")',
+            '  rctx.file("real/subdir/nested.txt", "nested")',
+            # A chain of directory symlinks with another directory symlink below
+            # its target.
+            '  rctx.symlink("real", "alias2")',
+            '  rctx.symlink("alias2", "alias")',
+            '  rctx.symlink("real/subdir", "real/inner_link")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'other_repo.bzl',
+        [
+            'def _other_repo_impl(rctx):',
+            # Reading my_repo's BUILD forces full materialization of my_repo.
+            '  rctx.read(rctx.path(rctx.attr.build_file))',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  return rctx.repo_metadata()',
+            (
+                'other_repo_rule = repository_rule(_other_repo_impl,'
+                ' attrs={"build_file": attr.label()})'
+            ),
+        ],
+    )
+    self.ScratchFile(
+        'main/BUILD.bazel',
+        [
+            'genrule(',
+            '  name = "use_file",',
+            '  srcs = ["@my_repo//:alias/inner_link/nested.txt"],',
+            '  outs = ["use_file.txt"],',
+            '  cmd = "cat $< > $@",',
+            '  tags = ["no-cache"],',
+            ')',
+            'genrule(',
+            '  name = "use_source_directory",',
+            '  srcs = ["@my_repo//:inner_dir"],',
+            '  outs = ["use_source_directory.txt"],',
+            '  cmd = "cat $</nested.txt > $@",',
+            '  tags = ["no-cache"],',
+            ')',
+        ],
+    )
+
+    repo_dir = self.RepoDir('my_repo')
+    target = '//main:' + name
+    out = self.Path('bazel-bin/main/%s.txt' % name)
+
+    def assert_symlinks_reproduced():
+      for link, link_target, resolved in [
+          ('alias', 'alias2', 'real'),
+          ('alias2', 'real', 'real'),
+          ('real/inner_link', '../real/subdir', 'real/subdir'),
+      ]:
+        self.assertTrue(
+            os.path.samefile(
+                os.path.join(repo_dir, link), os.path.join(repo_dir, resolved)
+            ),
+            link,
+        )
+        if not self.IsWindows():
+          # The exact relative symlink targets are reproduced (POSIX only, as
+          # the representation is platform-dependent).
+          self.assertEqual(
+              os.readlink(os.path.join(repo_dir, link)), link_target
+          )
+
+    # First fetch: not cached
+    _, _, stderr = self.RunBazel(['build', target])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # After expunging: the repo is a remote cache hit and is not fully
+    # materialized, but the no-cache action still runs locally and must be able
+    # to read its input through the symlinks.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', target])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertFalse(os.path.exists(os.path.join(repo_dir, 'BUILD')))
+    self.assertFalse(os.path.exists(os.path.join(repo_dir, 'real/file.txt')))
+    assert_symlinks_reproduced()
+    with open(out) as f:
+      self.assertEqual(f.read(), 'nested')
+
+    # Fetch other: my_repo is fully materialized, which plants the symlinks
+    # again.
+    _, _, stderr = self.RunBazel(['build', '@other//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertTrue(os.path.exists(os.path.join(repo_dir, 'BUILD')))
+    assert_symlinks_reproduced()
+    with open(os.path.join(repo_dir, 'alias/file.txt')) as f:
+      self.assertEqual(f.read(), 'file')
+
+  def testUseRepoFileBelowSymlinkedDirectories_actionDoesNotUseCache(self):
+    self.doTestInputBelowSymlinkedDirectories('use_file')
+
+  def testUseSourceDirectoryBelowSymlinkedDirectories_actionDoesNotUseCache(
+      self,
+  ):
+    self.doTestInputBelowSymlinkedDirectories('use_source_directory')
 
   def testRepoWithSymlinkChainIntoMainRepoIsNotCached(self):
     # A repo containing a symlink chain that ends with a symlink pointing at a
@@ -2142,6 +2308,101 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
     self.assertNotIn(
         'Found transient remote cache error, retrying the build...', stderr
     )
+
+  def testLostRemoteFile_build_evaluatorReplaced(self):
+    # The first command that tracks incremental state after one that doesn't
+    # replaces the Skyframe evaluator while it is running. The fetch of a repo
+    # with lost files has to be invalidated in the new evaluator for the next
+    # command to fetch the repo again. Otherwise, that only happens if the
+    # files of external repos are checked for changes.
+    self.ScratchFile(
+        '.bazelrc',
+        ['common --noexperimental_check_external_repository_files'],
+        mode='a',
+    )
+    sub_build = "filegroup(name='sub', visibility=['//visibility:public'])"
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+            'deleter = use_repo_rule("//:deleter.bzl", "deleter")',
+            'deleter(name = "deleter")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'root\')")',
+            '  rctx.file("defs.bzl", "MARKER = 1")',
+            '  rctx.file("sub/BUILD", "%s")' % sub_build,
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    # A repo that is only fetched by the command that replaces the evaluator.
+    # Loading the file that defines its repo rule retrieves @my_repo from the
+    # cache, fetching it makes the remote cache lose a file of @my_repo that
+    # is only read afterwards, when the target it refers to is loaded.
+    digest = hashlib.sha256(sub_build.encode()).hexdigest()
+    blob_path = os.path.join(self._cas_path, 'cas', digest[:2], digest)
+    self.ScratchFile(
+        'deleter.bzl',
+        [
+            'load("@my_repo//:defs.bzl", "MARKER")',
+            'def _deleter_impl(rctx):',
+            '  if rctx.os.name.startswith("windows"):',
+            '    cmd = ["cmd.exe", "/c", "del", %s]'
+            % json.dumps(blob_path.replace('/', '\\')),
+            '  else:',
+            '    cmd = ["rm", %s]' % json.dumps(blob_path),
+            '  result = rctx.execute(cmd)',
+            '  if result.return_code != 0:',
+            '    fail(result.stderr)',
+            '  rctx.file(',
+            '    "BUILD",',
+            (
+                "    \"alias(name='sub', actual='%s')\" %"
+                ' Label("@my_repo//sub"),'
+            ),
+            '  )',
+            'deleter = repository_rule(_deleter_impl)',
+        ],
+    )
+    repo_dir = self.RepoDir('my_repo')
+
+    # First fetch: not cached
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:root'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # After expunging: cached. This command doesn't track incremental state.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(
+        ['build', '--notrack_incremental_state', '@my_repo//:root']
+    )
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertTrue(os.path.exists(blob_path))
+
+    # Build the other target: fails due to the lost file
+    exit_code, _, stderr = self.RunBazel(
+        ['build', '@deleter//:sub'], allow_failure=True
+    )
+    self.AssertExitCode(exit_code, 1, stderr)
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('JUST FETCHED', stderr)
+    self.assertIn(
+        'sub/BUILD with digest %s/%d is no longer available in the remote cache'
+        % (digest, len(sub_build)),
+        stderr,
+    )
+
+    # The next build fetches the repo again.
+    _, _, stderr = self.RunBazel(['build', '@deleter//:sub'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertTrue(os.path.exists(os.path.join(repo_dir, 'sub/BUILD')))
 
   def testLostRemoteFile_remoteExecutionUpload(self):
     # Regression test for a crash when a file in a remotely cached repo has
@@ -3074,6 +3335,8 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
         ],
     )
 
+    data_file = os.path.join(self.RepoDir('my_repo'), 'data.txt')
+
     # Cold build: fetch my_repo and upload it to the remote repo contents cache.
     _, _, stderr = self.RunBazel(['build', '--nobuild', '//main:use_data'])
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
@@ -3098,11 +3361,9 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
 
     # Fully materialize my_repo onto the local disk by fetching @other, which
     # reads one of its files.
-    _, _, stderr = self.RunBazel(['build', '--nobuild', '@other//:haha'])
-    self.assertIn(
-        'other_repo.bzl:3:49: Materializing remote repo @@+repo+my_repo',
-        '\n'.join(stderr),
-    )
+    self.assertFalse(os.path.exists(data_file))
+    self.RunBazel(['build', '--nobuild', '@other//:haha'])
+    self.assertTrue(os.path.isfile(data_file))
 
     # Nothing has changed for //main:use_data, so nothing is reloaded or
     # analyzed again.
@@ -3282,6 +3543,164 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
     with open(os.path.join(reader_dir, 'expanded.txt')) as f:
       self.assertEqual(f.read(), 'goodbye')
     self.assertFalse(os.path.exists(os.path.join(repo_dir, 'other.txt')))
+
+  def testSymlinkTargetSpelledWithDifferentCase(self):
+    # On a case-insensitive file system, a symlink resolves even if its target
+    # is spelled with different case than the directory it points to.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    if not os.path.exists(self.Path('module.BAZEL')):
+      self.skipTest('requires a case-insensitive file system')
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'link/data.txt\'])")',
+            '  rctx.file("real/data.txt", "hello")',
+            '  rctx.symlink("REAL", "link")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'main/BUILD.bazel',
+        [
+            'genrule(',
+            '  name = "use_data",',
+            '  srcs = ["@my_repo//:link/data.txt"],',
+            '  outs = ["out.txt"],',
+            '  cmd = "cat $< > $@",',
+            ')',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', '//main:use_data'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    with open(self.Path('bazel-bin/main/out.txt')) as f:
+      self.assertEqual(f.read(), 'hello')
+
+    # After expunging: not cached. The contents of a cached repo are served
+    # from memory, where names only match exactly and the symlink wouldn't
+    # resolve.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '//main:use_data'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    with open(self.Path('bazel-bin/main/out.txt')) as f:
+      self.assertEqual(f.read(), 'hello')
+
+  def testDanglingSymlinkTargetSpelledWithDifferentCase(self):
+    # A symlink that doesn't resolve on disk doesn't keep a repo out of the
+    # cache, even if the part of its target that exists is spelled with
+    # different case than the directory it refers to.
+    if self.IsWindows():
+      self.skipTest('whether symlinks are cached depends on user privileges')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'real/data.txt\'])")',
+            '  rctx.file("real/data.txt", "hello")',
+            '  rctx.symlink("REAL/missing", "dangling")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'main/BUILD.bazel',
+        [
+            'genrule(',
+            '  name = "use_data",',
+            '  srcs = ["@my_repo//:real/data.txt"],',
+            '  outs = ["out.txt"],',
+            '  cmd = "cat $< > $@",',
+            ')',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', '//main:use_data'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # After expunging: cached
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '//main:use_data'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    with open(self.Path('bazel-bin/main/out.txt')) as f:
+      self.assertEqual(f.read(), 'hello')
+
+  def testUnusedSymlinkLoop(self):
+    self.doTestUnusedSymlinks(['  rctx.symlink("loop", "loop")'])
+
+  def testUnusedSymlinkThroughParentOfSymlinkedDirectory(self):
+    # The target of "through_parent" resolves on disk, where ".." refers to the
+    # parent of the directory that "jump" points to, but not after it has been
+    # normalized to "real".
+    self.doTestUnusedSymlinks([
+        '  rctx.file("actual/sub/file", "")',
+        '  rctx.file("actual/real/file", "")',
+        '  rctx.symlink("actual/sub", "jump")',
+        '  rctx.execute(["ln", "-s", "jump/../real", "through_parent"])',
+        '  rctx.symlink("through_parent/file", "link")',
+    ])
+
+  def doTestUnusedSymlinks(self, symlink_lines):
+    if self.IsWindows():
+      self.skipTest('requires Unix symlinks')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("data.txt", "hello")',
+        ]
+        + symlink_lines
+        + [
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'main/BUILD.bazel',
+        [
+            'genrule(',
+            '  name = "use_data",',
+            '  srcs = ["@my_repo//:data.txt"],',
+            '  outs = ["out.txt"],',
+            '  cmd = "cat $< > $@",',
+            ')',
+        ],
+    )
+
+    # The repo can be used both when it has just been fetched and after
+    # expunging, whether it is cached or not.
+    for _ in range(2):
+      self.RunBazel(['build', '//main:use_data'])
+      with open(self.Path('bazel-bin/main/out.txt')) as f:
+        self.assertEqual(f.read(), 'hello')
+      self.RunBazel(['clean', '--expunge'])
 
 
 if __name__ == '__main__':
