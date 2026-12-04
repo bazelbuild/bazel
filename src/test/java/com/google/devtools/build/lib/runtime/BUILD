@@ -326,8 +326,9 @@ java_test(
     size = "large",
     timeout = "long",
     srcs = ["commands/PrintActionCommandTest.java"],
-    # Uses mock-gcc Unix binary in C++ compilation tests.
+    # BazelMockCcSupport only provides a real C++ toolchain on Linux.
     tags = [
+        "no_macos",
         "no_windows",
         "nozapfhahn",
     ],
