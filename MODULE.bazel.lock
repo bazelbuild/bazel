@@ -385,7 +385,7 @@
   "moduleExtensions": {
     "//:repositories.bzl%async_profiler_repos": {
       "general": {
-        "bzlTransitiveDigest": "IjoAvEzFBhHdgRkiorhF5EMqq/eJ4/nHbp9ZhTo65Zc=",
+        "bzlTransitiveDigest": "AWsPCuuRxuHKKsOtzvkpSZWJApsE+fyFYuS9cKEv1ns=",
         "usagesDigest": "7jreou9WV8qOgoUM+8bYvk7WC5dIlxvYXDi24CckXQQ=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
