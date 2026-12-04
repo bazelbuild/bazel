@@ -34,7 +34,8 @@ public record ModuleRegistrations(ModuleKey module, ImmutableList<Registration> 
 
   /**
    * A target that a registered pattern expands to. {@code mod show_execution_platforms} only
-   * produces {@link Platform}s, {@code mod show_toolchains} produces all other kinds.
+   * produces {@link Platform}s. {@code mod show_toolchains} produces {@link Toolchain}s and {@link
+   * Unresolved}s.
    */
   public sealed interface RegisteredTarget {
     /** An execution platform. */
