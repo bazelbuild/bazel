@@ -326,15 +326,85 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
     }
   }
 
-  private StateMachine attributeResolutionStep(
-      Tasks tasks, boolean forMaterializers, StateMachine next) throws InterruptedException {
+  /**
+   * Which attributes a pass of {@link #attributeResolutionStep} resolves.
+   *
+   * <p>Attributes for dependency resolution are resolved first, without their materializers. Then
+   * each attribute that is both for dependency resolution and materializing is resolved in a pass
+   * of its own, in declaration order, so its materializer sees every attribute resolved before it,
+   * including the targets earlier materializers returned. The remaining attributes come last.
+   */
+  private sealed interface Pass {
+    boolean includes(DependencyKind kind);
 
+    boolean evaluatesMaterializers();
+  }
+
+  private record DependencyResolutionPass() implements Pass {
+    @Override
+    public boolean includes(DependencyKind kind) {
+      return isForDependencyResolution(kind) && !isMaterializing(kind);
+    }
+
+    @Override
+    public boolean evaluatesMaterializers() {
+      return false;
+    }
+  }
+
+  private record ChainedMaterializerPass(DependencyKind kind) implements Pass {
+    @Override
+    public boolean includes(DependencyKind other) {
+      return kind.equals(other);
+    }
+
+    @Override
+    public boolean evaluatesMaterializers() {
+      return true;
+    }
+  }
+
+  private record RemainingPass() implements Pass {
+    @Override
+    public boolean includes(DependencyKind kind) {
+      return !isForDependencyResolution(kind);
+    }
+
+    @Override
+    public boolean evaluatesMaterializers() {
+      return true;
+    }
+  }
+
+  private static boolean isMaterializing(DependencyKind kind) {
+    return kind.getAttribute() != null && kind.getAttribute().isMaterializing();
+  }
+
+  private ImmutableList<DependencyKind> chainedMaterializerKinds() {
+    return dependencyLabels.keySet().stream()
+        .filter(kind -> isForDependencyResolution(kind) && isMaterializing(kind))
+        .collect(ImmutableList.toImmutableList());
+  }
+
+  private StateMachine chainedMaterializerStep(Tasks tasks, int position)
+      throws InterruptedException {
+    ImmutableList<DependencyKind> kinds = chainedMaterializerKinds();
+    if (position == kinds.size()) {
+      return attributeResolutionStep(tasks, new RemainingPass(), this::evaluateAspectHintsTargets);
+    }
+    return attributeResolutionStep(
+        tasks,
+        new ChainedMaterializerPass(kinds.get(position)),
+        nextTasks -> chainedMaterializerStep(nextTasks, position + 1));
+  }
+
+  private StateMachine attributeResolutionStep(Tasks tasks, Pass pass, StateMachine next)
+      throws InterruptedException {
     int index = 0;
     for (Map.Entry<DependencyKind, Collection<Label>> entry : dependencyLabels.asMap().entrySet()) {
 
       var kind = entry.getKey();
-      boolean forDependencyResolution = isForDependencyResolution(kind);
-      boolean skip = forMaterializers != forDependencyResolution;
+      boolean skip = !pass.includes(kind);
 
       boolean isAspectHintsAttr =
           kind.getAttribute() != null
@@ -344,7 +414,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
 
       // Only call materializer when materialization results are ready
       ImmutableList<Label> materializationResults =
-          forMaterializers ? null : getMaterializationResultMaybe(kind);
+          skip || !pass.evaluatesMaterializers() ? null : getMaterializationResultMaybe(kind);
 
       // The list of aspects is evaluated here to be done once per attribute, rather than once per
       // dependency.
@@ -428,11 +498,8 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
           DependencyError.of(new DependencyEvaluationException(e, parameters.location())));
       return DONE;
     }
-    return attributeResolutionStep(tasks, true, this::evaluateMaterializersIfNeeded);
-  }
-
-  private StateMachine evaluateMaterializersIfNeeded(Tasks tasks) throws InterruptedException {
-    return attributeResolutionStep(tasks, false, this::evaluateAspectHintsTargets);
+    return attributeResolutionStep(
+        tasks, new DependencyResolutionPass(), nextTasks -> chainedMaterializerStep(nextTasks, 0));
   }
 
   /** Computes the aspects' propagation attribute names and toolchain types. */
