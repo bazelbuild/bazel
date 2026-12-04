@@ -676,9 +676,7 @@ register_toolchains("//:all")
 
 register_toolchains("@rs//...")
 
-register_toolchains("@local_config_winsdk//:all")
-
-register_toolchains("//tools/res:empty_rc_toolchain")
+register_toolchains("//tools/res:all")
 
 register_toolchains("@graalvm_ce_toolchains//:gvm")
 
