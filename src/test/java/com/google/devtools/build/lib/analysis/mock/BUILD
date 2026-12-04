@@ -32,7 +32,7 @@ java_library(
     resources = [
         "cc_toolchain_config.bzl",
         "//tools/build_defs/cc:action_names.bzl",
-        "//tools/cpp:cc_toolchain_config_lib.bzl",
+        "@rules_cc//cc:cc_toolchain_config_lib",
     ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_directories",
