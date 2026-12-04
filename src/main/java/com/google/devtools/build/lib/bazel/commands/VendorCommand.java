@@ -36,7 +36,7 @@ import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
-import com.google.devtools.build.lib.remote.RemoteExternalOverlayFileSystem;
+import com.google.devtools.build.lib.remote.LazyMaterializer;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue.Failure;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue.Success;
@@ -409,10 +409,10 @@ public final class VendorCommand implements BlazeCommand {
         env.getDirectories()
             .getOutputBase()
             .getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
-    if (externalPath.getFileSystem() instanceof RemoteExternalOverlayFileSystem remoteFs) {
+    if (externalPath.getFileSystem() instanceof LazyMaterializer lazyMaterializer) {
       // Repos that have been retrieved from the remote repo contents cache may not be on disk yet.
       for (RepositoryName repo : reposToVendor) {
-        remoteFs.ensureMaterialized(repo, /* location= */ null, env.getReporter());
+        lazyMaterializer.ensureMaterialized(repo, /* requester= */ null);
       }
     }
     vendorManager.vendorRepos(externalPath, env.getDirectories().getWorkspace(), reposToVendor);
