@@ -33,8 +33,11 @@ import com.google.devtools.build.lib.cmdline.SignedTargetPattern;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.cmdline.TargetPattern;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
+import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.Package;
+import com.google.devtools.build.lib.packages.RawAttributeMapper;
+import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
 import com.google.devtools.build.lib.skyframe.PackageValue;
@@ -195,6 +198,32 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
     } catch (NoSuchTargetException e) {
       throw new ResolutionException(e.getMessage());
     }
+  }
+
+  /**
+   * Returns the target that the given label refers to through aliases, or null if {@link
+   * #getTarget} returned null on the way. An alias that selects its actual target based on the
+   * configuration is returned as is.
+   */
+  @Nullable
+  protected Target resolveAliases(Label label) throws ResolutionException {
+    var seen = new HashSet<Label>();
+    while (seen.add(label)) {
+      Target target = getTarget(label);
+      if (target == null) {
+        return null;
+      }
+      if (!(target instanceof Rule rule) || !rule.getRuleClass().equals("alias")) {
+        return target;
+      }
+      var attributes = RawAttributeMapper.of(rule);
+      if (attributes.isConfigurable("actual")) {
+        return target;
+      }
+      label = attributes.get("actual", BuildType.LABEL);
+    }
+    throw new ResolutionException(
+        String.format("%s is part of an alias cycle", label.getUnambiguousCanonicalForm()));
   }
 
   /**

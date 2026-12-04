@@ -19,9 +19,12 @@ import com.google.devtools.build.lib.bazel.bzlmod.Module;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.RegisteredTarget;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
+import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
+import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.RegisteredExecutionPlatformsFunction;
+import javax.annotation.Nullable;
 
 /**
  * Collects the execution platforms that modules register, for {@code mod show_execution_platforms}.
@@ -47,7 +50,26 @@ final class ExecutionPlatformCollector extends RegistrationCollector {
   }
 
   @Override
+  @Nullable
   protected RegisteredTarget registeredTarget(Label label) {
+    Target target;
+    try {
+      target = resolveAliases(label);
+    } catch (ResolutionException e) {
+      return new RegisteredTarget.Unresolved(label, e.getMessage());
+    }
+    if (target == null) {
+      return null;
+    }
+    // Like execution platform resolution, this accepts an alias that selects its actual target
+    // based on the configuration, since aliases advertise all providers.
+    if (!PlatformLookupUtil.hasPlatformInfo(target)) {
+      return new RegisteredTarget.Unresolved(
+          label,
+          String.format(
+              "%s is a %s, not a platform",
+              target.getLabel().getUnambiguousCanonicalForm(), target.getTargetKind()));
+    }
     return new RegisteredTarget.Platform(label);
   }
 }

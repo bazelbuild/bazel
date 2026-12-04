@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.NonconfigurableAttributeMapper;
-import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicies;
@@ -175,34 +174,24 @@ final class ToolchainCollector extends RegistrationCollector {
    */
   @Nullable
   private Rule resolveAliases(Label label, String ruleClass) throws ResolutionException {
-    var seen = new HashSet<Label>();
-    while (seen.add(label)) {
-      Target target = getTarget(label);
-      if (target == null) {
-        return null;
+    Target target = resolveAliases(label);
+    if (target == null) {
+      return null;
+    }
+    if (target instanceof Rule rule) {
+      if (rule.getRuleClass().equals(ruleClass)) {
+        return rule;
       }
-      if (target instanceof Rule rule) {
-        if (rule.getRuleClass().equals(ruleClass)) {
-          return rule;
-        }
-        if (rule.getRuleClass().equals("alias")) {
-          var attributes = RawAttributeMapper.of(rule);
-          if (attributes.isConfigurable("actual")) {
-            throw new ResolutionException(
-                String.format(
-                    "%s selects its actual target based on the configuration",
-                    label.getUnambiguousCanonicalForm()));
-          }
-          label = attributes.get("actual", BuildType.LABEL);
-          continue;
-        }
+      if (rule.getRuleClass().equals("alias")) {
+        throw new ResolutionException(
+            String.format(
+                "%s selects its actual target based on the configuration",
+                target.getLabel().getUnambiguousCanonicalForm()));
       }
-      throw new ResolutionException(
-          String.format(
-              "%s is a %s, not a %s rule",
-              label.getUnambiguousCanonicalForm(), target.getTargetKind(), ruleClass));
     }
     throw new ResolutionException(
-        String.format("%s is part of an alias cycle", label.getUnambiguousCanonicalForm()));
+        String.format(
+            "%s is a %s, not a %s rule",
+            target.getLabel().getUnambiguousCanonicalForm(), target.getTargetKind(), ruleClass));
   }
 }

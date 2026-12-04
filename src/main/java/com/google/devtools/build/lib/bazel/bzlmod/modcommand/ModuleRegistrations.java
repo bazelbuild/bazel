@@ -33,9 +33,9 @@ public record ModuleRegistrations(ModuleKey module, ImmutableList<Registration> 
   }
 
   /**
-   * A target that a registered pattern expands to. {@code mod show_execution_platforms} only
-   * produces {@link Platform}s. {@code mod show_toolchains} produces {@link Toolchain}s and {@link
-   * Unresolved}s.
+   * A target that a registered pattern expands to. {@code mod show_execution_platforms} produces
+   * {@link Platform}s and {@link Unresolved}s. {@code mod show_toolchains} produces {@link
+   * Toolchain}s and {@link Unresolved}s.
    */
   public sealed interface RegisteredTarget {
     /** An execution platform. */
@@ -44,7 +44,7 @@ public record ModuleRegistrations(ModuleKey module, ImmutableList<Registration> 
     /** A toolchain, its type and the module that owns the type. */
     record Toolchain(Label label, Label type, ModuleKey typeOwner) implements RegisteredTarget {}
 
-    /** A target whose toolchain type couldn't be determined. */
+    /** A target that isn't a platform or whose toolchain type couldn't be determined. */
     record Unresolved(Label label, String error) implements RegisteredTarget {}
   }
 

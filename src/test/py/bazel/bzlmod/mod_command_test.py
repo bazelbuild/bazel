@@ -2158,6 +2158,44 @@ class ModCommandTest(test_base.TestBase):
         stdout,
     )
 
+  def testShowExecutionPlatformsReportsErrors(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        ['register_execution_platforms("//:all", "//:impl")'],
+    )
+    self.ScratchFile(
+        'BUILD',
+        [
+            'platform(name = "platform")',
+            'alias(name = "platform_alias", actual = ":platform")',
+            'alias(name = "impl_alias", actual = ":impl")',
+            'filegroup(name = "impl")',
+        ],
+    )
+    exit_code, stdout, stderr = self.RunBazel(
+        ['mod', 'show_execution_platforms'], rstrip=True, allow_failure=True
+    )
+    self.AssertNotExitCode(exit_code, 0, stderr)
+    self.assertIn(
+        'ERROR: Results are incomplete as 2 registered patterns or targets'
+        " couldn't be analyzed.",
+        stderr,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '//:all',
+            '  @@//:impl_alias (error: @@//:impl is a filegroup rule, not a'
+            ' platform)',
+            '  @@//:platform',
+            '  @@//:platform_alias',
+            '//:impl',
+            '  @@//:impl (error: @@//:impl is a filegroup rule, not a platform)',
+            '',
+        ],
+        stdout,
+    )
+
   def testModCommandWithCycleDoesNotCrash(self):
     self.ScratchFile(
         'MODULE.bazel',
