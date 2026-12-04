@@ -32,6 +32,7 @@ import static java.util.function.Function.identity;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.doAnswer;
@@ -481,6 +482,221 @@ public class RemoteExecutionServiceTest {
     CacheSalt expected =
         CacheSalt.newBuilder().setMayBeExecutedRemotely(true).setWorkspace("aa").build();
     assertThat(remoteAction.getAction().getSalt()).isEqualTo(expected.toByteString());
+  }
+
+  @Test
+  public void buildRemoteAction_cloneInputsPartitionsCacheKeyWithoutChangingDefaultSalt()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo(ExecutionRequirements.DIFFERENTIATE_WORKSPACE_CACHE, "aa")
+            .build();
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+
+    RemoteAction defaultAction = newRemoteExecutionService().buildRemoteAction(spawn, context);
+    RemoteAction cloneAction =
+        newRemoteExecutionService(remoteOptions, /* darwinSandboxCloneInputs= */ true)
+            .buildRemoteAction(spawn, context);
+
+    CacheSalt legacySalt =
+        CacheSalt.newBuilder().setMayBeExecutedRemotely(true).setWorkspace("aa").build();
+    assertThat(defaultAction.getAction().getSalt()).isEqualTo(legacySalt.toByteString());
+    assertThat(CacheSalt.parseFrom(defaultAction.getAction().getSalt()).hasDarwinSandboxCloneInputs())
+        .isFalse();
+    assertThat(cloneAction.getAction().getSalt())
+        .isEqualTo(legacySalt.toBuilder().setDarwinSandboxCloneInputs(true).build().toByteString());
+    assertThat(cloneAction.getActionKey().digest())
+        .isNotEqualTo(defaultAction.getActionKey().digest());
+  }
+
+  @Test
+  public void buildRemoteAction_privateWorkersPartitionOnlyMarkedActions() throws Exception {
+    Spawn unmarked =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo(ExecutionRequirements.DIFFERENTIATE_WORKSPACE_CACHE, "aa")
+            .build();
+    Spawn marked =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo(ExecutionRequirements.DIFFERENTIATE_WORKSPACE_CACHE, "aa")
+            .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "1")
+            .build();
+    RemoteExecutionService off = newRemoteExecutionService();
+    RemoteExecutionService workersOnly =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ false,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteExecutionService bothFlags =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ true,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteAction legacy = off.buildRemoteAction(unmarked, newSpawnExecutionContext(unmarked));
+    RemoteAction unmarkedWorkerMode =
+        workersOnly.buildRemoteAction(unmarked, newSpawnExecutionContext(unmarked));
+    RemoteAction markedOff = off.buildRemoteAction(marked, newSpawnExecutionContext(marked));
+    RemoteAction markedWorkerMode =
+        workersOnly.buildRemoteAction(marked, newSpawnExecutionContext(marked));
+    RemoteAction markedBoth =
+        bothFlags.buildRemoteAction(marked, newSpawnExecutionContext(marked));
+
+    CacheSalt legacySalt =
+        CacheSalt.newBuilder().setMayBeExecutedRemotely(true).setWorkspace("aa").build();
+    assertThat(legacy.getAction().getSalt()).isEqualTo(legacySalt.toByteString());
+    assertThat(unmarkedWorkerMode.getAction().getSalt()).isEqualTo(legacySalt.toByteString());
+    assertThat(markedOff.getAction().getSalt()).isEqualTo(legacySalt.toByteString());
+    assertThat(markedWorkerMode.getAction().getSalt())
+        .isEqualTo(
+            legacySalt.toBuilder().setDarwinSandboxClonePrivateWorkers(true).build().toByteString());
+    assertThat(markedBoth.getAction().getSalt())
+        .isEqualTo(
+            legacySalt.toBuilder()
+                .setDarwinSandboxCloneInputs(true)
+                .setDarwinSandboxClonePrivateWorkers(true)
+                .build()
+                .toByteString());
+    assertThat(unmarkedWorkerMode.getActionKey().digest())
+        .isEqualTo(legacy.getActionKey().digest());
+    assertThat(markedWorkerMode.getActionKey().digest())
+        .isNotEqualTo(markedOff.getActionKey().digest());
+    assertThat(markedBoth.getActionKey().digest())
+        .isNotEqualTo(markedWorkerMode.getActionKey().digest());
+  }
+
+  @Test
+  public void buildRemoteAction_stagingMarkerUsesDistinctSaltInEveryMode() throws Exception {
+    Spawn staged =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-darwin-clone-private-staging", "1")
+            .build();
+    Spawn bothMarkers =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-darwin-clone-private-staging", "1")
+            .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "1")
+            .build();
+    Spawn worker =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "1")
+            .build();
+    Spawn unmarked = new SpawnBuilder("dummy").build();
+    RemoteExecutionService off = newRemoteExecutionService();
+    RemoteExecutionService cloneInputs =
+        newRemoteExecutionService(remoteOptions, /* darwinSandboxCloneInputs= */ true);
+    RemoteExecutionService workersOnly =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ false,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteExecutionService bothFlags =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ true,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteAction offAction = off.buildRemoteAction(staged, newSpawnExecutionContext(staged));
+    RemoteAction cloneAction =
+        cloneInputs.buildRemoteAction(staged, newSpawnExecutionContext(staged));
+    RemoteAction workerAction =
+        workersOnly.buildRemoteAction(staged, newSpawnExecutionContext(staged));
+    RemoteAction bothAction =
+        bothFlags.buildRemoteAction(staged, newSpawnExecutionContext(staged));
+    RemoteAction bothMarkersAction =
+        workersOnly.buildRemoteAction(bothMarkers, newSpawnExecutionContext(bothMarkers));
+    RemoteAction markedAction =
+        workersOnly.buildRemoteAction(worker, newSpawnExecutionContext(worker));
+    RemoteAction legacy = off.buildRemoteAction(unmarked, newSpawnExecutionContext(unmarked));
+
+    CacheSalt baseSalt = CacheSalt.newBuilder().setMayBeExecutedRemotely(true).build();
+    assertThat(offAction.getAction().getSalt())
+        .isEqualTo(
+            baseSalt.toBuilder()
+                .setDarwinSandboxCloneInputs(false)
+                .setDarwinSandboxClonePrivateWorkers(false)
+                .build()
+                .toByteString());
+    assertThat(cloneAction.getAction().getSalt()).isEqualTo(offAction.getAction().getSalt());
+    assertThat(workerAction.getAction().getSalt())
+        .isEqualTo(
+            baseSalt.toBuilder()
+                .setDarwinSandboxCloneInputs(false)
+                .setDarwinSandboxClonePrivateWorkers(true)
+                .build()
+                .toByteString());
+    assertThat(bothAction.getAction().getSalt()).isEqualTo(workerAction.getAction().getSalt());
+    assertThat(bothMarkersAction.getAction().getSalt())
+        .isEqualTo(workerAction.getAction().getSalt());
+    assertThat(legacy.getAction().getSalt()).isNotEqualTo(offAction.getAction().getSalt());
+    assertThat(markedAction.getAction().getSalt()).isNotEqualTo(workerAction.getAction().getSalt());
+    assertThat(offAction.getActionKey().digest()).isNotEqualTo(workerAction.getActionKey().digest());
+    assertThat(legacy.getActionKey().digest()).isNotEqualTo(offAction.getActionKey().digest());
+  }
+
+  @Test
+  public void buildRemoteAction_rejectsMalformedStagingBeforeCacheKeyConstruction() throws Exception {
+    RemoteExecutionService off = newRemoteExecutionService();
+    RemoteExecutionService workersOnly =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ false,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteExecutionService bothFlags =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ true,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    for (String value : ImmutableList.of("true", "0", "")) {
+      Spawn invalid =
+          new SpawnBuilder("dummy")
+              .withExecutionInfo("requires-darwin-clone-private-staging", value)
+              .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "1")
+              .build();
+      for (RemoteExecutionService service : ImmutableList.of(off, workersOnly, bothFlags)) {
+        IOException failure =
+            assertThrows(
+                IOException.class,
+                () -> service.buildRemoteAction(invalid, newSpawnExecutionContext(invalid)));
+        assertThat(failure).hasMessageThat().contains("expected 1");
+      }
+    }
+  }
+
+  @Test
+  public void buildRemoteAction_rejectsMalformedBootstrapBeforeRemoteCacheHit() throws Exception {
+    remoteOptions.setRemoteAcceptCached(true);
+    Spawn unmarked = new SpawnBuilder("dummy").build();
+    RemoteExecutionService off = newRemoteExecutionService();
+    RemoteAction legacy = off.buildRemoteAction(unmarked, newSpawnExecutionContext(unmarked));
+    getFromFuture(
+        cache.remoteCacheClient.uploadActionResult(
+            legacy.getRemoteActionExecutionContext(),
+            legacy.getActionKey(),
+            ActionResult.newBuilder().setExitCode(0).build()));
+    assertThat(off.lookupCache(legacy)).isNotNull();
+
+    for (boolean cloneInputs : ImmutableList.of(false, true)) {
+      for (boolean clonePrivateWorkers : ImmutableList.of(false, true)) {
+        RemoteExecutionService service =
+            newRemoteExecutionService(remoteOptions, cloneInputs, clonePrivateWorkers);
+        RemoteSpawnCache spawnCache =
+            new RemoteSpawnCache(remoteOptions, /* verboseFailures= */ true, service, digestUtil);
+        for (String value : ImmutableList.of("true", "0", "")) {
+          for (boolean staged : ImmutableList.of(false, true)) {
+            SpawnBuilder invalidBuilder =
+                new SpawnBuilder("dummy")
+                    .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", value);
+            if (staged) {
+              invalidBuilder.withExecutionInfo("requires-darwin-clone-private-staging", "1");
+            }
+            Spawn invalid = invalidBuilder.build();
+            IOException failure =
+                assertThrows(
+                    IOException.class,
+                    () -> spawnCache.lookup(invalid, newSpawnExecutionContext(invalid)));
+            assertThat(failure).hasMessageThat().contains("bootstrap value; expected 1");
+          }
+        }
+      }
+    }
+    verify(cache, times(1)).downloadActionResult(any(), any(), anyBoolean(), any());
   }
 
   @Test
@@ -3650,6 +3866,19 @@ public class RemoteExecutionServiceTest {
   }
 
   private RemoteExecutionService newRemoteExecutionService(RemoteOptions remoteOptions) {
+    return newRemoteExecutionService(remoteOptions, /* darwinSandboxCloneInputs= */ false);
+  }
+
+  private RemoteExecutionService newRemoteExecutionService(
+      RemoteOptions remoteOptions, boolean darwinSandboxCloneInputs) {
+    return newRemoteExecutionService(
+        remoteOptions, darwinSandboxCloneInputs, /* darwinSandboxClonePrivateWorkers= */ false);
+  }
+
+  private RemoteExecutionService newRemoteExecutionService(
+      RemoteOptions remoteOptions,
+      boolean darwinSandboxCloneInputs,
+      boolean darwinSandboxClonePrivateWorkers) {
     return new RemoteExecutionService(
         reporter,
         /* verboseFailures= */ true,
@@ -3667,7 +3896,9 @@ public class RemoteExecutionServiceTest {
         remoteOutputChecker,
         outputService,
         Sets.newConcurrentHashSet(),
-        /* wasRewound= */ action -> false);
+        /* wasRewound= */ action -> false,
+        darwinSandboxCloneInputs,
+        darwinSandboxClonePrivateWorkers);
   }
 
   private RunfilesTree createRunfilesTree(String root, Collection<Artifact> artifacts) {

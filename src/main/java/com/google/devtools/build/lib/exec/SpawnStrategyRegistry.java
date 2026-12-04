@@ -35,6 +35,7 @@ import com.google.devtools.build.lib.actions.DynamicStrategyRegistry;
 import com.google.devtools.build.lib.actions.SandboxedSpawnStrategy;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnStrategy;
+import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
@@ -77,6 +78,13 @@ public final class SpawnStrategyRegistry
   private final ImmutableMultimap<String, SandboxedSpawnStrategy> mnemonicToRemoteDynamicStrategies;
   private final ImmutableMultimap<String, SandboxedSpawnStrategy> mnemonicToLocalDynamicStrategies;
   @Nullable private final AbstractSpawnStrategy remoteLocalFallbackStrategy;
+  private final boolean guardDarwinCloneWorkers;
+  private final boolean guardMarkedDarwinCloneWorkers;
+  private final boolean guardDarwinCloneExecution;
+  @Nullable private final SpawnStrategy remoteStrategy;
+  @Nullable private final SpawnStrategy dynamicStrategy;
+  @Nullable private final SpawnStrategy darwinSandboxStrategy;
+  @Nullable private final SpawnStrategy clonePrivateWorkerStrategy;
 
   private SpawnStrategyRegistry(
       ImmutableListMultimap<String, SpawnStrategy> mnemonicToStrategies,
@@ -85,7 +93,14 @@ public final class SpawnStrategyRegistry
       ImmutableList<? extends SpawnStrategy> defaultStrategies,
       ImmutableMultimap<String, SandboxedSpawnStrategy> mnemonicToRemoteDynamicStrategies,
       ImmutableMultimap<String, SandboxedSpawnStrategy> mnemonicToLocalDynamicStrategies,
-      @Nullable AbstractSpawnStrategy remoteLocalFallbackStrategy) {
+      @Nullable AbstractSpawnStrategy remoteLocalFallbackStrategy,
+      boolean guardDarwinCloneWorkers,
+      boolean guardMarkedDarwinCloneWorkers,
+      boolean guardDarwinCloneExecution,
+      @Nullable SpawnStrategy remoteStrategy,
+      @Nullable SpawnStrategy dynamicStrategy,
+      @Nullable SpawnStrategy darwinSandboxStrategy,
+      @Nullable SpawnStrategy clonePrivateWorkerStrategy) {
     this.mnemonicToStrategies = mnemonicToStrategies;
     this.strategyRegexFilter = strategyRegexFilter;
     this.strategyPlatformFilter = strategyPlatformFilter;
@@ -93,6 +108,13 @@ public final class SpawnStrategyRegistry
     this.mnemonicToRemoteDynamicStrategies = mnemonicToRemoteDynamicStrategies;
     this.mnemonicToLocalDynamicStrategies = mnemonicToLocalDynamicStrategies;
     this.remoteLocalFallbackStrategy = remoteLocalFallbackStrategy;
+    this.guardDarwinCloneWorkers = guardDarwinCloneWorkers;
+    this.guardMarkedDarwinCloneWorkers = guardMarkedDarwinCloneWorkers;
+    this.guardDarwinCloneExecution = guardDarwinCloneExecution;
+    this.remoteStrategy = remoteStrategy;
+    this.dynamicStrategy = dynamicStrategy;
+    this.darwinSandboxStrategy = darwinSandboxStrategy;
+    this.clonePrivateWorkerStrategy = clonePrivateWorkerStrategy;
     logger.atInfo().log("Default strategies: %s", defaultStrategies);
     logger.atInfo().log("Regex filter strategies: %s", strategyRegexFilter);
     logger.atInfo().log("Platform filter strategies: %s", strategyPlatformFilter);
@@ -112,8 +134,92 @@ public final class SpawnStrategyRegistry
    * using the given {@link Reporter}.
    */
   public List<? extends SpawnStrategy> getStrategies(Spawn spawn, @Nullable EventHandler reporter) {
-    return strategyPlatformFilter.getStrategies(
-        spawn, getStrategies(spawn.getResourceOwner(), spawn.getMnemonic(), reporter));
+    List<? extends SpawnStrategy> strategies =
+        strategyPlatformFilter.getStrategies(
+            spawn, getStrategies(spawn.getResourceOwner(), spawn.getMnemonic(), reporter));
+    if (invalidClonePrivateStaging(spawn) || invalidClonePrivateBootstrap(spawn)) {
+      return ImmutableList.of();
+    }
+    if (markedClonePrivateStaging(spawn)) {
+      // Staging must run in the contained clone, never in a worker or remote branch.
+      return (guardDarwinCloneExecution || guardMarkedDarwinCloneWorkers)
+          ? strategies.stream().filter(strategy -> strategy == darwinSandboxStrategy).toList()
+          : ImmutableList.of();
+    }
+    if (guardDarwinCloneWorkers
+        && !guardMarkedDarwinCloneWorkers
+        && workerOnlyCloneMarker(spawn)) {
+      return ImmutableList.of();
+    }
+    if (!restrictToCloneOrRemote(spawn)) {
+      return strategies;
+    }
+    return strategies.stream()
+        .filter(
+            strategy ->
+                strategy == remoteStrategy
+                    || strategy == dynamicStrategy
+                    || ((guardDarwinCloneExecution
+                            || guardDarwinCloneWorkers
+                            || (guardMarkedDarwinCloneWorkers && workerOnlyCloneMarker(spawn)))
+                        && strategy == darwinSandboxStrategy)
+                    || (strategy == clonePrivateWorkerStrategy
+                        && markedClonePrivateWorker(spawn)))
+        .toList();
+  }
+
+  /** Selects a contained sandbox for a marked worker's validated CLI fallback. */
+  @Nullable
+  public SpawnStrategy getMarkedDarwinCloneStagingStrategy(
+      Spawn workerSpawn, Spawn stagingSpawn, @Nullable EventHandler reporter) {
+    if (!markedClonePrivateWorker(workerSpawn)
+        || !markedClonePrivateStaging(stagingSpawn)
+        || (!guardDarwinCloneExecution && !guardMarkedDarwinCloneWorkers)) {
+      return null;
+    }
+    List<? extends SpawnStrategy> workerCandidates = getStrategies(workerSpawn, reporter);
+    if (clonePrivateWorkerStrategy == null
+        || !workerCandidates.contains(clonePrivateWorkerStrategy)) {
+      return null;
+    }
+    List<? extends SpawnStrategy> candidates = getStrategies(stagingSpawn, reporter);
+    return candidates.size() == 1 && candidates.getFirst() == darwinSandboxStrategy
+        ? darwinSandboxStrategy
+        : null;
+  }
+
+  private boolean markedClonePrivateWorker(Spawn spawn) {
+    return guardMarkedDarwinCloneWorkers
+        && Spawns.supportsWorkers(spawn)
+        && workerOnlyCloneMarker(spawn)
+        && "proto".equals(spawn.getExecutionInfo().get("requires-worker-protocol"));
+  }
+
+  private boolean restrictToCloneOrRemote(Spawn spawn) {
+    return guardDarwinCloneExecution
+        || (guardDarwinCloneWorkers
+            && (Spawns.supportsWorkers(spawn) || Spawns.supportsMultiplexWorkers(spawn)))
+        || workerOnlyCloneMarker(spawn)
+        || markedClonePrivateStaging(spawn);
+  }
+
+  private boolean markedClonePrivateStaging(Spawn spawn) {
+    return "1".equals(spawn.getExecutionInfo().get("requires-darwin-clone-private-staging"));
+  }
+
+  private boolean invalidClonePrivateStaging(Spawn spawn) {
+    return spawn.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
+        && !markedClonePrivateStaging(spawn);
+  }
+
+  private boolean invalidClonePrivateBootstrap(Spawn spawn) {
+    return spawn.getExecutionInfo().containsKey("supports-darwin-clone-private-worker-bootstrap")
+        && !workerOnlyCloneMarker(spawn);
+  }
+
+  private boolean workerOnlyCloneMarker(Spawn spawn) {
+    return "1".equals(
+        spawn.getExecutionInfo().get("supports-darwin-clone-private-worker-bootstrap"));
   }
 
   /**
@@ -193,19 +299,48 @@ public final class SpawnStrategyRegistry
         dynamicMode == DynamicStrategyRegistry.DynamicMode.REMOTE
             ? mnemonicToRemoteDynamicStrategies
             : mnemonicToLocalDynamicStrategies;
+    ImmutableCollection<SandboxedSpawnStrategy> strategies = ImmutableList.of();
     if (mnemonicToDynamicStrategies.containsKey(spawn.getMnemonic())) {
-      return strategyPlatformFilter.getStrategies(
-          spawn, mnemonicToDynamicStrategies.get(spawn.getMnemonic()));
+      strategies =
+          strategyPlatformFilter.getStrategies(
+              spawn, mnemonicToDynamicStrategies.get(spawn.getMnemonic()));
+    } else if (mnemonicToDynamicStrategies.containsKey("")) {
+      strategies =
+          strategyPlatformFilter.getStrategies(spawn, mnemonicToDynamicStrategies.get(""));
     }
-    if (mnemonicToDynamicStrategies.containsKey("")) {
-      return strategyPlatformFilter.getStrategies(spawn, mnemonicToDynamicStrategies.get(""));
+    if (invalidClonePrivateStaging(spawn)
+        || invalidClonePrivateBootstrap(spawn)
+        || markedClonePrivateStaging(spawn)) {
+      return ImmutableList.of();
     }
-    return ImmutableList.of();
+    if (!restrictToCloneOrRemote(spawn)) {
+      return strategies;
+    }
+    if (workerOnlyCloneMarker(spawn)
+        && dynamicMode == DynamicMode.LOCAL
+        && !guardDarwinCloneExecution
+        && !guardDarwinCloneWorkers
+        && !guardMarkedDarwinCloneWorkers) {
+      return ImmutableList.of();
+    }
+    SpawnStrategy allowed =
+        dynamicMode == DynamicMode.REMOTE ? remoteStrategy : darwinSandboxStrategy;
+    return strategies.stream()
+        .filter(strategy -> strategy == allowed)
+        .collect(ImmutableList.toImmutableList());
   }
 
   @Nullable
   @Override
   public AbstractSpawnStrategy getRemoteLocalFallbackStrategy(Spawn spawn) {
+    if (workerOnlyCloneMarker(spawn)
+        || invalidClonePrivateBootstrap(spawn)
+        || invalidClonePrivateStaging(spawn)
+        || markedClonePrivateStaging(spawn)
+        || (restrictToCloneOrRemote(spawn)
+            && remoteLocalFallbackStrategy != darwinSandboxStrategy)) {
+      return null;
+    }
     var strategies =
         strategyPlatformFilter.getStrategies(
             spawn, Lists.newArrayList(remoteLocalFallbackStrategy));
@@ -344,6 +479,30 @@ public final class SpawnStrategyRegistry
     private final HashMap<Label, List<String>> execPlatformFilters = new HashMap<>();
 
     @Nullable private String remoteLocalFallbackStrategyIdentifier;
+    private boolean guardDarwinCloneWorkers;
+    private boolean guardMarkedDarwinCloneWorkers;
+    private boolean guardDarwinCloneExecution;
+
+    /** Restricts worker-capable spawns to remote execution or the cloned Darwin sandbox. */
+    @CanIgnoreReturnValue
+    public Builder guardDarwinCloneWorkers() {
+      guardDarwinCloneWorkers = true;
+      return this;
+    }
+
+    /** Guards marked clone-private actions without cloning unrelated local sandboxes. */
+    @CanIgnoreReturnValue
+    public Builder guardMarkedDarwinCloneWorkers() {
+      guardMarkedDarwinCloneWorkers = true;
+      return this;
+    }
+
+    /** Restricts every local spawn to the cloned Darwin sandbox. */
+    @CanIgnoreReturnValue
+    public Builder guardDarwinCloneExecution() {
+      guardDarwinCloneExecution = true;
+      return this;
+    }
 
     private Builder(
         SpawnStrategyPolicy strategyPolicy,
@@ -589,7 +748,14 @@ public final class SpawnStrategyRegistry
           defaultStrategies,
           mnemonicToRemoteStrategies.build(),
           mnemonicToLocalStrategies.build(),
-          remoteLocalFallbackStrategy);
+          remoteLocalFallbackStrategy,
+          guardDarwinCloneWorkers,
+          guardMarkedDarwinCloneWorkers,
+          guardDarwinCloneExecution,
+          strategyMapper.getRegisteredStrategy("remote"),
+          strategyMapper.getRegisteredStrategy("dynamic"),
+          strategyMapper.getRegisteredStrategy("darwin-sandbox"),
+          strategyMapper.getRegisteredStrategy("worker"));
     }
 
     @VisibleForTesting
@@ -732,6 +898,11 @@ public final class SpawnStrategyRegistry
 
     void registerStrategy(String identifier, SpawnStrategy strategy) {
       identifierToStrategy.put(identifier, strategy);
+    }
+
+    @Nullable
+    SpawnStrategy getRegisteredStrategy(String identifier) {
+      return identifierToStrategy.get(identifier);
     }
 
     ImmutableList<SpawnStrategy> toStrategies(List<String> identifiers, Object requestName)

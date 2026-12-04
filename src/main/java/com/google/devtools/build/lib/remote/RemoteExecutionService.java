@@ -213,6 +213,8 @@ public class RemoteExecutionService {
   @Nullable private final Scrubber scrubber;
   private final Set<Digest> knownMissingCasDigests;
   private final Predicate<ActionAnalysisMetadata> wasRewound;
+  private final boolean darwinSandboxCloneInputs;
+  private final boolean darwinSandboxClonePrivateWorkers;
 
   private Boolean useOutputPaths;
 
@@ -234,6 +236,88 @@ public class RemoteExecutionService {
       OutputService outputService,
       Set<Digest> knownMissingCasDigests,
       Predicate<ActionAnalysisMetadata> wasRewound) {
+    this(
+        reporter,
+        verboseFailures,
+        execRoot,
+        remotePathResolver,
+        buildRequestId,
+        commandId,
+        digestUtil,
+        remoteOptions,
+        executionOptions,
+        combinedCache,
+        remoteExecutor,
+        tempPathGenerator,
+        captureCorruptedOutputsDir,
+        remoteOutputChecker,
+        outputService,
+        knownMissingCasDigests,
+        wasRewound,
+        /* darwinSandboxCloneInputs= */ false);
+  }
+
+  public RemoteExecutionService(
+      Reporter reporter,
+      boolean verboseFailures,
+      Path execRoot,
+      RemotePathResolver remotePathResolver,
+      String buildRequestId,
+      String commandId,
+      DigestUtil digestUtil,
+      RemoteOptions remoteOptions,
+      ExecutionOptions executionOptions,
+      @Nullable CombinedCache combinedCache,
+      @Nullable RemoteExecutionClient remoteExecutor,
+      TempPathGenerator tempPathGenerator,
+      @Nullable Path captureCorruptedOutputsDir,
+      @Nullable RemoteOutputChecker remoteOutputChecker,
+      OutputService outputService,
+      Set<Digest> knownMissingCasDigests,
+      Predicate<ActionAnalysisMetadata> wasRewound,
+      boolean darwinSandboxCloneInputs) {
+    this(
+        reporter,
+        verboseFailures,
+        execRoot,
+        remotePathResolver,
+        buildRequestId,
+        commandId,
+        digestUtil,
+        remoteOptions,
+        executionOptions,
+        combinedCache,
+        remoteExecutor,
+        tempPathGenerator,
+        captureCorruptedOutputsDir,
+        remoteOutputChecker,
+        outputService,
+        knownMissingCasDigests,
+        wasRewound,
+        darwinSandboxCloneInputs,
+        /* darwinSandboxClonePrivateWorkers= */ false);
+  }
+
+  public RemoteExecutionService(
+      Reporter reporter,
+      boolean verboseFailures,
+      Path execRoot,
+      RemotePathResolver remotePathResolver,
+      String buildRequestId,
+      String commandId,
+      DigestUtil digestUtil,
+      RemoteOptions remoteOptions,
+      ExecutionOptions executionOptions,
+      @Nullable CombinedCache combinedCache,
+      @Nullable RemoteExecutionClient remoteExecutor,
+      TempPathGenerator tempPathGenerator,
+      @Nullable Path captureCorruptedOutputsDir,
+      @Nullable RemoteOutputChecker remoteOutputChecker,
+      OutputService outputService,
+      Set<Digest> knownMissingCasDigests,
+      Predicate<ActionAnalysisMetadata> wasRewound,
+      boolean darwinSandboxCloneInputs,
+      boolean darwinSandboxClonePrivateWorkers) {
     this.reporter = reporter;
     this.verboseFailures = verboseFailures;
     this.execRoot = execRoot;
@@ -264,6 +348,8 @@ public class RemoteExecutionService {
     this.outputService = outputService;
     this.knownMissingCasDigests = knownMissingCasDigests;
     this.wasRewound = wasRewound;
+    this.darwinSandboxCloneInputs = darwinSandboxCloneInputs;
+    this.darwinSandboxClonePrivateWorkers = darwinSandboxClonePrivateWorkers;
   }
 
   /**
@@ -399,7 +485,7 @@ public class RemoteExecutionService {
   }
 
   @Nullable
-  private static ByteString buildSalt(Spawn spawn, @Nullable SpawnScrubber spawnScrubber) {
+  private ByteString buildSalt(Spawn spawn, @Nullable SpawnScrubber spawnScrubber) {
     CacheSalt.Builder saltBuilder =
         CacheSalt.newBuilder().setMayBeExecutedRemotely(Spawns.mayBeExecutedRemotely(spawn));
 
@@ -412,6 +498,21 @@ public class RemoteExecutionService {
     if (spawnScrubber != null) {
       saltBuilder.setScrubSalt(
           CacheSalt.ScrubSalt.newBuilder().setSalt(spawnScrubber.getSalt()).build());
+    }
+
+    if ("1".equals(spawn.getExecutionInfo().get("requires-darwin-clone-private-staging"))) {
+      // An explicitly present false distinguishes staging from both legacy and clone-input keys.
+      saltBuilder.setDarwinSandboxCloneInputs(false);
+      saltBuilder.setDarwinSandboxClonePrivateWorkers(darwinSandboxClonePrivateWorkers);
+    } else {
+      if (darwinSandboxCloneInputs) {
+        saltBuilder.setDarwinSandboxCloneInputs(true);
+      }
+      if (darwinSandboxClonePrivateWorkers
+          && "1".equals(
+              spawn.getExecutionInfo().get("supports-darwin-clone-private-worker-bootstrap"))) {
+        saltBuilder.setDarwinSandboxClonePrivateWorkers(true);
+      }
     }
 
     return saltBuilder.build().toByteString();
@@ -536,6 +637,15 @@ public class RemoteExecutionService {
   public RemoteAction buildRemoteAction(
       Spawn spawn, SpawnExecutionContext context, MerkleTreeComputer.BlobPolicy blobPolicy)
       throws IOException, ExecException, InterruptedException {
+    if (spawn.getExecutionInfo().containsKey("supports-darwin-clone-private-worker-bootstrap")
+        && !"1".equals(
+            spawn.getExecutionInfo().get("supports-darwin-clone-private-worker-bootstrap"))) {
+      throw new IOException("Invalid clone-private worker bootstrap value; expected 1");
+    }
+    if (spawn.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
+        && !"1".equals(spawn.getExecutionInfo().get("requires-darwin-clone-private-staging"))) {
+      throw new IOException("Invalid requires-darwin-clone-private-staging value; expected 1");
+    }
     maybeAcquireRemoteActionBuildingSemaphore(ProfilerTask.REMOTE_SETUP);
     try {
       // Create a remote path resolver that is aware of the spawn's path mapper, which rewrites

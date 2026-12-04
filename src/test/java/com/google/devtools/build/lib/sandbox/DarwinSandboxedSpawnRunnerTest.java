@@ -14,8 +14,11 @@
 package com.google.devtools.build.lib.sandbox;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.actions.LocalHostCapacity;
 import com.google.devtools.build.lib.actions.ParamFileActionInput;
@@ -27,6 +30,7 @@ import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.sandbox.SpawnRunnerTestUtil.SpawnExecutionContextForTesting;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -141,5 +145,230 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
           .asList()
           .containsExactly("--foo", "--bar");
     }
+  }
+
+  @Test
+  public void testCopyInputsDoesNotExposeHostSymlink() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    addOptions("--experimental_darwin_sandbox_clone_inputs");
+    commandEnvironment = runtimeWrapper.newCommand();
+    commandEnvironment
+        .getLocalResourceManager()
+        .setAvailableResources(LocalHostCapacity.getLocalHostCapacity());
+    sandboxBase = testRoot.getRelative("clone-sandbox");
+    sandboxBase.createDirectory();
+
+    DarwinSandboxedSpawnRunner runner =
+        new DarwinSandboxedSpawnRunner(commandEnvironment, sandboxBase, treeDeleter);
+    Spawn spawn =
+        new SpawnBuilder("/bin/sh", "-c", "test ! -L params/param-file && cp params/param-file out")
+            .withInput(
+                new ParamFileActionInput(
+                    PathFragment.create("params/param-file"),
+                    ImmutableList.of("hello"),
+                    ParameterFileType.UNQUOTED))
+            .withOutput("out")
+            .build();
+    FileOutErr fileOutErr =
+        new FileOutErr(testRoot.getChild("stdout"), testRoot.getChild("stderr"));
+    SpawnExecutionContextForTesting policy =
+        new SpawnExecutionContextForTesting(spawn, fileOutErr, Duration.ofMinutes(1));
+
+    assertThat(runner.exec(spawn, policy).status()).isEqualTo(Status.SUCCESS);
+    Path output = commandEnvironment.getExecRoot().getRelative("out");
+    try (InputStream inputStream = output.getInputStream()) {
+      assertThat(new String(ByteStreams.toByteArray(inputStream), StandardCharsets.UTF_8))
+          .isEqualTo("hello\n");
+    }
+  }
+
+  @Test
+  public void privateWorkerOptionOnlyClonesMarkedSpawns() throws Exception {
+    Spawn marked =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "1")
+            .build();
+    Spawn ordinary = new SpawnBuilder("/bin/sh").build();
+    Spawn staged =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("requires-darwin-clone-private-staging", "1")
+            .build();
+    Spawn cached =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
+            .build();
+    Spawn runtime =
+        new SpawnBuilder("launcher.sh")
+            .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
+            .build();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, ordinary)).isFalse();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, marked)).isTrue();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, staged)).isTrue();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, cached)).isTrue();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, runtime)).isTrue();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, cached)).isFalse();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, runtime)).isFalse();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, staged));
+    Spawn invalid =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("requires-darwin-clone-private-staging", "true")
+            .build();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, invalid));
+    Spawn invalidBootstrap =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "true")
+            .build();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, invalidBootstrap));
+    Spawn invalidCached =
+        new SpawnBuilder("/bin/sh")
+            .withExecutionInfo("supports-darwin-clone-cached-executable", "true")
+            .build();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, invalidCached));
+  }
+
+  @Test
+  public void cachedRuntimeRequiresUnambiguousDeclaredPathAndReservedEnvironment() throws Exception {
+    for (String invalid : ImmutableList.of("", "/bin/node", "../node", "bin/../node",
+        "bin//node", "./node")) {
+      Spawn spawn =
+          new SpawnBuilder("launcher.sh")
+              .withExecutionInfo("supports-darwin-clone-cached-runtime", invalid)
+              .build();
+      assertThrows(
+          java.io.IOException.class,
+          () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, spawn));
+    }
+    Spawn conflicting =
+        new SpawnBuilder("launcher.sh")
+            .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
+            .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
+            .build();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(true, false, conflicting));
+    Spawn hijacked =
+        new SpawnBuilder("launcher.sh")
+            .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
+            .withEnvironment("BAZEL_DARWIN_CLONE_CACHED_RUNTIME", "/bin/sh")
+            .build();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, hijacked));
+  }
+
+  @Test
+  public void cachedExecutablePolicyAllowsOnlyTheVerifiedLeaf() throws Exception {
+    Path outputBase = testRoot.getChild("output-base");
+    outputBase.createDirectory();
+    Path cacheParent = outputBase.getChild(DarwinCloneExecutableCache.CACHE_DIR);
+    cacheParent.createDirectory();
+    Path cache = cacheParent.getChild("server-namespace");
+    cache.createDirectory();
+    Path executable = cache.getChild("node");
+    FileSystemUtils.writeContentAsLatin1(executable, "tool");
+    Path action = sandboxBase.getRelative("darwin-sandbox/1");
+    action.createDirectoryAndParents();
+    Path config = action.getChild("sandbox.sb");
+    Path hostRoot = testRoot.getChild("host-root");
+    hostRoot.createDirectory();
+
+    DarwinSandboxedSpawnRunner.writeConfig(
+        config,
+        ImmutableSet.of(),
+        ImmutableSet.of(),
+        /* allowNetwork= */ false,
+        /* statisticsPath= */ null,
+        hostRoot,
+        /* hostWorkspace= */ null,
+        action,
+        new FileOutErr(action.getChild("stdout"), action.getChild("stderr")),
+        testRoot.getChild("process-wrapper"),
+        sandboxBase,
+        /* privateWorkerBase= */ null,
+        outputBase,
+        executable);
+
+    String policy;
+    try (InputStream input = config.getInputStream()) {
+      policy = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+    }
+    String leaf = "(literal \"" + executable.getPathString() + "\")";
+    assertThat(policy).contains("(allow file-read-metadata (literal \"" + cacheParent + "\"))");
+    assertThat(policy).contains("(allow file-read-metadata (literal \"" + cache + "\"))");
+    assertThat(policy).contains("(allow file-read* " + leaf + ")");
+    assertThat(policy).contains("(allow process-exec " + leaf + ")");
+    assertThat(policy).contains("(deny file-write* " + leaf + ")");
+    assertThat(policy).doesNotContain("(allow file-read* (subpath \"" + cache + "\"))");
+
+    DarwinSandboxedSpawnRunner.writeConfig(
+        config,
+        ImmutableSet.of(testRoot),
+        ImmutableSet.of(),
+        false,
+        null,
+        /* hostExecRoot= */ null,
+        /* hostWorkspace= */ null,
+        /* sandboxPath= */ null,
+        /* outErr= */ null,
+        /* cloneProcessWrapper= */ null,
+        sandboxBase,
+        /* privateWorkerBase= */ null,
+        outputBase,
+        /* cachedExecutable= */ null);
+    try (InputStream input = config.getInputStream()) {
+      policy = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+    }
+    String protectedCache = "(subpath \"" + cacheParent.getPathString() + "\")";
+    assertThat(policy).contains("(deny file-read* " + protectedCache + ")");
+    assertThat(policy).contains("(deny file-write* " + protectedCache + ")");
+    assertThat(policy).contains("(deny process-exec " + protectedCache + ")");
+    String protectedStage =
+        "(subpath \"" + sandboxBase.getChild("darwin-clone-private").getPathString() + "\")";
+    assertThat(policy).contains("(deny file-read* " + protectedStage + ")");
+    assertThat(policy).contains("(deny file-write* " + protectedStage + ")");
+    assertThat(policy).contains("(deny process-exec " + protectedStage + ")");
+
+    Path deniedCacheBase = hostRoot.getChild("cache-base");
+    Path deniedLeaf = deniedCacheBase.getRelative(
+        DarwinCloneExecutableCache.CACHE_DIR + "/server-namespace/node");
+    deniedLeaf.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(deniedLeaf, "tool");
+    assertThrows(
+        java.io.IOException.class,
+        () ->
+            DarwinSandboxedSpawnRunner.writeConfig(
+                config, ImmutableSet.of(), ImmutableSet.of(), false, null, hostRoot, null,
+                action, new FileOutErr(action.getChild("stdout"), action.getChild("stderr")),
+                testRoot.getChild("process-wrapper"), sandboxBase, null, deniedCacheBase,
+                deniedLeaf));
+
+    Path outside = sandboxBase.getChild("unverified-node");
+    FileSystemUtils.writeContentAsLatin1(outside, "tool");
+    assertThrows(
+        java.io.IOException.class,
+        () ->
+            DarwinSandboxedSpawnRunner.writeConfig(
+                config,
+                ImmutableSet.of(),
+                ImmutableSet.of(),
+                false,
+                null,
+                hostRoot,
+                null,
+                action,
+                new FileOutErr(action.getChild("stdout"), action.getChild("stderr")),
+                testRoot.getChild("process-wrapper"),
+                sandboxBase,
+                null,
+                outputBase,
+                outside));
   }
 }

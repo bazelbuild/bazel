@@ -31,6 +31,9 @@ filegroup(
     name = "jni_os",
     srcs = select({
         "//src/conditions:darwin": [
+            "darwin/clone_output_promotion_jni.cc",
+            "darwin/clone_worker_jni.cc",
+            "darwin/clone_worker_paths.h",
             "darwin/file_jni.cc",
             "darwin/fsevents.cc",
             "darwin/system_cpu_speed_monitor_jni.cc",

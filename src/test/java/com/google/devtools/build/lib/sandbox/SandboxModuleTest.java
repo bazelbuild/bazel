@@ -15,13 +15,19 @@
 package com.google.devtools.build.lib.sandbox;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.common.options.Options;
+import com.google.devtools.common.options.OptionsParsingResult;
 import java.io.IOException;
 import org.junit.Before;
 import org.junit.Test;
@@ -42,10 +48,58 @@ public final class SandboxModuleTest {
   }
 
   @Test
+  public void cloneInputsRequiresDarwinSandbox() throws Exception {
+    IOException failure =
+        assertThrows(IOException.class, () -> SandboxModule.checkDarwinCloneSupport(true, false));
+    assertThat(failure).hasMessageThat().contains("refusing to fall back");
+    SandboxModule.checkDarwinCloneSupport(true, true);
+    SandboxModule.checkDarwinCloneSupport(false, false);
+  }
+
+  @Test
+  public void actionExecutionSaltOnlyChangesForGlobalCloneInputs() throws Exception {
+    CommandEnvironment env = mock(CommandEnvironment.class);
+    OptionsParsingResult parsed = mock(OptionsParsingResult.class);
+    when(env.getOptions()).thenReturn(parsed);
+    SandboxModule module = new SandboxModule();
+
+    when(parsed.getOptions(SandboxOptions.class))
+        .thenReturn(Options.getDefaults(SandboxOptions.class));
+    assertThat(module.getActionExecutionSalt(env, /* request= */ null)).isNull();
+
+    when(parsed.getOptions(SandboxOptions.class))
+        .thenReturn(
+            Options.parse(SandboxOptions.class, "--experimental_darwin_sandbox_clone_inputs")
+                .getOptions());
+    String cloneInputsOnly = module.getActionExecutionSalt(env, /* request= */ null);
+    assertThat(cloneInputsOnly).isEqualTo("darwin-sandbox-clone-inputs-v2");
+
+    when(parsed.getOptions(SandboxOptions.class))
+        .thenReturn(
+            Options.parse(
+                    SandboxOptions.class,
+                    "--experimental_darwin_sandbox_clone_private_workers")
+                .getOptions());
+    String workersOnly = module.getActionExecutionSalt(env, /* request= */ null);
+    assertThat(workersOnly).isNull();
+
+    when(parsed.getOptions(SandboxOptions.class))
+        .thenReturn(
+            Options.parse(
+                    SandboxOptions.class,
+                    "--experimental_darwin_sandbox_clone_inputs",
+                    "--experimental_darwin_sandbox_clone_private_workers")
+                .getOptions());
+    String both = module.getActionExecutionSalt(env, /* request= */ null);
+    assertThat(both).isEqualTo(cloneInputsOnly);
+  }
+
+  @Test
   public void checkSandboxBaseTopOnlyContainsPersistentDirs_persistentDirsSuccess()
       throws Exception {
     scratch.dir("/sandbox_base/_moved_trash_dir");
     scratch.dir("/sandbox_base/sandbox_stash");
+    scratch.dir("/sandbox_base/darwin-declared-tool-cache/server-1");
     scratch.file("/sandbox_base/.DS_Store");
 
     SandboxModule.checkSandboxBaseTopOnlyContainsPersistentDirs(sandboxBase);
@@ -84,6 +138,7 @@ public final class SandboxModuleTest {
       throws Exception {
     scratch.dir("/sandbox_base/_moved_trash_dir");
     scratch.dir("/sandbox_base/sandbox_stash");
+    scratch.dir("/sandbox_base/darwin-declared-tool-cache/server-1");
     scratch.dir("/sandbox_base/linux-sandbox");
     scratch.file("/sandbox_base/stale_file.txt", "stale content");
 
@@ -92,6 +147,7 @@ public final class SandboxModuleTest {
 
     assertThat(sandboxBase.getChild("_moved_trash_dir").exists()).isTrue();
     assertThat(sandboxBase.getChild("sandbox_stash").exists()).isTrue();
+    assertThat(sandboxBase.getRelative("darwin-declared-tool-cache/server-1").exists()).isTrue();
     assertThat(sandboxBase.getChild("linux-sandbox").exists()).isFalse();
     assertThat(sandboxBase.getChild("stale_file.txt").exists()).isFalse();
 

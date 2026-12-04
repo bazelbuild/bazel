@@ -58,6 +58,12 @@ java_library(
 )
 
 java_library(
+    name = "darwin_clone_files",
+    srcs = ["DarwinCloneFiles.java"],
+    deps = [":native_posix_files"],
+)
+
+java_library(
     name = "procmeminfo_parser",
     srcs = ["ProcMeminfoParser.java"],
     deps = [

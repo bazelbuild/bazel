@@ -53,13 +53,82 @@ java_library(
 )
 
 java_library(
+    name = "darwin_clone_worker_mapped_inputs",
+    srcs = ["DarwinCloneWorkerMappedInputs.java"],
+    visibility = ["//src/test/java/com/google/devtools/build/lib/worker:__pkg__"],
+    deps = [
+        ":worker_key",
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_input",
+        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
+        "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
+        "//src/main/java/com/google/devtools/build/lib/actions:virtual_action_input",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_clone_worker_tools",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:sandbox_helpers",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:sandboxed_spawns",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/guava:collect",
+        "//third_party/java/protobuf:protobuf_lite",
+    ],
+)
+
+java_library(
+    name = "darwin_clone_singleplex_worker",
+    srcs = ["DarwinCloneSingleplexWorker.java"],
+    deps = [
+        ":clone_private_tool_proof_store",
+        ":darwin_clone_worker_mapped_inputs",
+        ":singleplex_worker",
+        ":worker_key",
+        ":worker_options",
+        "//src/main/java/com/google/devtools/build/lib/actions:exec_exception",
+        "//src/main/java/com/google/devtools/build/lib/actions:virtual_action_input",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:cgroups_info",
+        "//src/main/java/com/google/devtools/build/lib/sandbox/cgroups",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_clone_worker_process_identity",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_clone_worker_quiescence",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_clone_worker_tools",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_sandbox",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:sandbox_helpers",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:sandboxed_spawns",
+        "//src/main/java/com/google/devtools/build/lib/shell",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/main/protobuf:worker_protocol_java_proto",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:hash",
+        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
+    ],
+)
+
+java_library(
+    name = "clone_private_tool_proof_store",
+    srcs = ["ClonePrivateToolProofStore.java"],
+    visibility = ["//src/test/java/com/google/devtools/build/lib/worker:__pkg__"],
+    deps = [
+        ":worker_key",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_clone_worker_tools",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+    ],
+)
+
+java_library(
     name = "worker_spawn_runner",
     srcs = [
+        "ClonePrivateSwcFallbackException.java",
         "WorkerLifecycleManager.java",
         "WorkerParser.java",
         "WorkerSpawnRunner.java",
     ],
     deps = [
+        ":clone_private_tool_proof_store",
+        ":darwin_clone_singleplex_worker",
+        ":darwin_clone_worker_mapped_inputs",
         ":error_message",
         ":worker",
         ":worker_files_hash",
@@ -79,6 +148,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/actions:runfiles_tree",
         "//src/main/java/com/google/devtools/build/lib/actions:virtual_action_input",
         "//src/main/java/com/google/devtools/build/lib/clock",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/exec:bin_tools",
         "//src/main/java/com/google/devtools/build/lib/exec:runfiles_tree_updater",
@@ -87,7 +157,10 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/exec/local:options",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/sandbox:sandbox_helpers",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_clone_worker_tools",
+        "//src/main/java/com/google/devtools/build/lib/sandbox:darwin_sealed_worker_tool_candidate",
         "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/util/io",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
@@ -109,6 +182,7 @@ java_library(
         "WorkerSpawnStrategy.java",
     ],
     deps = [
+        ":clone_private_tool_proof_store",
         ":multiplex_worker",
         ":singleplex_worker",
         ":worker_factory",
@@ -118,6 +192,9 @@ java_library(
         ":worker_pool_impl",
         ":worker_process_metrics",
         ":worker_spawn_runner",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_input_prefetcher",
+        "//src/main/java/com/google/devtools/build/lib/actions:exec_exception",
+        "//src/main/java/com/google/devtools/build/lib/actions:spawns",
         "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/exec:abstract_spawn_strategy",
@@ -168,12 +245,14 @@ java_library(
     ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions:execution_requirements",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/util:command_failure_utils",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:hash",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -218,6 +297,8 @@ java_library(
         "WorkerFactory.java",
     ],
     deps = [
+        ":darwin_clone_singleplex_worker",
+        ":clone_private_tool_proof_store",
         ":error_message",
         ":multiplex_worker",
         ":singleplex_worker",
@@ -262,6 +343,7 @@ java_library(
         "WorkerPoolImpl.java",
     ],
     deps = [
+        ":darwin_clone_singleplex_worker",
         ":worker",
         ":worker_factory",
         ":worker_key",
@@ -278,6 +360,7 @@ java_library(
     name = "worker",
     srcs = ["Worker.java"],
     deps = [
+        ":darwin_clone_worker_mapped_inputs",
         ":worker_key",
         ":worker_process_status",
         "//src/main/java/com/google/devtools/build/lib/actions",

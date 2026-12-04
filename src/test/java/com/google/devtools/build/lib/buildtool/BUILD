@@ -39,6 +39,19 @@ java_test(
 )
 
 java_test(
+    name = "BuildToolActionExecutionSaltTest",
+    srcs = ["BuildToolActionExecutionSaltTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/buildtool",
+        "//src/main/java/com/google/devtools/build/lib/util",
+        "//src/main/java/com/google/devtools/common/options",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "AnalysisPhaseRunnerTest",
     srcs = ["AnalysisPhaseRunnerTest.java"],
     deps = [

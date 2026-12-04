@@ -88,6 +88,47 @@ spawned by the action) at the end.
 `darwin-sandbox` is similar, but for macOS. It uses Apple's `sandbox-exec` tool
 to achieve roughly the same as the Linux sandbox.
 
+### Experimental macOS cloned inputs
+
+On APFS, `--experimental_darwin_sandbox_clone_inputs` uses `clonefile()` to give
+Darwin-sandboxed actions private regular-file inputs instead of host-facing
+symlinks. It is off by default, requires clone-capable inputs on the same
+volume, and fails rather than copying file contents if cloning is unavailable.
+It restricts local strategy fallback, but does not contain surviving
+subprocesses or every OS service. Applying it to an entire JS build can make
+one-shot tool setup slower; measure the actual action graph first.
+
+`--experimental_darwin_sandbox_clone_private_workers` instead confines only
+explicitly marked, singleplex protobuf workers and their marked preparation
+actions. It needs no additional host service or filesystem mount. Rule authors
+must declare the complete physical tool and input closure and provide a
+verified Node adapter or a restricted SWC inline adapter. Single-output actions
+may return one direct output of at most 1 MiB. Separately marked native SWC or
+released `@swc/core` addon actions may return exactly declared adjacent JS and
+source-map files within the same combined 1 MiB limit. The native SWC adapter
+requires a worker-capable SWC binary; a compatible Node adapter can instead
+stage a released npm addon with the rule's declared physical tool closure.
+An independently marked Sass project CSS/map worker may use a sealed,
+version-independent Node tool tree and return one adjacent pair per request.
+This structural grant checks the configured owner, paths, declarations, and
+bounded response; it does not authenticate workspace-supplied Sass code or
+guarantee that its CSS is correct. It requires a compatible ruleset adapter,
+not merely a BUILD-file marker or an unchanged `sass_binary` target.
+Other actions retain their existing strategies and security properties: this
+does **not** make unmodified stock Node, SWC, TypeScript, or other workers
+compatible, and unmarked local actions are not confined.
+Persistent workers are not isolated from their own earlier requests.
+Adding a marker to an arbitrary worker does not enable this route.
+
+Marked actions fail closed if this opt-in is off or their selected strategies
+cannot run them safely. A worker-only strategy does not implicitly authorize
+the Darwin sandbox for a CLI fallback; include `darwin-sandbox` in that
+action's strategy selection if fallback is required. Either clone opt-in
+rejects remote Skyframe action-value retrieval and upload: retrieved artifacts
+could bypass the generating action's cache salt, while uploads could later be
+retrieved with the opt-in off. Analysis-only retrieval without upload and
+ordinary remote execution remain available.
+
 Both the `linux-sandbox` and the `darwin-sandbox` do not work in a "nested"
 scenario due to restrictions in the mechanisms provided by the operating
 systems. Because Docker also uses Linux namespaces for its container magic, you

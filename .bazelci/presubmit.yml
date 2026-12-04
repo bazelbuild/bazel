@@ -171,8 +171,16 @@ tasks:
       - "//src/rust/..."
       - "//src/test/java/com/google/devtools/build/lib/rules/apple:AppleRulesTests"
       - "//src/test/java/com/google/devtools/build/lib/rules/objc:ObjcRulesTests"
+      - "//src/test/java/com/google/devtools/build/lib/sandbox:DarwinCloneWorkerInlineOutputsTest"
+      - "//src/test/java/com/google/devtools/build/lib/sandbox:DarwinCloneWorkerInlinePairTest"
+      - "//src/test/java/com/google/devtools/build/lib/sandbox:DarwinCloneWorkerReadOnlyPolicyTest"
+      - "//src/test/java/com/google/devtools/build/lib/sandbox:DarwinCloneWorkerSandboxPolicyTest"
+      - "//src/test/java/com/google/devtools/build/lib/sandbox:SmallTests"
+      - "//src/test/java/com/google/devtools/build/lib/sandbox:SpawnRunnerTests"
       - "//src/test/java/com/google/devtools/build/lib/skyframe:MacOSXFsEventsDiffAwarenessTest"
       - "//src/test/java/com/google/devtools/build/lib/skymetal/..."
+      - "//src/test/java/com/google/devtools/build/lib/worker:ClonePrivateToolProofStoreTest"
+      - "//src/test/java/com/google/devtools/build/lib/worker:WorkerTests"
       - "//src/test/py/bazel:bazel_module_test"
       - "//src/test/py/bazel:mod_command_test"
       - "//src/test/shell/bazel:bazel_example_test"
@@ -186,6 +194,7 @@ tasks:
       - "//src/test/shell/bazel/apple:bazel_objc_test"
       - "//src/test/shell/integration:aquery_test"
       - "//src/test/shell/integration:bazel_query_test"
+      - "//src/test/shell/integration:darwin_clone_cache_provenance_test"
     include_json_profile:
       - build
       - test

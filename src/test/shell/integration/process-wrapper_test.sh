@@ -53,6 +53,58 @@ function test_basic_functionality() {
   assert_output "hi there" ""
 }
 
+function test_protocol_stdio_without_output_redirection() {
+  printf 'request\n' | "$process_wrapper" --stderr="$ERR" -- \
+    /bin/sh -c 'IFS= read -r request; printf "response:%s\n" "$request"' \
+    > "$OUT" || fail "process-wrapper did not pass protocol stdio"
+  assert_output "response:request" ""
+}
+
+function test_append_output_preserves_pre_wrapper_diagnostics() {
+  printf 'before stdout\n' > "$OUT"
+  printf 'before stderr\n' > "$ERR"
+  "$process_wrapper" --append_output --stdout="$OUT" --stderr="$ERR" \
+    /bin/sh -c 'printf "after stdout\n"; printf "after stderr\n" >&2' \
+    &> "$TEST_log" || fail "process-wrapper failed"
+  assert_output $'before stdout\nafter stdout' $'before stderr\nafter stderr'
+}
+
+function test_child_pid_file_is_written_by_wrapper_and_exclusive() {
+  local pid_file="${OUT_DIR}/child.pid"
+  "${process_wrapper}" --child_pid_file="${pid_file}" --stdout="${OUT}" \
+    --stderr="${ERR}" /bin/sh -c 'printf "%s\n" "$$"' \
+    &> "${TEST_log}" || fail "wrapper PID handoff failed"
+  assert_equals "$(cat "${pid_file}")" "$(cat "${OUT}")"
+
+  local marker="${OUT_DIR}/unexpected"
+  local code=0
+  "${process_wrapper}" --child_pid_file="${pid_file}" /bin/sh -c \
+    'touch "$1"' unused "${marker}" &> "${TEST_log}" || code="$?"
+  test "${code}" -ne 0 || fail "stale PID handoff was accepted"
+  test ! -e "${marker}" || fail "worker launched with stale PID handoff"
+
+  local link="${OUT_DIR}/link.pid"
+  ln -s "${pid_file}" "${link}"
+  code=0
+  "${process_wrapper}" --child_pid_file="${link}" /bin/sh -c \
+    'touch "$1"' unused "${marker}" &> "${TEST_log}" || code="$?"
+  test "${code}" -ne 0 || fail "symlinked PID handoff was accepted"
+  test ! -e "${marker}" || fail "worker launched with symlinked PID handoff"
+}
+
+function test_darwin_closes_inherited_host_descriptor() {
+  if ! is_darwin; then return; fi
+  (
+    exec 9>"${OUT_DIR}/inherited_fd"
+    /bin/sh -c 'printf control >&9' || fail "test fd was not inheritable"
+    "$process_wrapper" --stdout="$OUT" --stderr="$ERR" /bin/sh -c \
+      'if (printf escaped >&9) 2>/dev/null; then echo leaked; else echo closed; fi' \
+      &> "$TEST_log" || fail "process-wrapper failed"
+  )
+  assert_output "closed" ""
+  assert_equals "control" "$(cat "${OUT_DIR}/inherited_fd")"
+}
+
 function test_to_stderr() {
   $process_wrapper --stdout=$OUT --stderr=$ERR /bin/sh -c "/bin/echo hi there >&2" &> $TEST_log || fail
   assert_output "" "hi there"

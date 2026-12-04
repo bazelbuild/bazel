@@ -110,6 +110,8 @@ public final class ProcessWrapper {
 
     private PathFragment stdoutPath;
     private PathFragment stderrPath;
+    private PathFragment childPidFile;
+    private boolean appendOutput;
     private Duration timeout;
     private PathFragment statisticsPath;
 
@@ -147,6 +149,20 @@ public final class ProcessWrapper {
     @CanIgnoreReturnValue
     public CommandLineBuilder setStderrPath(PathFragment stderrPath) {
       this.stderrPath = stderrPath;
+      return this;
+    }
+
+    /** Records the direct child in a previously absent, private file for an opted-in caller. */
+    @CanIgnoreReturnValue
+    public CommandLineBuilder setChildPidFile(PathFragment childPidFile) {
+      this.childPidFile = checkNotNull(childPidFile);
+      return this;
+    }
+
+    /** Preserve output already written before the wrapper starts. */
+    @CanIgnoreReturnValue
+    public CommandLineBuilder appendOutput() {
+      appendOutput = true;
       return this;
     }
 
@@ -189,6 +205,12 @@ public final class ProcessWrapper {
       }
       if (stderrPath != null) {
         fullCommandLine.add("--stderr=" + stderrPath);
+      }
+      if (childPidFile != null) {
+        fullCommandLine.add("--child_pid_file=" + childPidFile);
+      }
+      if (appendOutput) {
+        fullCommandLine.add("--append_output");
       }
       if (statisticsPath != null) {
         fullCommandLine.add("--stats=" + statisticsPath);

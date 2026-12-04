@@ -59,9 +59,9 @@ int SwitchToEgid() {
   return egid;
 }
 
-void Redirect(const std::string &target_path, int fd) {
+void Redirect(const std::string &target_path, int fd, bool append) {
   if (!target_path.empty() && target_path != "-") {
-    const int flags = O_WRONLY | O_CREAT | O_TRUNC | O_APPEND;
+    const int flags = O_WRONLY | O_CREAT | O_APPEND | (append ? 0 : O_TRUNC);
     int fd_out = open(target_path.c_str(), flags, 0666);
     if (fd_out < 0) {
       DIE("open(%s)", target_path.c_str());
