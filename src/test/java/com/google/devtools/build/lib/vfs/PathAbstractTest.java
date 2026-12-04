@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.vfs;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.stream.Collectors.toList;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -48,6 +49,13 @@ public abstract class PathAbstractTest {
     assertThat(create("/foo/").getBaseName()).isEqualTo("foo");
     assertThat(create("/foo").getBaseName()).isEqualTo("foo");
     assertThat(create("/").getBaseName()).isEmpty();
+  }
+
+  @Test
+  public void testGetRelativeDescendant() {
+    Path path = create("/foo/bar");
+    assertThat(path.getRelativeDescendant("a/b")).isEqualTo(create("/foo/bar/a/b"));
+    assertThrows(IllegalArgumentException.class, () -> path.getRelativeDescendant("../baz"));
   }
 
   @Test
