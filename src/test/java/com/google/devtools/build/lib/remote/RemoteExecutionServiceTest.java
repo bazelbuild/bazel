@@ -151,6 +151,7 @@ import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
+import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
@@ -172,6 +173,8 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Random;
 import java.util.SortedMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -239,6 +242,7 @@ public class RemoteExecutionServiceTest {
   RemoteOptions remoteOptions;
   private ExecutionOptions executionOptions;
   private FileSystem fs;
+  private final Map<PathFragment, SymlinkTargetType> symlinkTargetTypes = new HashMap<>();
   private Path execRoot;
   private ArtifactRoot sourceRoot;
   private ArtifactRoot artifactRoot;
@@ -257,7 +261,16 @@ public class RemoteExecutionServiceTest {
     remoteOptions = Options.getDefaults(RemoteOptions.class);
     executionOptions = Options.getDefaults(ExecutionOptions.class);
 
-    fs = new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256);
+    fs =
+        new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256) {
+          @Override
+          public void createSymbolicLink(
+              PathFragment linkPath, PathFragment targetFragment, SymlinkTargetType type)
+              throws IOException {
+            symlinkTargetTypes.put(linkPath, type);
+            super.createSymbolicLink(linkPath, targetFragment, type);
+          }
+        };
 
     execRoot = fs.getPath("/execroot/_main");
     execRoot.createDirectoryAndParents();
@@ -1419,6 +1432,107 @@ public class RemoteExecutionServiceTest {
     assertThat(path.isSymbolicLink()).isTrue();
     assertThat(path.readSymbolicLink()).isEqualTo(PathFragment.create("foo"));
     assertThat(context.isLockOutputFilesCalled()).isTrue();
+  }
+
+  @Test
+  public void downloadOutputs_typedOutputSymlinks_passTargetType() throws Exception {
+    ActionResult.Builder builder = ActionResult.newBuilder();
+    builder.addOutputFileSymlinksBuilder().setPath("outputs/file_link").setTarget("missing");
+    builder.addOutputSymlinksBuilder().setPath("outputs/file_link").setTarget("missing");
+    builder.addOutputDirectorySymlinksBuilder().setPath("outputs/dir_link").setTarget("missing");
+    RemoteActionResult result =
+        RemoteActionResult.createFromCache(CachedActionResult.remote(builder.build()));
+    Spawn spawn = newSpawnFromResult(result);
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+
+    service.downloadOutputs(action, result);
+
+    assertThat(symlinkTargetTypes)
+        .containsAtLeastEntriesIn(
+            ImmutableMap.of(
+                execRoot.getRelative("outputs/file_link").asFragment(),
+                SymlinkTargetType.FILE,
+                execRoot.getRelative("outputs/dir_link").asFragment(),
+                SymlinkTargetType.DIRECTORY));
+  }
+
+  @Test
+  public void downloadOutputs_untypedSymlinksToOutputs_passTargetType() throws Exception {
+    Digest fileDigest = cache.addContents(remoteActionExecutionContext, "content");
+    Directory sub =
+        Directory.newBuilder()
+            .addFiles(FileNode.newBuilder().setName("nested").setDigest(fileDigest))
+            .build();
+    Digest subDigest = cache.addContents(remoteActionExecutionContext, sub);
+    Directory root =
+        Directory.newBuilder()
+            .addFiles(FileNode.newBuilder().setName("file").setDigest(fileDigest))
+            .addDirectories(DirectoryNode.newBuilder().setName("sub").setDigest(subDigest))
+            .addSymlinks(symlink("chain", "to_dir"))
+            .addSymlinks(symlink("dangling", "missing"))
+            .addSymlinks(symlink("through_link", "to_dir/nested"))
+            .addSymlinks(symlink("to_dir", "sub"))
+            .addSymlinks(symlink("to_file", "file"))
+            .build();
+    Tree tree = Tree.newBuilder().setRoot(root).addChildren(sub).build();
+    Digest treeDigest = cache.addContents(remoteActionExecutionContext, tree);
+    ActionResult.Builder builder = ActionResult.newBuilder();
+    builder.addOutputDirectoriesBuilder().setPath("outputs/dir").setTreeDigest(treeDigest);
+    builder.addOutputSymlinksBuilder().setPath("outputs/top").setTarget("dir/chain");
+    RemoteActionResult result =
+        RemoteActionResult.createFromCache(CachedActionResult.remote(builder.build()));
+    Spawn spawn = newSpawnFromResult(result);
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    createOutputDirectories(spawn);
+
+    // The outputs aren't downloaded, so the targets of the symlinks don't exist on disk.
+    service.downloadOutputs(action, result);
+
+    assertThat(symlinkTargetTypes)
+        .containsAtLeastEntriesIn(
+            ImmutableMap.of(
+                execRoot.getRelative("outputs/dir/chain").asFragment(),
+                SymlinkTargetType.DIRECTORY,
+                execRoot.getRelative("outputs/dir/dangling").asFragment(),
+                SymlinkTargetType.UNSPECIFIED,
+                execRoot.getRelative("outputs/dir/through_link").asFragment(),
+                SymlinkTargetType.FILE,
+                execRoot.getRelative("outputs/dir/to_dir").asFragment(),
+                SymlinkTargetType.DIRECTORY,
+                execRoot.getRelative("outputs/dir/to_file").asFragment(),
+                SymlinkTargetType.FILE,
+                execRoot.getRelative("outputs/top").asFragment(),
+                SymlinkTargetType.DIRECTORY));
+  }
+
+  @Test
+  public void downloadOutputs_untypedSymlinksToInputs_passTargetType() throws Exception {
+    fakeFileCache.createScratchInput(ActionInputHelper.fromPath("inputs/file"), "content");
+    fakeFileCache.createScratchInputDirectory(
+        ActionInputHelper.fromPath("inputs/dir"), Tree.getDefaultInstance());
+    ActionResult.Builder builder = ActionResult.newBuilder();
+    builder.addOutputSymlinksBuilder().setPath("outputs/to_file").setTarget("../inputs/file");
+    builder.addOutputSymlinksBuilder().setPath("outputs/to_dir").setTarget("../inputs/dir");
+    RemoteActionResult result =
+        RemoteActionResult.createFromCache(CachedActionResult.remote(builder.build()));
+    Spawn spawn = newSpawnFromResult(result);
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+
+    service.downloadOutputs(action, result);
+
+    assertThat(symlinkTargetTypes)
+        .containsAtLeastEntriesIn(
+            ImmutableMap.of(
+                execRoot.getRelative("outputs/to_file").asFragment(),
+                SymlinkTargetType.FILE,
+                execRoot.getRelative("outputs/to_dir").asFragment(),
+                SymlinkTargetType.DIRECTORY));
   }
 
   @Test
