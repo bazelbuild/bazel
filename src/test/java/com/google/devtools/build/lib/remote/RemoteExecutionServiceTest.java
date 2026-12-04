@@ -1393,6 +1393,93 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
+  public void downloadOutputs_unrequestedOutputFile_isRejected() throws Exception {
+    for (String unrequested :
+        ImmutableList.of("outputs/other", "outputs/../outputs/other", "other", "/tmp/other")) {
+      Digest d1 = cache.addContents(remoteActionExecutionContext, "content1");
+      Digest d2 = cache.addContents(remoteActionExecutionContext, "content2");
+      ActionResult declared =
+          ActionResult.newBuilder()
+              .setExitCode(0)
+              .addOutputFiles(OutputFile.newBuilder().setPath("outputs/file1").setDigest(d1))
+              .build();
+      ActionResult withUnrequested =
+          declared.toBuilder()
+              .addOutputFiles(OutputFile.newBuilder().setPath(unrequested).setDigest(d2))
+              .build();
+
+      assertUnrequestedOutputRejected(declared, withUnrequested, unrequested);
+      assertThat(execRoot.getRelative("outputs/other").exists()).isFalse();
+      assertThat(execRoot.getRelative("other").exists()).isFalse();
+    }
+  }
+
+  @Test
+  public void downloadOutputs_unrequestedOutputDirectory_isRejected() throws Exception {
+    Digest d1 = cache.addContents(remoteActionExecutionContext, "content1");
+    Tree tree =
+        Tree.newBuilder()
+            .setRoot(
+                Directory.newBuilder()
+                    .addFiles(FileNode.newBuilder().setName("file").setDigest(d1)))
+            .build();
+    Digest treeDigest = cache.addContents(remoteActionExecutionContext, tree.toByteArray());
+    ActionResult declared =
+        ActionResult.newBuilder()
+            .setExitCode(0)
+            .addOutputFiles(OutputFile.newBuilder().setPath("outputs/file1").setDigest(d1))
+            .build();
+    ActionResult withUnrequested =
+        declared.toBuilder()
+            .addOutputDirectories(
+                OutputDirectory.newBuilder().setPath("outputs/dir").setTreeDigest(treeDigest))
+            .build();
+
+    assertUnrequestedOutputRejected(declared, withUnrequested, "outputs/dir");
+    assertThat(execRoot.getRelative("outputs/dir").exists()).isFalse();
+  }
+
+  @Test
+  public void downloadOutputs_unrequestedOutputSymlink_isRejected() throws Exception {
+    Digest d1 = cache.addContents(remoteActionExecutionContext, "content1");
+    ActionResult declared =
+        ActionResult.newBuilder()
+            .setExitCode(0)
+            .addOutputFiles(OutputFile.newBuilder().setPath("outputs/file1").setDigest(d1))
+            .build();
+    ActionResult.Builder withUnrequested = declared.toBuilder();
+    withUnrequested.addOutputSymlinksBuilder().setPath("outputs/link").setTarget("/etc");
+
+    assertUnrequestedOutputRejected(declared, withUnrequested.build(), "outputs/link");
+    assertThat(execRoot.getRelative("outputs/link").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  /**
+   * Builds the spawn from {@code declared}, then downloads {@code withUnrequested}, which adds an
+   * output that the spawn doesn't have.
+   */
+  private void assertUnrequestedOutputRejected(
+      ActionResult declared, ActionResult withUnrequested, String unrequestedPath)
+      throws Exception {
+    Spawn spawn =
+        newSpawnFromResult(RemoteActionResult.createFromCache(CachedActionResult.remote(declared)));
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    createOutputDirectories(spawn);
+    when(remoteOutputChecker.shouldDownloadOutput(ArgumentMatchers.<PathFragment>any(), any()))
+        .thenReturn(true);
+    RemoteActionResult result =
+        RemoteActionResult.createFromCache(CachedActionResult.remote(withUnrequested));
+
+    IOException e = assertThrows(IOException.class, () -> service.downloadOutputs(action, result));
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains("'" + unrequestedPath + "' is not an output of the action");
+  }
+
+  @Test
   public void downloadOutputs_outputSymlinksCompatibility_success() throws Exception {
     // Test that download outputs works when the action result contains both output_symlinks
     // and output_file_symlinks (or output_directory_symlinks).
