@@ -59,12 +59,12 @@ import com.google.devtools.build.lib.testutil.FoundationTestCase;
 import com.google.devtools.build.lib.testutil.TimestampGranularityUtils;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.FileStateKey;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.SyscallCache;
@@ -119,7 +119,7 @@ public final class RecursiveFilesystemTraversalFunctionTest extends FoundationTe
 
   @Override
   protected FileSystem createFileSystem() {
-    return new DelegateFileSystem(super.createFileSystem()) {
+    return new PathTransformingDelegateFileSystem(super.createFileSystem()) {
       @Override
       public FileStatus statIfFound(PathFragment path, boolean followSymlinks) throws IOException {
         if (pathsToPretendDontExist.contains(path)) {

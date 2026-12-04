@@ -15,15 +15,13 @@ package com.google.devtools.build.lib.testing.vfs;
 
 import static org.mockito.Mockito.spy;
 
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 
-/**
- * Delegate file system with the sole purpose of creating a {@link org.mockito.Mockito#spy}.
- */
-public class SpiedFileSystem extends DelegateFileSystem {
+/** Delegate file system with the sole purpose of creating a {@link org.mockito.Mockito#spy}. */
+public class SpiedFileSystem extends PathTransformingDelegateFileSystem {
 
   private SpiedFileSystem(FileSystem delegateFs) {
     super(delegateFs);
