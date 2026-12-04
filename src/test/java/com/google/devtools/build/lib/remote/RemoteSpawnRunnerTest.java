@@ -1646,6 +1646,32 @@ public class RemoteSpawnRunnerTest {
   }
 
   @Test
+  public void testExecutorHostname() throws Exception {
+    RemoteSpawnRunner runner = newSpawnRunner();
+
+    ExecuteResponse resp =
+        ExecuteResponse.newBuilder()
+            .setResult(
+                ActionResult.newBuilder()
+                    .setExitCode(0)
+                    .setExecutionMetadata(
+                        ExecutedActionMetadata.newBuilder().setWorker("worker-1")))
+            .build();
+    when(executor.executeRemotely(
+            any(RemoteActionExecutionContext.class),
+            any(ExecuteRequest.class),
+            any(OperationObserver.class)))
+        .thenReturn(resp);
+
+    Spawn spawn = newSimpleSpawn();
+    FakeSpawnExecutionContext policy = getSpawnContext(spawn);
+
+    SpawnResult res = runner.exec(spawn, policy);
+    assertThat(res.status()).isEqualTo(Status.SUCCESS);
+    assertThat(res.getExecutorHostName()).isEqualTo("worker-1");
+  }
+
+  @Test
   public void accountingDisabledWithoutWorker() {
     SpawnMetrics.Builder spawnMetrics = Mockito.mock(SpawnMetrics.Builder.class);
     RemoteSpawnRunner.spawnMetricsAccounting(
