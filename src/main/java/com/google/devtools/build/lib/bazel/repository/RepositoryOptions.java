@@ -199,8 +199,8 @@ public abstract class RepositoryOptions extends OptionsBase {
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
       help =
           "The maximum number of download retries by the repository download manager. A value of 0"
-              + " disables those retries. To disable HTTP connection retries, set"
-              + " --http_connector_attempts=1.")
+              + " disables those retries. To disable HTTP connection and unknown host retries,"
+              + " set --http_connector_attempts=1.")
   public abstract int getRepositoryDownloaderRetries();
 
   @Option(

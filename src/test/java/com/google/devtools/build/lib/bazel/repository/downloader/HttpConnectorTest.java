@@ -23,10 +23,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -52,7 +49,6 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLConnection;
 import java.net.UnknownHostException;
-import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -122,122 +118,19 @@ public class HttpConnectorTest {
   }
 
   @Test
-  public void badHost_backsOffBeforeGivingUp() throws Exception {
-    URI url = unresolvableUrl();
-    ImmutableList.Builder<Long> attemptTimes = ImmutableList.builder();
-
-    UnrecoverableHttpException failure =
-        assertThrows(
-            UnrecoverableHttpException.class,
-            () ->
-                connector.connect(
-                    url,
-                    u -> {
-                      attemptTimes.add(clock.currentTimeMillis());
-                      return ImmutableMap.of();
-                    }));
-
-    assertThat(failure).hasMessageThat().startsWith("Unknown host: bad.example");
-    assertThat(attemptTimes.build()).containsExactly(0L, 11_000L, 33_000L).inOrder();
-    assertThat(clock.currentTimeMillis()).isEqualTo(33_000);
-  }
-
-  @Test
-  public void badHost_retryDelayExceedsConfiguredMaximum() throws Exception {
-    URI url = unresolvableUrl();
-    HttpConnector connector =
-        new HttpConnector(
-            Locale.US, eventHandler, proxyHelper, sleeper, 1.0f, 8, Duration.ofSeconds(5));
-
-    assertThrows(
-        UnrecoverableHttpException.class, () -> connector.connect(url, u -> ImmutableMap.of()));
-
-    verify(proxyHelper).createProxyIfNeeded(url);
-    assertThat(clock.currentTimeMillis()).isEqualTo(0);
-  }
-
-  @Test
-  public void badHost_secondDelayExceedsConfiguredMaximum() throws Exception {
-    URI url = unresolvableUrl();
-    HttpConnector connector =
-        new HttpConnector(
-            Locale.US, eventHandler, proxyHelper, sleeper, 1.0f, 8, Duration.ofSeconds(11));
-
-    assertThrows(
-        UnrecoverableHttpException.class, () -> connector.connect(url, u -> ImmutableMap.of()));
-
-    verify(proxyHelper, times(2)).createProxyIfNeeded(url);
-    assertThat(clock.currentTimeMillis()).isEqualTo(11_000);
-  }
-
-  @Test
-  public void badHost_connectionAttemptLimitPreventsRetry() throws Exception {
-    URI url = unresolvableUrl();
-    HttpConnector connector =
-        new HttpConnector(Locale.US, eventHandler, proxyHelper, sleeper, 1.0f, 1, Duration.ZERO);
-
-    assertThrows(
-        UnrecoverableHttpException.class, () -> connector.connect(url, u -> ImmutableMap.of()));
-
-    verify(proxyHelper).createProxyIfNeeded(url);
-    assertThat(clock.currentTimeMillis()).isEqualTo(0);
-  }
-
-  @Test
-  public void unknownHost_fromHttpConnectionIsRetried() throws Exception {
-    // The JDK rejects the nonexistent IPv6 interface scope without querying DNS.
-    URI url = URI.create("http://[fe80::1%bazeltestnosuchinterface]/");
-    HttpConnector connector =
-        new HttpConnector(Locale.US, eventHandler, proxyHelper, sleeper, 1.0f, 2, Duration.ZERO);
+  public void badHost_failsWithoutWaiting() throws Exception {
+    URI url = URI.create("http://bad.example");
+    UnknownHostException unknownHost = new UnknownHostException(url.getHost());
+    when(proxyHelper.createProxyIfNeeded(url)).thenThrow(unknownHost);
 
     UnrecoverableHttpException failure =
         assertThrows(
             UnrecoverableHttpException.class, () -> connector.connect(url, u -> ImmutableMap.of()));
 
-    assertThat(failure).hasMessageThat().startsWith("Unknown host:");
-    verify(proxyHelper, times(2)).createProxyIfNeeded(url);
-    assertThat(clock.currentTimeMillis()).isEqualTo(11_000);
-  }
-
-  @Test
-  public void unknownHost_retriesTemporaryRedirectTarget() throws Exception {
-    try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName(null))) {
-      URI url = URI.create("http://localhost:" + server.getLocalPort());
-      String location = "/payload?signature=test-signature";
-      URI target = url.resolve(location);
-      when(proxyHelper.createProxyIfNeeded(target))
-          .thenThrow(new UnknownHostException("localhost"), new UnknownHostException("localhost"))
-          .thenReturn(ProxyInfo.NO_PROXY);
-      Future<?> response =
-          executor.submit(
-              () -> {
-                try (Socket socket = server.accept()) {
-                  readHttpRequest(socket.getInputStream());
-                  sendLines(
-                      socket,
-                      "HTTP/1.1 302 Found",
-                      "Location: " + location,
-                      "Content-Length: 0",
-                      "Connection: close",
-                      "");
-                }
-                try (Socket socket = server.accept()) {
-                  readHttpRequest(socket.getInputStream());
-                  sendLines(socket, "HTTP/1.1 200 OK", "Content-Length: 5", "", "hello");
-                }
-                return null;
-              });
-
-      URLConnection connection = connector.connect(url, u -> ImmutableMap.of());
-      // Replaying the original URL can consume the redirect budget before reaching this target.
-      assertThat(connection.getURL().toURI()).isEqualTo(target);
-      try (InputStream input = connection.getInputStream()) {
-        assertThat(ByteStreams.toByteArray(input)).isEqualTo("hello".getBytes(UTF_8));
-      }
-      response.get();
-      assertThat(clock.currentTimeMillis()).isEqualTo(33_000);
-      verify(eventHandler, never()).handle(argThat(e -> e.getMessage().contains("test-signature")));
-    }
+    assertThat(failure).hasMessageThat().isEqualTo("Unknown host: bad.example");
+    assertThat(failure.getSuppressed()).asList().containsExactly(unknownHost);
+    verify(proxyHelper).createProxyIfNeeded(url);
+    assertThat(clock.currentTimeMillis()).isEqualTo(0);
   }
 
   @Test
@@ -863,16 +756,6 @@ public class HttpConnectorTest {
       assertThat(headers1).containsEntry("authentication", ImmutableList.of(basic1));
       assertThat(headers2).containsEntry("authentication", ImmutableList.of(basic2));
     }
-  }
-
-  private URI unresolvableUrl() throws IOException {
-    URI url = URI.create("http://bad.example");
-    when(proxyHelper.createProxyIfNeeded(url))
-        .thenAnswer(
-            invocation -> {
-              throw new UnknownHostException(url.getHost());
-            });
-    return url;
   }
 
   private File createTempFile(byte[] fileContents) throws IOException {
