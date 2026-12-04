@@ -178,7 +178,14 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
       Stopwatch totalTimeStopwatch,
       Stopwatch setupTimeStopwatch)
       throws ExecException, IOException, InterruptedException {
+    boolean lockBeforeExecution = sandbox.writesOutputsInPlace();
     try {
+      if (lockBeforeExecution) {
+        // In-place sandboxes (e.g. windows-sandbox) write outputs directly into execRoot during
+        // execution rather than copying them out afterward, so under dynamic execution we must
+        // acquire the output lock before starting the subprocess, matching LocalSpawnRunner.
+        context.lockOutputFiles(0, "", context.getFileOutErr());
+      }
       try (SilentCloseable c =
           Profiler.instance().profile(ProfilerTask.SANDBOX_SETUP, "sandbox.createFileSystem")) {
         sandbox.createFileSystem();
@@ -204,12 +211,14 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
       }
 
       Stopwatch processOutputsStopwatch = Stopwatch.createStarted();
-      context.lockOutputFiles(
-          subprocessResult.exitCode(),
-          subprocessResult.failureDetail() != null
-              ? subprocessResult.failureDetail().getMessage()
-              : "",
-          context.getFileOutErr());
+      if (!lockBeforeExecution) {
+        context.lockOutputFiles(
+            subprocessResult.exitCode(),
+            subprocessResult.failureDetail() != null
+                ? subprocessResult.failureDetail().getMessage()
+                : "",
+            context.getFileOutErr());
+      }
 
       try (SilentCloseable c =
           Profiler.instance().profile(ProfilerTask.SANDBOX_OUTPUTS, "sandbox.copyOutputs")) {
