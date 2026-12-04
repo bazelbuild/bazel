@@ -247,6 +247,7 @@ public class BuildView {
       @Nullable ExecutionSetup executionSetupCallback,
       @Nullable BuildConfigurationsCreated buildConfigurationsCreatedCallback,
       @Nullable BuildDriverKeyTestContext buildDriverKeyTestContext,
+      @Nullable Consumer<ImmutableSet<Artifact>> coverageArtifactsKnownCallback,
       Optional<AdditionalConfigurationChangeEvent> additionalConfigurationChangeEvent,
       SkycacheCoordinator skycacheCoordinator,
       SkycacheReaderDepsProvider readerDeps)
@@ -421,6 +422,7 @@ public class BuildView {
                   (configuredTargets, allTargetsToTest) ->
                       memoizedGetCoverageArtifactsHelper(
                           configuredTargets, allTargetsToTest, eventHandler, eventBus),
+                  coverageArtifactsKnownCallback,
                   keepGoing,
                   skipIncompatibleExplicitTargets,
                   checkForActionConflicts,

@@ -322,6 +322,7 @@ public final class AnalysisPhaseRunner {
               /* executionSetupCallback= */ null,
               /* buildConfigurationsCreatedCallback= */ null,
               /* buildDriverKeyTestContext= */ null,
+              /* coverageArtifactsKnownCallback= */ null,
               env.getAdditionalConfigurationChangeEvent(),
               skycacheCoordinator,
               remoteAnalysisCacheReaderDeps);

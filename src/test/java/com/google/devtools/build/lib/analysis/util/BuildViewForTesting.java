@@ -256,6 +256,7 @@ public class BuildViewForTesting {
         /* executionSetupCallback= */ null,
         /* buildConfigurationsCreatedCallback= */ null,
         /* buildDriverKeyTestContext= */ null,
+        /* coverageArtifactsKnownCallback= */ null,
         /* additionalConfigurationChangeEvent= */ Optional.empty(),
         /* skycacheCoordinator= */ RemoteAnalysisCacheManager.createDisabled(),
         SkycacheDeps.createDisabled());
