@@ -16,11 +16,7 @@ package com.google.devtools.build.lib.skyframe.serialization.analysis;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.HashMultiset;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Multiset;
-import com.google.common.eventbus.AllowConcurrentEvents;
 import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.InvalidationLookupMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.UploadPhaseTimings;
@@ -40,8 +36,8 @@ import com.google.devtools.build.lib.util.DecimalBucketer;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
@@ -75,11 +71,8 @@ public class RemoteAnalysisCachingEventListener {
     }
   }
 
-  private final Set<SkyKey> serializedKeys = ConcurrentHashMap.newKeySet();
-  private final Set<SkyKey> cacheHits = ConcurrentHashMap.newKeySet();
-  private final Set<SkyKey> cacheMisses = ConcurrentHashMap.newKeySet();
   private final ConcurrentHashMap<Peer, AtomicLong> peers = new ConcurrentHashMap<>();
-  private final Set<SerializationException> serializationExceptions = ConcurrentHashMap.newKeySet();
+  private final AtomicInteger serializationExceptionCount = new AtomicInteger();
   private final ConcurrentHashMap<SkyFunctionName, AtomicLong> hitsBySkyFunctionName =
       new ConcurrentHashMap<>();
   private final ConcurrentHashMap<SkyFunctionName, AtomicLong> missesBySkyFunctionName =
@@ -104,13 +97,6 @@ public class RemoteAnalysisCachingEventListener {
       RemoteAnalysisCacheClient.EMPTY_STATS;
 
   @Subscribe
-  @AllowConcurrentEvents
-  @SuppressWarnings("unused")
-  public void onSerializationComplete(SerializedNodeEvent event) {
-    serializedKeys.add(event.key());
-  }
-
-  @Subscribe
   @SuppressWarnings("unused")
   public void onUploadPhaseTimings(UploadPhaseTimingsEvent event) {
     uploadPhaseTimings.set(event.timings());
@@ -124,28 +110,14 @@ public class RemoteAnalysisCachingEventListener {
     return uploadPhaseTimings.get();
   }
 
-  /** Returns the counts of {@link SkyFunctionName} from serialized nodes of this invocation. */
-  public Multiset<SkyFunctionName> getSkyfunctionCounts() {
-    Multiset<SkyFunctionName> counts = HashMultiset.create();
-    serializedKeys.forEach(key -> counts.add(key.functionName()));
-    return counts;
+  /** Returns the total number of remote analysis cache hits recorded for this invocation. */
+  public long getCacheHitsCount() {
+    return hitsBySkyFunctionName.values().stream().mapToLong(AtomicLong::get).sum();
   }
 
-  /** Returns the count of serialized nodes of this invocation. */
-  public int getSerializedKeysCount() {
-    return serializedKeys.size();
-  }
-
-  public Set<SkyKey> getSerializedKeys() {
-    return ImmutableSet.copyOf(serializedKeys);
-  }
-
-  public Set<SkyKey> getCacheHits() {
-    return ImmutableSet.copyOf(cacheHits);
-  }
-
-  public Set<SkyKey> getCacheMisses() {
-    return ImmutableSet.copyOf(cacheMisses);
+  /** Returns the total number of remote analysis cache misses recorded for this invocation. */
+  public long getCacheMissesCount() {
+    return missesBySkyFunctionName.values().stream().mapToLong(AtomicLong::get).sum();
   }
 
   public void recordPeers(Map<Peer, AtomicLong> newPeers) {
@@ -178,15 +150,7 @@ public class RemoteAnalysisCachingEventListener {
   public void recordRetrievalResult(
       RetrievalResult result, SkyKey key, ImmutableMap<RetrievalPhase, Long> phaseDurationMicros) {
     switch (result) {
-      case RetrievedValue unusedValue -> {
-        if (!cacheHits.add(key)) {
-          return;
-        }
-        hitsBySkyFunctionName
-            .computeIfAbsent(key.functionName(), k -> new AtomicLong())
-            .incrementAndGet();
-        recordLatencies(hitLatenciesBySkyFunctionName, key.functionName(), phaseDurationMicros);
-      }
+      case RetrievedValue unusedValue -> recordCacheHit(key, phaseDurationMicros);
       case NoCachedData(MissReason reason) -> recordCacheMiss(key, reason, phaseDurationMicros);
       case Restart.RESTART -> {}
     }
@@ -238,16 +202,15 @@ public class RemoteAnalysisCachingEventListener {
       SerializationException e,
       SkyKey key,
       ImmutableMap<RetrievalPhase, Long> phaseDurationMicros) {
-    serializationExceptions.add(e);
+    serializationExceptionCount.incrementAndGet();
     recordCacheMiss(key, e.getReason(), phaseDurationMicros);
   }
 
-  @VisibleForTesting
   /**
    * Returns the number of {@link SerializationException}s that were thrown during this invocation.
    */
   public int getSerializationExceptionCounts() {
-    return serializationExceptions.size();
+    return serializationExceptionCount.get();
   }
 
   public void recordSkyValueVersion(FrontierNodeVersion version) {
@@ -266,16 +229,21 @@ public class RemoteAnalysisCachingEventListener {
     return invalidationLookupMetrics.get();
   }
 
-  private void recordCacheMiss(
+  protected void recordCacheHit(
+      SkyKey key, ImmutableMap<RetrievalPhase, Long> phaseDurationMicros) {
+    hitsBySkyFunctionName
+        .computeIfAbsent(key.functionName(), k -> new AtomicLong())
+        .incrementAndGet();
+    recordLatencies(hitLatenciesBySkyFunctionName, key.functionName(), phaseDurationMicros);
+  }
+
+  protected void recordCacheMiss(
       SkyKey key, MissReason reason, ImmutableMap<RetrievalPhase, Long> phaseDurationMicros) {
     if (reason == MissReason.MISS_REASON_NOT_ATTEMPTED) {
       // Not actually a cache miss
       return;
     }
 
-    if (!cacheMisses.add(key)) {
-      return;
-    }
     missesBySkyFunctionName
         .computeIfAbsent(key.functionName(), k -> new AtomicLong())
         .incrementAndGet();

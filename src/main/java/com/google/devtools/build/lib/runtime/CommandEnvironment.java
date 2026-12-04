@@ -64,6 +64,7 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.EnvVar;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.util.TestType;
 import com.google.devtools.build.lib.util.io.CommandExtensionReporter;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
@@ -142,7 +143,7 @@ public class CommandEnvironment {
   private final int attemptNumber;
   private final HttpDownloader httpDownloader;
   private final DelegatingDownloader delegatingDownloader;
-  private final RemoteAnalysisCachingEventListener remoteAnalysisCachingEventListener;
+  private RemoteAnalysisCachingEventListener remoteAnalysisCachingEventListener;
   @Nullable private final ImmutableList<IdleTask.Result> idleTaskResultsFromPreviousIdlePeriod;
   private final ImmutableList.Builder<IdleTask> idleTasks = ImmutableList.builder();
   private final ResourceManager resourceManager;
@@ -198,6 +199,18 @@ public class CommandEnvironment {
    */
   public RemoteAnalysisCachingEventListener getRemoteAnalysisCachingEventListener() {
     return remoteAnalysisCachingEventListener;
+  }
+
+  /**
+   * Overrides the {@link RemoteAnalysisCachingEventListener} for this invocation. Must be called
+   * before remote analysis caching starts (e.g. in {@link BlazeModule#beforeCommand}).
+   */
+  @VisibleForTesting
+  public void overrideSkycacheListenerForTesting(RemoteAnalysisCachingEventListener listener) {
+    checkState(TestType.isInTest());
+    eventBus.unregister(this.remoteAnalysisCachingEventListener);
+    this.remoteAnalysisCachingEventListener = checkNotNull(listener);
+    eventBus.register(this.remoteAnalysisCachingEventListener);
   }
 
   private class BlazeModuleEnvironment implements BlazeModule.ModuleEnvironment {

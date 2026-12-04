@@ -92,6 +92,7 @@ public final class SkyValueRetriever {
     private boolean stateEvicted;
 
     private int restarts;
+    private boolean resultRecorded;
     @Nullable private ByteString invalidationFingerprint;
     private long startTimestampNanos;
     private long lastTransitionTimestampNanos;
@@ -127,6 +128,18 @@ public final class SkyValueRetriever {
 
     public void addRestart() {
       restarts++;
+    }
+
+    /**
+     * Marks that the terminal retrieval result has been recorded for metrics and returns {@code
+     * true} on the first call, or {@code false} if already recorded on an earlier Skyframe restart.
+     */
+    public boolean markResultRecorded() {
+      if (resultRecorded) {
+        return false;
+      }
+      resultRecorded = true;
+      return true;
     }
 
     @Nullable

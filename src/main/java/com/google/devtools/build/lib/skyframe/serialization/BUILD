@@ -370,7 +370,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe:__pkg__",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__subpackages__",
         "//src/test/java/com/google/devtools/build/lib/metrics:__pkg__",
-        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization:__pkg__",
+        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization:__subpackages__",
     ],
     deps = [
         ":depend_on_future_shim",

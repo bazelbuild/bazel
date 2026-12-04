@@ -93,13 +93,16 @@ public final class SkyValueRetrieverUtils {
           retriever.tryRetrieve(env, new DefaultDependOnFutureShim(env), client, key, state);
       retrievalResult =
           maybeUnwrapVersionedSkyValue(key, retrievalResult, env, analysisCachingDeps);
-      if (retrievalResult instanceof RetrievedValue || retrievalResult instanceof NoCachedData) {
+      if ((retrievalResult instanceof RetrievedValue || retrievalResult instanceof NoCachedData)
+          && state.markResultRecorded()) {
         analysisCachingDeps.recordRetrievalResult(
             retrievalResult, key, state.getPhaseDurationMicros());
       }
     } catch (SerializationException e) {
       // Don't crash the build if deserialization failed. Gracefully fallback to local evaluation.
-      analysisCachingDeps.recordSerializationException(e, key, state.getPhaseDurationMicros());
+      if (state.markResultRecorded()) {
+        analysisCachingDeps.recordSerializationException(e, key, state.getPhaseDurationMicros());
+      }
       retrievalResult = new NoCachedData(e.getReason());
     } finally {
       if (retrievalResult == Restart.RESTART) {

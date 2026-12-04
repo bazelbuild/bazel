@@ -411,8 +411,8 @@ class MetricsCollector {
     RemoteAnalysisCachingEventListener listener = env.getRemoteAnalysisCachingEventListener();
     RemoteAnalysisCacheStatistics.Builder result =
         RemoteAnalysisCacheStatistics.newBuilder()
-            .setCacheHits(listener.getCacheHits().size())
-            .setCacheMisses(listener.getCacheMisses().size());
+            .setCacheHits(listener.getCacheHitsCount())
+            .setCacheMisses(listener.getCacheMissesCount());
 
     for (var entry : listener.getMissesByReason().entrySet()) {
       result.addCacheMissesByReason(
