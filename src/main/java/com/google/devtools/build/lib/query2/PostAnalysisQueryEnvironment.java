@@ -749,7 +749,12 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
       } else if (settings.contains(Setting.INCLUDE_ASPECTS)
           && key.functionName().equals(SkyFunctions.ASPECT)) {
         Preconditions.checkState(!settings.contains(Setting.EXPLICIT_ASPECTS));
-        if (resolvedAspectClasses.contains(((AspectKey) key).getAspectClass())) {
+        // Every aspect attached to one of the parent's own deps is examined: besides the deps its
+        // class declares, each instance depends on the select() conditions of the target it is
+        // attached to, so examining only the first would make the result depend on dep order.
+        // Aspects reached by recursion (parent == null), such as those propagated further down,
+        // are deduplicated by class, which keeps the traversal bounded.
+        if (parent == null && resolvedAspectClasses.contains(((AspectKey) key).getAspectClass())) {
           continue;
         }
         // When an aspect is attached to an alias configured target, it bypasses standard dependency
@@ -761,10 +766,11 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
         if (!isAliasConfiguredTarget(((AspectKey) key).getBaseConfiguredTargetKey())) {
           // Make sure we don't examine aspects of this type again. This saves us from unnecessarily
           // traversing a target's transitive deps because it propagates an aspect down those deps.
-          // The deps added by the aspect are a function of the aspect's class, not the target it's
-          // attached to. And they can't be configured because aspects have no UI for overriding
-          // attribute defaults. So it's sufficient to examine only a single instance of a given
-          // aspect class. This has real memory and performance consequences: see b/163052263.
+          // The deps declared by the aspect's class are the same for every instance: they can't be
+          // configured because aspects have no UI for overriding attribute defaults. A propagated
+          // instance's select() conditions are deps of its base target, which reports them. So
+          // it's sufficient to examine a single propagated instance of a given aspect class. This
+          // has real memory and performance consequences: see b/163052263.
           // Note the aspect could attach *another* aspect type to its deps. That will still get
           // examined through the recursive call.
           resolvedAspectClasses.add(((AspectKey) key).getAspectClass());

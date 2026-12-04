@@ -851,6 +851,89 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
   }
 
   @Test
+  public void testAspectSelectConditionsDoNotDependOnDepOrder() throws Exception {
+    writeFile(
+        "cond/defs.bzl",
+        """
+        def _walk_impl(target, ctx):
+            return []
+
+        walk = aspect(implementation = _walk_impl, attr_aspects = ["deps"])
+
+        def _lib_impl(ctx):
+            return []
+
+        lib = rule(implementation = _lib_impl, attrs = {"deps": attr.label_list()})
+
+        def _top_impl(ctx):
+            return []
+
+        top = rule(
+            implementation = _top_impl,
+            attrs = {"deps": attr.label_list(aspects = [walk])},
+        )
+        """);
+    writeFile(
+        "cond/BUILD",
+        """
+        load(":defs.bzl", "lib", "top")
+
+        config_setting(
+            name = "a",
+            define_values = {"x": "a"},
+        )
+
+        config_setting(
+            name = "b",
+            define_values = {"x": "b"},
+        )
+
+        lib(
+            name = "uses_a",
+            deps = select({
+                ":a": [],
+                "//conditions:default": [],
+            }),
+        )
+
+        lib(
+            name = "uses_b",
+            deps = select({
+                ":b": [],
+                "//conditions:default": [],
+            }),
+        )
+
+        top(
+            name = "ab",
+            deps = [
+                ":uses_a",
+                ":uses_b",
+            ],
+        )
+
+        top(
+            name = "ba",
+            deps = [
+                ":uses_b",
+                ":uses_a",
+            ],
+        )
+        """);
+
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS);
+    for (String top : ImmutableList.of("ab", "ba")) {
+      var result =
+          eval("filter('^//cond:', deps(//cond:" + top + ", 1))").stream()
+              .map(cf -> cf.getDescription(LabelPrinter.legacy()))
+              .collect(ImmutableList.toImmutableList());
+      assertThat(result)
+          .containsExactly(
+              "//cond:" + top, "//cond:uses_a", "//cond:uses_b", "//cond:a", "//cond:b");
+    }
+  }
+
+  @Test
   public void testToolchainPropagatingAspectDepsAppearInCqueryDeps() throws Exception {
     writeFile(
         "donut_toolchains/test_toolchain.bzl",
