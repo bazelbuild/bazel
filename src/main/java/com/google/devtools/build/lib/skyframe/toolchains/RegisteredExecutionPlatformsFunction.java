@@ -236,7 +236,9 @@ public class RegisteredExecutionPlatformsFunction implements SkyFunction {
         platformKey =
             ConfiguredTargetKey.builder()
                 .setLabel(platformLabel)
-                .setConfigurationKey(BuildConfigurationKey.create(CommonOptions.EMPTY_OPTIONS))
+                .setConfigurationKey(
+                    BuildConfigurationKey.create(
+                        CommonOptions.noConfigOptions(configuration.getOptions())))
                 .build();
 
         // Keep the first registration when aliases (or label_flag/label_setting targets) resolve
