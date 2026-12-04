@@ -1275,6 +1275,42 @@ binary = rule(
   }
 
   @Test
+  public void testChainedMaterializerReturningRegularRuleFailsBeforeLaterOnes() throws Exception {
+    writeChainRules(
+        """
+        def _first(ctx):
+          return _lazy_of(ctx.attr.deps)
+
+        def _second(ctx):
+          print("SECOND HOP RAN")
+          return _lazy_of(ctx.attr._first)
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_first": attr.label_list(materializer = _first, for_dependency_resolution = True),
+              "_second": attr.label_list(materializer = _second),
+          })
+        """);
+    scratch.overwriteFile(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "binary", "component")
+        component(name = "a", lazy = [":regular"])
+        filegroup(name = "regular")
+        binary(name = "bin", deps = [":a"])
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent(
+        "marked as available in materializers but prerequisite filegroup rule '//dormant:regular'"
+            + " isn't");
+    assertDoesNotContainEvent("SECOND HOP RAN");
+  }
+
+  @Test
   public void testLabelInMaterializer() throws Exception {
     scratch.file(
         "dormant/dormant.bzl",
