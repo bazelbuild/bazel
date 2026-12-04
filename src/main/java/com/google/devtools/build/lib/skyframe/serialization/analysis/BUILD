@@ -21,7 +21,6 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
-        ":client_id",
         ":remote_analysis_cache_client",
         ":remote_analysis_caching_services_supplier",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
@@ -620,7 +619,6 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
-        ":client_id",
         ":event_listener",
         ":lookup_result",
         ":remote_analysis_cache_client",
@@ -635,14 +633,12 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/skyframe/config",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:frontier_node_version",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
         "//third_party/java/guava:math",
-        "//third_party/java/jsr305_annotations",
         "//third_party/java/protobuf:protobuf_lite",
     ],
 )
@@ -763,6 +759,7 @@ java_library(
         ":remote_analysis_cache_client",
         ":remote_analysis_cache_manager",
         ":remote_analysis_cache_mode",
+        ":remote_analysis_caching_server_state",
         ":remote_analysis_caching_services_supplier",
         ":skycache_deps",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",

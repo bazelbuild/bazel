@@ -163,9 +163,6 @@ public final class RemoteAnalysisCacheFactory {
             nullToEmpty(options.getAnalysisCacheKeyDistinguisherForTesting()),
             env.getUseFakeStampData(),
             workspaceInfoFromDiff.getSnapshot());
-    env.getRemoteAnalysisCachingEventListener().setClientId(clientId);
-    env.getRemoteAnalysisCachingEventListener()
-        .setUntrimmedConfigurationChecksum(untrimmedConfigurationChecksum);
     logger.atInfo().log(
         "Remote analysis caching SkyValue version: %s (actual evaluating version: %s)",
         frontierNodeVersion, workspaceInfoFromDiff.getEvaluatingVersion());
@@ -227,12 +224,14 @@ public final class RemoteAnalysisCacheFactory {
             env.getVersionGetter(),
             commandExecutor);
 
+    var currentInvocationState =
+        new RemoteAnalysisCachingServerState(
+            frontierNodeVersion, clientId, untrimmedConfigurationChecksum);
+
     ListenableFuture<AnalysisCacheInvalidator> analysisCacheInvalidator =
         createAnalysisCacheInvalidator(
             env.getReporter(),
-            clientId,
-            frontierNodeVersion,
-            untrimmedConfigurationChecksum,
+            currentInvocationState,
             objectCodecs,
             deps.getFingerprintValueServiceFuture(),
             servicesSupplier.getAnalysisCacheClient(),
@@ -249,7 +248,8 @@ public final class RemoteAnalysisCacheFactory {
             topLevelTargets,
             options.getSkycacheMinimizeMemory(),
             env.getOptions().getOptions(KeepGoingOption.class).getKeepGoing(),
-            platformConfigurationProvider);
+            platformConfigurationProvider,
+            currentInvocationState);
 
     // Bail out if needed
 
@@ -359,9 +359,7 @@ public final class RemoteAnalysisCacheFactory {
   @Nullable // In case we don't expect a connection to the analysis cache server
   private static ListenableFuture<AnalysisCacheInvalidator> createAnalysisCacheInvalidator(
       ExtendedEventHandler eventHandler,
-      ClientId clientId,
-      FrontierNodeVersion frontierNodeVersion,
-      String untrimmedConfigurationChecksum,
+      RemoteAnalysisCachingServerState currentInvocationState,
       ListenableFuture<? extends ObjectCodecs> objectCodecs,
       ListenableFuture<? extends FingerprintValueService> fingerprintValueService,
       ListenableFuture<? extends RemoteAnalysisCacheClient> analysisCacheClient,
@@ -377,9 +375,7 @@ public final class RemoteAnalysisCacheFactory {
                 getDone(analysisCacheClient),
                 getDone(objectCodecs),
                 getDone(fingerprintValueService),
-                frontierNodeVersion,
-                clientId,
-                untrimmedConfigurationChecksum,
+                currentInvocationState,
                 eventHandler,
                 eventListener,
                 commandExecutor),

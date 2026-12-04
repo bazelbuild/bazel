@@ -39,6 +39,9 @@ public interface SkycacheCoordinator {
       RemoteAnalysisCachingServerState remoteAnalysisCachingState)
       throws InterruptedException;
 
+  /** Returns the caching state snapshot for this invocation. */
+  RemoteAnalysisCachingServerState currentInvocationState();
+
   default boolean bailedOut() {
     return false;
   }

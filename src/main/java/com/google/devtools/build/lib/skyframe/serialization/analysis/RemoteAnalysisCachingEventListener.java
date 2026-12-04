@@ -103,10 +103,6 @@ public class RemoteAnalysisCachingEventListener {
   private RemoteAnalysisCacheClient.Stats remoteAnalysisCacheStats =
       RemoteAnalysisCacheClient.EMPTY_STATS;
 
-  @Nullable private ClientId clientId;
-
-  @Nullable private String untrimmedConfigurationChecksum;
-
   @Subscribe
   @AllowConcurrentEvents
   @SuppressWarnings("unused")
@@ -260,23 +256,6 @@ public class RemoteAnalysisCachingEventListener {
 
   public FrontierNodeVersion getSkyValueVersion() {
     return skyValueVersion.get();
-  }
-
-  public void setClientId(ClientId clientId) {
-    this.clientId = clientId;
-  }
-
-  public ClientId getClientId() {
-    return clientId;
-  }
-
-  public void setUntrimmedConfigurationChecksum(@Nullable String untrimmedConfigurationChecksum) {
-    this.untrimmedConfigurationChecksum = untrimmedConfigurationChecksum;
-  }
-
-  @Nullable
-  public String getUntrimmedConfigurationChecksum() {
-    return untrimmedConfigurationChecksum;
   }
 
   public void setInvalidationLookupMetrics(InvalidationLookupMetrics invalidationLookupMetrics) {
