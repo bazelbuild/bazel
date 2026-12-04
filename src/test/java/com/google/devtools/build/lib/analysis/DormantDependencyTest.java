@@ -1014,6 +1014,303 @@ binary = rule(
   }
 
   @Test
+  public void testMaterializerReadsTargetsOfEarlierMaterializer() throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        LazyInfo = provider(fields = ["lazy"])
+
+        def _component_impl(ctx):
+          return [LazyInfo(lazy = depset(ctx.attr.lazy))]
+
+        component = rule(
+          implementation = _component_impl,
+          attrs = {"lazy": attr.dormant_label_list()},
+          dependency_resolution_rule = True,
+        )
+
+        def _first_hop(ctx):
+          return depset(transitive = [d[LazyInfo].lazy for d in ctx.attr.deps]).to_list()
+
+        def _second_hop(ctx):
+          return depset(transitive = [d[LazyInfo].lazy for d in ctx.attr._first]).to_list()
+
+        def _binary_impl(ctx):
+          return [DefaultInfo(files = depset(ctx.files._second))]
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_first": attr.label_list(
+                  materializer = _first_hop,
+                  for_dependency_resolution = True,
+              ),
+              "_second": attr.label_list(materializer = _second_hop),
+          })
+        """);
+
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "binary", "component")
+        component(name = "a", lazy = [":b"])
+        component(name = "b", lazy = [":c"])
+        filegroup(name = "c", srcs = ["c.txt"])
+        binary(name = "bin", deps = [":a"])
+        """);
+
+    update("//dormant:bin");
+    ConfiguredTarget target = getConfiguredTarget("//dormant:bin");
+    NestedSet<Artifact> filesToBuild = target.getProvider(FileProvider.class).getFilesToBuild();
+    assertThat(ActionsTestUtil.baseArtifactNames(filesToBuild)).containsExactly("c.txt");
+  }
+
+  @Test
+  public void testChainedMaterializersRunInDeclarationOrder() throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        LazyInfo = provider(fields = ["lazy"])
+
+        def _component_impl(ctx):
+          return [LazyInfo(lazy = depset(ctx.attr.lazy))]
+
+        component = rule(
+          implementation = _component_impl,
+          attrs = {"lazy": attr.dormant_label_list()},
+          dependency_resolution_rule = True,
+        )
+
+        def _lazy_of(targets):
+          return depset(transitive = [t[LazyInfo].lazy for t in targets]).to_list()
+
+        def _hop_z(ctx):
+          return _lazy_of(ctx.attr.deps)
+
+        def _hop_a(ctx):
+          return _lazy_of(ctx.attr._hop_z)
+
+        def _last(ctx):
+          return _lazy_of(ctx.attr._hop_a)
+
+        def _binary_impl(ctx):
+          return [DefaultInfo(files = depset(ctx.files._last))]
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_hop_z": attr.label_list(materializer = _hop_z, for_dependency_resolution = True),
+              "_hop_a": attr.label_list(materializer = _hop_a, for_dependency_resolution = True),
+              "_last": attr.label_list(materializer = _last),
+          })
+        """);
+
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "binary", "component")
+        component(name = "a", lazy = [":b"])
+        component(name = "b", lazy = [":c"])
+        component(name = "c", lazy = [":d"])
+        filegroup(name = "d", srcs = ["d.txt"])
+        binary(name = "bin", deps = [":a"])
+        """);
+
+    update("//dormant:bin");
+    ConfiguredTarget target = getConfiguredTarget("//dormant:bin");
+    NestedSet<Artifact> filesToBuild = target.getProvider(FileProvider.class).getFilesToBuild();
+    assertThat(ActionsTestUtil.baseArtifactNames(filesToBuild)).containsExactly("d.txt");
+  }
+
+  private void writeChainRules(String hops) throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        LazyInfo = provider(fields = ["lazy"])
+
+        def _component_impl(ctx):
+          return [LazyInfo(lazy = depset(ctx.attr.lazy))]
+
+        component = rule(
+          implementation = _component_impl,
+          attrs = {"lazy": attr.dormant_label_list()},
+          dependency_resolution_rule = True,
+        )
+
+        def _lazy_of(targets):
+          return depset(transitive = [t[LazyInfo].lazy for t in targets]).to_list()
+
+        def _binary_impl(ctx):
+          return [DefaultInfo()]
+        """
+            + hops);
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "binary", "component")
+        component(name = "a", lazy = [":b"])
+        component(name = "b")
+        binary(name = "bin", deps = [":a"])
+        """);
+  }
+
+  @Test
+  public void testChainedMaterializerCannotReadLaterOne() throws Exception {
+    writeChainRules(
+        """
+        def _early(ctx):
+          return _lazy_of(ctx.attr._late)
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_early": attr.label_list(materializer = _early, for_dependency_resolution = True),
+              "_late": attr.label_list(materializer = _early, for_dependency_resolution = True),
+          })
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent("attribute '_late' not available in materializer");
+  }
+
+  @Test
+  public void testChainedMaterializerCannotReadItself() throws Exception {
+    writeChainRules(
+        """
+        def _self(ctx):
+          return _lazy_of(ctx.attr._self)
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_self": attr.label_list(materializer = _self, for_dependency_resolution = True),
+          })
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent("attribute '_self' not available in materializer");
+  }
+
+  @Test
+  public void testChainedMaterializerSeesEarlierEmptyOne() throws Exception {
+    writeChainRules(
+        """
+        def _empty(ctx):
+          return []
+
+        def _reads_empty(ctx):
+          print("EARLIER HOP " + str(ctx.attr._empty))
+          return _lazy_of(ctx.attr._empty)
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_empty": attr.label_list(materializer = _empty, for_dependency_resolution = True),
+              "_next": attr.label_list(
+                  materializer = _reads_empty,
+                  for_dependency_resolution = True,
+              ),
+          })
+        """);
+
+    update("//dormant:bin");
+    assertContainsEvent("EARLIER HOP []");
+  }
+
+  @Test
+  public void testChainedMaterializerErrorStopsLaterMaterializers() throws Exception {
+    writeChainRules(
+        """
+        def _first(ctx):
+          fail("FIRST HOP FAILED")
+
+        def _second(ctx):
+          fail("SECOND HOP RAN")
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_first": attr.label_list(materializer = _first, for_dependency_resolution = True),
+              "_second": attr.label_list(materializer = _second),
+          })
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent("FIRST HOP FAILED");
+    assertDoesNotContainEvent("SECOND HOP RAN");
+  }
+
+  @Test
+  public void testChainedMaterializerOnSingleLabel() throws Exception {
+    writeChainRules(
+        """
+        def _first(ctx):
+          lazy = _lazy_of(ctx.attr.deps)
+          return lazy[0] if lazy else None
+
+        def _second(ctx):
+          print("SINGLE HOP " + str(ctx.attr._first.label))
+          return []
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_first": attr.label(materializer = _first, for_dependency_resolution = True),
+              "_second": attr.label_list(materializer = _second),
+          })
+        """);
+
+    update("//dormant:bin");
+    assertContainsEvent("SINGLE HOP @@//dormant:b");
+  }
+
+  @Test
+  public void testChainedMaterializerReturningRegularRuleFailsBeforeLaterOnes() throws Exception {
+    writeChainRules(
+        """
+        def _first(ctx):
+          return _lazy_of(ctx.attr.deps)
+
+        def _second(ctx):
+          print("SECOND HOP RAN")
+          return _lazy_of(ctx.attr._first)
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_first": attr.label_list(materializer = _first, for_dependency_resolution = True),
+              "_second": attr.label_list(materializer = _second),
+          })
+        """);
+    scratch.overwriteFile(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "binary", "component")
+        component(name = "a", lazy = [":regular"])
+        filegroup(name = "regular")
+        binary(name = "bin", deps = [":a"])
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent(
+        "marked as available in materializers but prerequisite filegroup rule '//dormant:regular'"
+            + " isn't");
+    assertDoesNotContainEvent("SECOND HOP RAN");
+  }
+
+  @Test
   public void testLabelInMaterializer() throws Exception {
     scratch.file(
         "dormant/dormant.bzl",

@@ -23,8 +23,12 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableMultimap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
+import com.google.devtools.build.lib.analysis.AliasProvider;
+import com.google.devtools.build.lib.analysis.AliasProvider.TargetMode;
 import com.google.devtools.build.lib.analysis.DependencyKind;
+import com.google.devtools.build.lib.analysis.PackageSpecificationProvider;
 import com.google.devtools.build.lib.analysis.config.DependencyEvaluationException;
 import com.google.devtools.build.lib.analysis.config.transitions.ConfigurationTransition;
 import com.google.devtools.build.lib.analysis.config.transitions.TransitionCollector;
@@ -100,6 +104,12 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
    */
   private final ConfiguredTargetAndData[][] results;
 
+  /**
+   * The attributes that are both for dependency resolution and materializing, in the order their
+   * passes run, which is the order of {@link #dependencyLabels}: declaration order.
+   */
+  private ImmutableList<DependencyKind> chainedKinds = ImmutableList.of();
+
   private OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> materializerTargets;
 
   // The results of querying for just the target objects of targets in aspect_hints. May be null
@@ -133,13 +143,30 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
     return dependencyKind.getAttribute().isForDependencyResolution();
   }
 
+  /**
+   * Returns the dependencies the materializer of {@code kind} can read.
+   *
+   * <p>The materializing attributes for dependency resolution whose passes have not run yet, the
+   * attribute of {@code kind} included, are left out: reading them fails instead of returning an
+   * empty value.
+   */
   private ImmutableMap<String, Object> computePrerequisitesForMaterializer(
-      Rule rule, ImmutableSortedKeyListMultimap<String, ConfiguredTargetAndData> dependencyMap) {
+      Rule rule,
+      DependencyKind kind,
+      ImmutableSortedKeyListMultimap<String, ConfiguredTargetAndData> dependencyMap) {
     Map<String, Object> result = new TreeMap<>();
+    int position = chainedKinds.indexOf(kind);
+    ImmutableSet<String> notEvaluatedYet =
+        position < 0
+            ? ImmutableSet.of()
+            : chainedKinds.subList(position, chainedKinds.size()).stream()
+                .map(pending -> pending.getAttribute().getName())
+                .collect(ImmutableSet.toImmutableSet());
 
     for (Attribute attribute : rule.getAttributes()) {
       if (attribute.getType().getLabelClass() != LabelClass.DEPENDENCY
-          || !attribute.isForDependencyResolution()) {
+          || !attribute.isForDependencyResolution()
+          || notEvaluatedYet.contains(attribute.getName())) {
         continue;
       }
 
@@ -196,7 +223,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
     // available to it...
     ImmutableSortedKeyListMultimap<String, ConfiguredTargetAndData> attrs = createMaterializerMap();
     ImmutableMap<String, Object> prerequisitesForMaterializer =
-        computePrerequisitesForMaterializer(parameters.associatedRule(), attrs);
+        computePrerequisitesForMaterializer(parameters.associatedRule(), kind, attrs);
 
     // ...then invoke the function,
     MaterializingDefault<?, ?> materializingDefault = kind.getAttribute().getMaterializer();
@@ -326,15 +353,140 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
     }
   }
 
-  private StateMachine attributeResolutionStep(
-      Tasks tasks, boolean forMaterializers, StateMachine next) throws InterruptedException {
+  /**
+   * Which attributes a pass of {@link #attributeResolutionStep} resolves.
+   *
+   * <p>Attributes for dependency resolution are resolved first, without their materializers. Then
+   * each attribute that is both for dependency resolution and materializing is resolved in a pass
+   * of its own, in declaration order, so its materializer sees every attribute resolved before it,
+   * including the targets earlier materializers returned. The remaining attributes come last.
+   */
+  private sealed interface Pass {
+    boolean includes(DependencyKind kind);
 
+    boolean evaluatesMaterializers();
+  }
+
+  private record DependencyResolutionPass() implements Pass {
+    @Override
+    public boolean includes(DependencyKind kind) {
+      return isForDependencyResolution(kind) && !isMaterializing(kind);
+    }
+
+    @Override
+    public boolean evaluatesMaterializers() {
+      return false;
+    }
+  }
+
+  private record ChainedMaterializerPass(DependencyKind kind) implements Pass {
+    @Override
+    public boolean includes(DependencyKind other) {
+      return kind.equals(other);
+    }
+
+    @Override
+    public boolean evaluatesMaterializers() {
+      return true;
+    }
+  }
+
+  private record RemainingPass() implements Pass {
+    @Override
+    public boolean includes(DependencyKind kind) {
+      return !isForDependencyResolution(kind);
+    }
+
+    @Override
+    public boolean evaluatesMaterializers() {
+      return true;
+    }
+  }
+
+  private static final Pass DEPENDENCY_RESOLUTION_PASS = new DependencyResolutionPass();
+  private static final Pass REMAINING_PASS = new RemainingPass();
+
+  private static boolean isMaterializing(DependencyKind kind) {
+    return kind.getAttribute() != null && kind.getAttribute().isMaterializing();
+  }
+
+  private ImmutableList<DependencyKind> chainedMaterializerKinds() {
+    ImmutableList.Builder<DependencyKind> kinds = null;
+    for (DependencyKind kind : dependencyLabels.keySet()) {
+      if (isForDependencyResolution(kind) && isMaterializing(kind)) {
+        if (kinds == null) {
+          kinds = ImmutableList.builder();
+        }
+        kinds.add(kind);
+      }
+    }
+    return kinds == null ? ImmutableList.of() : kinds.build();
+  }
+
+  private StateMachine remainingStep(Tasks tasks) throws InterruptedException {
+    return attributeResolutionStep(tasks, REMAINING_PASS, this::evaluateAspectHintsTargets);
+  }
+
+  /**
+   * Resolves the chained materializing attribute at {@code position} of {@link #chainedKinds}, then
+   * the next one, then the remaining attributes. Stops at the first error, since the later
+   * materializers would read incomplete attributes.
+   */
+  private StateMachine chainedMaterializerStep(Tasks tasks, int position)
+      throws InterruptedException {
+    if (position > 0) {
+      checkMaterializedForDependencyResolution(chainedKinds.get(position - 1));
+    }
+    if (lastError != null || parameters.transitiveState().hasRootCause()) {
+      return DONE;
+    }
+    if (position == chainedKinds.size()) {
+      return remainingStep(tasks);
+    }
+    return attributeResolutionStep(
+        tasks,
+        new ChainedMaterializerPass(chainedKinds.get(position)),
+        nextTasks -> chainedMaterializerStep(nextTasks, position + 1));
+  }
+
+  /**
+   * Fails if the materializer of {@code kind} returned a target that is not for dependency
+   * resolution, before later materializers read it. {@code RuleContext} checks the same, but only
+   * after every materializer ran, so a later one would fail first with a less helpful error.
+   */
+  @SuppressWarnings("MultimapKeys")
+  private void checkMaterializedForDependencyResolution(DependencyKind kind) {
+    int index = 0;
+    for (DependencyKind other : dependencyLabels.keys()) {
+      ConfiguredTargetAndData[] deps = results[index++];
+      if (!other.equals(kind) || deps == null) {
+        continue;
+      }
+      for (ConfiguredTargetAndData dep : deps) {
+        if (!dep.isForDependencyResolution()
+            && dep.getConfiguredTarget().get(PackageSpecificationProvider.PROVIDER) == null) {
+          String message =
+              String.format(
+                  "attribute marked as available in materializers but prerequisite %s isn't",
+                  AliasProvider.describeTargetWithAliases(dep, TargetMode.WITH_KIND));
+          parameters.eventHandler().handle(Event.error(parameters.location(), message));
+          acceptDependencyError(
+              DependencyError.of(
+                  MaterializerException.materializerAttributeException(
+                      kind.getAttribute(), parameters.label(), message, null)));
+          return;
+        }
+      }
+    }
+  }
+
+  private StateMachine attributeResolutionStep(Tasks tasks, Pass pass, StateMachine next)
+      throws InterruptedException {
     int index = 0;
     for (Map.Entry<DependencyKind, Collection<Label>> entry : dependencyLabels.asMap().entrySet()) {
 
       var kind = entry.getKey();
-      boolean forDependencyResolution = isForDependencyResolution(kind);
-      boolean skip = forMaterializers != forDependencyResolution;
+      boolean skip = !pass.includes(kind);
 
       boolean isAspectHintsAttr =
           kind.getAttribute() != null
@@ -344,7 +496,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
 
       // Only call materializer when materialization results are ready
       ImmutableList<Label> materializationResults =
-          forMaterializers ? null : getMaterializationResultMaybe(kind);
+          skip || !pass.evaluatesMaterializers() ? null : getMaterializationResultMaybe(kind);
 
       // The list of aspects is evaluated here to be done once per attribute, rather than once per
       // dependency.
@@ -428,11 +580,14 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
           DependencyError.of(new DependencyEvaluationException(e, parameters.location())));
       return DONE;
     }
-    return attributeResolutionStep(tasks, true, this::evaluateMaterializersIfNeeded);
-  }
-
-  private StateMachine evaluateMaterializersIfNeeded(Tasks tasks) throws InterruptedException {
-    return attributeResolutionStep(tasks, false, this::evaluateAspectHintsTargets);
+    chainedKinds = chainedMaterializerKinds();
+    if (chainedKinds.isEmpty()) {
+      return attributeResolutionStep(tasks, DEPENDENCY_RESOLUTION_PASS, this::remainingStep);
+    }
+    return attributeResolutionStep(
+        tasks,
+        DEPENDENCY_RESOLUTION_PASS,
+        nextTasks -> chainedMaterializerStep(nextTasks, 0));
   }
 
   /** Computes the aspects' propagation attribute names and toolchain types. */
