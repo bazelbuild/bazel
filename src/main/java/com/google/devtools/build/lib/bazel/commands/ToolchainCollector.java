@@ -208,6 +208,10 @@ final class ToolchainCollector extends RegistrationCollector {
       pkg = ((PackageValue) result.get(packageId)).getPackage();
       packages.put(packageId, pkg);
     }
+    if (pkg.containsErrors()) {
+      throw new ResolutionException(
+          String.format("package %s contains errors", packageId.getUnambiguousCanonicalForm()));
+    }
     try {
       return pkg.getTarget(label.getName());
     } catch (NoSuchTargetException e) {

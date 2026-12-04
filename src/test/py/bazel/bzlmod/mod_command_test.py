@@ -2067,8 +2067,19 @@ class ModCommandTest(test_base.TestBase):
     self.setUpRegistrations(
         extra_foo_registrations=[
             'register_toolchains("//:missing", "//configurable:all",'
-            ' "//broken:all")'
+            ' "//broken:all", "//broken_type_user:all")'
         ]
+    )
+    self.ScratchFile('foo/broken_type/BUILD', ['alias(name = "type")'])
+    self.ScratchFile(
+        'foo/broken_type_user/BUILD',
+        [
+            'toolchain(',
+            '  name = "broken_type_user",',
+            '  toolchain_type = "//broken_type:type",',
+            '  toolchain = "//:impl",',
+            ')',
+        ],
     )
     self.ScratchFile(
         'foo/broken/BUILD',
@@ -2087,7 +2098,7 @@ class ModCommandTest(test_base.TestBase):
     )
     self.AssertNotExitCode(exit_code, 0, stderr)
     self.assertIn(
-        'ERROR: Results are incomplete as 3 registered patterns or targets'
+        'ERROR: Results are incomplete as 4 registered patterns or targets'
         " couldn't be analyzed.",
         stderr,
     )
@@ -2116,6 +2127,16 @@ class ModCommandTest(test_base.TestBase):
             'error': 'target pattern matched a package containing errors',
         },
         registrations[5],
+    )
+    self.assertEqual(
+        {
+            'pattern': '//broken_type_user:all',
+            'targets': [{
+                'label': '@@foo+//broken_type_user:broken_type_user',
+                'error': 'package @@foo+//broken_type contains errors',
+            }],
+        },
+        registrations[6],
     )
 
   def testShowExecutionPlatforms(self):
