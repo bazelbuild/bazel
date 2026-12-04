@@ -66,11 +66,13 @@ The available subcommands and their respective required arguments are:
     pattern expands to, their toolchain types and the modules that own these
     types. A module owns the types in its own repo and in the repos generated
     by the module extensions it defines. Use `--output=json` to get one JSON
-    object per module.
+    object per module in [NDJSON](https://github.com/ndjson/ndjson-spec)
+    format.
 
 *   `show_execution_platforms [<arg>...]`: Displays the execution platforms
     that the specified modules register, or those of all modules that register
-    any.
+    any. Use `--output=json` to get one JSON object per module in NDJSON
+    format.
 
 `<arg>` refers to one or more modules or repos. It can be one of:
 
