@@ -79,10 +79,20 @@ rustc_rlocation="$(rlocation "${RUST_SYSROOT_SHORT#../}/bin/rustc${EXE_EXT}")" |
 if [[ -z "${rustc_rlocation}" ]]; then
   log_fatal "failed to find rustc in ${RUST_SYSROOT_SHORT}"
 fi
+if [[ -z "${CARGO_RLOCATIONPATH:-}" ]]; then
+  log_fatal "CARGO_RLOCATIONPATH is not set"
+fi
+cargo_rlocation="$(rlocation "${CARGO_RLOCATIONPATH}")" || \
+  log_fatal "failed to find cargo at ${CARGO_RLOCATIONPATH}"
+if [[ -z "${cargo_rlocation}" ]]; then
+  log_fatal "failed to find cargo at ${CARGO_RLOCATIONPATH}"
+fi
 if is_windows; then
   export RUSTC="$(cygpath -m "${rustc_rlocation}")"
+  export CARGO="$(cygpath -m "${cargo_rlocation}")"
 else
   export RUSTC="${rustc_rlocation}"
+  export CARGO="${cargo_rlocation}"
 fi
 
 function test_bootstrap() {
