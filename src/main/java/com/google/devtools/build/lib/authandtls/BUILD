@@ -21,6 +21,7 @@ java_library(
             "CallCredentialsProvider.java",
             "GoogleAuthCallCredentialsProvider.java",
             "GoogleAuthUtils.java",
+            "LockFreeGoogleAuthCallCredentials.java",
         ],
     ),
     deps = [
@@ -40,6 +41,7 @@ java_library(
         "CallCredentialsProvider.java",
         "GoogleAuthCallCredentialsProvider.java",
         "GoogleAuthUtils.java",
+        "LockFreeGoogleAuthCallCredentials.java",
     ],
     deps = [
         ":authandtls",
@@ -51,7 +53,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//third_party/java/auth_kit",
         "//third_party/java/caffeine",
-        "//third_party/java/grpc:auth",
         "//third_party/java/grpc:core",
         "//third_party/java/grpc:netty",
         "//third_party/java/guava:annotations",

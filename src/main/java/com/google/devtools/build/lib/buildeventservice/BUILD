@@ -140,7 +140,6 @@ java_library(
         "//src/main/java/com/google/devtools/common/options",
         "//third_party/google/protobuf:any_java_proto",
         "//third_party/java/auth_kit:credentials",
-        "//third_party/java/grpc:auth",
         "//third_party/java/grpc:core",
         "//third_party/java/grpc:stub",
         "//third_party/java/guava:annotations",

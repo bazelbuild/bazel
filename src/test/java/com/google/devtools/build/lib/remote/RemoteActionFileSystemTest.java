@@ -1296,6 +1296,32 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     return builder.build();
   }
 
+  @Test
+  public void permissionsAndChmod_remoteOnlyFile_skipsLocalFsWithoutThrowing() throws Exception {
+    ActionInputMap inputs = new ActionInputMap(0);
+    Artifact remoteArtifact = createRemoteArtifact("remote-only.txt", "content", inputs);
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    PathFragment path = remoteArtifact.getPath().asFragment();
+
+    reset(fs);
+
+    actionFs.chmod(path, 0555);
+    actionFs.setReadable(path, false);
+    actionFs.setWritable(path, false);
+    actionFs.setExecutable(path, false);
+    assertThat(actionFs.isReadable(path)).isTrue();
+    assertThat(actionFs.isWritable(path)).isTrue();
+    assertThat(actionFs.isExecutable(path)).isTrue();
+
+    verify(fs, never()).chmod(eq(path), eq(0555));
+    verify(fs, never()).setReadable(eq(path), eq(false));
+    verify(fs, never()).setWritable(eq(path), eq(false));
+    verify(fs, never()).setExecutable(eq(path), eq(false));
+    verify(fs, never()).isReadable(eq(path));
+    verify(fs, never()).isWritable(eq(path));
+    verify(fs, never()).isExecutable(eq(path));
+  }
+
   private byte[] getDigest(String content) {
     return fs.getDigestFunction()
         .getHashFunction()
