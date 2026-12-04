@@ -1435,11 +1435,20 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
                 trackIncrementalState,
                 partialDiscard);
         if (removeNode) {
-          graph.remove(e.getKey());
+          SkyKey key = e.getKey();
+          graph.remove(key);
+          onDiscard(key, graph);
         }
       });
     }
   }
+
+  /**
+   * Hook called after {@code key} is removed from {@code graph} during {@link
+   * #discardPreExecutionCache}.
+   */
+  @ForOverride
+  protected void onDiscard(SkyKey key, InMemoryGraph graph) {}
 
   /**
    * This is a memory optimization only used in Skycache's upload mode. It makes builds
