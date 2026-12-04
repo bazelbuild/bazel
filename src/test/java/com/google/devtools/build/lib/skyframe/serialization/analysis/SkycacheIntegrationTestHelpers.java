@@ -71,5 +71,11 @@ interface SkycacheIntegrationTestHelpers {
     assertWithMessage("expected to not have any SerializationExceptions")
         .that(getSkycacheListener().getSerializationExceptionCounts())
         .isEqualTo(0);
+    if (getCommandEnvironment().getSkyframeExecutor().getSkycacheReaderDepsProvider()
+        instanceof SkycacheWriterDepsProvider writerDeps) {
+      assertWithMessage("expected download-only mode to not allocate FileOpNodeMemoizingLookup")
+          .that(writerDeps.getFileOpNodes())
+          .isNull();
+    }
   }
 }

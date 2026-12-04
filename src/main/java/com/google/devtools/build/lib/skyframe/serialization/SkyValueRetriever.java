@@ -416,7 +416,7 @@ public final class SkyValueRetriever {
               retrievalContext.transitionTo(new NoCachedData(result.missReason()));
               continue;
             }
-            if (result.invalidationFingerprint() != null) {
+            if (fileOpNodes != null && result.invalidationFingerprint() != null) {
               retrievalContext.setInvalidationFingerprint(result.invalidationFingerprint());
             }
             Object value;

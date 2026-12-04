@@ -241,6 +241,9 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
   @Nullable
   public FileOpNodeMemoizingLookup getFileOpNodes() throws InterruptedException {
     checkEnabled();
+    if (!mode.isUploadEnabled()) {
+      return null;
+    }
 
     if (fileOpNodes != null) {
       return fileOpNodes;
@@ -277,7 +280,8 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       return null;
     }
     ObjectCodecs codecs = getObjectCodecs();
-    FileOpNodeMemoizingLookup fileOp = Preconditions.checkNotNull(getFileOpNodes());
+    FileOpNodeMemoizingLookup fileOp =
+        mode.isUploadEnabled() ? Preconditions.checkNotNull(getFileOpNodes()) : null;
 
     synchronized (this) {
       if (skyValueRetriever == null) {
