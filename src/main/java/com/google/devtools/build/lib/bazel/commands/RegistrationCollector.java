@@ -31,7 +31,6 @@ import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.cmdline.TargetPattern;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
-import com.google.devtools.build.lib.skyframe.RepositoryMappingValue;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.TargetPatternValue;
 import com.google.devtools.build.lib.skyframe.TargetPatternValue.TargetPatternKey;
@@ -89,26 +88,15 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
       }
     }
 
-    EvaluationResult<SkyValue> mappings =
-        evaluate(
-            selected.stream()
-                .map(module -> RepositoryMappingValue.key(repo(module.getKey())))
-                .toList());
     Table<Module, String, TargetPatternKey> patternKeys = HashBasedTable.create();
     Table<Module, String, String> parseErrors = HashBasedTable.create();
     for (var module : selected) {
-      var mappingKey = RepositoryMappingValue.key(repo(module.getKey()));
-      String mappingError = errorMessage(mappings.getError(mappingKey));
+      var parser =
+          new TargetPattern.Parser(
+              PathFragment.EMPTY_FRAGMENT,
+              repo(module.getKey()),
+              depGraph.getFullRepoMapping(module.getKey()));
       for (String pattern : patterns(module)) {
-        if (mappingError != null) {
-          parseErrors.put(module, pattern, mappingError);
-          continue;
-        }
-        var parser =
-            new TargetPattern.Parser(
-                PathFragment.EMPTY_FRAGMENT,
-                repo(module.getKey()),
-                ((RepositoryMappingValue) mappings.get(mappingKey)).repositoryMapping());
         try {
           patternKeys.put(
               module,

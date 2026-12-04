@@ -40,7 +40,6 @@ import com.google.devtools.build.lib.pkgcache.FilteringPolicies;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
 import com.google.devtools.build.lib.rules.platform.ToolchainRule;
 import com.google.devtools.build.lib.skyframe.PackageValue;
-import com.google.devtools.build.lib.skyframe.RepositoryMappingValue;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -92,16 +91,7 @@ final class ToolchainCollector extends RegistrationCollector {
       return super.collect(modules);
     }
 
-    RepositoryName baseRepo = repo(baseModule);
-    var mappingKey = RepositoryMappingValue.key(baseRepo);
-    EvaluationResult<SkyValue> mapping = evaluate(ImmutableList.of(mappingKey));
-    String mappingError = errorMessage(mapping.getError(mappingKey));
-    if (mappingError != null) {
-      throw new ResolutionException(mappingError);
-    }
-    var repoContext =
-        RepoContext.of(
-            baseRepo, ((RepositoryMappingValue) mapping.get(mappingKey)).repositoryMapping());
+    var repoContext = RepoContext.of(repo(baseModule), depGraph.getFullRepoMapping(baseModule));
     var types = new HashSet<Label>();
     for (String type : toolchainTypes) {
       try {
