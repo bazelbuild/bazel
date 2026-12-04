@@ -454,6 +454,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
    * resolution, before later materializers read it. {@code RuleContext} checks the same, but only
    * after every materializer ran, so a later one would fail first with a less helpful error.
    */
+  @SuppressWarnings("MultimapKeys")
   private void checkMaterializedForDependencyResolution(DependencyKind kind) {
     int index = 0;
     for (DependencyKind other : dependencyLabels.keys()) {
