@@ -1124,6 +1124,156 @@ binary = rule(
     assertThat(ActionsTestUtil.baseArtifactNames(filesToBuild)).containsExactly("d.txt");
   }
 
+  private void writeChainRules(String hops) throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        LazyInfo = provider(fields = ["lazy"])
+
+        def _component_impl(ctx):
+          return [LazyInfo(lazy = depset(ctx.attr.lazy))]
+
+        component = rule(
+          implementation = _component_impl,
+          attrs = {"lazy": attr.dormant_label_list()},
+          dependency_resolution_rule = True,
+        )
+
+        def _lazy_of(targets):
+          return depset(transitive = [t[LazyInfo].lazy for t in targets]).to_list()
+
+        def _binary_impl(ctx):
+          return [DefaultInfo()]
+        """
+            + hops);
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "binary", "component")
+        component(name = "a", lazy = [":b"])
+        component(name = "b")
+        binary(name = "bin", deps = [":a"])
+        """);
+  }
+
+  @Test
+  public void testChainedMaterializerCannotReadLaterOne() throws Exception {
+    writeChainRules(
+        """
+        def _early(ctx):
+          return _lazy_of(ctx.attr._late)
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_early": attr.label_list(materializer = _early, for_dependency_resolution = True),
+              "_late": attr.label_list(materializer = _early, for_dependency_resolution = True),
+          })
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent("attribute '_late' not available in materializer");
+  }
+
+  @Test
+  public void testChainedMaterializerCannotReadItself() throws Exception {
+    writeChainRules(
+        """
+        def _self(ctx):
+          return _lazy_of(ctx.attr._self)
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_self": attr.label_list(materializer = _self, for_dependency_resolution = True),
+          })
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent("attribute '_self' not available in materializer");
+  }
+
+  @Test
+  public void testChainedMaterializerSeesEarlierEmptyOne() throws Exception {
+    writeChainRules(
+        """
+        def _empty(ctx):
+          return []
+
+        def _reads_empty(ctx):
+          print("EARLIER HOP " + str(ctx.attr._empty))
+          return _lazy_of(ctx.attr._empty)
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_empty": attr.label_list(materializer = _empty, for_dependency_resolution = True),
+              "_next": attr.label_list(
+                  materializer = _reads_empty,
+                  for_dependency_resolution = True,
+              ),
+          })
+        """);
+
+    update("//dormant:bin");
+    assertContainsEvent("EARLIER HOP []");
+  }
+
+  @Test
+  public void testChainedMaterializerErrorStopsLaterMaterializers() throws Exception {
+    writeChainRules(
+        """
+        def _first(ctx):
+          fail("FIRST HOP FAILED")
+
+        def _second(ctx):
+          fail("SECOND HOP RAN")
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_first": attr.label_list(materializer = _first, for_dependency_resolution = True),
+              "_second": attr.label_list(materializer = _second),
+          })
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent("FIRST HOP FAILED");
+    assertDoesNotContainEvent("SECOND HOP RAN");
+  }
+
+  @Test
+  public void testChainedMaterializerOnSingleLabel() throws Exception {
+    writeChainRules(
+        """
+        def _first(ctx):
+          lazy = _lazy_of(ctx.attr.deps)
+          return lazy[0] if lazy else None
+
+        def _second(ctx):
+          print("SINGLE HOP " + str(ctx.attr._first.label))
+          return []
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_first": attr.label(materializer = _first, for_dependency_resolution = True),
+              "_second": attr.label_list(materializer = _second),
+          })
+        """);
+
+    update("//dormant:bin");
+    assertContainsEvent("SINGLE HOP @@//dormant:b");
+  }
+
   @Test
   public void testLabelInMaterializer() throws Exception {
     scratch.file(

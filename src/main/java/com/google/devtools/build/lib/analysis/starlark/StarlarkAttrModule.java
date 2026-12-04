@@ -197,8 +197,9 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
       attrs =
           StructProvider.STRUCT.create(
               attributeMap,
-              "attribute '%s' not available in materializer (it's not an attribute of the rule or"
-                  + " it's not marked with 'for_dependency_resolution')");
+              "attribute '%s' not available in materializer (it's not an attribute of the rule,"
+                  + " it's not marked with 'for_dependency_resolution', or it's a materializing"
+                  + " attribute that is not evaluated yet)");
     }
 
     @StarlarkMethod(
@@ -241,7 +242,8 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
 
       for (Attribute attribute : rule.getAttributes()) {
         if (attribute.getType().getLabelClass() == LabelClass.DEPENDENCY
-            && !attribute.isForDependencyResolution()) {
+            && (!attribute.isForDependencyResolution()
+                || !prerequisiteMap.containsKey(attribute.getName()))) {
           continue;
         }
 
