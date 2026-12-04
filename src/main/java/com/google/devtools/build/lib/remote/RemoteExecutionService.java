@@ -17,6 +17,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.common.util.concurrent.Futures.transform;
@@ -1195,6 +1196,39 @@ public class RemoteExecutionService {
     Preconditions.checkState(EMPTY_DIRECTORY.toByteString().size() == 2);
   }
 
+  /**
+   * Returns the paths of the outputs of the context's spawn, in the form used in the {@link
+   * Command} sent to the remote, or null if the context has no spawn.
+   */
+  @Nullable
+  private static ImmutableSet<String> getRequestedOutputPaths(
+      RemoteActionExecutionContext context, RemotePathResolver remotePathResolver) {
+    Spawn spawn = context.getSpawn();
+    if (spawn == null) {
+      return null;
+    }
+    return outputsExcludingStdout(spawn).stream()
+        .map(output -> remotePathResolver.localPathToOutputPath(output))
+        .collect(toImmutableSet());
+  }
+
+  /**
+   * Checks that an output path of an {@link ActionResult} is one of the outputs requested from the
+   * remote, before it is resolved to a local path.
+   *
+   * <p>An {@link ActionResult} only describes the outputs of its action. An entry for any other
+   * path, for example one that contains uplevel references, is absolute or belongs to another
+   * action, would otherwise be materialized at that path in the exec root.
+   */
+  private static void checkRequestedOutputPath(
+      @Nullable ImmutableSet<String> requestedOutputPaths, String outputPath) throws IOException {
+    if (requestedOutputPaths != null && !requestedOutputPaths.contains(outputPath)) {
+      throw new IOException(
+          String.format(
+              "Invalid action result: '%s' is not an output of the action", outputPath));
+    }
+  }
+
   static ActionResultMetadata parseActionResultMetadata(
       CombinedCache combinedCache,
       DigestUtil digestUtil,
@@ -1204,10 +1238,14 @@ public class RemoteExecutionService {
       throws IOException, InterruptedException {
     checkNotNull(combinedCache, "combinedCache can't be null");
 
+    ImmutableSet<String> requestedOutputPaths =
+        getRequestedOutputPaths(context, remotePathResolver);
+
     Map<Path, ListenableFuture<Tree>> dirMetadataDownloads =
         Maps.newHashMapWithExpectedSize(result.getOutputDirectoriesCount());
     for (OutputDirectory dir : result.getOutputDirectoriesList()) {
       var outputPath = unicodeToInternal(dir.getPath());
+      checkRequestedOutputPath(requestedOutputPaths, outputPath);
       var localPath = remotePathResolver.outputPathToLocalPath(outputPath);
       if (dir.getTreeDigest().getSizeBytes() == 2) {
         // A valid Tree message contains at least a non-empty root field. The only way for a Tree
@@ -1250,8 +1288,9 @@ public class RemoteExecutionService {
 
     ImmutableMap.Builder<Path, FileMetadata> files = ImmutableMap.builder();
     for (OutputFile outputFile : result.getOutputFilesList()) {
-      Path localPath =
-          remotePathResolver.outputPathToLocalPath(unicodeToInternal(outputFile.getPath()));
+      var outputPath = unicodeToInternal(outputFile.getPath());
+      checkRequestedOutputPath(requestedOutputPaths, outputPath);
+      Path localPath = remotePathResolver.outputPathToLocalPath(outputPath);
       files.put(
           localPath,
           new FileMetadata(
@@ -1280,8 +1319,9 @@ public class RemoteExecutionService {
             result.getOutputDirectorySymlinksList(),
             result.getOutputSymlinksList());
     for (var symlink : outputSymlinks) {
-      var localPath =
-          remotePathResolver.outputPathToLocalPath(unicodeToInternal(symlink.getPath()));
+      var outputPath = unicodeToInternal(symlink.getPath());
+      checkRequestedOutputPath(requestedOutputPaths, outputPath);
+      var localPath = remotePathResolver.outputPathToLocalPath(outputPath);
       var target = PathFragment.create(unicodeToInternal(symlink.getTarget()));
       var existingMetadata = symlinkMap.get(localPath);
       if (existingMetadata != null) {
