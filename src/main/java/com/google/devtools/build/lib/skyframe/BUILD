@@ -2960,17 +2960,6 @@ java_library(
 )
 
 java_library(
-    name = "action_input_collected_event",
-    srcs = ["ActionInputCollectedEvent.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/actions",
-        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
-        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
-        "//src/main/java/com/google/devtools/build/lib/events",
-    ],
-)
-
-java_library(
     name = "node_dropping_inconsistency_receiver",
     srcs = ["NodeDroppingInconsistencyReceiver.java"],
     deps = [
@@ -3282,7 +3271,6 @@ java_library(
     deps = [
         ":action_execution_state",
         ":action_execution_value",
-        ":action_input_collected_event",
         ":action_input_map_helper",
         ":action_input_metadata_provider",
         ":action_output_metadata_store",
