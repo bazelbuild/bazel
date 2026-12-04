@@ -32,7 +32,6 @@ import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
 import com.google.devtools.build.lib.runtime.Command;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
-import com.google.devtools.build.lib.runtime.commands.events.CleanStartingEvent;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.CleanCommand.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -142,7 +141,6 @@ public final class CleanCommand implements BlazeCommand {
             os,
             allowServerSubprocesses,
             env.getReporter());
-    env.getEventBus().post(new CleanStartingEvent(options));
 
     try {
       String symlinkPrefix =
@@ -288,9 +286,7 @@ public final class CleanCommand implements BlazeCommand {
     }
     // remove convenience links
     OutputDirectoryLinksUtils.removeOutputDirectoryLinks(
-        env.getWorkspace(),
-        env.getReporter(),
-        symlinkPrefix);
+        env.getWorkspace(), env.getReporter(), symlinkPrefix);
 
     // shutdown on expunge cleans
     if (expunge) {

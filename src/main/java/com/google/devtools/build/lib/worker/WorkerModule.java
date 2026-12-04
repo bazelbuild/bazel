@@ -31,7 +31,6 @@ import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeWorkspace;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
-import com.google.devtools.build.lib.runtime.commands.events.CleanStartingEvent;
 import com.google.devtools.build.lib.sandbox.AsynchronousTreeDeleter;
 import com.google.devtools.build.lib.sandbox.LinuxSandboxUtil;
 import com.google.devtools.build.lib.sandbox.SandboxOptions;
@@ -42,6 +41,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.worker.SandboxedWorker.WorkerSandboxOptions;
 import com.google.devtools.common.options.OptionsBase;
 import java.io.IOException;
+import java.util.Objects;
 import javax.annotation.Nullable;
 
 /** A module that adds the WorkerActionContextProvider to the available action context providers. */
@@ -68,17 +68,14 @@ public class WorkerModule extends BlazeModule {
     env.getEventBus().register(this);
     WorkerProcessMetricsCollector.instance().beforeCommand();
     WorkerMultiplexerManager.beforeCommand(env.getReporter());
-  }
-
-  @Subscribe
-  public void cleanStarting(CleanStartingEvent event) {
-    if (workerPool != null) {
-      WorkerOptions options = event.getOptionsProvider().getOptions(WorkerOptions.class);
-      workerFactory.setReporter(options.getWorkerVerbose() ? env.getReporter() : null);
+    if (Objects.equals(env.getCommandName(), "clean") && workerPool != null) {
+      WorkerOptions options = env.getOptions().getOptions(WorkerOptions.class);
+      boolean workerVerbose = options != null && options.getWorkerVerbose();
+      workerFactory.setReporter(workerVerbose ? env.getReporter() : null);
       shutdownPool(
           "Clean command is running, shutting down worker pool...",
           /* alwaysLog= */ false,
-          options.getWorkerVerbose());
+          workerVerbose);
     }
   }
 

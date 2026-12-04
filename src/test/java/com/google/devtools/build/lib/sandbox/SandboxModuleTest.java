@@ -15,7 +15,10 @@
 package com.google.devtools.build.lib.sandbox;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -123,5 +126,19 @@ public final class SandboxModuleTest {
     assertThat(failingSandboxBase.exists()).isFalse();
     assertThat(sandboxModule.treeDeleter).isInstanceOf(AsynchronousTreeDeleter.class);
     sandboxModule.blazeShutdown();
+  }
+
+  @Test
+  public void beforeCommand_clean_cleansSandboxStash() throws Exception {
+    Path stashDir = scratch.dir("/sandbox_base/sandbox_stash/test_stash");
+    scratch.file("/sandbox_base/sandbox_stash/test_stash/stale.txt", "stale");
+    SandboxModule sandboxModule = new SandboxModule();
+    sandboxModule.sandboxBase = sandboxBase;
+    CommandEnvironment env = mock(CommandEnvironment.class);
+    when(env.getCommandName()).thenReturn("clean");
+
+    sandboxModule.beforeCommand(env);
+
+    assertThat(stashDir.exists()).isFalse();
   }
 }

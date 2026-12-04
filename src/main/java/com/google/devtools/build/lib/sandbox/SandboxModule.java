@@ -23,7 +23,6 @@ import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.eventbus.Subscribe;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
@@ -35,7 +34,6 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
-import com.google.devtools.build.lib.runtime.commands.events.CleanStartingEvent;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Sandbox;
 import com.google.devtools.build.lib.util.AbruptExitException;
@@ -55,6 +53,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -80,7 +79,7 @@ public final class SandboxModule extends BlazeModule {
   @Nullable private CommandEnvironment env;
 
   /** Path to the location of the sandboxes. */
-  @Nullable private Path sandboxBase;
+  @Nullable Path sandboxBase;
 
   /**
    * Collection of spawn runner instantiated during the executor setup.
@@ -142,10 +141,13 @@ public final class SandboxModule extends BlazeModule {
     // We can't assert that env is null because the Blaze runtime does not guarantee that
     // afterCommand() will be called if the command fails due to, e.g. a syntax error.
     this.env = env;
-    env.getEventBus().register(this);
 
     // Don't attempt cleanup unless the executor is initialized.
     shouldCleanupSandboxBase = false;
+
+    if (Objects.equals(env.getCommandName(), "clean") && sandboxBase != null) {
+      SandboxStash.clean(treeDeleter, sandboxBase);
+    }
   }
 
   @Override
@@ -384,13 +386,6 @@ public final class SandboxModule extends BlazeModule {
     return null;
   }
 
-  @Subscribe
-  public void cleanStarting(@SuppressWarnings("unused") CleanStartingEvent event) {
-    if (sandboxBase != null) {
-      SandboxStash.clean(treeDeleter, sandboxBase);
-    }
-  }
-
   // Package-private for testing
   void cleanSandboxBaseOnFirstBuild(Path sandboxBase, Path trashBase, int idleThreads)
       throws IOException {
@@ -575,7 +570,6 @@ public final class SandboxModule extends BlazeModule {
 
     spawnRunners.clear();
 
-    env.getEventBus().unregister(this);
     env = null;
   }
 
@@ -608,9 +602,7 @@ public final class SandboxModule extends BlazeModule {
 
   private Path getStaleTrashDir(Path trashBase) throws IOException {
     int i = 0;
-    while (trashBase.getParentDirectory().getChild("stale-trash-" + i++).exists()) {
-      ;
-    }
+    while (trashBase.getParentDirectory().getChild("stale-trash-" + i++).exists()) {}
     return trashBase.getParentDirectory().getChild("stale-trash-" + --i);
   }
 }
