@@ -2390,6 +2390,11 @@ public final class TypeCheckerTest {
     // cast expression always checks that its second argument is well-typed
     assertInvalid(
         "operator '+' cannot be applied to types 'int' and 'str'", "cast(int, 1 + 'two')");
+    // nested cast expressions each retain their own target type
+    assertTypeGivenDecls("cast(int, cast(str, x))", Types.INT, "x: Any");
+    assertInvalid(
+        "operator '+' cannot be applied to types 'int' and 'str'",
+        "cast(int, cast(str, 1 + 'two'))");
   }
 
   @Test
