@@ -77,6 +77,7 @@ import io.netty.util.ReferenceCounted;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -88,7 +89,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
@@ -1006,6 +1011,112 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
     assertThrows(
         TimeoutException.class,
         () -> transport.close().get(transport.getTimeout().toMillis(), TimeUnit.MILLISECONDS));
+  }
+
+  @Test(timeout = TIMEOUT_MILLIS)
+  public void testConcurrentSendBuildEventsHaveStrictlyMonotonicSequenceNumbers() throws Exception {
+    BuildEventServiceTransport transport =
+        newBuildEventServiceTransport(/* publishLifecycleEvents= */ false);
+
+    int numThreads = 8;
+    int eventsPerThread = 100;
+    int totalEvents = numThreads * eventsPerThread;
+    CountDownLatch startGate = new CountDownLatch(1);
+    ExecutorService pool = Executors.newFixedThreadPool(numThreads);
+    List<Future<?>> futures = new ArrayList<>();
+    try {
+      for (int t = 0; t < numThreads; t++) {
+        futures.add(
+            pool.submit(
+                () -> {
+                  try {
+                    startGate.await();
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  for (int i = 0; i < eventsPerThread; i++) {
+                    transport.sendBuildEvent(progress);
+                  }
+                }));
+      }
+      startGate.countDown();
+      for (Future<?> f : futures) {
+        f.get();
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+
+    transport.close().get();
+
+    List<PublishBuildToolEventStreamRequest> received =
+        fakeBesServer.getStreamEvents(
+            BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT));
+    assertThat(received).hasSize(totalEvents + 1);
+    for (int i = 0; i < received.size(); i++) {
+      assertThat(received.get(i).getOrderedBuildEvent().getSequenceNumber()).isEqualTo(i + 1);
+    }
+    assertThat(received.get(totalEvents).getOrderedBuildEvent().getEvent().hasComponentStreamFinished())
+        .isTrue();
+  }
+
+  @Test(timeout = TIMEOUT_MILLIS)
+  public void testEventsSentConcurrentlyWithAndAfterCloseDoNotCorruptSequenceNumbers()
+      throws Exception {
+    BuildEventServiceTransport transport =
+        newBuildEventServiceTransport(/* publishLifecycleEvents= */ false);
+    transport.sendBuildEvent(started);
+
+    int numThreads = 4;
+    CountDownLatch startGate = new CountDownLatch(1);
+    ExecutorService pool = Executors.newFixedThreadPool(numThreads);
+    List<Future<?>> futures = new ArrayList<>();
+    try {
+      for (int t = 0; t < numThreads; t++) {
+        futures.add(
+            pool.submit(
+                () -> {
+                  try {
+                    startGate.await();
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                  for (int i = 0; i < 100; i++) {
+                    transport.sendBuildEvent(progress);
+                  }
+                }));
+      }
+      startGate.countDown();
+      ListenableFuture<Void> closeFuture = transport.close();
+      // Events enqueued strictly after close() must be discarded.
+      transport.sendBuildEvent(progress);
+      for (Future<?> f : futures) {
+        f.get();
+      }
+      closeFuture.get();
+    } finally {
+      pool.shutdownNow();
+    }
+
+    List<PublishBuildToolEventStreamRequest> received =
+        fakeBesServer.getStreamEvents(
+            BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT));
+    assertThat(received.size()).isAtLeast(2);
+    for (int i = 0; i < received.size(); i++) {
+      assertThat(received.get(i).getOrderedBuildEvent().getSequenceNumber()).isEqualTo(i + 1);
+    }
+    for (int i = 0; i < received.size() - 1; i++) {
+      assertThat(received.get(i).getOrderedBuildEvent().getEvent().hasBazelEvent()).isTrue();
+    }
+    assertThat(
+            received
+                .get(received.size() - 1)
+                .getOrderedBuildEvent()
+                .getEvent()
+                .hasComponentStreamFinished())
+        .isTrue();
   }
 
   private static void assertTransientError(Exception e, BuildProgress.Code bpCode) {
