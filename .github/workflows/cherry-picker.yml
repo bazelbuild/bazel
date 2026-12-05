@@ -19,19 +19,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c
         with:
           egress-policy: audit
       - if: github.event.pull_request
         name: Run cherrypicker on closed PR
-        uses: bazelbuild/continuous-integration/actions/cherry_picker@fac6fd7e6792260513995c99af8d0c96859244a4
+        uses: bazelbuild/continuous-integration/actions/cherry_picker@c4ac42b58eaeebdf74a37396a998a9af1a6332ff
         with:
           triggered-on: closed
           pr-number: ${{ github.event.number }}
           is-prod: True
       - if: github.event.issue
         name: Run cherrypicker on closed issue
-        uses: bazelbuild/continuous-integration/actions/cherry_picker@fac6fd7e6792260513995c99af8d0c96859244a4
+        uses: bazelbuild/continuous-integration/actions/cherry_picker@c4ac42b58eaeebdf74a37396a998a9af1a6332ff
         with:
           triggered-on: closed
           pr-number: ${{ github.event.issue.number }}
@@ -41,12 +41,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c
         with:
           egress-policy: audit
       - if: startsWith(github.event.issue.body, 'Forked from')
         name: Run cherrypicker on comment
-        uses: bazelbuild/continuous-integration/actions/cherry_picker@fac6fd7e6792260513995c99af8d0c96859244a4
+        uses: bazelbuild/continuous-integration/actions/cherry_picker@c4ac42b58eaeebdf74a37396a998a9af1a6332ff
         with:
           triggered-on: commented
           pr-number: ${{ github.event.issue.body }}
@@ -55,7 +55,7 @@ jobs:
           is-prod: True
       - if: startsWith(github.event.issue.body, '### Commit IDs')
         name: Run cherrypicker on demand
-        uses: bazelbuild/continuous-integration/actions/cherry_picker@fac6fd7e6792260513995c99af8d0c96859244a4
+        uses: bazelbuild/continuous-integration/actions/cherry_picker@c4ac42b58eaeebdf74a37396a998a9af1a6332ff
         with:
           triggered-on: ondemand
           milestone-title: ${{ github.event.milestone.title }}
