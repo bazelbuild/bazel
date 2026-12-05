@@ -156,9 +156,61 @@ public abstract sealed class CompactImmutableDict<K, V> extends Dict<K, V> {
     throw new IllegalStateException();
   }
 
+  private static final class EntrySet<K, V> extends AbstractSet<Entry<K, V>> {
+    private static final Object[] EMPTY_ARRAY = new Object[0];
+
+    private final CompactImmutableDict<K, V> dict;
+    private final Object[] ks;
+    private final Object[] vs;
+
+    EntrySet(CompactImmutableDict<K, V> dict, Object[] ks, Object[] vs) {
+      this.dict = dict;
+      this.ks = ks;
+      this.vs = vs;
+    }
+
+    @Override
+    public Iterator<Entry<K, V>> iterator() {
+      return new Iterator<>() {
+        private int i = 0;
+
+        @Override
+        public boolean hasNext() {
+          return i < ks.length;
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public Entry<K, V> next() {
+          if (!hasNext()) {
+            throw new NoSuchElementException();
+          }
+          var e = Maps.immutableEntry((K) ks[i], (V) vs[i]);
+          i++;
+          return e;
+        }
+      };
+    }
+
+    @Override
+    public int size() {
+      return ks.length;
+    }
+
+    @Override
+    public boolean contains(Object o) {
+      if (!(o instanceof Map.Entry<?, ?> e) || e.getValue() == null) {
+        return false;
+      }
+      return e.getValue().equals(dict.get(e.getKey()));
+    }
+  }
+
   /** Specialized singleton implementation for an empty dict. */
   private static final class EmptyImmutableDict<K, V> extends CompactImmutableDict<K, V> {
     static final EmptyImmutableDict<?, ?> INSTANCE = new EmptyImmutableDict<>();
+    private static final EntrySet<?, ?> ENTRY_SET =
+        new EntrySet<>(INSTANCE, EntrySet.EMPTY_ARRAY, EntrySet.EMPTY_ARRAY);
 
     @Override
     public StarlarkList<?> values0(StarlarkThread thread) {
@@ -211,8 +263,9 @@ public abstract sealed class CompactImmutableDict<K, V> extends Dict<K, V> {
     }
 
     @Override
-    public ImmutableSet<Entry<K, V>> entrySet() {
-      return ImmutableSet.of();
+    @SuppressWarnings("unchecked")
+    public Set<Entry<K, V>> entrySet() {
+      return (Set<Entry<K, V>>) (Set<?>) ENTRY_SET;
     }
 
     @Override
@@ -295,8 +348,8 @@ public abstract sealed class CompactImmutableDict<K, V> extends Dict<K, V> {
     }
 
     @Override
-    public ImmutableSet<Entry<K, V>> entrySet() {
-      return ImmutableSet.of(Maps.immutableEntry(k, v));
+    public Set<Entry<K, V>> entrySet() {
+      return new EntrySet<>(this, new Object[] {k}, new Object[] {v});
     }
 
     @Override
@@ -400,8 +453,8 @@ public abstract sealed class CompactImmutableDict<K, V> extends Dict<K, V> {
     }
 
     @Override
-    public ImmutableSet<Entry<K, V>> entrySet() {
-      return ImmutableSet.of(Maps.immutableEntry(k1, v1), Maps.immutableEntry(k2, v2));
+    public Set<Entry<K, V>> entrySet() {
+      return new EntrySet<>(this, new Object[] {k1, k2}, new Object[] {v1, v2});
     }
 
     @Override
@@ -513,42 +566,7 @@ public abstract sealed class CompactImmutableDict<K, V> extends Dict<K, V> {
 
     @Override
     public final Set<Entry<K, V>> entrySet() {
-      return new AbstractSet<>() {
-        @Override
-        public Iterator<Entry<K, V>> iterator() {
-          return new Iterator<>() {
-            private int i = 0;
-
-            @Override
-            public boolean hasNext() {
-              return i < ks.length;
-            }
-
-            @Override
-            public Entry<K, V> next() {
-              if (!hasNext()) {
-                throw new NoSuchElementException();
-              }
-              var e = Maps.immutableEntry(ks[i], vs[i]);
-              i++;
-              return e;
-            }
-          };
-        }
-
-        @Override
-        public int size() {
-          return ks.length;
-        }
-
-        @Override
-        public boolean contains(Object o) {
-          if (!(o instanceof Map.Entry<?, ?> e) || e.getValue() == null) {
-            return false;
-          }
-          return e.getValue().equals(get(e.getKey()));
-        }
-      };
+      return new EntrySet<>(this, ks, vs);
     }
 
     @Override

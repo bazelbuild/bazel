@@ -20,16 +20,17 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.common.testing.EqualsTester;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Tests for {@link CompactImmutableDict}. */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public final class CompactImmutableDictTest {
 
   @Test
@@ -280,6 +281,35 @@ public final class CompactImmutableDictTest {
       // CompactImmutableDict
       CompactImmutableDict.copyOf(m)
     };
+  }
+
+  private static final class UnhashableValue {
+    @Override
+    public int hashCode() {
+      throw new AssertionError("Value should not be hashed");
+    }
+  }
+
+  @Test
+  public void entrySet_doesNotHashValues(
+      @TestParameter({"0", "1", "2", "3", "8", "9", "16"}) int size) {
+    Map<String, UnhashableValue> m = new LinkedHashMap<>();
+    for (int i = 0; i < size; i++) {
+      m.put("k" + i, new UnhashableValue());
+    }
+    CompactImmutableDict<String, UnhashableValue> dict = CompactImmutableDict.copyOf(m);
+
+    var entrySet = dict.entrySet();
+    assertThat(entrySet).hasSize(size);
+    int i = 0;
+    for (Map.Entry<String, UnhashableValue> e : entrySet) {
+      assertThat(e.getKey()).isEqualTo("k" + i);
+      assertThat(e.getValue()).isSameInstanceAs(m.get("k" + i));
+      assertThat(entrySet.contains(e)).isTrue();
+      i++;
+    }
+    assertThat(i).isEqualTo(size);
+    assertThat(entrySet.contains(Maps.immutableEntry("missing", new UnhashableValue()))).isFalse();
   }
 
   private static void performUniversalChecks(Dict<String, Integer> dict) {
