@@ -16,6 +16,8 @@ package com.google.devtools.build.lib.bazel.repository.cache;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -31,6 +33,7 @@ import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.FileSystemLock;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
@@ -61,6 +64,8 @@ import org.junit.runners.Parameterized.Parameters;
 /** Tests for {@link DownloadCache}. */
 @RunWith(Parameterized.class)
 public class DownloadCacheTest {
+
+  private static final Duration WAITER_TIMEOUT = Duration.ofSeconds(30);
 
   @Rule public ExpectedException thrown = ExpectedException.none();
 
@@ -463,36 +468,63 @@ public class DownloadCacheTest {
 
   @Test
   public void testAcquireSharedLockInterruptedWhileWaiting() throws Exception {
+    // On Windows the JDK can't interrupt a thread blocked in FileChannel.lock, so interrupt()
+    // waits until the lock is granted, which only happens after this test releases it.
+    assumeTrue(OS.getCurrent() != OS.WINDOWS);
     Path cachePath = TestUtils.createUniqueTmpDir(null);
     downloadCache.setPath(cachePath);
     Path lockPath = cachePath.getChild(DownloadCache.LOCK_PATH);
     var thrown = new AtomicReference<Throwable>();
+    Thread waiter =
+        new Thread(
+            () -> {
+              try {
+                downloadCache.acquireSharedLock();
+              } catch (Throwable t) {
+                thrown.set(t);
+              }
+            });
 
-    try (var gcLock = ExternalFileSystemLock.getExclusive(lockPath)) {
-      Thread waiter =
-          new Thread(
-              () -> {
-                try {
-                  downloadCache.acquireSharedLock();
-                } catch (Throwable t) {
-                  thrown.set(t);
-                }
-              });
-      waiter.start();
-      // Interrupt only once the thread blocks on the lock: an interrupt that arrives earlier
-      // closes the channel and surfaces as an IOException instead.
-      while (!isBlockedOnFileLock(waiter)) {
-        assertThat(waiter.isAlive()).isTrue();
-        Thread.sleep(10);
+    try {
+      try (var gcLock = ExternalFileSystemLock.getExclusive(lockPath)) {
+        waiter.start();
+        // Interrupt only once the thread blocks on the lock: an interrupt that arrives earlier
+        // closes the channel and surfaces as an IOException instead.
+        long deadline = System.nanoTime() + WAITER_TIMEOUT.toNanos();
+        while (!isBlockedOnFileLock(waiter)) {
+          if (!waiter.isAlive() || System.nanoTime() > deadline) {
+            fail("waiter never blocked on the file lock: " + describe(waiter, thrown.get()));
+          }
+          Thread.sleep(10);
+        }
+        waiter.interrupt();
+        waiter.join(WAITER_TIMEOUT.toMillis());
+        if (waiter.isAlive()) {
+          fail("waiter did not react to the interrupt: " + describe(waiter, thrown.get()));
+        }
       }
-      waiter.interrupt();
-      waiter.join();
-    }
 
-    assertThat(thrown.get()).isInstanceOf(InterruptedException.class);
-    assertThat(downloadCache.holdsSharedLock()).isFalse();
-    downloadCache.acquireSharedLock();
-    downloadCache.releaseSharedLock();
+      assertThat(thrown.get()).isInstanceOf(InterruptedException.class);
+      assertThat(downloadCache.holdsSharedLock()).isFalse();
+      downloadCache.acquireSharedLock();
+      downloadCache.releaseSharedLock();
+    } finally {
+      if (waiter.isAlive()) {
+        // The lock is released by now, so an interrupted waiter can finish and not leak.
+        waiter.interrupt();
+        waiter.join(WAITER_TIMEOUT.toMillis());
+      }
+    }
+  }
+
+  private static String describe(Thread thread, Throwable thrown) {
+    var sb = new StringBuilder();
+    sb.append("state=").append(thread.getState()).append(", thrown=").append(thrown);
+    sb.append(", stack trace:");
+    for (StackTraceElement frame : thread.getStackTrace()) {
+      sb.append("\n    at ").append(frame);
+    }
+    return sb.toString();
   }
 
   private static boolean isBlockedOnFileLock(Thread thread) {
