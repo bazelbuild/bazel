@@ -51,6 +51,7 @@ import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.LostRepoFileRecorder;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SymlinkTargetType;
@@ -87,7 +88,8 @@ import javax.annotation.Nullable;
  * <p>Each external repository can either be materialized to the native file system or kept in
  * memory in the {@link RemoteExternalFileSystem}.
  */
-public final class RemoteExternalOverlayFileSystem extends FileSystem implements LazyMaterializer {
+public final class RemoteExternalOverlayFileSystem extends FileSystem
+    implements LazyMaterializer, LostRepoFileRecorder {
   private final PathFragment externalDirectory;
   private final int externalDirectorySegmentCount;
   private final FileSystem nativeFs;
@@ -191,6 +193,21 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
       evictInMemoryRepo(repo.getName());
       throw e;
     }
+  }
+
+  @Override
+  public boolean recordLostRepoFile(PathFragment path) {
+    if (!path.startsWith(externalDirectory) || path.equals(externalDirectory)) {
+      return false;
+    }
+    String repoName = path.getSegment(externalDirectorySegmentCount);
+    // Only repos injected from the remote cache can lose files. The repo is evicted and its fetch
+    // invalidated in afterCommand.
+    if (!markerFileContents.containsKey(repoName)) {
+      return false;
+    }
+    reposWithLostFiles.add(repoName);
+    return true;
   }
 
   /** Removes the contents of the given repo from the in-memory overlay file system. */
