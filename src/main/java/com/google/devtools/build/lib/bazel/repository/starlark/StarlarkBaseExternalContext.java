@@ -61,6 +61,7 @@ import com.google.devtools.build.lib.runtime.ProcessWrapper;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor.ExecutionResult;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.OsUtils;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.Dirent;
@@ -235,9 +236,13 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
     executorService.close();
 
     if (shouldDeleteWorkingDirectoryOnClose(wasSuccessful)) {
-      // On Windows, an executable that just ran from the working directory can stay locked for a
-      // moment after its process exited, so a single delete attempt can fail.
-      deleteTreeWithRetries(workingDirectory);
+      if (OS.getCurrent() == OS.WINDOWS) {
+        // On Windows, an executable that just ran from the working directory can stay locked for a
+        // moment after its process exited, so a single delete attempt can fail.
+        deleteTreeWithRetries(workingDirectory);
+      } else {
+        workingDirectory.deleteTree();
+      }
     }
     if (hadPendingItems && wasSuccessful) {
       throw Starlark.errorf(

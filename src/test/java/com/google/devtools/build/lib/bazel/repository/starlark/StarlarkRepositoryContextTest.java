@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
@@ -393,6 +394,8 @@ public final class StarlarkRepositoryContextTest {
 
   @Test
   public void testCloseRetriesDeletingWorkingDirectory() throws Exception {
+    // Only Windows retries deleting the working directory.
+    assumeTrue(OS.getCurrent() == OS.WINDOWS);
     // Windows can keep an executable locked for a moment after its process exited, so the first
     // attempts to delete it fail.
     PathFragment lockedFile = PathFragment.create("/outputDir/tool.exe");
