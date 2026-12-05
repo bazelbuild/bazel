@@ -17,21 +17,18 @@ package net.starlark.java.syntax;
 /** Syntax node for the singleton ellipsis expression. */
 public final class Ellipsis extends Expression {
 
-  private final int startOffset;
-
   Ellipsis(FileLocations locs, int startOffset) {
-    super(locs);
-    this.startOffset = startOffset;
+    super(locs, startOffset);
   }
 
   @Override
   public int getStartOffset() {
-    return startOffset;
+    return packedOffset();
   }
 
   @Override
   public int getEndOffset() {
-    return startOffset + 3;
+    return packedOffset() + 3;
   }
 
   @Override

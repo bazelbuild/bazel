@@ -18,7 +18,6 @@ import javax.annotation.Nullable;
 
 /** Syntax node for cast() expressions. */
 public final class CastExpression extends Expression {
-  private final int startOffset;
   private final Expression type;
   private final Expression value;
   private final int rparenOffset;
@@ -27,8 +26,7 @@ public final class CastExpression extends Expression {
 
   CastExpression(
       FileLocations locs, int startOffset, Expression type, Expression value, int rparenOffset) {
-    super(locs);
-    this.startOffset = startOffset;
+    super(locs, startOffset);
     this.type = type;
     this.value = value;
     this.rparenOffset = rparenOffset;
@@ -36,7 +34,7 @@ public final class CastExpression extends Expression {
 
   @Override
   public int getStartOffset() {
-    return startOffset;
+    return packedOffset();
   }
 
   @Override

@@ -17,13 +17,11 @@ package net.starlark.java.syntax;
 public final class UnaryOperatorExpression extends Expression {
 
   private final TokenKind op; // NOT, TILDE, MINUS or PLUS
-  private final int opOffset;
   private final Expression x;
 
   UnaryOperatorExpression(FileLocations locs, TokenKind op, int opOffset, Expression x) {
-    super(locs);
+    super(locs, opOffset);
     this.op = op;
-    this.opOffset = opOffset;
     this.x = x;
   }
 
@@ -34,7 +32,7 @@ public final class UnaryOperatorExpression extends Expression {
 
   @Override
   public int getStartOffset() {
-    return opOffset;
+    return packedOffset();
   }
 
   @Override
