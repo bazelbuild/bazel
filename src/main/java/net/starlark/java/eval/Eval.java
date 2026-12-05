@@ -469,24 +469,38 @@ final class Eval {
    */
   private static void assignSequence(StarlarkThread.Frame fr, List<Expression> lhs, Object x)
       throws EvalException, InterruptedException {
-    // TODO(adonovan): lock/unlock rhs during iteration so that
-    // assignments fail when the left side aliases the right,
-    // which is a tricky case in Python assignment semantics.
-    int nrhs = Starlark.len(x);
     int nlhs = lhs.size();
-    if (nrhs < 0 || x instanceof String) { // strings are not iterable
-      throw Starlark.errorf(
-          "got '%s' in sequence assignment (want %d-element sequence)", Starlark.type(x), nlhs);
+    // Read all elements before assigning to any target: evaluating a target, as in
+    // `d[l.pop()], y = l`, may mutate x. Tuples, such as those produced by zip, enumerate and
+    // dict.items, are immutable, so their elements can be used without a copy.
+    Object[] elems;
+    if (x instanceof RegularTuple tuple) {
+      checkUnpackLength(tuple.elems.length, nlhs);
+      elems = tuple.elems;
+    } else if (x instanceof SingletonTuple tuple) {
+      checkUnpackLength(1, nlhs);
+      assign(fr, lhs.get(0), tuple.elem);
+      return;
+    } else {
+      int len = Starlark.len(x);
+      if (len < 0 || x instanceof String) { // strings are not iterable
+        throw Starlark.errorf(
+            "got '%s' in sequence assignment (want %d-element sequence)", Starlark.type(x), nlhs);
+      }
+      // Checked before copying so that a large sequence such as range(1 << 30) fails without
+      // being materialized.
+      checkUnpackLength(len, nlhs);
+      elems = Starlark.toArray(x);
     }
-    Iterable<?> rhs = Starlark.toIterable(x);
-    if (nlhs != nrhs) {
-      throw Starlark.errorf(
-          "too %s values to unpack (got %d, want %d)", nrhs < nlhs ? "few" : "many", nrhs, nlhs);
+    for (int i = 0; i < nlhs; i++) {
+      assign(fr, lhs.get(i), elems[i]);
     }
-    int i = 0;
-    for (Object item : rhs) {
-      assign(fr, lhs.get(i), item);
-      i++;
+  }
+
+  private static void checkUnpackLength(int len, int nlhs) throws EvalException {
+    if (len != nlhs) {
+      throw Starlark.errorf(
+          "too %s values to unpack (got %d, want %d)", len < nlhs ? "few" : "many", len, nlhs);
     }
   }
 
