@@ -245,6 +245,8 @@ public class CombinedCache extends AbstractReferenceCounted {
    * Class to keep track of which cache (disk or remote) a given [cached] ActionResult comes from.
    */
   public record CachedActionResult(ActionResult actionResult, String cacheName) {
+    public static final String DISK_CACHE_NAME = "disk";
+
     @Nullable
     public static CachedActionResult remote(ActionResult actionResult) {
       if (actionResult == null) {
@@ -258,7 +260,7 @@ public class CombinedCache extends AbstractReferenceCounted {
       if (actionResult == null) {
         return null;
       }
-      return new CachedActionResult(actionResult, "disk");
+      return new CachedActionResult(actionResult, DISK_CACHE_NAME);
     }
   }
 
@@ -895,7 +897,8 @@ public class CombinedCache extends AbstractReferenceCounted {
    */
   public final List<ListenableFuture<Void>> downloadOutErr(
       RemoteActionExecutionContext context, ActionResult result, OutErr outErr) {
-    return downloadOutErr(context, result, outErr, /* downloadStdout= */ true);
+    return downloadOutErr(
+        context, result, outErr, /* downloadStdout= */ true, /* downloadStderr= */ true);
   }
 
   /**
@@ -905,12 +908,14 @@ public class CombinedCache extends AbstractReferenceCounted {
    * @param result the result of the action.
    * @param outErr the {@link OutErr} that the stdout and stderr will be downloaded to.
    * @param downloadStdout whether to download stdout.
+   * @param downloadStderr whether to download stderr.
    */
   public final List<ListenableFuture<Void>> downloadOutErr(
       RemoteActionExecutionContext context,
       ActionResult result,
       OutErr outErr,
-      boolean downloadStdout) {
+      boolean downloadStdout,
+      boolean downloadStderr) {
     List<ListenableFuture<Void>> downloads = new ArrayList<>();
     if (downloadStdout) {
       if (!result.getStdoutRaw().isEmpty()) {
@@ -930,21 +935,23 @@ public class CombinedCache extends AbstractReferenceCounted {
                 outErr.getOutputStream()));
       }
     }
-    if (!result.getStderrRaw().isEmpty()) {
-      try {
-        result.getStderrRaw().writeTo(outErr.getErrorStream());
-        outErr.getErrorStream().flush();
-      } catch (IOException e) {
-        downloads.add(Futures.immediateFailedFuture(e));
+    if (downloadStderr) {
+      if (!result.getStderrRaw().isEmpty()) {
+        try {
+          result.getStderrRaw().writeTo(outErr.getErrorStream());
+          outErr.getErrorStream().flush();
+        } catch (IOException e) {
+          downloads.add(Futures.immediateFailedFuture(e));
+        }
+      } else if (result.hasStderrDigest()) {
+        downloads.add(
+            downloadBlob(
+                context,
+                /* blobName= */ "<stderr>",
+                /* execPath= */ null,
+                result.getStderrDigest(),
+                outErr.getErrorStream()));
       }
-    } else if (result.hasStderrDigest()) {
-      downloads.add(
-          downloadBlob(
-              context,
-              /* blobName= */ "<stderr>",
-              /* execPath= */ null,
-              result.getStderrDigest(),
-              outErr.getErrorStream()));
     }
     return downloads;
   }
