@@ -197,7 +197,7 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
 
   @Option(
       name = "incompatible_read_aliased_transition_inputs",
-      defaultValue = "false",
+      defaultValue = "true",
       documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,
       effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS, OptionEffectTag.AFFECTS_OUTPUTS},
       metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},

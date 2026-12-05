@@ -1062,12 +1062,12 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
     writeRulesBuildSettingsAndBUILDforAliasedBuildSettingTransitionTests();
 
     if (readAliasedTransitionInputs) {
-      useConfiguration(
-          "--incompatible_read_aliased_transition_inputs",
-          "--//test:cute-animal-fact=rats_are_ticklish");
-    } else {
-      // Also verifies that --incompatible_read_aliased_transition_inputs defaults to false.
+      // Also verifies that --incompatible_read_aliased_transition_inputs defaults to true.
       useConfiguration("--//test:cute-animal-fact=rats_are_ticklish");
+    } else {
+      useConfiguration(
+          "--noincompatible_read_aliased_transition_inputs",
+          "--//test:cute-animal-fact=rats_are_ticklish");
     }
 
     ImmutableMap<Label, Object> starlarkOptions =
@@ -1097,12 +1097,12 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
     writeRulesBuildSettingsAndBUILDforAliasedBuildSettingTransitionTests();
 
     if (readAliasedTransitionInputs) {
-      useConfiguration(
-          "--incompatible_read_aliased_transition_inputs",
-          "--//test:cute-animal-fact=rats_are_ticklish");
-    } else {
-      // Also verifies that --incompatible_read_aliased_transition_inputs defaults to false.
+      // Also verifies that --incompatible_read_aliased_transition_inputs defaults to true.
       useConfiguration("--//test:cute-animal-fact=rats_are_ticklish");
+    } else {
+      useConfiguration(
+          "--noincompatible_read_aliased_transition_inputs",
+          "--//test:cute-animal-fact=rats_are_ticklish");
     }
 
     ImmutableMap<Label, Object> starlarkOptions =

@@ -364,7 +364,6 @@ public final class StarlarkTransitionCompositionTest extends BuildViewTestCase {
       throws Exception {
     writeRuleWithStarlarkFlagAndAttributeTransition(
         "default", "set_flag_via_alias.and_then(alias_to_foo)");
-    useConfiguration("--incompatible_read_aliased_transition_inputs");
 
     ConfiguredTarget dep = getDirectPrerequisite(getConfiguredTarget("//test:test"), "//test:dep");
 
