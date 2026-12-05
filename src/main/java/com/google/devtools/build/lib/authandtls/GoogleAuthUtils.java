@@ -36,7 +36,6 @@ import com.google.devtools.build.lib.vfs.Path;
 import io.grpc.CallCredentials;
 import io.grpc.ClientInterceptor;
 import io.grpc.ManagedChannel;
-import io.grpc.auth.MoreCallCredentials;
 import io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.NegotiationType;
 import io.grpc.netty.NettyChannelBuilder;
@@ -266,6 +265,11 @@ public final class GoogleAuthUtils {
     return newUnixNettyChannelBuilder(proxy).overrideAuthority(targetUrl);
   }
 
+  /** Create a new lock-free {@link CallCredentials} object from {@link Credentials}. */
+  public static CallCredentials newCallCredentials(Credentials credentials) {
+    return new LockFreeGoogleAuthCallCredentials(credentials);
+  }
+
   /**
    * Create a new {@link CallCredentials} object from the authentication flags, or null if no flags
    * are set.
@@ -277,7 +281,7 @@ public final class GoogleAuthUtils {
       throws IOException {
     Optional<Credentials> creds = newGoogleCredentials(options);
     if (creds.isPresent()) {
-      return MoreCallCredentials.from(creds.get());
+      return newCallCredentials(creds.get());
     }
     return null;
   }

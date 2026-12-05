@@ -1754,4 +1754,62 @@ public class GrpcCacheClientTest {
     IOException e = assertThrows(IOException.class, () -> downloadBlob(context, client, digest));
     assertThat(e).hasMessageThat().contains("Received more bytes than expected");
   }
+
+  @Test
+  public void getAuthority_cachesResolvedAuthority() throws Exception {
+    GrpcCacheClient client = newClient();
+    ListenableFuture<String> first = client.getAuthority();
+    String authority = getFromFuture(first);
+    assertThat(authority).isNotEmpty();
+
+    // Subsequent calls return the cached immediate future without re-acquiring a channel.
+    ListenableFuture<String> second = client.getAuthority();
+    ListenableFuture<String> third = client.getAuthority();
+    assertThat(second).isSameInstanceAs(third);
+    assertThat(getFromFuture(second)).isEqualTo(authority);
+  }
+
+  @Test
+  public void getAuthority_doesNotCacheFailure() throws Exception {
+    AtomicInteger attempts = new AtomicInteger();
+    ReferenceCountedChannel flakyChannel =
+        new ReferenceCountedChannel(
+            new ChannelConnectionWithServerCapabilitiesFactory() {
+              @Override
+              public Single<ChannelConnectionWithServerCapabilities> create() {
+                if (attempts.incrementAndGet() == 1) {
+                  return Single.error(new IOException("transient channel error"));
+                }
+                ManagedChannel ch =
+                    InProcessChannelBuilder.forName(fakeServerName).directExecutor().build();
+                return Single.just(
+                    new ChannelConnectionWithServerCapabilities(
+                        ch, Single.just(ServerCapabilities.getDefaultInstance())));
+              }
+
+              @Override
+              public int maxConcurrency() {
+                return 10;
+              }
+            });
+    channels.add(flakyChannel);
+    RemoteOptions remoteOptions = Options.getDefaults(RemoteOptions.class);
+    RemoteRetrier retrier =
+        TestUtils.newRemoteRetrier(
+            () -> new ExponentialBackoff(remoteOptions),
+            RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER,
+            retryService);
+    GrpcCacheClient client =
+        new GrpcCacheClient(
+            flakyChannel,
+            CallCredentialsProvider.NO_CREDENTIALS,
+            remoteOptions,
+            retrier,
+            DIGEST_UTIL);
+
+    assertThrows(IOException.class, () -> getFromFuture(client.getAuthority()));
+    String authority = getFromFuture(client.getAuthority());
+    assertThat(authority).isNotEmpty();
+    assertThat(client.getAuthority()).isSameInstanceAs(client.getAuthority());
+  }
 }

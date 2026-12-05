@@ -30,14 +30,21 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SymlinkAwareFileSystemTest;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.nio.charset.Charset;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 
@@ -475,5 +482,63 @@ public final class InMemoryFileSystemTest extends SymlinkAwareFileSystemTest {
     String largeStr = "abcdefghijklmnopqrstuvwxyz".repeat(1000000);
     FileSystemUtils.writeContent(file, UTF_8, largeStr);
     assertThat(FileSystemUtils.readContent(file, UTF_8)).isEqualTo(largeStr);
+  }
+
+  @Test
+  public void concurrentReadsAndWrites_areThreadSafe() throws Exception {
+    Path baseDir = testFS.getPath("/concurrent");
+    baseDir.createDirectoryAndParents();
+    for (int i = 0; i < 32; i++) {
+      Path sub = baseDir.getChild("dir_" + i);
+      sub.createDirectory();
+      FileSystemUtils.writeContent(sub.getChild("static.txt"), UTF_8, "content-" + i);
+    }
+
+    int readerThreads = 8;
+    int writerThreads = 4;
+    int iterations = 250;
+    ExecutorService pool = Executors.newFixedThreadPool(readerThreads + writerThreads);
+    try {
+      List<Callable<Void>> tasks = new ArrayList<>();
+      for (int r = 0; r < readerThreads; r++) {
+        final int readerId = r;
+        tasks.add(
+            () -> {
+              for (int i = 0; i < iterations; i++) {
+                int idx = (readerId + i) % 32;
+                Path sub = baseDir.getChild("dir_" + idx);
+                Path file = sub.getChild("static.txt");
+                assertThat(file.statIfFound()).isNotNull();
+                assertThat(file.isReadable()).isTrue();
+                assertThat(sub.getDirectoryEntries()).isNotEmpty();
+                assertThat(sub.readdir(Symlinks.NOFOLLOW)).isNotEmpty();
+                assertThat(FileSystemUtils.readContent(file, UTF_8)).isEqualTo("content-" + idx);
+              }
+              return null;
+            });
+      }
+      for (int w = 0; w < writerThreads; w++) {
+        final int writerId = w;
+        tasks.add(
+            () -> {
+              for (int i = 0; i < iterations; i++) {
+                Path sub = baseDir.getChild("dir_" + (i % 32));
+                Path tmp = sub.getChild("tmp_" + writerId + "_" + i);
+                Path renamed = sub.getChild("ren_" + writerId + "_" + i);
+                FileSystemUtils.writeContent(tmp, UTF_8, "w" + i);
+                tmp.setExecutable(true);
+                tmp.chmod(0644);
+                tmp.renameTo(renamed);
+                assertThat(renamed.delete()).isTrue();
+              }
+              return null;
+            });
+      }
+      for (Future<Void> future : pool.invokeAll(tasks)) {
+        future.get();
+      }
+    } finally {
+      pool.shutdownNow();
+    }
   }
 }
