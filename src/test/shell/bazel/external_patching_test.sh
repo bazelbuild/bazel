@@ -335,9 +335,9 @@ test_remote_patches_with_same_base_name() {
   EXTREPODIR=`pwd`
   EXTREPOURL="$(get_extrepourl ${EXTREPODIR})"
 
-  mkdir a
-  # Generate a remote patch file
-  cat > a/remote.patch <<'EOF'
+  # Both URLs have the same basename and Starlark hash (Aa and BB collide).
+  mkdir Aa
+  cat > Aa/remote.patch <<'EOF'
 --- a/foo.sh	2018-01-15 10:39:20.183909147 +0100
 +++ b/foo.sh	2018-01-15 10:43:35.331566052 +0100
 @@ -1,3 +1,3 @@
@@ -346,11 +346,11 @@ test_remote_patches_with_same_base_name() {
 -echo Here be dragons...
 +echo There are dragons...
 EOF
-  integrity_a="sha256-$(cat a/remote.patch | openssl dgst -sha256 -binary | openssl base64 -A)"
+  integrity_a="sha256-$(cat Aa/remote.patch | openssl dgst -sha256 -binary | openssl base64 -A)"
 
-  mkdir b
+  mkdir BB
   # Generate another remote patch file with the same base name
-  cat > b/remote.patch <<'EOF'
+  cat > BB/remote.patch <<'EOF'
 --- a/foo.sh	2021-07-05 15:16:49.000000000 +0200
 +++ b/foo.sh	2021-07-05 15:17:15.000000000 +0200
 @@ -1,3 +1,3 @@
@@ -359,7 +359,7 @@ EOF
 
  echo There are dragons...
 EOF
-  integrity_b="sha256-$(cat b/remote.patch | openssl dgst -sha256 -binary | openssl base64 -A)"
+  integrity_b="sha256-$(cat BB/remote.patch | openssl dgst -sha256 -binary | openssl base64 -A)"
 
   mkdir main
   cd main
@@ -372,8 +372,8 @@ http_archive(
   urls=["${EXTREPOURL}/ext.zip"],
   build_file_content="exports_files([\"foo.sh\"])",
   remote_patches = {
-    "${EXTREPOURL}/a/remote.patch": "$integrity_a",
-    "${EXTREPOURL}/b/remote.patch": "$integrity_b",
+    "${EXTREPOURL}/Aa/remote.patch": "$integrity_a",
+    "${EXTREPOURL}/BB/remote.patch": "$integrity_b",
   },
   remote_patch_strip = 1,
 )
@@ -390,8 +390,8 @@ EOF
 
   bazel build :foo.sh
   foopath=`bazel info bazel-bin`/foo.sh
-  grep -q 'There are' $foopath || fail "expected a/remote.patch to be applied"
-  grep -q '/bin/sh' $foopath || fail "expected b/remote.patch to be applied"
+  grep -q 'There are' $foopath || fail "expected Aa/remote.patch to be applied"
+  grep -q '/bin/sh' $foopath || fail "expected BB/remote.patch to be applied"
 }
 
 test_patch_git() {
