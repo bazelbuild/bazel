@@ -394,7 +394,7 @@ public interface ModuleArg {
     @Override
     public ImmutableSet<ModuleKey> resolveToUsedModuleKeys(
         BazelDepGraphValue depGraph, ModuleKey baseModule) throws InvalidArgumentException {
-      ModuleKey key = depGraph.getCanonicalRepoNameLookup().get(repoName());
+      var key = depGraph.getCanonicalRepoNameLookup().get(repoName());
       if (key == null) {
         throw new InvalidArgumentException(
             String.format(

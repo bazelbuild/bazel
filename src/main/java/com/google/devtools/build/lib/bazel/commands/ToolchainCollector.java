@@ -26,12 +26,10 @@ import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.Label.RepoContext;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.NonconfigurableAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
-import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicies;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
 import com.google.devtools.build.lib.rules.platform.ToolchainRule;
@@ -87,7 +85,7 @@ final class ToolchainCollector extends RegistrationCollector {
     do {
       for (String type : toolchainTypes) {
         try {
-          Label label = Label.parseWithRepoContext(type, repoContext);
+          var label = Label.parseWithRepoContext(type, repoContext);
           if (!label.getRepository().isVisible()) {
             throw new ResolutionException(
                 String.format(
@@ -95,7 +93,7 @@ final class ToolchainCollector extends RegistrationCollector {
                     label.getRepository().getName(),
                     label.getRepository().getContextRepoDisplayString()));
           }
-          Rule rule = resolveAliases(label, "toolchain_type");
+          var rule = resolveAliases(label, "toolchain_type");
           if (rule != null) {
             types.add(rule.getLabel());
           }
@@ -160,7 +158,7 @@ final class ToolchainCollector extends RegistrationCollector {
       if (type == null) {
         return null;
       }
-      RepositoryName ownerRepo = depGraph.getOwningModuleRepo(type.getLabel().getRepository());
+      var ownerRepo = depGraph.getOwningModuleRepo(type.getLabel().getRepository());
       return new RegisteredTarget.Toolchain(
           label, type.getLabel(), depGraph.getCanonicalRepoNameLookup().get(ownerRepo));
     } catch (ResolutionException e) {
@@ -174,7 +172,7 @@ final class ToolchainCollector extends RegistrationCollector {
    */
   @Nullable
   private Rule resolveAliases(Label label, String ruleClass) throws ResolutionException {
-    Target target = resolveAliases(label);
+    var target = resolveAliases(label);
     if (target == null) {
       return null;
     }

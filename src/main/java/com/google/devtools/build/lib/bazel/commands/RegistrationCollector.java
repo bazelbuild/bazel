@@ -188,7 +188,7 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
     if (error != null) {
       throw new ResolutionException(error);
     }
-    Package pkg = packages.get(packageId);
+    var pkg = packages.get(packageId);
     if (pkg == null) {
       missingPackages.add(packageId);
       return null;
@@ -209,7 +209,7 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
   protected Target resolveAliases(Label label) throws ResolutionException {
     var seen = new HashSet<Label>();
     while (seen.add(label)) {
-      Target target = getTarget(label);
+      var target = getTarget(label);
       if (target == null) {
         return null;
       }
@@ -241,7 +241,7 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
         packageErrors.put(packageId, error);
         continue;
       }
-      Package pkg = ((PackageValue) result.get(packageId)).getPackage();
+      var pkg = ((PackageValue) result.get(packageId)).getPackage();
       if (pkg.containsErrors()) {
         packageErrors.put(
             packageId,
