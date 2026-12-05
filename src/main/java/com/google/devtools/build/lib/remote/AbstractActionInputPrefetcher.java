@@ -904,10 +904,16 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
         linkPath,
         Completable.defer(
             () -> {
-              if (!symlink.linkPath().asFragment().startsWith(execRoot.asFragment())) {
+              Path parentDir = checkNotNull(linkPath.getParentDirectory());
+              if (symlink.linkPath().asFragment().startsWith(execRoot.asFragment())) {
+                // As in finalizeDownload, the parent directory of an output may be missing: the
+                // action that owns it may have been an action cache hit in this invocation and the
+                // output tree may have been externally modified since the action ran.
+                directoryTracker.setPermanentlyWritable(parentDir);
+              } else {
                 // If the symlink is a source file in an external repo, its parent directory may not
                 // exist yet.
-                checkNotNull(linkPath.getParentDirectory()).createDirectoryAndParents();
+                parentDir.createDirectoryAndParents();
               }
               // Delete the link path if it already exists. This is the case for tree artifacts,
               // whose root directory is created before the action runs.
