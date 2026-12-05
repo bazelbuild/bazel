@@ -1519,7 +1519,9 @@ class ModCommandTest(test_base.TestBase):
     stderr = '\n'.join(stderr)
     # The passing extension should not be reevaluated by the command.
     self.assertNotIn('ext1 is being evaluated', stderr)
-    self.assertIn('ext2 is being evaluated', stderr)
+    # The failing extension isn't reevaluated either: its error is still valid
+    # since Bazel's own lockfile write doesn't invalidate it.
+    self.assertNotIn('ext2 is being evaluated', stderr)
     # baze mod tidy doesn't show fixup warnings.
     self.assertNotIn(
         'Not imported, but reported as direct dependencies by the extension'

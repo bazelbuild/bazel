@@ -68,10 +68,17 @@ public class RegistryFunction implements SkyFunction {
 
   private final RegistryFactory registryFactory;
   private final Path workspaceRoot;
+  private final OwnLockfileWrites ownLockfileWrites;
 
   public RegistryFunction(RegistryFactory registryFactory, Path workspaceRoot) {
+    this(registryFactory, workspaceRoot, new OwnLockfileWrites());
+  }
+
+  public RegistryFunction(
+      RegistryFactory registryFactory, Path workspaceRoot, OwnLockfileWrites ownLockfileWrites) {
     this.registryFactory = registryFactory;
     this.workspaceRoot = workspaceRoot;
+    this.ownLockfileWrites = ownLockfileWrites;
   }
 
   @Override
@@ -83,11 +90,24 @@ public class RegistryFunction implements SkyFunction {
 
     if (lockfileMode == LockfileMode.REFRESH) {
       LAST_INVALIDATION.get(env);
+      // Lockfile writes by this server don't invalidate the lockfile value, so refetching yanked
+      // versions after the lockfile's registry inputs changed is requested explicitly.
+      if (OwnLockfileWrites.REGISTRY_INPUTS_VERSION.get(env) == null) {
+        return null;
+      }
     }
 
     BazelLockFileValue lockfile = (BazelLockFileValue) env.getValue(BazelLockFileValue.KEY);
     if (lockfile == null) {
       return null;
+    }
+    if (lockfileMode != LockfileMode.OFF) {
+      // The lockfile value is empty in this mode, which must not be replaced by the contents of
+      // an earlier write.
+      lockfile = ownLockfileWrites.currentContents(env, BazelLockFileValue.KEY, lockfile);
+      if (lockfile == null) {
+        return null;
+      }
     }
 
     RegistryKey key = (RegistryKey) skyKey.argument();
