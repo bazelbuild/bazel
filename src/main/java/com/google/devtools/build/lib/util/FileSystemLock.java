@@ -61,13 +61,16 @@ public final class FileSystemLock implements AutoCloseable {
 
   private static FileChannel prepareChannel(Path path) throws IOException {
     path.getParentDirectory().createDirectoryAndParents();
+    return openChannel(
+        path, StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE);
+  }
+
+  private static FileChannel openChannel(Path path, StandardOpenOption... options)
+      throws IOException {
     try {
       return FileChannel.open(
           // Correctly handle non-ASCII paths by converting from the internal string encoding.
-          java.nio.file.Path.of(StringEncoding.internalToPlatform(path.getPathString())),
-          StandardOpenOption.READ,
-          StandardOpenOption.WRITE,
-          StandardOpenOption.CREATE);
+          java.nio.file.Path.of(StringEncoding.internalToPlatform(path.getPathString())), options);
     } catch (FileSystemException e) {
       throw new IOException(StringEncoding.platformToInternal(e.getMessage()), e);
     }
@@ -106,7 +109,23 @@ public final class FileSystemLock implements AutoCloseable {
   @ThreadSafety.ThreadHostile
   public static FileSystemLock get(Path path, LockMode mode)
       throws IOException, InterruptedException {
-    FileChannel channel = prepareChannel(path);
+    return lock(prepareChannel(path), mode);
+  }
+
+  /**
+   * Acquires a shared lock on an existing file without opening it for writing, which allows locking
+   * a file on a read-only filesystem. Blocks until the lock is acquired.
+   *
+   * <p>This method must not be called concurrently from multiple threads with the same path.
+   */
+  @ThreadSafety.ThreadHostile
+  public static FileSystemLock getSharedReadOnly(Path path)
+      throws IOException, InterruptedException {
+    return lock(openChannel(path, StandardOpenOption.READ), LockMode.SHARED);
+  }
+
+  private static FileSystemLock lock(FileChannel channel, LockMode mode)
+      throws IOException, InterruptedException {
     FileLock lock;
     try {
       lock = channel.lock(0, Long.MAX_VALUE, mode == LockMode.SHARED);

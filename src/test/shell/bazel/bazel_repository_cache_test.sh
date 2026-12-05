@@ -564,4 +564,157 @@ function test_contents_cache_not_allowed_in_main_repo() {
   fi
 }
 
+# Waits up to 60 seconds for a command to succeed.
+function wait_for() {
+  for _ in {1..600}; do
+    "$@" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+function create_cache_entry() {
+  local -r entry=$1
+  local -r mtime=$2
+  mkdir -p "$entry"
+  dd if=/dev/zero of="$entry/file" bs=1024 count=1 >& $TEST_log
+  touch "$entry/id-$(printf 'a%.0s' {1..64})"
+  touch -t "$mtime" "$entry/file"
+}
+
+function test_gc_whole_entries() {
+  local -r cas_dir="$repo_cache_dir/content_addressable/sha256"
+  local -r old="$cas_dir/$(printf '1%.0s' {1..64})"
+  local -r recent="$cas_dir/$(printf '2%.0s' {1..64})"
+  create_cache_entry "$old" 202401010000
+  create_cache_entry "$recent" "$(date +%Y%m%d%H%M)"
+  mkdir -p "$repo_cache_dir/contents/foo"
+  touch -t 202401010000 "$repo_cache_dir/contents/foo/bar"
+  echo 'filegroup(name="foo")' > BUILD
+
+  bazel build --repository_cache="$repo_cache_dir" \
+    --experimental_repository_cache_gc_max_age=7d \
+    --experimental_repository_cache_gc_idle_delay=0 \
+    //:foo >& $TEST_log || fail "Expected build to succeed"
+
+  wait_for test ! -e "$old" || fail "Expected $old to be garbage collected"
+  assert_exists "$recent/file"
+  assert_exists "$recent/id-$(printf 'a%.0s' {1..64})"
+  assert_exists "$repo_cache_dir/contents/foo/bar"
+}
+
+function test_gc_skipped_while_cache_in_use() {
+  local -r entry="$repo_cache_dir/content_addressable/sha256/$(printf '1%.0s' {1..64})"
+  create_cache_entry "$entry" 202401010000
+  echo 'filegroup(name="foo")' > BUILD
+
+  # Hold a shared lock like a command in another server would.
+  local -r lock_file="$repo_cache_dir/content_addressable/gc_lock"
+  python3 -c '
+import fcntl, sys, time
+f = open(sys.argv[1], "a+")
+fcntl.lockf(f, fcntl.LOCK_SH)
+print("!", flush=True)
+time.sleep(3600)
+' "$lock_file" > "$TEST_TMPDIR/lock_holder.out" &
+  local -r lock_holder=$!
+  wait_for grep -q '!' "$TEST_TMPDIR/lock_holder.out" \
+    || fail "Expected the lock holder to acquire the lock"
+  # Look up the log first, since running a command interrupts garbage collection.
+  local -r server_log="$(bazel info server_log 2>/dev/null)"
+
+  bazel build --repository_cache="$repo_cache_dir" \
+    --experimental_repository_cache_gc_max_age=7d \
+    --experimental_repository_cache_gc_idle_delay=0 \
+    //:foo >& $TEST_log || fail "Expected build to succeed"
+  local skipped=0
+  wait_for grep -q "Repository cache garbage collection skipped, cache in use" "$server_log" \
+    && skipped=1
+  kill "$lock_holder"
+  wait "$lock_holder" || true
+  [[ $skipped -eq 1 ]] || fail "Expected garbage collection to be skipped"
+  assert_exists "$entry/file"
+
+  bazel build --repository_cache="$repo_cache_dir" \
+    --experimental_repository_cache_gc_max_age=7d \
+    --experimental_repository_cache_gc_idle_delay=0 \
+    //:foo >& $TEST_log || fail "Expected build to succeed"
+  wait_for test ! -e "$entry" || fail "Expected $entry to be garbage collected"
+}
+
+function test_command_holds_shared_lock() {
+  local -r lock_file="$repo_cache_dir/content_addressable/gc_lock"
+  cat > repo.bzl <<'EOF'
+def _impl(rctx):
+    result = rctx.execute([
+        rctx.which("python3"),
+        "-c",
+        "import fcntl, sys; fcntl.lockf(open(sys.argv[1], 'a+'), fcntl.LOCK_EX | fcntl.LOCK_NB)",
+        rctx.attr.lock_file,
+    ])
+    rctx.file("BUILD", "filegroup(name = 'locked')" if result.return_code else "")
+
+lock_check = repository_rule(_impl, attrs = {"lock_file": attr.string()})
+EOF
+  cat >> $(setup_module_dot_bazel) <<EOF
+lock_check = use_repo_rule("//:repo.bzl", "lock_check")
+lock_check(name = "lock_check", lock_file = "$lock_file")
+EOF
+  touch BUILD
+
+  bazel build --repository_cache="$repo_cache_dir" @lock_check//:locked >& $TEST_log \
+    || fail "Expected the repository cache to be locked during the command"
+  python3 -c '
+import fcntl, sys
+fcntl.lockf(open(sys.argv[1], "a+"), fcntl.LOCK_EX | fcntl.LOCK_NB)
+' "$lock_file" || fail "Expected the repository cache to be unlocked after the command"
+}
+
+function test_distdir_entry_has_fresh_mtime() {
+  setup_repository
+  local -r distdir="$TEST_TMPDIR/distdir"
+  mkdir -p "$distdir"
+  cp "$repo2_zip" "$distdir/bleh"
+  touch -t 200101010000 "$distdir/bleh"
+  touch "$TEST_TMPDIR/before_fetch"
+  shutdown_server
+
+  bazel fetch --force --repository_cache="$repo_cache_dir" --distdir="$distdir" \
+    //zoo:breeding-program >& $TEST_log || fail "Expected fetch to succeed"
+
+  local -r cached="$repo_cache_dir/content_addressable/sha256/$sha256/file"
+  assert_exists "$cached"
+  [[ -n "$(find "$cached" -newer "$TEST_TMPDIR/before_fetch")" ]] \
+    || fail "Expected $cached to have a fresh mtime"
+}
+
+function test_command_after_rejected_contents_cache_succeeds() {
+  echo 'filegroup(name="foo")' > BUILD
+  bazel build --repository_cache="$repo_cache_dir" --repo_contents_cache=inside foo \
+    >& $TEST_log && fail "Expected build to fail"
+  expect_log "is inside the main repo"
+
+  # The same server must have released the repository cache lock.
+  bazel build --repository_cache="$repo_cache_dir" foo >& $TEST_log \
+    || fail "Expected build to succeed"
+}
+
+function test_lock_failure_warns_only_with_gc() {
+  echo 'filegroup(name="foo")' > BUILD
+  # A dangling lock file symlink makes the lock fail without a read-only fallback.
+  mkdir -p "$repo_cache_dir/content_addressable"
+  ln -s "$TEST_TMPDIR/does_not_exist/gc_lock" \
+    "$repo_cache_dir/content_addressable/gc_lock"
+
+  bazel build --repository_cache="$repo_cache_dir" //:foo >& $TEST_log \
+    || fail "Expected build to succeed"
+  expect_not_log "Could not lock the repository cache"
+  assert_contains "Could not lock the repository cache" "$(bazel info server_log)"
+
+  bazel build --repository_cache="$repo_cache_dir" \
+    --experimental_repository_cache_gc_max_age=7d //:foo >& $TEST_log \
+    || fail "Expected build to succeed"
+  expect_log "WARNING: Could not lock the repository cache"
+}
+
 run_suite "repository cache tests"

@@ -101,6 +101,7 @@ public enum ProfilerTask {
   WASM_EXEC("execute WebAssembly function"),
 
   REPO_CONTENTS_CACHE("Repository contents cache"),
+  REPOSITORY_CACHE_GC_WAIT("blocked on repository cache GC", Threshold.TEN_MILLIS),
 
   UNKNOWN("Unknown event");
 

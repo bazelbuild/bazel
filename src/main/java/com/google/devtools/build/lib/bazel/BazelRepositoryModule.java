@@ -27,6 +27,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
+import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
@@ -71,6 +72,7 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.Lockfile
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RepositoryOverride;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
 import com.google.devtools.build.lib.bazel.repository.RepositoryUtils;
+import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.cache.RepositoryCache;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.bazel.repository.downloader.UrlRewriter;
@@ -105,6 +107,7 @@ import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.starlarkbuildapi.repository.RepositoryBootstrap;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -141,6 +144,9 @@ public class BazelRepositoryModule extends BlazeModule {
   private final MutableSupplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier =
       new MutableSupplier<>();
   private boolean fetchDisabled = false;
+  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
+  private boolean warnedAboutRepositoryCacheLock = false;
   private ImmutableMap<String, PathFragment> overrides = ImmutableMap.of();
   private ImmutableMap<String, PathFragment> injections = ImmutableMap.of();
   private ImmutableMap<String, ModuleOverride> moduleOverrides = ImmutableMap.of();
@@ -330,6 +336,48 @@ public class BazelRepositoryModule extends BlazeModule {
                 .getServerDirectories()
                 .getOutputUserRoot()
                 .getRelative(DEFAULT_CACHE_LOCATION));
+      }
+      DownloadCache downloadCache = repositoryCache.getDownloadCache();
+      if (downloadCache.isEnabled()) {
+        try (SilentCloseable c =
+            Profiler.instance()
+                .profile(
+                    ProfilerTask.REPOSITORY_CACHE_GC_WAIT,
+                    "waiting to acquire repository cache lock")) {
+          downloadCache.acquireSharedLock();
+        } catch (IOException e) {
+          // Without garbage collection enabled on this server, the lock only protects against
+          // other servers, so a cache that can't be locked (e.g. read-only or on NFS) isn't worth
+          // a warning on every server start.
+          boolean gcEnabled =
+              repoOptions.getRepositoryCacheGcMaxSize() > 0
+                  || repoOptions.getRepositoryCacheGcMaxAge().isPositive();
+          if (!gcEnabled) {
+            logger.atInfo().withCause(e).log(
+                "Could not lock the repository cache at %s", repositoryCache.getPath());
+          } else if (!warnedAboutRepositoryCacheLock) {
+            warnedAboutRepositoryCacheLock = true;
+            env.getReporter()
+                .handle(
+                    Event.warn(
+                        String.format(
+                            "Could not lock the repository cache at %s: %s. This server won't"
+                                + " garbage collect it, and garbage collection by other servers"
+                                + " may remove entries while this server uses them.",
+                            repositoryCache.getPath(), e.getMessage())));
+          }
+        } catch (InterruptedException e) {
+          throw InterruptedFailureDetails.abruptExitException(
+              "interrupted while waiting for the repository cache lock", e);
+        }
+        var gcIdleTask =
+            downloadCache.createGcIdleTask(
+                repoOptions.getRepositoryCacheGcMaxSize(),
+                repoOptions.getRepositoryCacheGcMaxAge(),
+                repoOptions.getRepositoryCacheGcIdleDelay());
+        if (gcIdleTask != null) {
+          env.addIdleTask(gcIdleTask);
+        }
       }
       // Note that the repo contents cache stuff has to happen _after_ the repo cache stuff, because
       // the specific settings about the repo contents cache might overwrite the repo cache
@@ -806,16 +854,38 @@ public class BazelRepositoryModule extends BlazeModule {
 
   @Override
   public void afterCommand() throws AbruptExitException {
+    AbruptExitException error = null;
+    if (repositoryCache.getDownloadCache().holdsSharedLock()) {
+      try {
+        repositoryCache.getDownloadCache().releaseSharedLock();
+      } catch (IOException e) {
+        error =
+            new AbruptExitException(
+                detailedExitCode(
+                    "could not release lock on repository cache",
+                    Code.REPOSITORY_CACHE_LOCK_FAILURE),
+                e);
+      }
+    }
     // The lock isn't held if beforeCommand rejected the repo contents cache path.
     if (repositoryCache.getRepoContentsCache().holdsSharedLock()) {
       try {
         repositoryCache.getRepoContentsCache().releaseSharedLock();
       } catch (IOException e) {
-        throw new AbruptExitException(
-            detailedExitCode(
-                "could not release lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
-            e);
+        var contentsCacheError =
+            new AbruptExitException(
+                detailedExitCode(
+                    "could not release lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
+                e);
+        if (error == null) {
+          error = contentsCacheError;
+        } else {
+          error.addSuppressed(contentsCacheError);
+        }
       }
+    }
+    if (error != null) {
+      throw error;
     }
   }
 

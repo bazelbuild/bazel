@@ -14,18 +14,22 @@
 
 package com.google.devtools.build.lib.bazel.repository.cache;
 
-
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hasher;
 import com.google.common.io.BaseEncoding;
+import com.google.devtools.build.lib.server.IdleTask;
+import com.google.devtools.build.lib.server.IdleTaskException;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
+import com.google.devtools.build.lib.util.FileSystemLock;
+import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.UUID;
 import javax.annotation.Nullable;
 
@@ -89,8 +93,23 @@ public class DownloadCache {
   public static final String TMP_PREFIX = "tmp-";
   public static final String ID_PREFIX = "id-";
 
+  /**
+   * The path to a lock file, relative to the root of the download cache. Commands hold a shared
+   * lock while they may use the cache, and garbage collection holds an exclusive lock while it
+   * removes an entry.
+   */
+  public static final String LOCK_PATH = "gc_lock";
+
+  /**
+   * The path to a trash directory, relative to the root of the download cache. Garbage collected
+   * entries are moved there with a single rename and deleted afterwards.
+   */
+  public static final String TRASH_PATH = "_trash";
+
   @Nullable private Path path;
   private boolean useHardlinks;
+  @Nullable private FileSystemLock sharedLock;
+  private boolean sharedLockIsReadOnly;
 
   public void setPath(@Nullable Path path) {
     this.path = path;
@@ -103,6 +122,85 @@ public class DownloadCache {
   /** Returns true iff the cache path is set. */
   public boolean isEnabled() {
     return path != null;
+  }
+
+  /**
+   * Acquires a shared lock on the cache, which keeps garbage collection from removing entries until
+   * {@link #releaseSharedLock} is called. If the cache isn't writable, an existing lock file is
+   * locked read-only, and this process won't garbage collect the cache.
+   *
+   * @throws IOException if the lock can't be acquired, for example because the cache isn't writable
+   *     and has no lock file or because the filesystem doesn't support locking
+   */
+  public void acquireSharedLock() throws IOException, InterruptedException {
+    Preconditions.checkState(isEnabled());
+    Preconditions.checkState(sharedLock == null, "this process already has the shared lock");
+    Path lockPath = path.getChild(LOCK_PATH);
+    try {
+      sharedLock = FileSystemLock.get(lockPath, LockMode.SHARED);
+    } catch (IOException e) {
+      if (!lockPath.exists()) {
+        throw e;
+      }
+      try {
+        sharedLock = FileSystemLock.getSharedReadOnly(lockPath);
+        sharedLockIsReadOnly = true;
+      } catch (IOException readOnlyException) {
+        e.addSuppressed(readOnlyException);
+        throw e;
+      }
+    }
+  }
+
+  public boolean holdsSharedLock() {
+    return sharedLock != null;
+  }
+
+  public void releaseSharedLock() throws IOException {
+    Preconditions.checkState(sharedLock != null);
+    try {
+      sharedLock.close();
+    } finally {
+      sharedLock = null;
+      sharedLockIsReadOnly = false;
+    }
+  }
+
+  /**
+   * Creates an {@link IdleTask} that garbage collects the cache, or returns null if neither limit
+   * is set or this process doesn't hold the shared lock on a writable cache.
+   *
+   * @param maxSizeBytes the maximum total size of the cache, or zero for no size limit
+   * @param maxAge the maximum time since an entry was last used, or zero for no age limit
+   * @param idleDelay how long the server must be idle before garbage collection runs
+   */
+  @Nullable
+  public IdleTask createGcIdleTask(long maxSizeBytes, Duration maxAge, Duration idleDelay) {
+    Preconditions.checkState(isEnabled());
+    if ((maxSizeBytes <= 0 && !maxAge.isPositive()) || sharedLock == null || sharedLockIsReadOnly) {
+      return null;
+    }
+    var gc = new RepositoryCacheGarbageCollector(path, maxSizeBytes, maxAge);
+    return new IdleTask() {
+      @Override
+      public String displayName() {
+        return "Repository cache garbage collection";
+      }
+
+      @Override
+      public Duration delay() {
+        return idleDelay;
+      }
+
+      @Override
+      public void run() throws InterruptedException, IdleTaskException {
+        try {
+          gc.run();
+        } catch (IOException e) {
+          throw new IdleTaskException(e);
+        }
+      }
+    };
   }
 
   /**
@@ -195,6 +293,10 @@ public class DownloadCache {
     Path cacheEntry = keyType.getCachePath(path).getRelative(cacheKey);
     Path cacheValue = cacheEntry.getRelative(DEFAULT_CACHE_FILENAME);
 
+    if (!Strings.isNullOrEmpty(canonicalId) && !hasCanonicalId(cacheKey, keyType, canonicalId)) {
+      return null;
+    }
+
     try {
       assertFileChecksum(cacheKey, cacheValue, keyType);
     } catch (IOException e) {
@@ -207,14 +309,10 @@ public class DownloadCache {
               + " and try again.");
     }
 
-    if (!Strings.isNullOrEmpty(canonicalId)) {
-      if (!hasCanonicalId(cacheKey, keyType, canonicalId)) {
-        return null;
-      }
-    }
-
     try {
-      FileSystemUtils.touchFile(cacheValue);
+      // Unlike FileSystemUtils#touchFile, this doesn't recreate the file if it was deleted
+      // concurrently.
+      cacheValue.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
     } catch (IOException e) {
       // Ignore, because the cache might be on a read-only volume.
     }
@@ -248,6 +346,8 @@ public class DownloadCache {
     Path tmpName = cacheEntry.getRelative(TMP_PREFIX + UUID.randomUUID());
     cacheEntry.createDirectoryAndParents();
     fileWriter.writeTo(tmpName);
+    // Copying may preserve the mtime of the source, but the mtime of an entry is its last use.
+    tmpName.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
     FileSystemUtils.renameToleratingConcurrentCreation(tmpName, cacheValue);
 
     if (!Strings.isNullOrEmpty(canonicalId)) {

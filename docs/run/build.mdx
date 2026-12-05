@@ -340,9 +340,30 @@ unnecessary downloads.
 
 Upon each cache hit, the modification time of the file in the cache is
 updated. In this way, the last use of a file in the cache directory can easily
-be determined, for example to manually clean up the cache. The cache is never
-cleaned up automatically, as it might contain a copy of a file that is no
-longer available upstream.
+be determined, for example to manually clean up the cache. By default, the
+cache is never cleaned up automatically, as it might contain a copy of a file
+that is no longer available upstream.
+
+To opt into automatic garbage collection, use
+`--experimental_repository_cache_gc_max_size` and/or
+`--experimental_repository_cache_gc_max_age` to set a maximum size for the
+downloaded files in the repository cache or a maximum age since their last use.
+Bazel will garbage collect the least recently used files while idling between
+builds; the idle timer can be set with
+`--experimental_repository_cache_gc_idle_delay` (defaulting to 5 minutes).
+These limits only apply to the downloaded files under `content_addressable`,
+not to the repo contents cache. A file that is hardlinked into a repository
+counts at its full size, even though deleting it from the cache doesn't free
+any space.
+
+Older versions of Bazel don't coordinate with garbage collection. Garbage
+collection gives files that are still being written a grace period of a day,
+but a download by an older version of Bazel can still fail if it races with
+garbage collection, so don't enable it for a cache that older versions of Bazel
+also use. Bazel doesn't garbage collect a cache that it can only read, and it
+can't update the modification time of a file in such a cache, so garbage
+collection by age can delete files that are only used through read-only access
+to the cache.
 
 #### [Deprecated] Distribution files directories {#distribution-directory}
 
