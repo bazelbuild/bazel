@@ -150,6 +150,8 @@ public final class SkyFunctions {
 
   public static final SkyFunctionName BAZEL_MOD_TIDY =
       SkyFunctionName.createHermetic("BAZEL_MOD_TIDY");
+  public static final SkyFunctionName BAZEL_MOD_REGISTRATIONS =
+      SkyFunctionName.createHermetic("BAZEL_MOD_REGISTRATIONS");
   public static final SkyFunctionName BAZEL_MODULE_RESOLUTION =
       SkyFunctionName.createHermetic("BAZEL_MODULE_RESOLUTION");
   public static final SkyFunctionName BAZEL_MODULE_INSPECTION =

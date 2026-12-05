@@ -11,7 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-package com.google.devtools.build.lib.bazel.commands;
+package com.google.devtools.build.lib.bazel.bzlmod.modcommand;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
@@ -20,22 +20,19 @@ import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.Module;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
-import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.RegisteredTarget;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.Registration;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.Label.RepoContext;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
-import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.NonconfigurableAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicies;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
 import com.google.devtools.build.lib.rules.platform.ToolchainRule;
-import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
+import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import java.util.HashSet;
-import java.util.List;
 import javax.annotation.Nullable;
 
 /**
@@ -54,15 +51,13 @@ final class ToolchainCollector extends RegistrationCollector {
    * {@code baseModule}, or all toolchains if there are none.
    */
   ToolchainCollector(
-      SkyframeExecutor skyframeExecutor,
-      int threads,
-      ExtendedEventHandler eventHandler,
+      Environment env,
       BazelDepGraphValue depGraph,
       ModuleKey baseModule,
-      List<String> toolchainTypes) {
-    super(skyframeExecutor, threads, eventHandler, depGraph);
+      ImmutableList<String> toolchainTypes) {
+    super(env, depGraph);
     this.baseModule = baseModule;
-    this.toolchainTypes = ImmutableList.copyOf(toolchainTypes);
+    this.toolchainTypes = toolchainTypes;
   }
 
   /**
@@ -71,41 +66,44 @@ final class ToolchainCollector extends RegistrationCollector {
    * <p>If there are toolchain types to keep, toolchains of other types are omitted, as are patterns
    * and unrequested modules that are left without toolchains or errors.
    *
-   * @throws ResolutionException if a toolchain type to keep can't be resolved
+   * @throws InvalidArgumentException if a toolchain type to keep can't be resolved
    */
   @Override
+  @Nullable
   ImmutableList<ModuleRegistrations> collect(ImmutableSet<ModuleKey> modules)
-      throws ResolutionException, InterruptedException {
+      throws InvalidArgumentException, InterruptedException {
     if (toolchainTypes.isEmpty()) {
       return super.collect(modules);
     }
 
     var repoContext = RepoContext.of(repo(baseModule), depGraph.getFullRepoMapping(baseModule));
     var types = new HashSet<Label>();
-    do {
-      for (String type : toolchainTypes) {
-        try {
-          var label = Label.parseWithRepoContext(type, repoContext);
-          if (!label.getRepository().isVisible()) {
-            throw new ResolutionException(
-                String.format(
-                    "No repository visible as '@%s' from %s",
-                    label.getRepository().getName(),
-                    label.getRepository().getContextRepoDisplayString()));
-          }
-          var rule = resolveAliases(label, "toolchain_type");
-          if (rule != null) {
-            types.add(rule.getLabel());
-          }
-        } catch (LabelSyntaxException | ResolutionException e) {
+    for (String type : toolchainTypes) {
+      try {
+        var label = Label.parseWithRepoContext(type, repoContext);
+        if (!label.getRepository().isVisible()) {
           throw new ResolutionException(
-              String.format("In --toolchain_type %s option: %s", type, e.getMessage()));
+              String.format(
+                  "No repository visible as '@%s' from %s",
+                  label.getRepository().getName(),
+                  label.getRepository().getContextRepoDisplayString()));
         }
+        var rule = resolveAliases(label, "toolchain_type");
+        if (rule != null) {
+          types.add(rule.getLabel());
+        }
+      } catch (LabelSyntaxException | ResolutionException e) {
+        throw new InvalidArgumentException(
+            String.format("In --toolchain_type %s option: %s", type, e.getMessage()));
       }
-    } while (loadMissingPackages());
+    }
 
+    var unfiltered = super.collect(modules);
+    if (unfiltered == null) {
+      return null;
+    }
     var result = ImmutableList.<ModuleRegistrations>builder();
-    for (var module : super.collect(modules)) {
+    for (var module : unfiltered) {
       var registrations = ImmutableList.<Registration>builder();
       for (var registration : module.registrations()) {
         switch (registration) {
@@ -144,7 +142,7 @@ final class ToolchainCollector extends RegistrationCollector {
 
   @Override
   @Nullable
-  protected RegisteredTarget registeredTarget(Label label) {
+  protected RegisteredTarget registeredTarget(Label label) throws InterruptedException {
     try {
       Rule toolchain = resolveAliases(label, ToolchainRule.RULE_NAME);
       if (toolchain == null) {
@@ -171,7 +169,8 @@ final class ToolchainCollector extends RegistrationCollector {
    * #getTarget} returned null on the way.
    */
   @Nullable
-  private Rule resolveAliases(Label label, String ruleClass) throws ResolutionException {
+  private Rule resolveAliases(Label label, String ruleClass)
+      throws ResolutionException, InterruptedException {
     var target = resolveAliases(label);
     if (target == null) {
       return null;

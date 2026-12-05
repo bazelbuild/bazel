@@ -43,6 +43,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionId;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.RootModuleFileFixup;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionValue;
+import com.google.devtools.build.lib.bazel.bzlmod.modcommand.BazelModRegistrationsValue;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ExtensionArg;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ExtensionArg.ExtensionArgConverter;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.InvalidArgumentException;
@@ -85,6 +86,7 @@ import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.MaybeCompleteSet;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.CyclesReporter;
+import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationContext;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -317,19 +319,7 @@ public final class ModCommand implements BlazeCommand {
               keys.build(), /* keepGoing= */ true, threadsOption.getThreads(), env.getReporter());
 
       if (evaluationResult.hasError()) {
-        var cycleInfo = evaluationResult.getError().getCycleInfo();
-        if (!cycleInfo.isEmpty()) {
-          // We don't expect target-level cycles here, so restrict to the subset of reporters that
-          // are relevant for the (conceptual) loading phase.
-          new CyclesReporter(new BzlmodRepoCycleReporter(), new BzlLoadCycleReporter())
-              .reportCycles(cycleInfo, cycleInfo.getFirst().getTopKey(), env.getReporter());
-        }
-        Exception e = evaluationResult.getError().getException();
-        String message = "Unexpected error during module graph evaluation.";
-        if (e != null) {
-          message = e.getMessage();
-        }
-        return reportAndCreateFailureResult(env, message, Code.MOD_COMMAND_UNKNOWN);
+        return reportEvaluationError(env, evaluationResult.getError());
       }
 
       depGraphValue = (BazelDepGraphValue) evaluationResult.get(BazelDepGraphValue.KEY);
@@ -788,28 +778,29 @@ public final class ModCommand implements BlazeCommand {
       }
     }
 
-    RegistrationCollector collector =
+    BazelModRegistrationsValue.Key key =
         subcommand == ModSubcommand.SHOW_TOOLCHAINS
-            ? new ToolchainCollector(
-                env.getSkyframeExecutor(),
-                threads,
-                env.getReporter(),
-                depGraph,
-                baseModule,
-                modOptions.getToolchainTypes())
-            : new ExecutionPlatformCollector(
-                env.getSkyframeExecutor(), threads, env.getReporter(), depGraph);
-    ImmutableList<ModuleRegistrations> registrations;
+            ? new BazelModRegistrationsValue.Toolchains(
+                modules.build(), baseModule, ImmutableList.copyOf(modOptions.getToolchainTypes()))
+            : new BazelModRegistrationsValue.ExecutionPlatforms(modules.build());
+    EvaluationResult<BazelModRegistrationsValue> result;
     try {
-      registrations = collector.collect(modules.build());
-    } catch (RegistrationCollector.ResolutionException e) {
-      return reportAndCreateFailureResult(env, e.getMessage(), Code.INVALID_ARGUMENTS);
+      result =
+          env.getSkyframeExecutor()
+              .evaluate(ImmutableList.of(key), /* keepGoing= */ true, threads, env.getReporter());
     } catch (InterruptedException e) {
       String errorMessage = "mod command interrupted: " + e.getMessage();
       env.getReporter().handle(Event.error(errorMessage));
       return BlazeCommandResult.detailedExitCode(
           InterruptedFailureDetails.detailedExitCode(errorMessage));
     }
+    if (result.hasError()) {
+      if (result.getError().getException() instanceof InvalidArgumentException e) {
+        return reportAndCreateFailureResult(env, e.getMessage(), e.getCode());
+      }
+      return reportEvaluationError(env, result.getError());
+    }
+    var registrations = result.get(key).registrations();
 
     new RegistrationOutputFormatter(
             env.getReporter().getOutErr().getOutputStream(), modOptions.getOutputFormat())
@@ -825,6 +816,22 @@ public final class ModCommand implements BlazeCommand {
           Code.ERROR_DURING_GRAPH_INSPECTION);
     }
     return BlazeCommandResult.success();
+  }
+
+  private static BlazeCommandResult reportEvaluationError(CommandEnvironment env, ErrorInfo error) {
+    var cycleInfo = error.getCycleInfo();
+    if (!cycleInfo.isEmpty()) {
+      // We don't expect target-level cycles here, so restrict to the subset of reporters that
+      // are relevant for the (conceptual) loading phase.
+      new CyclesReporter(new BzlmodRepoCycleReporter(), new BzlLoadCycleReporter())
+          .reportCycles(cycleInfo, cycleInfo.getFirst().getTopKey(), env.getReporter());
+    }
+    Exception e = error.getException();
+    String message = "Unexpected error during module graph evaluation.";
+    if (e != null) {
+      message = e.getMessage();
+    }
+    return reportAndCreateFailureResult(env, message, Code.MOD_COMMAND_UNKNOWN);
   }
 
   private BlazeCommandResult runTidy(CommandEnvironment env, BazelModTidyValue modTidyValue) {

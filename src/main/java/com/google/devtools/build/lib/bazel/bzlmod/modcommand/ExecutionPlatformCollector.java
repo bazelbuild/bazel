@@ -11,18 +11,17 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-package com.google.devtools.build.lib.bazel.commands;
+package com.google.devtools.build.lib.bazel.bzlmod.modcommand;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.Module;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.RegisteredTarget;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
-import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.RegisteredExecutionPlatformsFunction;
+import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import javax.annotation.Nullable;
 
 /**
@@ -30,12 +29,8 @@ import javax.annotation.Nullable;
  */
 final class ExecutionPlatformCollector extends RegistrationCollector {
 
-  ExecutionPlatformCollector(
-      SkyframeExecutor skyframeExecutor,
-      int threads,
-      ExtendedEventHandler eventHandler,
-      BazelDepGraphValue depGraph) {
-    super(skyframeExecutor, threads, eventHandler, depGraph);
+  ExecutionPlatformCollector(Environment env, BazelDepGraphValue depGraph) {
+    super(env, depGraph);
   }
 
   @Override
@@ -50,7 +45,7 @@ final class ExecutionPlatformCollector extends RegistrationCollector {
 
   @Override
   @Nullable
-  protected RegisteredTarget registeredTarget(Label label) {
+  protected RegisteredTarget registeredTarget(Label label) throws InterruptedException {
     try {
       var target = resolveAliases(label);
       if (target == null) {
