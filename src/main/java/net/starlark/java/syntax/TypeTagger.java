@@ -31,16 +31,15 @@ import net.starlark.java.spelling.SpellChecker;
 import net.starlark.java.syntax.Resolver.Scope;
 
 /**
- * A visitor for tagging the data structures of a resolved file with type information.
+ * A visitor that extracts static type information from a resolved file and records it into a {@link
+ * TypeTable}, without mutating the file's AST.
  *
- * <p>This populates the function type on the {@link Resolver.Function} objects in the AST and
- * records whether or not a given {@link Resolver.Function} is considered to use static type syntax;
- * populates the variable types on the {@link Resolver.Binding} objects; and populates the Starlark
- * type stored in {@link CastExpression}s. These type fields must all be null prior to running the
- * visitor.
+ * <p>This records function types of {@link Resolver.Function} objects in the AST and whether or not
+ * a given {@link Resolver.Function} is considered to use static type syntax; the variable types of
+ * {@link Resolver.Binding} objects; and the types of {@link CastExpression}s.
  *
- * <p>The types assigned to the fields are based solely on the type annotations in the program. No
- * type inference is done here.
+ * <p>The types extracted here are based solely on the type annotations in the program. No type
+ * inference is done here.
  *
  * <p>Only a file that has passed the {@code Resolver} without errors should be run through this
  * visitor.
@@ -700,7 +699,7 @@ public final class TypeTagger extends NodeVisitor {
   @Override
   public void visit(CastExpression cast) {
     setUsesTypeSyntax();
-    cast.setStarlarkType(extractType(cast.getType()));
+    typeTable.setCastType(cast, extractType(cast.getType()));
     super.visit(cast);
   }
 

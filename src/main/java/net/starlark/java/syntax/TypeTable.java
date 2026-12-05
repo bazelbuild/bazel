@@ -15,6 +15,7 @@
 package net.starlark.java.syntax;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
@@ -82,6 +83,10 @@ public final class TypeTable {
   // Type constructor values of bindings, indexed by the binding's memory slot ID. Sparse because
   // most bindings are not type constructors; lazily initialized by setTypeConstructor().
   @Nullable private LinkedHashMap<Integer, TypeConstructor> typeConstructors;
+  // Target types of cast() expressions, indexed by the cast expression's sequence number. Null if
+  // the file has no cast expressions; otherwise allocated with length equal to the number of cast
+  // expressions in the file.
+  @Nullable private final StarlarkType[] castTypes;
   // Types of functions whose signatures have type annotations. Indexed by function's sequence
   // number. Lazily initialized by setAnnotatedFunctionType(). Contains nulls for functions with
   // unannotated signatures. Contains a subset of information in bindingTypes, but is helpful for
@@ -108,13 +113,15 @@ public final class TypeTable {
         toplevel.getGlobals().size(),
         toplevel.getNumBindingSlotsInFile(),
         // toplevel's function sequence number is the max function sequence number in the file.
-        toplevel.getFunctionId() + 1);
+        toplevel.getFunctionId() + 1,
+        toplevel.getNumCastExpressionsInFile());
   }
 
-  private TypeTable(int numGlobals, int numBindingSlots, int numFunctions) {
+  private TypeTable(int numGlobals, int numBindingSlots, int numFunctions, int numCastExpressions) {
     this.numGlobals = numGlobals;
     this.numFunctions = numFunctions;
     this.bindingTypes = new Object[numBindingSlots];
+    this.castTypes = numCastExpressions == 0 ? null : new StarlarkType[numCastExpressions];
     this.functionsUsingTypeSyntax = new boolean[numFunctions];
   }
 
@@ -273,6 +280,13 @@ public final class TypeTable {
     return typeConstructors == null ? null : typeConstructors.get(binding.getSlotId());
   }
 
+  /** Records the target type of a {@link CastExpression}. */
+  void setCastType(CastExpression cast, StarlarkType type) {
+    int id = cast.getCastId();
+    checkArgument(id >= 0, "cast expression has not been resolved: %s", cast);
+    castTypes[id] = checkNotNull(type);
+  }
+
   /**
    * Returns the declared type of the global binding, or null if the global binding doesn't have a
    * declared type.
@@ -313,6 +327,17 @@ public final class TypeTable {
       default ->
           throw new IllegalStateException("Unexpected binding type entry: " + bindingTypes[id]);
     };
+  }
+
+  /**
+   * Returns the target type of the given {@link CastExpression}, or null if it has not been tagged
+   * in this table.
+   */
+  @Nullable
+  public StarlarkType getType(CastExpression cast) {
+    int id = cast.getCastId();
+    checkArgument(id >= 0, "cast expression has not been resolved: %s", cast);
+    return castTypes[id];
   }
 
   /**

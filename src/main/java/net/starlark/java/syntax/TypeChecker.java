@@ -161,7 +161,8 @@ public final class TypeChecker extends NodeVisitor {
       case FloatLiteral _ -> Types.FLOAT;
       case CastExpression cast -> {
         var _ = infer(cast.getValue()); // only to verify the value expr is well-typed
-        yield cast.getStarlarkType();
+        yield checkNotNull(
+            typeTable.getType(cast), "type tagger should have set type for cast expr '%s'", cast);
       }
       case DotExpression dot -> inferDot(dot);
       case IndexExpression index -> inferIndex(index);
