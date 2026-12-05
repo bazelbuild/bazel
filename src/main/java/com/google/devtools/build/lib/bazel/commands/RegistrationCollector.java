@@ -202,8 +202,7 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
 
   /**
    * Returns the target that the given label refers to through aliases, or null if {@link
-   * #getTarget} returned null on the way. An alias that selects its actual target based on the
-   * configuration is returned as is.
+   * #getTarget} returned null on the way.
    */
   @Nullable
   protected Target resolveAliases(Label label) throws ResolutionException {
@@ -218,7 +217,10 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
       }
       var attributes = RawAttributeMapper.of(rule);
       if (attributes.isConfigurable("actual")) {
-        return target;
+        throw new ResolutionException(
+            String.format(
+                "%s selects its actual target based on the configuration",
+                label.getUnambiguousCanonicalForm()));
       }
       label = attributes.get("actual", BuildType.LABEL);
     }

@@ -56,8 +56,6 @@ final class ExecutionPlatformCollector extends RegistrationCollector {
       if (target == null) {
         return null;
       }
-      // Like execution platform resolution, this accepts an alias that selects its actual target
-      // based on the configuration, since aliases advertise all providers.
       if (!PlatformLookupUtil.hasPlatformInfo(target)) {
         return new RegisteredTarget.Unresolved(
             label,

@@ -176,16 +176,8 @@ final class ToolchainCollector extends RegistrationCollector {
     if (target == null) {
       return null;
     }
-    if (target instanceof Rule rule) {
-      if (rule.getRuleClass().equals(ruleClass)) {
-        return rule;
-      }
-      if (rule.getRuleClass().equals("alias")) {
-        throw new ResolutionException(
-            String.format(
-                "%s selects its actual target based on the configuration",
-                target.getLabel().getUnambiguousCanonicalForm()));
-      }
+    if (target instanceof Rule rule && rule.getRuleClass().equals(ruleClass)) {
+      return rule;
     }
     throw new ResolutionException(
         String.format(

@@ -2190,13 +2190,22 @@ class ModCommandTest(test_base.TestBase):
   def testShowExecutionPlatformsReportsErrors(self):
     self.ScratchFile(
         'MODULE.bazel',
-        ['register_execution_platforms("//:all", "//:impl")'],
+        [
+            'register_execution_platforms("//:all", "//:impl",'
+            ' "//:platform_select")'
+        ],
     )
     self.ScratchFile(
         'BUILD',
         [
             'platform(name = "platform")',
             'alias(name = "platform_alias", actual = ":platform")',
+            'config_setting(name = "opt", values = {"compilation_mode": "opt"})',
+            'alias(',
+            '  name = "platform_select",',
+            '  actual = select({":opt": ":platform", "//conditions:default":'
+            ' ":platform"}),',
+            ')',
             'alias(name = "impl_alias", actual = ":impl")',
             'filegroup(name = "impl")',
         ],
@@ -2206,7 +2215,7 @@ class ModCommandTest(test_base.TestBase):
     )
     self.AssertNotExitCode(exit_code, 0, stderr)
     self.assertIn(
-        'ERROR: Results are incomplete as 2 registered patterns or targets'
+        'ERROR: Results are incomplete as 3 registered patterns or targets'
         " couldn't be analyzed.",
         stderr,
     )
@@ -2220,6 +2229,9 @@ class ModCommandTest(test_base.TestBase):
             '  @@//:platform_alias',
             '//:impl',
             '  @@//:impl (error: @@//:impl is a filegroup rule, not a platform)',
+            '//:platform_select',
+            '  @@//:platform_select (error: @@//:platform_select selects its'
+            ' actual target based on the configuration)',
             '',
         ],
         stdout,
