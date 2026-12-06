@@ -25,6 +25,7 @@ import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.Arrays;
 import java.util.Optional;
 import javax.annotation.Nullable;
 
@@ -51,7 +52,7 @@ import javax.annotation.Nullable;
 public final class RecursiveFilesystemTraversalValue implements SkyValue {
   static final RecursiveFilesystemTraversalValue EMPTY =
       new RecursiveFilesystemTraversalValue(
-          Optional.empty(), NestedSetBuilder.emptySet(Order.STABLE_ORDER));
+          Optional.empty(), NestedSetBuilder.emptySet(Order.STABLE_ORDER), null);
 
   /** The root of the traversal. May only be absent for the {@link #EMPTY} instance. */
   private final Optional<ResolvedFile> resolvedRoot;
@@ -59,29 +60,56 @@ public final class RecursiveFilesystemTraversalValue implements SkyValue {
   /** The transitive closure of {@link ResolvedFile}s. */
   private final NestedSet<ResolvedFile> resolvedPaths;
 
+  // Kept separate from file metadata so referent content digests remain unchanged.
+  @Nullable private final byte[] sourceSymlinkProvenance;
+
   private RecursiveFilesystemTraversalValue(
-      Optional<ResolvedFile> resolvedRoot, NestedSet<ResolvedFile> resolvedPaths) {
+      Optional<ResolvedFile> resolvedRoot,
+      NestedSet<ResolvedFile> resolvedPaths,
+      @Nullable byte[] sourceSymlinkProvenance) {
     this.resolvedRoot = checkNotNull(resolvedRoot);
     this.resolvedPaths = checkNotNull(resolvedPaths);
+    this.sourceSymlinkProvenance = sourceSymlinkProvenance;
   }
 
-  static RecursiveFilesystemTraversalValue of(ResolvedFile resolvedRoot,
-      NestedSet<ResolvedFile> resolvedPaths) {
-    if (resolvedPaths.isEmpty()) {
+  static RecursiveFilesystemTraversalValue of(
+      ResolvedFile resolvedRoot, NestedSet<ResolvedFile> resolvedPaths) {
+    return of(resolvedRoot, resolvedPaths, null);
+  }
+
+  static RecursiveFilesystemTraversalValue of(
+      ResolvedFile resolvedRoot,
+      NestedSet<ResolvedFile> resolvedPaths,
+      @Nullable byte[] sourceSymlinkProvenance) {
+    if (resolvedPaths.isEmpty() && sourceSymlinkProvenance == null) {
       return EMPTY;
     } else {
-      return new RecursiveFilesystemTraversalValue(Optional.of(resolvedRoot), resolvedPaths);
+      return new RecursiveFilesystemTraversalValue(
+          Optional.of(resolvedRoot), resolvedPaths, sourceSymlinkProvenance);
     }
   }
 
   static RecursiveFilesystemTraversalValue of(ResolvedFile singleMember) {
+    return of(singleMember, (byte[]) null);
+  }
+
+  static RecursiveFilesystemTraversalValue of(
+      ResolvedFile singleMember, @Nullable byte[] sourceSymlinkProvenance) {
     return new RecursiveFilesystemTraversalValue(
-        Optional.of(singleMember), NestedSetBuilder.create(Order.STABLE_ORDER, singleMember));
+        Optional.of(singleMember),
+        NestedSetBuilder.create(Order.STABLE_ORDER, singleMember),
+        sourceSymlinkProvenance);
   }
 
   /** Returns the root of the traversal; absent only for the {@link #EMPTY} instance. */
   public Optional<ResolvedFile> getResolvedRoot() {
     return resolvedRoot;
+  }
+
+  /** Fingerprint of all source symlinks followed by this traversal, or null if there are none. */
+  @Nullable
+  public byte[] getSourceSymlinkProvenance() {
+    return sourceSymlinkProvenance;
   }
 
   /**
@@ -625,11 +653,13 @@ public final class RecursiveFilesystemTraversalValue implements SkyValue {
     if (!(obj instanceof RecursiveFilesystemTraversalValue o)) {
       return false;
     }
-    return resolvedRoot.equals(o.resolvedRoot) && resolvedPaths.equals(o.resolvedPaths);
+    return resolvedRoot.equals(o.resolvedRoot)
+        && resolvedPaths.equals(o.resolvedPaths)
+        && Arrays.equals(sourceSymlinkProvenance, o.sourceSymlinkProvenance);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hashCode(resolvedRoot, resolvedPaths);
+    return Objects.hashCode(resolvedRoot, resolvedPaths, Arrays.hashCode(sourceSymlinkProvenance));
   }
 }

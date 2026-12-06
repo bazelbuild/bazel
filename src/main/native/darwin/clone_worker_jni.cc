@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <CommonCrypto/CommonDigest.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -417,6 +418,198 @@ Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerIncrementalInputs_de
   const int error = errno;
   ::close(parent);
   if (result == -1) PostNativePosixFilesException(env, error, "delete stale private input");
+}
+
+// A stopped worker may drop many files under the same physical directory. Keep
+// its nofollow parent descriptor open instead of reopening every ancestor per leaf.
+extern "C" JNIEXPORT void JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerIncrementalInputs_deleteEntries(
+    JNIEnv* env, jclass, jstring stage_root, jobjectArray relatives) {
+  if (relatives == nullptr) {
+    PostNativePosixFilesException(env, EINVAL, "missing private input deletions");
+    return;
+  }
+  JStringLatin1Holder root_chars(env, stage_root);
+  if (env->ExceptionCheck()) return;
+  int parent_fd = -1;
+  int error = 0;
+  std::string previous_parent;
+  const jsize count = env->GetArrayLength(relatives);
+  for (jsize i = 0; i < count && error == 0; ++i) {
+    jstring relative = static_cast<jstring>(env->GetObjectArrayElement(relatives, i));
+    if (env->ExceptionCheck()) break;
+    if (relative == nullptr) {
+      error = EINVAL;
+      break;
+    }
+    {
+      JStringLatin1Holder chars(env, relative);
+      if (!env->ExceptionCheck()) {
+        const std::string path(static_cast<const char*>(chars));
+        const size_t slash = path.rfind('/');
+        const std::string group = slash == std::string::npos ? "" : path.substr(0, slash);
+        const std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
+        if (path.empty() || path.front() == '/' || name.empty() || name == "." || name == "..") {
+          error = EINVAL;
+        } else {
+          if (parent_fd == -1 || group != previous_parent) {
+            if (parent_fd != -1) ::close(parent_fd);
+            std::string checked_name;
+            parent_fd = OpenSandboxParent(root_chars, path.c_str(), &checked_name);
+            if (parent_fd < 0) {
+              error = errno;
+            } else if (checked_name != name) {
+              error = EINVAL;
+            }
+            previous_parent = group;
+          }
+          if (error == 0 && DeleteSandboxEntry(parent_fd, name.c_str()) == -1) {
+            error = errno;
+          }
+        }
+      }
+    }
+    env->DeleteLocalRef(relative);
+    if (env->ExceptionCheck()) break;
+  }
+  if (parent_fd != -1) ::close(parent_fd);
+  if (!env->ExceptionCheck() && error != 0) {
+    PostNativePosixFilesException(env, error, "delete stale private inputs");
+  }
+}
+
+// Only ancestors of dropped inputs are candidates. Pin the root and compare every
+// opened directory with the prior manifest before attempting an empty rmdir.
+extern "C" JNIEXPORT void JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerIncrementalInputs_pruneStoppedDirectories(
+    JNIEnv* env, jclass, jstring stage_root, jobjectArray relatives, jlongArray identities) {
+  if (relatives == nullptr || identities == nullptr) {
+    PostNativePosixFilesException(env, EINVAL, "missing stopped input directory provenance");
+    return;
+  }
+  const jsize count = env->GetArrayLength(relatives);
+  if (count > (INT32_MAX - 2) / 3 || env->GetArrayLength(identities) != 2 + 3 * count) {
+    PostNativePosixFilesException(env, EINVAL, "invalid stopped input directory provenance");
+    return;
+  }
+  std::vector<jlong> stamps(2 + 3 * count);
+  env->GetLongArrayRegion(identities, 0, stamps.size(), stamps.data());
+  if (env->ExceptionCheck()) return;
+  JStringLatin1Holder root_chars(env, stage_root);
+  if (env->ExceptionCheck()) return;
+  int root_fd = ::open(root_chars, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (root_fd < 0) {
+    PostNativePosixFilesException(env, errno, "open stopped input root");
+    return;
+  }
+  int error = 0;
+  char physical_root[PATH_MAX];
+  struct stat root_stat;
+  if (::fcntl(root_fd, F_GETPATH, physical_root) == -1 ||
+      strcmp(physical_root, root_chars) != 0 || ::fstat(root_fd, &root_stat) == -1 ||
+      static_cast<jlong>(root_stat.st_dev) != stamps[0] ||
+      static_cast<jlong>(root_stat.st_ino) != stamps[1]) {
+    error = ESTALE;
+  }
+  std::vector<std::string> paths;
+  std::map<std::string, jsize> indices;
+  for (jsize i = 0; i < count && error == 0; ++i) {
+    jstring relative = static_cast<jstring>(env->GetObjectArrayElement(relatives, i));
+    if (env->ExceptionCheck()) break;
+    if (relative == nullptr) {
+      error = EINVAL;
+      break;
+    }
+    {
+      JStringLatin1Holder chars(env, relative);
+      if (!env->ExceptionCheck()) {
+        std::string path(static_cast<const char*>(chars));
+        if (path.empty() || path.front() == '/' ||
+            static_cast<size_t>(env->GetStringLength(relative)) != path.size()) {
+          error = EINVAL;
+        } else {
+          for (size_t start = 0; start <= path.size();) {
+            const size_t end = path.find('/', start);
+            const std::string component = path.substr(start, end - start);
+            if (component.empty() || component == "." || component == "..") {
+              error = EINVAL;
+              break;
+            }
+            if (end == std::string::npos) break;
+            start = end + 1;
+          }
+          if (error == 0 && !indices.emplace(path, i).second) error = EINVAL;
+          if (error == 0) paths.push_back(std::move(path));
+        }
+      }
+    }
+    env->DeleteLocalRef(relative);
+    if (env->ExceptionCheck()) break;
+  }
+  auto matches = [&](const struct stat& st, jsize index) {
+    return S_ISDIR(st.st_mode) &&
+           static_cast<jlong>(st.st_dev) == stamps[2 + 3 * index] &&
+           static_cast<jlong>(st.st_ino) == stamps[3 + 3 * index] &&
+           static_cast<jlong>(st.st_mode) == stamps[4 + 3 * index];
+  };
+  for (jsize i = 0; i < count && error == 0 && !env->ExceptionCheck(); ++i) {
+    int parent = ::fcntl(root_fd, F_DUPFD_CLOEXEC, 0);
+    if (parent < 0) {
+      error = errno;
+      break;
+    }
+    const std::string& path = paths[i];
+    size_t start = 0;
+    size_t slash;
+    while ((slash = path.find('/', start)) != std::string::npos) {
+      const std::string component = path.substr(start, slash - start);
+      const auto prior = indices.find(path.substr(0, slash));
+      if (prior == indices.end()) {
+        error = EINVAL;
+        break;
+      }
+      int next = ::openat(parent, component.c_str(),
+                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (next < 0) {
+        error = errno;
+        break;
+      }
+      struct stat opened;
+      if (::fstat(next, &opened) == -1 || !matches(opened, prior->second)) {
+        error = ESTALE;
+        ::close(next);
+        break;
+      }
+      ::close(parent);
+      parent = next;
+      start = slash + 1;
+    }
+    if (error == 0) {
+      const char* leaf = path.c_str() + start;
+      struct stat before;
+      if (::fstatat(parent, leaf, &before, AT_SYMLINK_NOFOLLOW) == -1 ||
+          !matches(before, i)) {
+        error = ESTALE;
+      } else if (::unlinkat(parent, leaf, AT_REMOVEDIR) == -1) {
+        if (errno != ENOTEMPTY) {
+          error = errno;
+        } else {
+          struct stat remaining;
+          if (::fstatat(parent, leaf, &remaining, AT_SYMLINK_NOFOLLOW) == -1 ||
+              !matches(remaining, i)) error = ESTALE;
+        }
+      }
+    }
+    ::close(parent);
+  }
+  if (error == 0 && !env->ExceptionCheck() &&
+      (::fstat(root_fd, &root_stat) == -1 ||
+       static_cast<jlong>(root_stat.st_dev) != stamps[0] ||
+       static_cast<jlong>(root_stat.st_ino) != stamps[1])) error = ESTALE;
+  ::close(root_fd);
+  if (!env->ExceptionCheck() && error != 0) {
+    PostNativePosixFilesException(env, error, "prune stopped input directories");
+  }
 }
 
 // Both leaves are resolved through pinned, nofollow parents beneath the same
@@ -833,21 +1026,27 @@ static bool AppendDeclaredCloneComponents(std::string_view path, bool absolute,
   return false;
 }
 
-static bool OpenDeclaredClonePath(std::string_view root, std::string_view relative,
-                                  DeclaredClonePath* opened) {
+static bool OpenDeclaredCloneRoot(std::string_view root, DeclaredClonePath* opened) {
   const int slash = ::open("/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (slash < 0) return false;
   opened->dirs.push_back(slash);
-  if (!AppendDeclaredCloneComponents(root, /*absolute=*/true, /*has_leaf=*/false,
+  if (root != "/" &&
+      !AppendDeclaredCloneComponents(root, /*absolute=*/true, /*has_leaf=*/false,
                                      opened)) return false;
   opened->root_index = opened->dirs.size() - 1;
+  return true;
+}
+
+static bool OpenDeclaredClonePath(std::string_view root, std::string_view relative,
+                                  DeclaredClonePath* opened) {
+  if (!OpenDeclaredCloneRoot(root, opened)) return false;
   return AppendDeclaredCloneComponents(relative, /*absolute=*/false,
                                        /*has_leaf=*/true, opened);
 }
 
 static bool DeclaredClonePathMatches(const DeclaredClonePath& path,
                                      jlong root_dev, jlong root_ino) {
-  if (path.root_index == 0 || path.root_index >= path.dirs.size()) return false;
+  if (path.root_index >= path.dirs.size()) return false;
   struct stat named, opened, root;
   if (::lstat("/", &named) == -1 || ::fstat(path.dirs.front(), &opened) == -1 ||
       !S_ISDIR(named.st_mode) || named.st_dev != opened.st_dev ||
@@ -882,6 +1081,77 @@ static bool SameDeclaredCloneSource(const struct stat& expected,
          actual.st_nlink == expected.st_nlink;
 }
 
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_google_devtools_build_lib_worker_DarwinCloneWorkerMappedInputs_readFlagNofollowNative(
+    JNIEnv* env, jclass, jstring source, jint limit) {
+  constexpr int kMaxFlagRead = (1 << 20) + 1;
+  if (source == nullptr || limit <= 0 || limit > kMaxFlagRead) {
+    PostQuiescenceError(env, "Invalid clone-private flag read");
+    return nullptr;
+  }
+  JStringLatin1Holder chars(env, source);
+  if (env->ExceptionCheck()) return nullptr;
+  const std::string_view name = static_cast<std::string_view>(chars);
+  if (!ExactDeclaredCloneString(env, source, name) || name.empty() || name.front() != '/') {
+    if (!env->ExceptionCheck()) PostQuiescenceError(env, "Invalid clone-private flag path");
+    return nullptr;
+  }
+  DeclaredClonePath path;
+  if (!OpenDeclaredClonePath("/", name.substr(1), &path)) {
+    PostQuiescenceError(env, "Unsafe clone-private flag parent or path");
+    return nullptr;
+  }
+  struct stat root, opened, named, after;
+  const int parent = path.dirs.back();
+  if (::fstat(path.dirs.front(), &root) == -1 ||
+      !DeclaredClonePathMatches(path, root.st_dev, root.st_ino)) {
+    PostQuiescenceError(env, "Unsafe clone-private flag source");
+    return nullptr;
+  }
+  // The Java preflight can see a regular file before a FIFO is substituted at this leaf.
+  const int fd = ::openat(parent, path.leaf.c_str(),
+                          O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    PostQuiescenceError(env, "Cannot open clone-private flag source");
+    return nullptr;
+  }
+  auto fail = [&](const char* message) -> jbyteArray {
+    ::close(fd);
+    PostQuiescenceError(env, message);
+    return nullptr;
+  };
+  if (::fstat(fd, &opened) == -1 ||
+      ::fstatat(parent, path.leaf.c_str(), &named, AT_SYMLINK_NOFOLLOW) == -1 ||
+      !SameDeclaredCloneSource(opened, named) ||
+      !DeclaredClonePathMatches(path, root.st_dev, root.st_ino)) {
+    return fail("Clone-private flag source changed while opening");
+  }
+  std::vector<jbyte> bytes;
+  bytes.reserve(std::min(static_cast<int64_t>(limit), static_cast<int64_t>(opened.st_size)));
+  char buffer[64 * 1024];
+  while (bytes.size() < static_cast<size_t>(limit)) {
+    const size_t remaining = static_cast<size_t>(limit) - bytes.size();
+    const ssize_t count = ::read(fd, buffer, std::min(remaining, sizeof(buffer)));
+    if (count == -1 && errno == EINTR) continue;
+    if (count == -1) return fail("Cannot read clone-private flag source");
+    if (count == 0) break;
+    bytes.insert(bytes.end(), buffer, buffer + count);
+  }
+  if (::fstat(fd, &after) == -1 ||
+      ::fstatat(parent, path.leaf.c_str(), &named, AT_SYMLINK_NOFOLLOW) == -1 ||
+      !SameDeclaredCloneSource(opened, after) ||
+      !SameDeclaredCloneSource(opened, named) ||
+      !DeclaredClonePathMatches(path, root.st_dev, root.st_ino)) {
+    return fail("Clone-private flag source changed while reading");
+  }
+  ::close(fd);
+  jbyteArray result = env->NewByteArray(static_cast<jsize>(bytes.size()));
+  if (result != nullptr && !bytes.empty()) {
+    env->SetByteArrayRegion(result, 0, static_cast<jsize>(bytes.size()), bytes.data());
+  }
+  return result;
+}
+
 // A clone holds open every source and stage ancestor until its last named-path check.
 // Fall back to serial staging when the process lacks headroom for concurrent clones.
 extern "C" JNIEXPORT jint JNICALL
@@ -912,7 +1182,7 @@ Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerInputs_declaredClone
   }
   const int64_t available = static_cast<int64_t>(limit.rlim_cur) - in_use - 64;
   if (available <= 0) return 1;
-  if (available >= 4LL * descriptors_per_clone) return 4;
+  if (available >= 8LL * descriptors_per_clone) return 8;
   return std::max(1, static_cast<int>(available / descriptors_per_clone));
 }
 // Only a declared single-link workspace file may enter the private worker
@@ -1356,6 +1626,74 @@ static bool InlineStageDirectory(int parent, const char* name, int fd,
       InlineNoAcl(fd)) return true;
   errno = ESTALE;
   return false;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerInlineOutputs_checkedOldMode(
+    JNIEnv* env, jclass, jstring host_root, jstring relative) {
+  JStringLatin1Holder root_chars(env, host_root);
+  if (env->ExceptionCheck()) return -1;
+  JStringLatin1Holder relative_chars(env, relative);
+  if (env->ExceptionCheck()) return -1;
+  std::string name;
+  const int parent = OpenSandboxParent(root_chars, relative_chars, &name);
+  if (parent < 0) {
+    PostNativePosixFilesException(env, errno, "open existing inline output parent");
+    return -1;
+  }
+  const int fd = ::openat(parent, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  const int open_error = errno;
+  ::close(parent);
+  if (fd < 0) {
+    PostNativePosixFilesException(env, open_error, "open existing inline output");
+    return -1;
+  }
+  struct stat status;
+  const bool valid = ::fstat(fd, &status) == 0 && S_ISREG(status.st_mode) &&
+                     status.st_uid == ::geteuid() && status.st_nlink == 1 && InlineNoAcl(fd);
+  const int error = errno;
+  ::close(fd);
+  if (!valid) {
+    PostNativePosixFilesException(env, error == 0 ? EACCES : error,
+                                  "existing inline output has an ACL or changed");
+    return -1;
+  }
+  return status.st_mode & 07777;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerInlineOutputs_checkPrivateStage(
+    JNIEnv* env, jclass, jstring stage_base, jstring stage_name) {
+  JStringLatin1Holder base_chars(env, stage_base);
+  if (env->ExceptionCheck()) return;
+  JStringLatin1Holder name_chars(env, stage_name);
+  if (env->ExceptionCheck()) return;
+  std::string name;
+  const int parent = OpenSandboxParent(base_chars, name_chars, &name);
+  if (parent < 0) {
+    PostNativePosixFilesException(env, errno, "open inline multi-file stage parent");
+    return;
+  }
+  struct stat parent_stat, stage_stat;
+  const bool parent_valid = ::fstat(parent, &parent_stat) == 0 &&
+                            InlineTrustedParent(parent, parent_stat);
+  if (!parent_valid) {
+    const int error = errno;
+    ::close(parent);
+    PostNativePosixFilesException(env, error == 0 ? EACCES : error,
+                                  "unsafe inline multi-file stage parent");
+    return;
+  }
+  const int stage = ::openat(parent, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  const bool stage_valid = stage >= 0 && ::fstat(stage, &stage_stat) == 0 &&
+                           InlineStageDirectory(parent, name.c_str(), stage, stage_stat);
+  const int error = errno;
+  if (stage >= 0) ::close(stage);
+  ::close(parent);
+  if (!stage_valid) {
+    PostNativePosixFilesException(env, error == 0 ? EACCES : error,
+                                  "unsafe inline multi-file stage directory");
+  }
 }
 
 // The response bytes, not a path under worker out/, are the only input to this operation.
@@ -2119,6 +2457,406 @@ Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerInlineOutputs_finish
   if (dir >= 0) ::close(dir);
   ::close(parent);
   if (error != 0) PostNativePosixFilesException(env, error, "finish inline pair publication");
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerTreeScan_scanNative(
+    JNIEnv* env, jclass, jstring root, jint max_entries) {
+  constexpr uint32_t kMaxEntries = 2 * 131072 + 1;
+  if (root == nullptr || max_entries < 1 || max_entries > kMaxEntries) {
+    PostQuiescenceError(env, "Invalid clone-private worker scan arguments");
+    return nullptr;
+  }
+  JStringLatin1Holder root_chars(env, root);
+  if (env->ExceptionCheck()) return nullptr;
+  const std::string_view root_path = static_cast<std::string_view>(root_chars);
+  if (!ExactDeclaredCloneString(env, root, root_path)) {
+    if (!env->ExceptionCheck()) PostQuiescenceError(env, "Invalid clone-private worker scan root");
+    return nullptr;
+  }
+  if (root_path.back() == '/' && root_path != "/") {
+    PostQuiescenceError(env, "Scan root must not have a trailing slash");
+    return nullptr;
+  }
+
+  constexpr size_t kMaxBytes = 64 * 1024 * 1024;
+  constexpr size_t kMaxDirectoryDepth = 128;
+  constexpr size_t kRecordOverhead = 4 + 7 * 8 + 4;
+  constexpr size_t kMaxLinkBytes = 4096;
+  std::vector<jbyte> bytes(4, 0);
+  uint32_t count = 0;
+  auto put32 = [&](uint32_t value) {
+    for (int i = 0; i < 4; ++i) bytes.push_back(static_cast<jbyte>(value >> (8 * i)));
+  };
+  auto put64 = [&](uint64_t value) {
+    for (int i = 0; i < 8; ++i) bytes.push_back(static_cast<jbyte>(value >> (8 * i)));
+  };
+  auto same = [](const struct stat& a, const struct stat& b) {
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_mode == b.st_mode &&
+           a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec &&
+           a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
+           a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec &&
+           a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec &&
+           a.st_size == b.st_size && a.st_nlink == b.st_nlink;
+  };
+  auto utf8 = [](const char* name) {
+    const auto* p = reinterpret_cast<const unsigned char*>(name);
+    while (*p != 0) {
+      const unsigned char first = *p++;
+      if (first < 0x80) continue;
+      int trailing = 0;
+      uint32_t codepoint = 0;
+      if (first >= 0xc2 && first <= 0xdf) {
+        trailing = 1;
+        codepoint = first & 0x1f;
+      } else if (first >= 0xe0 && first <= 0xef) {
+        trailing = 2;
+        codepoint = first & 0x0f;
+      } else if (first >= 0xf0 && first <= 0xf4) {
+        trailing = 3;
+        codepoint = first & 0x07;
+      } else {
+        return false;
+      }
+      const uint32_t minimum = trailing == 1 ? 0x80 : trailing == 2 ? 0x800 : 0x10000;
+      for (int i = 0; i < trailing; ++i) {
+        if (*p == 0 || (*p & 0xc0) != 0x80) return false;
+        codepoint = (codepoint << 6) | (*p++ & 0x3f);
+      }
+      if (codepoint < minimum || codepoint > 0x10ffff ||
+          (codepoint >= 0xd800 && codepoint <= 0xdfff)) return false;
+    }
+    return true;
+  };
+  auto append = [&](std::string_view path, const struct stat& st,
+                    std::string_view target = {}) {
+    if (count == static_cast<uint32_t>(max_entries) ||
+        path.size() > kMaxBytes - kRecordOverhead ||
+        target.size() > kMaxBytes - kRecordOverhead - path.size() ||
+        bytes.size() > kMaxBytes - kRecordOverhead - path.size() - target.size()) return false;
+    auto nanos = [](const timespec& time) {
+      const __int128 value = static_cast<__int128>(time.tv_sec) * INT64_C(1000000000) +
+                             time.tv_nsec;
+      if (value > INT64_MAX) return INT64_MAX;
+      if (value < INT64_MIN) return INT64_MIN;
+      return static_cast<int64_t>(value);
+    };
+    put32(static_cast<uint32_t>(path.size()));
+    for (char c : path) bytes.push_back(static_cast<jbyte>(c));
+    put64(static_cast<uint64_t>(st.st_dev));
+    put64(static_cast<uint64_t>(st.st_ino));
+    put64(static_cast<uint64_t>(st.st_mode));
+    put64(static_cast<uint64_t>(nanos(st.st_mtimespec)));
+    put64(static_cast<uint64_t>(nanos(st.st_ctimespec)));
+    put64(static_cast<uint64_t>(st.st_size));
+    put64(static_cast<uint64_t>(st.st_nlink));
+    put32(S_ISLNK(st.st_mode) ? static_cast<uint32_t>(target.size()) : UINT32_MAX);
+    for (char c : target) bytes.push_back(static_cast<jbyte>(c));
+    ++count;
+    return true;
+  };
+
+  DeclaredClonePath root_chain;
+  if (!OpenDeclaredCloneRoot(root_path, &root_chain)) {
+    PostQuiescenceError(env, std::string("Open clone-private worker scan root: ") +
+                                 ::strerror(errno));
+    return nullptr;
+  }
+  const int root_fd = root_chain.dirs.back();
+  struct stat root_opened, root_named;
+  if (::fstat(root_fd, &root_opened) == -1 ||
+      (root_chain.root_index == 0
+           ? ::lstat("/", &root_named)
+           : ::fstatat(root_chain.dirs[root_chain.root_index - 1],
+                       root_chain.names[root_chain.root_index - 1].c_str(), &root_named,
+                       AT_SYMLINK_NOFOLLOW)) == -1) {
+    const int error = errno;
+    PostQuiescenceError(env, std::string("Stat clone-private worker scan root: ") +
+                                 ::strerror(error));
+    return nullptr;
+  }
+  if (!S_ISDIR(root_named.st_mode) || !same(root_opened, root_named) ||
+      !DeclaredClonePathMatches(root_chain, root_opened.st_dev, root_opened.st_ino)) {
+    PostQuiescenceError(env, "Clone-private worker scan root changed while opening");
+    return nullptr;
+  }
+  const int scan_fd = ::dup(root_fd);
+  if (scan_fd < 0) {
+    PostQuiescenceError(env, "Cannot duplicate clone-private worker scan root");
+    return nullptr;
+  }
+  DIR* root_dir = ::fdopendir(scan_fd);
+  if (root_dir == nullptr) {
+    const int error = errno;
+    ::close(scan_fd);
+    PostQuiescenceError(env, std::string("Read clone-private worker scan root: ") +
+                                 ::strerror(error));
+    return nullptr;
+  }
+  struct Frame {
+    DIR* dir;
+    std::string name;
+    struct stat expected;
+    size_t parent_path_size;
+  };
+  std::vector<Frame> stack;
+  stack.push_back({root_dir, "", root_opened, 0});
+  std::string path;
+  int error = 0;
+  const char* failure = "Scan clone-private worker tree";
+  if (!append(path, root_opened)) {
+    error = EOVERFLOW;
+    failure = "Clone-private worker scan exceeds limits or timestamp range";
+  }
+  while (error == 0 && !stack.empty()) {
+    Frame& frame = stack.back();
+    errno = 0;
+    struct dirent* entry = ::readdir(frame.dir);
+    if (entry == nullptr) {
+      if (errno != 0) {
+        error = errno;
+        failure = "Read clone-private worker directory";
+        break;
+      }
+      struct stat opened, named;
+      const bool matched = ::fstat(::dirfd(frame.dir), &opened) == 0 &&
+          (stack.size() == 1
+               ? (root_chain.root_index == 0
+                      ? ::lstat("/", &named) == 0
+                      : ::fstatat(root_chain.dirs[root_chain.root_index - 1],
+                                  root_chain.names[root_chain.root_index - 1].c_str(),
+                                  &named, AT_SYMLINK_NOFOLLOW) == 0)
+               : ::fstatat(::dirfd(stack[stack.size() - 2].dir), frame.name.c_str(),
+                           &named, AT_SYMLINK_NOFOLLOW) == 0) &&
+          same(frame.expected, opened) && same(frame.expected, named);
+      if (!matched) {
+        error = ESTALE;
+        failure = "Clone-private worker directory changed during scan";
+        break;
+      }
+      const size_t parent_path_size = frame.parent_path_size;
+      if (::closedir(frame.dir) == -1) {
+        error = errno;
+        failure = "Close clone-private worker directory";
+        stack.pop_back();
+        break;
+      }
+      stack.pop_back();
+      path.resize(parent_path_size);
+      continue;
+    }
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+    if (!utf8(entry->d_name)) {
+      error = EILSEQ;
+      failure = "Non-UTF-8 name in clone-private worker tree";
+      break;
+    }
+    const size_t parent_path_size = path.size();
+    const size_t name_size = strlen(entry->d_name);
+    if (parent_path_size > kMaxBytes - name_size - 1) {
+      error = EOVERFLOW;
+      failure = "Clone-private worker scan path exceeds limit";
+      break;
+    }
+    if (!path.empty()) path.push_back('/');
+    path.append(entry->d_name, name_size);
+    struct stat named;
+    if (::fstatat(::dirfd(frame.dir), entry->d_name, &named, AT_SYMLINK_NOFOLLOW) == -1) {
+      error = errno;
+      failure = "Stat clone-private worker entry";
+      break;
+    }
+    if (S_ISDIR(named.st_mode)) {
+      if (stack.size() >= kMaxDirectoryDepth) {
+        error = EOVERFLOW;
+        failure = "Clone-private worker scan exceeds directory depth limit";
+        break;
+      }
+      const int child = ::openat(::dirfd(frame.dir), entry->d_name,
+                                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (child < 0) {
+        error = errno;
+        failure = "Open clone-private worker directory";
+        break;
+      }
+      struct stat opened;
+      const bool matched = ::fstat(child, &opened) == 0 && same(named, opened);
+      if (!matched) {
+        ::close(child);
+        error = ESTALE;
+        failure = "Clone-private worker directory changed while opening";
+        break;
+      }
+      DIR* dir = ::fdopendir(child);
+      if (dir == nullptr) {
+        error = errno;
+        ::close(child);
+        failure = "Read clone-private worker directory";
+        break;
+      }
+      if (!append(path, named)) {
+        ::closedir(dir);
+        error = EOVERFLOW;
+        failure = "Clone-private worker scan exceeds limits or timestamp range";
+        break;
+      }
+      stack.push_back({dir, entry->d_name, named, parent_path_size});
+    } else {
+      std::string target;
+      if (S_ISLNK(named.st_mode)) {
+        if (named.st_size < 0 || static_cast<uint64_t>(named.st_size) > kMaxLinkBytes) {
+          error = EOVERFLOW;
+          failure = "Clone-private worker link text exceeds scan limit";
+          break;
+        }
+        target.resize(static_cast<size_t>(named.st_size) + 1);
+        const ssize_t length = ::readlinkat(::dirfd(frame.dir), entry->d_name,
+                                            target.data(), target.size());
+        struct stat after;
+        if (length != named.st_size ||
+            ::fstatat(::dirfd(frame.dir), entry->d_name, &after, AT_SYMLINK_NOFOLLOW) == -1 ||
+            !same(named, after)) {
+          error = ESTALE;
+          failure = "Clone-private worker link changed during scan";
+          break;
+        }
+        target.resize(static_cast<size_t>(length));
+      }
+      if (!append(path, named, target)) {
+        error = EOVERFLOW;
+        failure = "Clone-private worker scan exceeds limits or timestamp range";
+        break;
+      }
+      path.resize(parent_path_size);
+    }
+  }
+  for (auto it = stack.rbegin(); it != stack.rend(); ++it) ::closedir(it->dir);
+  if (error != 0) {
+    PostQuiescenceError(env, std::string(failure) + ": " + ::strerror(error));
+    return nullptr;
+  }
+  if (::fstat(root_fd, &root_named) == -1 || !same(root_opened, root_named) ||
+      !DeclaredClonePathMatches(root_chain, root_opened.st_dev, root_opened.st_ino)) {
+    PostQuiescenceError(env, "Clone-private worker scan root ancestors changed");
+    return nullptr;
+  }
+  for (int i = 0; i < 4; ++i) bytes[i] = static_cast<jbyte>(count >> (8 * i));
+  jbyteArray result = env->NewByteArray(static_cast<jsize>(bytes.size()));
+  if (result != nullptr) {
+    env->SetByteArrayRegion(result, 0, static_cast<jsize>(bytes.size()), bytes.data());
+  }
+  return result;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_google_devtools_build_lib_sandbox_DarwinCloneWorkerTreeScan_digestNative(
+    JNIEnv* env, jclass, jstring root, jstring name, jlongArray expected_root,
+    jlongArray expected_file) {
+  if (root == nullptr || name == nullptr || expected_root == nullptr ||
+      expected_file == nullptr || env->GetArrayLength(expected_root) != 2 ||
+      env->GetArrayLength(expected_file) != 7) {
+    PostQuiescenceError(env, "Invalid clone-private worker digest arguments");
+    return nullptr;
+  }
+  jlong root_id[2], file_stamp[7];
+  env->GetLongArrayRegion(expected_root, 0, 2, root_id);
+  env->GetLongArrayRegion(expected_file, 0, 7, file_stamp);
+  if (env->ExceptionCheck()) return nullptr;
+  JStringLatin1Holder root_chars(env, root);
+  if (env->ExceptionCheck()) return nullptr;
+  JStringLatin1Holder name_chars(env, name);
+  if (env->ExceptionCheck()) return nullptr;
+  const std::string_view root_path = static_cast<std::string_view>(root_chars);
+  const std::string_view relative = static_cast<std::string_view>(name_chars);
+  if (!ExactDeclaredCloneString(env, root, root_path) ||
+      !ExactDeclaredCloneString(env, name, relative)) {
+    if (!env->ExceptionCheck()) PostQuiescenceError(env, "Invalid clone-private digest path encoding");
+    return nullptr;
+  }
+  DeclaredClonePath path;
+  if (!OpenDeclaredClonePath(root_path, relative, &path)) {
+    PostQuiescenceError(env, std::string("Open clone-private digest parent: ") +
+                                 ::strerror(errno));
+    return nullptr;
+  }
+  auto matches_path = [&]() {
+    return DeclaredClonePathMatches(path, root_id[0], root_id[1]);
+  };
+  auto matches_file = [&](const struct stat& st) {
+    const __int128 mtime = static_cast<__int128>(st.st_mtimespec.tv_sec) * 1000000000 +
+                           st.st_mtimespec.tv_nsec;
+    const __int128 ctime = static_cast<__int128>(st.st_ctimespec.tv_sec) * 1000000000 +
+                           st.st_ctimespec.tv_nsec;
+    return S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+           mtime >= INT64_MIN && mtime <= INT64_MAX &&
+           ctime >= INT64_MIN && ctime <= INT64_MAX &&
+           static_cast<jlong>(st.st_dev) == file_stamp[0] &&
+           static_cast<jlong>(st.st_ino) == file_stamp[1] &&
+           static_cast<jlong>(st.st_mode) == file_stamp[2] &&
+           static_cast<jlong>(mtime) == file_stamp[3] &&
+           static_cast<jlong>(ctime) == file_stamp[4] &&
+           static_cast<jlong>(st.st_size) == file_stamp[5] &&
+           static_cast<jlong>(st.st_nlink) == file_stamp[6];
+  };
+  const int parent = path.dirs.back();
+  struct stat before, opened, named, after;
+  if (!matches_path() ||
+      ::fstatat(parent, path.leaf.c_str(), &before, AT_SYMLINK_NOFOLLOW) == -1 ||
+      !matches_file(before)) {
+    PostQuiescenceError(env, "Clone-private digest path or file changed before hashing");
+    return nullptr;
+  }
+  const int fd = ::openat(parent, path.leaf.c_str(),
+                          O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    PostQuiescenceError(env, std::string("Open clone-private digest file: ") +
+                                 ::strerror(errno));
+    return nullptr;
+  }
+  auto fail = [&](const char* message) -> jstring {
+    ::close(fd);
+    PostQuiescenceError(env, message);
+    return nullptr;
+  };
+  if (::fstat(fd, &opened) == -1 ||
+      ::fstatat(parent, path.leaf.c_str(), &named, AT_SYMLINK_NOFOLLOW) == -1 ||
+      !matches_file(opened) || !matches_file(named) || !matches_path()) {
+    return fail("Clone-private digest file changed while opening");
+  }
+  CC_SHA256_CTX context;
+  if (CC_SHA256_Init(&context) != 1) return fail("Cannot initialize clone-private SHA-256");
+  unsigned char buffer[64 * 1024];
+  uint64_t hashed = 0;
+  const uint64_t expected_size = static_cast<uint64_t>(file_stamp[5]);
+  while (true) {
+    const ssize_t length = ::read(fd, buffer, sizeof(buffer));
+    if (length < 0 && errno == EINTR) continue;
+    if (length < 0) return fail("Cannot read clone-private digest file");
+    if (length == 0) break;
+    if (static_cast<uint64_t>(length) > expected_size - hashed) {
+      return fail("Clone-private digest file grew while hashing");
+    }
+    hashed += static_cast<uint64_t>(length);
+    if (CC_SHA256_Update(&context, buffer, static_cast<CC_LONG>(length)) != 1) {
+      return fail("Cannot update clone-private SHA-256");
+    }
+  }
+  unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+  if (hashed != expected_size || CC_SHA256_Final(hash, &context) != 1 ||
+      ::fstat(fd, &after) == -1 ||
+      ::fstatat(parent, path.leaf.c_str(), &named, AT_SYMLINK_NOFOLLOW) == -1 ||
+      !matches_file(after) || !matches_file(named) || !matches_path()) {
+    return fail("Clone-private digest file or ancestors changed while hashing");
+  }
+  ::close(fd);
+  constexpr char kHex[] = "0123456789abcdef";
+  char hex[2 * CC_SHA256_DIGEST_LENGTH + 1];
+  for (size_t i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) {
+    hex[2 * i] = kHex[hash[i] >> 4];
+    hex[2 * i + 1] = kHex[hash[i] & 15];
+  }
+  hex[sizeof(hex) - 1] = '\0';
+  return env->NewStringUTF(hex);
 }
 
 }  // namespace blaze_jni

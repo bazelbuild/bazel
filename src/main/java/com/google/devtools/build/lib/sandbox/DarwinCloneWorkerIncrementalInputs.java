@@ -22,6 +22,7 @@ import com.google.devtools.build.lib.unix.NativePosixFilesException;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.unix.UnixMode;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
@@ -35,12 +36,15 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 /** Default-off input preparation only; never routes a worker or publishes a staged tree. */
 public final class DarwinCloneWorkerIncrementalInputs {
@@ -51,7 +55,11 @@ public final class DarwinCloneWorkerIncrementalInputs {
 
   private record Entry(Path source, Stamp stamp, String digest, Stamp privateStamp) {}
 
-  private record CheckedTree(Map<PathFragment, Entry> entries, Map<String, Stamp> directories) {}
+  private record LinkEntry(String text, Stamp privateStamp) {}
+
+  private record CheckedTree(
+      Map<PathFragment, Entry> entries, Map<PathFragment, LinkEntry> links,
+      Map<String, Stamp> directories) {}
 
   private record WorkspaceParent(Path alias, Path parent) {}
 
@@ -60,9 +68,11 @@ public final class DarwinCloneWorkerIncrementalInputs {
     private final Path workerRoot;
     private final Stamp stageIdentity;
     private final ImmutableMap<PathFragment, Entry> entries;
+    private final ImmutableMap<PathFragment, LinkEntry> links;
     private final ImmutableMap<String, Stamp> directories;
     private final boolean trustedDigests;
     private final ImmutableMap<PathFragment, WorkspaceSource> workspaceSources;
+    private final boolean sparseSubset;
 
     private Manifest(Path workerRoot, Stamp stageIdentity, Map<PathFragment, Entry> entries) {
       this(workerRoot, stageIdentity, entries, Map.of(), false, Map.of());
@@ -78,12 +88,31 @@ public final class DarwinCloneWorkerIncrementalInputs {
         Path workerRoot, Stamp stageIdentity, Map<PathFragment, Entry> entries,
         Map<String, Stamp> directories, boolean trustedDigests,
         Map<PathFragment, WorkspaceSource> workspaceSources) {
+      this(workerRoot, stageIdentity, entries, Map.of(), directories, trustedDigests,
+          workspaceSources);
+    }
+
+    private Manifest(
+        Path workerRoot, Stamp stageIdentity, Map<PathFragment, Entry> entries,
+        Map<PathFragment, LinkEntry> links, Map<String, Stamp> directories,
+        boolean trustedDigests, Map<PathFragment, WorkspaceSource> workspaceSources) {
+      this(workerRoot, stageIdentity, entries, links, directories, trustedDigests,
+          workspaceSources, false);
+    }
+
+    private Manifest(
+        Path workerRoot, Stamp stageIdentity, Map<PathFragment, Entry> entries,
+        Map<PathFragment, LinkEntry> links, Map<String, Stamp> directories,
+        boolean trustedDigests, Map<PathFragment, WorkspaceSource> workspaceSources,
+        boolean sparseSubset) {
       this.workerRoot = workerRoot;
       this.stageIdentity = stageIdentity;
       this.entries = ImmutableMap.copyOf(entries);
+      this.links = ImmutableMap.copyOf(links);
       this.directories = ImmutableMap.copyOf(directories);
       this.trustedDigests = trustedDigests;
       this.workspaceSources = ImmutableMap.copyOf(workspaceSources);
+      this.sparseSubset = sparseSubset;
     }
   }
 
@@ -258,24 +287,451 @@ public final class DarwinCloneWorkerIncrementalInputs {
       throws IOException, InterruptedException {
     requireEnabled(enabled);
     checkRoots(workerBase, workerRoot, hostExecRoot);
-    Map<PathFragment, Path> files = declaredFiles(inputs, workerBase, workerRoot);
-    checkWorkspaceSources(files, workspaceSources);
-    Map<PathFragment, Entry> before = stampTrustedFiles(files, expectedDigests);
-    Path stage = DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
-        workerBase, workerRoot, hostExecRoot, immutableInputs(files), workspaceSources);
+    Map<PathFragment, PathFragment> links;
+    Map<PathFragment, Path> files;
+    Map<PathFragment, Entry> before;
+    try (var ignored = Profiler.instance().profile("clone-private trusted input preflight")) {
+      links = declaredLinks(inputs, workerRoot);
+      if (!inputs.getVirtualInputDigests().isEmpty()) {
+        throw new IOException("Incremental worker virtual inputs are unsupported");
+      }
+      files = declaredFiles(
+          new SandboxInputs(inputs.getFiles(), Map.of(), Map.of()), workerBase, workerRoot);
+      checkLinkTopology(files.keySet(), links);
+      checkWorkspaceSources(files, workspaceSources);
+      before = stampTrustedFiles(files, expectedDigests);
+    }
+    Path stage;
+    try (var ignored = Profiler.instance().profile("clone-private trusted input clones")) {
+      stage = DarwinCloneWorkerInputs.stageForTrustedWorkerWithWorkspaceSources(
+          workerBase, workerRoot, hostExecRoot, immutableInputs(files), workspaceSources);
+    }
     try {
       checkSourceStamps(before);
       verifyWorkspaceSources(workspaceSources);
-      checkTrustedTree(stage, before, Map.of(), false, true);
+      installLinks(stage, links);
+      Map<PathFragment, LinkEntry> stagedLinks;
+      Map<PathFragment, Entry> stagedFiles;
+      Map<String, Stamp> stagedDirectories;
+      try (var ignored = Profiler.instance().profile("clone-private trusted input bind")) {
+        stagedLinks = bindLinks(stage, links);
+        stagedFiles = bindPrivateStamps(stage, before);
+        stagedDirectories = directoryStamps(stage);
+      }
+      try (var ignored = Profiler.instance().profile("clone-private trusted input check")) {
+        checkTrustedTree(stage, stagedFiles, stagedLinks, stagedDirectories, true, true);
+      }
       checkSourceStamps(before);
       verifyWorkspaceSources(workspaceSources);
       return new PreparedStage(stage, new Manifest(
-          workerRoot, stamp(stage), bindPrivateStamps(stage, before),
-          directoryStamps(stage), true, workspaceSources));
+          workerRoot, stamp(stage), stagedFiles, stagedLinks, stagedDirectories,
+          true, workspaceSources));
     } catch (IOException | InterruptedException | RuntimeException | Error e) {
       dispose(workerBase, stage, e);
       throw e;
     }
+  }
+
+  /**
+   * Stages only selected regular files from a complete, independently validated input mapping.
+   * Logical links are intentionally absent from the physical tree: the opted-in adapter must
+   * resolve them against the complete authenticated namespace and refuse unstaged reads. This
+   * stage alone must not be used with workers that inspect the private filesystem directly.
+   * A caller must stop and verify the same worker before publishing, then retry at most once with
+   * a full stage if a declared-but-unstaged read occurs without publishing an output.
+   */
+  public static PreparedStage stageSubsetWithTrustedDigests(
+      boolean enabled, Path workerBase, Path workerRoot, Path hostExecRoot,
+      SandboxInputs declared, Map<PathFragment, byte[]> expectedDigests,
+      Map<PathFragment, WorkspaceSource> workspaceSources, Set<PathFragment> selected)
+      throws IOException, InterruptedException {
+    requireEnabled(enabled);
+    checkRoots(workerBase, workerRoot, hostExecRoot);
+    Map<PathFragment, Path> files;
+    try (var ignored = Profiler.instance().profile("clone-private sparse declared validation")) {
+      files = validatedSubsetFiles(
+          workerBase, workerRoot, declared, expectedDigests, workspaceSources, selected);
+    }
+    Map<PathFragment, Path> subset = new HashMap<>();
+    Map<PathFragment, byte[]> digests = new HashMap<>();
+    for (PathFragment name : selected) {
+      subset.put(name, files.get(name));
+      digests.put(name, expectedDigests.get(name));
+    }
+    PreparedStage staged = stageFullWithTrustedDigests(
+        enabled, workerBase, workerRoot, hostExecRoot, immutableInputs(subset), digests,
+        selectedWorkspaceSources(workspaceSources, selected));
+    return new PreparedStage(staged.stagedInputs(), sparseSubsetManifest(staged.manifest()));
+  }
+
+  /**
+   * Updates only selected regular files in the stopped worker's sparse private tree. The full
+   * declared mapping is checked before reducing it to the selected files; logical links remain
+   * absent. The caller must hold the same exclusive stopped-worker ownership as for
+   * {@link #updateStoppedInputsWithTrustedDigests} and quarantine the worker on failure.
+   */
+  public static Manifest updateStoppedSubsetWithTrustedDigests(
+      boolean enabled, Path workerBase, Path workerRoot, Path hostExecRoot, Manifest previous,
+      SandboxInputs declared, Map<PathFragment, byte[]> expectedDigests,
+      Map<PathFragment, WorkspaceSource> workspaceSources, Set<PathFragment> selected)
+      throws IOException, InterruptedException {
+    requireEnabled(enabled);
+    checkRoots(workerBase, workerRoot, hostExecRoot);
+    Map<PathFragment, Path> files;
+    try (var ignored = Profiler.instance().profile("clone-private sparse declared validation")) {
+      files = validatedSubsetFiles(
+          workerBase, workerRoot, declared, expectedDigests, workspaceSources, selected);
+    }
+    if (previous == null || !previous.trustedDigests || !previous.sparseSubset
+        || !previous.links.isEmpty()) {
+      throw new IOException("Missing trusted sparse stopped-worker input provenance");
+    }
+    Map<PathFragment, Path> subset = new HashMap<>();
+    Map<PathFragment, byte[]> digests = new HashMap<>();
+    for (PathFragment name : selected) {
+      subset.put(name, files.get(name));
+      digests.put(name, expectedDigests.get(name));
+    }
+    Manifest updated = updateStoppedInputsWithTrustedDigests(
+        enabled, workerBase, workerRoot, hostExecRoot, previous, immutableInputs(subset), digests,
+        selectedWorkspaceSources(workspaceSources, selected));
+    return sparseSubsetManifest(updated);
+  }
+
+  private static Manifest sparseSubsetManifest(Manifest manifest) {
+    return new Manifest(
+        manifest.workerRoot, manifest.stageIdentity, manifest.entries, manifest.links,
+        manifest.directories, manifest.trustedDigests, manifest.workspaceSources, true);
+  }
+
+  private static Map<PathFragment, Path> validatedSubsetFiles(
+      Path workerBase, Path workerRoot, SandboxInputs declared,
+      Map<PathFragment, byte[]> expectedDigests,
+      Map<PathFragment, WorkspaceSource> workspaceSources, Set<PathFragment> selected)
+      throws IOException {
+    if (declared == null || !declared.getVirtualInputDigests().isEmpty()
+        || selected == null || workspaceSources == null) {
+      throw new IOException("Missing trusted subset input mapping");
+    }
+    // Validate every declared name and link topology here; the full-stage/stopped-update callee
+    // checks selected source leaves and their nofollow parents immediately before using them.
+    Map<PathFragment, Path> files = declaredFiles(
+        new SandboxInputs(declared.getFiles(), Map.of(), Map.of()), workerBase, workerRoot,
+        Set.of());
+    Map<PathFragment, PathFragment> links = declaredLinks(declared, workerRoot);
+    checkLinkTopology(files.keySet(), links);
+    for (var link : links.entrySet()) {
+      PathFragment target = link.getKey().getParentDirectory().getRelative(link.getValue());
+      if (target.isEmpty() || target.isAbsolute() || target.containsUplevelReferences()) {
+        throw new IOException("Escaping logical worker input link: " + link.getKey());
+      }
+    }
+    if (expectedDigests == null || !expectedDigests.keySet().equals(files.keySet())
+        || !files.keySet().containsAll(selected)
+        || !files.keySet().containsAll(workspaceSources.keySet())) {
+      throw new IOException("Subset differs from the validated regular input mapping");
+    }
+    return files;
+  }
+
+  /**
+   * While the exact no-fork worker is stopped, replace a link-bearing input tree. Stable mapped
+   * file paths and link text permit only regular-file moves; topology changes require a full
+   * authenticated stage and directory swap. The caller must quarantine the worker on failure.
+   * Unchanged files require the exact private nofollow stamps bound by an authenticated stage;
+   * changed clones are hashed both before and after the move. File-only updates retain their
+   * existing incremental path.
+   */
+  public static Manifest updateStoppedInputsWithTrustedDigestsAndLinks(
+      boolean enabled, Path workerBase, Path workerRoot, Path hostExecRoot, Manifest previous,
+      SandboxInputs inputs, Map<PathFragment, byte[]> expectedDigests,
+      Map<PathFragment, WorkspaceSource> workspaceSources)
+      throws IOException, InterruptedException {
+    requireEnabled(enabled);
+    checkRoots(workerBase, workerRoot, hostExecRoot);
+    if (previous == null || !previous.trustedDigests || !workerRoot.equals(previous.workerRoot)
+        || !workerRoot.equals(workerBase.getChild("worker"))) {
+      throw new IOException("Missing trusted stopped-worker input provenance");
+    }
+    Map<PathFragment, PathFragment> links = declaredLinks(inputs, workerRoot);
+    if (previous.links.isEmpty() && links.isEmpty()) {
+      return updateStoppedInputsWithTrustedDigests(
+          enabled, workerBase, workerRoot, hostExecRoot, previous, inputs, expectedDigests,
+          workspaceSources);
+    }
+    if (!inputs.getVirtualInputDigests().isEmpty()) {
+      throw new IOException("Incremental worker virtual inputs are unsupported");
+    }
+    Map<PathFragment, Path> files;
+    try (var ignored = Profiler.instance().profile("clone-private same-links declared paths")) {
+      files = declaredFiles(
+          new SandboxInputs(inputs.getFiles(), Map.of(), Map.of()), workerBase, workerRoot);
+    }
+    checkLinkTopology(files.keySet(), links);
+    if (previous.entries.keySet().equals(files.keySet())
+        && sameLinkText(previous.links, links)) {
+      return updateStoppedSameLinks(
+          workerBase, workerRoot, hostExecRoot, previous, files, expectedDigests,
+          workspaceSources);
+    }
+    Path active = workerRoot.getChild("inputs");
+    if (!sameIdentity(previous.stageIdentity, stamp(active))) {
+      throw new IOException("Published inputs do not match the trusted manifest");
+    }
+    checkTrustedTree(active, previous.entries, previous.links, previous.directories, true, true);
+    PreparedStage prepared = stageFullWithTrustedDigests(
+        enabled, workerBase, workerRoot, hostExecRoot, inputs, expectedDigests, workspaceSources);
+    boolean publicationAttempted = false;
+    try {
+      checkTrustedTree(active, previous.entries, previous.links, previous.directories, true, true);
+      checkTrustedTree(prepared.stagedInputs(), prepared.manifest.entries,
+          prepared.manifest.links, prepared.manifest.directories, true, true);
+      verifyWorkspaceSources(workspaceSources);
+      checkSourceStamps(prepared.manifest.entries);
+      interrupted();
+      publicationAttempted = true;
+      publishPrepared(enabled, workerBase, workerRoot, previous, prepared);
+      checkTrustedTree(active, prepared.manifest.entries, prepared.manifest.links,
+          prepared.manifest.directories, true, true);
+      DarwinCloneWorkerInputSwap.disposeOldInputs(workerBase, prepared.stagedInputs());
+      return new Manifest(workerRoot, stamp(active), prepared.manifest.entries,
+          prepared.manifest.links, directoryStamps(active), true, workspaceSources);
+    } catch (IOException | InterruptedException | RuntimeException | Error failure) {
+      if (!publicationAttempted) {
+        dispose(workerBase, prepared.stagedInputs(), failure);
+      }
+      // After an attempted swap, the stage may hold the former active tree. Retain it on failure.
+      throw failure;
+    }
+  }
+
+  private static boolean sameLinkText(
+      Map<PathFragment, LinkEntry> previous, Map<PathFragment, PathFragment> links) {
+    if (!previous.keySet().equals(links.keySet())) {
+      return false;
+    }
+    for (var item : links.entrySet()) {
+      if (!previous.get(item.getKey()).text.equals(item.getValue().getPathString())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static Manifest updateStoppedSameLinks(
+      Path workerBase, Path workerRoot, Path hostExecRoot, Manifest previous,
+      Map<PathFragment, Path> files, Map<PathFragment, byte[]> expectedDigests,
+      Map<PathFragment, WorkspaceSource> workspaceSources)
+      throws IOException, InterruptedException {
+    checkWorkspaceSources(files, workspaceSources);
+    Map<PathFragment, Entry> current;
+    try (var ignored = Profiler.instance().profile("clone-private same-links source stamping")) {
+      current = stampTrustedFiles(files, expectedDigests);
+    }
+    Path active = workerRoot.getChild("inputs");
+    Stamp activeIdentity = stamp(active);
+    if (!sameIdentity(previous.stageIdentity, activeIdentity)) {
+      throw new IOException("Published inputs do not match the trusted manifest");
+    }
+    Map<PathFragment, Path> changed = new HashMap<>();
+    Map<PathFragment, Entry> result = new HashMap<>(current);
+    for (var item : current.entrySet()) {
+      Entry old = previous.entries.get(item.getKey());
+      Entry next = item.getValue();
+      if (!old.source.equals(next.source) || !old.stamp.equals(next.stamp)
+          || !old.digest.equals(next.digest)
+          || !sameWorkspaceSource(previous.workspaceSources.get(item.getKey()),
+              workspaceSources.get(item.getKey()))) {
+        changed.put(item.getKey(), next.source);
+      } else {
+        result.put(item.getKey(), old);
+      }
+    }
+    try (var ignored =
+        Profiler.instance().profile("clone-private same-links source stamps initial")) {
+      checkSourceStamps(current);
+    }
+    if (changed.isEmpty()) {
+      // No entry moves: the checked private stamps and link closure remain bound to this root.
+      try (var ignored = Profiler.instance().profile("clone-private same-links old tree initial")) {
+        checkStoppedSameLinksSnapshot(active, activeIdentity, previous);
+      }
+      verifyWorkspaceSources(workspaceSources);
+      if (!sameIdentity(activeIdentity, stamp(active))) {
+        throw new IOException("Published inputs changed during stopped reuse");
+      }
+      interrupted();
+      return previous.workspaceSources.equals(workspaceSources)
+          ? previous
+          : new Manifest(
+              workerRoot, previous.stageIdentity, previous.entries, previous.links,
+              previous.directories, true, workspaceSources);
+    }
+    Path donor = null;
+    try {
+      if (!changed.isEmpty()) {
+        try (var ignored = Profiler.instance().profile("clone-private same-links changed donor")) {
+          donor = DarwinCloneWorkerInputs.stageForTrustedWorkerWithWorkspaceSources(
+              workerBase, workerRoot, hostExecRoot, immutableInputs(changed),
+              selectedWorkspaceSources(workspaceSources, changed.keySet()));
+          Map<PathFragment, Entry> replacements = new HashMap<>();
+          for (PathFragment name : changed.keySet()) {
+            replacements.put(name, current.get(name));
+          }
+          checkSourceStamps(replacements);
+          checkTrustedTree(donor, replacements, Map.of(), false, true);
+        }
+      }
+      // No link or mapped-file path may change here, so no parent is pruned or traversed via a
+      // link. Native moves remain restricted to single-link regular files and nofollow parents.
+      try (var ignored = Profiler.instance().profile("clone-private same-links old tree pre-move")) {
+        checkStoppedSameLinksSnapshot(active, activeIdentity, previous);
+      }
+      try (var ignored =
+          Profiler.instance().profile("clone-private same-links source stamps pre-move")) {
+        checkSourceStamps(current);
+      }
+      verifyWorkspaceSources(workspaceSources);
+      if (!sameIdentity(activeIdentity, stamp(active))) {
+        throw new IOException("Published inputs changed before stopped exchange");
+      }
+      interrupted();
+      for (PathFragment name : changed.keySet()) {
+        deleteNofollow(active, name);
+        moveIntoActiveNofollow(workerBase, workerRoot, donor, active, name);
+      }
+      CheckedTree checked;
+      try (var ignored = Profiler.instance().profile("clone-private same-links final bind")) {
+        checked = checkTrustedTreeAndBind(active, result, previous.links, changed.keySet());
+      }
+      for (PathFragment name : files.keySet()) {
+        if (!changed.containsKey(name)
+            && !previous.entries.get(name).privateStamp.equals(
+                checked.entries().get(name).privateStamp)) {
+          throw new IOException("Unchanged private input replaced during stopped update: " + name);
+        }
+      }
+      try (var ignored =
+          Profiler.instance().profile("clone-private same-links source stamps post-move")) {
+        checkSourceStamps(current);
+      }
+      verifyWorkspaceSources(workspaceSources);
+      if (!sameIdentity(activeIdentity, stamp(active))) {
+        throw new IOException("Published inputs changed during stopped exchange");
+      }
+      interrupted();
+      if (donor != null) {
+        DarwinCloneWorkerInputSwap.disposeOldInputs(workerBase, donor);
+        donor = null;
+      }
+      return new Manifest(
+          workerRoot, stamp(active), checked.entries(), checked.links(), checked.directories(),
+          true, workspaceSources);
+    } catch (IOException | InterruptedException | RuntimeException | Error failure) {
+      if (donor != null) {
+        dispose(workerBase, donor, failure);
+      }
+      throw failure;
+    }
+  }
+
+  /** Verifies complete stopped-worker provenance without following private filesystem links. */
+  private static void checkStoppedSameLinksSnapshot(
+      Path active, Stamp activeIdentity, Manifest previous)
+      throws IOException, InterruptedException {
+    Map<String, Entry> files = new HashMap<>();
+    Map<String, LinkEntry> links = new HashMap<>();
+    Map<String, String> dirs = new HashMap<>();
+    dirs.put("", "");
+    for (var item : previous.entries.entrySet()) {
+      if (item.getValue().privateStamp == null
+          || files.putIfAbsent(item.getKey().getPathString(), item.getValue()) != null) {
+        throw new IOException("Incomplete private input file provenance");
+      }
+    }
+    for (var item : previous.links.entrySet()) {
+      if (item.getValue().privateStamp == null
+          || links.putIfAbsent(item.getKey().getPathString(), item.getValue()) != null) {
+        throw new IOException("Incomplete private input link provenance");
+      }
+    }
+    for (String name : files.keySet()) {
+      for (PathFragment parent = PathFragment.create(name).getParentDirectory();
+          !parent.isEmpty(); parent = parent.getParentDirectory()) {
+        dirs.put(parent.getPathString(),
+            StringEncoding.internalToPlatform(parent.getPathString()));
+      }
+    }
+    for (String name : links.keySet()) {
+      for (PathFragment parent = PathFragment.create(name).getParentDirectory();
+          !parent.isEmpty(); parent = parent.getParentDirectory()) {
+        dirs.put(parent.getPathString(),
+            StringEncoding.internalToPlatform(parent.getPathString()));
+      }
+    }
+    if (!Collections.disjoint(files.keySet(), links.keySet())
+        || !Collections.disjoint(files.keySet(), dirs.keySet())
+        || !Collections.disjoint(links.keySet(), dirs.keySet())
+        || !previous.directories.keySet().equals(new HashSet<>(dirs.values()))) {
+      throw new IOException("Incomplete private input tree provenance");
+    }
+    Map<String, DarwinCloneWorkerTreeScan.Metadata> snapshot = DarwinCloneWorkerTreeScan.scan(active);
+    if (snapshot.size() != files.size() + links.size() + dirs.size()) {
+      throw new IOException("Missing or unexpected private input tree entries");
+    }
+    record Identity(long dev, long ino) {}
+    Set<Identity> identities = new HashSet<>();
+    for (var item : snapshot.entrySet()) {
+      String name = item.getKey();
+      var metadata = item.getValue();
+      Stamp now = treeScanStamp(metadata);
+      if (!identities.add(new Identity(now.dev, now.ino))) {
+        throw new IOException("Aliased private input tree entry: " + name);
+      }
+      String directory = dirs.get(name);
+      if (directory != null) {
+        Stamp prior = previous.directories.get(directory);
+        if (prior == null || (now.mode & UnixMode.S_IFMT) != UnixMode.S_IFDIR
+            || !sameIdentity(prior, now) || prior.mode != now.mode
+            || prior.mtime != now.mtime || prior.size != now.size || prior.nlink != now.nlink
+            || (name.isEmpty() ? !activeIdentity.equals(now) : prior.ctime != now.ctime)) {
+          throw new IOException("Changed private input directory: " + name);
+        }
+      } else if (files.containsKey(name)) {
+        if ((now.mode & UnixMode.S_IFMT) != UnixMode.S_IFREG || now.nlink != 1
+            || !files.get(name).privateStamp.equals(now)) {
+          throw new IOException("Unsafe or changed private input: " + name);
+        }
+      } else if (links.containsKey(name)) {
+        LinkEntry prior = links.get(name);
+        if ((now.mode & UnixMode.S_IFMT) != UnixMode.S_IFLNK || now.nlink != 1
+            || !prior.privateStamp.equals(now) || !prior.text.equals(metadata.linkText())) {
+          throw new IOException("Unsafe or changed private input link: " + name);
+        }
+      } else {
+        throw new IOException("Unexpected private input tree entry: " + name);
+      }
+    }
+    java.nio.file.Path nioRoot = active.getPathFile().toPath();
+    Set<String> expectedFiles = new HashSet<>();
+    Set<String> expectedLinks = new HashSet<>();
+    for (String name : files.keySet()) {
+      expectedFiles.add(StringEncoding.internalToPlatform(name));
+    }
+    for (String name : links.keySet()) {
+      expectedLinks.add(StringEncoding.internalToPlatform(name));
+    }
+    Set<String> expectedDirs = new HashSet<>(dirs.values());
+    for (PathFragment name : previous.links.keySet()) {
+      checkSnapshotLinkClosure(
+          nioRoot, name, expectedFiles, expectedLinks, expectedDirs, previous.links, snapshot);
+    }
+    interrupted();
+  }
+
+  private static Stamp treeScanStamp(DarwinCloneWorkerTreeScan.Metadata metadata) {
+    return new Stamp(metadata.dev(), metadata.ino(), metadata.mode(), metadata.mtime(),
+        metadata.ctime(), metadata.size(), metadata.nlink());
   }
 
   /**
@@ -333,15 +789,21 @@ public final class DarwinCloneWorkerIncrementalInputs {
         || !workerRoot.equals(workerBase.getChild("worker"))) {
       throw new IOException("Missing trusted stopped-worker input provenance");
     }
-    Map<PathFragment, Path> files = declaredFiles(inputs, workerBase, workerRoot);
-    checkWorkspaceSources(files, workspaceSources);
-    Map<PathFragment, Entry> current = stampTrustedFiles(files, expectedDigests);
+    Map<PathFragment, Path> files;
+    Map<PathFragment, Entry> current;
+    try (var ignored = Profiler.instance().profile("clone-private stopped source preflight")) {
+      files = declaredFiles(inputs, workerBase, workerRoot);
+      checkWorkspaceSources(files, workspaceSources);
+      current = stampTrustedFilesWithPrivateReuse(
+          files, expectedDigests, previous.entries, previous.workspaceSources, workspaceSources);
+    }
     Path active = workerRoot.getChild("inputs");
     Stamp activeIdentity = stamp(active);
     if (!sameIdentity(previous.stageIdentity, activeIdentity)) {
       throw new IOException("Published inputs do not match the trusted manifest");
     }
     Map<PathFragment, Path> changed = new HashMap<>();
+    Map<PathFragment, Entry> changedEntries = new HashMap<>();
     Map<PathFragment, Entry> result = new HashMap<>(current);
     for (var item : current.entrySet()) {
       Entry old = previous.entries.get(item.getKey());
@@ -351,16 +813,20 @@ public final class DarwinCloneWorkerIncrementalInputs {
           || !sameWorkspaceSource(previous.workspaceSources.get(item.getKey()),
               workspaceSources.get(item.getKey()))) {
         changed.put(item.getKey(), next.source);
+        changedEntries.put(item.getKey(), next);
       } else {
         result.put(item.getKey(), old);
       }
     }
-    checkSourceStamps(current);
+    checkSourceStamps(changedEntries);
+    boolean samePaths = previous.entries.keySet().equals(current.keySet());
+    Set<PathFragment> dropped = new HashSet<>(previous.entries.keySet());
+    dropped.removeAll(current.keySet());
     Path donor = null;
     try {
       if (!changed.isEmpty()) {
         try (var ignored = Profiler.instance().profile("clone-private stopped input changed clones")) {
-          donor = DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+          donor = DarwinCloneWorkerInputs.stageForTrustedWorkerWithWorkspaceSources(
               workerBase, workerRoot, hostExecRoot, immutableInputs(changed),
               selectedWorkspaceSources(workspaceSources, changed.keySet()));
           Map<PathFragment, Entry> replacements = new HashMap<>();
@@ -371,29 +837,45 @@ public final class DarwinCloneWorkerIncrementalInputs {
           checkTrustedTree(donor, replacements, Map.of(), false, true);
         }
       }
-      checkTrustedTree(active, previous.entries, previous.directories, true, false);
+      try (var ignored = Profiler.instance().profile("clone-private stopped prior tree check")) {
+        if (!samePaths) {
+          checkTrustedTree(active, previous.entries, previous.directories, true, false);
+        } else {
+          checkPriorDirectories(active, previous.directories);
+          checkOldChangedLeaves(active, previous, changed.keySet());
+        }
+      }
       if (!sameIdentity(activeIdentity, stamp(active))) {
         throw new IOException("Published inputs changed before stopped exchange");
       }
       try (var ignored = Profiler.instance().profile("clone-private stopped input replacement")) {
-        boolean dropped = false;
-        for (PathFragment name : previous.entries.keySet()) {
-          if (!current.containsKey(name) || changed.containsKey(name)) {
-            deleteNofollow(active, name);
-            dropped |= !current.containsKey(name);
-          }
+        try (var deletion = Profiler.instance().profile("clone-private stopped input deletion")) {
+          String[] stale = previous.entries.keySet().stream()
+              .filter(name -> !current.containsKey(name) || changed.containsKey(name))
+              .map(PathFragment::getPathString)
+              .sorted()
+              .toArray(String[]::new);
+          deleteStoppedEntries(active, stale);
         }
-        if (dropped) {
-          pruneEmptyDirectories(active);
+        if (!dropped.isEmpty()) {
+          try (var pruning =
+              Profiler.instance().profile("clone-private stopped directory pruning")) {
+            pruneStoppedEmptyDirectories(active, previous, dropped);
+          }
         }
         for (PathFragment name : changed.keySet()) {
           createParents(active, name);
           moveIntoActiveNofollow(workerBase, workerRoot, donor, active, name);
         }
       }
-      CheckedTree checked = checkTrustedTreeAndBind(active, result);
-      checkSourceStamps(current);
-      verifyWorkspaceSources(workspaceSources);
+      CheckedTree checked;
+      try (var ignored = Profiler.instance().profile("clone-private stopped final bind")) {
+        checked = !samePaths ? checkTrustedTreeAndBind(active, result)
+            : checkTrustedTreeAndBindAfterStoppedMove(
+                active, result, previous.directories, changed.keySet());
+        checkSourceStamps(changedEntries);
+        verifyWorkspaceSources(workspaceSources);
+      }
       if (!sameIdentity(activeIdentity, stamp(active))) {
         throw new IOException("Published inputs changed during stopped exchange");
       }
@@ -516,6 +998,13 @@ public final class DarwinCloneWorkerIncrementalInputs {
   private static native void deleteEntry(String root, String relative)
       throws NativePosixFilesException;
 
+  private static native void deleteEntries(String root, String[] relatives)
+      throws NativePosixFilesException;
+
+  private static native void pruneStoppedDirectories(
+      String root, String[] relativeDirectories, long[] identities)
+      throws NativePosixFilesException;
+
   private static native void moveEntry(
       String base, String donorRelative, String stageRelative, long[] rootIdentities)
       throws NativePosixFilesException;
@@ -570,11 +1059,69 @@ public final class DarwinCloneWorkerIncrementalInputs {
     }
   }
 
+  private static void checkOldChangedLeaves(
+      Path active, Manifest previous, Set<PathFragment> changed) throws IOException {
+    for (PathFragment name : changed) {
+      Entry old = previous.entries.get(name);
+      if (old == null) {
+        continue;
+      }
+      Path parent = active;
+      StringBuilder relative = new StringBuilder();
+      for (int i = 0; i < name.segmentCount() - 1; i++) {
+        if (!relative.isEmpty()) {
+          relative.append('/');
+        }
+        relative.append(name.getSegment(i));
+        parent = parent.getChild(name.getSegment(i));
+        Stamp prior = previous.directories.get(
+            StringEncoding.internalToPlatform(relative.toString()));
+        Stamp now = stamp(parent);
+        if (prior == null || (now.mode & UnixMode.S_IFMT) != UnixMode.S_IFDIR
+            || !sameIdentity(prior, now) || prior.mode != now.mode) {
+          throw new IOException("Changed private input parent before stopped move: " + name);
+        }
+      }
+      if (old.privateStamp == null
+          || !old.privateStamp.equals(regularStamp(active.getRelative(name)))) {
+        throw new IOException("Changed private input before stopped move: " + name);
+      }
+    }
+  }
+
+  private static void checkPriorDirectories(Path active, Map<String, Stamp> directories)
+      throws IOException {
+    // Check ancestors first so that no later path is reached through a substituted link.
+    for (String relative : directories.keySet().stream()
+        .sorted(Comparator.comparingInt(String::length)).toList()) {
+      Stamp prior = directories.get(relative);
+      Stamp now = stamp(relative.isEmpty() ? active
+          : active.getRelative(StringEncoding.platformToInternal(relative)));
+      if ((now.mode & UnixMode.S_IFMT) != UnixMode.S_IFDIR
+          || !sameIdentity(prior, now) || prior.mode != now.mode
+          || prior.mtime != now.mtime || prior.size != now.size || prior.nlink != now.nlink
+          || (!relative.isEmpty() && prior.ctime != now.ctime)) {
+        throw new IOException("Changed private input directory before stopped move: " + relative);
+      }
+    }
+  }
+
   private static void deleteNofollow(Path stage, PathFragment name) throws IOException {
     try {
       deleteEntry(stage.getPathString(), name.getPathString());
     } catch (NativePosixFilesException e) {
       throw new IOException("Cannot remove stale private input: " + name, e);
+    }
+  }
+
+  private static void deleteStoppedEntries(Path stage, String[] names) throws IOException {
+    if (names.length == 0) {
+      return;
+    }
+    try {
+      deleteEntries(stage.getPathString(), names);
+    } catch (NativePosixFilesException e) {
+      throw new IOException("Cannot remove stale private inputs", e);
     }
   }
 
@@ -617,31 +1164,67 @@ public final class DarwinCloneWorkerIncrementalInputs {
 
   private static Map<PathFragment, Path> declaredFiles(
       SandboxInputs inputs, Path base, Path worker) throws IOException {
+    return declaredFiles(inputs, base, worker, null);
+  }
+
+  private static Map<PathFragment, Path> declaredFiles(
+      SandboxInputs inputs, Path base, Path worker,
+      @Nullable Set<PathFragment> selected) throws IOException {
     if (inputs == null || !inputs.getSymlinks().isEmpty()
         || !inputs.getVirtualInputDigests().isEmpty()) {
       throw new IOException("Incremental worker input symlinks and virtual inputs are unsupported");
     }
     Map<PathFragment, Path> files = new HashMap<>(inputs.getFiles());
     Set<PathFragment> parents = new HashSet<>();
+    Set<Path> checkedSourceParents = new HashSet<>();
+    int publishedRootDepth = worker.getChild("inputs").asFragment().segmentCount();
+    if (publishedRootDepth >= DarwinCloneWorkerTreeScan.MAX_DIRECTORY_DEPTH) {
+      throw new IOException("Clone-private input root exceeds native scan depth");
+    }
+    int entries = 1;
+    long bytes = Integer.BYTES + Integer.BYTES + 7L * Long.BYTES + Integer.BYTES;
     for (var entry : files.entrySet()) {
       PathFragment name = entry.getKey();
       if (name == null || name.isEmpty() || name.isAbsolute()
           || name.containsUplevelReferences() || name.getPathString().contains("//")) {
         throw new IOException("Unsafe incremental worker input path: " + name);
       }
+      if (name.segmentCount() > DarwinCloneWorkerTreeScan.MAX_DIRECTORY_DEPTH) {
+        throw new IOException("Clone-private input tree exceeds stopped scan depth");
+      }
+      // The native no-follow digester pins every absolute root component as well as the file.
+      if (publishedRootDepth + name.segmentCount()
+          >= DarwinCloneWorkerTreeScan.MAX_DIRECTORY_DEPTH) {
+        throw new IOException("Clone-private input path exceeds native digest depth");
+      }
+      entries++;
+      bytes += Integer.BYTES + 7L * Long.BYTES + Integer.BYTES
+          + name.getPathString().length();
       for (PathFragment parent = name.getParentDirectory(); !parent.isEmpty();
           parent = parent.getParentDirectory()) {
-        parents.add(parent);
+        if (parents.add(parent)) {
+          entries++;
+          bytes += Integer.BYTES + 7L * Long.BYTES + Integer.BYTES
+              + parent.getPathString().length();
+        }
       }
+      checkTreeScanBudget(entries, bytes);
       Path source = entry.getValue();
       if (source != null
           && (source.getFileSystem() != base.getFileSystem()
               || !source.asFragment().isAbsolute()
               || source.startsWith(base)
-              || source.startsWith(worker)
-              || !source.equals(source.resolveSymbolicLinks())
-              || !physicalDirectory(source.getParentDirectory()))) {
+              || source.startsWith(worker))) {
         throw new IOException("Unsafe incremental worker input source: " + source);
+      }
+      if (source != null && (selected == null || selected.contains(name))) {
+        Path sourceParent = source.getParentDirectory();
+        if (checkedSourceParents.add(sourceParent) && !physicalDirectory(sourceParent)) {
+          throw new IOException("Unsafe incremental worker input source parent: " + sourceParent);
+        }
+        if (!source.isFile(Symlinks.NOFOLLOW)) {
+          throw new IOException("Unsafe incremental worker input source: " + source);
+        }
       }
     }
     for (PathFragment name : files.keySet()) {
@@ -649,7 +1232,107 @@ public final class DarwinCloneWorkerIncrementalInputs {
         throw new IOException("Input path is also a parent: " + name);
       }
     }
+    // Recheck cached parents after validating their nofollow leaves.
+    for (Path sourceParent : checkedSourceParents) {
+      if (!physicalDirectory(sourceParent)) {
+        throw new IOException("Unsafe incremental worker input source parent: " + sourceParent);
+      }
+    }
     return files;
+  }
+
+  private static Map<PathFragment, PathFragment> declaredLinks(SandboxInputs inputs, Path worker)
+      throws IOException {
+    if (inputs == null) {
+      throw new IOException("Missing incremental worker inputs");
+    }
+    Map<PathFragment, PathFragment> links = new HashMap<>(inputs.getSymlinks());
+    int publishedRootDepth = worker.getChild("inputs").asFragment().segmentCount();
+    for (var item : links.entrySet()) {
+      PathFragment name = item.getKey();
+      PathFragment target = item.getValue();
+      if (name == null || name.isEmpty() || name.isAbsolute()
+          || name.containsUplevelReferences() || name.getPathString().contains("//")
+          || target == null || target.isEmpty() || target.isAbsolute()
+          || target.getPathString().length() > DarwinCloneWorkerTreeScan.MAX_LINK_BYTES
+          || publishedRootDepth + name.segmentCount()
+              >= DarwinCloneWorkerTreeScan.MAX_DIRECTORY_DEPTH
+          || !StringEncoding.platformToInternal(
+              StringEncoding.internalToPlatform(target.getPathString()))
+              .equals(target.getPathString())) {
+        throw new IOException("Unsafe mapped worker input link: " + name);
+      }
+    }
+    return links;
+  }
+
+  static void checkLinkTopology(
+      Set<PathFragment> files, Map<PathFragment, PathFragment> links) throws IOException {
+    Set<PathFragment> leaves = new HashSet<>(files);
+    for (PathFragment link : links.keySet()) {
+      if (!leaves.add(link)) {
+        throw new IOException("Duplicate mapped worker input: " + link);
+      }
+    }
+    Set<PathFragment> directories = new HashSet<>();
+    int entries = 1;
+    long bytes = Integer.BYTES + Integer.BYTES + 7L * Long.BYTES + Integer.BYTES;
+    // Internal path strings store raw filename bytes as Latin-1, matching the native scan.
+    for (PathFragment leaf : leaves) {
+      if (leaf.segmentCount() > DarwinCloneWorkerTreeScan.MAX_DIRECTORY_DEPTH) {
+        throw new IOException("Clone-private input tree exceeds stopped scan depth");
+      }
+      entries++;
+      bytes += Integer.BYTES + 7L * Long.BYTES + Integer.BYTES
+          + leaf.getPathString().length();
+      PathFragment target = links.get(leaf);
+      if (target != null) {
+        bytes += target.getPathString().length();
+      }
+      for (PathFragment parent = leaf.getParentDirectory(); !parent.isEmpty();
+          parent = parent.getParentDirectory()) {
+        if (leaves.contains(parent)) {
+          throw new IOException("Mapped input is also a parent: " + parent);
+        }
+        if (directories.add(parent)) {
+          entries++;
+          bytes += Integer.BYTES + 7L * Long.BYTES + Integer.BYTES
+              + parent.getPathString().length();
+        }
+      }
+      checkTreeScanBudget(entries, bytes);
+    }
+  }
+
+  static void checkTreeScanBudget(int entries, long bytes) throws IOException {
+    if (entries > DarwinCloneWorkerTreeScan.MAX_ENTRIES
+        || bytes > DarwinCloneWorkerTreeScan.MAX_BYTES) {
+      throw new IOException("Clone-private input tree exceeds stopped scan budget");
+    }
+  }
+
+  private static void installLinks(Path stage, Map<PathFragment, PathFragment> links)
+      throws IOException {
+    for (var item : links.entrySet()) {
+      createParents(stage, item.getKey());
+      stage.getRelative(item.getKey()).createSymbolicLink(item.getValue());
+    }
+  }
+
+  private static Map<PathFragment, LinkEntry> bindLinks(
+      Path stage, Map<PathFragment, PathFragment> links) throws IOException {
+    Map<PathFragment, LinkEntry> result = new HashMap<>();
+    for (var item : links.entrySet()) {
+      Path path = stage.getRelative(item.getKey());
+      Stamp now = stamp(path);
+      if ((now.mode & UnixMode.S_IFMT) != UnixMode.S_IFLNK
+          || !StringEncoding.internalToPlatform(item.getValue().getPathString()).equals(
+              Files.readSymbolicLink(path.getPathFile().toPath()).toString())) {
+        throw new IOException("Changed mapped worker input link: " + item.getKey());
+      }
+      result.put(item.getKey(), new LinkEntry(item.getValue().getPathString(), now));
+    }
+    return result;
   }
 
   private static void checkWorkspaceSources(
@@ -756,6 +1439,38 @@ public final class DarwinCloneWorkerIncrementalInputs {
     return result;
   }
 
+  private static Map<PathFragment, Entry> stampTrustedFilesWithPrivateReuse(
+      Map<PathFragment, Path> files, Map<PathFragment, byte[]> expectedDigests,
+      Map<PathFragment, Entry> previous, Map<PathFragment, WorkspaceSource> previousSources,
+      Map<PathFragment, WorkspaceSource> workspaceSources)
+      throws IOException, InterruptedException {
+    if (expectedDigests == null || !expectedDigests.keySet().equals(files.keySet())) {
+      throw new IOException("Missing or extra trusted input digest");
+    }
+    Map<PathFragment, Entry> result = new HashMap<>();
+    for (var item : files.entrySet()) {
+      interrupted();
+      PathFragment name = item.getKey();
+      Path source = item.getValue();
+      byte[] expected = expectedDigests.get(name);
+      if (source == null || expected == null || expected.length != 32) {
+        throw new IOException("Missing physical source or SHA-256 digest: " + name);
+      }
+      String digest = java.util.HexFormat.of().formatHex(expected);
+      Entry old = previous.get(name);
+      // The trusted digest identifies private bytes already bound to the prior manifest.
+      // No source is opened for reuse; the stopped-tree scan still checks every private leaf.
+      if (old != null && old.privateStamp != null && source.equals(old.source)
+          && digest.equals(old.digest)
+          && sameWorkspaceSource(previousSources.get(name), workspaceSources.get(name))) {
+        result.put(name, old);
+      } else {
+        result.put(name, new Entry(source, regularStamp(source), digest, null));
+      }
+    }
+    return result;
+  }
+
   private static void checkSourceStamps(Map<PathFragment, Entry> entries)
       throws IOException, InterruptedException {
     for (Entry entry : entries.values()) {
@@ -842,6 +1557,15 @@ public final class DarwinCloneWorkerIncrementalInputs {
     return bound;
   }
 
+  // NIO exposes decoded platform names; Bazel's PathFragments retain filename bytes.
+  private static PathFragment fromNioName(String relative) {
+    return PathFragment.create(StringEncoding.platformToInternal(relative));
+  }
+
+  private static Path fromNioPath(Path root, java.nio.file.Path path) {
+    return root.getFileSystem().getPath(StringEncoding.platformToInternal(path.toString()));
+  }
+
   private static void checkTree(Path root, Map<PathFragment, Entry> entries)
       throws IOException, InterruptedException {
     checkTree(root, entries, false);
@@ -852,10 +1576,10 @@ public final class DarwinCloneWorkerIncrementalInputs {
     Set<String> expectedFiles = new HashSet<>();
     Set<String> expectedDirs = new HashSet<>();
     for (PathFragment name : entries.keySet()) {
-      expectedFiles.add(name.getPathString());
+      expectedFiles.add(StringEncoding.internalToPlatform(name.getPathString()));
       for (PathFragment parent = name.getParentDirectory(); !parent.isEmpty();
           parent = parent.getParentDirectory()) {
-        expectedDirs.add(parent.getPathString());
+        expectedDirs.add(StringEncoding.internalToPlatform(parent.getPathString()));
       }
     }
     Set<String> seen = new HashSet<>();
@@ -875,13 +1599,13 @@ public final class DarwinCloneWorkerIncrementalInputs {
       public FileVisitResult visitFile(java.nio.file.Path file, BasicFileAttributes attrs)
           throws IOException {
         String relative = nioRoot.relativize(file).toString();
-        Entry expected = entries.get(PathFragment.create(relative));
+        Entry expected = entries.get(fromNioName(relative));
         if (!expectedFiles.contains(relative) || !attrs.isRegularFile()
             || ((Number) Files.getAttribute(file, "unix:nlink", LinkOption.NOFOLLOW_LINKS)).longValue() != 1
             || !expected.digest.equals(digest(file))
             || (expected.privateStamp != null
                 && (active
-                    ? !expected.privateStamp.equals(stamp(root.getFileSystem().getPath(file.toString())))
+                    ? !expected.privateStamp.equals(stamp(fromNioPath(root, file)))
                     : expected.privateStamp.mode
                             != ((Number) Files.getAttribute(file, "unix:mode", LinkOption.NOFOLLOW_LINKS)).longValue()
                         || expected.privateStamp.size != attrs.size()))) {
@@ -906,7 +1630,7 @@ public final class DarwinCloneWorkerIncrementalInputs {
       public FileVisitResult preVisitDirectory(java.nio.file.Path dir, BasicFileAttributes attrs)
           throws IOException {
         dirs.put(nioRoot.relativize(dir).toString(),
-            stamp(root.getFileSystem().getPath(dir.toString())));
+            stamp(fromNioPath(root, dir)));
         return FileVisitResult.CONTINUE;
       }
     });
@@ -917,34 +1641,171 @@ public final class DarwinCloneWorkerIncrementalInputs {
       Path root, Map<PathFragment, Entry> entries, Map<String, Stamp> directories,
       boolean active, boolean hashAll)
       throws IOException, InterruptedException {
-    inspectTrustedTree(root, entries, directories, active, hashAll, false);
+    checkTrustedTree(root, entries, Map.of(), directories, active, hashAll);
+  }
+
+  private static void checkTrustedTree(
+      Path root, Map<PathFragment, Entry> entries, Map<PathFragment, LinkEntry> links,
+      Map<String, Stamp> directories, boolean active, boolean hashAll)
+      throws IOException, InterruptedException {
+    inspectTrustedTree(root, entries, links, directories, active, hashAll, false);
   }
 
   private static CheckedTree checkTrustedTreeAndBind(Path root, Map<PathFragment, Entry> entries)
       throws IOException, InterruptedException {
-    return inspectTrustedTree(root, entries, Map.of(), false, false, true);
+    return inspectTrustedTree(root, entries, Map.of(), Map.of(), false, false, true);
+  }
+
+  private static CheckedTree checkTrustedTreeAndBindAfterStoppedMove(
+      Path root, Map<PathFragment, Entry> entries, Map<String, Stamp> previousDirectories,
+      Set<PathFragment> changed) throws IOException, InterruptedException {
+    return inspectTrustedTree(
+        root, entries, Map.of(), previousDirectories, false, false, true, changed, true);
+  }
+
+  private static CheckedTree bindStoppedTreeFromSnapshot(
+      Path root, Map<PathFragment, Entry> entries, Map<String, Stamp> previousDirectories,
+      Set<PathFragment> changed, Map<String, Map.Entry<PathFragment, Entry>> expectedFiles,
+      Set<String> expectedDirs)
+      throws IOException, InterruptedException {
+    Map<PathFragment, Entry> bound = new HashMap<>();
+    Map<String, Stamp> boundDirectories = new HashMap<>();
+    try (var ignored = Profiler.instance().profile("clone-private stopped native scan")) {
+      DarwinCloneWorkerTreeScan.visit(root, (relative, metadata) -> {
+        Stamp now = new Stamp(metadata.dev(), metadata.ino(), metadata.mode(), metadata.mtime(),
+            metadata.ctime(), metadata.size(), metadata.nlink());
+        if (expectedDirs.contains(relative)) {
+          String directory = StringEncoding.internalToPlatform(relative);
+          Stamp prior = previousDirectories.get(directory);
+          if ((now.mode & UnixMode.S_IFMT) != UnixMode.S_IFDIR || prior == null
+              || !sameIdentity(prior, now) || prior.mode != now.mode) {
+            throw new IOException("Changed private input directory: " + relative);
+          }
+          return boundDirectories.putIfAbsent(directory, now) == null;
+        } else {
+          Map.Entry<PathFragment, Entry> file = expectedFiles.get(relative);
+          if (file == null) {
+            throw new IOException("Unexpected private input tree entry: " + relative);
+          }
+          PathFragment name = file.getKey();
+          Entry expected = file.getValue();
+          if (expected == null || (now.mode & UnixMode.S_IFMT) != UnixMode.S_IFREG
+              || now.nlink != 1
+              || (expected.privateStamp != null && (changed.contains(name)
+                  ? expected.privateStamp.mode != now.mode
+                      || expected.privateStamp.size != now.size
+                      || expected.privateStamp.nlink != now.nlink
+                  : !expected.privateStamp.equals(now)))) {
+            throw new IOException("Unsafe or changed private input: " + relative);
+          }
+          return bound.putIfAbsent(
+              name, new Entry(expected.source, expected.stamp, expected.digest, now)) == null;
+        }
+      });
+    }
+    if (bound.size() != expectedFiles.size() || boundDirectories.size() != expectedDirs.size()) {
+      throw new IOException("Missing or unexpected private input tree entries");
+    }
+    Stamp rootStamp = boundDirectories.get("");
+    var rootMetadata = treeScanMetadata(rootStamp);
+    for (PathFragment name : changed) {
+      Entry expected = entries.get(name);
+      Entry scanned = bound.get(name);
+      if (expected == null || scanned == null
+          || !expected.digest.equals(DarwinCloneWorkerTreeScan.digest(
+              root, name, rootMetadata, treeScanMetadata(scanned.privateStamp)))) {
+        throw new IOException("Unsafe or changed private input: " + name);
+      }
+    }
+    interrupted();
+    return new CheckedTree(bound, Map.of(), boundDirectories);
+  }
+
+  private static DarwinCloneWorkerTreeScan.Metadata treeScanMetadata(Stamp stamp) {
+    return new DarwinCloneWorkerTreeScan.Metadata(stamp.dev, stamp.ino, stamp.mode,
+        stamp.mtime, stamp.ctime, stamp.size, stamp.nlink);
+  }
+
+  private static CheckedTree checkTrustedTreeAndBind(
+      Path root, Map<PathFragment, Entry> entries, Map<PathFragment, LinkEntry> links,
+      Set<PathFragment> changed)
+      throws IOException, InterruptedException {
+    return inspectTrustedTree(root, entries, links, Map.of(), false, false, true, changed);
   }
 
   private static CheckedTree inspectTrustedTree(
-      Path root, Map<PathFragment, Entry> entries, Map<String, Stamp> directories,
+      Path root, Map<PathFragment, Entry> entries, Map<PathFragment, LinkEntry> links,
+      Map<String, Stamp> directories,
       boolean active, boolean hashAll, boolean bind)
       throws IOException, InterruptedException {
+    return inspectTrustedTree(root, entries, links, directories, active, hashAll, bind, Set.of());
+  }
+
+  private static CheckedTree inspectTrustedTree(
+      Path root, Map<PathFragment, Entry> entries, Map<PathFragment, LinkEntry> links,
+      Map<String, Stamp> directories,
+      boolean active, boolean hashAll, boolean bind, Set<PathFragment> changed)
+      throws IOException, InterruptedException {
+    return inspectTrustedTree(root, entries, links, directories, active, hashAll, bind, changed,
+        false);
+  }
+
+  private static CheckedTree inspectTrustedTree(
+      Path root, Map<PathFragment, Entry> entries, Map<PathFragment, LinkEntry> links,
+      Map<String, Stamp> directories, boolean active, boolean hashAll, boolean bind,
+      Set<PathFragment> changed, boolean verifyPrior)
+      throws IOException, InterruptedException {
+    if (verifyPrior && bind && !active && !hashAll && links.isEmpty()) {
+      Map<String, Map.Entry<PathFragment, Entry>> rawFiles = new HashMap<>();
+      Set<String> rawDirs = new HashSet<>();
+      rawDirs.add("");
+      for (var file : entries.entrySet()) {
+        if (rawFiles.putIfAbsent(file.getKey().getPathString(), file) != null) {
+          throw new IOException("Overlapping trusted worker input paths");
+        }
+        for (PathFragment parent = file.getKey().getParentDirectory(); !parent.isEmpty();
+            parent = parent.getParentDirectory()) {
+          rawDirs.add(parent.getPathString());
+        }
+      }
+      for (String name : rawFiles.keySet()) {
+        if (rawDirs.contains(name)) {
+          throw new IOException("Overlapping trusted worker input topology");
+        }
+      }
+      return bindStoppedTreeFromSnapshot(root, entries, directories, changed, rawFiles, rawDirs);
+    }
     Set<String> expectedFiles = new HashSet<>();
+    Set<String> expectedLinks = new HashSet<>();
     Set<String> expectedDirs = new HashSet<>();
     expectedDirs.add("");
-    for (PathFragment name : entries.keySet()) {
-      expectedFiles.add(name.getPathString());
+    expectedFiles.addAll(entries.keySet().stream()
+        .map(name -> StringEncoding.internalToPlatform(name.getPathString())).toList());
+    expectedLinks.addAll(links.keySet().stream()
+        .map(name -> StringEncoding.internalToPlatform(name.getPathString())).toList());
+    if (!Collections.disjoint(expectedFiles, expectedLinks)) {
+      throw new IOException("Overlapping trusted worker input types");
+    }
+    Set<PathFragment> leaves = new HashSet<>(entries.keySet());
+    leaves.addAll(links.keySet());
+    for (PathFragment name : leaves) {
       for (PathFragment parent = name.getParentDirectory(); !parent.isEmpty();
           parent = parent.getParentDirectory()) {
-        expectedDirs.add(parent.getPathString());
+        expectedDirs.add(StringEncoding.internalToPlatform(parent.getPathString()));
       }
+    }
+    if (!Collections.disjoint(expectedFiles, expectedDirs)
+        || !Collections.disjoint(expectedLinks, expectedDirs)) {
+      throw new IOException("Overlapping trusted worker input topology");
     }
     if (active && !directories.keySet().equals(expectedDirs)) {
       throw new IOException("Incomplete trusted directory provenance");
     }
     Set<String> seenFiles = new HashSet<>();
+    Set<String> seenLinks = new HashSet<>();
     Set<String> seenDirs = new HashSet<>();
     Map<PathFragment, Entry> bound = bind ? new HashMap<>() : null;
+    Map<PathFragment, LinkEntry> boundLinks = bind ? new HashMap<>() : null;
     Map<String, Stamp> boundDirectories = bind ? new HashMap<>() : null;
     java.nio.file.Path nioRoot = root.getPathFile().toPath();
     Files.walkFileTree(nioRoot, new SimpleFileVisitor<>() {
@@ -956,8 +1817,10 @@ public final class DarwinCloneWorkerIncrementalInputs {
           throw new IOException("Unexpected private input directory: " + dir);
         }
         Stamp prior = directories.get(relative);
-        Stamp now = stamp(root.getFileSystem().getPath(dir.toString()));
-        if (prior != null && (active
+        Stamp now = stamp(fromNioPath(root, dir));
+        if (prior != null && (verifyPrior
+            ? (!sameIdentity(prior, now) || prior.mode != now.mode)
+            : active
             ? (!sameIdentity(prior, now) || prior.mode != now.mode
                 || prior.mtime != now.mtime || prior.size != now.size
                 || prior.nlink != now.nlink
@@ -978,33 +1841,154 @@ public final class DarwinCloneWorkerIncrementalInputs {
       public FileVisitResult visitFile(java.nio.file.Path file, BasicFileAttributes attrs)
           throws IOException {
         String relative = nioRoot.relativize(file).toString();
-        Entry expected = entries.get(PathFragment.create(relative));
+        if (expectedLinks.contains(relative)) {
+          LinkEntry expected = links.get(fromNioName(relative));
+          Stamp now = stamp(fromNioPath(root, file));
+          if (!attrs.isSymbolicLink()
+              || (now.mode & UnixMode.S_IFMT) != UnixMode.S_IFLNK
+              || !StringEncoding.internalToPlatform(expected.text).equals(
+                  Files.readSymbolicLink(file).toString())
+              || ((active || bind) && !expected.privateStamp.equals(now))
+              || (!active && !bind && (expected.privateStamp.mode != now.mode
+                  || expected.privateStamp.size != now.size))) {
+            throw new IOException("Unsafe or changed private input link: " + file);
+          }
+          if (bind) {
+            boundLinks.put(fromNioName(relative), new LinkEntry(expected.text, now));
+          }
+          seenLinks.add(relative);
+          return FileVisitResult.CONTINUE;
+        }
+        PathFragment name = fromNioName(relative);
+        Entry expected = entries.get(name);
         if (!expectedFiles.contains(relative) || !attrs.isRegularFile()) {
           throw new IOException("Unexpected private input file: " + file);
         }
-        Stamp now = regularStamp(root.getFileSystem().getPath(file.toString()));
-        if ((expected.privateStamp != null && (active
+        Stamp now = regularStamp(fromNioPath(root, file));
+        if ((expected.privateStamp != null && ((active || (verifyPrior && !changed.contains(name)))
             ? !expected.privateStamp.equals(now)
             : expected.privateStamp.mode != now.mode
                 || expected.privateStamp.size != now.size
                 || expected.privateStamp.nlink != now.nlink))
-            || (hashAll && (!expected.digest.equals(digest(file))
-                || !now.equals(regularStamp(root.getFileSystem().getPath(file.toString())))))) {
+            || ((hashAll || changed.contains(name))
+                && (!expected.digest.equals(digest(file))
+                || !now.equals(regularStamp(fromNioPath(root, file)))))) {
           throw new IOException("Unsafe or changed private input: " + file);
         }
         if (bind) {
-          bound.put(PathFragment.create(relative),
+          bound.put(name,
               new Entry(expected.source, expected.stamp, expected.digest, now));
         }
         seenFiles.add(relative);
         return FileVisitResult.CONTINUE;
       }
     });
-    if (!seenFiles.equals(expectedFiles) || !seenDirs.equals(expectedDirs)) {
-      throw new IOException("Missing private input files or directories");
+    if (!seenFiles.equals(expectedFiles) || !seenLinks.equals(expectedLinks)
+        || !seenDirs.equals(expectedDirs)
+        || (verifyPrior && !seenDirs.containsAll(directories.keySet()))) {
+      throw new IOException("Missing private input files, links or directories");
+    }
+    for (PathFragment link : links.keySet()) {
+      checkLinkClosure(nioRoot, link, expectedFiles, expectedLinks, expectedDirs, links);
     }
     interrupted();
-    return bind ? new CheckedTree(bound, boundDirectories) : null;
+    return bind ? new CheckedTree(bound, boundLinks, boundDirectories) : null;
+  }
+
+  private static void checkLinkClosure(
+      java.nio.file.Path root, PathFragment link, Set<String> files, Set<String> links,
+      Set<String> dirs, Map<PathFragment, LinkEntry> manifest) throws IOException {
+    ArrayDeque<String> remaining = new ArrayDeque<>();
+    remaining.add(StringEncoding.internalToPlatform(link.getBaseName()));
+    java.nio.file.Path current = root.resolve(
+        StringEncoding.internalToPlatform(link.getParentDirectory().getPathString()));
+    int expansions = 0;
+    while (!remaining.isEmpty()) {
+      java.nio.file.Path next = current.resolve(remaining.removeFirst()).normalize();
+      if (!next.startsWith(root)) {
+        throw new IOException("Mapped input link escapes the private tree: " + link);
+      }
+      String relative = root.relativize(next).toString();
+      BasicFileAttributes attrs = Files.readAttributes(
+          next, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+      if (attrs.isSymbolicLink()) {
+        if (!links.contains(relative) || ++expansions > 40) {
+          throw new IOException("Undeclared or cyclic private input link: " + link);
+        }
+        String target = Files.readSymbolicLink(next).toString();
+        if (!StringEncoding.internalToPlatform(manifest.get(fromNioName(relative)).text)
+            .equals(target)) {
+          throw new IOException("Changed private input link: " + next);
+        }
+        java.nio.file.Path targetPath = java.nio.file.Path.of(target);
+        if (targetPath.isAbsolute()) {
+          throw new IOException("Absolute private input link: " + link);
+        }
+        ArrayDeque<String> rest = new ArrayDeque<>();
+        for (java.nio.file.Path segment : targetPath) {
+          rest.add(segment.toString());
+        }
+        rest.addAll(remaining);
+        remaining = rest;
+        current = next.getParent();
+      } else if (attrs.isDirectory() && dirs.contains(relative)) {
+        current = next;
+      } else if (attrs.isRegularFile() && files.contains(relative) && remaining.isEmpty()) {
+        current = next;
+      } else {
+        throw new IOException("Mapped input link reaches an undeclared entry: " + link);
+      }
+    }
+  }
+
+  private static void checkSnapshotLinkClosure(
+      java.nio.file.Path root, PathFragment link, Set<String> files, Set<String> links,
+      Set<String> dirs, Map<PathFragment, LinkEntry> manifest,
+      Map<String, DarwinCloneWorkerTreeScan.Metadata> snapshot) throws IOException {
+    ArrayDeque<String> remaining = new ArrayDeque<>();
+    remaining.add(StringEncoding.internalToPlatform(link.getBaseName()));
+    java.nio.file.Path current = root.resolve(
+        StringEncoding.internalToPlatform(link.getParentDirectory().getPathString()));
+    int expansions = 0;
+    while (!remaining.isEmpty()) {
+      java.nio.file.Path next = current.resolve(remaining.removeFirst()).normalize();
+      if (!next.startsWith(root)) {
+        throw new IOException("Mapped input link escapes the private tree: " + link);
+      }
+      String relative = root.relativize(next).toString();
+      var metadata = snapshot.get(fromNioName(relative).getPathString());
+      if (metadata == null) {
+        throw new IOException("Mapped input link reaches an undeclared entry: " + link);
+      }
+      long kind = metadata.mode() & UnixMode.S_IFMT;
+      if (kind == UnixMode.S_IFLNK) {
+        if (!links.contains(relative) || ++expansions > 40) {
+          throw new IOException("Undeclared or cyclic private input link: " + link);
+        }
+        String target = StringEncoding.internalToPlatform(metadata.linkText());
+        if (!StringEncoding.internalToPlatform(manifest.get(fromNioName(relative)).text)
+            .equals(target)) {
+          throw new IOException("Changed private input link: " + next);
+        }
+        java.nio.file.Path targetPath = java.nio.file.Path.of(target);
+        if (targetPath.isAbsolute()) {
+          throw new IOException("Absolute private input link: " + link);
+        }
+        ArrayDeque<String> rest = new ArrayDeque<>();
+        for (java.nio.file.Path segment : targetPath) {
+          rest.add(segment.toString());
+        }
+        rest.addAll(remaining);
+        remaining = rest;
+        current = next.getParent();
+      } else if (kind == UnixMode.S_IFDIR && dirs.contains(relative)) {
+        current = next;
+      } else if (kind == UnixMode.S_IFREG && files.contains(relative) && remaining.isEmpty()) {
+        current = next;
+      } else {
+        throw new IOException("Mapped input link reaches an undeclared entry: " + link);
+      }
+    }
   }
 
   private static void pruneEmptyDirectories(Path stage) throws IOException {
@@ -1026,6 +2010,48 @@ public final class DarwinCloneWorkerIncrementalInputs {
         return FileVisitResult.CONTINUE;
       }
     });
+  }
+
+  static void pruneStoppedEmptyDirectories(
+      Path active, Manifest previous, Set<PathFragment> dropped) throws IOException {
+    if (previous == null || !previous.workerRoot.getChild("inputs").equals(active)) {
+      throw new IOException("Missing stopped-worker directory provenance");
+    }
+    Set<PathFragment> parents = new HashSet<>();
+    for (PathFragment name : dropped) {
+      if (!previous.entries.containsKey(name)) {
+        throw new IOException("Unmanifested stopped-worker input: " + name);
+      }
+      for (PathFragment parent = name.getParentDirectory(); !parent.isEmpty();
+          parent = parent.getParentDirectory()) {
+        parents.add(parent);
+      }
+    }
+    var ordered = parents.stream()
+        .sorted(Comparator.comparingInt(PathFragment::segmentCount).reversed()
+            .thenComparing(PathFragment::getPathString))
+        .toList();
+    String[] directories = new String[ordered.size()];
+    long[] identities = new long[2 + 3 * ordered.size()];
+    identities[0] = previous.stageIdentity.dev;
+    identities[1] = previous.stageIdentity.ino;
+    for (int i = 0; i < ordered.size(); i++) {
+      PathFragment parent = ordered.get(i);
+      Stamp prior = previous.directories.get(
+          StringEncoding.internalToPlatform(parent.getPathString()));
+      if (prior == null) {
+        throw new IOException("Unmanifested stopped-worker directory: " + parent);
+      }
+      directories[i] = parent.getPathString();
+      identities[2 + 3 * i] = prior.dev;
+      identities[3 + 3 * i] = prior.ino;
+      identities[4 + 3 * i] = prior.mode;
+    }
+    try {
+      pruneStoppedDirectories(active.getPathString(), directories, identities);
+    } catch (NativePosixFilesException e) {
+      throw new IOException("Cannot prune stopped-worker input directories", e);
+    }
   }
 
   private static void createParents(Path stage, PathFragment name) throws IOException {

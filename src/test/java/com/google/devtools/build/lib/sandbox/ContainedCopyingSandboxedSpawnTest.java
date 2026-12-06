@@ -42,6 +42,12 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -52,6 +58,7 @@ public class ContainedCopyingSandboxedSpawnTest {
   private Path workspace;
   private Path sandbox;
   private Path sandboxExecRoot;
+  private volatile CountDownLatch parallelClones;
 
   @Before
   public void setUp() throws IOException {
@@ -74,6 +81,20 @@ public class ContainedCopyingSandboxedSpawnTest {
       ImmutableMap<PathFragment, Path> files,
       ImmutableMap<PathFragment, PathFragment> symlinks,
       ImmutableMap<String, String> rawLinks) {
+    return spawn(
+        files,
+        symlinks,
+        link -> rawLinks.getOrDefault(link.getBaseName(), link.readSymbolicLink().getPathString()));
+  }
+
+  private interface LinkReader {
+    String read(Path link) throws IOException;
+  }
+
+  private ContainedCopyingSandboxedSpawn spawn(
+      ImmutableMap<PathFragment, Path> files,
+      ImmutableMap<PathFragment, PathFragment> symlinks,
+      LinkReader linkReader) {
     return new ContainedCopyingSandboxedSpawn(
         sandbox,
         sandboxExecRoot,
@@ -87,7 +108,19 @@ public class ContainedCopyingSandboxedSpawnTest {
         "Test",
         /* targetLabel= */ null) {
       @Override
-      protected void cloneFile(Path source, Path target) throws IOException {
+      protected void cloneFile(Path source, Path target, FileStamp expected) throws IOException {
+        CountDownLatch barrier = parallelClones;
+        if (barrier != null) {
+          barrier.countDown();
+          try {
+            if (!barrier.await(5, TimeUnit.SECONDS)) {
+              throw new IOException("Input clones did not run concurrently");
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted waiting for parallel input clones", e);
+          }
+        }
         if (source.isDirectory()) {
           target.createDirectory();
           FileSystemUtils.copyTreesBelow(source, target);
@@ -98,7 +131,7 @@ public class ContainedCopyingSandboxedSpawnTest {
 
       @Override
       protected String readLink(Path link) throws IOException {
-        return rawLinks.getOrDefault(link.getBaseName(), link.readSymbolicLink().getPathString());
+        return linkReader.read(link);
       }
     };
   }
@@ -153,6 +186,19 @@ public class ContainedCopyingSandboxedSpawnTest {
                 stageRoot,
                 ImmutableSet.of(result, actual)))
         .isTrue();
+
+    Path hostRedirect = workspace.getRelative("redirect.txt");
+    hostRedirect.createSymbolicLink(actual);
+    link.delete();
+    link.createSymbolicLink(PathFragment.create("redirect.txt"));
+    assertThat(
+            marked.isDeclaredOutputLink(
+                link,
+                workspace.getRelative(result),
+                workspace,
+                stageRoot,
+                ImmutableSet.of(result, actual)))
+        .isFalse();
   }
 
   @Test
@@ -172,16 +218,18 @@ public class ContainedCopyingSandboxedSpawnTest {
   @Test
   public void copiesLargeInputSetInParallel() throws Exception {
     ImmutableMap.Builder<PathFragment, Path> files = ImmutableMap.builder();
-    for (int i = 0; i < 320; i++) {
+    for (int i = 0; i < 215; i++) {
       String name = "file-" + i;
       Path source = workspace.getRelative(name);
       FileSystemUtils.writeContent(source, name.getBytes(UTF_8));
       files.put(PathFragment.create(name), source);
     }
 
+    parallelClones = new CountDownLatch(2);
     spawn(files.buildOrThrow(), ImmutableMap.of()).createFileSystem();
+    assertThat(parallelClones.getCount()).isEqualTo(0);
 
-    for (int i = 0; i < 320; i++) {
+    for (int i = 0; i < 215; i++) {
       String name = "file-" + i;
       assertThat(new String(sandboxExecRoot.getRelative(name).getInputStream().readAllBytes(), UTF_8))
           .isEqualTo(name);
@@ -191,7 +239,7 @@ public class ContainedCopyingSandboxedSpawnTest {
   @Test
   public void parallelCloneFailureFailsSandboxSetup() throws Exception {
     ImmutableMap.Builder<PathFragment, Path> files = ImmutableMap.builder();
-    for (int i = 0; i < 320; i++) {
+    for (int i = 0; i < 215; i++) {
       String name = "file-" + i;
       Path source = workspace.getRelative(name);
       if (i != 160) {
@@ -207,7 +255,7 @@ public class ContainedCopyingSandboxedSpawnTest {
   @Test
   public void parallelDirectoryCloneStillChecksSymlinkContainment() throws Exception {
     ImmutableMap.Builder<PathFragment, Path> files = ImmutableMap.builder();
-    for (int i = 0; i < 320; i++) {
+    for (int i = 0; i < 215; i++) {
       String name = "file-" + i;
       Path source = workspace.getRelative(name);
       FileSystemUtils.writeContent(source, name.getBytes(UTF_8));
@@ -226,17 +274,751 @@ public class ContainedCopyingSandboxedSpawnTest {
   }
 
   @Test
-  public void copiesFileThroughSourceSymlinkWithoutPreservingHostLink() throws Exception {
+  public void preservesContainedSourceAliasWithoutReadingHostReferent() throws Exception {
     Path source = workspace.getRelative("input.txt");
     FileSystemUtils.writeContent(source, "original".getBytes(UTF_8));
     Path alias = workspace.getRelative("alias.txt");
     alias.createSymbolicLink(PathFragment.create("input.txt"));
-    spawn(ImmutableMap.of(PathFragment.create("alias.txt"), alias), ImmutableMap.of())
+    spawn(ImmutableMap.of(
+        PathFragment.create("input.txt"), source,
+        PathFragment.create("alias.txt"), alias), ImmutableMap.of())
         .createFileSystem();
 
     Path copy = sandboxExecRoot.getRelative("alias.txt");
-    assertThat(copy.isSymbolicLink()).isFalse();
+    assertThat(copy.isSymbolicLink()).isTrue();
     assertThat(new String(copy.getInputStream().readAllBytes(), UTF_8)).isEqualTo("original");
+  }
+
+  @Test
+  public void nativeCloneRejectsSwappedSymlinkDestinationParent() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(TestUtils.tmpDir()).getRelative("clone-parent-swap-test");
+    root.createDirectoryAndParents();
+    Path source = root.getRelative("source.txt");
+    FileSystemUtils.writeContent(source, "input".getBytes(UTF_8));
+    DarwinCloneFiles.Stat sourceStat = DarwinCloneFiles.stat(source.getPathString(), true);
+    Path execRoot = root.getRelative("execroot");
+    execRoot.createDirectory();
+    Path parent = execRoot.getRelative("nested");
+    parent.createDirectory();
+    Path outside = root.getRelative("outside");
+    outside.createDirectory();
+
+    parent.renameTo(execRoot.getRelative("moved-parent"));
+    parent.createSymbolicLink(PathFragment.create("../outside"));
+    assertThrows(
+        NativePosixFilesException.class,
+        () ->
+            DarwinCloneFiles.clonefileIntoVerified(
+                source.getPathString(), execRoot.getPathString(), "nested/stolen.txt", sourceStat));
+    assertThat(outside.getRelative("stolen.txt").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void nativeCloneRejectsLeafAliasButPreservesContainedTreeSymlinks() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(TestUtils.tmpDir()).getRelative("clone-source-alias-test");
+    root.createDirectoryAndParents();
+    Path tree = root.getRelative("tree");
+    tree.createDirectory();
+    FileSystemUtils.writeContent(tree.getRelative("file"), "input".getBytes(UTF_8));
+    tree.getRelative("link").createSymbolicLink(PathFragment.create("file"));
+    Path alias = root.getRelative("alias");
+    alias.createSymbolicLink(PathFragment.create("tree"));
+    Path execRoot = root.getRelative("execroot");
+    execRoot.createDirectory();
+
+    DarwinCloneFiles.Stat aliasStat = DarwinCloneFiles.stat(alias.getPathString(), true);
+    assertThrows(
+        NativePosixFilesException.class,
+        () -> DarwinCloneFiles.clonefileIntoVerified(
+            alias.getPathString(), execRoot.getPathString(), "rejected", aliasStat));
+    DarwinCloneFiles.clonefileIntoVerified(
+        tree.getPathString(), execRoot.getPathString(), "cloned",
+        DarwinCloneFiles.stat(tree.getPathString(), true));
+    Path cloned = execRoot.getRelative("cloned");
+    assertThat(cloned.getRelative("link").isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContent(cloned.getRelative("link"), UTF_8)).isEqualTo("input");
+
+    Path parentAlias = root.getRelative("parent-alias");
+    parentAlias.createSymbolicLink(PathFragment.create("tree"));
+    Path parentSource = parentAlias.getRelative("file");
+    DarwinCloneFiles.Stat fileStat = DarwinCloneFiles.stat(parentSource.getPathString(), true);
+    DarwinCloneFiles.clonefileIntoVerified(
+        parentSource.getPathString(), execRoot.getPathString(), "from-parent", fileStat);
+    assertThat(FileSystemUtils.readContent(execRoot.getRelative("from-parent"), UTF_8))
+        .isEqualTo("input");
+    assertThrows(
+        NativePosixFilesException.class,
+        () ->
+            DarwinCloneFiles.clonefileIntoVerified(
+                alias.getPathString(), execRoot.getPathString(), "../outside/escaped", aliasStat));
+    assertThat(root.getRelative("outside/escaped").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThrows(
+        NativePosixFilesException.class,
+        () ->
+            DarwinCloneFiles.clonefileIntoVerified(
+                tree.getRelative("file").getPathString(),
+                execRoot.getPathString() + "/../outside",
+                "escaped", fileStat));
+    assertThat(root.getRelative("outside/escaped").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void verifiedStagingPreservesDeclaredLeafAliases() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-verified-alias-").toString())
+        .resolveSymbolicLinks();
+    Path workspace = root.getChild("workspace");
+    workspace.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(workspace.getChild("source.txt"), "declared");
+    Path alias = workspace.getChild("alias.txt");
+    alias.createSymbolicLink(PathFragment.create("source.txt"));
+    Path parentAlias = root.getChild("parent-alias");
+    parentAlias.createSymbolicLink(workspace.asFragment());
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(
+                ImmutableMap.of(
+                    PathFragment.create("source.txt"), workspace.getChild("source.txt"),
+                    PathFragment.create("alias.txt"), alias,
+                    PathFragment.create("from-parent.txt"), parentAlias.getChild("source.txt")),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null, /* allowStash= */ false)
+        .createFileSystem();
+
+    assertThat(privateExecRoot.getChild("alias.txt").isSymbolicLink()).isTrue();
+    for (String name : ImmutableList.of("source.txt", "from-parent.txt")) {
+      Path staged = privateExecRoot.getChild(name);
+      assertThat(staged.isSymbolicLink()).isFalse();
+      assertThat(FileSystemUtils.readContentAsLatin1(staged)).isEqualTo("declared");
+    }
+    assertThat(FileSystemUtils.readContentAsLatin1(privateExecRoot.getChild("alias.txt")))
+        .isEqualTo("declared");
+  }
+
+  @Test
+  public void sourceLeafLinkToOutsideIsRejectedWithoutCloningItsContents() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-outside-leaf-").toString())
+        .resolveSymbolicLinks();
+    Path secret = root.getChild("secret.txt");
+    FileSystemUtils.writeContentAsLatin1(secret, "host secret");
+    Path source = root.getChild("source.txt");
+    source.createSymbolicLink(secret.asFragment());
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+
+    IOException error = assertThrows(
+        IOException.class,
+        () -> nativeSpawn(
+            privateRoot,
+            ImmutableMap.of(PathFragment.create("source.txt"), source), ImmutableMap.of())
+            .createFileSystem());
+    assertThat(error).hasMessageThat().contains("escapes execroot");
+    assertThat(privateExecRoot.getChild("source.txt").isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContentAsLatin1(secret)).isEqualTo("host secret");
+  }
+
+  @Test
+  public void sourceLeafLinkPreservesRawDotDotTarget() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-raw-leaf-").toString())
+        .resolveSymbolicLinks();
+    Path source = root.getChild("source.txt");
+    FileSystemUtils.writeContentAsLatin1(source, "declared");
+    Path directory = root.getChild("dir");
+    directory.createDirectory();
+    Path link = root.getChild("alias.txt");
+    Files.createSymbolicLink(
+        java.nio.file.Path.of(link.getPathString()), java.nio.file.Path.of("dir/../source.txt"));
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    nativeSpawn(
+        privateRoot,
+        ImmutableMap.of(
+            PathFragment.create("source.txt"), source,
+            PathFragment.create("dir/keep"), source,
+            PathFragment.create("alias.txt"), link), ImmutableMap.of())
+        .createFileSystem();
+
+    Path staged = privateExecRoot.getChild("alias.txt");
+    assertThat(staged.isSymbolicLink()).isTrue();
+    assertThat(DarwinCloneFiles.readlink(staged.getPathString())).isEqualTo("dir/../source.txt");
+    assertThat(FileSystemUtils.readContentAsLatin1(staged)).isEqualTo("declared");
+  }
+
+  @Test
+  public void sourceLeafLinkCannotStageThroughSwappedDestinationParent() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-link-parent-swap-").toString())
+        .resolveSymbolicLinks();
+    Path source = root.getChild("source-link");
+    source.createSymbolicLink(PathFragment.create("inside.txt"));
+    Path outside = root.getChild("outside");
+    outside.createDirectory();
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    AtomicBoolean swapped = new AtomicBoolean();
+    ContainedCopyingSandboxedSpawn staged =
+        new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(
+                ImmutableMap.of(PathFragment.create("dir/alias.txt"), source),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null, /* allowStash= */ false) {
+          @Override
+          protected String readLink(Path link) throws IOException {
+            if (link.equals(source) && swapped.compareAndSet(false, true)) {
+              Path parent = privateExecRoot.getChild("dir");
+              parent.renameTo(privateExecRoot.getChild("moved-dir"));
+              parent.createSymbolicLink(outside.asFragment());
+            }
+            return super.readLink(link);
+          }
+        };
+
+    assertThrows(IOException.class, staged::createFileSystem);
+    assertThat(swapped.get()).isTrue();
+    assertThat(outside.getChild("alias.txt").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void verifiedStagingClonesDirectoryAliasWithContainedSymlinks() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-verified-tree-").toString())
+        .resolveSymbolicLinks();
+    Path tree = root.getChild("tree");
+    tree.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(tree.getChild("file.txt"), "declared");
+    tree.getChild("link.txt").createSymbolicLink(PathFragment.create("file.txt"));
+    Path alias = root.getChild("alias");
+    alias.createSymbolicLink(PathFragment.create("tree"));
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(PathFragment.create("tree"), tree),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null, /* allowStash= */ false)
+        .createFileSystem();
+
+    Path cloned = privateExecRoot.getChild("tree");
+    assertThat(cloned.getChild("link.txt").isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContentAsLatin1(cloned.getChild("link.txt")))
+        .isEqualTo("declared");
+
+    Path secret = root.getChild("secret.txt");
+    FileSystemUtils.writeContentAsLatin1(secret, "undeclared");
+    tree.getChild("escape.txt").createSymbolicLink(secret.asFragment());
+    Path rejectedRoot = root.getChild("rejected-sandbox");
+    rejectedRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn rejected =
+        new ContainedCopyingSandboxedSpawn(
+            rejectedRoot, rejectedRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+            ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(PathFragment.create("tree"), tree),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null, /* allowStash= */ false);
+    IOException error = assertThrows(IOException.class, rejected::createFileSystem);
+    assertThat(error).hasMessageThat().contains("escapes execroot");
+    assertThat(FileSystemUtils.readContentAsLatin1(secret)).isEqualTo("undeclared");
+  }
+
+  @Test
+  public void outputLinkCannotReadReplacedHostInput() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-input-link-").toString())
+        .resolveSymbolicLinks();
+    Path host = root.getChild("host");
+    host.createDirectory();
+    Path input = host.getChild("source.txt");
+    FileSystemUtils.writeContentAsLatin1(input, "declared");
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(PathFragment.create("source.txt"), input),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(PathFragment.create("result.txt")),
+                ImmutableSet.of()),
+            ImmutableSet.of(), new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true);
+    clone.createFileSystem();
+    input.delete();
+    FileSystemUtils.writeContentAsLatin1(input, "undeclared");
+    privateExecRoot.getChild("result.txt").createSymbolicLink(PathFragment.create("source.txt"));
+
+    assertThrows(IOException.class, () -> clone.copyOutputs(host));
+    assertThat(host.getChild("result.txt").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(FileSystemUtils.readContentAsLatin1(input)).isEqualTo("undeclared");
+  }
+
+  @Test
+  public void generatedExternalToolAliasIsMaterializedWithoutPublishingItsHostLink()
+      throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-external-tool-").toString())
+        .resolveSymbolicLinks();
+    Path outputBase = root.getChild("output-base");
+    Path external = outputBase.getChild("external");
+    external.createDirectoryAndParents();
+    Path repo = root.getChild("repo");
+    repo.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(repo.getChild("tool"), "tool");
+    external.getChild("tool_repo").createSymbolicLink(repo.asFragment());
+    PathFragment name = PathFragment.create("bazel-out/config/bin/external/pkg/tool");
+    PathFragment runfile = PathFragment.create(name.getPathString() + ".runfiles/pkg/tool");
+    Path source = outputBase.getRelative("execroot/_main").getRelative(name);
+    source.getParentDirectory().createDirectoryAndParents();
+    source.createSymbolicLink(external.getRelative("tool_repo/tool").asFragment());
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(name, source, runfile, source),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected boolean isDeclaredExternalReferent(Path referent) throws IOException {
+            return referent.resolveSymbolicLinks().equals(repo.getChild("tool"));
+          }
+        };
+    clone.createFileSystem();
+
+    Path staged = privateExecRoot.getRelative(name);
+    assertThat(staged.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readContentAsLatin1(staged)).isEqualTo("tool");
+    Path stagedRunfile = privateExecRoot.getRelative(runfile);
+    assertThat(stagedRunfile.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readContentAsLatin1(stagedRunfile)).isEqualTo("tool");
+    assertThat(source.isSymbolicLink()).isTrue();
+  }
+
+  @Test
+  public void generatedRunfilesTreeMaterializesExternalToolLink() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-external-runfiles-").toString())
+        .resolveSymbolicLinks();
+    Path outputBase = root.getChild("output-base");
+    Path external = outputBase.getChild("external");
+    external.createDirectoryAndParents();
+    Path repo = root.getChild("repo");
+    repo.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(repo.getChild("tool"), "tool");
+    external.getChild("tool_repo").createSymbolicLink(repo.asFragment());
+    PathFragment tree = PathFragment.create("bazel-out/config/bin/external/pkg/tool.runfiles");
+    Path source = outputBase.getRelative("execroot/_main").getRelative(tree);
+    Path linked = source.getRelative("pkg/tool");
+    linked.getParentDirectory().createDirectoryAndParents();
+    linked.createSymbolicLink(external.getRelative("tool_repo/tool").asFragment());
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(tree, source), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected boolean isDeclaredExternalReferent(Path referent) throws IOException {
+            return referent.resolveSymbolicLinks().equals(repo.getChild("tool"));
+          }
+        };
+    clone.createFileSystem();
+
+    Path staged = privateExecRoot.getRelative(tree).getRelative("pkg/tool");
+    assertThat(staged.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readContentAsLatin1(staged)).isEqualTo("tool");
+    assertThat(linked.isSymbolicLink()).isTrue();
+
+    FileSystemUtils.writeContentAsLatin1(repo.getChild("secret"), "undeclared");
+    source.getRelative("pkg/secret")
+        .createSymbolicLink(external.getRelative("tool_repo/secret").asFragment());
+    Path deniedRoot = root.getChild("denied-sandbox");
+    deniedRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn denied =
+        new ContainedCopyingSandboxedSpawn(
+            deniedRoot, deniedRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+            ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(tree, source), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected boolean isDeclaredExternalReferent(Path referent) throws IOException {
+            return referent.resolveSymbolicLinks().equals(repo.getChild("tool"));
+          }
+        };
+    assertThat(assertThrows(IOException.class, denied::createFileSystem))
+        .hasMessageThat().contains("escapes execroot");
+    assertThat(FileSystemUtils.readContentAsLatin1(repo.getChild("secret")))
+        .isEqualTo("undeclared");
+  }
+
+  @Test
+  public void mainWorkspaceRunfilesTreeMaterializesDeclaredExternalToolLink() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-main-runfiles-").toString())
+        .resolveSymbolicLinks();
+    Path external = root.getRelative("output-base/external");
+    external.createDirectoryAndParents();
+    Path repo = root.getChild("repo");
+    repo.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(repo.getChild("tool"), "declared tool");
+    external.getChild("tool_repo").createSymbolicLink(repo.asFragment());
+    PathFragment tree = PathFragment.create("bazel-out/config/bin/pkg/app.runfiles");
+    Path source = root.getRelative("output-base/execroot/_main").getRelative(tree);
+    Path linked = source.getRelative("external/tool_repo/tool");
+    linked.getParentDirectory().createDirectoryAndParents();
+    linked.createSymbolicLink(external.getRelative("tool_repo/tool").asFragment());
+    PathFragment alias = PathFragment.create("alias-to-runfile");
+    Path aliasSource = root.getRelative("output-base/execroot/_main").getRelative(alias);
+    aliasSource.createSymbolicLink(tree.getRelative("external/tool_repo/tool"));
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(tree, source, alias, aliasSource),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected boolean isDeclaredExternalReferent(Path referent) throws IOException {
+            return referent.resolveSymbolicLinks().equals(repo.getChild("tool"));
+          }
+        };
+    clone.createFileSystem();
+
+    Path staged = privateExecRoot.getRelative(tree).getRelative("external/tool_repo/tool");
+    assertThat(staged.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readContentAsLatin1(staged)).isEqualTo("declared tool");
+    Path stagedAlias = privateExecRoot.getRelative(alias);
+    assertThat(stagedAlias.isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContentAsLatin1(stagedAlias)).isEqualTo("declared tool");
+    assertThat(linked.isSymbolicLink()).isTrue();
+  }
+
+  @Test
+  public void mainWorkspaceRunfilesTreeRejectsUndeclaredExternalNeighbor() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-main-runfiles-denied-").toString())
+        .resolveSymbolicLinks();
+    Path external = root.getRelative("output-base/external");
+    external.createDirectoryAndParents();
+    Path repo = root.getChild("repo");
+    repo.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(repo.getChild("tool"), "declared tool");
+    FileSystemUtils.writeContentAsLatin1(repo.getChild("secret"), "undeclared");
+    external.getChild("tool_repo").createSymbolicLink(repo.asFragment());
+    PathFragment tree = PathFragment.create("bazel-out/config/bin/pkg/app.runfiles");
+    Path source = root.getRelative("output-base/execroot/_main").getRelative(tree);
+    Path links = source.getRelative("external/tool_repo");
+    links.createDirectoryAndParents();
+    links.getChild("tool").createSymbolicLink(external.getRelative("tool_repo/tool").asFragment());
+    links.getChild("secret")
+        .createSymbolicLink(external.getRelative("tool_repo/secret").asFragment());
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+            ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(tree, source), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected boolean isDeclaredExternalReferent(Path referent) throws IOException {
+            return referent.resolveSymbolicLinks().equals(repo.getChild("tool"));
+          }
+        };
+
+    assertThat(assertThrows(IOException.class, clone::createFileSystem))
+        .hasMessageThat().contains("escapes execroot");
+    assertThat(FileSystemUtils.readContentAsLatin1(repo.getChild("secret")))
+        .isEqualTo("undeclared");
+  }
+
+  @Test
+  public void mainWorkspaceRunfilesTreeClonesOnlyDeclaredWorkspaceReferent() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-workspace-runfiles-").toString())
+        .resolveSymbolicLinks();
+    Path workspaceRoot = root.getChild("workspace");
+    Path tool = workspaceRoot.getRelative("pkg/tool.sh");
+    tool.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(tool, "declared tool");
+    PathFragment tree = PathFragment.create("bazel-out/config/bin/pkg/app.runfiles");
+    PathFragment member = tree.getRelative("pkg/tool.sh");
+    Path source = root.getRelative("output-base/execroot/_main").getRelative(tree);
+    Path link = source.getRelative("pkg/tool.sh");
+    link.getParentDirectory().createDirectoryAndParents();
+    link.createSymbolicLink(tool.asFragment());
+    Path sandboxRoot = root.getChild("sandbox");
+    sandboxRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            sandboxRoot, sandboxRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+            ImmutableMap.of(), new SandboxInputs(ImmutableMap.of(tree, source),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected Path workspaceRootForGeneratedAlias(PathFragment staged) {
+            return staged.equals(member) ? workspaceRoot : null;
+          }
+
+          @Override
+          protected boolean isDeclaredWorkspaceReferent(Path referent) {
+            return referent.equals(tool);
+          }
+        };
+    clone.createFileSystem();
+    Path staged = sandboxRoot.getRelative("execroot").getRelative(member);
+    assertThat(staged.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readContentAsLatin1(staged)).isEqualTo("declared tool");
+
+    Path deniedRoot = root.getChild("denied-sandbox");
+    deniedRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn denied =
+        new ContainedCopyingSandboxedSpawn(
+            deniedRoot, deniedRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+            ImmutableMap.of(), new SandboxInputs(ImmutableMap.of(tree, source),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected Path workspaceRootForGeneratedAlias(PathFragment staged) {
+            return staged.equals(member) ? workspaceRoot : null;
+          }
+        };
+    assertThat(assertThrows(IOException.class, denied::createFileSystem))
+        .hasMessageThat().contains("escapes execroot");
+    assertThat(link.isSymbolicLink()).isTrue();
+  }
+
+  @Test
+  public void generatedWorkspaceToolAliasIsMaterializedFromPhysicalWorkspace()
+      throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-workspace-tool-").toString())
+        .resolveSymbolicLinks();
+    Path workspaceRoot = root.getChild("workspace");
+    Path tool = workspaceRoot.getRelative("pkg/tool.sh");
+    tool.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(tool, "declared tool");
+    PathFragment name = PathFragment.create("bazel-out/config/bin/pkg/tool.link");
+    Path source = root.getRelative("output-base/execroot/_main").getRelative(name);
+    source.getParentDirectory().createDirectoryAndParents();
+    source.createSymbolicLink(tool.asFragment());
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(name, source), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected Path workspaceRootForGeneratedAlias(PathFragment staged) {
+            return staged.equals(name) ? workspaceRoot : null;
+          }
+
+          @Override
+          protected boolean isDeclaredWorkspaceReferent(Path referent) {
+            return referent.equals(tool);
+          }
+        };
+    clone.createFileSystem();
+
+    Path staged = privateExecRoot.getRelative(name);
+    assertThat(staged.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readContentAsLatin1(staged)).isEqualTo("declared tool");
+    assertThat(source.isSymbolicLink()).isTrue();
+
+    Path unprovenRoot = root.getChild("unproven-sandbox");
+    unprovenRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn unproven =
+        new ContainedCopyingSandboxedSpawn(
+            unprovenRoot, unprovenRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+            ImmutableMap.of(), new SandboxInputs(ImmutableMap.of(name, source),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true) {
+          @Override
+          protected Path workspaceRootForGeneratedAlias(PathFragment staged) {
+            return staged.equals(name) ? workspaceRoot : null;
+          }
+        };
+    assertThat(assertThrows(IOException.class, unproven::createFileSystem))
+        .hasMessageThat().contains("escapes execroot");
+
+    Path unmarkedRoot = root.getChild("unmarked-sandbox");
+    unmarkedRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn unmarked =
+        new ContainedCopyingSandboxedSpawn(
+            unmarkedRoot, unmarkedRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+            ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(name, source), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null,
+            /* allowStash= */ false, /* restrictOutputLinksToStagedOutputs= */ true);
+    assertThat(assertThrows(IOException.class, unmarked::createFileSystem))
+        .hasMessageThat().contains("escapes execroot");
+  }
+
+  @Test
+  public void sourceSwappedToUndeclaredSymlinkBeforeCloningIsRejected() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-source-swap-").toString())
+        .resolveSymbolicLinks();
+    Path original = root.getRelative("workspace/source.txt");
+    original.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(original, "declared");
+    Path secret = root.getRelative("outside/secret.txt");
+    secret.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(secret, "undeclared");
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    ContainedCopyingSandboxedSpawn swapped = new ContainedCopyingSandboxedSpawn(
+        privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+        new SandboxInputs(ImmutableMap.of(PathFragment.create("source.txt"), original),
+            ImmutableMap.of(), ImmutableMap.of()),
+        SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+        new SynchronousTreeDeleter(), null, "Test", null, /* allowStash= */ false) {
+      @Override
+      protected void cloneFile(Path source, Path target, FileStamp expected) throws IOException {
+        original.delete();
+        original.createSymbolicLink(secret.asFragment());
+        super.cloneFile(source, target, expected);
+      }
+    };
+
+    assertThrows(IOException.class, swapped::createFileSystem);
+    assertThat(FileSystemUtils.readContentAsLatin1(secret)).isEqualTo("undeclared");
+  }
+
+  @Test
+  public void sourceSwappedAndRestoredDuringCloningIsRejected() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-source-aba-").toString())
+        .resolveSymbolicLinks();
+    Path source = root.getRelative("workspace/source.txt");
+    source.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(source, "declared");
+    Path secret = root.getRelative("outside/secret.txt");
+    secret.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(secret, "undeclared");
+    Path held = root.getChild("held-source");
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn swapped = new ContainedCopyingSandboxedSpawn(
+        privateRoot, privateRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+        ImmutableMap.of(),
+        new SandboxInputs(ImmutableMap.of(PathFragment.create("source.txt"), source),
+            ImmutableMap.of(), ImmutableMap.of()),
+        SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+        new SynchronousTreeDeleter(), null, "Test", null, /* allowStash= */ false) {
+      @Override
+      protected void cloneFile(Path original, Path target, FileStamp expected) throws IOException {
+        source.renameTo(held);
+        source.createSymbolicLink(secret.asFragment());
+        try {
+          super.cloneFile(original, target, expected);
+        } finally {
+          source.delete();
+          held.renameTo(source);
+        }
+      }
+    };
+
+    assertThrows(IOException.class, swapped::createFileSystem);
+    assertThat(FileSystemUtils.readContentAsLatin1(source)).isEqualTo("declared");
+  }
+
+  @Test
+  public void sourceParentSwappedAndRestoredDuringCloningIsRejected() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-source-parent-aba-").toString())
+        .resolveSymbolicLinks();
+    Path source = root.getRelative("workspace/dir/source.txt");
+    source.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(source, "declared");
+    Path outside = root.getChild("outside");
+    outside.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(outside.getChild("source.txt"), "undeclared");
+    Path held = root.getChild("held-dir");
+    Path parent = source.getParentDirectory();
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    ContainedCopyingSandboxedSpawn swapped = new ContainedCopyingSandboxedSpawn(
+        privateRoot, privateRoot.getChild("execroot"), ImmutableList.of("/bin/true"),
+        ImmutableMap.of(),
+        new SandboxInputs(ImmutableMap.of(PathFragment.create("source.txt"), source),
+            ImmutableMap.of(), ImmutableMap.of()),
+        SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+        new SynchronousTreeDeleter(), null, "Test", null, /* allowStash= */ false) {
+      @Override
+      protected void cloneFile(Path original, Path target, FileStamp expected) throws IOException {
+        parent.renameTo(held);
+        parent.createSymbolicLink(outside.asFragment());
+        try {
+          super.cloneFile(original, target, expected);
+        } finally {
+          parent.delete();
+          held.renameTo(parent);
+        }
+      }
+    };
+
+    assertThrows(IOException.class, swapped::createFileSystem);
+    assertThat(FileSystemUtils.readContentAsLatin1(source)).isEqualTo("declared");
   }
 
   @Test
@@ -316,7 +1098,8 @@ public class ContainedCopyingSandboxedSpawnTest {
             "Test",
             /* targetLabel= */ null) {
           @Override
-          protected void cloneFile(Path ignoredSource, Path target) throws IOException {
+          protected void cloneFile(Path ignoredSource, Path target, FileStamp expected)
+              throws IOException {
             target.createDirectory();
             target.getRelative("escape").createSymbolicLink(PathFragment.create("../../workspace"));
           }
@@ -780,6 +1563,39 @@ public class ContainedCopyingSandboxedSpawnTest {
   }
 
   @Test
+  public void actionWritableOutputCannotUsePrivateInlineRename() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-inline-source-guard-").toString())
+        .resolveSymbolicLinks();
+    Path worker = root.getChild("worker");
+    worker.createDirectory();
+    Path actionOutput = worker.getChild("out");
+    actionOutput.createDirectory();
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new ContainedCopyingSandboxedSpawn(
+                worker,
+                actionOutput,
+                ImmutableList.of(),
+                ImmutableMap.of(),
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableSet.of(PathFragment.create("result.txt")),
+                    ImmutableSet.of()),
+                ImmutableSet.of(),
+                new SynchronousTreeDeleter(),
+                /* statisticsPath= */ null,
+                "Test",
+                /* targetLabel= */ null,
+                /* allowStash= */ false,
+                /* restrictOutputLinksToStagedOutputs= */ true,
+                root,
+                /* privateInlineSource= */ true));
+  }
+
+  @Test
   public void privateRegularOutputRenameReplacesLeafWithoutFollowingHostSymlink() throws Exception {
     assumeTrue(OS.getCurrent() == OS.DARWIN);
     FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
@@ -797,7 +1613,7 @@ public class ContainedCopyingSandboxedSpawnTest {
     Path output = host.getChild("result.txt");
     output.createSymbolicLink(secret.asFragment());
 
-    assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedRegularFile(
+    assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
         privateStage.getPathString(), "result.txt", host.getPathString(), "result.txt"))
         .isTrue();
     assertThat(staged.exists()).isFalse();
@@ -823,7 +1639,7 @@ public class ContainedCopyingSandboxedSpawnTest {
     host.createDirectory();
 
     assertThrows(NativePosixFilesException.class,
-        () -> ContainedCopyingSandboxedSpawn.promotePrivateStagedRegularFile(
+        () -> ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
             privateStage.getPathString(), "alias/secret.txt", host.getPathString(), "out.txt"));
     assertThat(host.getChild("out.txt").exists()).isFalse();
     assertThat(FileSystemUtils.readContent(secretParent.getChild("secret.txt"), UTF_8))
@@ -845,7 +1661,7 @@ public class ContainedCopyingSandboxedSpawnTest {
     host.createDirectory();
 
     assertThrows(NativePosixFilesException.class,
-        () -> ContainedCopyingSandboxedSpawn.promotePrivateStagedRegularFile(
+        () -> ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
             alias.getPathString(), "result.txt", host.getPathString(), "result.txt"));
     assertThat(host.getChild("result.txt").exists()).isFalse();
     assertThat(realStage.getChild("result.txt").exists()).isTrue();
@@ -866,7 +1682,7 @@ public class ContainedCopyingSandboxedSpawnTest {
     directory.createDirectoryAndParents();
     FileSystemUtils.writeContentAsLatin1(directory.getChild("old.txt"), "old\n");
 
-    assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedRegularFile(
+    assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
         stage.getPathString(), "result", host.getPathString(), "result"))
         .isFalse();
     assertThat(FileSystemUtils.readContent(staged, UTF_8)).isEqualTo("cloned\n");
@@ -891,12 +1707,237 @@ public class ContainedCopyingSandboxedSpawnTest {
     host.createDirectory();
 
     for (String source : ImmutableList.of("hardlink.txt", "symlink.txt")) {
-      assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedRegularFile(
+      assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
           stage.getPathString(), source, host.getPathString(), "output.txt"))
           .isFalse();
       assertThat(host.getChild("output.txt").exists()).isFalse();
     }
     assertThat(FileSystemUtils.readContent(secret, UTF_8)).isEqualTo("host-secret\n");
+  }
+
+  @Test
+  public void privateDirectoryRenameConsumesStagedTree() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-directory-rename-").toString())
+        .resolveSymbolicLinks();
+    Path stage = root.getChild("stage");
+    Path staged = stage.getRelative("results/nested/file.txt");
+    staged.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(staged, "new\n");
+    long directoryInode = inode(stage.getChild("results"));
+    Path host = root.getChild("host");
+    host.createDirectory();
+
+    assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
+        stage.getPathString(), "results", host.getPathString(), "results"))
+        .isTrue();
+    assertThat(stage.getChild("results").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(inode(host.getChild("results"))).isEqualTo(directoryInode);
+    assertThat(FileSystemUtils.readContent(host.getRelative("results/nested/file.txt"), UTF_8))
+        .isEqualTo("new\n");
+    assertThat(stage.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void privateDirectoryRenameRejectsNestedSymlink() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-directory-rename-link-").toString())
+        .resolveSymbolicLinks();
+    Path stage = root.getChild("stage");
+    Path nested = stage.getRelative("results/nested");
+    nested.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(nested.getChild("file.txt"), "new\n");
+    nested.getChild("link.txt").createSymbolicLink(PathFragment.create("file.txt"));
+    Path host = root.getChild("host");
+    host.createDirectory();
+
+    assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
+        stage.getPathString(), "results", host.getPathString(), "results"))
+        .isFalse();
+    assertThat(nested.getChild("link.txt").isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContent(nested.getChild("file.txt"), UTF_8)).isEqualTo("new\n");
+    assertThat(host.getChild("results").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void privateDirectoryRenameRejectsHardlinkToHostFile() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-directory-rename-hardlink-").toString())
+        .resolveSymbolicLinks();
+    Path stage = root.getChild("stage");
+    Path staged = stage.getRelative("results/nested/file.txt");
+    staged.getParentDirectory().createDirectoryAndParents();
+    Path secret = root.getChild("secret.txt");
+    FileSystemUtils.writeContentAsLatin1(secret, "secret\n");
+    Files.createLink(staged.getPathFile().toPath(), secret.getPathFile().toPath());
+    Path host = root.getChild("host");
+    host.createDirectory();
+
+    assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
+        stage.getPathString(), "results", host.getPathString(), "results"))
+        .isFalse();
+    assertThat(inode(staged)).isEqualTo(inode(secret));
+    assertThat(host.getChild("results").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(FileSystemUtils.readContent(secret, UTF_8)).isEqualTo("secret\n");
+  }
+
+  @Test
+  public void privateDirectoryPromotionConsumesSourceAndStageTree() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-directory-move-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path source = action.getRelative("execroot/results");
+    Path nested = source.getRelative("nested/child.txt");
+    nested.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(nested, "new\n");
+    Path host = root.getChild("host");
+    Path old = host.getRelative("results/old.txt");
+    old.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(old, "old\n");
+    Path privateBase = root.getChild("darwin-clone-private");
+
+    directorySpawn(action, privateBase).copyOutputs(host);
+
+    assertThat(FileSystemUtils.readContent(host.getRelative("results/nested/child.txt"), UTF_8))
+        .isEqualTo("new\n");
+    assertThat(old.exists()).isFalse();
+    assertThat(source.exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+    assertThat(host.getDirectoryEntries()).hasSize(1);
+  }
+
+  @Test
+  public void privateDirectoryPromotionRejectsSymlinkInsideTree() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-directory-link-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path source = action.getRelative("execroot/results");
+    source.createDirectoryAndParents();
+    Path secret = root.getChild("secret.txt");
+    FileSystemUtils.writeContentAsLatin1(secret, "secret\n");
+    source.getChild("escape").createSymbolicLink(secret.asFragment());
+    Path host = root.getChild("host");
+    Path old = host.getRelative("results/old.txt");
+    old.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(old, "old\n");
+    Path privateBase = root.getChild("darwin-clone-private");
+
+    assertThrows(IOException.class, () -> directorySpawn(action, privateBase).copyOutputs(host));
+
+    assertThat(FileSystemUtils.readContent(old, UTF_8)).isEqualTo("old\n");
+    assertThat(host.getRelative("results/escape").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(source.getChild("escape").isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContent(secret, UTF_8)).isEqualTo("secret\n");
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void privateDirectoryPromotionPreservesInternalHardlinksWithoutHostAliases()
+      throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-directory-links-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path source = action.getRelative("execroot/results");
+    Path first = source.getChild("first.txt");
+    first.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(first, "original\n");
+    Path second = source.getRelative("nested/second.txt");
+    second.getParentDirectory().createDirectory();
+    Files.createLink(second.getPathFile().toPath(), first.getPathFile().toPath());
+    Path external = root.getChild("external.txt");
+    Files.createLink(external.getPathFile().toPath(), first.getPathFile().toPath());
+    long sourceInode = inode(first);
+    Path host = root.getChild("host");
+    host.createDirectory();
+    Path privateBase = root.getChild("darwin-clone-private");
+
+    directorySpawn(action, privateBase).copyOutputs(host);
+
+    Path publishedFirst = host.getRelative("results/first.txt");
+    Path publishedSecond = host.getRelative("results/nested/second.txt");
+    assertThat(inode(publishedFirst)).isEqualTo(inode(publishedSecond));
+    assertThat(inode(publishedFirst)).isNotEqualTo(sourceInode);
+    assertThat(inode(external)).isEqualTo(sourceInode);
+    FileSystemUtils.writeContentAsLatin1(publishedFirst, "changed\n");
+    assertThat(FileSystemUtils.readContent(publishedSecond, UTF_8)).isEqualTo("changed\n");
+    assertThat(FileSystemUtils.readContent(external, UTF_8)).isEqualTo("original\n");
+    assertThat(source.exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void privateDirectoryFallbackMatchesOrdinaryPromotionForContainedSymlink()
+      throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-directory-parity-").toString())
+        .resolveSymbolicLinks();
+    for (boolean protectedStage : new boolean[] {false, true}) {
+      String name = protectedStage ? "private" : "ordinary";
+      Path action = root.getRelative(name + "/darwin-sandbox/1");
+      Path source = action.getRelative("execroot/results");
+      Path nested = source.getRelative("nested/file.txt");
+      nested.getParentDirectory().createDirectoryAndParents();
+      FileSystemUtils.writeContentAsLatin1(nested, "new\n");
+      source.getRelative("nested/link.txt").createSymbolicLink(PathFragment.create("file.txt"));
+      source.getChild("empty").createDirectory();
+      Path host = root.getRelative(name + "/host");
+      Path old = host.getRelative("results/old.txt");
+      old.getParentDirectory().createDirectoryAndParents();
+      FileSystemUtils.writeContentAsLatin1(old, "old\n");
+      Path privateBase = protectedStage ? root.getRelative(name + "/private-stage") : null;
+      directorySpawn(action, privateBase).copyOutputs(host);
+
+      assertThat(FileSystemUtils.readContent(host.getRelative("results/nested/file.txt"), UTF_8))
+          .isEqualTo("new\n");
+      assertThat(host.getRelative("results/nested/link.txt").readSymbolicLink())
+          .isEqualTo(PathFragment.create("file.txt"));
+      assertThat(host.getRelative("results/empty").isDirectory()).isTrue();
+      assertThat(old.exists()).isFalse();
+      assertThat(source.exists(Symlinks.NOFOLLOW)).isFalse();
+      if (privateBase != null) {
+        assertThat(privateBase.getDirectoryEntries()).isEmpty();
+      }
+    }
+  }
+
+  @Test
+  public void privateDirectoryFallbackPublishesLateNestedSymlink() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-late-symlink-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path source = action.getRelative("execroot/results");
+    Path nested = source.getChild("nested");
+    nested.createDirectoryAndParents();
+    for (int i = 0; i < 256; i++) {
+      FileSystemUtils.writeContentAsLatin1(nested.getChild("file-" + i + ".txt"), "new\n");
+    }
+    nested.getChild("link.txt").createSymbolicLink(PathFragment.create("file-255.txt"));
+    Path host = root.getChild("host");
+    host.createDirectory();
+
+    assertThat(ContainedCopyingSandboxedSpawn.promotePrivateStagedOutput(
+        source.getParentDirectory().getPathString(), "results", host.getPathString(), "results"))
+        .isFalse();
+    assertThat(host.getChild("results").exists(Symlinks.NOFOLLOW)).isFalse();
+    directorySpawn(action, root.getChild("private-stage")).copyOutputs(host);
+
+    assertThat(FileSystemUtils.readContent(host.getRelative("results/nested/file-0.txt"), UTF_8))
+        .isEqualTo("new\n");
+    assertThat(host.getRelative("results/nested/link.txt").readSymbolicLink())
+        .isEqualTo(PathFragment.create("file-255.txt"));
+    assertThat(source.exists(Symlinks.NOFOLLOW)).isFalse();
   }
 
   @Test
@@ -926,6 +1967,28 @@ public class ContainedCopyingSandboxedSpawnTest {
         .isEqualTo("source\n");
     assertThat(FileSystemUtils.readContent(stage.getRelative(".rollback-first/output.txt"), UTF_8))
         .isEqualTo("published\n");
+    assertThat(stage.getDirectoryEntries()).hasSize(2);
+  }
+
+  @Test
+  public void outputMoveRejectsLossyPathEncoding() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-encoding-").toString())
+        .resolveSymbolicLinks();
+    Path host = root.getChild("host");
+    Path stage = root.getChild("stage");
+    host.createDirectory();
+    stage.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(host.getChild("a?"), "untouched");
+
+    Exception error = assertThrows(Exception.class, () ->
+        ContainedCopyingSandboxedSpawn.movePromotedOutput(
+            host.getPathString(), "a\u0100", stage.getPathString(), "a?"));
+    assertThat(error.getMessage().contains("Latin-1 coder")
+        || error.getMessage().contains("invalid output path encoding")).isTrue();
+    assertThat(FileSystemUtils.readContentAsLatin1(host.getChild("a?"))).isEqualTo("untouched");
+    assertThat(stage.getDirectoryEntries()).isEmpty();
   }
 
   @Test
@@ -936,6 +1999,709 @@ public class ContainedCopyingSandboxedSpawnTest {
   @Test
   public void failedPrivatePromotionRestoresClonedOutputForRetry() throws Exception {
     assertPromotedOutputSurvivesFailedCopy(/* protectedStage= */ true);
+  }
+
+  @Test
+  public void failedRestoreRetainsPrivateStageAndReportsRecoveryPaths() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-retain-stage-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path actionExecRoot = action.getChild("execroot");
+    PathFragment result = PathFragment.create("nested/result.txt");
+    PathFragment invalid = PathFragment.create("invalid.txt");
+    Path sourceParent = actionExecRoot.getChild("nested");
+    sourceParent.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(actionExecRoot.getRelative(result), "new output\n");
+    Path secret = root.getChild("secret.txt");
+    FileSystemUtils.writeContentAsLatin1(secret, "secret\n");
+    actionExecRoot.getRelative(invalid).createSymbolicLink(secret.asFragment());
+    Path outside = root.getChild("outside");
+    outside.createDirectory();
+    Path host = root.getChild("host");
+    host.createDirectory();
+    Path privateBase = root.getChild("darwin-clone-private");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, actionExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(result, invalid), ImmutableSet.of()),
+            ImmutableSet.of(), new SynchronousTreeDeleter(), /* statisticsPath= */ null,
+            "Test", /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          protected String readLink(Path link) throws IOException {
+            sourceParent.renameTo(root.getChild("displaced"));
+            sourceParent.createSymbolicLink(outside.asFragment());
+            return super.readLink(link);
+          }
+        };
+
+    IOException error = assertThrows(IOException.class, () -> clone.copyOutputs(host));
+
+    assertThat(privateBase.getDirectoryEntries()).hasSize(1);
+    Path retained = privateBase.getDirectoryEntries().iterator().next();
+    Path stagedResult = retained.getRelative(result);
+    assertThat(FileSystemUtils.readContent(stagedResult, UTF_8)).isEqualTo("new output\n");
+    assertThat(actionExecRoot.getRelative(invalid).isSymbolicLink()).isTrue();
+    assertThat(host.getDirectoryEntries()).isEmpty();
+    assertThat(FileSystemUtils.readContent(secret, UTF_8)).isEqualTo("secret\n");
+    assertThat(error.getSuppressed()).hasLength(2);
+    assertThat(error.getSuppressed()[0]).hasMessageThat().contains(stagedResult.getPathString());
+    assertThat(error.getSuppressed()[0]).hasMessageThat()
+        .contains(actionExecRoot.getRelative(result).getPathString());
+    assertThat(error.getSuppressed()[0].getCause())
+        .isInstanceOf(NativePosixFilesException.class);
+    assertThat(error.getSuppressed()[1]).hasMessageThat().contains(retained.getPathString());
+  }
+
+  @Test
+  public void missingStagedOutputDuringRestoreRetainsStage() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-missing-stage-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path actionExecRoot = action.getChild("execroot");
+    actionExecRoot.createDirectoryAndParents();
+    PathFragment output = PathFragment.create("invalid.txt");
+    Path secret = root.getChild("secret.txt");
+    FileSystemUtils.writeContentAsLatin1(secret, "secret\n");
+    actionExecRoot.getRelative(output).createSymbolicLink(secret.asFragment());
+    Path host = root.getChild("host");
+    host.createDirectory();
+    Path privateBase = root.getChild("darwin-clone-private");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, actionExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(output), ImmutableSet.of()),
+            ImmutableSet.of(), new SynchronousTreeDeleter(), /* statisticsPath= */ null,
+            "Test", /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          protected String readLink(Path link) throws IOException {
+            link.delete();
+            return secret.getPathString();
+          }
+        };
+
+    IOException error = assertThrows(IOException.class, () -> clone.copyOutputs(host));
+
+    assertThat(privateBase.getDirectoryEntries()).hasSize(1);
+    Path retained = privateBase.getDirectoryEntries().iterator().next();
+    assertThat(error.getSuppressed()).hasLength(2);
+    assertThat(error.getSuppressed()[0]).hasMessageThat().contains("staged output missing");
+    assertThat(error.getSuppressed()[0]).hasMessageThat()
+        .contains(retained.getRelative(output).getPathString());
+    assertThat(error.getSuppressed()[1]).hasMessageThat().contains(retained.getPathString());
+    assertThat(host.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void independentOutputsStageConcurrentlyAndPublish() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-parallel-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    SandboxOutputs declared = eightOutputFiles(action.getChild("execroot"));
+    Path host = root.getChild("host");
+    host.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(host.getChild("out-0.txt"), "old\n");
+    Path privateBase = root.getChild("darwin-clone-private");
+    CountDownLatch started = new CountDownLatch(2);
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger active = new AtomicInteger();
+    AtomicInteger peak = new AtomicInteger();
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, action.getChild("execroot"), ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+            new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+            /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          boolean stageClonedOutput(
+              String sourceRoot, Path stageRoot, Map.Entry<PathFragment, PathFragment> output)
+              throws IOException {
+            int count = active.incrementAndGet();
+            peak.accumulateAndGet(count, Math::max);
+            started.countDown();
+            try {
+              awaitRelease(release);
+              return super.stageClonedOutput(sourceRoot, stageRoot, output);
+            } finally {
+              active.decrementAndGet();
+            }
+          }
+        };
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread publisher = Thread.startVirtualThread(() -> {
+      try {
+        clone.copyOutputs(host);
+      } catch (Throwable e) {
+        failure.set(e);
+      }
+    });
+    try {
+      assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(peak.get()).isAtLeast(2);
+    } finally {
+      release.countDown();
+      publisher.join(10000);
+    }
+    assertThat(publisher.isAlive()).isFalse();
+    assertThat(failure.get()).isNull();
+    for (int i = 0; i < 8; i++) {
+      PathFragment name = PathFragment.create("out-" + i + ".txt");
+      assertThat(FileSystemUtils.readContent(host.getRelative(name), UTF_8))
+          .isEqualTo("new " + i + "\n");
+    }
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void parallelStageErrorWaitsForWorkerBeforeRestoringEveryOutput() throws Exception {
+    assertParallelStageFailureWaitsForWorker(/* fatal= */ false);
+  }
+
+  @Test
+  public void parallelStageFatalErrorWaitsForWorkerBeforeRestoringEveryOutput() throws Exception {
+    assertParallelStageFailureWaitsForWorker(/* fatal= */ true);
+  }
+
+  private static void assertParallelStageFailureWaitsForWorker(boolean fatal) throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-parallel-fail-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    SandboxOutputs declared = eightOutputFiles(action.getChild("execroot"));
+    Path host = root.getChild("host");
+    host.createDirectory();
+    Path privateBase = root.getChild("darwin-clone-private");
+    CountDownLatch slowStarted = new CountDownLatch(1);
+    CountDownLatch failureReached = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, action.getChild("execroot"), ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+            new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+            /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          boolean stageClonedOutput(
+              String sourceRoot, Path stageRoot, Map.Entry<PathFragment, PathFragment> output)
+              throws IOException {
+            if (output.getKey().getPathString().equals("out-0.txt")) {
+              slowStarted.countDown();
+              awaitRelease(release);
+            } else if (output.getKey().getPathString().equals("out-1.txt")) {
+              try {
+                if (!slowStarted.await(5, TimeUnit.SECONDS)) {
+                  throw new IOException("Slow stage never started");
+                }
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted waiting for slow stage", e);
+              }
+              failureReached.countDown();
+              if (fatal) {
+                throw new AssertionError("Injected parallel stage failure");
+              }
+              throw new IOException("Injected parallel stage failure");
+            }
+            return super.stageClonedOutput(sourceRoot, stageRoot, output);
+          }
+        };
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread publisher = Thread.startVirtualThread(() -> {
+      try {
+        clone.copyOutputs(host);
+      } catch (Throwable e) {
+        failure.set(e);
+      }
+    });
+    try {
+      assertThat(failureReached.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(publisher.isAlive()).isTrue();
+    } finally {
+      release.countDown();
+      publisher.join(10000);
+    }
+    assertThat(publisher.isAlive()).isFalse();
+    assertThat(failure.get()).isInstanceOf(fatal ? AssertionError.class : IOException.class);
+    assertThat(failure.get()).hasMessageThat().contains("Injected parallel stage failure");
+    assertAllOriginalOutputsRestored(action.getChild("execroot"), host, privateBase);
+  }
+
+  @Test
+  public void parallelStagingFinishesBeforeValidationFailureAndRestoresOutputs() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-parallel-validate-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path actionExecRoot = action.getChild("execroot");
+    SandboxOutputs declared = eightOutputFiles(actionExecRoot);
+    Path invalid = actionExecRoot.getChild("out-7.txt");
+    invalid.delete();
+    Path secret = root.getChild("secret.txt");
+    FileSystemUtils.writeContentAsLatin1(secret, "secret\n");
+    invalid.createSymbolicLink(secret.asFragment());
+    Path host = root.getChild("host");
+    host.createDirectory();
+    Path privateBase = root.getChild("darwin-clone-private");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, actionExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+            new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+            /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase);
+
+    assertThrows(IOException.class, () -> clone.copyOutputs(host));
+
+    for (int i = 0; i < 7; i++) {
+      assertThat(FileSystemUtils.readContent(actionExecRoot.getChild("out-" + i + ".txt"), UTF_8))
+          .isEqualTo("new " + i + "\n");
+    }
+    assertThat(invalid.isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContent(secret, UTF_8)).isEqualTo("secret\n");
+    assertThat(host.getDirectoryEntries()).isEmpty();
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void parallelStageInterruptionWaitsForWorkersBeforeRollback() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-parallel-interrupt-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    SandboxOutputs declared = eightOutputFiles(action.getChild("execroot"));
+    Path host = root.getChild("host");
+    host.createDirectory();
+    Path privateBase = root.getChild("darwin-clone-private");
+    CountDownLatch started = new CountDownLatch(2);
+    CountDownLatch release = new CountDownLatch(1);
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, action.getChild("execroot"), ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+            new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+            /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          boolean stageClonedOutput(
+              String sourceRoot, Path stageRoot, Map.Entry<PathFragment, PathFragment> output)
+              throws IOException {
+            started.countDown();
+            awaitRelease(release);
+            return super.stageClonedOutput(sourceRoot, stageRoot, output);
+          }
+        };
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    AtomicBoolean interrupted = new AtomicBoolean();
+    Thread publisher = Thread.startVirtualThread(() -> {
+      try {
+        clone.copyOutputs(host);
+      } catch (Throwable e) {
+        failure.set(e);
+        interrupted.set(Thread.currentThread().isInterrupted());
+      }
+    });
+    try {
+      assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+      publisher.interrupt();
+      assertThat(publisher.isAlive()).isTrue();
+    } finally {
+      release.countDown();
+      publisher.join(10000);
+    }
+    assertThat(publisher.isAlive()).isFalse();
+    assertThat(failure.get()).isInstanceOf(InterruptedException.class);
+    assertThat(interrupted.get()).isTrue();
+    assertAllOriginalOutputsRestored(action.getChild("execroot"), host, privateBase);
+  }
+
+  @Test
+  public void parallelPublicationFailureWaitsForWorkerAndRestoresEveryBackup() throws Exception {
+    assertParallelPublicationFailureWaitsForWorker(/* fatal= */ false);
+  }
+
+  @Test
+  public void parallelPublicationRestoresBackupWhenPromotionHasNotStarted() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-publish-backup-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path execRoot = action.getChild("execroot");
+    SandboxOutputs declared = eightOutputFiles(execRoot);
+    Path host = root.getChild("host");
+    host.createDirectory();
+    writePreviousOutputs(host);
+    Path privateBase = root.getChild("darwin-clone-private");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, execRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+            new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+            /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          void beforeOutputPromotion(PathFragment path) throws IOException {
+            if (path.getPathString().equals("out-1.txt")) {
+              assertThat(host.getChild("out-1.txt").exists()).isFalse();
+              throw new IOException("Injected failure after backup");
+            }
+          }
+        };
+
+    IOException failure = assertThrows(IOException.class, () -> clone.copyOutputs(host));
+
+    assertThat(failure).hasMessageThat().contains("Injected failure after backup");
+    assertPreviousOutputsAndSourcesRestored(execRoot, host, privateBase);
+  }
+
+  @Test
+  public void committedOutputSurvivesBackupCleanupFailure() throws Exception {
+    assertCommittedOutputSurvivesCleanupFailure(/* failBackup= */ true);
+  }
+
+  @Test
+  public void committedOutputSurvivesStageCleanupFailure() throws Exception {
+    assertCommittedOutputSurvivesCleanupFailure(/* failBackup= */ false);
+  }
+
+  private static void assertCommittedOutputSurvivesCleanupFailure(boolean failBackup)
+      throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-committed-cleanup-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path execRoot = action.getChild("execroot");
+    execRoot.createDirectoryAndParents();
+    PathFragment output = PathFragment.create("result.txt");
+    FileSystemUtils.writeContentAsLatin1(execRoot.getRelative(output), "new\n");
+    Path host = root.getChild("host");
+    host.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(host.getRelative(output), "old\n");
+    Path privateBase = root.getChild("darwin-clone-private");
+    AtomicReference<Path> retained = new AtomicReference<>();
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, execRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(),
+            SandboxOutputs.create(ImmutableSet.of(output), ImmutableSet.of()),
+            ImmutableSet.of(), new SynchronousTreeDeleter(), /* statisticsPath= */ null,
+            "Test", /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          void cleanupPublishedBackup(String targetRoot, PathFragment backupRoot)
+              throws NativePosixFilesException {
+            if (!failBackup) {
+              super.cleanupPublishedBackup(targetRoot, backupRoot);
+              return;
+            }
+            retained.set(host.getRelative(backupRoot));
+            throw new NativePosixFilesException(
+                "Injected backup cleanup failure", NativePosixFilesException.PosixError.OTHER);
+          }
+
+          @Override
+          void cleanupPublishedStage(Path stageRoot) throws NativePosixFilesException {
+            if (failBackup) {
+              super.cleanupPublishedStage(stageRoot);
+              return;
+            }
+            retained.set(stageRoot);
+            throw new NativePosixFilesException(
+                "Injected stage cleanup failure", NativePosixFilesException.PosixError.OTHER);
+          }
+        };
+
+    clone.copyOutputs(host);
+
+    assertThat(FileSystemUtils.readContent(host.getRelative(output), UTF_8)).isEqualTo("new\n");
+    assertThat(retained.get().exists(Symlinks.NOFOLLOW)).isTrue();
+  }
+
+  @Test
+  public void parallelPublicationFallsBackForExternallyLinkedStageFile() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-publish-link-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path execRoot = action.getChild("execroot");
+    SandboxOutputs declared = eightOutputFiles(execRoot);
+    Path host = root.getChild("host");
+    host.createDirectory();
+    writePreviousOutputs(host);
+    Path privateBase = root.getChild("darwin-clone-private");
+    Path external = root.getChild("external.txt");
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, execRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+            new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+            /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          boolean stageClonedOutput(
+              String sourceRoot, Path stageRoot, Map.Entry<PathFragment, PathFragment> output)
+              throws IOException {
+            boolean staged = super.stageClonedOutput(sourceRoot, stageRoot, output);
+            if (staged && output.getKey().getPathString().equals("out-0.txt")) {
+              Files.createLink(
+                  external.getPathFile().toPath(),
+                  stageRoot.getRelative(output.getKey()).getPathFile().toPath());
+            }
+            return staged;
+          }
+        };
+
+    clone.copyOutputs(host);
+
+    assertThat(inode(host.getChild("out-0.txt"))).isNotEqualTo(inode(external));
+    FileSystemUtils.writeContentAsLatin1(host.getChild("out-0.txt"), "changed\n");
+    assertThat(FileSystemUtils.readContent(external, UTF_8)).isEqualTo("new 0\n");
+    for (int i = 1; i < 8; i++) {
+      assertThat(FileSystemUtils.readContent(host.getChild("out-" + i + ".txt"), UTF_8))
+          .isEqualTo("new " + i + "\n");
+    }
+    assertThat(host.getDirectoryEntries()).hasSize(8);
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void parallelPublicationFatalErrorWaitsForWorkerAndRestoresEveryBackup()
+      throws Exception {
+    assertParallelPublicationFailureWaitsForWorker(/* fatal= */ true);
+  }
+
+  private static void assertParallelPublicationFailureWaitsForWorker(boolean fatal)
+      throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-publish-fail-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path execRoot = action.getChild("execroot");
+    SandboxOutputs declared = eightOutputFiles(execRoot);
+    Path host = root.getChild("host");
+    host.createDirectory();
+    writePreviousOutputs(host);
+    Path privateBase = root.getChild("darwin-clone-private");
+    CountDownLatch slowPublished = new CountDownLatch(1);
+    CountDownLatch failureReached = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, execRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+            new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+            /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          void afterOutputPublished(PathFragment path) throws IOException {
+            if (path.getPathString().equals("out-0.txt")) {
+              slowPublished.countDown();
+              awaitRelease(release);
+            } else if (path.getPathString().equals("out-1.txt")) {
+              try {
+                if (!slowPublished.await(5, TimeUnit.SECONDS)) {
+                  throw new IOException("Slow publication never started");
+                }
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted waiting for slow publication", e);
+              }
+              failureReached.countDown();
+              if (fatal) {
+                throw new AssertionError("Injected publication failure");
+              }
+              throw new IOException("Injected publication failure");
+            }
+          }
+        };
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread publisher = Thread.startVirtualThread(() -> {
+      try {
+        clone.copyOutputs(host);
+      } catch (Throwable e) {
+        failure.set(e);
+      }
+    });
+    try {
+      assertThat(failureReached.await(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(publisher.isAlive()).isTrue();
+      assertThat(privateBase.getDirectoryEntries()).hasSize(1);
+    } finally {
+      release.countDown();
+      publisher.join(10000);
+    }
+    assertThat(publisher.isAlive()).isFalse();
+    assertThat(failure.get()).isInstanceOf(fatal ? AssertionError.class : IOException.class);
+    assertThat(failure.get()).hasMessageThat().contains("Injected publication failure");
+    assertPreviousOutputsAndSourcesRestored(execRoot, host, privateBase);
+  }
+
+  @Test
+  public void parallelPublicationInterruptionWaitsForWorkerAndRestoresEveryBackup()
+      throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-output-publish-interrupt-").toString())
+        .resolveSymbolicLinks();
+    Path action = root.getRelative("darwin-sandbox/1");
+    Path execRoot = action.getChild("execroot");
+    SandboxOutputs declared = eightOutputFiles(execRoot);
+    Path host = root.getChild("host");
+    host.createDirectory();
+    writePreviousOutputs(host);
+    Path privateBase = root.getChild("darwin-clone-private");
+    CountDownLatch published = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ContainedCopyingSandboxedSpawn clone =
+        new ContainedCopyingSandboxedSpawn(
+            action, execRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+            new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+            /* targetLabel= */ null, /* allowStash= */ false,
+            /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+          @Override
+          void afterOutputPublished(PathFragment path) throws IOException {
+            if (path.getPathString().equals("out-0.txt")) {
+              published.countDown();
+              awaitRelease(release);
+            }
+          }
+        };
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    AtomicBoolean interrupted = new AtomicBoolean();
+    Thread publisher = Thread.startVirtualThread(() -> {
+      try {
+        clone.copyOutputs(host);
+      } catch (Throwable e) {
+        failure.set(e);
+        interrupted.set(Thread.currentThread().isInterrupted());
+      }
+    });
+    try {
+      assertThat(published.await(5, TimeUnit.SECONDS)).isTrue();
+      publisher.interrupt();
+      assertThat(publisher.isAlive()).isTrue();
+      assertThat(privateBase.getDirectoryEntries()).hasSize(1);
+    } finally {
+      release.countDown();
+      publisher.join(10000);
+    }
+    assertThat(publisher.isAlive()).isFalse();
+    assertThat(failure.get()).isInstanceOf(InterruptedException.class);
+    assertThat(interrupted.get()).isTrue();
+    assertPreviousOutputsAndSourcesRestored(execRoot, host, privateBase);
+  }
+
+  private static void writePreviousOutputs(Path host) throws IOException {
+    for (int i = 0; i < 8; i++) {
+      FileSystemUtils.writeContentAsLatin1(host.getChild("out-" + i + ".txt"), "old " + i + "\n");
+    }
+  }
+
+  private static void assertPreviousOutputsAndSourcesRestored(
+      Path execRoot, Path host, Path privateBase) throws IOException {
+    for (int i = 0; i < 8; i++) {
+      assertThat(FileSystemUtils.readContent(execRoot.getChild("out-" + i + ".txt"), UTF_8))
+          .isEqualTo("new " + i + "\n");
+      assertThat(FileSystemUtils.readContent(host.getChild("out-" + i + ".txt"), UTF_8))
+          .isEqualTo("old " + i + "\n");
+    }
+    assertThat(host.getDirectoryEntries()).hasSize(8);
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void overlappingOrSmallOutputSetsStageSequentially() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    for (String overlap : ImmutableList.of("source", "destination", "case", "small")) {
+      Path root = fs.getPath(Files.createTempDirectory("clone-output-overlap-").toString())
+          .resolveSymbolicLinks();
+      Path action = root.getRelative("darwin-sandbox/1");
+      ImmutableMap.Builder<PathFragment, PathFragment> paths = ImmutableMap.builder();
+      for (int i = 0; i < (overlap.equals("small") ? 2 : 8); i++) {
+        String destination =
+            i == 1 && overlap.equals("destination")
+                ? "out-0/child"
+                : i == 1 && overlap.equals("case") ? "OUT-0" : "out-" + i;
+        String source = i == 1 && overlap.equals("source") ? "src-0/child" : "src-" + i;
+        paths.put(PathFragment.create(destination), PathFragment.create(source));
+      }
+      SandboxOutputs declared = SandboxOutputs.create(paths.buildOrThrow(), ImmutableMap.of());
+      Path host = root.getChild("host");
+      host.createDirectory();
+      Path privateBase = root.getChild("darwin-clone-private");
+      AtomicReference<Thread> stagingThread = new AtomicReference<>();
+      ContainedCopyingSandboxedSpawn clone =
+          new ContainedCopyingSandboxedSpawn(
+              action, action.getChild("execroot"), ImmutableList.of("/bin/true"), ImmutableMap.of(),
+              SandboxInputs.getEmptyInputs(), declared, ImmutableSet.of(),
+              new SynchronousTreeDeleter(), /* statisticsPath= */ null, "Test",
+              /* targetLabel= */ null, /* allowStash= */ false,
+              /* restrictOutputLinksToStagedOutputs= */ false, privateBase) {
+            @Override
+            boolean stageClonedOutput(
+                String sourceRoot, Path stageRoot, Map.Entry<PathFragment, PathFragment> output)
+                throws IOException {
+              stagingThread.set(Thread.currentThread());
+              throw new IOException("Sequential staging probe");
+            }
+          };
+
+      IOException error = assertThrows(IOException.class, () -> clone.copyOutputs(host));
+      assertThat(error).hasMessageThat().contains("Sequential staging probe");
+      assertThat(stagingThread.get()).isSameInstanceAs(Thread.currentThread());
+      assertThat(privateBase.getDirectoryEntries()).isEmpty();
+    }
+  }
+
+  private static SandboxOutputs eightOutputFiles(Path execRoot) throws IOException {
+    execRoot.createDirectoryAndParents();
+    ImmutableSet.Builder<PathFragment> paths = ImmutableSet.builder();
+    for (int i = 0; i < 8; i++) {
+      PathFragment output = PathFragment.create("out-" + i + ".txt");
+      FileSystemUtils.writeContentAsLatin1(execRoot.getRelative(output), "new " + i + "\n");
+      paths.add(output);
+    }
+    return SandboxOutputs.create(paths.build(), ImmutableSet.of());
+  }
+
+  private static void assertAllOriginalOutputsRestored(Path execRoot, Path host, Path privateBase)
+      throws IOException {
+    for (int i = 0; i < 8; i++) {
+      assertThat(FileSystemUtils.readContent(execRoot.getChild("out-" + i + ".txt"), UTF_8))
+          .isEqualTo("new " + i + "\n");
+    }
+    assertThat(host.getDirectoryEntries()).isEmpty();
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+  }
+
+  private static void awaitRelease(CountDownLatch release) throws IOException {
+    try {
+      if (!release.await(10, TimeUnit.SECONDS)) {
+        throw new IOException("Timed out waiting to finish staging");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("Interrupted waiting to finish staging", e);
+    }
   }
 
   @Test
@@ -992,6 +2758,28 @@ public class ContainedCopyingSandboxedSpawnTest {
     clone.copyOutputs(host);
     assertThat(FileSystemUtils.readContent(host.getRelative("first/locked/new.txt"), UTF_8))
         .isEqualTo("new\n");
+    assertThat(old.exists()).isFalse();
+    assertThat(source.exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(privateBase.getDirectoryEntries()).isEmpty();
+  }
+
+  private static ContainedCopyingSandboxedSpawn directorySpawn(Path action, Path privateBase) {
+    PathFragment output = PathFragment.create("results");
+    return new ContainedCopyingSandboxedSpawn(
+        action,
+        action.getChild("execroot"),
+        ImmutableList.of("/bin/true"),
+        ImmutableMap.of(),
+        new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+        SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of(output)),
+        ImmutableSet.of(),
+        new SynchronousTreeDeleter(),
+        /* statisticsPath= */ null,
+        "Test",
+        /* targetLabel= */ null,
+        /* allowStash= */ false,
+        /* restrictOutputLinksToStagedOutputs= */ false,
+        privateBase);
   }
 
   private static void assertPromotedOutputSurvivesFailedCopy(boolean protectedStage)

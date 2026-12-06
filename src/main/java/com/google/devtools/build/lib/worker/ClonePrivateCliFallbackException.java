@@ -19,14 +19,14 @@ import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Worker;
 
-/** Internal handoff for a validated native SWC request that requires clone-staged CLI execution. */
-final class ClonePrivateSwcFallbackException extends UserExecException {
+/** Internal handoff for a validated native request that requires clone-staged CLI execution. */
+final class ClonePrivateCliFallbackException extends UserExecException {
   private final ImmutableList<String> cliArguments;
 
-  ClonePrivateSwcFallbackException(ImmutableList<String> cliArguments) {
+  ClonePrivateCliFallbackException(ImmutableList<String> cliArguments) {
     super(
         FailureDetail.newBuilder()
-            .setMessage("Native clone-private SWC worker requires clone-staged CLI execution")
+            .setMessage("Native clone-private worker requires clone-staged CLI execution")
             .setWorker(Worker.newBuilder().setCode(Worker.Code.FINISH_FAILURE))
             .build());
     this.cliArguments = cliArguments;

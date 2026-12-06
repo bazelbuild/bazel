@@ -56,6 +56,8 @@ import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
+import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerInlineOutputs;
+import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerInputs;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerTools;
 import com.google.devtools.build.lib.sandbox.DarwinSealedWorkerToolCandidate;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerTools.WarmToolProof;
@@ -69,6 +71,8 @@ import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.worker.WorkerProtocol.ClonePrivateInputLink;
+import com.google.devtools.build.lib.worker.WorkerProtocol.ClonePrivateInputNamespace;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
 import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
@@ -110,12 +114,23 @@ final class WorkerSpawnRunner implements SpawnRunner {
 
   // A deliberate action-level probe, not a worker strategy option or a launch route.
   private static final String CLONE_PRIVATE_BOOTSTRAP = "supports-darwin-clone-private-worker-bootstrap";
+  private static final String CLONE_PRIVATE_INPUT_NAMESPACE =
+      "supports-darwin-clone-private-input-namespace";
+  private static final String CLONE_PRIVATE_SPARSE_TYPECHECK =
+      "supports-darwin-clone-private-sparse-typecheck";
   private static final String CLONE_PRIVATE_SASS_PAIR = "supports-darwin-clone-private-sass-pair";
   private static final String CLONE_PRIVATE_SASS_PROJECT_PAIR =
       "supports-darwin-clone-private-sass-project-pair";
+  private static final String CLONE_PRIVATE_SASS_MANY =
+      "supports-darwin-clone-private-sass-multi";
   private static final String CLONE_PRIVATE_SWC_PAIR = "supports-darwin-clone-private-swc-pair";
   private static final String CLONE_PRIVATE_SWC_ADDON_PAIR =
       "supports-darwin-clone-private-swc-addon-pair";
+  private static final String CLONE_PRIVATE_INLINE_MANY =
+      "supports-darwin-clone-private-inline-multi";
+  private static final String CLONE_PRIVATE_DIRECT_OUTPUTS =
+      "supports-darwin-clone-private-direct-outputs";
+  private static final int CLONE_PRIVATE_MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
   /**
    * The next work request ID to use. This field is static so we don't reuse work request IDs across
@@ -384,6 +399,150 @@ final class WorkerSpawnRunner implements SpawnRunner {
         && "1".equals(declared.get(CLONE_PRIVATE_SASS_PAIR));
   }
 
+  static boolean hasDeclaredInlineMany(Spawn spawn) {
+    if (spawn == null || spawn.getResourceOwner() == null) {
+      return false;
+    }
+    Map<String, String> declared = spawn.getResourceOwner().getExecutionInfo();
+    return declared != null && "1".equals(declared.get(CLONE_PRIVATE_BOOTSTRAP))
+        && "1".equals(declared.get(CLONE_PRIVATE_INLINE_MANY));
+  }
+
+  static boolean checkedDirectOutputsAction(
+      Spawn spawn, WorkerKey key, SandboxOutputs outputs, boolean bootstrapEnabled)
+      throws IOException {
+    Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
+    boolean marked = info != null && info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS);
+    boolean nativeEsbuild = key != null && key.isClonePrivate()
+        && DarwinCloneSingleplexWorker.nativeEsbuildStartup(key.getArgs());
+    boolean nodeDirect = key != null && key.isClonePrivate()
+        && key.getArgs().size() == 9 && "--direct-outputs".equals(key.getArgs().get(6));
+    boolean startup = nativeEsbuild || nodeDirect;
+    if (!marked && !nodeDirect) {
+      return false;
+    }
+    Map<String, String> declared = spawn == null || spawn.getResourceOwner() == null
+        ? null : spawn.getResourceOwner().getExecutionInfo();
+    if (!marked || !bootstrapEnabled || !startup
+        || !"1".equals(info.get(CLONE_PRIVATE_DIRECT_OUTPUTS))
+        || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
+        || declared == null || !"1".equals(declared.get(CLONE_PRIVATE_BOOTSTRAP))
+        || !"1".equals(declared.get(CLONE_PRIVATE_DIRECT_OUTPUTS))
+        || List.of(CLONE_PRIVATE_SASS_PAIR, CLONE_PRIVATE_SASS_PROJECT_PAIR,
+                CLONE_PRIVATE_SASS_MANY, CLONE_PRIVATE_SWC_PAIR, CLONE_PRIVATE_SWC_ADDON_PAIR,
+                CLONE_PRIVATE_INLINE_MANY, CLONE_PRIVATE_SPARSE_TYPECHECK).stream()
+            .anyMatch(marker -> info.containsKey(marker) || declared.containsKey(marker))
+        || !DarwinCloneSingleplexWorker.directOutputsStartup(key, outputs)) {
+      throw new IOException("Clone-private direct outputs have no verified grant");
+    }
+    return true;
+  }
+
+  static boolean checkedSassManyAction(
+      Spawn spawn, WorkerKey key, SandboxOutputs outputs, boolean bootstrapEnabled)
+      throws IOException {
+    Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
+    if (info == null || !info.containsKey(CLONE_PRIVATE_SASS_MANY)) {
+      return false;
+    }
+    Map<String, String> declared = spawn == null || spawn.getResourceOwner() == null
+        ? null : spawn.getResourceOwner().getExecutionInfo();
+    if (!bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
+        || !"1".equals(info.get(CLONE_PRIVATE_SASS_MANY))
+        || declared == null || !"1".equals(declared.get(CLONE_PRIVATE_BOOTSTRAP))
+        || !"1".equals(declared.get(CLONE_PRIVATE_SASS_MANY))
+        || info.containsKey(CLONE_PRIVATE_INPUT_NAMESPACE)
+        || info.containsKey(CLONE_PRIVATE_SPARSE_TYPECHECK)
+        || info.containsKey(CLONE_PRIVATE_INLINE_MANY)
+        || info.containsKey(CLONE_PRIVATE_SASS_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS)
+        || !DarwinCloneSingleplexWorker.sassManyStartup(key, outputs)) {
+      throw new IOException("Clone-private Sass multi-CSS action has no verified grant");
+    }
+    return true;
+  }
+
+  static boolean checkedSparseTypecheckAction(
+      Spawn spawn, WorkerKey key, SandboxOutputs outputs, boolean bootstrapEnabled)
+      throws IOException {
+    Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
+    if (info == null || !info.containsKey(CLONE_PRIVATE_SPARSE_TYPECHECK)) {
+      return false;
+    }
+    Map<String, String> declared = spawn.getResourceOwner() == null
+        ? null : spawn.getResourceOwner().getExecutionInfo();
+    if (!bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_SPARSE_TYPECHECK))
+        || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
+        || !"1".equals(info.get(CLONE_PRIVATE_INPUT_NAMESPACE))
+        || declared == null || !"1".equals(declared.get(CLONE_PRIVATE_SPARSE_TYPECHECK))
+        || !"1".equals(declared.get(CLONE_PRIVATE_INPUT_NAMESPACE))
+        || !"TsProjectCheck".equals(spawn.getMnemonic())
+        || key == null || !key.isClonePrivate()
+        || outputs == null || outputs.files().size() != 1 || !outputs.dirs().isEmpty()
+        || outputs.files().entrySet().stream().anyMatch(entry ->
+            !entry.getKey().equals(entry.getValue())
+                || !entry.getKey().getPathString().endsWith(".typecheck.ok"))
+        || info.containsKey(CLONE_PRIVATE_INLINE_MANY)
+        || info.containsKey(CLONE_PRIVATE_SASS_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS)) {
+      throw new IOException("Sparse typecheck has no declared clone-private grant");
+    }
+    return true;
+  }
+
+  // This is a structural opt-in, not an OXC/esbuild binary identity check. The separately
+  // verified tool snapshot binds the startup path to declared bytes, but neither the marker nor
+  // the snapshot attests which implementation produced those bytes. Stock rules supply tools at
+  // different configured paths, so a filename, mnemonic, or path-prefix allowlist is not proof.
+  static boolean checkedInlineManyAction(
+      Spawn spawn, WorkerKey key, SandboxOutputs outputs, boolean bootstrapEnabled)
+      throws IOException {
+    Map<String, String> info = spawn == null ? null : spawn.getExecutionInfo();
+    boolean marked = info != null && info.containsKey(CLONE_PRIVATE_INLINE_MANY);
+    boolean startup = key != null && key.isClonePrivate()
+        && DarwinCloneSingleplexWorker.nativeInlineManyStartup(key.getArgs());
+    if (startup && !marked && info != null && info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS)
+        && DarwinCloneSingleplexWorker.nativeEsbuildStartup(key.getArgs())) {
+      // The direct-output grant already checked this native esbuild startup and its owner.
+      return false;
+    }
+    if (!marked && !startup) {
+      return false;
+    }
+    if (!marked || !"1".equals(info.get(CLONE_PRIVATE_INLINE_MANY))
+        || !bootstrapEnabled || !hasDeclaredInlineMany(spawn) || !startup
+        || info.containsKey(CLONE_PRIVATE_SASS_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS)
+        || outputs == null || outputs.files().isEmpty() || outputs.files().size() > 256
+        || (DarwinCloneSingleplexWorker.nativeEsbuildStartup(key.getArgs())
+            && (outputs.files().size() < 2 || outputs.files().size() > 3))
+        || !outputs.dirs().isEmpty()
+        || outputs.files().entrySet().stream().anyMatch(
+            entry -> !entry.getKey().equals(entry.getValue())
+                || entry.getKey().isEmpty() || entry.getKey().isAbsolute()
+                || entry.getKey().containsUplevelReferences())) {
+      throw new IOException("Clone-private inline multi-file action has no verified grant");
+    }
+    return true;
+  }
+
+  static boolean checkedOxcResolvedSourceLinkFallback(
+      Spawn spawn, WorkerKey key, SandboxOutputs outputs, boolean bootstrapEnabled)
+      throws IOException {
+    return checkedInlineManyAction(spawn, key, outputs, bootstrapEnabled)
+        && "OxcTranspile".equals(spawn.getMnemonic())
+        && DarwinCloneSingleplexWorker.nativeOxcInlineManyStartup(key.getArgs());
+  }
+
   static boolean hasDeclaredSassProjectPair(Spawn spawn) {
     if (spawn == null || spawn.getResourceOwner() == null) {
       return false;
@@ -418,7 +577,10 @@ final class WorkerSpawnRunner implements SpawnRunner {
     boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR);
     if (!marked && info != null && (info.containsKey(CLONE_PRIVATE_SWC_PAIR)
         || info.containsKey(CLONE_PRIVATE_SASS_PAIR)
-        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR))) {
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_MANY)
+        || info.containsKey(CLONE_PRIVATE_INLINE_MANY)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS))) {
       return false;
     }
     if (!marked && (key == null || !key.isClonePrivate()
@@ -429,6 +591,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
         || !bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
         || info.containsKey(CLONE_PRIVATE_SWC_PAIR) || info.containsKey(CLONE_PRIVATE_SASS_PAIR)
         || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS)
         || !hasDeclaredSwcAddonPair(spawn)
         || !DarwinCloneSingleplexWorker.swcAddonPairStartup(key, outputs)) {
       throw new IOException("Clone-private SWC addon JS/map action has no verified pair grant");
@@ -443,7 +606,10 @@ final class WorkerSpawnRunner implements SpawnRunner {
     boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SWC_PAIR);
     if (info != null && (info.containsKey(CLONE_PRIVATE_SASS_PAIR)
         || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
-        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR))) {
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_MANY)
+        || info.containsKey(CLONE_PRIVATE_INLINE_MANY)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS))) {
       if (marked) {
         throw new IOException("Conflicting clone-private inline pair markers");
       }
@@ -470,7 +636,10 @@ final class WorkerSpawnRunner implements SpawnRunner {
     boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SASS_PAIR);
     if (!marked && info != null && (info.containsKey(CLONE_PRIVATE_SWC_PAIR)
         || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
-        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR))) {
+        || info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_MANY)
+        || info.containsKey(CLONE_PRIVATE_INLINE_MANY)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS))) {
       return false;
     }
     if (!marked && (key == null || !key.isClonePrivate()
@@ -479,6 +648,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
     }
     if (!marked || !"1".equals(info.get(CLONE_PRIVATE_SASS_PAIR))
         || !bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS)
         || !hasDeclaredSassPair(spawn)) {
       throw new IOException("Clone-private Sass CSS/map action has no declared bootstrap grant");
     }
@@ -499,7 +669,10 @@ final class WorkerSpawnRunner implements SpawnRunner {
     boolean marked = info != null && info.containsKey(CLONE_PRIVATE_SASS_PROJECT_PAIR);
     if (!marked && info != null && (info.containsKey(CLONE_PRIVATE_SASS_PAIR)
         || info.containsKey(CLONE_PRIVATE_SWC_PAIR)
-        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR))) {
+        || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
+        || info.containsKey(CLONE_PRIVATE_SASS_MANY)
+        || info.containsKey(CLONE_PRIVATE_INLINE_MANY)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS))) {
       return false;
     }
     if (!marked && (key == null || !key.isClonePrivate()
@@ -510,6 +683,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
         || !bootstrapEnabled || !"1".equals(info.get(CLONE_PRIVATE_BOOTSTRAP))
         || info.containsKey(CLONE_PRIVATE_SASS_PAIR) || info.containsKey(CLONE_PRIVATE_SWC_PAIR)
         || info.containsKey(CLONE_PRIVATE_SWC_ADDON_PAIR)
+        || info.containsKey(CLONE_PRIVATE_DIRECT_OUTPUTS)
         || !hasDeclaredSassProjectPair(spawn)
         || !DarwinCloneSingleplexWorker.sassProjectPairStartup(key, outputs)) {
       throw new IOException("Clone-private Sass project CSS/map action has no structural pair grant");
@@ -563,20 +737,67 @@ final class WorkerSpawnRunner implements SpawnRunner {
       SortedMap<PathFragment, ActionInput> inputMapping =
           context.getInputMapping(/* willAccessRepeatedly= */ true);
 
+      Map<String, String> executionInfo = spawn.getExecutionInfo();
+      boolean privateInputs = executionInfo.containsKey(CLONE_PRIVATE_BOOTSTRAP);
+      if (privateInputs
+          && (!acceptsClonePrivateBootstrap(executionInfo)
+              || !hasDeclaredClonePrivateBootstrap(spawn)
+              || OS.getCurrent() != OS.DARWIN)) {
+        throw new IOException("Clone-private worker input materialization is not authorized");
+      }
       SandboxInputs inputFiles;
+      SandboxHelpers.CapturedVirtualInputs capturedVirtualInputs = null;
       try (SilentCloseable c1 =
           Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Setting up inputs")) {
-        inputFiles =
-            SandboxHelpers.processInputFiles(inputMapping, execRoot);
+        if (privateInputs) {
+          capturedVirtualInputs = SandboxHelpers.captureVirtualInputs(inputMapping, execRoot);
+          inputFiles = SandboxHelpers.processInputFiles(
+              inputMapping, execRoot, capturedVirtualInputs.digests());
+        } else {
+          inputFiles = SandboxHelpers.processInputFiles(inputMapping, execRoot);
+        }
       }
       SandboxOutputs outputs = SandboxHelpers.getOutputs(spawn);
 
       WorkerParser.WorkerConfig workerConfig;
       WarmToolProof checked = null;
-      Map<String, String> executionInfo = spawn.getExecutionInfo();
       if (executionInfo.containsKey(CLONE_PRIVATE_BOOTSTRAP)
           && !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))) {
         throw new IOException("Invalid clone-private worker bootstrap marker; expected 1");
+      }
+      if (executionInfo.containsKey(CLONE_PRIVATE_INPUT_NAMESPACE)
+          && (!"1".equals(executionInfo.get(CLONE_PRIVATE_INPUT_NAMESPACE))
+              || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
+              || spawn.getResourceOwner() == null
+              || spawn.getResourceOwner().getExecutionInfo() == null
+              || !"1".equals(
+                  spawn.getResourceOwner().getExecutionInfo().get(CLONE_PRIVATE_INPUT_NAMESPACE)))) {
+        throw new IOException("Clone-private input namespace has no declared grant");
+      }
+      if (executionInfo.containsKey(CLONE_PRIVATE_SPARSE_TYPECHECK)
+          && (!"1".equals(executionInfo.get(CLONE_PRIVATE_SPARSE_TYPECHECK))
+              || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
+              || !"1".equals(executionInfo.get(CLONE_PRIVATE_INPUT_NAMESPACE))
+              || spawn.getResourceOwner() == null
+              || spawn.getResourceOwner().getExecutionInfo() == null
+              || !"1".equals(spawn.getResourceOwner().getExecutionInfo()
+                  .get(CLONE_PRIVATE_SPARSE_TYPECHECK)))) {
+        throw new IOException("Invalid sparse typecheck action marker");
+      }
+      if (executionInfo.containsKey(CLONE_PRIVATE_INLINE_MANY)
+          && (!"1".equals(executionInfo.get(CLONE_PRIVATE_INLINE_MANY))
+              || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
+              || !hasDeclaredInlineMany(spawn))) {
+        throw new IOException("Invalid clone-private inline multi-file marker");
+      }
+      if (executionInfo.containsKey(CLONE_PRIVATE_SASS_MANY)
+          && (!"1".equals(executionInfo.get(CLONE_PRIVATE_SASS_MANY))
+              || !"1".equals(executionInfo.get(CLONE_PRIVATE_BOOTSTRAP))
+              || spawn.getResourceOwner() == null
+              || spawn.getResourceOwner().getExecutionInfo() == null
+              || !"1".equals(
+                  spawn.getResourceOwner().getExecutionInfo().get(CLONE_PRIVATE_SASS_MANY)))) {
+        throw new IOException("Invalid clone-private Sass multi-CSS marker");
       }
       if (executionInfo.containsKey(CLONE_PRIVATE_SASS_PAIR)
           && (!"1".equals(executionInfo.get(CLONE_PRIVATE_SASS_PAIR))
@@ -652,6 +873,13 @@ final class WorkerSpawnRunner implements SpawnRunner {
         workerConfig = workerParser.compute(spawn, context);
       }
       WorkerKey key = workerConfig.getWorkerKey();
+      checkedDirectOutputsAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+      boolean sparseTypecheckAction =
+          checkedSparseTypecheckAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+      boolean oxcInlineMany =
+          checkedOxcResolvedSourceLinkFallback(
+              spawn, key, outputs, clonePrivateBootstrapEnabled);
+      checkedSassManyAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
       checkedSwcAddonPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
       checkedSwcPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
       checkedSassPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
@@ -661,6 +889,9 @@ final class WorkerSpawnRunner implements SpawnRunner {
       DarwinCloneWorkerMappedInputs.SplitInputs cloneInputs = null;
       Duration prefetchedInputsTime = null;
       if (key.isClonePrivate()) {
+        if (capturedVirtualInputs == null) {
+          throw new IOException("Clone-private virtual inputs were not captured");
+        }
         // Use the same detached mapping for eligibility and the eventual WorkRequest.
         inputMapping = Collections.unmodifiableSortedMap(new TreeMap<>(inputMapping));
         Set<PathFragment> requestFlags = new HashSet<>();
@@ -675,13 +906,34 @@ final class WorkerSpawnRunner implements SpawnRunner {
           selected =
               prefetchAndSplitClonePrivateInputs(
                   context, inputMapping, inputFiles, inputFileCache, execRoot,
-                  key.getClonePrivateTools(), requestFlags, flagFiles, trustedRepoContentsRoot);
+                  key.getClonePrivateTools(), requestFlags, flagFiles, trustedRepoContentsRoot,
+                  sparseTypecheckAction, capturedVirtualInputs.contents(), oxcInlineMany);
         }
         prefetchedInputsTime = selected.prefetchTime();
         if (selected.inputs().isEmpty()) {
-          throw new IOException("Clone-private worker requires fully declared private inputs");
+          throw new IOException(
+              "Clone-private worker requires fully declared private inputs (mapped="
+                  + inputMapping.size()
+                  + ", files="
+                  + inputFiles.getFiles().size()
+                  + ", symlinks="
+                  + inputFiles.getSymlinks().size()
+                  + ", tools="
+                  + key.getClonePrivateTools().tools().size()
+                  + ", request flags="
+                  + requestFlags.size()
+                  + ")");
         }
         cloneInputs = selected.inputs().get();
+        if (cloneInputs.requiresResolvedSourceLinkFallback()) {
+          // A resolved source link is not a private-worker regular file. Hand off before borrow;
+          // the marked Darwin CLI stager receives the original declared inputs, not this split.
+          try (var ignored =
+              Profiler.instance().profile("clone-private resolved source link CLI fallback")) {
+            throw new ClonePrivateCliFallbackException(
+                ImmutableList.copyOf(cloneInputs.expandedArguments()));
+          }
+        }
       }
 
       spawnMetrics =
@@ -732,6 +984,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
   record PrefetchedCloneInputs(
       Optional<DarwinCloneWorkerMappedInputs.SplitInputs> inputs, Duration prefetchTime) {}
 
+  private record RequestExchange(WorkRequest request, WorkResponse response) {}
+
   static PrefetchedCloneInputs prefetchAndSplitClonePrivateInputs(
       SpawnExecutionContext context,
       SortedMap<PathFragment, ActionInput> mapping,
@@ -742,6 +996,60 @@ final class WorkerSpawnRunner implements SpawnRunner {
       Set<PathFragment> requestFlags,
       List<String> flagFiles,
       @Nullable Path trustedRepoContentsRoot)
+      throws ExecException, IOException, InterruptedException {
+    return prefetchAndSplitClonePrivateInputs(
+        context, mapping, inputs, metadata, execRoot, tools, requestFlags, flagFiles,
+        trustedRepoContentsRoot, false);
+  }
+
+  static PrefetchedCloneInputs prefetchAndSplitClonePrivateInputs(
+      SpawnExecutionContext context,
+      SortedMap<PathFragment, ActionInput> mapping,
+      SandboxInputs inputs,
+      InputMetadataProvider metadata,
+      Path execRoot,
+      ToolBootstrapSnapshot tools,
+      Set<PathFragment> requestFlags,
+      List<String> flagFiles,
+      @Nullable Path trustedRepoContentsRoot,
+      boolean sparseTypecheck)
+      throws ExecException, IOException, InterruptedException {
+    return prefetchAndSplitClonePrivateInputs(
+        context, mapping, inputs, metadata, execRoot, tools, requestFlags, flagFiles,
+        trustedRepoContentsRoot, sparseTypecheck, null);
+  }
+
+  static PrefetchedCloneInputs prefetchAndSplitClonePrivateInputs(
+      SpawnExecutionContext context,
+      SortedMap<PathFragment, ActionInput> mapping,
+      SandboxInputs inputs,
+      InputMetadataProvider metadata,
+      Path execRoot,
+      ToolBootstrapSnapshot tools,
+      Set<PathFragment> requestFlags,
+      List<String> flagFiles,
+      @Nullable Path trustedRepoContentsRoot,
+      boolean sparseTypecheck,
+      @Nullable Map<VirtualActionInput, byte[]> virtualContents)
+      throws ExecException, IOException, InterruptedException {
+    return prefetchAndSplitClonePrivateInputs(
+        context, mapping, inputs, metadata, execRoot, tools, requestFlags, flagFiles,
+        trustedRepoContentsRoot, sparseTypecheck, virtualContents, false);
+  }
+
+  static PrefetchedCloneInputs prefetchAndSplitClonePrivateInputs(
+      SpawnExecutionContext context,
+      SortedMap<PathFragment, ActionInput> mapping,
+      SandboxInputs inputs,
+      InputMetadataProvider metadata,
+      Path execRoot,
+      ToolBootstrapSnapshot tools,
+      Set<PathFragment> requestFlags,
+      List<String> flagFiles,
+      @Nullable Path trustedRepoContentsRoot,
+      boolean sparseTypecheck,
+      @Nullable Map<VirtualActionInput, byte[]> virtualContents,
+      boolean allowResolvedSourceLinkFallback)
       throws ExecException, IOException, InterruptedException {
     // Reject declaration-only mismatches without downloading remote regular inputs. The full
     // split still runs after prefetch to validate materialized files and nested @ arguments.
@@ -758,7 +1066,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
     return new PrefetchedCloneInputs(
         DarwinCloneWorkerMappedInputs.split(
             mapping, inputs, metadata, execRoot, tools, requestFlags, flagFiles,
-            trustedRepoContentsRoot),
+            trustedRepoContentsRoot, sparseTypecheck, virtualContents,
+            allowResolvedSourceLinkFallback && virtualContents != null),
         prefetchTime);
   }
 
@@ -805,6 +1114,13 @@ final class WorkerSpawnRunner implements SpawnRunner {
       }
       requestBuilder.addAllArguments(cloneInputs.expandedArguments());
       addClonePrivateRequestInputs(requestBuilder, cloneInputMapping, cloneInputs, inputFileCache);
+      if (spawn.getExecutionInfo() != null
+          && spawn.getExecutionInfo().containsKey(CLONE_PRIVATE_INPUT_NAMESPACE)) {
+        addClonePrivateInputNamespace(requestBuilder, cloneInputs);
+        if (spawn.getExecutionInfo().containsKey(CLONE_PRIVATE_SPARSE_TYPECHECK)) {
+          requestBuilder.getClonePrivateInputNamespaceBuilder().setCollectReads(true);
+        }
+      }
     } else {
       for (String flagfile : flagfiles) {
         expandArgument(inputFiles, flagfile, requestBuilder);
@@ -848,6 +1164,31 @@ final class WorkerSpawnRunner implements SpawnRunner {
   }
 
   @VisibleForTesting
+  static void addClonePrivateInputNamespace(
+      WorkRequest.Builder request, DarwinCloneWorkerMappedInputs.SplitInputs split)
+      throws IOException {
+    var regular = split.regular().inputs();
+    if (regular.getFiles().size() + regular.getSymlinks().size() > 131072) {
+      throw new IOException("Oversized clone-private input namespace");
+    }
+    ClonePrivateInputNamespace.Builder namespace = ClonePrivateInputNamespace.newBuilder();
+    for (PathFragment name : regular.getFiles().keySet()) {
+      namespace.addFiles(StringEncoding.internalToUnicode(name.getPathString()));
+    }
+    for (var entry : regular.getSymlinks().entrySet()) {
+      namespace.addLinks(
+          ClonePrivateInputLink.newBuilder()
+              .setPath(StringEncoding.internalToUnicode(entry.getKey().getPathString()))
+              .setTarget(StringEncoding.internalToUnicode(entry.getValue().getPathString())));
+    }
+    request.setClonePrivateInputNamespace(namespace);
+    int requestBytes = request.build().getSerializedSize();
+    if (requestBytes > CLONE_PRIVATE_MAX_FRAME_BYTES) {
+      throw new IOException("Oversized clone-private worker request: " + requestBytes + " bytes");
+    }
+  }
+
+  @VisibleForTesting
   static void addClonePrivateRequestInputs(
       WorkRequest.Builder request,
       SortedMap<PathFragment, ActionInput> mapping,
@@ -855,12 +1196,20 @@ final class WorkerSpawnRunner implements SpawnRunner {
       InputMetadataProvider metadataProvider)
       throws IOException {
     Map<PathFragment, byte[]> regularDigests = split.regular().copyDigestsForStager();
+    Map<PathFragment, byte[]> linkDigests = split.regular().copyLinkDigestsForRequest();
     Map<PathFragment, Path> toolFiles = split.tools().getFiles();
     Map<PathFragment, PathFragment> toolLinks = split.tools().getSymlinks();
     Map<PathFragment, Path> flags = split.requestFlagFiles().getFiles();
     Map<VirtualActionInput, byte[]> flagDigests =
         split.requestFlagFiles().getVirtualInputDigests();
     Set<PathFragment> declared = new HashSet<>(regularDigests.keySet());
+    if (!Collections.disjoint(declared, linkDigests.keySet())
+        || !Collections.disjoint(declared, toolFiles.keySet())
+        || !Collections.disjoint(declared, toolLinks.keySet())
+        || !Collections.disjoint(declared, flags.keySet())) {
+      throw new IOException("Overlapping clone-private input destinations");
+    }
+    declared.addAll(linkDigests.keySet());
     if (!Collections.disjoint(declared, toolFiles.keySet())
         || !Collections.disjoint(declared, toolLinks.keySet())
         || !Collections.disjoint(declared, flags.keySet())) {
@@ -877,7 +1226,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
     }
     declared.addAll(flags.keySet());
     if (!declared.equals(mapping.keySet())
-        || !regularDigests.keySet().equals(split.regular().inputs().getFiles().keySet())) {
+        || !regularDigests.keySet().equals(split.regular().inputs().getFiles().keySet())
+        || !linkDigests.keySet().equals(split.regular().inputs().getSymlinks().keySet())) {
       throw new IOException("Clone-private request differs from validated input mapping");
     }
     for (var entry : mapping.entrySet()) {
@@ -890,6 +1240,12 @@ final class WorkerSpawnRunner implements SpawnRunner {
           throw new IOException("Invalid clone-private regular request input");
         }
         digestBytes = regularDigests.get(destination);
+      } else if (linkDigests.containsKey(destination)) {
+        if (input == null || input instanceof VirtualActionInput
+            || !split.regular().inputs().getSymlinks().containsKey(destination)) {
+          throw new IOException("Invalid clone-private link request input");
+        }
+        digestBytes = linkDigests.get(destination);
       } else if (flags.containsKey(destination)) {
         if (!(input instanceof VirtualActionInput virtual)
             || !destination.equals(virtual.getExecPath())
@@ -1101,11 +1457,19 @@ final class WorkerSpawnRunner implements SpawnRunner {
 
     Stopwatch setupInputsStopwatch = Stopwatch.createStarted();
     boolean hasOutputFileLock = false;
-    ClonePrivateSwcFallbackException fallback = null;
+    ClonePrivateCliFallbackException fallback = null;
     boolean swcPair = checkedSwcAddonPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled)
         || checkedSwcPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
     boolean sassPair = checkedSassPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled)
         || checkedSassProjectPairAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+    boolean sassMany = checkedSassManyAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+    boolean sparseTypecheck =
+        checkedSparseTypecheckAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+    boolean directOutputs =
+        checkedDirectOutputsAction(spawn, key, outputs, clonePrivateBootstrapEnabled);
+    boolean oxcInlineMany =
+        checkedInlineManyAction(spawn, key, outputs, clonePrivateBootstrapEnabled)
+            && DarwinCloneSingleplexWorker.nativeOxcInlineManyStartup(key.getArgs());
 
     if (prefetchedInputsTime == null) {
       try (SilentCloseable c =
@@ -1151,10 +1515,12 @@ final class WorkerSpawnRunner implements SpawnRunner {
 
       // We acquired a worker and resources -- mark that as queuing time.
       spawnMetrics.setQueueTime(queueStopwatch.elapsed());
-      response =
+      RequestExchange exchange =
           executeRequest(
               spawn, context, inputFiles, outputs, workerOwner, key, request, spawnMetrics, handle,
-              cloneInputs, sassPair, swcPair);
+              cloneInputs, sassPair, sassMany, swcPair, sparseTypecheck, directOutputs);
+      request = exchange.request();
+      response = exchange.response();
 
       if (response == null) {
         throw createEmptyResponseException(workerOwner.getWorker().getLogFile());
@@ -1166,23 +1532,33 @@ final class WorkerSpawnRunner implements SpawnRunner {
             Code.FINISH_FAILURE);
       }
 
+      if (!sparseTypecheck
+          && (response.getClonePrivateInputStatusValue() != 0
+              || response.getObservedPrivateReadsCount() != 0)) {
+        throw createUserExecException(
+            "Unmarked worker returned sparse input metadata", Code.FINISH_FAILURE);
+      }
+
       boolean fallbackReply =
           response.getClonePrivateFallbackReasonValue() != 0
-              || (key.isClonePrivate()
-                  && DarwinCloneSingleplexWorker.nativeSwcStartup(key.getArgs())
-                  && response.getExitCode() == 125);
+              || (key.isClonePrivate() && response.getExitCode() == 125
+                  && (DarwinCloneSingleplexWorker.nativeSwcStartup(key.getArgs())
+                      || oxcInlineMany));
       if (fallbackReply) {
         if (!key.isClonePrivate()
             || !(workerOwner.getWorker() instanceof DarwinCloneSingleplexWorker nativeWorker)
-            || !nativeWorker.isNativeSwc()
-            || !DarwinCloneSingleplexWorker.nativeSwcStartup(key.getArgs())
-            || !DarwinCloneSingleplexWorker.validFallbackResponse(
-                request.getRequestId(), response)) {
+            || !((nativeWorker.isNativeSwc()
+                    && DarwinCloneSingleplexWorker.nativeSwcStartup(key.getArgs())
+                    && DarwinCloneSingleplexWorker.validFallbackResponse(
+                        request.getRequestId(), response))
+                || (oxcInlineMany && nativeWorker.isNativeOxcInlineMany()
+                    && DarwinCloneSingleplexWorker.validOxcInlineManyFallbackResponse(
+                        request.getRequestId(), response)))) {
           throw createUserExecException(
-              "Invalid clone-private SWC fallback response", Code.FINISH_FAILURE);
+              "Invalid clone-private CLI fallback response", Code.FINISH_FAILURE);
         }
         fallback =
-            new ClonePrivateSwcFallbackException(ImmutableList.copyOf(request.getArgumentsList()));
+            new ClonePrivateCliFallbackException(ImmutableList.copyOf(request.getArgumentsList()));
       }
 
       if (response.hasInlineSourceMap() && !sassPair && !swcPair) {
@@ -1192,7 +1568,10 @@ final class WorkerSpawnRunner implements SpawnRunner {
 
       if (key.isClonePrivate()
           && !fallbackReply
-          && !validClonePrivateResponse(request, response, outputs, sassPair, swcPair)) {
+          && !validClonePrivateResponse(request, response, outputs, sassPair, swcPair,
+              sassMany || DarwinCloneSingleplexWorker.nativeInlineManyStartup(key.getArgs()),
+              sparseTypecheck, DarwinCloneSingleplexWorker.nativeEsbuildStartup(key.getArgs()),
+              directOutputs)) {
         throw createUserExecException(
             "Clone-private worker returned an unsupported or mismatched inline output",
             Code.FINISH_FAILURE);
@@ -1286,9 +1665,80 @@ final class WorkerSpawnRunner implements SpawnRunner {
     return response;
   }
 
-  private static boolean validClonePrivateResponse(
+  static boolean validClonePrivateResponse(
       WorkRequest request, WorkResponse response, SandboxOutputs outputs,
-      boolean sassPair, boolean swcPair) {
+      boolean sassPair, boolean swcPair, boolean inlineMany, boolean sparseTypecheck,
+      boolean nativeEsbuild) {
+    return validClonePrivateResponse(request, response, outputs, sassPair, swcPair, inlineMany,
+        sparseTypecheck, nativeEsbuild, false);
+  }
+
+  static boolean validClonePrivateResponse(
+      WorkRequest request, WorkResponse response, SandboxOutputs outputs,
+      boolean sassPair, boolean swcPair, boolean inlineMany, boolean sparseTypecheck,
+      boolean nativeEsbuild, boolean directOutputs) {
+    if (response.getClonePrivateDirectFileOutputs()) {
+      return ((nativeEsbuild && inlineMany) || (directOutputs && !inlineMany))
+          && !sassPair && !swcPair && !sparseTypecheck
+          && response.getRequestId() == request.getRequestId()
+          && response.getExitCode() == 0 && !response.getWasCancelled()
+          && response.getOutput().isEmpty() && !response.hasInlineOutput()
+          && !response.hasInlineSourceMap()
+          && response.getClonePrivateFallbackReasonValue() == 0
+          && response.getClonePrivateInputStatusValue() == 0
+          && response.getObservedPrivateReadsCount() == 0
+          && response.getUnknownFields().asMap().isEmpty()
+          && outputs != null && outputs.files().size() <= 256
+          && (outputs.dirs().isEmpty() && !outputs.files().isEmpty()
+              || directOutputs && outputs.files().isEmpty() && outputs.dirs().size() == 1)
+          && outputs.files().entrySet().stream().allMatch(
+              output -> output.getKey().equals(output.getValue())
+                  && !output.getKey().isEmpty() && !output.getKey().isAbsolute()
+                  && !output.getKey().containsUplevelReferences())
+          && outputs.dirs().entrySet().stream().allMatch(
+              output -> output.getKey().equals(output.getValue())
+                  && !output.getKey().isEmpty() && !output.getKey().isAbsolute()
+                  && !output.getKey().containsUplevelReferences());
+    }
+    if (response.getClonePrivateInputStatusValue() != 0) {
+      return false;
+    }
+    if (response.getObservedPrivateReadsCount() != 0) {
+      if (!sparseTypecheck || response.getExitCode() != 0 || !response.hasInlineOutput()
+          || !request.hasClonePrivateInputNamespace()
+          || !request.getClonePrivateInputNamespace().getCollectReads()
+          || !response.getUnknownFields().asMap().isEmpty()
+          || response.getObservedPrivateReadsCount() > 32768) {
+        return false;
+      }
+      Set<String> declared = new HashSet<>(
+          request.getClonePrivateInputNamespace().getFilesList());
+      Set<String> seen = new HashSet<>();
+      int bytes = 0;
+      for (String name : response.getObservedPrivateReadsList()) {
+        bytes += name.getBytes(UTF_8).length;
+        if (bytes > 1024 * 1024 || !declared.contains(name) || !seen.add(name)) {
+          return false;
+        }
+      }
+    }
+    if (inlineMany) {
+      if (response.getRequestId() != request.getRequestId() || response.getWasCancelled()
+          || response.hasInlineSourceMap() || response.getClonePrivateFallbackReasonValue() != 0
+          || !response.getUnknownFields().asMap().isEmpty()
+          || response.hasInlineOutput() != (response.getExitCode() == 0)) {
+        return false;
+      }
+      if (!response.hasInlineOutput()) {
+        return true;
+      }
+      try {
+        DarwinCloneWorkerInlineOutputs.decodeMany(response.getInlineOutput(), outputs);
+        return response.getOutput().isEmpty();
+      } catch (IOException e) {
+        return false;
+      }
+    }
     if (sassPair || swcPair) {
       return (sassPair
               ? DarwinCloneSingleplexWorker.validSassPairResponse(request.getRequestId(), response)
@@ -1312,11 +1762,79 @@ final class WorkerSpawnRunner implements SpawnRunner {
     return output.getKey().equals(output.getValue());
   }
 
+  @VisibleForTesting
+  static boolean validSparseMiss(WorkRequest request, WorkResponse response) {
+    return request.hasClonePrivateInputNamespace()
+        && request.getClonePrivateInputNamespace().getSparseStage()
+        && response.getRequestId() == request.getRequestId()
+        && response.getClonePrivateInputStatus()
+            == WorkerProtocol.ClonePrivateInputStatus.NEED_FULL_STAGE
+        && response.getExitCode() == 0 && response.getOutput().isEmpty()
+        && !response.getWasCancelled() && !response.hasInlineOutput()
+        && !response.hasInlineSourceMap()
+        && !response.getClonePrivateDirectFileOutputs()
+        && response.getClonePrivateFallbackReasonValue() == 0
+        && response.getObservedPrivateReadsCount() == 0
+        && response.getUnknownFields().asMap().isEmpty();
+  }
+
+  @VisibleForTesting
+  static WorkRequest withSparseStagedFiles(WorkRequest request, Set<PathFragment> staged)
+      throws IOException {
+    if (request.getSerializedSize() > CLONE_PRIVATE_MAX_FRAME_BYTES) {
+      throw new IOException("Oversized clone-private typecheck request");
+    }
+    if (!request.hasClonePrivateInputNamespace()
+        || request.getClonePrivateInputNamespace().getSparseStage()
+        || request.getClonePrivateInputNamespace().getStagedFilesCount() != 0) {
+      throw new IOException("Sparse typecheck has no full authenticated namespace");
+    }
+    WorkRequest.Builder sparse = request.toBuilder();
+    sparse.getClonePrivateInputNamespaceBuilder().setSparseStage(true)
+        .addAllStagedFiles(staged.stream()
+            .map(path -> StringEncoding.internalToUnicode(path.getPathString()))
+            .sorted().toList());
+    return sparse.build();
+  }
+
+  @VisibleForTesting
+  static boolean sparseRequestFits(WorkRequest request, Set<PathFragment> staged)
+      throws IOException {
+    return withSparseStagedFiles(request, staged).getSerializedSize()
+        <= CLONE_PRIVATE_MAX_FRAME_BYTES;
+  }
+
+  @VisibleForTesting
+  static WorkRequest checkedSparseRequest(WorkRequest request, Set<PathFragment> staged)
+      throws IOException {
+    WorkRequest sparse = withSparseStagedFiles(request, staged);
+    if (sparse.getSerializedSize() > CLONE_PRIVATE_MAX_FRAME_BYTES) {
+      throw new IOException("Oversized clone-private sparse typecheck request");
+    }
+    return sparse;
+  }
+
+  @VisibleForTesting
+  static void guardSparseRequestBeforePrepare(
+      DarwinCloneSingleplexWorker worker, WorkRequest request,
+      @Nullable Set<PathFragment> predictedSubset)
+      throws IOException {
+    if (predictedSubset == null) {
+      if (request.getSerializedSize() > CLONE_PRIVATE_MAX_FRAME_BYTES) {
+        throw new IOException("Oversized clone-private typecheck request");
+      }
+    } else if (!sparseRequestFits(request, predictedSubset)) {
+      try (var timing = Profiler.instance().profile("clone-private sparse frame overflow")) {
+        worker.forceFullStageForNextSparseTypecheckRequest();
+      }
+    }
+  }
+
   /**
    * Executes worker request in worker, waits until the response is ready. Worker and resources
    * should be allocated before call.
    */
-  private WorkResponse executeRequest(
+  private RequestExchange executeRequest(
       Spawn spawn,
       SpawnExecutionContext context,
       SandboxInputs inputFiles,
@@ -1327,7 +1845,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
       SpawnMetrics.Builder spawnMetrics,
       ResourceHandle handle,
       @Nullable DarwinCloneWorkerMappedInputs.SplitInputs cloneInputs,
-      boolean sassPair, boolean swcPair)
+      boolean sassPair, boolean sassMany, boolean swcPair, boolean sparseTypecheck,
+      boolean directOutputs)
       throws ExecException, InterruptedException {
     WorkResponse response;
     context.report(SpawnExecutingEvent.create(key.getWorkerTypeName()));
@@ -1344,18 +1863,43 @@ final class WorkerSpawnRunner implements SpawnRunner {
         if (cloneInputs == null) {
           throw new IOException("Clone-private worker has no validated input split");
         }
-        if (sassPair) {
+        if (directOutputs) {
+          if (!(worker instanceof DarwinCloneSingleplexWorker privateWorker)) {
+            throw new IOException("Direct outputs require a clone-private singleplex worker");
+          }
+          privateWorker.enableDirectOutputsForAction();
+        } else if (sassPair) {
           if (!(worker instanceof DarwinCloneSingleplexWorker privateWorker)) {
             throw new IOException("Sass pair requires a clone-private singleplex worker");
           }
           privateWorker.enableSassPairForAction();
+        } else if (sassMany) {
+          if (!(worker instanceof DarwinCloneSingleplexWorker privateWorker)) {
+            throw new IOException("Sass multi-CSS requires a clone-private singleplex worker");
+          }
+          privateWorker.enableSassManyForAction();
         } else if (swcPair) {
           if (!(worker instanceof DarwinCloneSingleplexWorker privateWorker)) {
             throw new IOException("SWC pair requires a clone-private singleplex worker");
           }
           privateWorker.enableSwcPairForAction();
+        } else if (sparseTypecheck) {
+          if (!(worker instanceof DarwinCloneSingleplexWorker privateWorker)) {
+            throw new IOException("Sparse typecheck requires a clone-private singleplex worker");
+          }
+          privateWorker.enableSparseTypecheckForAction();
+          // Predict the same subset the worker will stage; a full-inventory estimate needlessly
+          // disables sparse staging when the namespace already approaches the frame limit.
+          guardSparseRequestBeforePrepare(
+              privateWorker, request, privateWorker.predictedSparseSubsetForRequest(cloneInputs));
         }
         worker.prepareClonePrivateExecution(cloneInputs, outputs, context.getClientEnv());
+        if (sparseTypecheck && worker instanceof DarwinCloneSingleplexWorker privateWorker) {
+          Set<PathFragment> selected = privateWorker.stagedSubsetForRequest();
+          if (selected != null) {
+            request = checkedSparseRequest(request, selected);
+          }
+        }
       } else {
         worker.prepareExecution(
             inputFiles, outputs, key.getWorkerFilesWithDigests().keySet(), context.getClientEnv());
@@ -1398,6 +1942,33 @@ final class WorkerSpawnRunner implements SpawnRunner {
                 ProfilerTask.WORKER_WORKING,
                 String.format("Worker #%d working", worker.getWorkerId()))) {
       response = worker.getResponse(request.getRequestId());
+      if (response != null && response.getClonePrivateInputStatusValue() != 0) {
+        if (!sparseTypecheck || !validSparseMiss(request, response)
+            || cloneInputs == null
+            || !(worker instanceof DarwinCloneSingleplexWorker privateWorker)) {
+          throw new IOException("Unsupported clone-private full-stage request");
+        }
+        try (var ignored = Profiler.instance().profile("clone-private sparse full retry")) {
+          privateWorker.retryFullStageAfterSparseMiss(request.getRequestId(), cloneInputs, outputs);
+        } catch (IOException e) {
+          throw createUserExecException(
+              ErrorMessage.builder()
+                  .message("Could not stage full clone-private inputs after a sparse miss")
+                  .logFile(worker.getLogFile())
+                  .exception(e)
+                  .build()
+                  .toString(),
+              Code.PREPARE_FAILURE);
+        }
+        WorkRequest.Builder retry = request.toBuilder().setRequestId(requestIdCounter.getAndIncrement());
+        retry.getClonePrivateInputNamespaceBuilder().setSparseStage(false).clearStagedFiles();
+        request = retry.build();
+        worker.putRequest(request);
+        response = worker.getResponse(request.getRequestId());
+        if (response == null || response.getClonePrivateInputStatusValue() != 0) {
+          throw new IOException("Repeated or missing clone-private full-stage response");
+        }
+      }
     } catch (InterruptedException e) {
       if (worker.isSandboxed() && !key.isClonePrivate()) {
         // Sandboxed workers can safely finish their work async.
@@ -1416,7 +1987,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
       // failing worker wrote to stdout - it's probably a stack trace or some kind of error
       // message that will help the user figure out why the compiler is failing.
       String recordingStreamMessage = worker.getRecordingStreamMessage();
-      if (recordingStreamMessage.isEmpty()) {
+      if (recordingStreamMessage == null || recordingStreamMessage.isEmpty()) {
         throw createEmptyResponseException(worker.getLogFile());
       } else {
         throw createUnparsableResponseException(recordingStreamMessage, worker.getLogFile(), e);
@@ -1425,7 +1996,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
 
     spawnMetrics.setExecutionWallTime(executionStopwatch.elapsed());
 
-    return response;
+    return new RequestExchange(request, response);
   }
 
   private void initializeMetrics(WorkerKey workerKey, Worker worker) {

@@ -32,6 +32,24 @@ message Input {
   bytes digest = 2;
 }
 
+// The validated private-input destinations for an explicitly opted-in clone-private worker.
+// This excludes tool and virtual flag inputs, which still appear in WorkRequest.inputs.
+message ClonePrivateInputLink {
+  string path = 1;
+  // Preserve the directory link's validated relative target text, including ".." components.
+  string target = 2;
+}
+
+message ClonePrivateInputNamespace {
+  repeated string files = 1;
+  repeated ClonePrivateInputLink links = 2;
+  // Only when sparse_stage is true; the complete logical namespace remains in files/links.
+  repeated string staged_files = 3;
+  bool sparse_stage = 4;
+  // Opt-in read-set telemetry is an untrusted next-request staging hint, not authorization.
+  bool collect_reads = 5;
+}
+
 // This represents a single work unit that Blaze sends to the worker.
 message WorkRequest {
   repeated string arguments = 1;
@@ -70,6 +88,9 @@ message WorkRequest {
   // will be placed/must be written relative to this directory. The worker
   // implementation is responsible for resolving the file paths.
   string sandbox_dir = 6;
+
+  // Only populated for an explicitly opted-in clone-private action after input validation.
+  ClonePrivateInputNamespace clone_private_input_namespace = 7;
 }
 
 // The worker sends this message to Blaze when it finished its work on the
@@ -99,7 +120,9 @@ message WorkResponse {
   bool was_cancelled = 4;
 
   // Optional bytes for an explicitly negotiated clone-private worker response.
-  // Absence differs from a present, empty file. This is not diagnostic output or an output path.
+  // Absence differs from a present, empty file. An explicitly granted inline-multi worker
+  // instead frames declared relative paths and detached bytes in this field; Bazel checks the
+  // exact declared set before publishing. This is not diagnostic output or a filesystem path.
   optional bytes inline_output = 5;
 
   // Only the negotiated clone-private worker may request a contained CLI retry. This is not
@@ -109,6 +132,22 @@ message WorkResponse {
   // Present only for an explicitly granted clone-private primary file + adjacent map pair.
   // Absence differs from a present, empty source map. Never an output path.
   optional bytes inline_source_map = 7;
+
+  // Reserved for an explicitly granted no-output full-stage retry. Other clone-private
+  // workers must reject non-default status or read hints rather than treating them as success.
+  ClonePrivateInputStatus clone_private_input_status = 8;
+  repeated string observed_private_reads = 9;
+
+  // The explicitly granted clone-private worker wrote the declared direct files or one bounded
+  // regular-file tree into its private out/ compartment. No paths or bytes are carried in this
+  // response. Bazel stops the child, validates the complete compartment, and clones the outputs
+  // before publication.
+  bool clone_private_direct_file_outputs = 10;
+}
+
+enum ClonePrivateInputStatus {
+  INPUTS_OK = 0;
+  NEED_FULL_STAGE = 1;
 }
 
 enum ClonePrivateFallbackReason {

@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.skyframe.FileKey;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.Arrays;
 import java.util.Objects;
 import javax.annotation.Nullable;
 
@@ -139,6 +140,85 @@ public interface FileValue extends SkyValue {
   default byte[] getDigest() {
     Preconditions.checkState(isFile(), this);
     return realFileStateValue().getDigest();
+  }
+
+  /** Fingerprint of symlinks followed while resolving this path, or null if none were followed. */
+  @Nullable
+  default byte[] getSymlinkProvenance() {
+    return null;
+  }
+
+  /** Retains link provenance even when the resolved path and file contents are unchanged. */
+  final class WithSymlinkProvenance implements FileValue {
+    private final FileValue delegate;
+    private final byte[] provenance;
+
+    public WithSymlinkProvenance(FileValue delegate, byte[] provenance) {
+      this.delegate = delegate;
+      this.provenance = provenance;
+    }
+
+    @VisibleForTesting
+    public FileValue getDelegateForTesting() {
+      return delegate;
+    }
+
+    @Override
+    public byte[] getSymlinkProvenance() {
+      return provenance;
+    }
+
+    @Override
+    public boolean isSymlink() {
+      return delegate.isSymlink();
+    }
+
+    @Override
+    public PathFragment getUnresolvedLinkTarget() {
+      return delegate.getUnresolvedLinkTarget();
+    }
+
+    @Override
+    public RootedPath realRootedPath(RootedPath initialRootedPath) {
+      return delegate.realRootedPath(initialRootedPath);
+    }
+
+    @Override
+    public FileStateValue realFileStateValue() {
+      return delegate.realFileStateValue();
+    }
+
+    @Override
+    public ImmutableList<RootedPath> logicalChainDuringResolution(RootedPath initialRootedPath) {
+      return delegate.logicalChainDuringResolution(initialRootedPath);
+    }
+
+    @Override
+    public ImmutableList<RootedPath> pathToUnboundedAncestorSymlinkExpansionChain() {
+      return delegate.pathToUnboundedAncestorSymlinkExpansionChain();
+    }
+
+    @Override
+    public ImmutableList<RootedPath> unboundedAncestorSymlinkExpansionChain() {
+      return delegate.unboundedAncestorSymlinkExpansionChain();
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      return obj instanceof WithSymlinkProvenance other
+          && delegate.equals(other.delegate)
+          && Arrays.equals(provenance, other.provenance);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * delegate.hashCode() + Arrays.hashCode(provenance);
+    }
+
+    @Override
+    public String toString() {
+      return delegate + " (symlink provenance=" + Arrays.toString(provenance) + ")";
+    }
   }
 
   /** Returns a key for building a file value for the given root-relative path. */

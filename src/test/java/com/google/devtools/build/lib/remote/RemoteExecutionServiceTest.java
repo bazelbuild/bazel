@@ -37,6 +37,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -90,6 +91,7 @@ import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.ResourceSet;
 import com.google.devtools.build.lib.actions.RunfilesTree;
@@ -124,6 +126,7 @@ import com.google.devtools.build.lib.remote.RemoteScrubbing.Config;
 import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.OperationObserver;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
+import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext.CachePolicy;
 import com.google.devtools.build.lib.remote.common.RemoteExecutionClient;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver.DefaultRemotePathResolver;
@@ -697,6 +700,236 @@ public class RemoteExecutionServiceTest {
       }
     }
     verify(cache, times(1)).downloadActionResult(any(), any(), anyBoolean(), any());
+  }
+
+  @Test
+  public void buildRemoteAction_markedSourceLinkBypassesActionCachesButRegularSourceDoesNot()
+      throws Exception {
+    remoteOptions.setRemoteAcceptCached(true);
+    remoteOptions.setRemoteUploadLocalResults(true);
+    Artifact source =
+        ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create("src/input.txt"));
+    fakeFileCache.createScratchInput(source, "same contents");
+    Spawn marked =
+        new SpawnBuilder("dummy")
+            .withInputs(source)
+            .withExecutionInfo("requires-darwin-clone-private-staging", "1")
+            .build();
+    RemoteExecutionService service =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ false,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteAction regular = service.buildRemoteAction(marked, newSpawnExecutionContext(marked));
+    assertThat(regular.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.REMOTE_CACHE_ONLY);
+    assertThat(regular.getRemoteActionExecutionContext().getWriteCachePolicy())
+        .isEqualTo(CachePolicy.REMOTE_CACHE_ONLY);
+    getFromFuture(
+        cache.remoteCacheClient.uploadActionResult(
+            regular.getRemoteActionExecutionContext(),
+            regular.getActionKey(),
+            ActionResult.newBuilder().setExitCode(0).build()));
+    assertThat(service.lookupCache(regular)).isNotNull();
+
+    fakeFileCache.createScratchInput(ActionInputHelper.fromPath("src/target.txt"), "same contents");
+    source.getPath().delete();
+    source.getPath().createSymbolicLink(PathFragment.create("target.txt"));
+    FakeSpawnExecutionContext linkedContext =
+        newSpawnExecutionContextWithSourceProvenance(marked, source);
+    RemoteAction linked = service.buildRemoteAction(marked, linkedContext);
+
+    assertThat(linked.getMerkleTree().digest()).isEqualTo(regular.getMerkleTree().digest());
+    assertThat(linked.getAction().getDoNotCache()).isTrue();
+    assertThat(linked.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    assertThat(linked.getRemoteActionExecutionContext().getWriteCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    assertThat(service.lookupCache(linked)).isNull();
+    verify(cache, times(1)).downloadActionResult(any(), any(), anyBoolean(), any());
+
+    RemoteAction disabledMode =
+        newRemoteExecutionService().buildRemoteAction(marked, linkedContext);
+    assertThat(disabledMode.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.REMOTE_CACHE_ONLY);
+    assertThat(disabledMode.getAction().getDoNotCache()).isFalse();
+
+    Spawn unmarked = new SpawnBuilder("dummy").withInputs(source).build();
+    RemoteAction ordinary = service.buildRemoteAction(unmarked, newSpawnExecutionContext(unmarked));
+    assertThat(ordinary.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.REMOTE_CACHE_ONLY);
+    assertThat(ordinary.getRemoteActionExecutionContext().getWriteCachePolicy())
+        .isEqualTo(CachePolicy.REMOTE_CACHE_ONLY);
+    assertThat(ordinary.getAction().getDoNotCache()).isFalse();
+
+    RemoteExecutionService cloneInputsOnly =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ true,
+            /* darwinSandboxClonePrivateWorkers= */ false);
+    RemoteAction unmarkedClone =
+        cloneInputsOnly.buildRemoteAction(
+            unmarked, newSpawnExecutionContextWithSourceProvenance(unmarked, source));
+    assertThat(unmarkedClone.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    assertThat(unmarkedClone.getRemoteActionExecutionContext().getWriteCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    assertThat(unmarkedClone.getAction().getDoNotCache()).isTrue();
+    assertThat(cloneInputsOnly.lookupCache(unmarkedClone)).isNull();
+  }
+
+  @Test
+  public void buildRemoteAction_markedRunfilesFailClosedWithoutExpansion() throws Exception {
+    remoteOptions.setRemoteAcceptCached(true);
+    Artifact source =
+        ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create("src/tool.txt"));
+    fakeFileCache.createScratchInput(source, "tool");
+    Artifact runfiles = ActionsTestUtil.createRunfilesArtifact(artifactRoot, "outputs/tool.runfiles");
+    fakeFileCache.addRunfilesTree(
+        runfiles, createRunfilesTree("outputs/tool.runfiles", ImmutableList.of(source)));
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withInputs(runfiles)
+            .withExecutionInfo("supports-darwin-clone-private-worker-bootstrap", "1")
+            .build();
+    RemoteExecutionService service =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ false,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteAction regular = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    assertThat(regular.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    fakeFileCache.createScratchInput(ActionInputHelper.fromPath("src/target.txt"), "tool");
+    source.getPath().delete();
+    source.getPath().createSymbolicLink(PathFragment.create("target.txt"));
+
+    RemoteAction action =
+        service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    assertThat(action.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    assertThat(action.getRemoteActionExecutionContext().getWriteCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+  }
+
+  @Test
+  public void buildRemoteAction_markedSourceDirectoryWithNestedLinkBypassesCache() throws Exception {
+    remoteOptions.setRemoteAcceptCached(true);
+    Artifact dir =
+        ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create("src/dir"));
+    fakeFileCache.createScratchInputDirectory(dir, Tree.getDefaultInstance());
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withInputs(dir)
+            .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
+            .build();
+    RemoteExecutionService service =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ false,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteAction regular = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    assertThat(regular.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    Path child = dir.getPath().getRelative("nested/link.txt");
+    child.getParentDirectory().createDirectoryAndParents();
+    child.createSymbolicLink(PathFragment.create("../target.txt"));
+    fakeFileCache.createScratchInput(ActionInputHelper.fromPath("src/dir/target.txt"), "target");
+
+    RemoteAction action =
+        service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    assertThat(action.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    assertThat(action.getAction().getDoNotCache()).isTrue();
+  }
+
+  @Test
+  public void executeRemotely_markedSourceLinkSkipsServerCacheAndDiskMirror() throws Exception {
+    remoteOptions.setRemoteAcceptCached(true);
+    doReturn(true).when(cache).hasDiskCache();
+    Artifact source =
+        ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create("src/link.txt"));
+    fakeFileCache.createScratchInput(source, "content");
+    fakeFileCache.createScratchInput(ActionInputHelper.fromPath("src/target.txt"), "content");
+    source.getPath().delete();
+    source.getPath().createSymbolicLink(PathFragment.create("target.txt"));
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withInputs(source)
+            .withExecutionInfo("requires-darwin-clone-private-staging", "1")
+            .build();
+    RemoteExecutionService service =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ false,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+    RemoteAction action =
+        service.buildRemoteAction(spawn, newSpawnExecutionContextWithSourceProvenance(spawn, source));
+    when(executor.executeRemotely(any(), any(), any()))
+        .thenReturn(
+            ExecuteResponse.newBuilder().setResult(ActionResult.getDefaultInstance()).build());
+
+    RemoteActionResult result =
+        service.executeRemotely(action, /* acceptCachedResult= */ true, OperationObserver.NO_OP);
+    service.downloadOutputs(action, result);
+    AtomicInteger uploadsCompleted = new AtomicInteger();
+    service.uploadOutputs(
+        action,
+        new SpawnResult.Builder()
+            .setStatus(Status.SUCCESS)
+            .setExitCode(0)
+            .setRunnerName("test")
+            .build(),
+        uploadsCompleted::incrementAndGet,
+        ConcurrentChangesCheckLevel.OFF);
+
+    verify(executor)
+        .executeRemotely(
+            any(), ArgumentMatchers.argThat(request -> request.getSkipCacheLookup()), any());
+    verify(cache, never()).uploadActionResult(any(), any(), any());
+    assertThat(uploadsCompleted.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void buildRemoteAction_missingSourceMetadataFailsCacheClosed() throws Exception {
+    remoteOptions.setRemoteAcceptCached(true);
+    Artifact source =
+        ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create("src/file.txt"));
+    fakeFileCache.createScratchInput(source, "content");
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withInputs(source)
+            .withExecutionInfo("requires-darwin-clone-private-staging", "1")
+            .build();
+    InputMetadataProvider provider = spy(fakeFileCache);
+    doReturn(null).when(provider).getInputMetadataChecked(source);
+    doReturn(fakeFileCache.getInputMetadata(source)).when(provider).getInputMetadata(source);
+    FakeSpawnExecutionContext context = spy(newSpawnExecutionContext(spawn));
+    doReturn(provider).when(context).getInputMetadataProvider();
+    RemoteExecutionService service =
+        newRemoteExecutionService(
+            remoteOptions,
+            /* darwinSandboxCloneInputs= */ false,
+            /* darwinSandboxClonePrivateWorkers= */ true);
+
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+
+    assertThat(action.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+    assertThat(action.getRemoteActionExecutionContext().getWriteCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+
+    doThrow(new IOException("metadata unavailable")).when(provider).getInputMetadataChecked(source);
+    RemoteAction lookupFailed = service.buildRemoteAction(spawn, context);
+    assertThat(lookupFailed.getRemoteActionExecutionContext().getReadCachePolicy())
+        .isEqualTo(CachePolicy.NO_CACHE);
+
+    doThrow(new InterruptedException("interrupted"))
+        .when(provider)
+        .getInputMetadataChecked(source);
+    assertThrows(InterruptedException.class, () -> service.buildRemoteAction(spawn, context));
   }
 
   @Test
@@ -3834,6 +4067,18 @@ public class RemoteExecutionServiceTest {
 
   private FakeSpawnExecutionContext newSpawnExecutionContext(Spawn spawn) {
     return newSpawnExecutionContext(spawn, outErr);
+  }
+
+  private FakeSpawnExecutionContext newSpawnExecutionContextWithSourceProvenance(
+      Spawn spawn, Artifact source) throws Exception {
+    FileArtifactValue metadata = spy(checkNotNull(fakeFileCache.getInputMetadata(source)));
+    doReturn(new byte[] {1}).when(metadata).getSourceSymlinkProvenance();
+    InputMetadataProvider provider = spy(fakeFileCache);
+    doReturn(metadata).when(provider).getInputMetadataChecked(source);
+    doReturn(metadata).when(provider).getInputMetadata(source);
+    FakeSpawnExecutionContext context = spy(newSpawnExecutionContext(spawn));
+    doReturn(provider).when(context).getInputMetadataProvider();
+    return context;
   }
 
   private FakeSpawnExecutionContext newSpawnExecutionContext(Spawn spawn, FileOutErr outErr) {

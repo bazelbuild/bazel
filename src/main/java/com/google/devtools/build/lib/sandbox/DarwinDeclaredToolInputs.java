@@ -60,7 +60,7 @@ final class DarwinDeclaredToolInputs {
   private DarwinDeclaredToolInputs() {}
 
   private static final int MAX_PREPARED_RUNFILES = 16;
-  private static final int MAX_PARTIAL_INPUTS = 16384;
+  private static final int MAX_PARTIAL_INPUTS = 131072;
   private static final int MAX_PARTIAL_HOLES = 256;
   // Only metadata-derived data is shared. Never cache filesystem resolution or staged input state.
   private static final Map<IdentityKey, FutureTask<Optional<PreparedRunfiles>>> PREPARED =

@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import org.junit.Before;
@@ -76,6 +77,11 @@ public final class DarwinCloneWorkerOutputsTest {
       paths.put(path, path);
     }
     return SandboxOutputs.create(paths.buildOrThrow(), ImmutableMap.of());
+  }
+
+  private static SandboxOutputs tree(String name) {
+    PathFragment path = PathFragment.create(name);
+    return SandboxOutputs.create(ImmutableMap.of(), ImmutableMap.of(path, path));
   }
 
   private static void write(Path path, String text) throws IOException {
@@ -127,6 +133,376 @@ public final class DarwinCloneWorkerOutputsTest {
     assertThat(out.getChild("result.txt").exists(Symlinks.NOFOLLOW)).isFalse();
     assertThat(read(privateExecRoot.getChild("input.txt"))).isEqualTo("declared");
     assertThat(read(privateExecRoot.getChild("result.txt"))).isEqualTo("do not publish");
+  }
+
+  @Test
+  public void missingDeclaredWorkerOutputDoesNotLeaveStaleHostResult() throws Exception {
+    Path out = workerRoot.getChild("out");
+    out.createDirectory();
+    write(out.getChild("present.txt"), "new");
+    Path stale = hostExecRoot.getChild("missing.txt");
+    write(stale, "old");
+
+    IOException failure = assertThrows(IOException.class,
+        () -> DarwinCloneWorkerOutputs.promoteFromOutRoot(
+            workerRoot, out, hostExecRoot, SandboxInputs.getEmptyInputs(),
+            files("present.txt", "missing.txt")));
+
+    assertThat(failure).hasMessageThat().contains("Missing declared clone-private worker output");
+    assertThat(read(stale)).isEqualTo("old");
+    assertThat(hostExecRoot.getChild("present.txt").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void directFilesRequireExactRegularUnaliasedOutputTree() throws Exception {
+    Path out = workerRoot.getChild("out");
+    out.createDirectory();
+    Path js = out.getRelative("dist/app.js");
+    js.getParentDirectory().createDirectory();
+    write(js, "bundle");
+    SandboxOutputs declared = files("dist/app.js");
+    DarwinCloneWorkerOutputs.validateDirectFiles(workerRoot, declared);
+
+    Path extra = out.getChild("extra.txt");
+    write(extra, "undeclared");
+    assertThrows(IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectFiles(workerRoot, declared));
+    extra.delete();
+
+    Path alias = workerRoot.getChild("alias.txt");
+    Files.createLink(alias.getPathFile().toPath(), js.getPathFile().toPath());
+    assertThrows(IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectFiles(workerRoot, declared));
+    alias.delete();
+
+    js.delete();
+    js.createSymbolicLink(hostExecRoot.asFragment());
+    assertThrows(IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectFiles(workerRoot, declared));
+  }
+
+  @Test
+  public void directOutputCleanupRequiresOnlyPhysicalEmptyDirectories() throws Exception {
+    Path out = workerRoot.getChild("out");
+    out.getChild("dist").createDirectoryAndParents();
+    DarwinCloneWorkerOutputs.clearOut(workerRoot);
+    assertThat(out.isDirectory(Symlinks.NOFOLLOW)).isTrue();
+
+    out.getChild("escape").createSymbolicLink(hostExecRoot.asFragment());
+    assertThrows(IOException.class, () -> DarwinCloneWorkerOutputs.clearOut(workerRoot));
+    assertThat(out.getChild("escape").exists(Symlinks.NOFOLLOW)).isTrue();
+  }
+
+  @Test
+  public void failedDiskWriteMayLeaveOnlySubsetOfDeclaredFiles() throws Exception {
+    Path out = workerRoot.getChild("out");
+    Path partial = out.getRelative("dist/app.js");
+    partial.getParentDirectory().createDirectoryAndParents();
+    write(partial, "partial");
+
+    DarwinCloneWorkerOutputs.clearPublishedOut(
+        workerRoot, files("dist/app.js", "dist/app.js.map"));
+
+    assertThat(out.isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(partial.exists(Symlinks.NOFOLLOW)).isFalse();
+    Path next = out.getRelative("dist/next.js");
+    next.getParentDirectory().createDirectoryAndParents();
+    write(next, "next");
+    write(out.getRelative("dist/next.js.map"), "map");
+    DarwinCloneWorkerOutputs.validateDirectFiles(
+        workerRoot, files("dist/next.js", "dist/next.js.map"));
+  }
+
+  @Test
+  public void publishedDiskFilesPreserveExistingModeAndCleanupRetainedSources()
+      throws Exception {
+    Path out = workerRoot.getChild("out");
+    Path source = out.getRelative("dist/app.js");
+    source.getParentDirectory().createDirectoryAndParents();
+    write(source, "bundle");
+    SandboxOutputs declared = files("dist/app.js");
+    Path old = hostExecRoot.getRelative("dist/app.js");
+    old.getParentDirectory().createDirectoryAndParents();
+    write(old, "old");
+    old.chmod(0755);
+
+    DarwinCloneWorkerOutputs.prepareDirectFileModes(workerRoot, hostExecRoot, declared);
+    assertThat(source.isExecutable()).isTrue();
+    DarwinCloneWorkerOutputs.promoteFromOutRoot(
+        workerRoot, out, hostExecRoot, SandboxInputs.getEmptyInputs(), declared);
+    assertThat(old.isExecutable()).isTrue();
+    // Promotion may leave its source behind if unlink fails after the clone is published.
+    write(source, "retained");
+    Path unexpected = out.getChild("unexpected");
+    unexpected.createSymbolicLink(hostExecRoot.asFragment());
+    assertThrows(IOException.class,
+        () -> DarwinCloneWorkerOutputs.clearPublishedOut(workerRoot, declared));
+    assertThat(read(old)).isEqualTo("bundle");
+    unexpected.delete();
+    DarwinCloneWorkerOutputs.clearPublishedOut(workerRoot, declared);
+    assertThat(out.isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(old.isExecutable()).isTrue();
+    assertThat(read(old)).isEqualTo("bundle");
+  }
+
+  @Test
+  public void promotesEmptyDirectTreeAndReplacesStaleHostTree() throws Exception {
+    Path out = workerRoot.getChild("out");
+    out.getChild("dist").createDirectoryAndParents();
+    Path hostTree = hostExecRoot.getChild("dist");
+    hostTree.createDirectory();
+    write(hostTree.getChild("stale.txt"), "old");
+    SandboxOutputs declared = tree("dist");
+
+    DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared);
+    DarwinCloneWorkerOutputs.prepareDirectFileModes(workerRoot, hostExecRoot, declared);
+    DarwinCloneWorkerOutputs.promoteFromOutRoot(
+        workerRoot, out, hostExecRoot, SandboxInputs.getEmptyInputs(), declared);
+
+    assertThat(hostTree.isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(hostTree.readdir(Symlinks.NOFOLLOW)).isEmpty();
+    assertThat(out.getChild("dist").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void promotesNestedDirectTreeAndReplacesExistingLeafMode() throws Exception {
+    Path out = workerRoot.getChild("out");
+    Path source = out.getRelative("dist/assets/app.js");
+    source.getParentDirectory().createDirectoryAndParents();
+    write(source, "bundle");
+    out.getRelative("dist/empty").createDirectory();
+    Path nested = out.getRelative("dist/assets/nested/map.txt");
+    nested.getParentDirectory().createDirectory();
+    write(nested, "map");
+    Path hostTree = hostExecRoot.getChild("dist");
+    Path old = hostTree.getRelative("assets/app.js");
+    old.getParentDirectory().createDirectoryAndParents();
+    write(old, "old");
+    old.chmod(0755);
+    write(hostTree.getChild("stale.txt"), "stale");
+    SandboxOutputs declared = tree("dist");
+
+    DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared);
+    DarwinCloneWorkerOutputs.prepareDirectFileModes(workerRoot, hostExecRoot, declared);
+    assertThat(source.isExecutable()).isFalse();
+    DarwinCloneWorkerOutputs.promoteFromOutRoot(
+        workerRoot, out, hostExecRoot, SandboxInputs.getEmptyInputs(), declared);
+
+    assertThat(read(old)).isEqualTo("bundle");
+    assertThat(old.isExecutable()).isFalse();
+    assertThat(read(hostTree.getRelative("assets/nested/map.txt"))).isEqualTo("map");
+    assertThat(hostTree.getChild("empty").isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(hostTree.getChild("stale.txt").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(out.getChild("dist").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void directTreeReplacesOldDirectoryWithFileWithoutFollowingOldLinks() throws Exception {
+    Path out = workerRoot.getChild("out");
+    Path replacement = out.getRelative("dist/assets");
+    replacement.getParentDirectory().createDirectoryAndParents();
+    write(replacement, "new assets");
+    Path oldAssets = hostExecRoot.getRelative("dist/assets");
+    oldAssets.createDirectoryAndParents();
+    write(oldAssets.getChild("old.js"), "old");
+    Path secret = hostExecRoot.getChild("secret.txt");
+    write(secret, "secret");
+    oldAssets.getChild("escape").createSymbolicLink(secret.asFragment());
+    SandboxOutputs declared = tree("dist");
+
+    DarwinCloneWorkerOutputs.prepareDirectFileModes(workerRoot, hostExecRoot, declared);
+    DarwinCloneWorkerOutputs.promoteFromOutRoot(
+        workerRoot, out, hostExecRoot, SandboxInputs.getEmptyInputs(), declared);
+
+    assertThat(read(oldAssets)).isEqualTo("new assets");
+    assertThat(read(secret)).isEqualTo("secret");
+    assertThat(replacement.exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void missingDirectTreeDoesNotRemoveStaleHostTree() throws Exception {
+    Path out = workerRoot.getChild("out");
+    out.createDirectory();
+    Path hostTree = hostExecRoot.getChild("dist");
+    hostTree.createDirectory();
+    write(hostTree.getChild("old.txt"), "old");
+    SandboxOutputs declared = tree("dist");
+
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared));
+    assertThrows(
+        IOException.class,
+        () ->
+            DarwinCloneWorkerOutputs.promoteFromOutRoot(
+                workerRoot, out, hostExecRoot, SandboxInputs.getEmptyInputs(), declared));
+
+    assertThat(read(hostTree.getChild("old.txt"))).isEqualTo("old");
+  }
+
+  @Test
+  public void directTreeRejectsSymlinksHardlinksSpecialNodesAndExtraSiblings() throws Exception {
+    Path out = workerRoot.getChild("out");
+    Path treeRoot = out.getChild("dist");
+    treeRoot.createDirectoryAndParents();
+    Path leaf = treeRoot.getChild("app.js");
+    write(leaf, "bundle");
+    SandboxOutputs declared = tree("dist");
+    DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared);
+
+    Path extra = out.getChild("undeclared.txt");
+    write(extra, "extra");
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared));
+    extra.delete();
+
+    Path link = treeRoot.getChild("escape");
+    link.createSymbolicLink(hostExecRoot.asFragment());
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared));
+    link.delete();
+
+    Path alias = workerRoot.getChild("alias.js");
+    Files.createLink(alias.getPathFile().toPath(), leaf.getPathFile().toPath());
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared));
+    alias.delete();
+
+    Path fifo = treeRoot.getChild("pipe");
+    assertThat(new ProcessBuilder("/usr/bin/mkfifo", fifo.getPathString()).start().waitFor())
+        .isEqualTo(0);
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared));
+  }
+
+  @Test
+  public void directTreeEnforcesLeafAndByteBounds() throws Exception {
+    Path out = workerRoot.getChild("out");
+    Path treeRoot = out.getChild("dist");
+    treeRoot.createDirectoryAndParents();
+    for (int i = 0; i < 256; i++) {
+      write(treeRoot.getChild("leaf-" + i), "");
+    }
+    SandboxOutputs declared = tree("dist");
+    DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared);
+    Path excess = treeRoot.getChild("leaf-256");
+    write(excess, "");
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared));
+    excess.delete();
+
+    PathFragment standalone = PathFragment.create("manifest.txt");
+    Path manifest = out.getChild("manifest.txt");
+    write(manifest, "");
+    SandboxOutputs mixed =
+        SandboxOutputs.create(ImmutableMap.of(standalone, standalone), declared.dirs());
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, mixed));
+    treeRoot.getChild("leaf-255").delete();
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, mixed));
+    manifest.delete();
+
+    Path large = treeRoot.getChild("leaf-0");
+    try (RandomAccessFile file = new RandomAccessFile(large.getPathString(), "rw")) {
+      file.setLength(512L * 1024 * 1024);
+    }
+    DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared);
+    write(treeRoot.getChild("leaf-1"), "one byte too many");
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared));
+  }
+
+  @Test
+  public void directTreeRejectsExcessiveDirectoryDepth() throws Exception {
+    Path out = workerRoot.getChild("out");
+    Path nested = out.getChild("dist");
+    nested.createDirectoryAndParents();
+    for (int i = 0; i < 129; i++) {
+      nested = nested.getChild("d");
+      nested.createDirectory();
+    }
+
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, tree("dist")));
+  }
+
+  @Test
+  public void directTreeStopsNativeScanAtEntryBound() throws Exception {
+    Path treeRoot = workerRoot.getRelative("out/dist");
+    treeRoot.createDirectoryAndParents();
+    for (int i = 0; i < 256; i++) {
+      Path directory = treeRoot.getChild("dir-" + i);
+      directory.createDirectory();
+      write(directory.getChild("leaf.js"), "");
+    }
+    DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, tree("dist"));
+
+    treeRoot.getChild("too-many").createDirectory();
+    IOException failure =
+        assertThrows(
+            IOException.class,
+            () -> DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, tree("dist")));
+    assertThat(failure).hasMessageThat().contains("scan exceeds limits");
+  }
+
+  @Test
+  public void retainedTreeLeafDescriptorCannotMutatePromotedClone() throws Exception {
+    Path out = workerRoot.getChild("out");
+    Path source = out.getRelative("dist/nested/result.txt");
+    source.getParentDirectory().createDirectoryAndParents();
+    write(source, "new");
+    SandboxOutputs declared = tree("dist");
+    try (OutputStream retained =
+        Files.newOutputStream(source.getPathFile().toPath(), StandardOpenOption.APPEND)) {
+      DarwinCloneWorkerOutputs.validateDirectOutputs(workerRoot, declared);
+      DarwinCloneWorkerOutputs.promoteFromOutRoot(
+          workerRoot, out, hostExecRoot, SandboxInputs.getEmptyInputs(), declared);
+      retained.write("poison".getBytes(UTF_8));
+      retained.flush();
+      assertThat(read(hostExecRoot.getRelative("dist/nested/result.txt"))).isEqualTo("new");
+    }
+  }
+
+  @Test
+  public void publishedDirectTreeCleanupAcceptsAbsentOrPartialTreeButRejectsExtraNodes()
+      throws Exception {
+    Path out = workerRoot.getChild("out");
+    out.createDirectory();
+    SandboxOutputs declared = tree("dist");
+    DarwinCloneWorkerOutputs.clearPublishedOut(workerRoot, declared);
+    Path partial = out.getRelative("dist/nested/retained.txt");
+    partial.getParentDirectory().createDirectoryAndParents();
+    write(partial, "retained");
+    out.getRelative("dist/empty").createDirectory();
+    Path unexpected = out.getChild("unexpected.txt");
+    write(unexpected, "extra");
+
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.clearPublishedOut(workerRoot, declared));
+    assertThat(read(partial)).isEqualTo("retained");
+    assertThat(read(unexpected)).isEqualTo("extra");
+    unexpected.delete();
+    Path unsafe = out.getRelative("dist/nested/unsafe");
+    unsafe.createSymbolicLink(hostExecRoot.asFragment());
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerOutputs.clearPublishedOut(workerRoot, declared));
+    assertThat(read(partial)).isEqualTo("retained");
+    unsafe.delete();
+    DarwinCloneWorkerOutputs.clearPublishedOut(workerRoot, declared);
+    assertThat(out.isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(out.readdir(Symlinks.NOFOLLOW)).isEmpty();
   }
 
   @Test

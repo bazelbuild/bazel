@@ -45,46 +45,56 @@ public final class WorkerSpawnStrategy extends AbstractSpawnStrategy {
       throws ExecException, InterruptedException {
     try {
       return super.exec(spawn, context, stopConcurrentSpawns);
-    } catch (ClonePrivateSwcFallbackException fallback) {
-      if (stopConcurrentSpawns != null || spawn.getArguments().isEmpty()) {
-        throw fallback;
-      }
-      ImmutableMap.Builder<String, String> executionInfo = ImmutableMap.builder();
-      spawn.getExecutionInfo().forEach((key, value) -> {
-        if (!key.equals("supports-darwin-clone-private-worker-bootstrap")
-            && !key.equals("supports-workers")
-            && !key.equals("supports-multiplex-workers")
-            && !key.equals("requires-worker-protocol")
-            && !key.equals("no-remote")
-            && !key.equals("requires-darwin-clone-private-staging")) {
-          executionInfo.put(key, value);
-        }
-      });
-      executionInfo.put("requires-darwin-clone-private-staging", "1");
-      executionInfo.put("no-remote", "1");
-      Spawn cliSpawn = new SimpleSpawn(
-          spawn.getResourceOwner(),
-          ImmutableList.<String>builder()
-              .add(spawn.getArguments().get(0))
-              .addAll(fallback.cliArguments())
-              .build(),
-          spawn.getEnvironment(),
-          executionInfo.buildOrThrow(),
-          spawn.getInputFiles(),
-          spawn.getToolFiles(),
-          spawn.getOutputFiles(),
-          /* mandatoryOutputs= */ null,
-          spawn.getLocalResources(),
-          spawn.getPathMapper());
-      SpawnStrategyRegistry registry = context.getContext(SpawnStrategyRegistry.class);
-      SpawnStrategy darwin = registry == null ? null
-          : registry.getMarkedDarwinCloneStagingStrategy(
-              spawn, cliSpawn, context.getEventHandler());
-      if (darwin == null || !darwin.canExec(cliSpawn, context)) {
-        throw fallback;
-      }
-      return darwin.exec(cliSpawn, context);
+    } catch (ClonePrivateCliFallbackException fallback) {
+      return execClonePrivateCliFallback(spawn, context, stopConcurrentSpawns, fallback);
     }
+  }
+
+  static ImmutableList<SpawnResult> execClonePrivateCliFallback(
+      Spawn spawn,
+      ActionExecutionContext context,
+      @Nullable SandboxedSpawnStrategy.StopConcurrentSpawns stopConcurrentSpawns,
+      ClonePrivateCliFallbackException fallback)
+      throws ExecException, InterruptedException {
+    if (stopConcurrentSpawns != null || spawn.getArguments().isEmpty()) {
+      throw fallback;
+    }
+    ImmutableMap.Builder<String, String> executionInfo = ImmutableMap.builder();
+    spawn.getExecutionInfo().forEach((key, value) -> {
+      if (!key.equals("supports-darwin-clone-private-worker-bootstrap")
+          && !key.equals("supports-darwin-clone-private-inline-multi")
+          && !key.equals("supports-workers")
+          && !key.equals("supports-multiplex-workers")
+          && !key.equals("requires-worker-protocol")
+          && !key.equals("no-remote")
+          && !key.equals("requires-darwin-clone-private-staging")) {
+        executionInfo.put(key, value);
+      }
+    });
+    executionInfo.put("requires-darwin-clone-private-staging", "1");
+    executionInfo.put("no-remote", "1");
+    Spawn cliSpawn = new SimpleSpawn(
+        spawn.getResourceOwner(),
+        ImmutableList.<String>builder()
+            .add(spawn.getArguments().get(0))
+            .addAll(fallback.cliArguments())
+            .build(),
+        spawn.getEnvironment(),
+        executionInfo.buildOrThrow(),
+        spawn.getInputFiles(),
+        spawn.getToolFiles(),
+        spawn.getOutputFiles(),
+        /* mandatoryOutputs= */ null,
+        spawn.getLocalResources(),
+        spawn.getPathMapper());
+    SpawnStrategyRegistry registry = context.getContext(SpawnStrategyRegistry.class);
+    SpawnStrategy darwin = registry == null ? null
+        : registry.getMarkedDarwinCloneStagingStrategy(
+            spawn, cliSpawn, context.getEventHandler());
+    if (darwin == null || !darwin.canExec(cliSpawn, context)) {
+      throw fallback;
+    }
+    return darwin.exec(cliSpawn, context);
   }
 
   @Override

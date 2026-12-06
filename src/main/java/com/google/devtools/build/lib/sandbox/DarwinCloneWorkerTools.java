@@ -65,6 +65,7 @@ public final class DarwinCloneWorkerTools {
   private DarwinCloneWorkerTools() {}
 
   private static final int MAX_TOOLS = 16384;
+  private static final int MAX_INPUTS = 131072;
   private static final int MAX_PATH_LENGTH = 2048;
 
   private record SourceStamp(
@@ -221,7 +222,7 @@ public final class DarwinCloneWorkerTools {
       WarmToolProof previous)
       throws IOException, InterruptedException {
     if (spawn == null || inputMapping == null || allInputs == null || metadata == null
-        || hostExecRoot == null || inputMapping.size() > MAX_TOOLS
+        || hostExecRoot == null || inputMapping.size() > MAX_INPUTS
         || hostExecRoot.getFileSystem().getDigestFunction() != DigestHashFunction.SHA256
         || !physicalDirectory(hostExecRoot)) {
       throw new IOException("Unsafe clone-private tool capture");

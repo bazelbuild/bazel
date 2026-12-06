@@ -74,6 +74,8 @@ import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.MissingDepExecException;
 import com.google.devtools.build.lib.actions.ParamFileActionInput;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnResult;
@@ -468,6 +470,57 @@ public class RemoteExecutionService {
         && !executionInfo.containsKey(ExecutionRequirements.NO_REMOTE_CACHE_UPLOAD);
   }
 
+  private static boolean isClonePrivateMarked(Spawn spawn) {
+    var info = spawn.getExecutionInfo();
+    return info.containsKey("requires-darwin-clone-private-staging")
+        || info.containsKey("supports-darwin-clone-private-worker-bootstrap")
+        || info.containsKey("supports-darwin-clone-cached-executable")
+        || info.containsKey("supports-darwin-clone-cached-runtime")
+        || info.containsKey("supports-darwin-clone-cached-auxiliary")
+        || info.containsKey("supports-darwin-clone-cached-auxiliary-env");
+  }
+
+  private boolean needsDarwinCloneCacheBypass(Spawn spawn, SpawnExecutionContext context)
+      throws InterruptedException {
+    if (!darwinSandboxCloneInputs
+        && !(darwinSandboxClonePrivateWorkers && isClonePrivateMarked(spawn))) {
+      return false;
+    }
+    InputMetadataProvider metadataProvider = context.getInputMetadataProvider();
+    try {
+      for (ActionInput input : spawn.getInputFiles().flatten()) {
+          if (needsDarwinCloneCacheBypass(input, metadataProvider)) {
+          return true;
+        }
+      }
+      return false;
+    } catch (IOException | MissingDepExecException e) {
+      // A failed metadata lookup must not make an action cacheable.
+      return true;
+    }
+  }
+
+  private boolean needsDarwinCloneCacheBypass(
+      ActionInput input, InputMetadataProvider metadataProvider)
+      throws IOException, InterruptedException, MissingDepExecException {
+    if (input instanceof Artifact artifact) {
+      // Aggregate inputs may contain source links that their root metadata cannot report.
+      // Expanding them here would require another potentially huge traversal on every action.
+      if (artifact.isRunfilesTree() || artifact.isFileset()) {
+        return true;
+      }
+      if (!artifact.isSourceArtifact()) {
+        return false;
+      }
+      FileArtifactValue metadata = metadataProvider.getInputMetadataChecked(artifact);
+      return metadata == null
+          || !metadata.getType().isFile()
+          || metadata.getSourceSymlinkProvenance() != null;
+    }
+    // A bare ActionInput has no source-link provenance to consult.
+    return !(input instanceof VirtualActionInput);
+  }
+
   /** Returns {@code true} if the spawn may be executed remotely. */
   public boolean mayBeExecutedRemotely(Spawn spawn) {
     return combinedCache instanceof RemoteExecutionCache
@@ -667,6 +720,7 @@ public class RemoteExecutionService {
       } catch (CredentialHelperException e) {
         throw createExecExceptionForCredentialHelperException(e);
       }
+      boolean bypassCache = needsDarwinCloneCacheBypass(spawn, context);
 
       // Get the remote platform properties.
       Platform platform;
@@ -701,7 +755,7 @@ public class RemoteExecutionService {
               merkleTree.digest(),
               platform,
               context.getTimeout(),
-              Spawns.mayBeCachedRemotely(spawn),
+              Spawns.mayBeCachedRemotely(spawn) && !bypassCache,
               buildSalt(spawn, spawnScrubber));
 
       ActionKey actionKey = digestUtil.computeActionKey(action);
@@ -719,7 +773,11 @@ public class RemoteExecutionService {
               actionMetadata != null ? actionMetadata.getOwner().getConfigurationChecksum() : null);
       RemoteActionExecutionContext remoteActionExecutionContext =
           RemoteActionExecutionContext.create(
-              spawn, context, metadata, getWriteCachePolicy(spawn), getReadCachePolicy(spawn));
+              spawn,
+              context,
+              metadata,
+              bypassCache ? CachePolicy.NO_CACHE : getWriteCachePolicy(spawn),
+              bypassCache ? CachePolicy.NO_CACHE : getReadCachePolicy(spawn));
       return new RemoteAction(
           spawn,
           context,
@@ -916,9 +974,13 @@ public class RemoteExecutionService {
   @Nullable
   public RemoteActionResult lookupCache(RemoteAction action)
       throws IOException, InterruptedException {
-    checkState(
-        action.getRemoteActionExecutionContext().getReadCachePolicy().allowAnyCache(),
-        "spawn doesn't accept cached result");
+    if (!action.getRemoteActionExecutionContext().getReadCachePolicy().allowAnyCache()) {
+      checkState(
+          darwinSandboxCloneInputs
+              || (darwinSandboxClonePrivateWorkers && isClonePrivateMarked(action.getSpawn())),
+          "spawn doesn't accept cached result");
+      return null;
+    }
 
     // A rewound action must regenerate its lost outputs even if the cache still serves its stale
     // action result. Treat this as a cache miss.
@@ -1646,7 +1708,7 @@ public class RemoteExecutionService {
       // When downloading outputs from just remotely executed action, the action result comes from
       // Execution response which means, if disk cache is enabled, action result hasn't been
       // uploaded to it. Upload action result to disk cache here so next build could hit it.
-      if (useDiskCache() && result.executeResponse != null) {
+      if (context.getWriteCachePolicy().allowDiskCache() && result.executeResponse != null) {
         getFromFuture(
             combinedCache.uploadActionResult(
                 context.withWriteCachePolicy(CachePolicy.DISK_CACHE_ONLY),
@@ -1694,7 +1756,8 @@ public class RemoteExecutionService {
      */
     @Nullable
     public static LocalExecution createIfDeduplicatable(RemoteAction action, Runnable onClose) {
-      if (action.getSpawn().getPathMapper().isNoop()) {
+      if (action.getSpawn().getPathMapper().isNoop()
+          || !action.getRemoteActionExecutionContext().getReadCachePolicy().allowAnyCache()) {
         return null;
       }
       return new LocalExecution(action, onClose);
@@ -1998,9 +2061,14 @@ public class RemoteExecutionService {
       ConcurrentChangesCheckLevel concurrentChangesCheckLevel)
       throws InterruptedException, ExecException {
     checkState(!shutdown.get(), "shutdown");
-    checkState(
-        action.getRemoteActionExecutionContext().getWriteCachePolicy().allowAnyCache(),
-        "spawn shouldn't upload local result");
+    if (!action.getRemoteActionExecutionContext().getWriteCachePolicy().allowAnyCache()) {
+      checkState(
+          darwinSandboxCloneInputs
+              || (darwinSandboxClonePrivateWorkers && isClonePrivateMarked(action.getSpawn())),
+          "spawn shouldn't upload local result");
+      onUploadComplete.run();
+      return;
+    }
     checkState(
         SpawnResult.Status.SUCCESS.equals(spawnResult.status()) && spawnResult.exitCode() == 0,
         "shouldn't upload outputs of failed local action");
@@ -2262,7 +2330,9 @@ public class RemoteExecutionService {
             // results for rewound actions when ExecutionCapabilities.verifies_action_results is
             // advertised.
             .setSkipCacheLookup(
-                !acceptCachedResult || wasRewound.test(action.getSpawn().getResourceOwner()));
+                !acceptCachedResult
+                    || !action.getRemoteActionExecutionContext().getReadCachePolicy().allowAnyCache()
+                    || wasRewound.test(action.getSpawn().getResourceOwner()));
     if (remoteOptions.getRemoteResultCachePriority() != 0) {
       requestBuilder
           .getResultsCachePolicyBuilder()

@@ -356,11 +356,13 @@ public abstract class SandboxOptions extends OptionsBase {
               + " after verification. Cached executables must be relocatable because argv[0]"
               + " becomes a private digest path. Previous server cache namespaces remain until"
               + " the output base is expunged to preserve paths used by in-flight actions."
-              + " Workers currently require either the exact Node adapter or the"
-              + " restricted native SWC inline adapter and one direct file output of at most"
-              + " 1 MiB returned inline. An exact, fixture-scoped Sass adapter may instead return"
-              + " an adjacent CSS/source-map pair within the same limit. Unmarked actions are"
-              + " unchanged.")
+              + " Workers require an explicitly marked, verified Node or native adapter and"
+              + " bounded direct outputs. Marked Sass and SWC adapters may"
+              + " return an adjacent output/source-map pair; native OXC and esbuild adapters"
+              + " may return multiple declared files in a bounded 1 MiB inline response."
+              + " Native esbuild may instead write up to 512 MiB of declared files to its"
+              + " private output compartment, validated and cloned while the worker is stopped."
+              + " Unmarked actions are unchanged.")
   public abstract boolean getExperimentalDarwinSandboxClonePrivateWorkers();
 
   @Option(

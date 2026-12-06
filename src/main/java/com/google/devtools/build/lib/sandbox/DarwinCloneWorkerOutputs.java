@@ -19,16 +19,180 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
+import com.google.devtools.build.lib.unix.NativePosixFilesException;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** Output-only adapter for the clone sandbox's validated native promotion and rollback. */
 public final class DarwinCloneWorkerOutputs {
+  private static final int MAX_DIRECT_FILES = 256;
+  private static final int MAX_DIRECT_ENTRIES = 2 * MAX_DIRECT_FILES + 2;
+  private static final long MAX_DIRECT_BYTES = 512L * 1024 * 1024;
+
   private DarwinCloneWorkerOutputs() {}
+
+  /** Checks the complete stopped-worker compartment, including extra names and hardlink aliases. */
+  public static void validateDirectFiles(Path workerRoot, SandboxOutputs outputs)
+      throws IOException {
+    if (!outputs.dirs().isEmpty()) {
+      throw new IOException("Clone-private direct files cannot declare a directory");
+    }
+    validateDirectOutputs(workerRoot, outputs);
+  }
+
+  /** Checks every node below a single declared tree or the existing direct-file set. */
+  public static void validateDirectOutputs(Path workerRoot, SandboxOutputs outputs)
+      throws IOException {
+    inspectDirectOutputs(workerRoot, outputs, /* requireAll= */ true);
+  }
+
+  private static Set<String> inspectDirectOutputs(
+      Path workerRoot, SandboxOutputs outputs, boolean requireAll) throws IOException {
+    Path out = workerRoot.getChild("out");
+    if (!isPhysicalDirectory(workerRoot) || !isPhysicalDirectory(out)
+        || (outputs.files().isEmpty() && outputs.dirs().isEmpty())
+        || outputs.files().size() > MAX_DIRECT_FILES
+        || outputs.dirs().size() > 1
+        || (!outputs.files().isEmpty() && !outputs.dirs().isEmpty())) {
+      throw new IOException("Unsafe clone-private direct output compartment");
+    }
+    Set<String> files = new HashSet<>();
+    Set<String> directories = new HashSet<>();
+    for (var entry : outputs.files().entrySet()) {
+      requireRelativeOutput(entry);
+      if (!entry.getKey().equals(entry.getValue())) {
+        throw new IOException("Clone-private direct output is not a direct file");
+      }
+      files.add(entry.getKey().getPathString());
+      for (PathFragment parent = entry.getKey().getParentDirectory(); !parent.isEmpty();
+          parent = parent.getParentDirectory()) {
+        directories.add(parent.getPathString());
+      }
+    }
+    String tree = null;
+    for (var entry : outputs.dirs().entrySet()) {
+      requireRelativeOutput(entry);
+      if (!entry.getKey().equals(entry.getValue())) {
+        throw new IOException("Clone-private output tree is not direct");
+      }
+      tree = entry.getKey().getPathString();
+      for (PathFragment parent = entry.getKey().getParentDirectory(); !parent.isEmpty();
+          parent = parent.getParentDirectory()) {
+        directories.add(parent.getPathString());
+      }
+    }
+    String treeRoot = tree;
+    Set<String> found = new HashSet<>();
+    long[] totalBytes = {0};
+    int[] entries = {0};
+    int[] treeFiles = {0};
+    boolean[] foundTree = {false};
+    DarwinCloneWorkerTreeScan.visitBounded(
+        out,
+        treeRoot == null ? DarwinCloneWorkerTreeScan.MAX_ENTRIES : MAX_DIRECT_ENTRIES,
+        (relative, metadata) -> {
+          if ((treeRoot != null && ++entries[0] > MAX_DIRECT_ENTRIES)
+              || relative.length() > 2048) {
+            throw new IOException("Clone-private direct output tree exceeds its bounds");
+          }
+          int kind = (int) (metadata.mode() & 0170000);
+          if (relative.isEmpty()) {
+            if (kind != 0040000) {
+              throw new IOException("Clone-private output root changed type");
+            }
+          } else if (directories.contains(relative)) {
+            if (kind != 0040000) {
+              throw new IOException("Clone-private output parent is not a directory: " + relative);
+            }
+          } else if (files.contains(relative)
+              || (treeRoot != null && relative.startsWith(treeRoot + "/") && kind != 0040000)) {
+            if (kind != 0100000
+                || metadata.nlink() != 1
+                || metadata.size() < 0
+                || metadata.size() > MAX_DIRECT_BYTES - totalBytes[0]
+                || ++treeFiles[0] > MAX_DIRECT_FILES) {
+              throw new IOException("Unsafe clone-private direct file: " + relative);
+            }
+            totalBytes[0] += metadata.size();
+            found.add(relative);
+          } else if (treeRoot != null
+              && (relative.equals(treeRoot) || relative.startsWith(treeRoot + "/"))) {
+            if (kind != 0040000) {
+              throw new IOException("Clone-private output tree changed type: " + relative);
+            }
+            foundTree[0] |= relative.equals(treeRoot);
+          } else {
+            throw new IOException("Undeclared clone-private output: " + relative);
+          }
+          return true;
+        });
+    if (requireAll && (!found.containsAll(files) || (treeRoot != null && !foundTree[0]))) {
+      throw new IOException("Missing clone-private direct output");
+    }
+    return found;
+  }
+
+  /** Only call while the worker is stopped, after successful publication or before reuse. */
+  public static void clearOut(Path workerRoot) throws IOException {
+    Path out = workerRoot.getChild("out");
+    if (!isPhysicalDirectory(workerRoot) || !isPhysicalDirectory(out)) {
+      throw new IOException("Unsafe clone-private output cleanup root");
+    }
+    DarwinCloneWorkerTreeScan.visitBounded(out, MAX_DIRECT_ENTRIES, (relative, metadata) -> {
+      if ((metadata.mode() & 0170000) != 0040000) {
+        throw new IOException("Unexpected clone-private output before cleanup: " + relative);
+      }
+      return true;
+    });
+    out.deleteTree();
+    out.createDirectory();
+  }
+
+  /** Matches inline output permissions while the validated worker is stopped. */
+  public static void prepareDirectFileModes(
+      Path workerRoot, Path hostExecRoot, SandboxOutputs outputs) throws IOException {
+    Set<String> files = inspectDirectOutputs(workerRoot, outputs, /* requireAll= */ true);
+    if (!outputs.dirs().isEmpty()) {
+      // A TreeArtifact replaces its previous directory as a unit, including leaf file modes.
+      return;
+    }
+    for (String relative : files) {
+      PathFragment name = PathFragment.create(relative);
+      Path destination = hostExecRoot.getRelative(name);
+      FileStatus old = destination.statIfFound(Symlinks.NOFOLLOW);
+      if (old != null) {
+        if (!old.isFile()) {
+          throw new IOException("Existing clone-private output is not a file: " + destination);
+        }
+        int mode;
+        try {
+          mode = DarwinCloneWorkerInlineOutputs.checkedOldMode(
+              hostExecRoot.getPathString(), name.getPathString());
+        } catch (NativePosixFilesException e) {
+          throw new IOException("Unsafe existing clone-private output: " + destination, e);
+        }
+        if ((mode & (0400 | 07000)) != 0400) {
+          throw new IOException("Unsupported clone-private output permissions: " + destination);
+        }
+        workerRoot.getRelative("out/" + name.getPathString()).chmod(mode);
+      }
+    }
+  }
+
+  /** Allows only still-present declared sources when clone staging could not unlink them. */
+  public static void clearPublishedOut(Path workerRoot, SandboxOutputs outputs) throws IOException {
+    inspectDirectOutputs(workerRoot, outputs, /* requireAll= */ false);
+    Path out = workerRoot.getChild("out");
+    out.deleteTree();
+    out.createDirectory();
+  }
 
   /**
    * Promotes declared outputs from a private worker execroot to the host execroot.
@@ -112,7 +276,7 @@ public final class DarwinCloneWorkerOutputs {
             "clone-private-worker",
             /* targetLabel= */ null,
             /* allowStash= */ false)
-        .copyOutputs(hostExecRoot);
+        .copyRequiredOutputs(hostExecRoot);
   }
 
   private static boolean isPhysicalDirectory(Path path) throws IOException {

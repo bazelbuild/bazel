@@ -345,13 +345,14 @@ static jobject NewStat(JNIEnv* env, const portable_stat_struct& stat_ref) {
   static const jclass stat_class =
       getClass(env, "com/google/devtools/build/lib/unix/NativePosixFiles$Stat");
   static const jmethodID file_status_class_ctor =
-      getConstructorID(env, stat_class, "(IJJJJ)V");
+      getConstructorID(env, stat_class, "(IJJJJJ)V");
   return env->NewObject(
       stat_class, file_status_class_ctor, static_cast<jint>(stat_ref.st_mode),
       static_cast<jlong>(StatEpochNanoseconds(stat_ref, STAT_MTIME)),
       static_cast<jlong>(StatEpochNanoseconds(stat_ref, STAT_CTIME)),
       static_cast<jlong>(stat_ref.st_size),
-      static_cast<jlong>(stat_ref.st_ino));
+      static_cast<jlong>(stat_ref.st_ino),
+      static_cast<jlong>(stat_ref.st_dev));
 }
 
 }  // namespace

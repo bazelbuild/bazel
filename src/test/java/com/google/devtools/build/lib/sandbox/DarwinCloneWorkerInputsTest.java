@@ -20,6 +20,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.devtools.build.lib.actions.VirtualActionInput;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerInputs.WorkspaceSource;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
@@ -32,6 +33,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.util.LinkedHashMap;
@@ -88,6 +90,45 @@ public final class DarwinCloneWorkerInputsTest {
 
   private static SandboxInputs files(PathFragment name, Path source) {
     return new SandboxInputs(ImmutableMap.of(name, source), ImmutableMap.of(), ImmutableMap.of());
+  }
+
+  @Test
+  public void trustedStageRejectsLinksBeforeSkippingGenericScan() throws Exception {
+    Path worker = liveWorker();
+    SandboxInputs inputs = new SandboxInputs(
+        ImmutableMap.of(), ImmutableMap.of(),
+        ImmutableMap.of(PathFragment.create("alias"), PathFragment.create("../outside")));
+    assertThrows(IOException.class,
+        () -> DarwinCloneWorkerInputs.stageForTrustedWorkerWithWorkspaceSources(
+            worker.getParentDirectory(), worker, hostExecRoot, inputs, ImmutableMap.of()));
+    assertThat(stages(worker)).isEmpty();
+  }
+
+  @Test
+  public void trustedStageRejectsVirtualInputsBeforeSkippingGenericScan() throws Exception {
+    Path worker = liveWorker();
+    VirtualActionInput virtual = new VirtualActionInput() {
+      @Override
+      public String getExecPathString() {
+        return "virtual.txt";
+      }
+
+      @Override
+      public PathFragment getExecPath() {
+        return PathFragment.create(getExecPathString());
+      }
+
+      @Override
+      public void writeTo(OutputStream out) throws IOException {
+        out.write(1);
+      }
+    };
+    SandboxInputs inputs = new SandboxInputs(
+        ImmutableMap.of(), ImmutableMap.of(virtual, new byte[32]), ImmutableMap.of());
+    assertThrows(IOException.class,
+        () -> DarwinCloneWorkerInputs.stageForTrustedWorkerWithWorkspaceSources(
+            worker.getParentDirectory(), worker, hostExecRoot, inputs, ImmutableMap.of()));
+    assertThat(stages(worker)).isEmpty();
   }
 
   private Path liveWorker() throws IOException {
@@ -492,6 +533,97 @@ public final class DarwinCloneWorkerInputsTest {
     assertThrows(IOException.class, () -> stage(worker, dangling));
     assertThat(stages(worker)).isEmpty();
     assertThat(read(active.getChild("keep"))).isEqualTo("active");
+  }
+
+  @Test
+  public void parallelPhysicalClonesKeepBytesContainedAndCleanUpRejectedSources()
+      throws Exception {
+    Path worker = liveWorker();
+    write(worker.getRelative("inputs/keep"), "active");
+    Path sourceDirectory = hostExecRoot.getChild("physical");
+    sourceDirectory.createDirectory();
+    LinkedHashMap<PathFragment, Path> files = new LinkedHashMap<>();
+    for (int i = 0; i < 128; i++) {
+      Path source = sourceDirectory.getChild("input_" + i + ".bin");
+      write(source, "input-" + i + "\0payload-" + (i * 17));
+      files.put(PathFragment.create("mapped/shard_" + (i % 8) + "/input_" + i + ".bin"), source);
+    }
+    SandboxInputs inputs = new SandboxInputs(files, ImmutableMap.of(), ImmutableMap.of());
+    Path staged =
+        DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+            worker.getParentDirectory(), worker, hostExecRoot, inputs, ImmutableMap.of());
+    for (var entry : files.entrySet()) {
+      Path destination = staged.getRelative(entry.getKey());
+      assertThat(destination.isFile(Symlinks.NOFOLLOW)).isTrue();
+      assertThat(destination.resolveSymbolicLinks().startsWith(staged)).isTrue();
+      assertThat(Files.readAllBytes(destination.getPathFile().toPath()))
+          .isEqualTo(Files.readAllBytes(entry.getValue().getPathFile().toPath()));
+    }
+
+    Path unsafeSource = sourceDirectory.getChild("input_127.bin");
+    Path outside = root.getChild("outside-secret");
+    write(outside, "never cloned");
+    unsafeSource.delete();
+    unsafeSource.createSymbolicLink(outside.asFragment());
+    assertThrows(
+        IOException.class,
+        () ->
+            DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+                worker.getParentDirectory(), worker, hostExecRoot, inputs, ImmutableMap.of()));
+    assertThat(stages(worker)).containsExactly(staged);
+    assertThat(read(outside)).isEqualTo("never cloned");
+
+    unsafeSource.delete();
+    write(unsafeSource, "mutated input");
+    Path extraLink = sourceDirectory.getChild("extra-hardlink.bin");
+    Files.createLink(extraLink.getPathFile().toPath(), unsafeSource.getPathFile().toPath());
+    assertThrows(
+        IOException.class,
+        () ->
+            DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+                worker.getParentDirectory(), worker, hostExecRoot, inputs, ImmutableMap.of()));
+    assertThat(stages(worker)).containsExactly(staged);
+    assertThat(read(worker.getRelative("inputs/keep"))).isEqualTo("active");
+    assertThat(read(staged.getRelative("mapped/shard_7/input_127.bin")))
+        .isEqualTo("input-127\0payload-" + (127 * 17));
+  }
+
+  @Test
+  public void deferredWorkspaceCloneCompletesBeforeLinkTargetValidation() throws Exception {
+    Path worker = liveWorker();
+    Path workspace = root.getChild("workspace");
+    PathFragment sourceName = PathFragment.create("sources/entry.txt");
+    Path source = workspace.getRelative(sourceName);
+    source.getParentDirectory().createDirectoryAndParents();
+    write(source, "workspace input");
+    hostExecRoot.getChild("sources")
+        .createSymbolicLink(workspace.getChild("sources").asFragment());
+    WorkspaceSource proof = WorkspaceSource.capture(hostExecRoot, workspace, sourceName, source);
+    PathFragment destination = PathFragment.create("mapped/entry.txt");
+    ImmutableMap<PathFragment, WorkspaceSource> proofs = ImmutableMap.of(destination, proof);
+    SandboxInputs inputs =
+        new SandboxInputs(
+            ImmutableMap.of(destination, source),
+            ImmutableMap.of(),
+            ImmutableMap.of(
+                PathFragment.create("mapped/alias.txt"), PathFragment.create("entry.txt")));
+
+    Path staged = DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+        worker.getParentDirectory(), worker, hostExecRoot, inputs, proofs);
+    assertThat(read(staged.getRelative("mapped/alias.txt"))).isEqualTo("workspace input");
+
+    SandboxInputs dangling =
+        new SandboxInputs(
+            ImmutableMap.of(destination, source),
+            ImmutableMap.of(),
+            ImmutableMap.of(
+                PathFragment.create("mapped/alias.txt"), PathFragment.create("missing.txt")));
+    assertThrows(
+        IOException.class,
+        () -> DarwinCloneWorkerInputs.stageForLiveWorkerWithWorkspaceSources(
+            worker.getParentDirectory(), worker, hostExecRoot, dangling, proofs));
+    assertThat(read(staged.getRelative("mapped/entry.txt"))).isEqualTo("workspace input");
+    assertThat(stages(worker)).containsExactly(staged);
   }
 
   @Test

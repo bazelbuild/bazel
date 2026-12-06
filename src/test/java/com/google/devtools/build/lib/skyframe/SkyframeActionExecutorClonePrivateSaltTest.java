@@ -155,6 +155,35 @@ public final class SkyframeActionExecutorClonePrivateSaltTest {
   }
 
   @Test
+  public void auxiliaryOnlyToggleAndInvalidMarkersHaveDistinctKeys() {
+    String global = "other-module";
+    String off = SkyframeActionExecutor.clonePrivateActionExecutionSalt(global, false);
+    String on = SkyframeActionExecutor.clonePrivateActionExecutionSalt(global, true);
+    Action valid = action(ImmutableMap.of(
+        "supports-darwin-clone-cached-auxiliary", "tools/esbuild",
+        "supports-darwin-clone-cached-auxiliary-env", "ESBUILD_BINARY_PATH"));
+    assertThat(SkyframeActionExecutor.isDarwinClonePrivateWorkerAction(valid)).isTrue();
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(valid, global, off)).isEqualTo(off);
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(valid, global, on)).isEqualTo(on);
+    assertThat(off).isNotEqualTo(on);
+    for (Action invalid : ImmutableList.of(
+        action(ImmutableMap.of("supports-darwin-clone-cached-auxiliary", "../esbuild",
+            "supports-darwin-clone-cached-auxiliary-env", "ESBUILD_BINARY_PATH")),
+        action(ImmutableMap.of("supports-darwin-clone-cached-auxiliary", "tools/esbuild")),
+        action(ImmutableMap.of("supports-darwin-clone-cached-auxiliary-env", "ESBUILD_BINARY_PATH")),
+        action(ImmutableMap.of("supports-darwin-clone-cached-auxiliary", "tools/esbuild",
+            "supports-darwin-clone-cached-auxiliary-env", "DYLD_INSERT_LIBRARIES")))) {
+      assertThat(SkyframeActionExecutor.isDarwinClonePrivateWorkerAction(invalid)).isTrue();
+      assertThat(SkyframeActionExecutor.actionExecutionSalt(invalid, global, off))
+          .isNotEqualTo(global);
+      assertThat(SkyframeActionExecutor.actionExecutionSalt(invalid, global, off))
+          .isNotEqualTo(off);
+      assertThat(SkyframeActionExecutor.actionExecutionSalt(invalid, global, on))
+          .isNotEqualTo(on);
+    }
+  }
+
+  @Test
   public void malformedStagingValuesHaveDistinctActionCacheSalts() {
     String global = "other-module";
     String off = SkyframeActionExecutor.clonePrivateActionExecutionSalt(global, false);

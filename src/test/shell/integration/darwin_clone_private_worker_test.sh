@@ -54,7 +54,10 @@ const path = require('path');
 const {spawnSync} = require('child_process');
 const root = process.argv.find(a => a.startsWith('--private-input-root=')).split('=')[1];
 const manifest = process.argv.find(a => a.startsWith('--manifest=')).split('=')[1];
-if (!process.argv.includes('--inline-output')) process.exit(2);
+const direct = process.argv.includes('--direct-outputs');
+const outRoot = process.argv.find(a => a.startsWith('--private-output-root='))?.split('=')[1];
+const instance = process.hrtime.bigint().toString(36);
+if (!process.argv.includes('--inline-output') && !(direct && outRoot)) process.exit(2);
 function readByte() {
   const b = Buffer.alloc(1);
   return fs.readSync(0, b, 0, 1, null) ? b[0] : null;
@@ -100,7 +103,12 @@ while (true) {
     } else throw Error('unsupported wire type');
   }
   const input = args.find(a => a.startsWith('--input='))?.slice(8);
-  if (!input || !args.some(a => a.startsWith('--output='))) throw Error('missing request flags');
+  const output = args.find(a => a.startsWith('--output='))?.slice(9);
+  const sourceMap = args.find(a => a.startsWith('--map='))?.slice(6);
+  const tree = args.find(a => a.startsWith('--tree='))?.slice(7);
+  const metrics = args.find(a => a.startsWith('--metrics='))?.slice(10);
+  if (!input || !output) throw Error('missing request flags');
+  if (direct && !sourceMap) throw Error('missing declared source map');
   const secret = JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8')).secret;
   const link = path.join(root, '..', 'out', 'host-link');
   try { fs.symlinkSync(secret, link); } catch (e) { if (e.code !== 'EEXIST') throw e; }
@@ -122,7 +130,52 @@ while (true) {
   const childBlocked = ['EACCES', 'EPERM'].includes(child.error?.code)
       && ['EACCES', 'EPERM'].includes(detached.error?.code)
       && !fs.existsSync(childMarker);
+  fs.unlinkSync(link);
   const content = fs.readFileSync(path.join(root, input), 'utf8').trim();
+  if (tree) {
+    if (!direct || !metrics || !output.startsWith(tree + '/')
+        || !sourceMap.startsWith(tree + '/') || !metrics.startsWith(tree + '/')) {
+      throw Error('invalid tree request');
+    }
+    const treeRoot = path.join(outRoot, tree);
+    const js = path.join(outRoot, output);
+    const map = path.join(outRoot, sourceMap);
+    const report = path.join(outRoot, metrics);
+    for (const file of [js, map, report]) fs.mkdirSync(path.dirname(file), {recursive: true});
+    const escape = path.join(treeRoot, 'assets', 'escape');
+    fs.symlinkSync(secret, escape);
+    const treeBlocked = denied(() => fs.readFileSync(escape))
+        && denied(() => fs.writeFileSync(escape, 'modified'));
+    fs.unlinkSync(escape);
+    const guarded = blocked && childBlocked && treeBlocked;
+    const worker = `${process.pid}:${instance}`;
+    fs.writeFileSync(js, `module.exports = '${worker}|${content}|${guarded}';\n`);
+    fs.writeFileSync(map,
+        JSON.stringify({version: 3, file: path.basename(js), sources: [input],
+                        sourcesContent: [content], names: [], mappings: ''}) + '\n');
+    fs.writeFileSync(report, JSON.stringify({input: content, worker, guarded}) + '\n');
+    if (content === 'fourth') fs.writeFileSync(path.join(treeRoot, 'stale.txt'), 'stale\n');
+    if (args.includes('--tree-symlink')) fs.symlinkSync(secret, path.join(treeRoot, 'secret-link'));
+    const body = Buffer.concat([Buffer.from([24]), varint(id), Buffer.from([80, 1])]);
+    fs.writeSync(1, Buffer.concat([varint(body.length), body]));
+    continue;
+  }
+  if (args.includes('--disk-output')) {
+    const destination = path.join(direct ? outRoot : path.join(root, '..', 'out'), output);
+    fs.mkdirSync(path.dirname(destination), {recursive: true});
+    fs.writeFileSync(destination,
+        direct ? `module.exports = '${process.pid}:${instance}|${content}|${blocked && childBlocked}';\n`
+               : content + '\n');
+    if (direct && !args.includes('--skip-map')) {
+      fs.writeFileSync(path.join(outRoot, sourceMap),
+          JSON.stringify({version: 3, file: path.basename(output), sources: [input],
+                          sourcesContent: [content], names: [], mappings: ''}) + '\n');
+    }
+    const body = Buffer.concat([Buffer.from([24]), varint(id),
+        ...(direct ? [Buffer.from([80, 1])] : [])]);
+    fs.writeSync(1, Buffer.concat([varint(body.length), body]));
+    continue;
+  }
   const inline = Buffer.from(`${process.pid}|${content}|${blocked && childBlocked}\n`);
   const body = Buffer.concat([Buffer.from([24]), varint(id),
                               Buffer.from([42]), varint(inline.length), inline]);
@@ -131,7 +184,9 @@ while (true) {
 EOF
   cat >clone/work.bzl <<'EOF'
 def _impl(ctx):
-    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    out = (ctx.actions.declare_directory(ctx.label.name + ".bundle") if ctx.attr.tree_output else
+           ctx.actions.declare_file(ctx.label.name + (".js" if ctx.attr.direct_output else ".txt")))
+    source_map = None
     if ctx.attr.staging:
         ctx.actions.run_shell(
             inputs = [ctx.file.data],
@@ -144,27 +199,43 @@ def _impl(ctx):
     else:
         manifest = ctx.actions.declare_file(ctx.label.name + ".json")
         flags = ctx.actions.declare_file(ctx.label.name + ".flags")
+        source_map = (ctx.actions.declare_file(ctx.label.name + ".js.map")
+                      if ctx.attr.direct_output and not ctx.attr.tree_output else None)
+        output_path = out.path + "/assets/main.js" if ctx.attr.tree_output else out.path
+        map_path = (out.path + "/assets/main.js.map" if ctx.attr.tree_output else
+                    source_map.path if source_map else None)
+        metrics_path = out.path + "/reports/metrics.json" if ctx.attr.tree_output else None
         ctx.actions.write(manifest, '{"secret":"%s"}\n' % ctx.attr.secret)
-        ctx.actions.write(flags, "--input=%s\n--output=%s\n" % (ctx.file.data.path, out.path))
+        ctx.actions.write(flags, "--input=%s\n--output=%s\n%s%s%s" % (
+            ctx.file.data.path, output_path,
+            "--map=%s\n" % map_path if map_path else "",
+            "--disk-output\n" if ctx.attr.disk_output or ctx.attr.direct_output else "",
+            "--skip-map\n" if ctx.attr.skip_map else "") +
+            ("--tree=%s\n--metrics=%s\n" % (out.path, metrics_path) if ctx.attr.tree_output else "") +
+            ("--tree-symlink\n" if ctx.attr.tree_symlink else ""))
+        requirements = {
+            "supports-workers": "1",
+            "requires-worker-protocol": "proto",
+            "supports-darwin-clone-private-worker-bootstrap": ctx.attr.bootstrap_marker,
+        }
+        if ctx.attr.direct_output or ctx.attr.tree_output:
+            requirements["supports-darwin-clone-private-direct-outputs"] = "1"
         ctx.actions.run(
             executable = ctx.executable.node,
             tools = [ctx.file.adapter],
             inputs = [ctx.file.data, manifest, flags],
-            outputs = [out],
+            outputs = [out, source_map] if source_map else [out],
             arguments = [
                 "--preserve-symlinks-main", ctx.file.adapter.path, "--imports",
                 "--cohort=" + str(ctx.label), "--manifest=" + manifest.path,
-                "--inline-output", "--private-input-root=../../inputs", "@" + flags.path,
+                "--direct-outputs" if ctx.attr.direct_output or ctx.attr.tree_output else "--inline-output",
+                "--private-input-root=../../inputs", "@" + flags.path,
             ],
             env = {"BAZEL_BINDIR": ".", "TMPDIR": "/tmp"},
             mnemonic = "CloneInline",
-            execution_requirements = {
-                "supports-workers": "1",
-                "requires-worker-protocol": "proto",
-                "supports-darwin-clone-private-worker-bootstrap": ctx.attr.bootstrap_marker,
-            },
+            execution_requirements = requirements,
         )
-    return [DefaultInfo(files = depset([out]))]
+    return [DefaultInfo(files = depset([out, source_map] if source_map else [out]))]
 
 work = rule(
     implementation = _impl,
@@ -174,6 +245,11 @@ work = rule(
         "adapter": attr.label(allow_single_file = True),
         "secret": attr.string(),
         "staging": attr.bool(),
+        "disk_output": attr.bool(),
+        "direct_output": attr.bool(),
+        "tree_output": attr.bool(),
+        "tree_symlink": attr.bool(),
+        "skip_map": attr.bool(),
         "bootstrap_marker": attr.string(default = "1"),
     },
 )
@@ -190,6 +266,16 @@ EOF
   printf 'work(name = "run", data = ":data", node = ":node", adapter = ":adapter", secret = "%s")\n' \
     "${TEST_TMPDIR}/clone-private-secret" >>clone/BUILD
   printf 'work(name = "invalid", data = ":data", node = ":node", adapter = ":adapter", secret = "%s", bootstrap_marker = "0")\n' \
+    "${TEST_TMPDIR}/clone-private-secret" >>clone/BUILD
+  printf 'work(name = "disk_output", data = ":data", node = ":node", adapter = ":adapter", secret = "%s", disk_output = True)\n' \
+    "${TEST_TMPDIR}/clone-private-secret" >>clone/BUILD
+  printf 'work(name = "direct_output", data = ":data", node = ":node", adapter = ":adapter", secret = "%s", direct_output = True)\n' \
+    "${TEST_TMPDIR}/clone-private-secret" >>clone/BUILD
+  printf 'work(name = "missing_map", data = ":data", node = ":node", adapter = ":adapter", secret = "%s", direct_output = True, skip_map = True)\n' \
+    "${TEST_TMPDIR}/clone-private-secret" >>clone/BUILD
+  printf 'work(name = "tree_output", data = ":data", node = ":node", adapter = ":adapter", secret = "%s", tree_output = True)\n' \
+    "${TEST_TMPDIR}/clone-private-secret" >>clone/BUILD
+  printf 'work(name = "tree_symlink", data = ":data", node = ":node", adapter = ":adapter", secret = "%s", tree_output = True, tree_symlink = True)\n' \
     "${TEST_TMPDIR}/clone-private-secret" >>clone/BUILD
 
   local args=(--spawn_strategy=worker,darwin-sandbox --worker_max_instances=1
@@ -241,6 +327,124 @@ EOF
   fi
   assert_contains 'CloneInline spawn cannot be executed with any of the available strategies:' \
     "${TEST_log}"
+  assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
+
+  bazel build --experimental_darwin_sandbox_clone_private_workers \
+    //clone:run >"${TEST_log}" 2>&1 || fail "Marked worker needs a strategy override"
+  assert_contains '1 worker' "${TEST_log}"
+  [[ "$(cat bazel-bin/clone/run.txt)" =~ ^[0-9]+\|third\|true$ ]] \
+    || fail "Default strategy did not execute the marked worker"
+  assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
+
+  if bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //clone:disk_output >"${TEST_log}" 2>&1; then
+    fail "Clone-private worker published an on-disk output without inline_output"
+  fi
+  assert_contains 'Unsupported clone-private worker inline response' "${TEST_log}"
+  [[ ! -e bazel-bin/clone/disk_output.txt && ! -L bazel-bin/clone/disk_output.txt ]] \
+    || fail "Clone-private worker published the rejected on-disk output"
+  assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
+
+  bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //clone:run >"${TEST_log}" 2>&1 || fail "Marked worker build failed after rejected on-disk output"
+  [[ "$(cat bazel-bin/clone/run.txt)" =~ ^[0-9]+\|third\|true$ ]] \
+    || fail "Marked worker did not recover after rejected on-disk output"
+  assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
+
+  bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //clone:direct_output >"${TEST_log}" 2>&1 || fail "Marked direct-output worker build failed"
+  local direct_first direct_instance
+  direct_first="$("${NODE_BINARY}" -e 'process.stdout.write(require(process.argv[1]))' \
+    "$(pwd)/bazel-bin/clone/direct_output.js")"
+  [[ "${direct_first}" =~ ^[0-9]+:[a-z0-9]+\|third\|true$ ]] \
+    || fail "Unexpected first direct-output worker result: ${direct_first}"
+  direct_instance="${direct_first%%|*}"
+  cmp -s <(printf "module.exports = '%s';\n" "${direct_first}") \
+    bazel-bin/clone/direct_output.js || fail "Incorrect direct-output JavaScript bytes"
+  "${NODE_BINARY}" -e '
+    const fs = require("fs");
+    const map = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    if (map.version !== 3 || map.file !== "direct_output.js"
+        || map.sources.length !== 1
+        || JSON.stringify(map.sourcesContent) !== JSON.stringify(["third"])
+        || !/^bazel-out\/[^/]+\/bin\/clone\/data$/.test(map.sources[0])) process.exit(1);
+  ' "$(pwd)/bazel-bin/clone/direct_output.js.map" || fail "Invalid direct-output source map"
+  echo fourth >clone/data.txt
+  bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //clone:direct_output >"${TEST_log}" 2>&1 || fail "Second direct-output worker build failed"
+  assert_equals "${direct_instance}|fourth|true" \
+    "$("${NODE_BINARY}" -e 'process.stdout.write(require(process.argv[1]))' \
+      "$(pwd)/bazel-bin/clone/direct_output.js")"
+  cmp -s <(printf "module.exports = '%s|fourth|true';\n" "${direct_instance}") \
+    bazel-bin/clone/direct_output.js || fail "Stale direct-output JavaScript bytes"
+  "${NODE_BINARY}" -e '
+    const fs = require("fs");
+    const map = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    if (map.version !== 3 || map.file !== "direct_output.js"
+        || map.sources.length !== 1
+        || JSON.stringify(map.sourcesContent) !== JSON.stringify(["fourth"])
+        || !/^bazel-out\/[^/]+\/bin\/clone\/data$/.test(map.sources[0])) process.exit(1);
+  ' "$(pwd)/bazel-bin/clone/direct_output.js.map" || fail "Stale direct-output source map"
+  assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
+
+  if bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //clone:missing_map >"${TEST_log}" 2>&1; then
+    fail "Direct-output worker published incomplete JavaScript and source-map pair"
+  fi
+  assert_contains 'Missing clone-private direct output' "${TEST_log}"
+  [[ ! -e bazel-bin/clone/missing_map.js && ! -L bazel-bin/clone/missing_map.js \
+      && ! -e bazel-bin/clone/missing_map.js.map && ! -L bazel-bin/clone/missing_map.js.map ]] \
+    || fail "Incomplete direct-output worker published a partial pair"
+  assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
+
+  bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //clone:tree_output >"${TEST_log}" 2>&1 || fail "Direct-output tree worker build failed"
+  local tree_dir=bazel-bin/clone/tree_output.bundle tree_first tree_instance tree_input
+  tree_input="$(sed -n 's/^--input=//p' bazel-bin/clone/tree_output.flags)"
+  [[ "${tree_input}" =~ ^bazel-out/[^/]+/bin/clone/data$ ]] \
+    || fail "Unexpected tree worker source path: ${tree_input}"
+  [[ -d "${tree_dir}" && ! -L "${tree_dir}" ]] || fail "Tree output is not a directory"
+  tree_first="$("${NODE_BINARY}" -e 'process.stdout.write(require(process.argv[1]))' \
+    "$(pwd)/${tree_dir}/assets/main.js")"
+  [[ "${tree_first}" =~ ^[0-9]+:[a-z0-9]+\|fourth\|true$ ]] \
+    || fail "Unexpected first tree worker result: ${tree_first}"
+  tree_instance="${tree_first%%|*}"
+  cmp -s <(printf "module.exports = '%s';\n" "${tree_first}") \
+    "${tree_dir}/assets/main.js" || fail "Incorrect tree JavaScript bytes"
+  cmp -s <(printf '{"version":3,"file":"main.js","sources":["%s"],"sourcesContent":["fourth"],"names":[],"mappings":""}\n' "${tree_input}") \
+    "${tree_dir}/assets/main.js.map" || fail "Incorrect tree source-map bytes"
+  cmp -s <(printf '{"input":"fourth","worker":"%s","guarded":true}\n' "${tree_instance}") \
+    "${tree_dir}/reports/metrics.json" || fail "Incorrect tree metrics bytes"
+  cmp -s <(printf 'stale\n') "${tree_dir}/stale.txt" \
+    || fail "Missing first-build tree file"
+  [[ -z "$(find "${tree_dir}" -type l -print)" ]] || fail "Tree published a symlink"
+  assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
+
+  echo fifth >clone/data.txt
+  bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //clone:tree_output >"${TEST_log}" 2>&1 || fail "Second direct-output tree build failed"
+  cmp -s <(printf "module.exports = '%s|fifth|true';\n" "${tree_instance}") \
+    "${tree_dir}/assets/main.js" || fail "Stale tree JavaScript or changed worker identity"
+  cmp -s <(printf '{"version":3,"file":"main.js","sources":["%s"],"sourcesContent":["fifth"],"names":[],"mappings":""}\n' "${tree_input}") \
+    "${tree_dir}/assets/main.js.map" || fail "Stale tree source-map bytes"
+  cmp -s <(printf '{"input":"fifth","worker":"%s","guarded":true}\n' "${tree_instance}") \
+    "${tree_dir}/reports/metrics.json" || fail "Stale tree metrics bytes"
+  [[ ! -e "${tree_dir}/stale.txt" && ! -L "${tree_dir}/stale.txt" ]] \
+    || fail "Tree publication retained a file from the previous build"
+  [[ -z "$(find "${tree_dir}" -type l -print)" ]] || fail "Tree published a symlink"
+  assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
+
+  if bazel build "${args[@]}" --experimental_darwin_sandbox_clone_private_workers \
+    //clone:tree_symlink >"${TEST_log}" 2>&1; then
+    fail "Direct-output worker published a tree containing a symlink"
+  fi
+  assert_contains 'Unsafe clone-private direct file' "${TEST_log}"
+  local rejected_tree=bazel-bin/clone/tree_symlink.bundle
+  if [[ -e "${rejected_tree}" || -L "${rejected_tree}" ]]; then
+    [[ -d "${rejected_tree}" && ! -L "${rejected_tree}" \
+        && -z "$(find "${rejected_tree}" -mindepth 1 -print -quit)" ]] \
+      || fail "Rejected tree worker published a partial directory"
+  fi
   assert_equals host-secret "$(cat "${TEST_TMPDIR}/clone-private-secret")"
 }
 

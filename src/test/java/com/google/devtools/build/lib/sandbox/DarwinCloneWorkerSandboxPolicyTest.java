@@ -177,6 +177,12 @@ public final class DarwinCloneWorkerSandboxPolicyTest {
   private void writeReadOnlyPolicy(
       Path inputs, Path tools, Path out, Path tmp, Path logs, Path execroot)
       throws IOException {
+    writeReadOnlyPolicy(inputs, tools, out, tmp, logs, execroot, workspace);
+  }
+
+  private void writeReadOnlyPolicy(
+      Path inputs, Path tools, Path out, Path tmp, Path logs, Path execroot,
+      Path hostWorkspace) throws IOException {
     executable.delete();
     for (Path compartment : List.of(inputs, tools, out, tmp, logs, execroot)) {
       compartment.createDirectory();
@@ -189,7 +195,7 @@ public final class DarwinCloneWorkerSandboxPolicyTest {
         policy,
         worker,
         host,
-        workspace,
+        hostWorkspace,
         inputs,
         tools,
         out,
@@ -199,6 +205,70 @@ public final class DarwinCloneWorkerSandboxPolicyTest {
         privateExecutable,
         logs.getChild("stdout"),
         logs.getChild("stderr"));
+  }
+
+  @Test
+  public void readOnlyPolicyDeniesHostThroughDataVolumeAlias() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path secret = host.getChild("secret");
+    FileSystemUtils.writeContentAsLatin1(secret, "host-secret\n");
+    java.nio.file.Path dataAlias =
+        java.nio.file.Path.of("/System/Volumes/Data" + secret.getPathString());
+    assumeTrue(Files.exists(dataAlias));
+    Path inputs = worker.getChild("inputs");
+    Path tools = worker.getChild("tools");
+    Path out = worker.getChild("out");
+    Path tmp = worker.getChild("tmp");
+    Path logs = worker.getChild("logs");
+    Path execroot = worker.getChild("execroot");
+    writeReadOnlyPolicy(inputs, tools, out, tmp, logs, execroot, null);
+    Path privateFile = inputs.getChild("declared");
+    FileSystemUtils.writeContentAsLatin1(privateFile, "private\n");
+
+    Process allowed =
+        new ProcessBuilder("/usr/bin/sandbox-exec", "-f", policy.getPathString(),
+            "/bin/cat", privateFile.getPathString()).start();
+    assertThat(allowed.waitFor()).isEqualTo(0);
+    Process denied =
+        new ProcessBuilder("/usr/bin/sandbox-exec", "-f", policy.getPathString(),
+            "/bin/cat", dataAlias.toString()).start();
+    assertThat(denied.waitFor()).isNotEqualTo(0);
+    assertThat(new String(denied.getErrorStream().readAllBytes(), UTF_8))
+        .contains("Operation not permitted");
+  }
+
+  @Test
+  public void readOnlyPolicyDeniesDirectAndTmpSymlinkToolWrites() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path inputs = worker.getChild("inputs");
+    Path tools = worker.getChild("tools");
+    Path out = worker.getChild("out");
+    Path tmp = worker.getChild("tmp");
+    Path logs = worker.getChild("logs");
+    Path execroot = worker.getChild("execroot");
+    writeReadOnlyPolicy(inputs, tools, out, tmp, logs, execroot);
+    Path tool = tools.getChild("data.txt");
+    FileSystemUtils.writeContentAsLatin1(tool, "original\n");
+    Path alias = tmp.getChild("tool-alias");
+    alias.createSymbolicLink(tool.asFragment());
+    Path allowed = tmp.getChild("allowed.txt");
+
+    Process process =
+        new ProcessBuilder(
+                "/usr/bin/sandbox-exec", "-f", policy.getPathString(), "/bin/sh", "-c",
+                "if printf bad >> \"$1\" 2>/dev/null; then exit 41; fi; "
+                    + "if printf bad >> \"$2\" 2>/dev/null; then exit 42; fi; "
+                    + "printf allowed > \"$3\"",
+                "sh", tool.getPathString(), alias.getPathString(), allowed.getPathString())
+            .start();
+    int exitCode = process.waitFor();
+    assertWithMessage(
+            "sandbox-exec stderr: %s", new String(process.getErrorStream().readAllBytes(), UTF_8))
+        .that(exitCode)
+        .isEqualTo(0);
+    assertThat(alias.isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContent(tool, UTF_8)).isEqualTo("original\n");
+    assertThat(FileSystemUtils.readContent(allowed, UTF_8)).isEqualTo("allowed");
   }
 
   @Test

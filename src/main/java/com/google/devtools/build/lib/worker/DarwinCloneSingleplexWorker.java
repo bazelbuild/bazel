@@ -20,8 +20,11 @@ import com.google.common.flogger.GoogleLogger;
 import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
+import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerIncrementalInputs;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerInlineOutputs;
+import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerOutputs;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerInputSwap;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerProcessIdentity;
 import com.google.devtools.build.lib.sandbox.DarwinCloneWorkerQuiescence;
@@ -33,32 +36,54 @@ import com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory;
 import com.google.devtools.build.lib.shell.Subprocess;
 import com.google.devtools.build.lib.shell.SubprocessBuilder;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
 import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Kind;
 import com.google.devtools.build.lib.worker.WorkerProtocol.ClonePrivateFallbackReason;
+import com.google.devtools.build.lib.worker.WorkerProtocol.ClonePrivateInputStatus;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
+import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
-import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 
 /** A default-off, single-request clone-private Darwin worker. Never stages a host input symlink. */
 final class DarwinCloneSingleplexWorker extends SingleplexWorker {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+  // No queue: a busy disposer falls back to synchronous cleanup instead of retaining old trees.
+  private static final ThreadPoolExecutor OLD_INPUT_DISPOSER =
+      new ThreadPoolExecutor(
+          0, 2, 60, TimeUnit.SECONDS, new SynchronousQueue<>(),
+          task -> {
+            Thread thread = new Thread(task, "bazel-clone-worker-old-inputs");
+            thread.setDaemon(true);
+            return thread;
+          });
   // These are reviewed fixture bytes, not digests supplied by a BUILD file or worker manifest.
   // A separate Sass 1.19 adapter needs its own independently pinned complete closure.
   private static final ImmutableMap<String, String> TRUSTED_SASS_FIXTURE_SHA256 =
@@ -70,6 +95,26 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
           .put("sass_tool/node_modules/immutable/package.json", "662ad133db0b86e4a4f780f01dcd04d850e6ca54780f96b37b518316fc682abf")
           .put("sass_tool/node_modules/immutable/dist/immutable.js", "357518ba2cab55c9990e60550dadddb8c39108bfe44ace61809af254a34d5d54")
           .buildOrThrow();
+  private static final Set<String> INLINE_MANY_VALUE_FLAGS = Set.of(
+      "--cpus", "--jsx", "--jsx-import-source", "--jsx-pragma", "--jsx-pragma-frag",
+      "--target", "--helpers-module", "--module", "--source-root", "--source-root-dir");
+  private static final int MAX_CACHED_SPARSE_ACTIONS = 4;
+  private static final int MAX_CACHED_SPARSE_KEY_PATHS = 512;
+  private static final int MAX_CACHED_SPARSE_KEY_BYTES = 128 * 1024;
+  private static final int MAX_SPARSE_READ_PATHS = 32768;
+  private static final int MAX_SPARSE_READ_BYTES = 1024 * 1024;
+  private static final long MAX_CACHED_SPARSE_TOTAL_BYTES = 3L * MAX_SPARSE_READ_BYTES;
+  private static final Map<SparseAction, CachedSparseReads> sparseReadCache =
+      new LinkedHashMap<>(MAX_CACHED_SPARSE_ACTIONS, 0.75f, true);
+  private static long sparseReadCacheBytes;
+
+  // WorkerKey equality tracks tool source locations, not the exact verified tool bytes.
+  private record SparseAction(
+      WorkerKey worker, HashCode workerFilesHash,
+      Map<PathFragment, ToolBootstrapSnapshot.Tool> tools,
+      Map<PathFragment, Integer> modes, List<String> arguments) {}
+
+  private record CachedSparseReads(Set<PathFragment> paths, int bytes) {}
 
   private final Path workerBase;
   private final Path workerRoot;
@@ -77,29 +122,51 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
   private final ClonePrivateToolProofStore.Receipt receipt;
   private final Path pidFile;
   private final Path policy;
+  private final Object oldInputDisposalLock = new Object();
 
   @Nullable private DarwinCloneWorkerQuiescence.Identity child;
   @Nullable private Subprocess wrapper;
   @Nullable private WorkResponse pendingResponse;
+  @Nullable private SandboxOutputs previousDirectOutputs;
   // Diagnostic only after recovery fails: never retry outside the host output lock.
   @Nullable private DarwinCloneWorkerInlineOutputs.PairPublication unresolvedPair;
   @Nullable private SandboxOutputs preparedOutputs;
   @Nullable private DarwinCloneWorkerIncrementalInputs.Manifest manifest;
+  @Nullable private Future<?> oldInputDisposal;
+  private boolean oldInputDisposalFinished;
+  private boolean oldInputDisposalSucceeded;
+  private boolean deleteBaseAfterOldInputDisposal;
   @Nullable private PathFragment scriptName;
+  @Nullable private DarwinCloneWorkerMappedInputs.SplitInputs preparedSplit;
+  @Nullable private Set<PathFragment> stagedSubset;
+  private int activeSparseInputCount;
+  @Nullable private Set<PathFragment> pendingReadHints;
+  private Set<PathFragment> successfulReadHints = Set.of();
+  @Nullable private List<String> successfulReadHintArguments;
+  private boolean sparseTypecheck;
+  private int pendingRequestId;
   private Set<String> mappedInputs = Set.of();
   private Set<String> regularInputs = Set.of();
+  private Set<String> regularFiles = Set.of();
   private Set<String> virtualFlagFiles = Set.of();
   private Map<PathFragment, Path> flagSources = Map.of();
   private Map<PathFragment, byte[]> flagDigests = Map.of();
+  private Map<PathFragment, byte[]> flagContents = Map.of();
   private boolean prepared;
   private boolean nativeSwc;
+  private boolean nativeInlineMany;
+  private boolean directOutputs;
+  private boolean sassMany;
   private boolean sassPair;
   private boolean swcPair;
   private boolean launched;
   private boolean requestSent;
+  private boolean activeSparseSubset;
+  private boolean forceFullSparseStage;
   private boolean handoffUncertain;
   private boolean quarantine;
   private boolean destroyed;
+  private volatile boolean teardownComplete;
   private boolean ownsPrivateTree;
 
   DarwinCloneSingleplexWorker(
@@ -146,17 +213,44 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     if (destroyed || quarantine || prepared || pendingResponse != null) {
       throw new IOException("Clone-private worker is busy or has been invalidated");
     }
-    validate(split, outputs, clientEnv);
+    try {
+      awaitOldInputDisposal();
+    } catch (IOException | InterruptedException e) {
+      quarantine = true;
+      destroy();
+      throw e;
+    }
+    try (var ignored = Profiler.instance().profile("clone-private worker validation")) {
+      validate(split, outputs, clientEnv);
+    }
     try {
       if (!launched) {
         createPrivateTree();
-        DarwinCloneWorkerTools.stageBeforeLaunch(
-            true, workerBase, workerRoot, workerKey.getExecRoot(),
-            workerKey.getClonePrivateTools(), receipt.proof(), receipt.selectionKey());
-        DarwinCloneWorkerIncrementalInputs.PreparedStage stage =
-            DarwinCloneWorkerIncrementalInputs.stageFullWithTrustedDigests(
-                true, workerBase, workerRoot, workerKey.getExecRoot(), split.regular().inputs(),
-                split.regular().copyDigestsForStager(), split.regular().workspaceSources());
+        try (var ignored = Profiler.instance().profile("clone-private initial tool stage")) {
+          DarwinCloneWorkerTools.stageBeforeLaunch(
+              true, workerBase, workerRoot, workerKey.getExecRoot(),
+              workerKey.getClonePrivateTools(), receipt.proof(), receipt.selectionKey());
+        }
+        DarwinCloneWorkerIncrementalInputs.PreparedStage stage;
+        try (var ignored = Profiler.instance().profile("clone-private initial input stage")) {
+          Set<PathFragment> subset =
+              sparseTypecheck ? predictedSparseSubsetForRequest(split) : null;
+          try (var decision = Profiler.instance().profile(
+              subset != null ? "clone-private initial sparse stage"
+                  : "clone-private initial full stage")) {
+            stage = subset != null
+                ? DarwinCloneWorkerIncrementalInputs.stageSubsetWithTrustedDigests(
+                    true, workerBase, workerRoot, workerKey.getExecRoot(), split.regular().inputs(),
+                    split.regular().copyDigestsForStager(), split.regular().workspaceSources(), subset)
+                : DarwinCloneWorkerIncrementalInputs.stageFullWithTrustedDigests(
+                    true, workerBase, workerRoot, workerKey.getExecRoot(), split.regular().inputs(),
+                    split.regular().copyDigestsForStager(), split.regular().workspaceSources());
+          }
+          activeSparseSubset = subset != null;
+          stagedSubset = subset;
+          activeSparseInputCount = subset == null ? 0 : subset.size();
+        }
+        forceFullSparseStage = false;
         publishAndDispose(null, stage);
         Path executable = executable();
         DarwinCloneWorkerSandboxPolicy.writeReadOnlyInputs(
@@ -173,34 +267,93 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         if (manifest == null || child == null || wrapper == null || !wrapper.isAlive()) {
           throw new IOException("Clone-private reuse has no live verified worker or input manifest");
         }
-        DarwinCloneWorkerQuiescence.withStoppedOrKillOnFailure(
+        try (var ignored = Profiler.instance().profile("clone-private worker stopped exchange")) {
+          DarwinCloneWorkerQuiescence.withStoppedOrKillOnFailure(
             true, child,
             () -> {
               if (!wrapper.isAlive()) {
                 throw new IOException("Clone-private wrapper exited before input exchange");
               }
               try {
-                manifest = DarwinCloneWorkerIncrementalInputs.updateStoppedInputsWithTrustedDigests(
-                    true, workerBase, workerRoot, workerKey.getExecRoot(), manifest,
-                    split.regular().inputs(), split.regular().copyDigestsForStager(),
-                    split.regular().workspaceSources());
+                if (previousDirectOutputs == null) {
+                  DarwinCloneWorkerOutputs.clearOut(workerRoot);
+                } else {
+                  DarwinCloneWorkerOutputs.clearPublishedOut(workerRoot, previousDirectOutputs);
+                  previousDirectOutputs = null;
+                }
+                Set<PathFragment> subset =
+                    sparseTypecheck ? predictedSparseSubsetForRequest(split) : null;
+                if (subset != null) {
+                  if (activeSparseSubset) {
+                    if (shouldReplaceSparseStage(activeSparseInputCount, subset.size())) {
+                      // A large shrink is cheaper to stage and swap than to unlink thousands of
+                      // stale leaves and prune their directories in the stopped worker's tree.
+                      try (var timing = Profiler.instance().profile(
+                          "clone-private sparse replacement stage")) {
+                        DarwinCloneWorkerIncrementalInputs.PreparedStage stage =
+                            DarwinCloneWorkerIncrementalInputs.stageSubsetWithTrustedDigests(
+                                true, workerBase, workerRoot, workerKey.getExecRoot(),
+                                split.regular().inputs(), split.regular().copyDigestsForStager(),
+                                split.regular().workspaceSources(), subset);
+                        publishAndDispose(manifest, stage, /* deferDisposal= */ true);
+                      }
+                    } else {
+                      try (var timing = Profiler.instance().profile(
+                          "clone-private sparse incremental update")) {
+                        manifest = DarwinCloneWorkerIncrementalInputs.updateStoppedSubsetWithTrustedDigests(
+                            true, workerBase, workerRoot, workerKey.getExecRoot(), manifest,
+                            split.regular().inputs(), split.regular().copyDigestsForStager(),
+                            split.regular().workspaceSources(), subset);
+                      }
+                    }
+                  } else {
+                    DarwinCloneWorkerIncrementalInputs.PreparedStage stage;
+                    try (var timing = Profiler.instance().profile("clone-private sparse first stage")) {
+                      stage = DarwinCloneWorkerIncrementalInputs.stageSubsetWithTrustedDigests(
+                          true, workerBase, workerRoot, workerKey.getExecRoot(),
+                          split.regular().inputs(), split.regular().copyDigestsForStager(),
+                          split.regular().workspaceSources(), subset);
+                    }
+                    publishAndDispose(manifest, stage);
+                    activeSparseSubset = true;
+                  }
+                  stagedSubset = subset;
+                  activeSparseInputCount = subset.size();
+                } else {
+                  try (var timing = Profiler.instance().profile("clone-private full reuse stage")) {
+                    manifest = DarwinCloneWorkerIncrementalInputs.updateStoppedInputsWithTrustedDigestsAndLinks(
+                        true, workerBase, workerRoot, workerKey.getExecRoot(), manifest,
+                        split.regular().inputs(), split.regular().copyDigestsForStager(),
+                        split.regular().workspaceSources());
+                  }
+                  activeSparseSubset = false;
+                  stagedSubset = null;
+                  activeSparseInputCount = 0;
+                }
+                forceFullSparseStage = false;
               } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while exchanging stopped-worker inputs", e);
               }
               return null;
             });
+        }
       }
       preparedOutputs = outputs;
+      preparedSplit = split;
       Set<String> allowed = new HashSet<>();
-      split.regular().inputs().getFiles().keySet().forEach(p -> allowed.add(p.getPathString()));
+      regularFiles = internalPaths(split.regular().inputs().getFiles().keySet());
+      allowed.addAll(wirePaths(split.regular().inputs().getFiles().keySet()));
+      allowed.addAll(wirePaths(split.regular().inputs().getSymlinks().keySet()));
       regularInputs = Set.copyOf(allowed);
-      workerKey.getClonePrivateTools().tools().keySet().forEach(p -> allowed.add(p.getPathString()));
+      allowed.addAll(wirePaths(workerKey.getClonePrivateTools().tools().keySet()));
       mappedInputs = Set.copyOf(allowed);
-      Set<String> flags = new HashSet<>();
-      split.requestFlagFiles().getFiles().keySet().forEach(p -> flags.add(p.getPathString()));
-      virtualFlagFiles = Set.copyOf(flags);
+      virtualFlagFiles = wirePaths(split.requestFlagFiles().getFiles().keySet());
+      if (!split.hasCapturedFlagContents()) {
+        throw new IOException("Clone-private request flags must be captured without host writes");
+      }
       flagSources = Map.copyOf(split.requestFlagFiles().getFiles());
+      flagContents = split.capturedFlagContents();
       Map<PathFragment, byte[]> expectedFlags = new HashMap<>();
       for (Map.Entry<VirtualActionInput, byte[]> entry :
           split.requestFlagFiles().getVirtualInputDigests().entrySet()) {
@@ -229,19 +382,380 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     }
   }
 
+  synchronized void enableSparseTypecheckForAction() throws IOException {
+    ImmutableList<String> args = workerKey.getArgs();
+    if (destroyed || quarantine || prepared || requestSent || pendingResponse != null
+        || sparseTypecheck || sassPair || sassMany || swcPair || directOutputs
+        || nativeSwcStartup(args)
+        || nativeInlineManyStartup(args) || args.size() != 9
+        || !safeMappedRequestPath(args.get(2))
+        || !args.get(2).endsWith("_clone_worker.js")
+        || !args.get(5).startsWith("--manifest=")
+        || !safeMappedRequestPath(args.get(5).substring("--manifest=".length()))) {
+      throw new IOException("Sparse typecheck requires a direct Node clone adapter and manifest");
+    }
+    sparseTypecheck = true;
+  }
+
+  synchronized void forceFullStageForNextSparseTypecheckRequest() throws IOException {
+    if (destroyed || quarantine || !sparseTypecheck || prepared || requestSent
+        || pendingResponse != null) {
+      throw new IOException("No pending sparse typecheck request to fully stage");
+    }
+    forceFullSparseStage = true;
+  }
+
+  static boolean shouldReplaceSparseStage(int currentSize, int nextSize) {
+    return nextSize > 0 && currentSize - nextSize >= 4096 && nextSize * 4 <= currentSize;
+  }
+
+  @Nullable
+  synchronized Set<PathFragment> predictedSparseSubsetForRequest(
+      DarwinCloneWorkerMappedInputs.SplitInputs split) throws IOException {
+    if (destroyed || quarantine || !sparseTypecheck || prepared || split == null) {
+      throw new IOException("No pending sparse typecheck request to predict");
+    }
+    if (forceFullSparseStage) {
+      return null;
+    }
+    Set<PathFragment> files = split.regular().inputs().getFiles().keySet();
+    List<String> args = split.expandedArguments();
+    return selectSparseSubsetForAction(files, args);
+  }
+
+  @Nullable
+  Set<PathFragment> selectSparseSubsetForAction(Set<PathFragment> files, List<String> args) {
+    String manifestArgument = workerKey.getArgs().get(5);
+    if (launched && args.equals(successfulReadHintArguments)) {
+      return selectSparseInputs(files, args, manifestArgument, successfulReadHints);
+    }
+    Set<PathFragment> cached = cachedSparseReads(args);
+    return cached != null
+        ? selectSparseInputs(files, args, manifestArgument, cached)
+        : selectInitialSparseInputs(files, args, manifestArgument);
+  }
+
+  @Nullable
+  private SparseAction sparseAction(List<String> args) {
+    ToolBootstrapSnapshot snapshot = workerKey.getClonePrivateTools();
+    if (snapshot == null || snapshot.tools().size() > MAX_CACHED_SPARSE_KEY_PATHS
+        || workerKey.getWorkerFilesWithDigests().size() > MAX_CACHED_SPARSE_KEY_PATHS
+        || args.size() > MAX_CACHED_SPARSE_KEY_PATHS) {
+      return null;
+    }
+    long bytes = 0;
+    for (String arg : args) {
+      bytes += arg.getBytes(StandardCharsets.UTF_8).length;
+    }
+    for (String arg : workerKey.getArgs()) {
+      bytes += arg.getBytes(StandardCharsets.UTF_8).length;
+    }
+    for (var env : workerKey.getEnv().entrySet()) {
+      bytes += env.getKey().getBytes(StandardCharsets.UTF_8).length
+          + env.getValue().getBytes(StandardCharsets.UTF_8).length;
+    }
+    for (var tool : snapshot.tools().entrySet()) {
+      bytes += tool.getKey().getPathString().getBytes(StandardCharsets.UTF_8).length + 96;
+      if (tool.getValue().source() != null) {
+        bytes += tool.getValue().source().getPathString().getBytes(StandardCharsets.UTF_8).length;
+      }
+      if (tool.getValue().link() != null) {
+        bytes += tool.getValue().link().getPathString().getBytes(StandardCharsets.UTF_8).length;
+      }
+    }
+    for (var file : workerKey.getWorkerFilesWithDigests().entrySet()) {
+      bytes += file.getKey().getPathString().getBytes(StandardCharsets.UTF_8).length
+          + file.getValue().length;
+    }
+    bytes += workerKey.getExecRoot().getPathString().getBytes(StandardCharsets.UTF_8).length
+        + workerKey.getClonePrivateTarget().toString().getBytes(StandardCharsets.UTF_8).length
+        + workerKey.getClonePrivateCohort().getBytes(StandardCharsets.UTF_8).length
+        + workerKey.getMnemonic().getBytes(StandardCharsets.UTF_8).length;
+    if (bytes > MAX_CACHED_SPARSE_KEY_BYTES) {
+      return null;
+    }
+    return new SparseAction(workerKey, workerKey.getWorkerFilesCombinedHash(),
+        snapshot.tools(), snapshot.fileModes(), List.copyOf(args));
+  }
+
+  @Nullable
+  private Set<PathFragment> cachedSparseReads(List<String> args) {
+    SparseAction action = sparseAction(args);
+    if (action == null) {
+      return null;
+    }
+    synchronized (sparseReadCache) {
+      CachedSparseReads cached = sparseReadCache.get(action);
+      return cached == null ? null : cached.paths();
+    }
+  }
+
+  void rememberValidatedSparseReads(
+      List<String> args, WorkResponse response, Set<String> declaredFiles) throws IOException {
+    Set<PathFragment> validated = validatedSparseReadHints(response, declaredFiles);
+    successfulReadHints = retainSuccessfulSparseReads(null, validated);
+    successfulReadHintArguments = List.copyOf(args);
+    rememberSparseReads(args, validated);
+  }
+
+  private void rememberSparseReads(List<String> args, @Nullable Set<PathFragment> reads) {
+    SparseAction action = sparseAction(args);
+    if (action == null) {
+      return;
+    }
+    synchronized (sparseReadCache) {
+      if (reads == null || reads.isEmpty() || reads.size() > MAX_SPARSE_READ_PATHS) {
+        return;
+      }
+      long bytes = 0;
+      for (PathFragment read : reads) {
+        bytes += read.getPathString().getBytes(StandardCharsets.UTF_8).length;
+      }
+      if (bytes > MAX_SPARSE_READ_BYTES) {
+        return;
+      }
+      CachedSparseReads previous = sparseReadCache.remove(action);
+      if (previous != null) {
+        sparseReadCacheBytes -= previous.bytes();
+      }
+      sparseReadCache.put(action, new CachedSparseReads(Set.copyOf(reads), (int) bytes));
+      sparseReadCacheBytes += bytes;
+      while (sparseReadCache.size() > MAX_CACHED_SPARSE_ACTIONS
+          || sparseReadCacheBytes > MAX_CACHED_SPARSE_TOTAL_BYTES) {
+        var eldest = sparseReadCache.entrySet().iterator();
+        sparseReadCacheBytes -= eldest.next().getValue().bytes();
+        eldest.remove();
+      }
+    }
+  }
+
+  private static Set<String> internalPaths(Set<PathFragment> paths) {
+    Set<String> names = new HashSet<>();
+    paths.forEach(path -> names.add(path.getPathString()));
+    return Set.copyOf(names);
+  }
+
+  static Set<String> wirePaths(Set<PathFragment> paths) {
+    Set<String> names = new HashSet<>();
+    paths.forEach(path -> names.add(StringEncoding.internalToUnicode(path.getPathString())));
+    return Set.copyOf(names);
+  }
+
+  @Nullable
+  synchronized Set<PathFragment> stagedSubsetForRequest() {
+    return prepared && stagedSubset != null ? stagedSubset : null;
+  }
+
+  @Nullable
+  static Set<PathFragment> selectSparseInputs(
+      Set<PathFragment> files, List<String> args, String manifestArgument,
+      Set<PathFragment> hints) {
+    if (hints.isEmpty()) {
+      return null;
+    }
+    PathFragment manifestPath = PathFragment.create(
+        manifestArgument.substring("--manifest=".length()));
+    if (!files.contains(manifestPath)) {
+      return null;
+    }
+    Set<PathFragment> selected = new HashSet<>();
+    for (PathFragment hint : hints) {
+      if (files.contains(hint)) {
+        selected.add(hint);
+      }
+    }
+    selected.add(manifestPath);
+    for (int i = 0; i < args.size(); i++) {
+      String arg = args.get(i);
+      String project = null;
+      if (arg.equals("--project") && i + 1 < args.size()) {
+        project = args.get(++i);
+      } else if (arg.startsWith("--project=")) {
+        project = arg.substring("--project=".length());
+      }
+      if (project != null && safeMappedRequestPath(project)) {
+        PathFragment path = PathFragment.create(project);
+        if (files.contains(path)) {
+          selected.add(path);
+        }
+      }
+    }
+    return Set.copyOf(selected);
+  }
+
+  @Nullable
+  static Set<PathFragment> selectInitialSparseInputs(
+      Set<PathFragment> files, List<String> args, String manifestArgument) {
+    Set<PathFragment> selected = new HashSet<>();
+    for (PathFragment file : files) {
+      String name = file.getPathString();
+      if (name.endsWith(".ts") || name.endsWith(".tsx") || name.endsWith(".mts")
+          || name.endsWith(".cts") || name.endsWith(".json")) {
+        selected.add(file);
+      }
+    }
+    // The same manifest/project checks used for later sparse stages apply on first launch.
+    Set<PathFragment> withRequired = selectSparseInputs(files, args, manifestArgument, selected);
+    return withRequired;
+  }
+
+  static Set<PathFragment> retainSuccessfulSparseReads(
+      @Nullable Set<PathFragment> staged, @Nullable Set<PathFragment> readHints) {
+    if (readHints != null && !readHints.isEmpty()) {
+      return Set.copyOf(readHints);
+    }
+    return staged == null ? Set.of() : Set.copyOf(staged);
+  }
+
+  synchronized void retryFullStageAfterSparseMiss(
+      int requestId, DarwinCloneWorkerMappedInputs.SplitInputs split, SandboxOutputs outputs)
+      throws IOException, InterruptedException {
+    try {
+      awaitOldInputDisposal();
+      if (destroyed || quarantine || !prepared || !sparseTypecheck || stagedSubset == null
+          || !requestSent || pendingResponse == null || pendingRequestId != requestId
+          || !validSparseMiss(true, true, requestId, pendingResponse) || split != preparedSplit
+          || !outputs.equals(preparedOutputs) || manifest == null || child == null
+          || wrapper == null || !wrapper.isAlive()) {
+        throw new IOException("No matching sparse miss to retry with full inputs");
+      }
+      DarwinCloneWorkerQuiescence.withStoppedOrKillOnFailure(
+          true, child,
+          () -> {
+            if (!wrapper.isAlive()) {
+              throw new IOException("Clone-private wrapper exited before full-stage retry");
+            }
+            try {
+              DarwinCloneWorkerIncrementalInputs.PreparedStage stage =
+                  DarwinCloneWorkerIncrementalInputs.stageFullWithTrustedDigests(
+                      true, workerBase, workerRoot, workerKey.getExecRoot(),
+                      split.regular().inputs(), split.regular().copyDigestsForStager(),
+                      split.regular().workspaceSources());
+              publishAndDispose(manifest, stage);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new IOException("Interrupted staging full retry inputs", e);
+            }
+            return null;
+          });
+      stagedSubset = null;
+      activeSparseSubset = false;
+      activeSparseInputCount = 0;
+      pendingResponse = null;
+      pendingReadHints = null;
+      requestSent = false;
+    } catch (IOException | InterruptedException | RuntimeException | Error e) {
+      quarantine = true;
+      destroy();
+      throw e;
+    }
+  }
+
   private void publishAndDispose(
       @Nullable DarwinCloneWorkerIncrementalInputs.Manifest old,
       DarwinCloneWorkerIncrementalInputs.PreparedStage stage) throws IOException {
+    publishAndDispose(old, stage, /* deferDisposal= */ false);
+  }
+
+  private void publishAndDispose(
+      @Nullable DarwinCloneWorkerIncrementalInputs.Manifest old,
+      DarwinCloneWorkerIncrementalInputs.PreparedStage stage, boolean deferDisposal)
+      throws IOException {
     try {
-      DarwinCloneWorkerIncrementalInputs.publishPrepared(
-          true, workerBase, workerRoot, old, stage);
-      DarwinCloneWorkerInputSwap.disposeOldInputs(workerBase, stage.stagedInputs());
+      try (var ignored = Profiler.instance().profile("clone-private input swap")) {
+        DarwinCloneWorkerIncrementalInputs.publishPrepared(
+            true, workerBase, workerRoot, old, stage);
+      }
+      if (deferDisposal) {
+        // The old sibling is outside the worker's readable tree. Cleanup failure invalidates
+        // future reuse, not the response computed from the already authenticated active tree.
+        synchronized (oldInputDisposalLock) {
+          oldInputDisposalFinished = false;
+          oldInputDisposalSucceeded = false;
+          deleteBaseAfterOldInputDisposal = false;
+        }
+        FutureTask<Void> disposal = new FutureTask<>(() -> {
+          try {
+            DarwinCloneWorkerInputSwap.disposeOldInputs(workerBase, stage.stagedInputs());
+            finishOldInputDisposal();
+          } catch (IOException | RuntimeException | Error failure) {
+            recordOldInputDisposalFailure(failure);
+            throw failure;
+          }
+          return null;
+        });
+        try {
+          OLD_INPUT_DISPOSER.execute(disposal);
+          oldInputDisposal = disposal;
+        } catch (RejectedExecutionException busy) {
+          // The executor has no queue; preserve the original fail-closed synchronous path.
+          disposal.run();
+          oldInputDisposal = disposal;
+          awaitOldInputDisposal();
+        }
+      } else {
+        try (var ignored = Profiler.instance().profile("clone-private old input disposal")) {
+          DarwinCloneWorkerInputSwap.disposeOldInputs(workerBase, stage.stagedInputs());
+        }
+      }
       manifest = stage.manifest();
-    } catch (IOException failure) {
+    } catch (IOException | InterruptedException failure) {
       // An exchange may already have happened. Never resume or reuse after uncertain disposal.
       quarantine = true;
-      throw failure;
+      if (failure instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+        throw new IOException("Interrupted disposing old clone-private worker inputs", failure);
+      }
+      throw (IOException) failure;
     }
+  }
+
+  private void awaitOldInputDisposal() throws IOException, InterruptedException {
+    Future<?> pending = oldInputDisposal;
+    if (pending == null) {
+      return;
+    }
+    try {
+      pending.get();
+      oldInputDisposal = null;
+    } catch (ExecutionException e) {
+      throw new IOException("Old clone-private worker inputs could not be disposed", e);
+    }
+  }
+
+  private void finishOldInputDisposal() throws IOException {
+    boolean deleteBase;
+    synchronized (oldInputDisposalLock) {
+      oldInputDisposalFinished = true;
+      oldInputDisposalSucceeded = true;
+      deleteBase = deleteBaseAfterOldInputDisposal;
+    }
+    if (deleteBase) {
+      deletePrivateTree();
+    }
+  }
+
+  private void recordOldInputDisposalFailure(Throwable failure) {
+    synchronized (oldInputDisposalLock) {
+      oldInputDisposalFinished = true;
+      oldInputDisposalSucceeded = false;
+    }
+    status.maybeUpdateStatus(Status.PENDING_KILL_DUE_TO_IO_EXCEPTION);
+    if (teardownComplete) {
+      status.setKilled();
+    }
+    logger.atWarning().withCause(failure).log("Quarantining failed old-input disposal");
+  }
+
+  private void deletePrivateTree() throws IOException {
+    if (!workerBase.exists(Symlinks.NOFOLLOW)) {
+      return;
+    }
+    if (!physicalDirectory(workerBase)
+        || (workerRoot.exists(Symlinks.NOFOLLOW) && !physicalDirectory(workerRoot))) {
+      throw new IOException("Clone-private worker tree changed during teardown");
+    }
+    workerBase.deleteTree();
   }
 
   private void validate(
@@ -266,12 +780,32 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         || split.tools().getFiles().size() + split.tools().getSymlinks().size()
             != workerKey.getClonePrivateTools().tools().size()
         || !split.requestFlagFiles().getSymlinks().isEmpty()
-        || outputs.files().size() != (sassPair || swcPair ? 2 : 1)
-        || !outputs.dirs().isEmpty()) {
+        || (nativeInlineManyStartup(workerKey.getArgs()) || sassMany || directOutputs
+            ? (outputs.files().isEmpty() && !(directOutputs && outputs.dirs().size() == 1))
+                || outputs.files().size() > 256
+            : outputs.files().size() != (sassPair || swcPair ? 2 : 1))
+        || (!directOutputs && !outputs.dirs().isEmpty())) {
       // Cgroup containment has not been proven for the wrapper's sandbox-exec child.
       throw new IOException("Unsupported clone-private worker split, environment or output");
     }
-    if (sassPair ? !(sassPairStartup(workerKey, outputs)
+    if (sparseTypecheck
+        && (sassPair || sassMany || swcPair || directOutputs
+            || nativeSwcStartup(workerKey.getArgs())
+            || nativeInlineManyStartup(workerKey.getArgs())
+            || outputs.files().size() != 1
+            || !outputs.files().keySet().iterator().next().getPathString().endsWith(".typecheck.ok")
+            || !workerKey.getArgs().get(2).endsWith("_clone_worker.js"))) {
+      throw new IOException("Sparse typecheck requires one direct Node typecheck output");
+    }
+    if (directOutputs && !directOutputsStartup(workerKey, outputs)) {
+      throw new IOException("Clone-private direct-output worker has unsupported startup or outputs");
+    }
+    if (sassMany ? !sassManyStartup(workerKey, outputs)
+        : nativeInlineManyStartup(workerKey.getArgs())
+        ? outputs.files().entrySet().stream().anyMatch(output ->
+            !safeMappedRequestPath(output.getKey().getPathString())
+                || !output.getKey().equals(output.getValue()))
+        : sassPair ? !(sassPairStartup(workerKey, outputs)
             || sassProjectPairStartup(workerKey, outputs))
         : swcPair ? !(swcPairStartup(workerKey, outputs)
             || swcAddonPairStartup(workerKey, outputs))
@@ -280,6 +814,16 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
                     || !output.getKey().equals(output.getValue()))) {
       throw new IOException("Clone-private worker requires verified direct inline outputs");
     }
+    Set<String> inputPaths = new HashSet<>();
+    split.regular().inputs().getFiles().keySet()
+        .forEach(path -> inputPaths.add(path.getPathString()));
+    split.regular().inputs().getSymlinks().keySet()
+        .forEach(path -> inputPaths.add(path.getPathString()));
+    split.requestFlagFiles().getFiles().keySet()
+        .forEach(path -> inputPaths.add(path.getPathString()));
+    if (!safePrivateOutputPaths(inputPaths, outputs, /* allowTree= */ directOutputs)) {
+      throw new IOException("Clone-private outputs alias declared inputs or each other");
+    }
     if (!".".equals(workerKey.getEnv().get("BAZEL_BINDIR"))
         || workerKey.getEnv().get("TMPDIR") == null
         || !workerKey.getEnv().keySet().equals(Set.of("BAZEL_BINDIR", "TMPDIR"))) {
@@ -287,14 +831,15 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     }
     ImmutableList<String> args = workerKey.getArgs();
     boolean nativeStartup = nativeSwcStartup(args);
-    if (!nativeStartup) {
+    boolean inlineManyStartup = nativeInlineManyStartup(args);
+    if (!nativeStartup && !inlineManyStartup) {
       if (args.size() != 9 || !args.get(1).equals("--preserve-symlinks-main")
           || !args.get(3).equals("--imports")
           || (!args.get(4).equals("--cohort=" + workerKey.getClonePrivateTarget())
               && !args.get(4).equals(
                   "--cohort=" + workerKey.getClonePrivateTarget().getUnambiguousCanonicalForm()))
           || !args.get(5).startsWith("--manifest=")
-          || !args.get(6).equals("--inline-output")
+          || !args.get(6).equals(directOutputs ? "--direct-outputs" : "--inline-output")
           || !args.get(7).equals("--private-input-root=../../inputs")
           || !args.get(8).equals("--persistent_worker")) {
         throw new IOException("Unsupported clone-private Node adapter startup arguments");
@@ -321,12 +866,67 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       throw new IOException("Unsafe clone-private process wrapper");
     }
     String executableName = executablePath().getBaseName();
-    if (nativeStartup ? !nativeSwcExecutableName(executableName) : !executableName.equals("node")) {
+    if (nativeStartup ? !nativeSwcExecutableName(executableName)
+        : inlineManyStartup ? !inlineManyExecutableName(executableName)
+        : !executableName.equals("node")) {
       throw new IOException(nativeStartup
           ? "Clone-private native adapter requires the declared SWC executable"
-          : "Clone-private adapter requires the declared Node executable");
+          : inlineManyStartup
+              ? "Clone-private inline multi-file adapter requires the declared transpiler"
+              : "Clone-private adapter requires the declared Node executable");
     }
     nativeSwc = nativeStartup;
+    nativeInlineMany = inlineManyStartup;
+  }
+
+  static boolean nativeInlineManyStartup(ImmutableList<String> args) {
+    if (args == null || args.size() != 2 || !"--persistent_worker".equals(args.get(1))) {
+      return false;
+    }
+    PathFragment executable = PathFragment.create(args.get(0));
+    return safeRelative(executable) && args.get(0).equals(executable.getPathString())
+        && inlineManyExecutableName(executable.getBaseName());
+  }
+
+  static boolean directOutputsStartup(WorkerKey key, SandboxOutputs outputs) {
+    if (key == null || !key.isClonePrivate() || key.getClonePrivateTools() == null
+        || outputs == null || (outputs.files().isEmpty() && outputs.dirs().size() != 1)
+        || outputs.files().size() > 256 || outputs.dirs().size() > 1
+        || (!outputs.files().isEmpty() && !outputs.dirs().isEmpty())
+        || !safePrivateOutputPaths(Set.of(), outputs, /* allowTree= */ true)) {
+      return false;
+    }
+    ImmutableList<String> args = key.getArgs();
+    boolean nativeEsbuild = nativeEsbuildStartup(args);
+    if (!nativeEsbuild && (args.size() != 9 || !args.get(0).endsWith("/node")
+        || !args.get(1).equals("--preserve-symlinks-main")
+        || !args.get(3).equals("--imports")
+        || !args.get(6).equals("--direct-outputs")
+        || !args.get(7).equals("--private-input-root=../../inputs")
+        || !args.get(8).equals("--persistent_worker")
+        || !safeMappedRequestPath(args.get(0)) || !safeMappedRequestPath(args.get(2)))) {
+      return false;
+    }
+    ToolBootstrapSnapshot tools = key.getClonePrivateTools();
+    PathFragment node = PathFragment.create(args.get(0));
+    return directRegularTool(tools, node, true)
+        && (nativeEsbuild || directRegularTool(tools, PathFragment.create(args.get(2)), false))
+        && outputs.files().entrySet().stream().allMatch(entry ->
+            entry.getKey().equals(entry.getValue())
+                && safeMappedRequestPath(entry.getKey().getPathString()))
+        && outputs.dirs().entrySet().stream().allMatch(entry ->
+            entry.getKey().equals(entry.getValue())
+                && safeMappedRequestPath(entry.getKey().getPathString()));
+  }
+
+  private static boolean inlineManyExecutableName(String name) {
+    return name.equals("transpiler_bin") || name.equals("transpiler")
+        || name.equals("esbuild_worker_bin");
+  }
+
+  static boolean nativeEsbuildStartup(ImmutableList<String> args) {
+    return nativeInlineManyStartup(args)
+        && PathFragment.create(args.get(0)).getBaseName().equals("esbuild_worker_bin");
   }
 
   static boolean nativeSwcStartup(ImmutableList<String> args) {
@@ -416,6 +1016,8 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         executable().getPathString());
     if (nativeSwc) {
       command.add("--clone-private-inline", "--persistent_worker");
+    } else if (nativeInlineMany) {
+      command.add("--private-input-root=../../inputs", "--persistent_worker");
     } else {
       Path privateScript = workerRoot.getChild("tools").getRelative(scriptName);
       Path resolvedScript = privateScript.resolveSymbolicLinks();
@@ -426,14 +1028,15 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       command.add("--preserve-symlinks-main", privateScript.getPathString(),
           "--persistent_worker", "--imports",
           workerKey.getArgs().get(4), workerKey.getArgs().get(5),
-          "--inline-output",
+          directOutputs ? "--direct-outputs" : "--inline-output",
           "--private-input-root=" + workerRoot.getChild("inputs").getPathString());
+      if (directOutputs) {
+        command.add("--private-output-root=" + workerRoot.getChild("out").getPathString());
+      }
     }
     ImmutableList<String> args = command.build();
     SubprocessBuilder builder = createProcessBuilder(args, clientEnv);
-    builder.setEnv(ImmutableMap.of("TMPDIR", workerRoot.getChild("tmp").getPathString(),
-        "HOME", workerRoot.getChild("tmp").getPathString(), "PATH", "/usr/bin:/bin",
-        "BAZEL_BINDIR", "."));
+    builder.setEnv(privateProcessEnv(workerRoot, sparseTypecheck));
     wrapper = builder.start();
     handoffUncertain = true;
     child = DarwinCloneWorkerProcessIdentity.captureSubprocess(
@@ -442,12 +1045,45 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     return wrapper;
   }
 
+  static ImmutableMap<String, String> privateProcessEnv(Path workerRoot, boolean sparseTypecheck) {
+    ImmutableMap.Builder<String, String> privateEnv = ImmutableMap.builder();
+    privateEnv.put("TMPDIR", workerRoot.getChild("tmp").getPathString());
+    privateEnv.put("HOME", workerRoot.getChild("tmp").getPathString());
+    privateEnv.put("PATH", "/usr/bin:/bin");
+    privateEnv.put("BAZEL_BINDIR", ".");
+    if (sparseTypecheck) {
+      privateEnv.put("CLONE_PRIVATE_TYPECHECK_SEMANTIC_CACHE", "1");
+    }
+    return privateEnv.buildOrThrow();
+  }
+
   @Override
   void putRequest(WorkRequest request) throws IOException {
     synchronized (this) {
       if (!launched || destroyed || requestSent || request == null || request.getCancel()
           || !request.getSandboxDir().isEmpty()) {
         throw new IOException("Clone-private worker accepts only its first singleplex request");
+      }
+      if (sparseTypecheck) {
+        if (!request.hasClonePrivateInputNamespace()
+            || !request.getClonePrivateInputNamespace().getCollectReads()
+            || request.getClonePrivateInputNamespace().getSparseStage() != (stagedSubset != null)) {
+          throw new IOException("Sparse typecheck request has no matching read grant or stage");
+        }
+        List<String> staged = request.getClonePrivateInputNamespace().getStagedFilesList();
+        Set<String> selected = new HashSet<>();
+        if (stagedSubset != null) {
+          stagedSubset.forEach(
+              path -> selected.add(StringEncoding.internalToUnicode(path.getPathString())));
+        }
+        if (staged.size() != selected.size() || !selected.equals(new HashSet<>(staged))) {
+          throw new IOException("Sparse typecheck request differs from the physical stage");
+        }
+      } else if (request.hasClonePrivateInputNamespace()
+          && (request.getClonePrivateInputNamespace().getCollectReads()
+              || request.getClonePrivateInputNamespace().getSparseStage()
+              || request.getClonePrivateInputNamespace().getStagedFilesCount() != 0)) {
+        throw new IOException("Unmarked clone-private request cannot use sparse inputs");
       }
       for (var input : request.getInputsList()) {
         if (!mappedInputs.contains(input.getPath())
@@ -461,6 +1097,16 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
             : safeNativeSwcRequest(request.getArgumentsList(), regularInputs, preparedOutputs))) {
           throw new IOException("Unsafe clone-private native SWC request");
         }
+      } else if (nativeInlineMany) {
+        if (!(nativeEsbuildStartup(workerKey.getArgs())
+            ? safeEsbuildRequest(request.getArgumentsList(), regularInputs, preparedOutputs)
+            : safeInlineManyRequest(request.getArgumentsList(), regularInputs, preparedOutputs))) {
+          throw new IOException("Unsafe clone-private inline multi-file request");
+        }
+      } else if (sassMany) {
+        if (!safeSassManyRequest(request.getArgumentsList(), regularInputs, preparedOutputs)) {
+          throw new IOException("Unsafe clone-private Sass multi-CSS request");
+        }
       } else if (sassPair) {
         if (!(sassProjectPairStartup(workerKey, preparedOutputs)
             ? safeSassProjectPairRequest(request.getArgumentsList(), regularInputs, preparedOutputs)
@@ -472,12 +1118,8 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
           throw new IOException("Unsafe clone-private Node SWC JS/map request");
         }
       } else {
-        for (String arg : request.getArgumentsList()) {
-          // No response-file expansion, absolute path, traversal, or unverified host path can be
-          // smuggled in through request arguments. A bare mapped relative file is permitted.
-          if (!safeRequestArgument(arg, mappedInputs, preparedOutputs)) {
-            throw new IOException("Unsafe clone-private worker request argument: " + arg);
-          }
+        if (!safeRequestArguments(request.getArgumentsList(), mappedInputs, preparedOutputs)) {
+          throw new IOException("Unsafe clone-private worker request arguments");
         }
       }
       checkFlagFiles();
@@ -486,29 +1128,238 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     super.putRequest(request);
   }
 
+  static boolean safeEsbuildRequest(
+      List<String> args, Set<String> regularInputs, SandboxOutputs outputs) {
+    if (args == null || regularInputs == null || outputs == null) {
+      return false;
+    }
+    boolean treeOutput = !outputs.dirs().isEmpty();
+    int offset = treeOutput ? 1 : 0;
+    if ((args.size() != 3 + offset && args.size() != 4 + offset)
+        || args.stream().anyMatch(arg -> arg == null || arg.length() > 2048)
+        || (treeOutput ? outputs.dirs().size() != 1 || !outputs.files().isEmpty()
+            || !args.get(0).startsWith("--tree=")
+            : outputs.files().size() != args.size() - 1)
+        || !args.get(offset).startsWith("--entry=")
+        || !args.get(offset + 1).startsWith("--js=")
+        || !args.get(offset + 2).startsWith("--map=")
+        || (args.size() == 4 + offset && !args.get(offset + 3).startsWith("--metrics="))) {
+      return false;
+    }
+    String entry = args.get(offset).substring("--entry=".length());
+    String js = args.get(offset + 1).substring("--js=".length());
+    String map = args.get(offset + 2).substring("--map=".length());
+    String metrics = args.size() == 4 + offset
+        ? args.get(offset + 3).substring("--metrics=".length()) : null;
+    if (!regularInputs.contains(entry) || !safeMappedRequestPath(entry)
+        || !safeMappedRequestPath(js) || !js.endsWith(".js")
+        || !safeMappedRequestPath(map) || !map.equals(js + ".map")
+        || regularInputs.contains(js) || regularInputs.contains(map)
+        || (metrics != null && (!safeMappedRequestPath(metrics)
+            || !metrics.equals(PathFragment.create(js).getParentDirectory()
+                .getChild("metrics.json").getPathString())
+            || regularInputs.contains(metrics)))) {
+      return false;
+    }
+    if (treeOutput) {
+      String tree = args.get(0).substring("--tree=".length());
+      if (!safeMappedRequestPath(tree)) {
+        return false;
+      }
+      PathFragment declared = PathFragment.create(tree);
+      return outputs.dirs().get(declared) != null
+          && declared.equals(outputs.dirs().get(declared))
+          && safePrivateOutputPaths(regularInputs, outputs, /* allowTree= */ true)
+          && js.startsWith(tree + "/");
+    }
+    Set<String> declared = new HashSet<>();
+    for (var output : outputs.files().entrySet()) {
+      if (!output.getKey().equals(output.getValue())) {
+        return false;
+      }
+      declared.add(output.getKey().getPathString());
+    }
+    Set<String> expected = new HashSet<>(Set.of(js, map));
+    if (metrics != null) {
+      expected.add(metrics);
+    }
+    return declared.equals(expected);
+  }
+
+  static boolean safeInlineManyRequest(
+      List<String> args, Set<String> regularInputs, SandboxOutputs outputs) {
+    if (args == null || regularInputs == null || outputs == null || outputs.files().isEmpty()
+        || !outputs.dirs().isEmpty() || !safePrivateOutputPaths(regularInputs, outputs)) {
+      return false;
+    }
+    Set<String> declared = new HashSet<>();
+    for (var output : outputs.files().entrySet()) {
+      String name = output.getKey().getPathString();
+      if (!output.getKey().equals(output.getValue()) || !safeMappedRequestPath(name)
+          || !declared.add(name)) {
+        return false;
+      }
+    }
+    boolean emitJs = false;
+    boolean emitDts = false;
+    boolean sourceMaps = false;
+    boolean declarationMaps = false;
+    int i = 0;
+    for (; i < args.size(); i++) {
+      String arg = args.get(i);
+      if (arg == null || arg.length() > 2048) {
+        return false;
+      }
+      if (!arg.startsWith("--")) {
+        break;
+      }
+      if (arg.equals("--manifest") || arg.startsWith("--manifest=")
+          || !safeRequestArgument(arg, regularInputs, outputs)) {
+        return false;
+      }
+      if (arg.equals("--emit-js")) {
+        emitJs = true;
+      } else if (arg.equals("--emit-dts")) {
+        emitDts = true;
+      } else if (arg.equals("--source-maps")) {
+        sourceMaps = true;
+      } else if (arg.equals("--declaration-maps")) {
+        declarationMaps = true;
+      }
+      if (INLINE_MANY_VALUE_FLAGS.contains(arg)) {
+        if (++i == args.size()) {
+          return false;
+        }
+        String value = args.get(i);
+        if (value == null || value.isEmpty() || value.length() > 2048
+            || value.indexOf('\0') >= 0 || value.indexOf('\n') >= 0
+            || value.indexOf('\r') >= 0
+            || (arg.equals("--source-root-dir")
+                && !value.equals(".") && !safeMappedRequestPath(value))) {
+          return false;
+        }
+      }
+    }
+    if (!emitJs && !emitDts) {
+      return false;
+    }
+    int entryWidth = 1 + (emitJs ? 1 : 0) + (emitDts ? 1 : 0);
+    int slot = 0;
+    boolean source = false;
+    Set<String> jsOutputs = new HashSet<>();
+    Set<String> dtsOutputs = new HashSet<>();
+    Set<String> emittedOutputs = new HashSet<>();
+    for (; i < args.size(); i++) {
+      String arg = args.get(i);
+      if (arg == null || arg.length() > 2048) {
+        return false;
+      }
+      if (slot == 0 ? !regularInputs.contains(arg) || !safeMappedRequestPath(arg)
+          : arg.isEmpty()
+              ? !emitDts || slot != entryWidth - 1
+              : !declared.contains(arg) || !safeMappedRequestPath(arg)) {
+        return false;
+      }
+      if (slot == 0) {
+        source = true;
+      } else if (!arg.isEmpty()) {
+        Set<String> emitted = emitJs && slot == 1 ? jsOutputs : dtsOutputs;
+        if (arg.endsWith(".map") || !emittedOutputs.add(arg)) {
+          return false;
+        }
+        emitted.add(arg);
+      }
+      slot = (slot + 1) % entryWidth;
+    }
+    if (!source || slot != 0) {
+      return false;
+    }
+    for (String output : declared) {
+      if (output.endsWith(".map")) {
+        String owner = output.substring(0, output.length() - ".map".length());
+        if (!(sourceMaps && jsOutputs.contains(owner)
+            || declarationMaps && dtsOutputs.contains(owner))) {
+          return false;
+        }
+      } else if (!emittedOutputs.contains(output)) {
+        return false;
+      }
+    }
+    return (!sourceMaps || jsOutputs.stream().allMatch(js -> declared.contains(js + ".map")))
+        && (!declarationMaps
+            || dtsOutputs.stream().allMatch(dts -> declared.contains(dts + ".map")));
+  }
+
+  static boolean safePrivateOutputPaths(Set<String> inputs, SandboxOutputs outputs) {
+    return safePrivateOutputPaths(inputs, outputs, /* allowTree= */ false);
+  }
+
+  private static boolean safePrivateOutputPaths(
+      Set<String> inputs, SandboxOutputs outputs, boolean allowTree) {
+    if (inputs == null || outputs == null || (!allowTree && !outputs.dirs().isEmpty())) {
+      return false;
+    }
+    Set<String> foldedOutputs = new HashSet<>();
+    Set<PathFragment> outputPaths = new HashSet<>(outputs.files().keySet());
+    if (allowTree) {
+      outputPaths.addAll(outputs.dirs().keySet());
+    }
+    for (PathFragment output : outputPaths) {
+      String folded = foldedPrivatePath(output.getPathString());
+      if (folded == null) {
+        return false;
+      }
+      for (String other : foldedOutputs) {
+        if (folded.equals(other) || folded.startsWith(other + "/")
+            || other.startsWith(folded + "/")) {
+          return false;
+        }
+      }
+      foldedOutputs.add(folded);
+    }
+    for (String input : inputs) {
+      String folded = foldedPrivatePath(input);
+      if (folded == null) {
+        return false;
+      }
+      for (String output : foldedOutputs) {
+        if (folded.equals(output) || folded.startsWith(output + "/")
+            || output.startsWith(folded + "/")) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  @Nullable
+  private static String foldedPrivatePath(String path) {
+    if (path == null) {
+      return null;
+    }
+    String platform = StringEncoding.internalToPlatform(path);
+    if (!path.equals(StringEncoding.platformToInternal(platform))) {
+      return null;
+    }
+    // APFS may fold both case and Unicode normalization when resolving a path.
+    return Normalizer.normalize(platform, Normalizer.Form.NFD)
+        .toUpperCase(Locale.ROOT).toLowerCase(Locale.ROOT);
+  }
+
   private void checkFlagFiles() throws IOException {
+    if (!flagSources.keySet().equals(flagContents.keySet())) {
+      throw new IOException("Incomplete captured clone-private request flags");
+    }
     for (Map.Entry<PathFragment, Path> entry : flagSources.entrySet()) {
       Path source = entry.getValue();
       byte[] expected = flagDigests.get(entry.getKey());
+      byte[] bytes = flagContents.get(entry.getKey());
       if (source == null || expected == null || expected.length != 32
-          || !source.equals(workerKey.getExecRoot().getRelative(entry.getKey()))
-          || !physicalDirectory(source.getParentDirectory())
-          || !source.equals(source.resolveSymbolicLinks())
-          || !source.isFile(Symlinks.NOFOLLOW)) {
+          || bytes == null || bytes.length > (1 << 20)
+          || !source.equals(workerKey.getExecRoot().getRelative(entry.getKey()))) {
         throw new IOException("Unsafe clone-private virtual request flag file");
       }
-      java.nio.file.Path nio = source.getPathFile().toPath();
-      Map<String, Object> before =
-          Files.readAttributes(
-              nio, "unix:dev,ino,mode,size,lastModifiedTime,ctime,nlink", LinkOption.NOFOLLOW_LINKS);
-      byte[] bytes;
-      try (InputStream stream = Files.newInputStream(nio, LinkOption.NOFOLLOW_LINKS)) {
-        bytes = stream.readNBytes((1 << 20) + 1);
-      }
-      if (bytes.length > (1 << 20)
-          || !before.equals(Files.readAttributes(
-              nio, "unix:dev,ino,mode,size,lastModifiedTime,ctime,nlink", LinkOption.NOFOLLOW_LINKS))
-          || !MessageDigest.isEqual(sha256(bytes), expected)) {
+      if (!MessageDigest.isEqual(sha256(bytes), expected)) {
         throw new IOException("Clone-private request flag bytes changed after validation");
       }
     }
@@ -669,6 +1520,106 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     return tool != null && tool.kind() == Kind.FILE && path.equals(tool.source())
         && mode != null && (mode & 0170000) == 0100000
         && (!executable || (mode & 0111) != 0);
+  }
+
+  /** An owner-scoped Sass adapter may return bounded CSS files, but no maps or directories. */
+  static boolean sassManyStartup(WorkerKey key, SandboxOutputs outputs) {
+    if (key == null || !key.isClonePrivate() || key.getClonePrivateTools() == null
+        || outputs == null || outputs.files().isEmpty() || outputs.files().size() > 256
+        || !outputs.dirs().isEmpty() || !".".equals(key.getEnv().get("BAZEL_BINDIR"))
+        || key.getEnv().get("TMPDIR") == null
+        || !key.getEnv().keySet().equals(Set.of("BAZEL_BINDIR", "TMPDIR"))) {
+      return false;
+    }
+    ImmutableList<String> args = key.getArgs();
+    if (args.size() != 9 || !args.get(1).equals("--preserve-symlinks-main")
+        || !args.get(3).equals("--imports")
+        || (!args.get(4).equals("--cohort=" + key.getClonePrivateTarget())
+            && !args.get(4).equals(
+                "--cohort=" + key.getClonePrivateTarget().getUnambiguousCanonicalForm()))
+        || !args.get(5).startsWith("--manifest=")
+        || !safeMappedRequestPath(args.get(5).substring("--manifest=".length()))
+        || !args.get(6).equals("--inline-output")
+        || !args.get(7).equals("--private-input-root=../../inputs")
+        || !args.get(8).equals("--persistent_worker")) {
+      return false;
+    }
+    String nodeName = args.get(0);
+    if (!nodeName.matches(
+        "bazel-out/[A-Za-z0-9_+.-]+-exec/bin/(?:[A-Za-z0-9_+.-]+/)*"
+            + "[A-Za-z0-9_+.-]+_sass_worker_tools/bin/node")) {
+      return false;
+    }
+    String toolRoot = nodeName.substring(0, nodeName.length() - "/bin/node".length());
+    String ownerPackage = key.getClonePrivateTarget().getPackageFragment().getPathString();
+    String ownerName = key.getClonePrivateTarget().getName();
+    String execPrefix = nodeName.substring(0, nodeName.indexOf("/bin/") + 5);
+    if (!ownerName.matches("[A-Za-z0-9_+.-]+")
+        || !toolRoot.equals(execPrefix + (ownerPackage.isEmpty() ? "" : ownerPackage + "/")
+            + ownerName + "_sass_worker_tools")
+        || !args.get(2).equals(toolRoot + "/worker.js")) {
+      return false;
+    }
+    ToolBootstrapSnapshot tools = key.getClonePrivateTools();
+    Set<String> expected = Set.of(
+        toolRoot + "/bin/node", toolRoot + "/worker.js", toolRoot + "/sass/sass.dart.js");
+    Set<String> actual = tools.tools().keySet().stream().map(PathFragment::getPathString)
+        .collect(java.util.stream.Collectors.toSet());
+    if (!expected.equals(actual) || !tools.tools().keySet().stream().allMatch(path ->
+        safeMappedRequestPath(path.getPathString())
+            && directRegularTool(tools, path, path.getPathString().equals(nodeName)))) {
+      return false;
+    }
+    String ownerPrefix = (ownerPackage.isEmpty() ? "" : ownerPackage + "/") + ownerName + "/";
+    String outputBinPrefix = null;
+    for (var output : outputs.files().entrySet()) {
+      String path = output.getKey().getPathString();
+      if (!output.getKey().equals(output.getValue()) || !safeMappedRequestPath(path)
+          || !path.matches("bazel-out/[A-Za-z0-9_+.-]+/bin/"
+              + java.util.regex.Pattern.quote(ownerPrefix) + "[A-Za-z0-9_+.-]+\\.css")) {
+        return false;
+      }
+      String binPrefix = path.substring(0, path.indexOf("/bin/") + 5);
+      if (binPrefix.substring("bazel-out/".length()).contains("-exec")
+          || (outputBinPrefix != null && !outputBinPrefix.equals(binPrefix))) {
+        return false;
+      }
+      outputBinPrefix = binPrefix;
+    }
+    return true;
+  }
+
+  static boolean safeSassManyRequest(
+      List<String> args, Set<String> regularInputs, SandboxOutputs outputs) {
+    if (args == null || regularInputs == null || outputs == null || outputs.files().isEmpty()
+        || args.size() != 2 * outputs.files().size() || !outputs.dirs().isEmpty()) {
+      return false;
+    }
+    Set<PathFragment> seenOutputs = new HashSet<>();
+    Set<String> seenSources = new HashSet<>();
+    for (int i = 0; i < args.size(); i += 2) {
+      String input = args.get(i);
+      String output = args.get(i + 1);
+      if (input == null || output == null || input.length() > 2048 || output.length() > 2048
+          || !input.startsWith("--input=") || !output.startsWith("--output=")) {
+        return false;
+      }
+      String source = input.substring("--input=".length());
+      String destination = output.substring("--output=".length());
+      if (!safeMappedRequestPath(source) || !regularInputs.contains(source)
+          || !(source.endsWith(".scss") || source.endsWith(".sass"))
+          || !seenSources.add(source) || !safeMappedRequestPath(destination)) {
+        return false;
+      }
+      PathFragment path = PathFragment.create(destination);
+      int suffix = source.endsWith(".scss") ? ".scss".length() : ".sass".length();
+      String basename = PathFragment.create(source).getBaseName();
+      if (!path.equals(outputs.files().get(path)) || !seenOutputs.add(path)
+          || !path.getBaseName().equals(basename.substring(0, basename.length() - suffix) + ".css")) {
+        return false;
+      }
+    }
+    return seenOutputs.equals(outputs.files().keySet());
   }
 
   /** A structural grant: workspace-provided Sass tools remain responsible for CSS semantics. */
@@ -1058,14 +2009,37 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
   }
 
   synchronized void enableSassPairForAction() throws IOException {
-    if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || swcPair) {
+    if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || sassMany
+        || swcPair || directOutputs
+        || sparseTypecheck) {
       throw new IOException("Clone-private Sass pair worker is busy");
     }
     sassPair = true;
   }
 
+  synchronized void enableSassManyForAction() throws IOException {
+    if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || sassMany
+        || swcPair || directOutputs || sparseTypecheck) {
+      throw new IOException("Clone-private Sass multi-CSS worker is busy");
+    }
+    sassMany = true;
+  }
+
+  synchronized void enableDirectOutputsForAction() throws IOException {
+    if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || sassMany
+        || swcPair || directOutputs || sparseTypecheck
+        || !(nativeEsbuildStartup(workerKey.getArgs())
+            || (workerKey.getArgs().size() == 9
+                && workerKey.getArgs().get(6).equals("--direct-outputs")))) {
+      throw new IOException("Clone-private direct-output worker is busy or has unsupported startup");
+    }
+    directOutputs = true;
+  }
+
   synchronized void enableSwcPairForAction() throws IOException {
-    if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || swcPair
+    if (destroyed || prepared || requestSent || pendingResponse != null || sassPair || sassMany
+        || swcPair || directOutputs
+        || sparseTypecheck
         || !(nativeSwcStartup(workerKey.getArgs()) || swcAddonStartup(workerKey))) {
       throw new IOException("Clone-private SWC pair worker is busy or has unsupported startup");
     }
@@ -1102,9 +2076,38 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       return (mappedInputs.contains(value) && safeMappedRequestPath(value))
           || (outputs != null && outputs.files().keySet().stream()
               .anyMatch(path -> path.getPathString().equals(value) && safeMappedRequestPath(value)))
+          || (outputs != null && safeMappedRequestPath(value)
+              && outputs.dirs().keySet().stream().anyMatch(path ->
+                  value.equals(path.getPathString())
+                      || value.startsWith(path.getPathString() + "/")))
           || (!value.contains("..") && value.matches("[A-Za-z0-9_.,:+-]+"));
     }
     return arg.matches("--[A-Za-z][A-Za-z0-9_-]*");
+  }
+
+  static boolean safeRequestArguments(
+      List<String> args, Set<String> mappedInputs, @Nullable SandboxOutputs outputs) {
+    if (args == null || mappedInputs == null) {
+      return false;
+    }
+    for (int i = 0; i < args.size(); i++) {
+      String arg = args.get(i);
+      if (!safeRequestArgument(arg, mappedInputs, outputs)
+          && !(i > 0 && safeScopedValue(args.get(i - 1), arg))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean safeScopedValue(String option, String value) {
+    return option != null && value != null && value.length() <= 2048
+        && (option.equals("--helpers-module") || option.equals("--jsx-import-source")
+            || option.equals("--source-root"))
+        && (value.matches("@[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)+")
+            || (option.equals("--helpers-module")
+                && value.matches("@/[A-Za-z0-9_-]+")))
+        && !value.contains("//") && !value.contains("..");
   }
 
   private static boolean safeMappedRequestPath(String value) {
@@ -1121,6 +2124,44 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     }
   }
 
+  static boolean validSparseMiss(
+      boolean enabled, boolean staged, int requestId, WorkResponse response) {
+    return enabled && staged && response != null && response.getRequestId() == requestId
+        && response.getClonePrivateInputStatus() == ClonePrivateInputStatus.NEED_FULL_STAGE
+        && response.getExitCode() == 0 && !response.getWasCancelled()
+        && response.getOutput().isEmpty() && !response.hasInlineOutput()
+        && !response.hasInlineSourceMap() && !response.getClonePrivateDirectFileOutputs()
+        && response.getClonePrivateFallbackReasonValue() == 0
+        && response.getObservedPrivateReadsCount() == 0
+        && response.getUnknownFields().asMap().isEmpty();
+  }
+
+  static Set<PathFragment> validatedSparseReadHints(
+      WorkResponse response, Set<String> regularInputs) throws IOException {
+    if (response == null || regularInputs == null || response.getExitCode() != 0
+        || response.getWasCancelled() || !response.getOutput().isEmpty()
+        || !response.hasInlineOutput() || response.hasInlineSourceMap()
+        || response.getClonePrivateDirectFileOutputs()
+        || response.getClonePrivateInputStatusValue() != 0
+        || response.getClonePrivateFallbackReasonValue() != 0
+        || !response.getUnknownFields().asMap().isEmpty()
+        || response.getObservedPrivateReadsCount() > MAX_SPARSE_READ_PATHS) {
+      throw new IOException("Unsupported sparse typecheck read hints");
+    }
+    Set<PathFragment> paths = new HashSet<>();
+    int bytes = 0;
+    for (String name : response.getObservedPrivateReadsList()) {
+      bytes += name.getBytes(StandardCharsets.UTF_8).length;
+      String internal = StringEncoding.unicodeToInternal(name);
+      if (bytes > MAX_SPARSE_READ_BYTES || !safeMappedRequestPath(name)
+          || !name.equals(StringEncoding.internalToUnicode(internal))
+          || !regularInputs.contains(internal) || !paths.add(PathFragment.create(internal))) {
+        throw new IOException("Invalid or stale sparse typecheck read hint");
+      }
+    }
+    return Set.copyOf(paths);
+  }
+
   @Override
   WorkResponse getResponse(int requestId) throws IOException, InterruptedException {
     synchronized (this) {
@@ -1128,22 +2169,68 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         throw new IOException("Clone-private worker response is not expected");
       }
     }
-    WorkResponse response = super.getResponse(requestId);
-    if (response == null || response.getWasCancelled()) {
-      throw new IOException("Unsupported clone-private worker inline response");
+    WorkResponse response;
+    try {
+      response = super.getResponse(requestId);
+    } catch (IOException | InterruptedException | RuntimeException | Error failure) {
+      synchronized (this) {
+        quarantine = true;
+        destroy();
+      }
+      throw failure;
     }
-    boolean fallbackReply =
-        response.getClonePrivateFallbackReasonValue() != 0
-            || (nativeSwc && response.getExitCode() == 125);
-    boolean invalid = fallbackReply
-        ? !nativeSwc || !validFallbackResponse(requestId, response)
-        : sassPair || swcPair
-            ? !(sassPair ? validSassPairResponse(requestId, response)
-                : validSwcPairResponse(requestId, response))
-            : response.hasInlineOutput() != (response.getExitCode() == 0)
-                || response.hasInlineSourceMap()
-                || (response.hasInlineOutput() && response.getInlineOutput().size() > 1024 * 1024);
+    boolean miss = validSparseMiss(sparseTypecheck, stagedSubset != null, requestId, response);
+    boolean invalid = response == null || response.getWasCancelled()
+        || response.getRequestId() != requestId
+        || !response.getUnknownFields().asMap().isEmpty()
+        || (response.getClonePrivateDirectFileOutputs()
+            && (!(directOutputs
+                    || (nativeInlineMany && nativeEsbuildStartup(workerKey.getArgs())))
+                || response.getExitCode() != 0 || response.hasInlineOutput()
+                || response.hasInlineSourceMap() || !response.getOutput().isEmpty()
+                || response.getClonePrivateFallbackReasonValue() != 0
+                || response.getClonePrivateInputStatusValue() != 0
+                || response.getObservedPrivateReadsCount() != 0))
+        || (directOutputs && response.getExitCode() == 0
+            && !response.getClonePrivateDirectFileOutputs())
+        || (!miss && (response.getClonePrivateInputStatusValue() != 0
+            || (!sparseTypecheck && response.getObservedPrivateReadsCount() != 0)
+            || (response.getExitCode() != 0 && response.getObservedPrivateReadsCount() != 0)));
+    if (!invalid && !miss) {
+      boolean fallbackReply = response.getClonePrivateFallbackReasonValue() != 0
+          || ((nativeSwc || isNativeOxcInlineMany()) && response.getExitCode() == 125);
+      if (fallbackReply) {
+        invalid = !((nativeSwc && validFallbackResponse(requestId, response))
+            || (isNativeOxcInlineMany()
+                && validOxcInlineManyFallbackResponse(requestId, response)));
+      } else if (response.getClonePrivateDirectFileOutputs()) {
+        invalid = false;
+      } else if (nativeInlineMany || sassMany) {
+        invalid = response.hasInlineSourceMap()
+            || response.hasInlineOutput() != (response.getExitCode() == 0)
+            || (response.hasInlineOutput() && response.getInlineOutput().size() > 1024 * 1024);
+      } else if (sassPair || swcPair) {
+        invalid = !(sassPair ? validSassPairResponse(requestId, response)
+            : validSwcPairResponse(requestId, response));
+      } else {
+        invalid = response.hasInlineOutput() != (response.getExitCode() == 0)
+            || response.hasInlineSourceMap()
+            || (response.hasInlineOutput() && response.getInlineOutput().size() > 1024 * 1024);
+      }
+    }
+    Set<PathFragment> hints = null;
+    if (!invalid && !miss && sparseTypecheck && response.getExitCode() == 0) {
+      try {
+        hints = validatedSparseReadHints(response, regularFiles);
+      } catch (IOException e) {
+        invalid = true;
+      }
+    }
     if (invalid) {
+      synchronized (this) {
+        quarantine = true;
+        destroy();
+      }
       throw new IOException("Unsupported clone-private worker inline response");
     }
     synchronized (this) {
@@ -1151,6 +2238,8 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         throw new IOException("Clone-private worker was destroyed while reading its response");
       }
       pendingResponse = response;
+      pendingRequestId = requestId;
+      pendingReadHints = hints;
     }
     return response;
   }
@@ -1159,14 +2248,38 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     return nativeSwc && prepared;
   }
 
+  boolean isNativeOxcInlineMany() {
+    return nativeInlineMany && prepared && !directOutputs && !sassMany && !sassPair && !swcPair
+        && !sparseTypecheck && nativeOxcInlineManyStartup(workerKey.getArgs());
+  }
+
+  static boolean nativeOxcInlineManyStartup(ImmutableList<String> args) {
+    if (!nativeInlineManyStartup(args)) {
+      return false;
+    }
+    String name = PathFragment.create(args.get(0)).getBaseName();
+    return name.equals("transpiler_bin") || name.equals("transpiler");
+  }
+
+  static boolean validOxcInlineManyFallbackResponse(int requestId, WorkResponse response) {
+    return validFallbackResponse(requestId, response);
+  }
+
   static boolean validFallbackResponse(int requestId, WorkResponse response) {
+    if (response == null) {
+      return false;
+    }
     ClonePrivateFallbackReason reason = response.getClonePrivateFallbackReason();
     return response.getRequestId() == requestId
         && response.getExitCode() == 125
         && !response.getWasCancelled()
         && !response.hasInlineOutput()
         && !response.hasInlineSourceMap()
+        && !response.getClonePrivateDirectFileOutputs()
         && response.getOutput().isEmpty()
+        && response.getClonePrivateInputStatusValue() == 0
+        && response.getObservedPrivateReadsCount() == 0
+        && response.getUnknownFields().asMap().isEmpty()
         && (reason == ClonePrivateFallbackReason.UNSUPPORTED_CONFIG
             || reason == ClonePrivateFallbackReason.OUTPUT_TOO_LARGE);
   }
@@ -1175,40 +2288,67 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
   public synchronized void finishExecution(Path execRoot, SandboxOutputs outputs)
       throws IOException, InterruptedException {
     WorkResponse response = pendingResponse;
-    if (response == null || !workerKey.getExecRoot().equals(execRoot)
+    if (response == null || response.getClonePrivateInputStatusValue() != 0
+        || !workerKey.getExecRoot().equals(execRoot)
         || !preparedOutputs.equals(outputs) || child == null || wrapper == null
         || !wrapper.isAlive()) {
       quarantine = true;
+      destroy();
       throw new IOException("Clone-private worker output ownership or child identity changed");
     }
     pendingResponse = null;
     if (response.getExitCode() == 0) {
       try {
-        // The response bytes are detached from the child. Publication reads no worker files, and
-        // the confined child has no access to the host execroot, so only input exchange needs a stop.
-        if (sassPair || swcPair) {
-          PathFragment primary = outputs.files().keySet().stream()
-              .filter(path -> path.getPathString().endsWith(sassPair ? ".css" : ".js"))
-              .findFirst().orElseThrow();
-          DarwinCloneWorkerInlineOutputs.PairPublication publication =
-              DarwinCloneWorkerInlineOutputs.tryPublishPair(
-                  true, workerRoot, execRoot, outputs, primary,
-                  response.getInlineOutput().toByteArray(),
-                  response.getInlineSourceMap().toByteArray());
-          if (publication == null) {
-            throw new IOException("Clone-private inline pair is not eligible for publication");
-          }
-          commitPair(publication);
+        if (response.getClonePrivateDirectFileOutputs()) {
+          DarwinCloneWorkerQuiescence.withStoppedOrKillOnFailure(
+              true, child,
+              () -> {
+                if (!wrapper.isAlive()) {
+                  throw new IOException("Clone-private wrapper exited before output collection");
+                }
+                DarwinCloneWorkerOutputs.prepareDirectFileModes(workerRoot, execRoot, outputs);
+                try {
+                  DarwinCloneWorkerOutputs.promoteFromOutRoot(
+                      workerRoot, workerRoot.getChild("out"), execRoot,
+                      SandboxInputs.getEmptyInputs(), outputs);
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new IOException("Interrupted promoting clone-private direct output", e);
+                }
+                return null;
+              });
         } else {
-          PathFragment output = outputs.files().keySet().iterator().next();
-          DarwinCloneWorkerInlineOutputs.Publication publication =
-              DarwinCloneWorkerInlineOutputs.tryPublish(
-                  true, workerRoot, execRoot, outputs, output,
-                  response.getInlineOutput().toByteArray());
-          if (publication == null) {
-            throw new IOException("Clone-private inline output was not eligible for publication");
+          // Detached response bytes need no child stop; only the input exchange touches its tree.
+          if (nativeInlineMany || sassMany) {
+            if (!DarwinCloneWorkerInlineOutputs.tryPublishMany(
+                true, workerRoot, execRoot, outputs,
+                DarwinCloneWorkerInlineOutputs.decodeMany(response.getInlineOutput(), outputs))) {
+              throw new IOException("Clone-private inline multi-file response is not eligible");
+            }
+          } else if (sassPair || swcPair) {
+            PathFragment primary = outputs.files().keySet().stream()
+                .filter(path -> path.getPathString().endsWith(sassPair ? ".css" : ".js"))
+                .findFirst().orElseThrow();
+            DarwinCloneWorkerInlineOutputs.PairPublication publication =
+                DarwinCloneWorkerInlineOutputs.tryPublishPair(
+                    true, workerRoot, execRoot, outputs, primary,
+                    response.getInlineOutput().toByteArray(),
+                    response.getInlineSourceMap().toByteArray());
+            if (publication == null) {
+              throw new IOException("Clone-private inline pair is not eligible for publication");
+            }
+            commitPair(publication);
+          } else {
+            PathFragment output = outputs.files().keySet().iterator().next();
+            DarwinCloneWorkerInlineOutputs.Publication publication =
+                DarwinCloneWorkerInlineOutputs.tryPublish(
+                    true, workerRoot, execRoot, outputs, output,
+                    response.getInlineOutput().toByteArray());
+            if (publication == null) {
+              throw new IOException("Clone-private inline output was not eligible for publication");
+            }
+            publication.commit();
           }
-          publication.commit();
         }
       } catch (DarwinCloneWorkerInlineOutputs.PairPublication.RecoveryException e) {
         if (!recoverPair(e.publication(), e)) {
@@ -1221,11 +2361,49 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
         throw e;
       }
     }
-    super.finishExecution(execRoot, outputs);
+    // A failed disk write or even an inline reply may leave only declared esbuild files in out/.
+    // Remove them during the next stopped exchange, never after successful host publication.
+    if (directOutputs || (nativeInlineMany && nativeEsbuildStartup(workerKey.getArgs()))) {
+      previousDirectOutputs = outputs;
+    }
+    try {
+      super.finishExecution(execRoot, outputs);
+    } catch (IOException | InterruptedException | RuntimeException | Error failure) {
+      quarantine = true;
+      destroy();
+      throw failure;
+    }
+    // Preserve the live worker's last successful selection independently of the bounded cache.
+    successfulReadHints = sparseTypecheck && response.getExitCode() == 0
+        ? retainSuccessfulSparseReads(stagedSubset, pendingReadHints)
+        : Set.of();
+    successfulReadHintArguments = sparseTypecheck && response.getExitCode() == 0
+        ? List.copyOf(preparedSplit.expandedArguments()) : null;
+    // Cache only after successful output publication and completion, never on a sparse miss.
+    if (sparseTypecheck) {
+      rememberSparseReads(preparedSplit.expandedArguments(),
+          response.getExitCode() == 0 ? pendingReadHints : null);
+    }
+    if (sparseTypecheck && response.getExitCode() == 0
+        && Profiler.instance().isProfiling(ProfilerTask.INFO)) {
+      Profiler.instance().logEvent(
+          ProfilerTask.INFO,
+          "clone-private sparse staged="
+              + (stagedSubset == null ? regularFiles.size() : stagedSubset.size())
+              + " hints=" + (pendingReadHints == null ? 0 : pendingReadHints.size())
+              + " retained=" + successfulReadHints.size());
+    }
+    pendingReadHints = null;
+    stagedSubset = null;
+    preparedSplit = null;
     prepared = false;
     requestSent = false;
     sassPair = false;
+    sassMany = false;
+    directOutputs = false;
     swcPair = false;
+    sparseTypecheck = false;
+    forceFullSparseStage = false;
     // The rule's synchronous adapter, explicitly selected by the runner's marker, owns the
     // semantic no-async-work contract. Private trees stay read-only across the next exchange.
   }
@@ -1289,8 +2467,19 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
               + " retaining its private tree");
     }
     sassPair = false;
+    sassMany = false;
+    directOutputs = false;
     swcPair = false;
+    sparseTypecheck = false;
+    forceFullSparseStage = false;
+    stagedSubset = null;
+    activeSparseSubset = false;
+    successfulReadHints = Set.of();
+    successfulReadHintArguments = null;
+    pendingReadHints = null;
+    preparedSplit = null;
     pendingResponse = null;
+    previousDirectOutputs = null;
     if (child != null) {
       try {
         DarwinCloneWorkerQuiescence.terminateAndConfirm(true, child);
@@ -1313,20 +2502,46 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       quarantine = true;
       wrapper.destroy();
     }
+    if (oldInputDisposal != null) {
+      if (!oldInputDisposal.isDone()) {
+        // Pool invalidation holds a monitor: transfer base removal rather than waiting for the
+        // disposer. Its own lock closes the race between native deletion and future completion.
+        boolean deferred = false;
+        synchronized (oldInputDisposalLock) {
+          if (oldInputDisposalFinished) {
+            quarantine |= !oldInputDisposalSucceeded;
+          } else if (!quarantine && ownsPrivateTree) {
+            deleteBaseAfterOldInputDisposal = true;
+            deferred = true;
+          } else {
+            quarantine = true;
+          }
+        }
+        if (deferred) {
+          quarantine = true;
+        }
+      } else {
+        try {
+          awaitOldInputDisposal();
+        } catch (IOException | InterruptedException e) {
+          quarantine = true;
+          if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+          }
+          logger.atWarning().withCause(e).log("Quarantining worker after failed input disposal");
+        }
+      }
+    }
     if (!quarantine && ownsPrivateTree) {
       try {
-        if (!workerBase.exists(Symlinks.NOFOLLOW)) {
-          return;
-        }
-        if (!physicalDirectory(workerBase)
-            || (workerRoot.exists(Symlinks.NOFOLLOW) && !physicalDirectory(workerRoot))) {
-          throw new IOException("Clone-private worker tree changed during teardown");
-        }
-        workerBase.deleteTree();
+        deletePrivateTree();
       } catch (IOException e) {
         quarantine = true;
         logger.atWarning().withCause(e).log("Quarantining clone-private worker tree");
       }
     }
+    // The disposer may report a failure after the earlier setKilled() in this teardown.
+    teardownComplete = true;
+    status.setKilled();
   }
 }

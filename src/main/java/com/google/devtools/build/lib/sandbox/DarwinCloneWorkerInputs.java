@@ -184,20 +184,28 @@ public final class DarwinCloneWorkerInputs {
             ((FileTime) link.get("ctime")).to(TimeUnit.NANOSECONDS));
       }
 
-      public WorkspaceSource captureSource(PathFragment relative, Path source) throws IOException {
-        if (relative == null || relative.isEmpty() || relative.isAbsolute()
-            || relative.containsUplevelReferences() || source == null
-            || source.getFileSystem() != workspaceRoot.getFileSystem()
-            || !alias.getBaseName().equals(relative.getSegment(0))
-            || !workspaceRoot.getRelative(relative).equals(source)
-            || !physicalDirectory(source.getParentDirectory())
-            || !source.isFile(Symlinks.NOFOLLOW)
-            || !source.equals(source.resolveSymbolicLinks())) {
-          throw new IOException("Unverified main-workspace source file");
-        }
-        return new WorkspaceSource(
-            workspaceRoot, relative, alias, source,
-            rootDev, rootIno, aliasDev, aliasIno, aliasCtime);
+    public WorkspaceSource captureSource(PathFragment relative, Path source) throws IOException {
+      WorkspaceSource captured = declareSourceForStaging(relative, source);
+      if (!physicalDirectory(source.getParentDirectory())
+          || !source.isFile(Symlinks.NOFOLLOW)) {
+        throw new IOException("Unverified main-workspace source file");
+      }
+      return captured;
+    }
+
+    /** Structural provenance only; the selected file must be verified by private staging. */
+    public WorkspaceSource declareSourceForStaging(PathFragment relative, Path source)
+        throws IOException {
+      if (relative == null || relative.isEmpty() || relative.isAbsolute()
+          || relative.containsUplevelReferences() || source == null
+          || source.getFileSystem() != workspaceRoot.getFileSystem()
+          || !alias.getBaseName().equals(relative.getSegment(0))
+          || !workspaceRoot.getRelative(relative).equals(source)) {
+        throw new IOException("Unverified main-workspace source file");
+      }
+      return new WorkspaceSource(
+          workspaceRoot, relative, alias, source,
+          rootDev, rootIno, aliasDev, aliasIno, aliasCtime);
       }
 
       public void verify() throws IOException {
@@ -238,7 +246,7 @@ public final class DarwinCloneWorkerInputs {
             WorkspaceSource.number(stageIdentity, "ino")
           });
     } catch (NativePosixFilesException e) {
-      throw new IOException("Cannot clone physical executable into private cache", e);
+      throw new IOException("Cannot clone physical source into private stage", e);
     }
   }
 
@@ -344,6 +352,13 @@ public final class DarwinCloneWorkerInputs {
   public static Path stageForLiveWorker(
       Path workerBase, Path workerRoot, Path hostExecRoot, SandboxInputs inputs)
       throws IOException, InterruptedException {
+    return stageForLiveWorker(workerBase, workerRoot, hostExecRoot, inputs, true, false);
+  }
+
+  private static Path stageForLiveWorker(
+      Path workerBase, Path workerRoot, Path hostExecRoot, SandboxInputs inputs,
+      boolean validateCompleteTree, boolean pinPhysicalSources)
+      throws IOException, InterruptedException {
     Objects.requireNonNull(inputs);
     if (OS.getCurrent() != OS.DARWIN
         || !(workerBase.getFileSystem() instanceof UnixFileSystem)
@@ -379,13 +394,34 @@ public final class DarwinCloneWorkerInputs {
       if (!physicalDirectory(stage)) {
         throw new IOException("Unsafe clone-private worker input stage: " + stage);
       }
-      createInputs(
-          stage,
-          stage,
-          declaredInputs,
-          SandboxOutputs.create(ImmutableMap.of(), ImmutableMap.of()));
+      if (pinPhysicalSources) {
+        Map<PathFragment, Path> specialFiles = new LinkedHashMap<>();
+        for (var entry : declaredInputs.getFiles().entrySet()) {
+          if (entry.getValue() == null) {
+            specialFiles.put(entry.getKey(), null);
+          }
+        }
+        createInputs(
+            stage, stage,
+            new SandboxInputs(specialFiles, declaredInputs.getVirtualInputDigests(),
+                declaredInputs.getSymlinks()),
+            SandboxOutputs.create(ImmutableMap.of(), ImmutableMap.of()));
+        Map<PathFragment, Path> physical = new LinkedHashMap<>();
+        for (var entry : declaredInputs.getFiles().entrySet()) {
+          if (entry.getValue() != null) {
+            physical.put(entry.getKey(), entry.getValue());
+          }
+        }
+        clonePhysicalSources(stage, physical);
+      } else {
+        createInputs(
+            stage, stage, declaredInputs,
+            SandboxOutputs.create(ImmutableMap.of(), ImmutableMap.of()));
+      }
       validateClonedFiles(stage, declaredInputs);
-      validateStageTree(stage);
+      if (validateCompleteTree) {
+        validateStageTree(stage);
+      }
       if (Thread.currentThread().isInterrupted()) {
         throw new InterruptedException("Interrupted staging clone-private worker inputs");
       }
@@ -400,22 +436,102 @@ public final class DarwinCloneWorkerInputs {
     }
   }
 
+  private static void clonePhysicalSources(Path stage, Map<PathFragment, Path> sources)
+      throws IOException, InterruptedException {
+    int descriptorsPerClone = 4;
+    for (var entry : sources.entrySet()) {
+      stage.getRelative(entry.getKey().getParentDirectory()).createDirectoryAndParents();
+      descriptorsPerClone = Math.max(
+          descriptorsPerClone,
+          4 + entry.getValue().getParentDirectory().asFragment().segmentCount()
+              + stage.asFragment().segmentCount()
+              + entry.getKey().getParentDirectory().segmentCount());
+    }
+    int concurrency = sources.size() < 128 ? 1 : declaredCloneConcurrency(descriptorsPerClone);
+    if (concurrency == 1) {
+      for (var entry : sources.entrySet()) {
+        if (Thread.currentThread().isInterrupted()) {
+          throw new InterruptedException("Interrupted cloning physical worker inputs");
+        }
+        cloneDeclaredPhysicalFile(entry.getValue(), stage, entry.getKey().getPathString());
+      }
+      return;
+    }
+    List<Map.Entry<PathFragment, Path>> entries = new ArrayList<>(sources.entrySet());
+    AtomicReference<IOException> failure = new AtomicReference<>();
+    try (ExecutorService executor = Executors.newFixedThreadPool(concurrency)) {
+      try {
+        List<Future<?>> tasks = new ArrayList<>();
+        for (int worker = 0; worker < concurrency; worker++) {
+          int start = worker * entries.size() / concurrency;
+          int end = (worker + 1) * entries.size() / concurrency;
+          tasks.add(executor.submit(() -> {
+            try {
+              for (int i = start; i < end && failure.get() == null; i++) {
+                if (Thread.currentThread().isInterrupted()) {
+                  throw new java.io.InterruptedIOException("Interrupted cloning physical inputs");
+                }
+                var entry = entries.get(i);
+                cloneDeclaredPhysicalFile(entry.getValue(), stage, entry.getKey().getPathString());
+              }
+            } catch (IOException e) {
+              failure.compareAndSet(null, e);
+              throw new java.io.UncheckedIOException(e);
+            }
+          }));
+        }
+        for (Future<?> task : tasks) {
+          try {
+            task.get();
+          } catch (ExecutionException e) {
+            if (e.getCause() instanceof java.io.UncheckedIOException cloneFailure) {
+              throw cloneFailure.getCause();
+            }
+            throw new IOException("Cannot stage declared physical worker inputs", e.getCause());
+          }
+        }
+        if (failure.get() != null) {
+          throw failure.get();
+        }
+      } catch (IOException | InterruptedException | RuntimeException | Error e) {
+        executor.shutdownNow();
+        throw e;
+      }
+    }
+  }
+
   /** Adds authenticated physical workspace files to a private stage; never stages their aliases. */
   public static Path stageForLiveWorkerWithWorkspaceSources(
       Path workerBase, Path workerRoot, Path hostExecRoot, SandboxInputs inputs,
       Map<PathFragment, WorkspaceSource> sources) throws IOException, InterruptedException {
     try (StageLockLease ignored = acquireStageLock(workerBase)) {
       return stageForLiveWorkerWithWorkspaceSourcesLocked(
-          workerBase, workerRoot, hostExecRoot, inputs, sources, false);
+          workerBase, workerRoot, hostExecRoot, inputs, sources, false, false);
+    }
+  }
+
+  /** The caller must authenticate the complete staged tree before publishing or moving any leaf. */
+  static Path stageForTrustedWorkerWithWorkspaceSources(
+      Path workerBase, Path workerRoot, Path hostExecRoot, SandboxInputs inputs,
+      Map<PathFragment, WorkspaceSource> sources) throws IOException, InterruptedException {
+    if (inputs == null || !inputs.getSymlinks().isEmpty()
+        || !inputs.getVirtualInputDigests().isEmpty()) {
+      throw new IOException("Trusted worker stage requires only regular files");
+    }
+    try (StageLockLease ignored = acquireStageLock(workerBase)) {
+      return stageForLiveWorkerWithWorkspaceSourcesLocked(
+          workerBase, workerRoot, hostExecRoot, inputs, sources, false, true);
     }
   }
 
   private static Path stageForLiveWorkerWithWorkspaceSourcesLocked(
       Path workerBase, Path workerRoot, Path hostExecRoot, SandboxInputs inputs,
-      Map<PathFragment, WorkspaceSource> sources, boolean forceSerial)
+      Map<PathFragment, WorkspaceSource> sources, boolean forceSerial,
+      boolean trustedCallerChecksTree)
       throws IOException, InterruptedException {
     if (sources.isEmpty()) {
-      return stageForLiveWorker(workerBase, workerRoot, hostExecRoot, inputs);
+      return stageForLiveWorker(
+          workerBase, workerRoot, hostExecRoot, inputs, true, !trustedCallerChecksTree);
     }
     sources = new LinkedHashMap<>(sources);
     Map<PathFragment, Path> regular = new LinkedHashMap<>(inputs.getFiles());
@@ -432,13 +548,16 @@ public final class DarwinCloneWorkerInputs {
     }
     Path stage = stageForLiveWorker(
         workerBase, workerRoot, hostExecRoot,
-        new SandboxInputs(regular, inputs.getVirtualInputDigests(), inputs.getSymlinks()));
+        new SandboxInputs(regular, inputs.getVirtualInputDigests(), inputs.getSymlinks()),
+        inputs.getSymlinks().isEmpty(), !trustedCallerChecksTree);
     try {
       Map<String, Object> stageRoot = WorkspaceSource.attributes(stage);
       long stageDev = WorkspaceSource.number(stageRoot, "dev");
       long stageIno = WorkspaceSource.number(stageRoot, "ino");
       cloneWorkspaceSources(stage, sources, stageDev, stageIno, forceSerial);
-      validateStageTree(stage);
+      if (!trustedCallerChecksTree) {
+        validateStageTree(stage);
+      }
       if (Thread.currentThread().isInterrupted()) {
         throw new InterruptedException("Interrupted staging workspace sources");
       }
@@ -456,7 +575,8 @@ public final class DarwinCloneWorkerInputs {
           && nativeFailure.getError() == PosixError.EMFILE
           && !Thread.currentThread().isInterrupted()) {
         return stageForLiveWorkerWithWorkspaceSourcesLocked(
-            workerBase, workerRoot, hostExecRoot, inputs, sources, true);
+            workerBase, workerRoot, hostExecRoot, inputs, sources, true,
+            trustedCallerChecksTree);
       }
       throw e;
     }
@@ -483,7 +603,7 @@ public final class DarwinCloneWorkerInputs {
               + stage.asFragment().segmentCount()
               + entry.getKey().getParentDirectory().segmentCount());
     }
-    int concurrency = forceSerial || sources.size() < 1024
+    int concurrency = forceSerial || sources.size() < 128
         ? 1 : declaredCloneConcurrency(descriptorsPerClone);
     if (concurrency == 1) {
       for (var entry : sources.entrySet()) {

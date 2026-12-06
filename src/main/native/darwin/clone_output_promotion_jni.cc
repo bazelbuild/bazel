@@ -214,6 +214,65 @@ static int RestoreClonedHardlinks(
   return 0;
 }
 
+// The caller's private stage is not action-writable between this scan and rename.
+// Reject external hardlinks; symlinks use the clone-and-validate path instead.
+static int CheckPrivateStageTree(
+    int directory, dev_t device,
+    std::map<std::pair<dev_t, ino_t>, std::pair<nlink_t, nlink_t>>* links) {
+  int listing_fd = ::dup(directory);
+  if (listing_fd < 0) return -1;
+  DIR* listing = ::fdopendir(listing_fd);
+  if (listing == nullptr) {
+    const int error = errno;
+    ::close(listing_fd);
+    errno = error;
+    return -1;
+  }
+  int result = 0;
+  errno = 0;
+  while (struct dirent* entry = ::readdir(listing)) {
+    const char* name = entry->d_name;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+    struct stat stat;
+    if (::fstatat(directory, name, &stat, AT_SYMLINK_NOFOLLOW) == -1) {
+      result = -1;
+      break;
+    }
+    if (stat.st_dev != device) {
+      result = 1;
+      break;
+    }
+    if (S_ISDIR(stat.st_mode)) {
+      int child = ::openat(directory, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+      if (child < 0) {
+        result = -1;
+        break;
+      }
+      result = CheckPrivateStageTree(child, device, links);
+      const int error = errno;
+      ::close(child);
+      errno = error;
+      if (result != 0) break;
+    } else if (S_ISREG(stat.st_mode)) {
+      auto& count = (*links)[{stat.st_dev, stat.st_ino}];
+      if (count.second == 0) count.first = stat.st_nlink;
+      if (count.first != stat.st_nlink || ++count.second > count.first) {
+        result = 1;
+        break;
+      }
+    } else {
+      result = 1;
+      break;
+    }
+    errno = 0;
+  }
+  if (result == 0 && errno != 0) result = -1;
+  const int error = errno;
+  ::closedir(listing);
+  errno = error;
+  return result;
+}
+
 static bool SameSymlink(const struct stat& expected, const struct stat& current) {
   return S_ISLNK(current.st_mode) && expected.st_dev == current.st_dev &&
          expected.st_ino == current.st_ino && expected.st_size == current.st_size;
@@ -248,8 +307,24 @@ static int StageSymlinkOutput(int source_parent, const char* source_name,
   return ::symlinkat(target.data(), target_parent, staged_name);
 }
 
+static bool ExactOutputPath(JNIEnv* env, jstring original, const char* encoded) {
+  const jsize length = env->GetStringLength(original);
+  if (strlen(encoded) != static_cast<size_t>(length)) return false;
+  const jchar* characters = env->GetStringChars(original, nullptr);
+  if (characters == nullptr) return false;
+  bool exact = true;
+  for (jsize i = 0; i < length; ++i) {
+    if (characters[i] != static_cast<unsigned char>(encoded[i])) {
+      exact = false;
+      break;
+    }
+  }
+  env->ReleaseStringChars(original, characters);
+  return exact;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_promotePrivateStagedRegularFile(
+Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_promotePrivateStagedOutput(
     JNIEnv* env, jclass, jstring stage_root, jstring source_relative,
     jstring host_exec_root, jstring target_relative) {
   JStringLatin1Holder stage_chars(env, stage_root);
@@ -260,6 +335,15 @@ Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_promot
   if (env->ExceptionCheck()) return JNI_FALSE;
   JStringLatin1Holder target_chars(env, target_relative);
   if (env->ExceptionCheck()) return JNI_FALSE;
+  if (!ExactOutputPath(env, stage_root, stage_chars) ||
+      !ExactOutputPath(env, source_relative, source_chars) ||
+      !ExactOutputPath(env, host_exec_root, host_chars) ||
+      !ExactOutputPath(env, target_relative, target_chars)) {
+    if (!env->ExceptionCheck()) {
+      PostNativePosixFilesException(env, EINVAL, "invalid output path encoding");
+    }
+    return JNI_FALSE;
+  }
 
   std::string source_name;
   bool missing_parent = false;
@@ -285,11 +369,13 @@ Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_promot
     const int error = errno;
     return finish(JNI_FALSE, error == ENOENT ? 0 : error, "stat staged output");
   }
-  if (!S_ISREG(source_stat.st_mode) || source_stat.st_nlink != 1) {
+  if (!S_ISDIR(source_stat.st_mode) &&
+      (!S_ISREG(source_stat.st_mode) || source_stat.st_nlink != 1)) {
     return finish(JNI_FALSE, 0, "");
   }
   source_fd = ::openat(source_parent, source_name.c_str(),
-                       O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+                       O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC |
+                           (S_ISDIR(source_stat.st_mode) ? O_DIRECTORY : 0));
   if (source_fd < 0) return finish(JNI_FALSE, errno, "open staged output");
   struct stat opened;
   if (::fstat(source_fd, &opened) == -1) {
@@ -297,8 +383,17 @@ Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_promot
   }
   if (opened.st_dev != source_stat.st_dev || opened.st_ino != source_stat.st_ino ||
       (opened.st_mode & S_IFMT) != (source_stat.st_mode & S_IFMT) ||
-      opened.st_nlink != 1) {
+      (S_ISREG(opened.st_mode) && opened.st_nlink != 1)) {
     return finish(JNI_FALSE, ESTALE, "staged output changed before promotion");
+  }
+  if (S_ISDIR(opened.st_mode)) {
+    std::map<std::pair<dev_t, ino_t>, std::pair<nlink_t, nlink_t>> links;
+    const int checked = CheckPrivateStageTree(source_fd, opened.st_dev, &links);
+    if (checked == -1) return finish(JNI_FALSE, errno, "check private staged output tree");
+    if (checked != 0) return finish(JNI_FALSE, 0, "");
+    for (const auto& [inode, count] : links) {
+      if (count.first != count.second) return finish(JNI_FALSE, 0, "");
+    }
   }
 
   std::string target_name;
@@ -324,7 +419,7 @@ Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_promot
   }
   if (current.st_dev != opened.st_dev || current.st_ino != opened.st_ino ||
       (current.st_mode & S_IFMT) != (opened.st_mode & S_IFMT) ||
-      current.st_nlink != 1) {
+      (S_ISREG(current.st_mode) && current.st_nlink != 1)) {
     return finish(JNI_FALSE, ESTALE, "staged output changed before promotion");
   }
 
@@ -335,7 +430,7 @@ Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_promot
         error == EISDIR || error == ENOTDIR) {
       return finish(JNI_FALSE, 0, "");
     }
-    return finish(JNI_FALSE, error, "promote private staged regular file");
+    return finish(JNI_FALSE, error, "promote private staged output");
   }
   return finish(JNI_TRUE, 0, "");
 }
@@ -352,6 +447,15 @@ Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_movePr
   if (env->ExceptionCheck()) return JNI_FALSE;
   JStringLatin1Holder target_chars(env, target_relative);
   if (env->ExceptionCheck()) return JNI_FALSE;
+  if (!ExactOutputPath(env, host_exec_root, host_chars) ||
+      !ExactOutputPath(env, source_relative, source_chars) ||
+      !ExactOutputPath(env, stage_root, stage_chars) ||
+      !ExactOutputPath(env, target_relative, target_chars)) {
+    if (!env->ExceptionCheck()) {
+      PostNativePosixFilesException(env, EINVAL, "invalid output path encoding");
+    }
+    return JNI_FALSE;
+  }
 
   std::string source_name;
   bool missing_parent = false;
@@ -394,6 +498,15 @@ Java_com_google_devtools_build_lib_sandbox_ContainedCopyingSandboxedSpawn_moveCl
   if (env->ExceptionCheck()) return JNI_FALSE;
   JStringLatin1Holder target_chars(env, target_relative);
   if (env->ExceptionCheck()) return JNI_FALSE;
+  if (!ExactOutputPath(env, sandbox_exec_root, sandbox_chars) ||
+      !ExactOutputPath(env, source_relative, source_chars) ||
+      !ExactOutputPath(env, host_exec_root, host_chars) ||
+      !ExactOutputPath(env, target_relative, target_chars)) {
+    if (!env->ExceptionCheck()) {
+      PostNativePosixFilesException(env, EINVAL, "invalid output path encoding");
+    }
+    return JNI_FALSE;
+  }
 
   std::string source_name;
   bool missing_source_parent = false;

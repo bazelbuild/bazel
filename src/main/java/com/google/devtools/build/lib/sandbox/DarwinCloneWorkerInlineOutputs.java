@@ -14,21 +14,305 @@
 
 package com.google.devtools.build.lib.sandbox;
 
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedInputStream;
+import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.unix.NativePosixFilesException;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.util.StringEncoding;
+import com.google.devtools.build.lib.vfs.FileStatus;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
+import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 
 /** Opt-in publication of one small, already-collected worker response, without reading worker out/. */
 public final class DarwinCloneWorkerInlineOutputs {
   private static final int MAX_BYTES = 1024 * 1024;
+  private static final int MAX_FILES = 256;
 
   private DarwinCloneWorkerInlineOutputs() {}
+
+  /** Decodes detached inline entries; no worker filesystem path is consulted. */
+  public static ImmutableMap<PathFragment, byte[]> decodeMany(
+      ByteString payload, SandboxOutputs outputs) throws IOException {
+    if (payload.size() > MAX_BYTES || outputs.files().isEmpty()
+        || outputs.files().size() > MAX_FILES || !outputs.dirs().isEmpty()) {
+      throw new IOException("Unsupported inline multi-file response size or outputs");
+    }
+    ImmutableMap.Builder<PathFragment, byte[]> decoded = ImmutableMap.builder();
+    CodedInputStream input = payload.newCodedInput();
+    int count = 0;
+    while (!input.isAtEnd()) {
+      if (input.readTag() != 10 || ++count > outputs.files().size()) {
+        throw new IOException("Invalid inline multi-file entry");
+      }
+      CodedInputStream entry = input.readBytes().newCodedInput();
+      String name = null;
+      byte[] bytes = null;
+      while (!entry.isAtEnd()) {
+        switch (entry.readTag()) {
+          case 10 -> {
+            if (name != null) {
+              throw new IOException("Duplicate inline multi-file path field");
+            }
+            name = entry.readStringRequireUtf8();
+          }
+          case 18 -> {
+            if (bytes != null) {
+              throw new IOException("Duplicate inline multi-file content field");
+            }
+            bytes = entry.readByteArray();
+          }
+          default -> throw new IOException("Unknown inline multi-file entry field");
+        }
+      }
+      if (name == null || bytes == null || !PathFragment.isNormalized(name)) {
+        throw new IOException("Incomplete or non-normalized inline multi-file entry");
+      }
+      String internal = StringEncoding.unicodeToInternal(name);
+      if (!name.equals(StringEncoding.internalToUnicode(internal))) {
+        throw new IOException("Invalid UTF-8 inline multi-file output path");
+      }
+      PathFragment path = PathFragment.create(internal);
+      if (path.isEmpty() || path.isAbsolute() || path.containsUplevelReferences()
+          || !path.equals(outputs.files().get(path))) {
+        throw new IOException("Undeclared inline multi-file output: " + name);
+      }
+      decoded.put(path, bytes);
+    }
+    try {
+      ImmutableMap<PathFragment, byte[]> result = decoded.buildOrThrow();
+      if (!result.keySet().equals(outputs.files().keySet())) {
+        throw new IOException("Incomplete inline multi-file response");
+      }
+      return result;
+    } catch (IllegalArgumentException e) {
+      throw new IOException("Duplicate inline multi-file output", e);
+    }
+  }
+
+  static native int checkedOldMode(String hostRoot, String relative)
+      throws NativePosixFilesException;
+
+  static native void checkPrivateStage(String stageBase, String stageName)
+      throws NativePosixFilesException;
+
+  /**
+   * Publishes an exact set of direct, regular files from detached response bytes, never worker
+   * output paths. Returns false without filesystem access for ineligible responses. The caller
+   * must exclusively own the host leaves and their parent topology; this is not crash-atomic.
+   * Cleanup errors after promotion may be reported even though the new outputs are committed.
+   * The worker's write policy must cover only {@code workerRoot}, not its physical parent.
+   */
+  public static boolean tryPublishMany(
+      boolean enabled,
+      Path workerRoot,
+      Path hostExecRoot,
+      SandboxOutputs outputs,
+      Map<PathFragment, byte[]> response)
+      throws IOException, InterruptedException {
+    return tryPublishManyInternal(enabled, workerRoot, hostExecRoot, outputs, response, false, null);
+  }
+
+  @FunctionalInterface
+  interface BeforePromotion {
+    void run() throws IOException;
+  }
+
+  static boolean publishManyWithHookForTesting(
+      Path workerRoot,
+      Path hostExecRoot,
+      SandboxOutputs outputs,
+      Map<PathFragment, byte[]> response,
+      BeforePromotion beforePromotion)
+      throws IOException, InterruptedException {
+    return tryPublishManyInternal(
+        true, workerRoot, hostExecRoot, outputs, response, false, beforePromotion);
+  }
+
+  // Tests interruption after all bytes have been staged but before any host promotion.
+  static boolean interruptStagedManyForTesting(
+      Path workerRoot,
+      Path hostExecRoot,
+      SandboxOutputs outputs,
+      Map<PathFragment, byte[]> response)
+      throws IOException, InterruptedException {
+    return tryPublishManyInternal(true, workerRoot, hostExecRoot, outputs, response, true, null);
+  }
+
+  private static boolean tryPublishManyInternal(
+      boolean enabled,
+      Path workerRoot,
+      Path hostExecRoot,
+      SandboxOutputs outputs,
+      Map<PathFragment, byte[]> response,
+      boolean interruptAfterStaging,
+      BeforePromotion beforePromotion)
+      throws IOException, InterruptedException {
+    if (!enabled) {
+      return false;
+    }
+    Objects.requireNonNull(workerRoot);
+    Objects.requireNonNull(hostExecRoot);
+    Objects.requireNonNull(outputs);
+    Objects.requireNonNull(response);
+    if (OS.getCurrent() != OS.DARWIN
+        || outputs.files().isEmpty()
+        || outputs.files().size() > MAX_FILES
+        || !outputs.dirs().isEmpty()
+        || response.size() != outputs.files().size()
+        || !response.keySet().equals(outputs.files().keySet())) {
+      return false;
+    }
+    ImmutableMap.Builder<PathFragment, byte[]> detached = ImmutableMap.builder();
+    int total = 0;
+    for (var entry : outputs.files().entrySet()) {
+      PathFragment path = entry.getKey();
+      byte[] bytes = response.get(path);
+      if (path == null
+          || !path.equals(entry.getValue())
+          || path.isEmpty()
+          || path.isAbsolute()
+          || path.containsUplevelReferences()
+          || bytes == null
+          || bytes.length > MAX_BYTES - total) {
+        return false;
+      }
+      for (PathFragment other : outputs.files().keySet()) {
+        if (!path.equals(other) && (path.startsWith(other) || other.startsWith(path))) {
+          return false;
+        }
+      }
+      total += bytes.length;
+      detached.put(path, Arrays.copyOf(bytes, bytes.length));
+    }
+    Path stageBase = workerRoot.getParentDirectory();
+    if (!(hostExecRoot.getFileSystem() instanceof UnixFileSystem)
+        || workerRoot.getFileSystem() != hostExecRoot.getFileSystem()
+        || stageBase == null
+        || !physicalDirectory(stageBase)
+        || !physicalDirectory(workerRoot)
+        || !physicalDirectory(hostExecRoot)
+        || hostExecRoot.startsWith(workerRoot)
+        || workerRoot.startsWith(hostExecRoot)) {
+      throw new IOException("Unsafe inline multi-file output roots");
+    }
+    ImmutableMap.Builder<PathFragment, Integer> previousModes = ImmutableMap.builder();
+    for (PathFragment output : outputs.files().keySet()) {
+      Path destination = hostExecRoot.getRelative(output);
+      for (Path parent = destination.getParentDirectory(); !parent.equals(hostExecRoot);
+          parent = parent.getParentDirectory()) {
+        FileStatus status = parent.statIfFound(Symlinks.NOFOLLOW);
+        if (status != null && (!status.isDirectory() || !physicalDirectory(parent))) {
+          throw new IOException("Unsafe inline multi-file output parent: " + parent);
+        }
+      }
+      FileStatus old = destination.statIfFound(Symlinks.NOFOLLOW);
+      if (old != null && !old.isFile()) {
+        throw new IOException("Inline multi-file output is not a regular file: " + destination);
+      }
+      if (old != null) {
+        int mode;
+        try {
+          mode = checkedOldMode(hostExecRoot.getPathString(), output.getPathString());
+        } catch (NativePosixFilesException e) {
+          throw new IOException("Unsafe inline multi-file output: " + destination, e);
+        }
+        if ((mode & (0400 | 07000)) != 0400) {
+          throw new IOException("Unsupported inline multi-file output permissions: " + destination);
+        }
+        previousModes.put(output, mode);
+      }
+    }
+    if (Thread.currentThread().isInterrupted()) {
+      throw new InterruptedException("Interrupted before inline multi-file staging");
+    }
+
+    // This private sibling is outside the workerRoot-only writable sandbox policy.
+    Path source = stageBase.getChild(".bazel-inline-multi-stage-" + UUID.randomUUID());
+    Files.createDirectory(
+        source.getPathFile().toPath(),
+        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+    Throwable failure = null;
+    try {
+      try {
+        checkPrivateStage(stageBase.getPathString(), source.getBaseName());
+      } catch (NativePosixFilesException e) {
+        throw new IOException("Unsafe inline multi-file stage: " + source, e);
+      }
+      Map<PathFragment, Integer> modes = previousModes.buildOrThrow();
+      for (var entry : detached.buildOrThrow().entrySet()) {
+        if (Thread.currentThread().isInterrupted()) {
+          throw new InterruptedException("Interrupted staging inline multi-file response");
+        }
+        Path file = source.getRelative(entry.getKey());
+        file.getParentDirectory().createDirectoryAndParents();
+        // Case-insensitive APFS can alias two distinct declared output spellings.
+        if (Files.exists(file.getPathFile().toPath(), LinkOption.NOFOLLOW_LINKS)) {
+          throw new IOException("Aliased inline multi-file output: " + entry.getKey());
+        }
+        FileSystemUtils.writeContent(file, entry.getValue());
+        Integer mode = modes.get(entry.getKey());
+        if (mode != null) {
+          file.chmod(mode);
+        }
+      }
+      if (interruptAfterStaging) {
+        Thread.currentThread().interrupt();
+      }
+      if (beforePromotion != null) {
+        beforePromotion.run();
+      }
+      if (Thread.currentThread().isInterrupted()) {
+        throw new InterruptedException("Interrupted before inline multi-file promotion");
+      }
+      new ContainedCopyingSandboxedSpawn(
+              workerRoot,
+              source,
+              ImmutableList.of(),
+              ImmutableMap.of(),
+              SandboxInputs.getEmptyInputs(),
+              outputs,
+              ImmutableSet.of(),
+              new SynchronousTreeDeleter(),
+              /* statisticsPath= */ null,
+              "clone-inline-multi-file",
+              /* targetLabel= */ null,
+              /* allowStash= */ false,
+              /* restrictOutputLinksToStagedOutputs= */ true,
+              stageBase,
+              /* privateInlineSource= */ true)
+          .copyOutputs(hostExecRoot);
+      return true;
+    } catch (IOException | InterruptedException | RuntimeException | Error e) {
+      failure = e;
+      throw e;
+    } finally {
+      try {
+        source.deleteTree();
+      } catch (IOException cleanupFailure) {
+        if (failure != null) {
+          failure.addSuppressed(cleanupFailure);
+        } else {
+          throw cleanupFailure;
+        }
+      }
+    }
+  }
 
   /** Opaque, single-use recovery handle; never manipulate its stage through a Java path. */
   public static final class Publication {

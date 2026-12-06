@@ -48,7 +48,8 @@ public final class MetadataDigestUtils {
   }
 
   /**
-   * Computes an order-independent digest from the given (path, metadata) pairs.
+   * Computes an order-independent digest from the given (path, metadata) pairs. Source symlinks
+   * contribute their resolution provenance in addition to the referent's byte digest.
    *
    * @param mdMap A collection of (execPath, FileArtifactValue) pairs. Values may be null.
    */

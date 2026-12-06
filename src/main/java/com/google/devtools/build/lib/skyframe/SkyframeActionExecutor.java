@@ -625,7 +625,9 @@ public final class SkyframeActionExecutor {
     return action.getExecutionInfo().containsKey("supports-darwin-clone-private-worker-bootstrap")
         || action.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
         || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable")
-        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime");
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary")
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary-env");
   }
 
   private static boolean validCachedRuntimePath(String runtime) {
@@ -645,6 +647,8 @@ public final class SkyframeActionExecutor {
   static String actionExecutionSalt(Action action, String globalSalt, String clonePrivateSalt) {
     String invalidMarker = null;
     String runtime = action.getExecutionInfo().get("supports-darwin-clone-cached-runtime");
+    String auxiliary = action.getExecutionInfo().get("supports-darwin-clone-cached-auxiliary");
+    String auxiliaryEnv = action.getExecutionInfo().get("supports-darwin-clone-cached-auxiliary-env");
     boolean conflictingCacheMarkers =
         action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
             && action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable");
@@ -662,6 +666,19 @@ public final class SkyframeActionExecutor {
     } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
         && (!validCachedRuntimePath(runtime) || conflictingCacheMarkers)) {
       invalidMarker = "supports-darwin-clone-cached-runtime";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary")
+        && (!validCachedRuntimePath(auxiliary) || auxiliaryEnv == null
+            || auxiliary.equals(runtime)
+            || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable"))) {
+      invalidMarker = "supports-darwin-clone-cached-auxiliary";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary-env")
+        && (auxiliary == null || auxiliaryEnv == null
+            || !auxiliaryEnv.matches("[A-Z][A-Z0-9_]*")
+            || auxiliaryEnv.equals("PATH") || auxiliaryEnv.equals("HOME")
+            || auxiliaryEnv.equals("TMPDIR") || auxiliaryEnv.startsWith("BAZEL_")
+            || auxiliaryEnv.startsWith("JS_BINARY__") || auxiliaryEnv.startsWith("DYLD_")
+            || auxiliaryEnv.startsWith("LD_"))) {
+      invalidMarker = "supports-darwin-clone-cached-auxiliary-env";
     }
     if (invalidMarker != null) {
       String value = action.getExecutionInfo().get(invalidMarker);

@@ -83,7 +83,7 @@ public final class DarwinSealedWorkerToolCandidate {
         || OS.getCurrent() != OS.DARWIN
         || !(hostExecRoot.getFileSystem() instanceof UnixFileSystem)
         || hostExecRoot.getFileSystem().getDigestFunction() != DigestHashFunction.SHA256
-        || inputMapping.size() > 16384
+        || inputMapping.size() > 131072
         || !proof.matchesExecRoot(hostExecRoot)
         || !proof.snapshot().sameManifest(sealedSnapshot)) {
       return false;
