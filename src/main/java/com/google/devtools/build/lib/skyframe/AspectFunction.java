@@ -902,9 +902,18 @@ final class AspectFunction implements SkyFunction {
       Preconditions.checkState(aliasChain.get(1).equals(nextTarget.getOriginalLabel()));
     }
 
-    AspectKey actualKey =
-        buildAliasAspectKey(
-            originalKey, nextTarget.getOriginalLabel(), nextTarget.getConfigurationKey());
+    // Reuse the lookup key of the aliased configured target rather than rebuilding one from its
+    // configuration key: that configuration is already past the target's rule transition, and
+    // whether the transition has to be applied (again) when looking the target up is recorded in
+    // the lookup key. Rebuilding a key that applies it again is wrong for a non-idempotent
+    // transition (the lookup lands in another configuration than the key's, see getInitialValues),
+    // and keying the target differently from how it is reached otherwise would analyze the aspect
+    // twice.
+    ConfiguredTargetKey actualConfiguredTargetKey =
+        ConfiguredTargetKey.fromConfiguredTarget(nextTarget).toBuilder()
+            .setLabel(nextTarget.getOriginalLabel())
+            .build();
+    AspectKey actualKey = buildAliasAspectKey(originalKey, actualConfiguredTargetKey);
 
     return createAliasAspect(
         env, targetAndConfiguration.getTarget(), originalKey, aspect, actualKey, transitiveState);
@@ -941,18 +950,13 @@ final class AspectFunction implements SkyFunction {
   }
 
   private static AspectKey buildAliasAspectKey(
-      AspectKey originalKey, Label aliasLabel, BuildConfigurationKey configurationKey) {
+      AspectKey originalKey, ConfiguredTargetKey configuredTargetKey) {
     ImmutableList<AspectKey> aliasedBaseKeys =
         originalKey.getBaseKeys().stream()
-            .map(baseKey -> buildAliasAspectKey(baseKey, aliasLabel, configurationKey))
+            .map(baseKey -> buildAliasAspectKey(baseKey, configuredTargetKey))
             .collect(toImmutableList());
     return AspectKeyCreator.createAspectKey(
-        originalKey.getAspectDescriptor(),
-        aliasedBaseKeys,
-        ConfiguredTargetKey.builder()
-            .setLabel(aliasLabel)
-            .setConfigurationKey(configurationKey)
-            .build());
+        originalKey.getAspectDescriptor(), aliasedBaseKeys, configuredTargetKey);
   }
 
   @Nullable
