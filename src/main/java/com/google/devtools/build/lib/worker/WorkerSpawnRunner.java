@@ -1682,7 +1682,9 @@ final class WorkerSpawnRunner implements SpawnRunner {
           && !sassPair && !swcPair && !sparseTypecheck
           && response.getRequestId() == request.getRequestId()
           && response.getExitCode() == 0 && !response.getWasCancelled()
-          && response.getOutput().isEmpty() && !response.hasInlineOutput()
+          && DarwinCloneSingleplexWorker.validNativeEsbuildOutputText(
+              response, nativeEsbuild && inlineMany)
+          && !response.hasInlineOutput()
           && !response.hasInlineSourceMap()
           && response.getClonePrivateFallbackReasonValue() == 0
           && response.getClonePrivateInputStatusValue() == 0
@@ -1734,7 +1736,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
       }
       try {
         DarwinCloneWorkerInlineOutputs.decodeMany(response.getInlineOutput(), outputs);
-        return response.getOutput().isEmpty();
+        return DarwinCloneSingleplexWorker.validNativeEsbuildOutputText(
+            response, nativeEsbuild);
       } catch (IOException e) {
         return false;
       }

@@ -206,6 +206,24 @@ public final class DarwinCloneSingleplexWorkerTest {
   }
 
   @Test
+  public void nativeEsbuildOutputTextAcceptsOnlyBoundedWarnings() {
+    WorkResponse warning = WorkResponse.newBuilder()
+        .setClonePrivateDirectFileOutputs(true)
+        .setOutput("\u25b2 [WARNING] This import is unused\n")
+        .build();
+    assertThat(DarwinCloneSingleplexWorker.validNativeEsbuildOutputText(warning, true)).isTrue();
+    assertThat(DarwinCloneSingleplexWorker.validNativeEsbuildOutputText(warning, false)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.validNativeEsbuildOutputText(
+        warning.toBuilder().setOutput("w".repeat(64 * 1024)).build(), true)).isTrue();
+    assertThat(DarwinCloneSingleplexWorker.validNativeEsbuildOutputText(
+        warning.toBuilder().setOutput("w".repeat(64 * 1024 + 1)).build(), true)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.validNativeEsbuildOutputText(
+        warning.toBuilder().setOutput("\u00e9".repeat(32 * 1024 + 1)).build(), true)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.validNativeEsbuildOutputText(
+        warning.toBuilder().clearOutput().build(), false)).isTrue();
+  }
+
+  @Test
   public void sparseMissRequiresOptInStagedSubsetAndEmptyResponse() {
     WorkResponse valid = WorkResponse.newBuilder().setRequestId(7)
         .setClonePrivateInputStatus(ClonePrivateInputStatus.NEED_FULL_STAGE).build();

@@ -2174,6 +2174,11 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     return Set.copyOf(paths);
   }
 
+  static boolean validNativeEsbuildOutputText(WorkResponse response, boolean nativeEsbuild) {
+    return response.getOutput().isEmpty()
+        || (nativeEsbuild && response.getOutputBytes().size() <= 64 * 1024);
+  }
+
   @Override
   WorkResponse getResponse(int requestId) throws IOException, InterruptedException {
     synchronized (this) {
@@ -2199,7 +2204,9 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
             && (!(directOutputs
                     || (nativeInlineMany && nativeEsbuildStartup(workerKey.getArgs())))
                 || response.getExitCode() != 0 || response.hasInlineOutput()
-                || response.hasInlineSourceMap() || !response.getOutput().isEmpty()
+                || response.hasInlineSourceMap()
+                || !validNativeEsbuildOutputText(
+                    response, nativeInlineMany && nativeEsbuildStartup(workerKey.getArgs()))
                 || response.getClonePrivateFallbackReasonValue() != 0
                 || response.getClonePrivateInputStatusValue() != 0
                 || response.getObservedPrivateReadsCount() != 0))
@@ -2220,7 +2227,10 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       } else if (nativeInlineMany || sassMany) {
         invalid = response.hasInlineSourceMap()
             || response.hasInlineOutput() != (response.getExitCode() == 0)
-            || (response.hasInlineOutput() && response.getInlineOutput().size() > 1024 * 1024);
+            || (response.hasInlineOutput() && response.getInlineOutput().size() > 1024 * 1024)
+            || (response.getExitCode() == 0
+                && !validNativeEsbuildOutputText(
+                    response, nativeInlineMany && nativeEsbuildStartup(workerKey.getArgs())));
       } else if (sassPair || swcPair) {
         invalid = !(sassPair ? validSassPairResponse(requestId, response)
             : validSwcPairResponse(requestId, response));

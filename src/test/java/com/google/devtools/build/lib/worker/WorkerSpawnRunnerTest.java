@@ -2204,6 +2204,18 @@ public class WorkerSpawnRunnerTest {
         .setClonePrivateDirectFileOutputs(true).build();
     assertThat(WorkerSpawnRunner.validClonePrivateResponse(
         request, reply, outputs, false, false, true, false, true)).isTrue();
+    WorkResponse warning = reply.toBuilder()
+        .setOutput("\u25b2 [WARNING] This import is unused\n").build();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, warning, outputs, false, false, true, false, true)).isTrue();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, warning, outputs, false, false, true, false, false)).isFalse();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, warning.toBuilder().setOutput("w".repeat(64 * 1024)).build(),
+        outputs, false, false, true, false, true)).isTrue();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, warning.toBuilder().setOutput("w".repeat(64 * 1024 + 1)).build(),
+        outputs, false, false, true, false, true)).isFalse();
     assertThat(WorkerSpawnRunner.validClonePrivateResponse(
         request, reply, outputs, false, false, true, false, false)).isFalse();
     for (WorkResponse invalid : List.of(
@@ -2211,7 +2223,6 @@ public class WorkerSpawnRunnerTest {
         reply.toBuilder().setExitCode(1).build(),
         reply.toBuilder().setInlineOutput(ByteString.EMPTY).build(),
         reply.toBuilder().setInlineSourceMap(ByteString.EMPTY).build(),
-        reply.toBuilder().setOutput("unexpected").build(),
         reply.toBuilder().addObservedPrivateReads("src/file.js").build(),
         reply.toBuilder().setClonePrivateFallbackReason(
             ClonePrivateFallbackReason.OUTPUT_TOO_LARGE).build())) {
@@ -2231,6 +2242,9 @@ public class WorkerSpawnRunnerTest {
         .setClonePrivateDirectFileOutputs(true).build();
     assertThat(WorkerSpawnRunner.validClonePrivateResponse(
         request, reply, outputs, false, false, false, false, false, true)).isTrue();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, reply.toBuilder().setOutput("\u25b2 [WARNING] unexpected").build(),
+        outputs, false, false, false, false, false, true)).isFalse();
     PathFragment tree = PathFragment.create("dist/bundle");
     SandboxOutputs treeOutput =
         SandboxOutputs.create(ImmutableMap.of(), ImmutableMap.of(tree, tree));
@@ -2259,6 +2273,32 @@ public class WorkerSpawnRunnerTest {
         request, reply, outputs, true, false, false, false, false, true)).isFalse();
     assertThat(WorkerSpawnRunner.validClonePrivateResponse(
         request, reply, outputs, false, false, true, false, false, true)).isFalse();
+  }
+
+  @Test
+  public void nativeEsbuildInlineManyAcceptsOnlyBoundedWarningText() throws Exception {
+    WorkRequest request = WorkRequest.newBuilder().setRequestId(37).build();
+    PathFragment js = PathFragment.create("dist/app.js");
+    SandboxOutputs outputs = SandboxOutputs.create(ImmutableMap.of(js, js), ImmutableMap.of());
+    WorkResponse reply = WorkResponse.newBuilder().setRequestId(37)
+        .setInlineOutput(sassManyResponseBytes("dist/app.js", "js"))
+        .setOutput("\u25b2 [WARNING] This import is unused\n").build();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, reply, outputs, false, false, true, false, true)).isTrue();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, reply, outputs, false, false, true, false, false)).isFalse();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, reply.toBuilder().setOutput("w".repeat(64 * 1024)).build(),
+        outputs, false, false, true, false, true)).isTrue();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, reply.toBuilder().setOutput("w".repeat(64 * 1024 + 1)).build(),
+        outputs, false, false, true, false, true)).isFalse();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, reply.toBuilder().setOutput("\u00e9".repeat(32 * 1024 + 1)).build(),
+        outputs, false, false, true, false, true)).isFalse();
+    assertThat(WorkerSpawnRunner.validClonePrivateResponse(
+        request, reply.toBuilder().clearOutput().build(),
+        outputs, false, false, true, false, false)).isTrue();
   }
 
   @Test
