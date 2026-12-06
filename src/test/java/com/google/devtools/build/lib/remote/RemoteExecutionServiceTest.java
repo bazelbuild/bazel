@@ -616,7 +616,6 @@ public class RemoteExecutionServiceTest {
     Collections.shuffle(inputs, RandomGeneratorFactory.getDefault().create(seed));
     var spawn = new SpawnBuilder("my", "args").withInputs(inputs).withOutput(outputDir).build();
     FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
-    remoteOptions.setRemoteDiscardMerkleTrees(false);
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
     var emptyDirectory = dir(ImmutableList.of(), ImmutableMap.of());
@@ -828,7 +827,12 @@ public class RemoteExecutionServiceTest {
         executor.execute(
             () -> {
               try {
-                assertThat(service.buildRemoteAction(spawn, context).getMerkleTree().digest())
+                assertThat(
+                        service
+                            .buildRemoteAction(
+                                spawn, context, MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD)
+                            .getMerkleTree()
+                            .digest())
                     .isEqualTo(expectedDigest);
               } catch (Throwable e) {
                 exceptions.add(e);
@@ -3035,7 +3039,6 @@ public class RemoteExecutionServiceTest {
             .build();
     FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
     remoteOptions.setMarkToolInputs(true);
-    remoteOptions.setRemoteDiscardMerkleTrees(false);
     remotePathResolver = new DefaultRemotePathResolver(execRoot);
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
@@ -3097,7 +3100,8 @@ public class RemoteExecutionServiceTest {
                     .build())
             .build();
 
-    var remoteAction1 = service.buildRemoteAction(spawn, context);
+    var remoteAction1 =
+        service.buildRemoteAction(spawn, context, MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD);
     var merkleTree = (MerkleTree.Uploadable) remoteAction1.getMerkleTree();
     assertThat(
             Directory.parseFrom(
@@ -3173,10 +3177,10 @@ public class RemoteExecutionServiceTest {
                                         .setSource("some/path")
                                         .setTarget("another/dir"))))
                 .build()));
-    remoteOptions.setRemoteDiscardMerkleTrees(false);
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
-    RemoteAction remoteAction = service.buildRemoteAction(spawn, context);
+    RemoteAction remoteAction =
+        service.buildRemoteAction(spawn, context, MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD);
 
     var merkleTree = (MerkleTree.Uploadable) remoteAction.getMerkleTree();
     var rootProto =
@@ -3232,11 +3236,11 @@ public class RemoteExecutionServiceTest {
             .setPathMapper(pathMapper)
             .build();
     FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
-    remoteOptions.setRemoteDiscardMerkleTrees(false);
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
     // Check that inputs and outputs of the remote action are mapped correctly.
-    var remoteAction = service.buildRemoteAction(spawn, context);
+    var remoteAction =
+        service.buildRemoteAction(spawn, context, MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD);
     assertThat(remoteAction.getInputMap(false))
         .containsExactly(
             PathFragment.create("outputs/bin/input1"), mappedInput,

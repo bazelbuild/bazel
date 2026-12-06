@@ -524,12 +524,7 @@ public class RemoteExecutionService {
   @VisibleForTesting
   RemoteAction buildRemoteAction(Spawn spawn, SpawnExecutionContext context)
       throws IOException, ExecException, InterruptedException {
-    return buildRemoteAction(
-        spawn,
-        context,
-        remoteOptions.getRemoteDiscardMerkleTrees()
-            ? MerkleTreeComputer.BlobPolicy.DISCARD
-            : MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD);
+    return buildRemoteAction(spawn, context, MerkleTreeComputer.BlobPolicy.DISCARD);
   }
 
   /** Creates a new {@link RemoteAction} instance from spawn. */
@@ -2128,7 +2123,7 @@ public class RemoteExecutionService {
       if (action.getMerkleTree() instanceof MerkleTree.Uploadable uploadable && !force) {
         merkleTree = uploadable;
       } else {
-        // --experimental_remote_discard_merkle_trees was provided or the remote lost a shared
+        // The tree was built without blobs for the cache lookup or the remote lost a shared
         // subtree uploaded previously. Recompute the tree - including all subtrees in the latter
         // case.
         Spawn spawn = action.getSpawn();

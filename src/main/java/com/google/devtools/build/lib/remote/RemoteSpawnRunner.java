@@ -195,11 +195,7 @@ public class RemoteSpawnRunner implements SpawnRunner {
     try {
       action =
           remoteExecutionService.buildRemoteAction(
-              spawn,
-              context,
-              remoteOptions.getRemoteDiscardMerkleTrees()
-                  ? MerkleTreeComputer.BlobPolicy.DISCARD
-                  : MerkleTreeComputer.BlobPolicy.KEEP);
+              spawn, context, MerkleTreeComputer.BlobPolicy.DISCARD);
     } catch (RemoteExecutionCapabilitiesException e) {
       return execLocallyAndUploadOrFail(null, spawn, context, uploadLocalResults, e);
     }
