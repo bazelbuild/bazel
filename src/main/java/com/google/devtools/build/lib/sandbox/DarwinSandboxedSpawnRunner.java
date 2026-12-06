@@ -70,6 +70,8 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
   private static final String CLONE_CACHED_AUXILIARY_ENV =
       "supports-darwin-clone-cached-auxiliary-env";
   private static final String CACHED_RUNTIME_ENV = "BAZEL_DARWIN_CLONE_CACHED_RUNTIME";
+  private static final String ORIGINAL_EXECUTABLE_ENV =
+      "BAZEL_DARWIN_CLONE_ORIGINAL_EXECUTABLE";
   // Keep denying and preserving old server cache namespaces even though no new ones are created.
   static final String LEGACY_DECLARED_TOOL_CACHE_BASE = "darwin-declared-tool-cache";
 
@@ -336,10 +338,14 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       environment = privateEnv.put("TMPDIR", privateTmp.getPathString()).buildOrThrow();
     }
     String runtimeTool = spawn.getExecutionInfo().get(CLONE_CACHED_RUNTIME);
+    boolean cacheLauncher = spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE);
     String auxiliaryTool = spawn.getExecutionInfo().get(CLONE_CACHED_AUXILIARY);
     String auxiliaryEnv = spawn.getExecutionInfo().get(CLONE_CACHED_AUXILIARY_ENV);
     if (runtimeTool != null && environment.containsKey(CACHED_RUNTIME_ENV)) {
       throw new IOException("Cached runtime environment variable is reserved");
+    }
+    if (cacheLauncher && runtimeTool != null && environment.containsKey(ORIGINAL_EXECUTABLE_ENV)) {
+      throw new IOException("Original cached executable environment variable is reserved");
     }
     if (auxiliaryTool != null && environment.containsKey(auxiliaryEnv)) {
       throw new IOException("Cached auxiliary environment variable is reserved");
@@ -351,30 +357,33 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
 
     var declaredInputs = context.getInputMapping(/* willAccessRepeatedly= */ true);
     SandboxInputs inputs = SandboxHelpers.processInputFiles(declaredInputs, execRoot);
-    if (cloneInputs && (runtimeTool != null
-        || spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE))
+    if (cloneInputs && (runtimeTool != null || cacheLauncher)
         && spawn.getArguments().isEmpty()) {
       throw new IOException("Cached executable action has no command");
     }
-    Path cachedExecutable =
-        cloneInputs && ("1".equals(spawn.getExecutionInfo().get(CLONE_CACHED_EXECUTABLE))
-            || runtimeTool != null)
+    Path cachedLauncher =
+        cloneInputs && cacheLauncher
             ? stageDeclaredExecutable(
-                spawn, context, declaredInputs, inputs,
-                runtimeTool != null ? runtimeTool : spawn.getArguments().get(0))
+                spawn, context, declaredInputs, inputs, spawn.getArguments().get(0))
+            : null;
+    Path cachedRuntime =
+        cloneInputs && runtimeTool != null
+            ? stageDeclaredExecutable(spawn, context, declaredInputs, inputs, runtimeTool)
             : null;
     Path cachedAuxiliary =
         cloneInputs && auxiliaryTool != null
             ? stageDeclaredExecutable(spawn, context, declaredInputs, inputs, auxiliaryTool)
             : null;
-    if (cachedAuxiliary != null && cachedAuxiliary.equals(cachedExecutable)) {
-      throw new IOException("Cached auxiliary and runtime resolve to the same executable");
-    }
-    if (runtimeTool != null && cachedExecutable != null) {
+    checkDistinctCachedExecutables(cachedLauncher, cachedRuntime, cachedAuxiliary);
+    if (cachedRuntime != null) {
       environment = ImmutableMap.<String, String>builder()
           .putAll(environment)
-          .put(CACHED_RUNTIME_ENV, cachedExecutable.getPathString())
+          .put(CACHED_RUNTIME_ENV, cachedRuntime.getPathString())
           .buildOrThrow();
+    }
+    if (cachedLauncher != null && cachedRuntime != null) {
+      environment = withCachedLauncherEnvironment(
+          environment, sandboxExecRoot, spawn.getArguments().get(0));
     }
     if (cachedAuxiliary != null) {
       environment = withCachedAuxiliaryEnvironment(environment, auxiliaryEnv, cachedAuxiliary);
@@ -386,12 +395,8 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
     Duration timeout = context.getTimeout();
 
     ImmutableList<String> spawnArguments = spawn.getArguments();
-    if (cachedExecutable != null && runtimeTool == null) {
-      spawnArguments =
-          ImmutableList.<String>builder()
-              .add(cachedExecutable.getPathString())
-              .addAll(spawnArguments.subList(1, spawnArguments.size()))
-              .build();
+    if (cachedLauncher != null) {
+      spawnArguments = withCachedLauncherArguments(spawnArguments, cachedLauncher);
     }
     ProcessWrapper.CommandLineBuilder processWrapperCommandLineBuilder =
         processWrapper
@@ -553,9 +558,9 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
               String name = staged.getPathString();
               return workspace != null
                       && (isDeclaredGeneratedRunfilesMember(staged, inputs, execRoot)
-                          || cachedExecutable != null
-                              && (name.equals(runtimeTool != null
-                                      ? runtimeTool : spawn.getArguments().get(0)))
+                          || cachedLauncher != null
+                              && name.equals(spawn.getArguments().get(0))
+                          || cachedRuntime != null && name.equals(runtimeTool)
                           || cachedAuxiliary != null && name.equals(auxiliaryTool))
                   ? workspace
                   : null;
@@ -627,8 +632,9 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
                   sandboxBase,
                   privateWorkerBase,
                   executableCacheBase,
-                  cachedExecutable,
-                  cachedAuxiliary);
+                  cachedLauncher != null ? cachedLauncher : cachedRuntime,
+                  cachedLauncher != null && cachedRuntime != null
+                      ? cachedRuntime : cachedAuxiliary);
             }
           };
     }
@@ -984,6 +990,11 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
         && !"1".equals(spawn.getExecutionInfo().get(CLONE_CACHED_EXECUTABLE))) {
       throw new IOException("Invalid cached executable support value; expected 1");
     }
+    if (spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE)
+        && cachedRuntime != null
+        && spawn.getEnvironment().containsKey(ORIGINAL_EXECUTABLE_ENV)) {
+      throw new IOException("Original cached executable environment variable is reserved");
+    }
     if (spawn.getExecutionInfo().containsKey(CLONE_CACHED_AUXILIARY)
         != spawn.getExecutionInfo().containsKey(CLONE_CACHED_AUXILIARY_ENV)) {
       throw new IOException("Cached auxiliary requires both tool and environment markers");
@@ -1007,8 +1018,10 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
     }
     if (spawn.getExecutionInfo().containsKey(CLONE_CACHED_RUNTIME)) {
       validateCachedToolPath(cachedRuntime);
-      if (spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE)) {
-        throw new IOException("Conflicting cached executable and runtime markers");
+      if (spawn.getExecutionInfo().containsKey(CLONE_CACHED_EXECUTABLE)
+          && !spawn.getArguments().isEmpty()
+          && cachedRuntime.equals(spawn.getArguments().get(0))) {
+        throw new IOException("Cached launcher and runtime must be distinct tools");
       }
       if (spawn.getEnvironment().containsKey(CACHED_RUNTIME_ENV)) {
         throw new IOException("Cached runtime environment variable is reserved");
@@ -1045,6 +1058,42 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
     if (path.isAbsolute() || path.containsUplevelReferences()
         || !path.getPathString().equals(tool)) {
       throw new IOException("Invalid cached tool path");
+    }
+  }
+
+  @VisibleForTesting
+  static ImmutableMap<String, String> withCachedLauncherEnvironment(
+      ImmutableMap<String, String> environment, Path sandboxExecRoot, String launcher)
+      throws IOException {
+    if (environment.containsKey(ORIGINAL_EXECUTABLE_ENV)) {
+      throw new IOException("Original cached executable environment variable is reserved");
+    }
+    validateCachedToolPath(launcher);
+    return ImmutableMap.<String, String>builder()
+        .putAll(environment)
+        .put(ORIGINAL_EXECUTABLE_ENV, sandboxExecRoot.getRelative(launcher).getPathString())
+        .buildOrThrow();
+  }
+
+  @VisibleForTesting
+  static ImmutableList<String> withCachedLauncherArguments(
+      ImmutableList<String> arguments, Path cachedLauncher) {
+    return ImmutableList.<String>builder()
+        .add(cachedLauncher.getPathString())
+        .addAll(arguments.subList(1, arguments.size()))
+        .build();
+  }
+
+  @VisibleForTesting
+  static void checkDistinctCachedExecutables(
+      @Nullable Path cachedLauncher, @Nullable Path cachedRuntime, @Nullable Path cachedAuxiliary)
+      throws IOException {
+    if (cachedLauncher != null && cachedLauncher.equals(cachedRuntime)) {
+      throw new IOException("Cached launcher and runtime resolve to the same executable");
+    }
+    if (cachedAuxiliary != null && (cachedAuxiliary.equals(cachedLauncher)
+        || cachedAuxiliary.equals(cachedRuntime))) {
+      throw new IOException("Cached auxiliary resolves to another cached executable");
     }
   }
 

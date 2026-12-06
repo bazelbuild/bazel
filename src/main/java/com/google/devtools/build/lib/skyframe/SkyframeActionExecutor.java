@@ -649,9 +649,6 @@ public final class SkyframeActionExecutor {
     String runtime = action.getExecutionInfo().get("supports-darwin-clone-cached-runtime");
     String auxiliary = action.getExecutionInfo().get("supports-darwin-clone-cached-auxiliary");
     String auxiliaryEnv = action.getExecutionInfo().get("supports-darwin-clone-cached-auxiliary-env");
-    boolean conflictingCacheMarkers =
-        action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
-            && action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable");
     if (action.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
         && !"1".equals(action.getExecutionInfo().get("requires-darwin-clone-private-staging"))) {
       invalidMarker = "requires-darwin-clone-private-staging";
@@ -664,7 +661,7 @@ public final class SkyframeActionExecutor {
             action.getExecutionInfo().get("supports-darwin-clone-cached-executable"))) {
       invalidMarker = "supports-darwin-clone-cached-executable";
     } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
-        && (!validCachedRuntimePath(runtime) || conflictingCacheMarkers)) {
+        && !validCachedRuntimePath(runtime)) {
       invalidMarker = "supports-darwin-clone-cached-runtime";
     } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary")
         && (!validCachedRuntimePath(auxiliary) || auxiliaryEnv == null
@@ -688,9 +685,6 @@ public final class SkyframeActionExecutor {
           .addString(invalidMarker)
           .addBoolean(value != null)
           .addString(value == null ? "" : value);
-      if (conflictingCacheMarkers) {
-        fingerprint.addString("conflicting cached executable/runtime markers");
-      }
       return fingerprint.hexDigestAndReset();
     }
     return isDarwinClonePrivateWorkerAction(action) ? clonePrivateSalt : globalSalt;

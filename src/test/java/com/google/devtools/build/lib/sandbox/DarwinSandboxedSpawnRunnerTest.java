@@ -263,6 +263,11 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
         new SpawnBuilder("launcher.sh")
             .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
             .build();
+    Spawn launcherAndRuntime =
+        new SpawnBuilder("launcher.sh")
+            .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
+            .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
+            .build();
     Spawn auxiliary =
         new SpawnBuilder("launcher.sh")
             .withExecutionInfo("supports-darwin-clone-cached-auxiliary", "tools/esbuild")
@@ -279,12 +284,16 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, staged)).isTrue();
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, cached)).isTrue();
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, runtime)).isTrue();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, launcherAndRuntime))
+        .isTrue();
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, auxiliary)).isTrue();
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, runtimeAndAuxiliary))
         .isTrue();
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(true, false, auxiliary)).isTrue();
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, cached)).isFalse();
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, runtime)).isFalse();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, launcherAndRuntime))
+        .isFalse();
     assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, auxiliary)).isFalse();
     assertThrows(
         java.io.IOException.class,
@@ -324,14 +333,29 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
           java.io.IOException.class,
           () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, spawn));
     }
-    Spawn conflicting =
+    Spawn paired =
         new SpawnBuilder("launcher.sh")
+            .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
+            .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
+            .build();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(true, false, paired)).isTrue();
+    Spawn sameTool =
+        new SpawnBuilder("node/bin/node")
             .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
             .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
             .build();
     assertThrows(
         java.io.IOException.class,
-        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(true, false, conflicting));
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(true, false, sameTool));
+    Spawn originalHijacked =
+        new SpawnBuilder("launcher.sh")
+            .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
+            .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
+            .withEnvironment("BAZEL_DARWIN_CLONE_ORIGINAL_EXECUTABLE", "/bin/sh")
+            .build();
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, originalHijacked));
     Spawn hijacked =
         new SpawnBuilder("launcher.sh")
             .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
@@ -340,6 +364,61 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
     assertThrows(
         java.io.IOException.class,
         () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, hijacked));
+    Spawn runtimeOnlyWithOriginalEnv =
+        new SpawnBuilder("launcher.sh")
+            .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
+            .withEnvironment("BAZEL_DARWIN_CLONE_ORIGINAL_EXECUTABLE", "caller-value")
+            .build();
+    assertThat(DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, runtimeOnlyWithOriginalEnv))
+        .isTrue();
+    for (String invalid : ImmutableList.of("", "/bin/node", "../node")) {
+      Spawn invalidPair =
+          new SpawnBuilder("launcher.sh")
+              .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
+              .withExecutionInfo("supports-darwin-clone-cached-runtime", invalid)
+              .build();
+      assertThrows(
+          java.io.IOException.class,
+          () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, true, invalidPair));
+    }
+  }
+
+  @Test
+  public void cachedLauncherKeepsPrivateOriginalPathAndRewritesOnlyCommand() throws Exception {
+    Path execroot = testRoot.getRelative("darwin-clone-private/1/execroot/_main");
+    Path cachedLauncher = testRoot.getRelative("darwin-clone-executable-cache/server/launcher");
+    Path cachedNode = testRoot.getRelative("darwin-clone-executable-cache/server/node");
+    ImmutableMap<String, String> runtimeEnv =
+        ImmutableMap.of("BAZEL_DARWIN_CLONE_CACHED_RUNTIME", cachedNode.getPathString());
+    ImmutableMap<String, String> environment =
+        DarwinSandboxedSpawnRunner.withCachedLauncherEnvironment(
+            runtimeEnv, execroot, "bazel-out/config/bin/app/launcher.sh");
+    assertThat(environment)
+        .containsExactly(
+            "BAZEL_DARWIN_CLONE_CACHED_RUNTIME", cachedNode.getPathString(),
+            "BAZEL_DARWIN_CLONE_ORIGINAL_EXECUTABLE",
+            execroot.getRelative("bazel-out/config/bin/app/launcher.sh").getPathString());
+    assertThat(DarwinSandboxedSpawnRunner.withCachedLauncherArguments(
+            ImmutableList.of("bazel-out/config/bin/app/launcher.sh", "--flag"), cachedLauncher))
+        .containsExactly(cachedLauncher.getPathString(), "--flag").inOrder();
+    assertThat(runtimeEnv).doesNotContainKey("BAZEL_DARWIN_CLONE_ORIGINAL_EXECUTABLE");
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.withCachedLauncherEnvironment(
+            environment, execroot, "bazel-out/config/bin/app/launcher.sh"));
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.withCachedLauncherEnvironment(
+            runtimeEnv, execroot, "../host-launcher"));
+    DarwinSandboxedSpawnRunner.checkDistinctCachedExecutables(cachedLauncher, cachedNode, null);
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.checkDistinctCachedExecutables(
+            cachedLauncher, cachedLauncher, null));
+    assertThrows(
+        java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.checkDistinctCachedExecutables(
+            null, cachedNode, cachedNode));
   }
 
   @Test
@@ -399,8 +478,15 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
             .withExecutionInfo("supports-darwin-clone-cached-auxiliary", "tools/esbuild")
             .withExecutionInfo("supports-darwin-clone-cached-auxiliary-env", "ESBUILD_BINARY_PATH")
             .build();
+    Spawn threeCachedTools =
+        new SpawnBuilder("launcher.sh")
+            .withExecutionInfo("supports-darwin-clone-cached-executable", "1")
+            .withExecutionInfo("supports-darwin-clone-cached-runtime", "node/bin/node")
+            .withExecutionInfo("supports-darwin-clone-cached-auxiliary", "tools/esbuild")
+            .withExecutionInfo("supports-darwin-clone-cached-auxiliary-env", "ESBUILD_BINARY_PATH")
+            .build();
     for (Spawn spawn : ImmutableList.of(missingEnvironment, missingTool, environmentCollision,
-        sameRuntime, sameCommand, sameMain)) {
+        sameRuntime, sameCommand, sameMain, threeCachedTools)) {
       assertThrows(
           java.io.IOException.class,
           () -> DarwinSandboxedSpawnRunner.shouldCloneInputs(false, false, spawn));

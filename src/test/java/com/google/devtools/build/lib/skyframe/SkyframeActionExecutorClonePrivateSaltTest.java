@@ -136,10 +136,21 @@ public final class SkyframeActionExecutorClonePrivateSaltTest {
     assertThat(SkyframeActionExecutor.isDarwinClonePrivateWorkerAction(valid)).isTrue();
     assertThat(SkyframeActionExecutor.actionExecutionSalt(valid, global, off)).isEqualTo(off);
     assertThat(SkyframeActionExecutor.actionExecutionSalt(valid, global, on)).isEqualTo(on);
-    Action conflicting = action(ImmutableMap.of(
+    Action paired = action(ImmutableMap.of(
         "supports-darwin-clone-cached-runtime", "node/bin/node",
         "supports-darwin-clone-cached-executable", "1"));
-    assertThat(SkyframeActionExecutor.actionExecutionSalt(conflicting, global, off))
+    assertThat(SkyframeActionExecutor.isDarwinClonePrivateWorkerAction(paired)).isTrue();
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(paired, global, off)).isEqualTo(off);
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(paired, global, on)).isEqualTo(on);
+    Action invalidPair = action(ImmutableMap.of(
+        "supports-darwin-clone-cached-runtime", "../node",
+        "supports-darwin-clone-cached-executable", "1"));
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(invalidPair, global, off))
+        .isNotEqualTo(off);
+    Action invalidExecutable = action(ImmutableMap.of(
+        "supports-darwin-clone-cached-runtime", "node/bin/node",
+        "supports-darwin-clone-cached-executable", "true"));
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(invalidExecutable, global, off))
         .isNotEqualTo(off);
     for (String path : ImmutableList.of("", "/bin/node", "../node", "bin/../node",
         "bin//node", "./node")) {
@@ -166,6 +177,19 @@ public final class SkyframeActionExecutorClonePrivateSaltTest {
     assertThat(SkyframeActionExecutor.actionExecutionSalt(valid, global, off)).isEqualTo(off);
     assertThat(SkyframeActionExecutor.actionExecutionSalt(valid, global, on)).isEqualTo(on);
     assertThat(off).isNotEqualTo(on);
+    Action runtimeAndAuxiliary = action(ImmutableMap.of(
+        "supports-darwin-clone-cached-runtime", "node/bin/node",
+        "supports-darwin-clone-cached-auxiliary", "tools/esbuild",
+        "supports-darwin-clone-cached-auxiliary-env", "ESBUILD_BINARY_PATH"));
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(runtimeAndAuxiliary, global, on))
+        .isEqualTo(on);
+    Action threeCachedTools = action(ImmutableMap.of(
+        "supports-darwin-clone-cached-executable", "1",
+        "supports-darwin-clone-cached-runtime", "node/bin/node",
+        "supports-darwin-clone-cached-auxiliary", "tools/esbuild",
+        "supports-darwin-clone-cached-auxiliary-env", "ESBUILD_BINARY_PATH"));
+    assertThat(SkyframeActionExecutor.actionExecutionSalt(threeCachedTools, global, on))
+        .isNotEqualTo(on);
     for (Action invalid : ImmutableList.of(
         action(ImmutableMap.of("supports-darwin-clone-cached-auxiliary", "../esbuild",
             "supports-darwin-clone-cached-auxiliary-env", "ESBUILD_BINARY_PATH")),
