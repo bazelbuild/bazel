@@ -411,6 +411,7 @@ sh_test(
         "@bazel_tools//tools/bash/runfiles",
     ],
     tags = [
+        "cpu:4",
         # Bazel test requires sandboxing
         "no_windows",
     ],

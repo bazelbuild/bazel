@@ -474,7 +474,7 @@ public class BuildTool {
         // in the build. Ensure that build info is posted on every build.
         env.ensureBuildInfoPosted();
 
-        // Log stats and sync state even on failure.
+        // Log stats even on failure.
         if (skycacheCoordinator != null) {
           if (readerDeps.mode().isRetrievalEnabled()
               && (readerDeps.shouldBailOutOnMissingFingerprint()
@@ -1293,11 +1293,6 @@ public class BuildTool {
     }
     if (dependenciesProvider.mode().isRetrievalEnabled()) {
       reportRemoteAnalysisRetrievalStats();
-      env.getSkyframeExecutor()
-          .syncRemoteAnalysisCachingState(
-              env.getRemoteAnalysisCachingEventListener().getSkyValueVersion(),
-              env.getRemoteAnalysisCachingEventListener().getClientId(),
-              env.getRemoteAnalysisCachingEventListener().getUntrimmedConfigurationChecksum());
     }
   }
 

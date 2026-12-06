@@ -438,6 +438,8 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
       return BlazeCommandResult.detailedExitCode(e.getDetailedExitCode());
     }
 
+    runtime.setMostRecentInvocationId(env.getCommandId());
+
     if (attemptNumber > 1) {
       outErr.printErrLn("Found transient remote cache error, retrying the build...");
     }

@@ -38,6 +38,7 @@ import com.google.devtools.build.lib.actions.ActionCompletionEvent;
 import com.google.devtools.build.lib.actions.ActionExecutedEvent.ErrorTiming;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionInputMap;
+import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.ActionWithDiscoveredInputsState;
 import com.google.devtools.build.lib.actions.Actions;
@@ -311,12 +312,13 @@ public class ActionExecutionFunction implements SkyFunction {
     CheckInputResults checkedInputs = null;
     NestedSet<Artifact> allInputs = state.allInputs.getAllInputs();
 
-    if (!state.actionInputCollectedEventSent) {
-      env.getListener()
-          .post(
-              ActionInputCollectedEvent.create(
-                  action, allInputs, skyframeActionExecutor.getActionContextRegistry()));
-      state.actionInputCollectedEventSent = true;
+    if (!state.actionInputsCollectedNotified) {
+      ActionInputPrefetcher prefetcher = skyframeActionExecutor.getActionInputPrefetcher();
+      if (prefetcher != null) {
+        prefetcher.onActionInputsCollected(
+            action, allInputs, skyframeActionExecutor.getActionContextRegistry());
+      }
+      state.actionInputsCollectedNotified = true;
     }
 
     if (!state.hasArtifactData()) {
@@ -1338,7 +1340,7 @@ public class ActionExecutionFunction implements SkyFunction {
     NestedSet<Artifact> discoveredInputs = null;
     FileSystem actionFileSystem = null;
     boolean preparedInputDiscovery = false;
-    boolean actionInputCollectedEventSent = false;
+    boolean actionInputsCollectedNotified = false;
 
     boolean checkedForConsumedArtifactRegistration = false;
 

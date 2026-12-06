@@ -115,6 +115,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -238,6 +239,7 @@ public class BuildView {
       boolean reportIncompatibleTargets,
       ExtendedEventHandler eventHandler,
       EventBus eventBus,
+      Consumer<Map<String, String>> makeEnvironmentListener,
       BugReporter bugReporter,
       boolean includeExecutionPhase,
       @Nullable ResourceManager resourceManager,
@@ -245,6 +247,7 @@ public class BuildView {
       @Nullable ExecutionSetup executionSetupCallback,
       @Nullable BuildConfigurationsCreated buildConfigurationsCreatedCallback,
       @Nullable BuildDriverKeyTestContext buildDriverKeyTestContext,
+      @Nullable Consumer<ImmutableSet<Artifact>> coverageArtifactsKnownCallback,
       Optional<AdditionalConfigurationChangeEvent> additionalConfigurationChangeEvent,
       SkycacheCoordinator skycacheCoordinator,
       SkycacheReaderDepsProvider readerDeps)
@@ -349,7 +352,7 @@ public class BuildView {
 
       skyframeBuildView.setConfiguration(topLevelConfig, targetOptions, shouldDiscardAnalysisCache);
 
-      eventBus.post(new MakeEnvironmentEvent(topLevelConfig.getMakeEnvironment()));
+      makeEnvironmentListener.accept(topLevelConfig.getMakeEnvironment());
       eventBus.post(topLevelConfig.toBuildEvent());
 
       // Lightly chastize the user for disabling visibility checking. (Previously, we spammed them
@@ -419,6 +422,7 @@ public class BuildView {
                   (configuredTargets, allTargetsToTest) ->
                       memoizedGetCoverageArtifactsHelper(
                           configuredTargets, allTargetsToTest, eventHandler, eventBus),
+                  coverageArtifactsKnownCallback,
                   keepGoing,
                   skipIncompatibleExplicitTargets,
                   checkForActionConflicts,

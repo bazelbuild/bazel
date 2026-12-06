@@ -336,13 +336,12 @@ java_library(
     srcs = ["CacheFileDigestsModule.java"],
     deps = [
         ":blaze_command_cluster",
-        "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
-        "//src/main/java/com/google/devtools/build/lib/exec:execution_options",
-        "//src/main/java/com/google/devtools/build/lib/exec:executor_builder",
         "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/common/options",
         "//third_party/java/caffeine",
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
     ],
 )
 
@@ -850,7 +849,6 @@ java_library(
         ":blaze_command_cluster",
         ":common_command_options",
         ":instrumentation_output",
-        "//src/main/java/com/google/devtools/build/lib/actions:action_execution_inactivity_event",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
         "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
@@ -1138,6 +1136,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/bazel/repository/downloader",
         "//src/main/java/com/google/devtools/build/lib/bugreport",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request_options",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",

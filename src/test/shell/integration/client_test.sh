@@ -1301,4 +1301,24 @@ EOF
   ) || fail "test_error_in_output_directory failed"
 }
 
+function test_clean_expunge_async_shell_metacharacters() {
+  local ob_parent="${TEST_TMPDIR}/clean_meta"
+  mkdir -p "${ob_parent}"
+  # Cover leading `-` (option injection in find/chmod/rm), `;` (unquoted
+  # command separation), `$(...)` (double-quoted command substitution), and
+  # `'` (breaking out of single quotes).
+  # Uses the POSIX `:` builtin with redirection so it triggers even with an
+  # empty PATH.
+  local my_output_base="${ob_parent}/-ob;:>p1;\$(:>p2)';:>p3;'"
+  bazel --output_base="${my_output_base}" info >& "$TEST_log" || fail "Expected success"
+  mkdir -p "${my_output_base}/ro"
+  touch "${my_output_base}/ro/f"
+  chmod 0555 "${my_output_base}/ro"
+  bazel --output_base="${my_output_base}" clean --expunge_async >& "$TEST_log" || fail "Expected success"
+  assert_output_base_deleted "${my_output_base}"
+  if [[ -e "${ob_parent}/p1" || -e "${ob_parent}/p2" || -e "${ob_parent}/p3" ]]; then
+    fail "Shell metacharacters in output_base were executed: $(ls -la "${ob_parent}")"
+  fi
+}
+
 run_suite "Tests of the bazel client."

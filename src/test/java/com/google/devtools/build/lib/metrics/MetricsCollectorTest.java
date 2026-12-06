@@ -1294,6 +1294,8 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
     BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
     assertThat(buildMetrics.hasRemoteAnalysisCacheStatistics()).isTrue();
     RemoteAnalysisCacheStatistics stats = buildMetrics.getRemoteAnalysisCacheStatistics();
+    assertThat(stats.getCacheHits()).isEqualTo(1);
+    assertThat(stats.getCacheMisses()).isEqualTo(1);
     assertThat(stats.getLatencyBySkyfunctionList())
         .containsExactly(
             LatencyBySkyFunction.newBuilder()
@@ -1334,6 +1336,8 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
     BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
     assertThat(buildMetrics.hasRemoteAnalysisCacheStatistics()).isTrue();
     RemoteAnalysisCacheStatistics stats = buildMetrics.getRemoteAnalysisCacheStatistics();
+    assertThat(stats.getCacheHits()).isEqualTo(1);
+    assertThat(stats.getCacheMisses()).isEqualTo(0);
     assertThat(stats.getLatencyBySkyfunctionList())
         .containsAtLeast(
             LatencyBySkyFunction.newBuilder()

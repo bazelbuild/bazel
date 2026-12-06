@@ -221,8 +221,6 @@ import com.google.devtools.build.lib.skyframe.config.PlatformMappingKey;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingValue;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy;
 import com.google.devtools.build.lib.skyframe.serialization.DeserializedSkyValue;
-import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheManager;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServerState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheCoordinator;
@@ -577,20 +575,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   }
 
   /**
-   * Syncs the {@link RemoteAnalysisCachingServerState} with the latest state from the current
-   * invocation.
-   */
-  public void syncRemoteAnalysisCachingState(
-      FrontierNodeVersion currentInvocationVersion,
-      ClientId currentInvocationClientId,
-      @Nullable String currentInvocationUntrimmedConfigurationChecksum) {
-    remoteAnalysisCachingState.setVersion(currentInvocationVersion);
-    remoteAnalysisCachingState.setClientId(currentInvocationClientId);
-    remoteAnalysisCachingState.setUntrimmedConfigurationChecksum(
-        currentInvocationUntrimmedConfigurationChecksum);
-  }
-
-  /**
    * Invalidates the given keys with an external remote analysis service.
    *
    * <p>If remote analysis caching is currently disabled but has been enabled before, all
@@ -602,6 +586,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     boolean remoteAnalysisCachingPreviouslyEnabled = remoteAnalysisCachingHasEverBeenEnabled;
     remoteAnalysisCachingHasEverBeenEnabled |= remoteAnalysisCachingCurrentlyEnabled;
     if (!remoteAnalysisCachingPreviouslyEnabled) {
+      if (remoteAnalysisCachingCurrentlyEnabled) {
+        remoteAnalysisCachingState = skycacheCoordinator.currentInvocationState();
+      }
       return;
     }
 
@@ -630,6 +617,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     Set<SkyKey> keysToInvalidate =
         skycacheCoordinator.lookupKeysToInvalidate(
             keysToLookupSupplier, remoteAnalysisCachingState);
+
+    // Record this build's state before deserialization starts so the next build compares against it
+    // even if this build later bails out or fails.
+    remoteAnalysisCachingState = skycacheCoordinator.currentInvocationState();
 
     if (keysToInvalidate.isEmpty()) {
       return;
@@ -1098,6 +1089,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // Prevent stale Skycache configuration from persisting between builds.
     skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
     skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
+    if (workspaceInfoFromDiffReceiver != null) {
+      workspaceInfoFromDiffReceiver.noteCommandStart();
+    }
   }
 
   /**
@@ -1444,11 +1438,20 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
                 trackIncrementalState,
                 partialDiscard);
         if (removeNode) {
-          graph.remove(e.getKey());
+          SkyKey key = e.getKey();
+          graph.remove(key);
+          onDiscard(key, graph);
         }
       });
     }
   }
+
+  /**
+   * Hook called after {@code key} is removed from {@code graph} during {@link
+   * #discardPreExecutionCache}.
+   */
+  @ForOverride
+  protected void onDiscard(SkyKey key, InMemoryGraph graph) {}
 
   /**
    * This is a memory optimization only used in Skycache's upload mode. It makes builds

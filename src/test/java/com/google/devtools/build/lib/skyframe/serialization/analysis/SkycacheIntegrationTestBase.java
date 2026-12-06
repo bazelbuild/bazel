@@ -80,7 +80,7 @@ public abstract class SkycacheIntegrationTestBase extends BuildIntegrationTestCa
     // Validate that Skymeld did run.
     assertThat(getCommandEnvironment().withMergedAnalysisAndExecutionSourceOfTruth()).isTrue();
 
-    var listener = getCommandEnvironment().getRemoteAnalysisCachingEventListener();
+    var listener = getSkycacheListener();
     assertThat(listener.getSerializedKeysCount()).isAtLeast(1);
     assertThat(listener.getSkyfunctionCounts().count(SkyFunctions.CONFIGURED_TARGET)).isAtLeast(1);
   }
@@ -288,11 +288,7 @@ genrule(
     addUploadOptions();
     runtimeWrapper.newCommand(CqueryCommand.class);
     buildTarget("//foo:A");
-    assertThat(
-            getCommandEnvironment()
-                .getRemoteAnalysisCachingEventListener()
-                .getSerializedKeysCount())
-        .isEqualTo(0);
+    assertThat(getSkycacheListener().getSerializedKeysCount()).isEqualTo(0);
   }
 
   @Test
@@ -315,11 +311,7 @@ genrule(
     addOptions("--nobuild");
 
     buildTarget("//mytest");
-    assertThat(
-            getCommandEnvironment()
-                .getRemoteAnalysisCachingEventListener()
-                .getSerializedKeysCount())
-        .isAtLeast(1);
+    assertThat(getSkycacheListener().getSerializedKeysCount()).isAtLeast(1);
 
     var versionFromBuild =
         getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSkyValueVersion();
@@ -328,11 +320,7 @@ genrule(
 
     runtimeWrapper.newCommand(TestCommand.class);
     buildTarget("//mytest");
-    assertThat(
-            getCommandEnvironment()
-                .getRemoteAnalysisCachingEventListener()
-                .getSerializedKeysCount())
-        .isAtLeast(1);
+    assertThat(getSkycacheListener().getSerializedKeysCount()).isAtLeast(1);
 
     var versionFromTest =
         getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSkyValueVersion();
@@ -378,11 +366,7 @@ FRONTIER_CANDIDATE: CONFIGURED_TARGET:ConfiguredTargetKey{label=//foo:G,
     assertThat(outErr.outAsLatin1().lines()).hasSize(expected.size() + 5);
 
     // Nothing serialized
-    assertThat(
-            getCommandEnvironment()
-                .getRemoteAnalysisCachingEventListener()
-                .getSerializedKeysCount())
-        .isEqualTo(0);
+    assertThat(getSkycacheListener().getSerializedKeysCount()).isEqualTo(0);
   }
 
   protected void setupScenarioWithConfiguredTargets() throws Exception {
@@ -430,8 +414,7 @@ filegroup(name = "I")
   public void actionLookupData_ownedByActiveSet_areUploaded() throws Exception {
     setupGenruleGraph();
     assertUploadSuccess("//A");
-    var serializedKeys =
-        getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSerializedKeys();
+    var serializedKeys = getSkycacheListener().getSerializedKeys();
     var actionLookupDatas = filterKeys(serializedKeys, ActionLookupData.class);
     var owningLabels = getOwningLabels(actionLookupDatas);
 
@@ -543,7 +526,8 @@ filegroup(name = "I")
 
   @Override
   protected BlazeRuntime.Builder getRuntimeBuilder() throws Exception {
-    var builder = super.getRuntimeBuilder();
+    var builder =
+        super.getRuntimeBuilder().addBlazeModule(new RecordingRemoteAnalysisCachingModule());
     if (testUsesSyscallCacheClearCount()) {
       // There isn't really a good way to apply this conditionally during @Before in Junit.
       builder.addBlazeModule(new SyscallCacheInjectingModule());

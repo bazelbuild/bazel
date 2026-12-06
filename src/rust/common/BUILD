@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -9,6 +9,37 @@ filegroup(
     name = "srcs",
     srcs = glob(["**"]),
     visibility = ["//src/rust:__pkg__"],
+)
+
+rust_library(
+    name = "panic_handler",
+    srcs = ["panic_handler.rs"],
+    deps = [
+        "//src/main/protobuf:failure_details_rust_proto",
+        "@com_google_protobuf//rust:protobuf",
+    ],
+)
+
+rust_binary(
+    name = "panic_handler_test_helper",
+    testonly = True,
+    srcs = ["panic_handler_test_helper.rs"],
+    deps = [":panic_handler"],
+)
+
+rust_test(
+    name = "panic_handler_test",
+    srcs = ["panic_handler_test.rs"],
+    data = [":panic_handler_test_helper"],
+    env = {
+        "PANIC_HANDLER_TEST_HELPER": "$(rlocationpath :panic_handler_test_helper)",
+    },
+    deps = [
+        "//src/main/protobuf:failure_details_rust_proto",
+        "@com_google_protobuf//rust:protobuf",
+        "@crates//googletest",
+        "@rules_rust//rust/runfiles",
+    ],
 )
 
 rust_library(

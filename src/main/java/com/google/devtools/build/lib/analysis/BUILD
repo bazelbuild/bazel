@@ -489,7 +489,6 @@ java_library(
         ":blaze_directories",
         ":configured_target",
         ":extra_action_artifacts_provider",
-        ":make_environment_event",
         ":provider_collection",
         ":test/coverage_report_action_factory",
         ":test/test_trimming_transition_factory",
@@ -763,12 +762,6 @@ java_library(
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
     ],
-)
-
-java_library(
-    name = "make_environment_event",
-    srcs = ["MakeEnvironmentEvent.java"],
-    deps = ["//third_party/java/guava:collect"],
 )
 
 java_library(
@@ -1718,17 +1711,6 @@ java_library(
 )
 
 java_library(
-    name = "test/coverage_artifacts_known_event",
-    srcs = ["test/CoverageArtifactsKnownEvent.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//third_party/java/auto:auto_value",
-        "//third_party/java/guava:collect",
-    ],
-)
-
-java_library(
     name = "test/execution_info",
     srcs = ["test/ExecutionInfo.java"],
     deps = [
@@ -2049,9 +2031,11 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/packages",
         "//src/main/java/com/google/devtools/build/lib/packages:configured_attribute_mapper",
         "//src/main/java/com/google/devtools/build/lib/packages:provider",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
         "//src/main/java/com/google/devtools/build/lib/starlarkbuildapi",
         "//src/main/java/com/google/devtools/build/lib/util:hash_codes",
         "//src/main/java/net/starlark/java/eval",
+        "//third_party/java/caffeine",
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",

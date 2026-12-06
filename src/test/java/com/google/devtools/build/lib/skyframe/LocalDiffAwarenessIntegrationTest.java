@@ -30,12 +30,12 @@ import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.skyframe.NotifyingHelper;
 import com.google.devtools.common.options.OptionsBase;
 import java.io.IOException;
@@ -78,7 +78,7 @@ public class LocalDiffAwarenessIntegrationTest extends SkyframeIntegrationTestBa
 
   @Override
   public FileSystem createFileSystem() throws Exception {
-    return new DelegateFileSystem(super.createFileSystem()) {
+    return new PathTransformingDelegateFileSystem(super.createFileSystem()) {
       @Override
       public FileStatus statIfFound(PathFragment path, boolean followSymlinks) throws IOException {
         IOException e = throwOnNextStatIfFound.remove(path);

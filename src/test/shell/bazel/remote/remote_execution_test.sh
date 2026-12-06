@@ -3336,7 +3336,8 @@ int main() {
 EOF
 }
 
-function test_cc_binary_tool_with_dynamic_deps() {
+# TODO: Re-enable once rules_cc includes https://github.com/bazelbuild/rules_cc/pull/1000.
+function DISABLED_test_cc_binary_tool_with_dynamic_deps() {
   setup_cc_binary_tool_with_dynamic_deps .
 
   bazel build \
@@ -3344,7 +3345,8 @@ function test_cc_binary_tool_with_dynamic_deps() {
       //pkg:rule >& $TEST_log || fail "Build should succeed"
 }
 
-function test_external_cc_binary_tool_with_dynamic_deps() {
+# TODO: Re-enable once rules_cc includes https://github.com/bazelbuild/rules_cc/pull/1000.
+function DISABLED_test_external_cc_binary_tool_with_dynamic_deps() {
   setup_cc_binary_tool_with_dynamic_deps other_repo
 
   bazel build \

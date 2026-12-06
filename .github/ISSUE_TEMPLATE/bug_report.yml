@@ -3,7 +3,7 @@ description: File a bug report
 labels: ["type: bug", "untriaged"]
 assignees:
   - TrigunTejaP
-  - iancha1992
+  - maplesworld
   - deepalak56
 body:
   - type: markdown

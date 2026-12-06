@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_OP_COMMAND_EXTENSION_REPORTER;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -657,6 +658,14 @@ public class BlazeRuntimeTest {
     assertThat(FileDescriptor.out.valid()).isTrue();
     runtime.deleteOutputBase();
     assertThat(FileDescriptor.out.valid()).isTrue();
+  }
+
+  @Test
+  public void setMakeEnvironmentListener_throwsIfAlreadySet() throws Exception {
+    BlazeRuntime runtime = createRuntime();
+    CommandEnvironment env = createCommandEnvironment(runtime);
+    env.setMakeEnvironmentListener(unused -> {});
+    assertThrows(IllegalStateException.class, () -> env.setMakeEnvironmentListener(unused -> {}));
   }
 
   private BlazeRuntime createRuntime() throws Exception {

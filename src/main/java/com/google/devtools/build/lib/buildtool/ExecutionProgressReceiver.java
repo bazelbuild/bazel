@@ -18,7 +18,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.Sets;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ActionChangePrunedEvent;
-import com.google.devtools.build.lib.actions.ActionExecutionInactivityEvent;
 import com.google.devtools.build.lib.actions.ActionExecutionStatusReporter;
 import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
@@ -50,6 +49,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -243,7 +243,8 @@ public final class ExecutionProgressReceiver
 
   ActionExecutionInactivityWatchdog.InactivityReporter createInactivityReporter(
       final ActionExecutionStatusReporter statusReporter,
-      final AtomicBoolean isBuildingExclusiveArtifacts) {
+      final AtomicBoolean isBuildingExclusiveArtifacts,
+      @Nullable Consumer<Instant> inactivityCallback) {
     return new ActionExecutionInactivityWatchdog.InactivityReporter() {
       @Override
       public void maybeReportInactivity(Instant lastActionCompletedAt) {
@@ -252,7 +253,9 @@ public final class ExecutionProgressReceiver
         if (!isBuildingExclusiveArtifacts.get()) {
           statusReporter.showCurrentlyExecutingActions(
               ExecutionProgressReceiver.this.getProgressString() + " ");
-          eventBus.post(new ActionExecutionInactivityEvent(lastActionCompletedAt));
+          if (inactivityCallback != null) {
+            inactivityCallback.accept(lastActionCompletedAt);
+          }
         }
       }
     };

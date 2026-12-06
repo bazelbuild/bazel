@@ -151,7 +151,7 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     setupScenarioWithAspects();
     assertUploadSuccess("//bar:one");
 
-    var listener = getCommandEnvironment().getRemoteAnalysisCachingEventListener();
+    var listener = getSkycacheListener();
     assertThat(listener.getSerializedKeysCount()).isAtLeast(9); // for Bazel
     assertThat(listener.getSkyfunctionCounts().count(SkyFunctions.CONFIGURED_TARGET))
         .isAtLeast(9); // for Bazel
@@ -198,8 +198,7 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
 
     assertUploadSuccess("//tree:my_tree");
 
-    var serializedKeys =
-        getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSerializedKeys();
+    var serializedKeys = getSkycacheListener().getSerializedKeys();
 
     // Verify that tree artifacts (which are DerivedArtifacts that do not have generating action
     // keys)
@@ -219,8 +218,7 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     var unused = getSkyframeExecutor().getWorkspaceStatusArtifacts(events.reporter());
     assertUploadSuccess("//bar:one");
 
-    var serializedKeys =
-        getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSerializedKeys();
+    var serializedKeys = getSkycacheListener().getSerializedKeys();
 
     // Verify that unshareable artifacts/actions (such as constant metadata artifacts or status
     // actions) are NOT serialized, but they DO exist in the graph (proving we actually filtered

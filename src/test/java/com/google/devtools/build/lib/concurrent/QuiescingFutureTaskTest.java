@@ -23,7 +23,6 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.concurrent.safeexecutor.RejectionHandlingRunnable;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -178,11 +177,6 @@ public final class QuiescingFutureTaskTest {
           @Override
           public <T> void addCallback(
               ListenableFuture<T> future, FutureCallback<? super T> callback) {}
-
-          @Override
-          public Executor getInternalUnsafeExecutor() {
-            return null;
-          }
         };
 
     rejectingExecutor.execute(task);
@@ -218,11 +212,6 @@ public final class QuiescingFutureTaskTest {
           @Override
           public <T> void addCallback(
               ListenableFuture<T> future, FutureCallback<? super T> callback) {}
-
-          @Override
-          public Executor getInternalUnsafeExecutor() {
-            return null;
-          }
         };
 
     var task =
@@ -288,11 +277,6 @@ public final class QuiescingFutureTaskTest {
           @Override
           public <T> void addCallback(
               ListenableFuture<T> future, FutureCallback<? super T> callback) {}
-
-          @Override
-          public Executor getInternalUnsafeExecutor() {
-            return null;
-          }
         };
 
     var task =

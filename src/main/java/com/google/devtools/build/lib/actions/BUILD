@@ -965,11 +965,6 @@ java_library(
 )
 
 java_library(
-    name = "action_execution_inactivity_event",
-    srcs = ["ActionExecutionInactivityEvent.java"],
-)
-
-java_library(
     name = "virtual_action_input",
     srcs = ["VirtualActionInput.java"],
     deps = [

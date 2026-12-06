@@ -243,6 +243,41 @@ public final class PathFragmentTest {
   }
 
   @Test
+  public void testGetRelativeDescendant() {
+    PathFragment base = create("/a/b");
+    assertThat(base.getRelativeDescendant("c")).isEqualTo(create("/a/b/c"));
+    assertThat(base.getRelativeDescendant("c/d")).isEqualTo(create("/a/b/c/d"));
+    assertThat(base.getRelativeDescendant("c/../d")).isEqualTo(create("/a/b/d"));
+    assertThat(base.getRelativeDescendant("./c/./d/")).isEqualTo(create("/a/b/c/d"));
+    assertThat(base.getRelativeDescendant(".hidden/..file"))
+        .isEqualTo(create("/a/b/.hidden/..file"));
+    PathFragment root = create("/");
+    assertThat(root.getRelativeDescendant("c/d")).isEqualTo(create("/c/d"));
+    assertThat(EMPTY_FRAGMENT.getRelativeDescendant("c/d")).isEqualTo(create("c/d"));
+
+    for (String invalid :
+        ImmutableList.of(
+            "",
+            ".",
+            "./.",
+            "./",
+            "..",
+            "../c",
+            "../b/c",
+            "c/../../b/d",
+            "c/..",
+            "/c",
+            "/",
+            "/a/b/c")) {
+      assertThrows(
+          invalid, IllegalArgumentException.class, () -> base.getRelativeDescendant(invalid));
+    }
+    assertThrows(IllegalArgumentException.class, () -> root.getRelativeDescendant("."));
+    assertThrows(IllegalArgumentException.class, () -> root.getRelativeDescendant("../c"));
+    assertThrows(IllegalArgumentException.class, () -> EMPTY_FRAGMENT.getRelativeDescendant("."));
+  }
+
+  @Test
   public void testEmptyPathToEmptyPath() {
     assertThat(create("/").getPathString()).isEqualTo("/");
     assertThat(create("").getPathString()).isEqualTo("");

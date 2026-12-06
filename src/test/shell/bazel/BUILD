@@ -1241,8 +1241,10 @@ sh_test(
         "//src:embedded_jdk_allmodules",
         "@bazel_tools//tools/bash/runfiles",
         "@rules_java//toolchains:remotejdk_25",
+        "@rules_rust//cargo:current_cargo_toolchain",
     ],
     env = {
+        "CARGO_RLOCATIONPATH": "$(CARGO_RLOCATIONPATH)",
         "JAVA_ROOTPATH": "$(JAVA_ROOTPATH)",  # for setup_javabase
         "RUST_SYSROOT_SHORT": "$(RUST_SYSROOT_SHORT)",
     },
@@ -1254,6 +1256,7 @@ sh_test(
     toolchains = [
         ":bootstrap_rust_toolchain",
         "@rules_java//toolchains:remotejdk_25",
+        "@rules_rust//cargo:current_cargo_toolchain",
     ],
 )
 
@@ -1272,8 +1275,10 @@ sh_test(
         "//src:embedded_jdk_allmodules",
         "@bazel_tools//tools/bash/runfiles",
         "@rules_java//toolchains:remotejdk_25",
+        "@rules_rust//cargo:current_cargo_toolchain",
     ],
     env = {
+        "CARGO_RLOCATIONPATH": "$(CARGO_RLOCATIONPATH)",
         "JAVA_ROOTPATH": "$(JAVA_ROOTPATH)",  # for setup_javabase
         "RUST_SYSROOT_SHORT": "$(RUST_SYSROOT_SHORT)",
     },
@@ -1286,6 +1291,7 @@ sh_test(
     toolchains = [
         ":bootstrap_rust_toolchain",
         "@rules_java//toolchains:remotejdk_25",
+        "@rules_rust//cargo:current_cargo_toolchain",
     ],
 )
 

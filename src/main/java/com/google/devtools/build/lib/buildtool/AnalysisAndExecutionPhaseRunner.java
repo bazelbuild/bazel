@@ -25,7 +25,6 @@ import com.google.devtools.build.lib.analysis.BuildView.ExecutionSetup;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
-import com.google.devtools.build.lib.analysis.test.CoverageArtifactsKnownEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.NoAnalyzeEvent;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
@@ -199,6 +198,7 @@ public final class AnalysisAndExecutionPhaseRunner {
             request.reportIncompatibleTargets(),
             env.getReporter(),
             env.getEventBus(),
+            env.getMakeEnvironmentListener(),
             env.getRuntime().getBugReporter(),
             /* includeExecutionPhase= */ true,
             env.getLocalResourceManager(),
@@ -206,6 +206,11 @@ public final class AnalysisAndExecutionPhaseRunner {
             executionSetupCallback,
             buildConfigurationCreatedCallback,
             buildDriverKeyTestContext,
+            coverageArtifacts -> {
+              for (BlazeModule blazeModule : env.getRuntime().getBlazeModules()) {
+                blazeModule.coverageArtifactsKnown(coverageArtifacts);
+              }
+            },
             env.getAdditionalConfigurationChangeEvent(),
             skycacheCoordinator,
             remoteAnalysisCacheReaderDeps);
@@ -319,13 +324,6 @@ public final class AnalysisAndExecutionPhaseRunner {
     public void handleTestAnalyzed(TestAnalyzedEvent e) {
       for (BlazeModule blazeModule : blazeModules) {
         blazeModule.afterSingleTestAnalysis(buildRequest, e.configuredTarget());
-      }
-    }
-
-    @Subscribe
-    public void handleKnownCoverageArtifacts(CoverageArtifactsKnownEvent e) {
-      for (BlazeModule blazeModule : blazeModules) {
-        blazeModule.coverageArtifactsKnown(e.coverageArtifacts());
       }
     }
 

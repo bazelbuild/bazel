@@ -16,6 +16,8 @@ package com.google.devtools.build.lib.actions;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.devtools.build.lib.actions.ActionContext.ActionContextRegistry;
+import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import java.io.IOException;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -79,4 +81,11 @@ public interface ActionInputPrefetcher {
       InputMetadataProvider metadataProvider,
       Priority priority,
       Reason reason);
+
+  /**
+   * Notifies the prefetcher that all inputs for {@code action} have been collected, before Skyframe
+   * requests their metadata.
+   */
+  default void onActionInputsCollected(
+      Action action, NestedSet<Artifact> inputs, ActionContextRegistry actionContextRegistry) {}
 }

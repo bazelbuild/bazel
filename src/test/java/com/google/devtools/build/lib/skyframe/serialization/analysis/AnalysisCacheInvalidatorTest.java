@@ -88,6 +88,8 @@ public final class AnalysisCacheInvalidatorTest {
   private final ObjectCodecs objectCodecs = new ObjectCodecs();
   private final FrontierNodeVersion frontierNodeVersion = FrontierNodeVersion.CONSTANT_FOR_TESTING;
   private final ClientId baseClientId = new SnapshotClientId("for_testing", 1);
+  private final RemoteAnalysisCachingServerState baseState =
+      new RemoteAnalysisCachingServerState(frontierNodeVersion, baseClientId, UNTRIMMED_CHECKSUM);
   private final FingerprintValueService fingerprintService =
       FingerprintValueService.createForTesting();
 
@@ -98,9 +100,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -134,9 +134,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -167,9 +165,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -210,9 +206,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -255,9 +249,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            currentVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            new RemoteAnalysisCachingServerState(currentVersion, baseClientId, UNTRIMMED_CHECKSUM),
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -301,9 +293,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            currentVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            new RemoteAnalysisCachingServerState(currentVersion, baseClientId, UNTRIMMED_CHECKSUM),
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -372,9 +362,8 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            testCase.currentClientId,
-            UNTRIMMED_CHECKSUM,
+            new RemoteAnalysisCachingServerState(
+                frontierNodeVersion, testCase.currentClientId, UNTRIMMED_CHECKSUM),
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -408,9 +397,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -461,9 +448,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -507,9 +492,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -550,9 +533,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -595,9 +576,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -641,9 +620,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -695,9 +672,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             rejectingSecondBatchExecutor);
@@ -748,9 +723,7 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            UNTRIMMED_CHECKSUM,
+            baseState,
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -814,9 +787,10 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            /* currentUntrimmedConfigurationChecksum= */ "untrimmed_v2",
+            new RemoteAnalysisCachingServerState(
+                frontierNodeVersion,
+                baseClientId,
+                /* untrimmedConfigurationChecksum= */ "untrimmed_v2"),
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -857,9 +831,10 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            /* currentUntrimmedConfigurationChecksum= */ "untrimmed_v2",
+            new RemoteAnalysisCachingServerState(
+                frontierNodeVersion,
+                baseClientId,
+                /* untrimmedConfigurationChecksum= */ "untrimmed_v2"),
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -906,9 +881,10 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            /* currentUntrimmedConfigurationChecksum= */ "untrimmed_v2",
+            new RemoteAnalysisCachingServerState(
+                frontierNodeVersion,
+                baseClientId,
+                /* untrimmedConfigurationChecksum= */ "untrimmed_v2"),
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());
@@ -930,9 +906,10 @@ public final class AnalysisCacheInvalidatorTest {
             mockAnalysisCacheClient,
             objectCodecs,
             fingerprintService,
-            /* currentVersion= */ frontierNodeVersion,
-            baseClientId,
-            /* currentUntrimmedConfigurationChecksum= */ "untrimmed_v2",
+            new RemoteAnalysisCachingServerState(
+                frontierNodeVersion,
+                baseClientId,
+                /* untrimmedConfigurationChecksum= */ "untrimmed_v2"),
             mockEventHandler,
             mockEventListener,
             safeDirectExecutor());

@@ -68,6 +68,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -865,6 +866,71 @@ public final class BlazeCommandDispatcherTest {
     assertThat(result.getDetailedExitCode()).isEqualTo(optionsParseFailure);
     assertThat(outErr.errAsLatin1())
         .contains("Config value 'UNDEFINED_CONFIG_VALUE' is not defined in any .rc file");
+  }
+
+  @Test
+  public void tracksMostRecentInvocationId() throws Exception {
+    AtomicReference<UUID> idInBeforeCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInAfterCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInCommandComplete = new AtomicReference<>();
+    initializeRuntimeInternal(
+        new BlazeModule() {
+          @Override
+          public void beforeCommand(CommandEnvironment env) {
+            idInBeforeCommand.set(runtime.getMostRecentInvocationId());
+          }
+
+          @Override
+          public void afterCommand() {
+            idInAfterCommand.set(runtime.getMostRecentInvocationId());
+          }
+
+          @Override
+          public void commandComplete() {
+            idInCommandComplete.set(runtime.getMostRecentInvocationId());
+          }
+        });
+    @Command(name = "record_id", shortDescription = "", help = "")
+    class RecordIdCommand implements BlazeCommand {
+      @Override
+      public BlazeCommandResult exec(CommandEnvironment env, OptionsParsingResult options) {
+        idInCommand.set(runtime.getMostRecentInvocationId());
+        return BlazeCommandResult.success();
+      }
+    }
+    runtime.overrideCommands(ImmutableList.of(new RecordIdCommand()));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime);
+
+    assertThat(runtime.getMostRecentInvocationId()).isNull();
+
+    UUID firstId = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    assertThat(
+            dispatch
+                .exec(Arrays.asList("record_id", "--invocation_id=" + firstId), "test", outErr)
+                .isSuccess())
+        .isTrue();
+    assertThat(idInBeforeCommand.get()).isEqualTo(firstId);
+    assertThat(idInCommand.get()).isEqualTo(firstId);
+    assertThat(idInAfterCommand.get()).isEqualTo(firstId);
+    assertThat(idInCommandComplete.get()).isEqualTo(firstId);
+    assertThat(runtime.getMostRecentInvocationId()).isEqualTo(firstId);
+
+    // An early exit during option parsing still updates the most recent invocation ID.
+    UUID secondId = UUID.fromString("00000000-0000-0000-0000-000000000002");
+    assertThat(
+            dispatch
+                .exec(
+                    Arrays.asList(
+                        "record_id",
+                        "--invocation_id=" + secondId,
+                        "--config=UNDEFINED_CONFIG_VALUE"),
+                    "test",
+                    outErr)
+                .isSuccess())
+        .isFalse();
+    assertThat(idInBeforeCommand.get()).isEqualTo(secondId);
+    assertThat(runtime.getMostRecentInvocationId()).isEqualTo(secondId);
   }
 
   @Command(

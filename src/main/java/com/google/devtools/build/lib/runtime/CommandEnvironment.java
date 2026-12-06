@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.bazel.repository.downloader.DelegatingDownloader;
 import com.google.devtools.build.lib.bazel.repository.downloader.HttpDownloader;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -63,6 +64,7 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.EnvVar;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.util.TestType;
 import com.google.devtools.build.lib.util.io.CommandExtensionReporter;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
@@ -141,7 +143,7 @@ public class CommandEnvironment {
   private final int attemptNumber;
   private final HttpDownloader httpDownloader;
   private final DelegatingDownloader delegatingDownloader;
-  private final RemoteAnalysisCachingEventListener remoteAnalysisCachingEventListener;
+  private RemoteAnalysisCachingEventListener remoteAnalysisCachingEventListener;
   @Nullable private final ImmutableList<IdleTask.Result> idleTaskResultsFromPreviousIdlePeriod;
   private final ImmutableList.Builder<IdleTask> idleTasks = ImmutableList.builder();
   private final ResourceManager resourceManager;
@@ -186,6 +188,8 @@ public class CommandEnvironment {
   @Nullable private String originatingUser;
 
   private UiEventHandler uiEventHandler;
+  @Nullable private volatile Consumer<Map<String, String>> makeEnvironmentListener;
+  @Nullable private volatile BuildMetrics buildMetrics;
 
   /**
    * Gets the {@link RemoteAnalysisCachingEventListener} for this invocation.
@@ -195,6 +199,18 @@ public class CommandEnvironment {
    */
   public RemoteAnalysisCachingEventListener getRemoteAnalysisCachingEventListener() {
     return remoteAnalysisCachingEventListener;
+  }
+
+  /**
+   * Overrides the {@link RemoteAnalysisCachingEventListener} for this invocation. Must be called
+   * before remote analysis caching starts (e.g. in {@link BlazeModule#beforeCommand}).
+   */
+  @VisibleForTesting
+  public void overrideSkycacheListenerForTesting(RemoteAnalysisCachingEventListener listener) {
+    checkState(TestType.isInTest());
+    eventBus.unregister(this.remoteAnalysisCachingEventListener);
+    this.remoteAnalysisCachingEventListener = checkNotNull(listener);
+    eventBus.register(this.remoteAnalysisCachingEventListener);
   }
 
   private class BlazeModuleEnvironment implements BlazeModule.ModuleEnvironment {
@@ -1156,5 +1172,29 @@ public class CommandEnvironment {
 
   public UiEventHandler getUiEventHandler() {
     return checkNotNull(uiEventHandler, "UiEventHandler was not set");
+  }
+  /**
+   * Registers a listener to be notified once the global make environment map is available.
+   *
+   * <p>Only a single listener may be registered per command invocation; calling this method when a
+   * listener has already been set throws {@link IllegalStateException}.
+   */
+  public void setMakeEnvironmentListener(Consumer<Map<String, String>> listener) {
+    checkState(this.makeEnvironmentListener == null, "MakeEnvironmentListener already set");
+    this.makeEnvironmentListener = checkNotNull(listener);
+  }
+
+  public Consumer<Map<String, String>> getMakeEnvironmentListener() {
+    Consumer<Map<String, String>> listener = this.makeEnvironmentListener;
+    return listener != null ? listener : unused -> {};
+  }
+
+  public void setBuildMetrics(BuildMetrics buildMetrics) {
+    this.buildMetrics = checkNotNull(buildMetrics);
+  }
+
+  @Nullable
+  public BuildMetrics getBuildMetrics() {
+    return buildMetrics;
   }
 }

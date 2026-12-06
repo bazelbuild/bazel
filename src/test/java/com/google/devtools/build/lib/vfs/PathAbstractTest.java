@@ -71,6 +71,13 @@ public abstract class PathAbstractTest {
   }
 
   @Test
+  public void testGetRelativeDescendant() {
+    Path path = create("/foo/bar");
+    assertThat(path.getRelativeDescendant("a/b")).isEqualTo(create("/foo/bar/a/b"));
+    assertThrows(IllegalArgumentException.class, () -> path.getRelativeDescendant("../baz"));
+  }
+
+  @Test
   public void testNormalStringsDoNotAllocate() {
     String normal1 = "/a/b/hello.txt";
     assertThat(create(normal1).getPathString()).isSameInstanceAs(normal1);

@@ -53,6 +53,8 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
 
   private final SettablePlatformConfigurationProvider platformConfigurationProvider;
 
+  private final RemoteAnalysisCachingServerState currentInvocationState;
+
   /**
    * Bundles the three Skycache dependency views for a build invocation:
    *
@@ -88,6 +90,7 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
     this.eventHandler = null;
     this.skycacheMetadataParams = null;
     this.platformConfigurationProvider = null;
+    this.currentInvocationState = RemoteAnalysisCachingServerState.initializeEmpty();
   }
 
   RemoteAnalysisCacheManager(
@@ -108,7 +111,8 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
         topLevelTargets,
         minimizeMemory,
         /* keepGoing= */ false,
-        platformConfigurationProvider);
+        platformConfigurationProvider,
+        RemoteAnalysisCachingServerState.initializeEmpty());
   }
 
   RemoteAnalysisCacheManager(
@@ -120,7 +124,8 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
       Collection<Label> topLevelTargets,
       boolean minimizeMemory,
       boolean keepGoing,
-      SettablePlatformConfigurationProvider platformConfigurationProvider) {
+      SettablePlatformConfigurationProvider platformConfigurationProvider,
+      RemoteAnalysisCachingServerState currentInvocationState) {
     this.mode = mode;
     this.analysisCacheClient = analysisCacheClient;
     this.analysisCacheInvalidator = analysisCacheInvalidator;
@@ -130,6 +135,7 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
     this.eventHandler = eventHandler;
     this.skycacheMetadataParams = skycacheMetadataParams;
     this.platformConfigurationProvider = platformConfigurationProvider;
+    this.currentInvocationState = Preconditions.checkNotNull(currentInvocationState);
   }
 
   @Override
@@ -202,6 +208,11 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
       return keysToLookupSupplier.get();
     }
     return invalidator.lookupKeysToInvalidate(keysToLookupSupplier, remoteAnalysisCachingState);
+  }
+
+  @Override
+  public RemoteAnalysisCachingServerState currentInvocationState() {
+    return currentInvocationState;
   }
 
   @Override

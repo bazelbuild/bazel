@@ -586,6 +586,14 @@ public final class SpawnActionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testWorkerMnemonicValidation_empty() throws Exception {
+    SpawnAction customMnemonicSpawn =
+        createWorkerSupportSpawn(ImmutableMap.of("worker-key-mnemonic", ""));
+    Spawn spawn = customMnemonicSpawn.getSpawnForTesting();
+    assertThrows(IllegalArgumentException.class, () -> Spawns.getWorkerKeyMnemonic(spawn));
+  }
+
+  @Test
   public void testGetPathMapperOverrideUsedByGetArgumentsAndGetSpawn() throws Exception {
     PathMapper customMapper = execPath -> PathFragment.create("mapped").getRelative(execPath);
     SpawnAction action =

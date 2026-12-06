@@ -15,8 +15,6 @@ package com.google.devtools.build.lib.concurrent.safeexecutor;
 
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.errorprone.annotations.RestrictedApi;
-import java.util.concurrent.Executor;
 
 /**
  * A rejection-safe executor interface that handles execution rejections at submission boundaries.
@@ -57,29 +55,4 @@ public interface SafeExecutor {
    * protection.
    */
   <T> void addCallback(ListenableFuture<T> future, FutureCallback<? super T> callback);
-
-  /**
-   * Returns the underlying unsafe {@link Executor} delegate for Guava framework integration (e.g.
-   * {@link SafeFutures}).
-   *
-   * <p>Warning: Direct calls to {@code execute(Runnable)} on this executor bypass {@link
-   * SafeExecutor} rejection guards and should not be used in general application code.
-   *
-   * <p>This method exists primarily for use by {@link SafeFutures}, which uses it for intrinsically
-   * safe Guava futures operations. {@link SafeFutures} is in the same logical package as this class
-   * {@code com.google.devtools.build.lib.concurrent.safeexecutor}. However, {@link SafeFutures}
-   * cannot see this method if it is marked package-private.
-   *
-   * <p>The reason is that this class is marked for Skybridge and in ERW that means this class and
-   * {@link SafeFutures} are loaded by different class loaders. Consequently, even though they are
-   * logically in the same package, the JVM does not agree due to the class loader difference. To
-   * work around this, this method is public and we resort to {@code RestrictedApi} for
-   * encapsulation.
-   */
-  @RestrictedApi(
-      explanation =
-          "Direct access to unsafe executor bypasses SafeExecutor rejection guards. Use SafeFutures"
-              + " instead.",
-      allowedOnPath = ".*/com/google/devtools/build/lib/concurrent/safeexecutor/.*")
-  Executor getInternalUnsafeExecutor();
 }

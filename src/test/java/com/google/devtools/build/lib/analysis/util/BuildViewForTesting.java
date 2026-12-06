@@ -248,6 +248,7 @@ public class BuildViewForTesting {
         /* reportIncompatibleTargets= */ true,
         eventHandler,
         eventBus,
+        /* makeEnvironmentListener= */ unused -> {},
         BugReporter.defaultInstance(),
         /* includeExecutionPhase= */ false,
         /* resourceManager= */ null,
@@ -255,6 +256,7 @@ public class BuildViewForTesting {
         /* executionSetupCallback= */ null,
         /* buildConfigurationsCreatedCallback= */ null,
         /* buildDriverKeyTestContext= */ null,
+        /* coverageArtifactsKnownCallback= */ null,
         /* additionalConfigurationChangeEvent= */ Optional.empty(),
         /* skycacheCoordinator= */ RemoteAnalysisCacheManager.createDisabled(),
         SkycacheDeps.createDisabled());

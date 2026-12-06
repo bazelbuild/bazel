@@ -161,7 +161,8 @@ public final class TypeChecker extends NodeVisitor {
       case FloatLiteral _ -> Types.FLOAT;
       case CastExpression cast -> {
         var _ = infer(cast.getValue()); // only to verify the value expr is well-typed
-        yield cast.getStarlarkType();
+        yield checkNotNull(
+            typeTable.getType(cast), "type tagger should have set type for cast expr '%s'", cast);
       }
       case DotExpression dot -> inferDot(dot);
       case IndexExpression index -> inferIndex(index);
@@ -543,7 +544,7 @@ public final class TypeChecker extends NodeVisitor {
           for (StarlarkType yElemType : yTypes) {
             @Nullable
             StarlarkType resultType =
-                StarlarkType.inferBinaryOperator(xElemType, operator, yElemType);
+                StarlarkType.inferBinaryOperator(xElemType, operator, yElemType, typeContext);
             if (resultType == null && operator == TokenKind.STAR) {
               // Tuple repetition is the only case where we need to examine the expressions.
               // TODO: #28037 - We can get rid of the tuple repetition special case if we

@@ -180,4 +180,18 @@ public final class SandboxModuleTest {
     assertThat(sandboxModule.treeDeleter).isInstanceOf(AsynchronousTreeDeleter.class);
     sandboxModule.blazeShutdown();
   }
+
+  @Test
+  public void beforeCommand_clean_cleansSandboxStash() throws Exception {
+    Path stashDir = scratch.dir("/sandbox_base/sandbox_stash/test_stash");
+    scratch.file("/sandbox_base/sandbox_stash/test_stash/stale.txt", "stale");
+    SandboxModule sandboxModule = new SandboxModule();
+    sandboxModule.sandboxBase = sandboxBase;
+    CommandEnvironment env = mock(CommandEnvironment.class);
+    when(env.getCommandName()).thenReturn("clean");
+
+    sandboxModule.beforeCommand(env);
+
+    assertThat(stashDir.exists()).isFalse();
+  }
 }
