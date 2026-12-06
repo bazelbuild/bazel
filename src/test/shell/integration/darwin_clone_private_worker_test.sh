@@ -25,10 +25,9 @@ function test_marked_clone_private_worker_route() {
     echo "Skipping: clone-private workers require macOS" >&2
     return 0
   fi
-  # No Node toolchain is provided by this shell test. Pass --test_env=NODE_BINARY=/absolute/path/to/node.
+  NODE_BINARY="${NODE_BINARY:-$(command -v node || true)}"
   if [[ -z "${NODE_BINARY:-}" || ! -f "${NODE_BINARY}" || ! -x "${NODE_BINARY}" ]]; then
-    echo "Skipping: set NODE_BINARY to an executable macOS Node binary" >&2
-    return 0
+    fail "Node is required: provide an executable NODE_BINARY or put node on PATH"
   fi
 
   mkdir -p clone/tools

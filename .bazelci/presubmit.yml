@@ -171,6 +171,7 @@ tasks:
       - "//src/rust/..."
       - "//src/test/java/com/google/devtools/build/lib/rules/apple:AppleRulesTests"
       - "//src/test/java/com/google/devtools/build/lib/rules/objc:ObjcRulesTests"
+      - "//src/test/java/com/google/devtools/build/lib/sandbox:DarwinCloneDualCacheIntegrationTest"
       - "//src/test/java/com/google/devtools/build/lib/sandbox:DarwinCloneWorkerInlineOutputsTest"
       - "//src/test/java/com/google/devtools/build/lib/sandbox:DarwinCloneWorkerInlinePairTest"
       - "//src/test/java/com/google/devtools/build/lib/sandbox:DarwinCloneWorkerReadOnlyPolicyTest"
@@ -195,6 +196,7 @@ tasks:
       - "//src/test/shell/integration:aquery_test"
       - "//src/test/shell/integration:bazel_query_test"
       - "//src/test/shell/integration:darwin_clone_cache_provenance_test"
+      - "//src/test/shell/integration:darwin_clone_private_worker_test"
     include_json_profile:
       - build
       - test

@@ -922,6 +922,7 @@ sh_test(
     timeout = "long",
     srcs = ["darwin_clone_private_worker_test.sh"],
     data = [":test-deps"],
+    env_inherit = ["NODE_BINARY", "PATH"],
     tags = [
         "no-sandbox",
         "no_windows",
