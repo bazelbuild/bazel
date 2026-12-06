@@ -1931,6 +1931,41 @@ public final class DarwinCloneSingleplexWorkerTest {
         request, Set.of("src/index.ts", "dist/bundle/source.ts"), outputs)).isFalse();
     assertThat(DarwinCloneSingleplexWorker.safeEsbuildRequest(
         request, Set.of("src/index.ts"), inlineOutputs("dist/bundle/index.js"))).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.safeEsbuildRequest(
+        List.of("--tree=dist/bundle", "--entry=src/index.ts", "--js=dist/bundle/index.js",
+            "--map=dist/bundle/index.js.map", "--mode=stock"),
+        Set.of("src/index.ts"), outputs)).isFalse();
+  }
+
+  @Test
+  public void nativeEsbuildStockRequestRequiresExactFinalModeAndDirectPair() {
+    SandboxOutputs outputs = inlineOutputs("dist/index.js", "dist/index.js.map");
+    List<String> stock = List.of("--entry=src/index.ts", "--js=dist/index.js",
+        "--map=dist/index.js.map", "--mode=stock");
+    assertThat(DarwinCloneSingleplexWorker.safeEsbuildRequest(
+        stock, Set.of("src/index.ts"), outputs)).isTrue();
+    assertThat(DarwinCloneSingleplexWorker.safeEsbuildRequest(
+        List.of("--entry=src/index.ts", "--js=dist/index.js", "--map=dist/index.js.map"),
+        Set.of("src/index.ts"), outputs)).isTrue();
+    for (List<String> invalid : List.of(
+        List.of("--entry=src/index.ts", "--js=dist/index.js", "--map=dist/index.js.map",
+            "--mode=other"),
+        List.of("--entry=src/index.ts", "--mode=stock", "--js=dist/index.js",
+            "--map=dist/index.js.map"),
+        List.of("--entry=src/index.ts", "--js=dist/index.js", "--map=dist/index.js.map",
+            "--mode=stock", "--mode=stock"),
+        List.of("--entry=src/index.ts", "--js=dist/index.js", "--map=dist/index.js.map",
+            "--mode=stock", "--metrics=dist/metrics.json"))) {
+      assertThat(DarwinCloneSingleplexWorker.safeEsbuildRequest(
+          invalid, Set.of("src/index.ts"), outputs)).isFalse();
+    }
+    assertThat(DarwinCloneSingleplexWorker.safeEsbuildRequest(
+        stock, Set.of("src/other.ts"), outputs)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.safeEsbuildRequest(
+        stock, Set.of("src/index.ts"), inlineOutputs("dist/index.js"))).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.safeEsbuildRequest(
+        stock, Set.of("src/index.ts"), inlineOutputs("dist/index.js", "dist/other.js.map")))
+        .isFalse();
   }
 
   @Test

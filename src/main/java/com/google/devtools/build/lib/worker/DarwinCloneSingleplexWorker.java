@@ -1135,22 +1135,30 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
     }
     boolean treeOutput = !outputs.dirs().isEmpty();
     int offset = treeOutput ? 1 : 0;
-    if ((args.size() != 3 + offset && args.size() != 4 + offset)
+    if (args.size() < 3 + offset || args.size() > 5 + offset
         || args.stream().anyMatch(arg -> arg == null || arg.length() > 2048)
         || (treeOutput ? outputs.dirs().size() != 1 || !outputs.files().isEmpty()
             || !args.get(0).startsWith("--tree=")
-            : outputs.files().size() != args.size() - 1)
+            : outputs.files().size() < 2 || outputs.files().size() > 3)
         || !args.get(offset).startsWith("--entry=")
         || !args.get(offset + 1).startsWith("--js=")
-        || !args.get(offset + 2).startsWith("--map=")
-        || (args.size() == 4 + offset && !args.get(offset + 3).startsWith("--metrics="))) {
+        || !args.get(offset + 2).startsWith("--map=")) {
+      return false;
+    }
+    int next = offset + 3;
+    String metrics = null;
+    if (next < args.size() && args.get(next).startsWith("--metrics=")) {
+      metrics = args.get(next++).substring("--metrics=".length());
+    }
+    if (!treeOutput && next < args.size() && args.get(next).equals("--mode=stock")) {
+      next++;
+    }
+    if (next != args.size() || (!treeOutput && outputs.files().size() != (metrics == null ? 2 : 3))) {
       return false;
     }
     String entry = args.get(offset).substring("--entry=".length());
     String js = args.get(offset + 1).substring("--js=".length());
     String map = args.get(offset + 2).substring("--map=".length());
-    String metrics = args.size() == 4 + offset
-        ? args.get(offset + 3).substring("--metrics=".length()) : null;
     if (!regularInputs.contains(entry) || !safeMappedRequestPath(entry)
         || !safeMappedRequestPath(js) || !js.endsWith(".js")
         || !safeMappedRequestPath(map) || !map.equals(js + ".map")

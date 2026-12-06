@@ -194,7 +194,10 @@ public final class DarwinCloneSingleplexIntegrationTest {
         const blocked = denied(() => fs.readFileSync(link))
             && denied(() => fs.writeFileSync(link, 'modified'))
             && denied(() => fs.writeFileSync(secret, 'modified'));
-        if (config.pair) fs.writeFileSync(path.join(root, '..', 'out', 'undeclared.txt'), 'private');
+        if (id !== 2) fs.unlinkSync(link);
+        if (config.pair && id === 2) {
+          fs.writeFileSync(path.join(root, '..', 'out', 'undeclared.txt'), 'private');
+        }
         const content = fs.readFileSync(path.join(root,
             config.project ? 'src/data.scss' : 'src/data.txt'), 'utf8').trim();
         const inline = Buffer.from(process.pid + '|' + content + '|' + blocked + '\\n');
@@ -243,14 +246,17 @@ public final class DarwinCloneSingleplexIntegrationTest {
       mapping.put(extraPath, extraInput);
       files.put(extraPath, host.getRelative(extraPath));
     }
+    byte[] flagContents = FileSystemUtils.readContent(host.getRelative(FLAG));
     SandboxInputs inputs =
         new SandboxInputs(
             files,
-            Map.of(virtual, digest(FileSystemUtils.readContent(host.getRelative(FLAG)))),
+            Map.of(virtual, digest(flagContents)),
             Map.of());
     return DarwinCloneWorkerMappedInputs.split(
         mapping, inputs, metadata, host, key.getClonePrivateTools(),
-        Set.of(FLAG), List.of("@" + FLAG.getPathString())).orElseThrow();
+        Set.of(FLAG), List.of("@" + FLAG.getPathString()),
+        /* trustedRepoContentsRoot= */ null, /* sparseTypecheck= */ false,
+        Map.of(virtual, flagContents)).orElseThrow();
   }
 
   private static WorkRequest request(int id, boolean pair, boolean project) {
@@ -470,14 +476,15 @@ public final class DarwinCloneSingleplexIntegrationTest {
         assertThat(new String(FileSystemUtils.readContent(secret), UTF_8))
             .isEqualTo("host-secret\n");
         assertThat(host.getChild("host-link").exists(Symlinks.NOFOLLOW)).isFalse();
-        assertThat(workerRoot.getRelative("out/host-link").isSymbolicLink()).isTrue();
+        assertThat(workerRoot.getRelative("out/host-link").isSymbolicLink())
+            .isEqualTo(index == 1);
         if (pair) {
           assertThat(new String(FileSystemUtils.readContent(
               host.getRelative(project ? SASS_MAP : PAIR_MAP)), UTF_8))
               .isEqualTo("{\"version\":3}");
           assertThat(host.getChild("undeclared.txt").exists(Symlinks.NOFOLLOW)).isFalse();
           assertThat(workerRoot.getRelative("out/undeclared.txt").isFile(Symlinks.NOFOLLOW))
-              .isTrue();
+              .isEqualTo(index == 1);
         }
         assertThat(((Number) Files.getAttribute(result.getPathFile().toPath(), "unix:nlink",
             LinkOption.NOFOLLOW_LINKS)).longValue()).isEqualTo(1L);
