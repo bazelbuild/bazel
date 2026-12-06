@@ -41,14 +41,17 @@ import com.sun.tools.javac.util.Context;
 import com.sun.tools.javac.util.Log;
 import com.sun.tools.javac.util.Options;
 import com.sun.tools.javac.util.PropagatedException;
+import java.io.BufferedReader;
 import java.io.IOError;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -354,6 +357,45 @@ public class BlazeJavacMain {
   @Trusted
   private static class ClassloaderMaskingFileManager extends JavacFileManager {
 
+    private static final String BUG_CHECKER_SERVICE_RESOURCE =
+        "META-INF/services/com.google.errorprone.bugpatterns.BugChecker";
+
+    private static final ImmutableSet<String> CUSTOM_PLUGIN_PACKAGES = getCustomPluginPackages();
+
+    /**
+     * Discovers registered custom Error Prone bug patterns and extracts their package prefixes.
+     * These package prefixes are whitelisted in Javac's masking classloader to allow loading
+     * plugin dependencies (e.g. shaded third-party libraries or internal helper classes).
+     */
+    private static ImmutableSet<String> getCustomPluginPackages() {
+      ImmutableSet.Builder<String> builder = ImmutableSet.builder();
+      try {
+        Enumeration<URL> resources =
+            ClassloaderMaskingFileManager.class
+                .getClassLoader()
+                .getResources(BUG_CHECKER_SERVICE_RESOURCE);
+        while (resources.hasMoreElements()) {
+          URL url = resources.nextElement();
+          try (BufferedReader reader =
+              new BufferedReader(new InputStreamReader(url.openStream(), UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+              line = line.trim();
+              if (!line.isEmpty() && !line.startsWith("#")) {
+                int lastDot = line.lastIndexOf('.');
+                if (lastDot != -1) {
+                  builder.add(line.substring(0, lastDot + 1));
+                }
+              }
+            }
+          }
+        }
+      } catch (IOException e) {
+        // Ignore
+      }
+      return builder.build();
+    }
+
     public ClassloaderMaskingFileManager(Context context) {
       super(context, true, UTF_8);
     }
@@ -373,7 +415,28 @@ public class BlazeJavacMain {
                   || name.startsWith("com.google.devtools.build.buildjar.javac.statistics.")) {
                 return Class.forName(name);
               }
+              for (String prefix : CUSTOM_PLUGIN_PACKAGES) {
+                if (name.startsWith(prefix)) {
+                  return Class.forName(name);
+                }
+              }
               throw new ClassNotFoundException(name);
+            }
+
+            @Override
+            protected URL findResource(String name) {
+              if (name.equals(BUG_CHECKER_SERVICE_RESOURCE)) {
+                return ClassloaderMaskingFileManager.class.getClassLoader().getResource(name);
+              }
+              return super.findResource(name);
+            }
+
+            @Override
+            protected Enumeration<URL> findResources(String name) throws IOException {
+              if (name.equals(BUG_CHECKER_SERVICE_RESOURCE)) {
+                return ClassloaderMaskingFileManager.class.getClassLoader().getResources(name);
+              }
+              return super.findResources(name);
             }
           });
     }
