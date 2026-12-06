@@ -115,6 +115,15 @@ static bool SameSourceStep(const SourcePathStep& a, const SourcePathStep& b) {
          a.mtime.tv_sec == b.mtime.tv_sec && a.mtime.tv_nsec == b.mtime.tv_nsec;
 }
 
+static bool SameSourceParentStep(const SourcePathStep& a, const SourcePathStep& b) {
+  // Creating an unrelated sibling changes a directory's size and timestamps, not its identity.
+  // Keep full stamps for links, whose text must remain unchanged throughout the walk.
+  if (S_ISDIR(a.mode) && S_ISDIR(b.mode)) {
+    return a.name == b.name && a.dev == b.dev && a.ino == b.ino && a.mode == b.mode;
+  }
+  return SameSourceStep(a, b);
+}
+
 static bool SourceDirWithinRoot(int fd, const std::string& root) {
   char path[PATH_MAX];
   if (::fcntl(fd, F_GETPATH, path) == -1) return false;
@@ -224,7 +233,7 @@ static int OpenRelativeSourceParent(int root_fd, const std::string& root,
     if (child.get() < 0) return fail(errno);
     struct stat opened;
     if (::fstat(child.get(), &opened) == -1) return fail(errno);
-    if (!SameSourceStep(SourceStep(part, entry), SourceStep(part, opened))) {
+    if (!SameSourceParentStep(SourceStep(part, entry), SourceStep(part, opened))) {
       return fail(ESTALE);
     }
     if (!SourceDirWithinRoot(child.get(), root)) return fail(ESTALE);
@@ -254,7 +263,7 @@ static bool SourceParentStillMatches(int root_fd, const std::string& root,
     return false;
   }
   for (size_t i = 0; i < steps.size(); ++i) {
-    if (!SameSourceStep(steps[i], again_steps[i])) return false;
+    if (!SameSourceParentStep(steps[i], again_steps[i])) return false;
   }
   struct stat a, b;
   return ::fstat(parent_fd, &a) == 0 && ::fstat(again.get(), &b) == 0 &&

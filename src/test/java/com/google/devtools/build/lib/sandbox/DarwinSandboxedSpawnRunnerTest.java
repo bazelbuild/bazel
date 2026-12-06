@@ -16,6 +16,8 @@ package com.google.devtools.build.lib.sandbox;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -23,7 +25,9 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.io.ByteStreams;
+import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
+import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.LocalHostCapacity;
@@ -32,6 +36,7 @@ import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.SpawnResult.Status;
+import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
@@ -44,9 +49,15 @@ import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Root;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -189,6 +200,48 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
       assertThat(new String(ByteStreams.toByteArray(inputStream), StandardCharsets.UTF_8))
           .isEqualTo("hello\n");
     }
+  }
+
+  @Test
+  public void topLevelWorkspaceSourceAliasIsClonedDuringStaging() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    addOptions("--experimental_darwin_sandbox_clone_inputs");
+    commandEnvironment = runtimeWrapper.newCommand();
+    commandEnvironment
+        .getLocalResourceManager()
+        .setAvailableResources(LocalHostCapacity.getLocalHostCapacity());
+    sandboxBase = testRoot.resolveSymbolicLinks().getChild("top-level-clone-sandbox");
+    sandboxBase.createDirectory();
+
+    Path execRoot = commandEnvironment.getExecRoot();
+    Path workspace = commandEnvironment.getWorkspace();
+    PathFragment name = PathFragment.create("main.scss");
+    Path physical = workspace.getRelative(name);
+    FileSystemUtils.writeContentAsLatin1(physical, "declared source");
+    Path source = execRoot.getRelative(name);
+    source.createSymbolicLink(physical.asFragment());
+    SourceArtifact declared = mock(SourceArtifact.class);
+    when(declared.getExecPath()).thenReturn(name);
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(workspace)));
+    InputMetadataProvider metadata = mock(InputMetadataProvider.class);
+    when(metadata.getInputMetadata(declared)).thenReturn(FileArtifactValue.createForTesting(physical));
+
+    Spawn spawn = new SpawnBuilder("/bin/sh", "-c", "test ! -L main.scss && cat main.scss > out")
+        .withInput(declared)
+        .withOutput("out")
+        .build();
+    FileOutErr fileOutErr =
+        new FileOutErr(testRoot.getChild("top-level-stdout"), testRoot.getChild("top-level-stderr"));
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class,
+        delegatesTo(new SpawnExecutionContextForTesting(spawn, fileOutErr, Duration.ofMinutes(1))));
+    doReturn(metadata).when(context).getInputMetadataProvider();
+    DarwinSandboxedSpawnRunner runner =
+        new DarwinSandboxedSpawnRunner(commandEnvironment, sandboxBase, treeDeleter);
+
+    assertThat(runner.exec(spawn, context).status()).isEqualTo(Status.SUCCESS);
+    assertThat(FileSystemUtils.readContentAsLatin1(execRoot.getChild("out")))
+        .isEqualTo("declared source");
+    assertThat(source.isSymbolicLink()).isTrue();
   }
 
   @Test
@@ -412,6 +465,326 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
     assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceReferent(
         undeclared, ImmutableMap.of(name, declared), inputs, metadata, execRoot, workspace))
         .isFalse();
+  }
+
+  @Test
+  public void workspaceSourceAliasRequiresExactDeclaredPhysicalFile() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path fixture = testRoot.resolveSymbolicLinks().getChild("workspace-source-alias");
+    Path execRoot = fixture.getChild("execroot");
+    Path workspace = fixture.getChild("workspace");
+    execRoot.createDirectoryAndParents();
+    workspace.createDirectory();
+    PathFragment name = PathFragment.create("main.scss");
+    Path physical = workspace.getRelative(name);
+    FileSystemUtils.writeContentAsLatin1(physical, "declared");
+    Path source = execRoot.getRelative(name);
+    source.createSymbolicLink(physical.asFragment());
+    SourceArtifact declared = mock(SourceArtifact.class);
+    when(declared.getExecPath()).thenReturn(name);
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(workspace)));
+    InputMetadataProvider metadata = mock(InputMetadataProvider.class);
+    when(metadata.getInputMetadata(declared)).thenReturn(FileArtifactValue.createForTesting(physical));
+    SandboxInputs inputs = new SandboxInputs(
+        ImmutableMap.of(name, source), ImmutableMap.of(), ImmutableMap.of());
+
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, ImmutableMap.of(name, declared), inputs, metadata, execRoot, workspace))
+        .isTrue();
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(fixture)));
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, ImmutableMap.of(name, declared), inputs, metadata, execRoot, workspace))
+        .isFalse();
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(workspace)));
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, ImmutableMap.of(), inputs, metadata, execRoot, workspace))
+        .isFalse();
+
+    Path outside = fixture.getChild("secret.scss");
+    FileSystemUtils.writeContentAsLatin1(outside, "undeclared");
+    source.delete();
+    source.createSymbolicLink(outside.asFragment());
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, ImmutableMap.of(name, declared), inputs, metadata, execRoot, workspace))
+        .isFalse();
+
+    source.delete();
+    source.createSymbolicLink(physical.asFragment());
+    physical.delete();
+    physical.createSymbolicLink(outside.asFragment());
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, ImmutableMap.of(name, declared), inputs, metadata, execRoot, workspace))
+        .isFalse();
+  }
+
+  @Test
+  public void nestedWorkspaceSourceAliasRequiresDeclaredLeafAndPhysicalParents() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path fixture = testRoot.resolveSymbolicLinks().getChild("nested-workspace-source-alias");
+    Path execRoot = fixture.getChild("execroot");
+    Path workspace = fixture.getChild("workspace");
+    PathFragment name = PathFragment.create("foo/bar.scss");
+    Path physical = workspace.getRelative(name);
+    physical.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(physical, "declared");
+    Path parent = execRoot.getChild("foo");
+    parent.createDirectoryAndParents();
+    Path source = execRoot.getRelative(name);
+    source.createSymbolicLink(physical.asFragment());
+    SourceArtifact declared = mock(SourceArtifact.class);
+    when(declared.getExecPath()).thenReturn(name);
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(workspace)));
+    InputMetadataProvider metadata = mock(InputMetadataProvider.class);
+    when(metadata.getInputMetadata(declared)).thenReturn(FileArtifactValue.createForTesting(physical));
+    TreeMap<PathFragment, ActionInput> declaredInputs =
+        new TreeMap<>(PathFragment.HIERARCHICAL_COMPARATOR);
+    declaredInputs.put(name, declared);
+    SandboxInputs inputs = SandboxHelpers.processInputFiles(declaredInputs, execRoot);
+
+    assertThat(inputs.getFiles().get(name)).isEqualTo(source);
+    assertThat(DarwinCloneFiles.readlinkRawIntoVerifiedSourceRoot(
+        execRoot.getPathString(), name.getPathString())).isEqualTo(physical.getPathString());
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+        /* outputBase= */ null))
+        .isNull();
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, PathFragment.create("other/bar.scss"), declaredInputs, inputs, metadata,
+        execRoot, workspace, /* outputBase= */ null)).isEqualTo(physical.getPathString());
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace)).isTrue();
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, name, ImmutableMap.of(), inputs, metadata, execRoot, workspace,
+        /* outputBase= */ null))
+        .isEqualTo(physical.getPathString());
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, ImmutableMap.of(), inputs, metadata, execRoot, workspace)).isFalse();
+
+    Path outside = fixture.getChild("secret.scss");
+    FileSystemUtils.writeContentAsLatin1(outside, "undeclared");
+    source.delete();
+    source.createSymbolicLink(outside.asFragment());
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+        /* outputBase= */ null))
+        .isEqualTo(outside.getPathString());
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace)).isFalse();
+
+    source.delete();
+    source.createSymbolicLink(physical.asFragment());
+    Path moved = fixture.getChild("moved-foo");
+    parent.renameTo(moved);
+    parent.createSymbolicLink(moved.asFragment());
+    assertThrows(java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+            source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+            /* outputBase= */ null));
+    assertThat(DarwinSandboxedSpawnRunner.isDeclaredWorkspaceSourceAlias(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace)).isFalse();
+  }
+
+  @Test
+  public void alternateSourceRootLeafAliasRequiresExactDeclarationAndPhysicalDirectories()
+      throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path fixture = testRoot.resolveSymbolicLinks().getChild("alternate-source-leaf-alias");
+    Path execRoot = fixture.getChild("execroot");
+    Path workspace = fixture.getChild("workspace");
+    Path sourceRoot = fixture.getChild("alternate-source-root");
+    Path sandboxRoot = fixture.getChild("sandbox-root");
+    PathFragment name = PathFragment.create("styles/theme/main.scss");
+    Path physical = sourceRoot.getRelative(name);
+    physical.getParentDirectory().createDirectoryAndParents();
+    Path parent = execRoot.getRelative("styles/theme");
+    parent.createDirectoryAndParents();
+    workspace.createDirectory();
+    sandboxRoot.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(physical, "declared");
+    Path source = execRoot.getRelative(name);
+    source.createSymbolicLink(physical.asFragment());
+    SourceArtifact declared = mock(SourceArtifact.class);
+    when(declared.getExecPath()).thenReturn(name);
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(sourceRoot)));
+    InputMetadataProvider metadata = mock(InputMetadataProvider.class);
+    when(metadata.getInputMetadata(declared)).thenReturn(FileArtifactValue.createForTesting(physical));
+    ImmutableMap<PathFragment, ActionInput> declaredInputs = ImmutableMap.of(name, declared);
+    SandboxInputs inputs = new SandboxInputs(
+        ImmutableMap.of(name, source), ImmutableMap.of(), ImmutableMap.of());
+
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+        /* outputBase= */ null)).isNull();
+    DarwinCloneFiles.Stat fileStamp = DarwinCloneFiles.stat(physical.getPathString(), false);
+    DarwinCloneFiles.clonefileIntoVerifiedSourceRoot(
+        sourceRoot.getPathString(), name.getPathString(), sandboxRoot.getPathString(),
+        "main.scss", fileStamp);
+    assertThat(FileSystemUtils.readContentAsLatin1(sandboxRoot.getChild("main.scss")))
+        .isEqualTo("declared");
+
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, name, ImmutableMap.of(), inputs, metadata, execRoot, workspace,
+        /* outputBase= */ null)).isEqualTo(physical.getPathString());
+    Path wrongPhysical = workspace.getRelative(name);
+    wrongPhysical.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(wrongPhysical, "wrong root");
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(workspace)));
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+        /* outputBase= */ null)).isEqualTo(physical.getPathString());
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(sourceRoot)));
+    Path outside = fixture.getChild("secret.scss");
+    FileSystemUtils.writeContentAsLatin1(outside, "secret");
+    source.delete();
+    source.createSymbolicLink(outside.asFragment());
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+        /* outputBase= */ null)).isEqualTo(outside.getPathString());
+
+    source.delete();
+    source.createSymbolicLink(physical.asFragment());
+    Path movedParent = fixture.getChild("moved-exec-parent");
+    parent.renameTo(movedParent);
+    parent.createSymbolicLink(movedParent.asFragment());
+    assertThrows(java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+            source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+            /* outputBase= */ null));
+    parent.delete();
+    parent.createDirectory();
+    source.createSymbolicLink(physical.asFragment());
+    Path physicalParent = physical.getParentDirectory();
+    Path movedSourceParent = fixture.getChild("moved-source-parent");
+    physicalParent.renameTo(movedSourceParent);
+    physicalParent.createSymbolicLink(movedSourceParent.asFragment());
+    assertThat(DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+        /* outputBase= */ null)).isEqualTo(physical.getPathString());
+    assertThrows(NativePosixFilesException.class,
+        () -> DarwinCloneFiles.clonefileIntoVerifiedSourceRoot(
+            sourceRoot.getPathString(), name.getPathString(), sandboxRoot.getPathString(),
+            "swapped", fileStamp));
+    assertThat(sandboxRoot.getChild("swapped").exists()).isFalse();
+  }
+
+  @Test
+  public void declaredSourceUnderSplitForestPackageLinkRejectsEscapeAndSwap() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path fixture = testRoot.resolveSymbolicLinks().getChild("split-forest-package-link");
+    Path execRoot = fixture.getChild("execroot");
+    Path workspace = fixture.getChild("workspace");
+    Path sourceRoot = fixture.getChild("alternate-source-root");
+    Path sandboxRoot = fixture.getChild("sandbox-root");
+    PathFragment name = PathFragment.create("styles/theme/main.scss");
+    Path physical = sourceRoot.getRelative(name);
+    physical.getParentDirectory().createDirectoryAndParents();
+    execRoot.getChild("styles").createDirectoryAndParents();
+    workspace.createDirectory();
+    sandboxRoot.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(physical, "declared");
+    Path packageLink = execRoot.getRelative("styles/theme");
+    Path physicalDirectory = physical.getParentDirectory();
+    packageLink.createSymbolicLink(physicalDirectory.asFragment());
+    Path source = execRoot.getRelative(name);
+    SourceArtifact declared = mock(SourceArtifact.class);
+    when(declared.getExecPath()).thenReturn(name);
+    when(declared.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(sourceRoot)));
+    InputMetadataProvider metadata = mock(InputMetadataProvider.class);
+    when(metadata.getInputMetadata(declared)).thenReturn(FileArtifactValue.createForTesting(physical));
+    SandboxInputs inputs = new SandboxInputs(
+        ImmutableMap.of(name, source), ImmutableMap.of(), ImmutableMap.of());
+    ImmutableMap<PathFragment, ActionInput> declaredInputs = ImmutableMap.of(name, declared);
+
+    DarwinSandboxedSpawnRunner.CloneSource authorized =
+        DarwinSandboxedSpawnRunner.authorizedDeclaredPackageSource(
+            source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+            /* outputBase= */ null);
+    assertThat(authorized.root()).isEqualTo(physicalDirectory);
+    assertThat(authorized.relative()).isEqualTo(PathFragment.create("main.scss"));
+    DarwinCloneFiles.clonefileIntoVerifiedSourceRoot(
+        authorized.root().getPathString(), authorized.relative().getPathString(),
+        sandboxRoot.getPathString(), "main.scss",
+        DarwinCloneFiles.stat(source.getPathString(), /* follow= */ false));
+    assertThat(FileSystemUtils.readContentAsLatin1(sandboxRoot.getChild("main.scss")))
+        .isEqualTo("declared");
+
+    PathFragment linkName = PathFragment.create("styles/theme/alias.scss");
+    sourceRoot.getRelative(linkName).createSymbolicLink(PathFragment.create("main.scss"));
+    SourceArtifact linkedLeaf = mock(SourceArtifact.class);
+    when(linkedLeaf.getExecPath()).thenReturn(linkName);
+    when(linkedLeaf.getRoot()).thenReturn(ArtifactRoot.asSourceRoot(Root.fromPath(sourceRoot)));
+    when(metadata.getInputMetadata(linkedLeaf)).thenReturn(FileArtifactValue.createForTesting(physical));
+    SandboxInputs linkedInputs = new SandboxInputs(
+        ImmutableMap.of(linkName, execRoot.getRelative(linkName)),
+        ImmutableMap.of(), ImmutableMap.of());
+    assertThat(DarwinSandboxedSpawnRunner.authorizedDeclaredPackageSource(
+        execRoot.getRelative(linkName), linkName, ImmutableMap.of(linkName, linkedLeaf),
+        linkedInputs, metadata, execRoot, workspace, /* outputBase= */ null))
+        .isEqualTo(new DarwinSandboxedSpawnRunner.CloneSource(
+            physicalDirectory, PathFragment.create("alias.scss")));
+    String raw = DarwinSandboxedSpawnRunner.readVerifiedSourceLink(
+        execRoot.getRelative(linkName), linkName, ImmutableMap.of(linkName, linkedLeaf),
+        linkedInputs, metadata, execRoot, workspace, /* outputBase= */ null);
+    assertThat(raw).isEqualTo("main.scss");
+    DarwinCloneFiles.symlinkIntoVerified(sandboxRoot.getPathString(), "alias.scss", raw);
+    assertThat(FileSystemUtils.readContentAsLatin1(sandboxRoot.getChild("alias.scss")))
+        .isEqualTo("declared");
+    assertThrows(java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.authorizedDeclaredPackageSource(
+            execRoot.getRelative(linkName), linkName, ImmutableMap.of(),
+            linkedInputs, metadata, execRoot, workspace, /* outputBase= */ null));
+    Path outsideLink = fixture.getChild("outside-link");
+    FileSystemUtils.writeContentAsLatin1(outsideLink, "secret");
+    sourceRoot.getRelative(linkName).delete();
+    sourceRoot.getRelative(linkName).createSymbolicLink(outsideLink.asFragment());
+    assertThrows(java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.authorizedDeclaredPackageSource(
+            execRoot.getRelative(linkName), linkName, ImmutableMap.of(linkName, linkedLeaf),
+            linkedInputs, metadata, execRoot, workspace, /* outputBase= */ null));
+
+    assertThrows(java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.authorizedDeclaredPackageSource(
+            source, name, ImmutableMap.of(), inputs, metadata, execRoot, workspace,
+            /* outputBase= */ null));
+    Path outside = fixture.getChild("outside");
+    outside.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(outside.getChild("main.scss"), "secret");
+    packageLink.delete();
+    packageLink.createSymbolicLink(outside.asFragment());
+    assertThrows(java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.authorizedDeclaredPackageSource(
+            source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+            /* outputBase= */ null));
+    assertThrows(NativePosixFilesException.class,
+        () -> DarwinCloneFiles.clonefileIntoVerifiedSourceRoot(
+            execRoot.getPathString(), name.getPathString(), sandboxRoot.getPathString(),
+            "escaped", DarwinCloneFiles.stat(outside.getChild("main.scss").getPathString(), false)));
+    assertThat(sandboxRoot.getChild("escaped").exists()).isFalse();
+
+    Path otherDirectory = sourceRoot.getRelative("styles/other-theme");
+    otherDirectory.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(otherDirectory.getChild("main.scss"), "other");
+    packageLink.delete();
+    packageLink.createSymbolicLink(otherDirectory.asFragment());
+    assertThrows(java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.authorizedDeclaredPackageSource(
+            source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+            /* outputBase= */ null));
+    packageLink.delete();
+    packageLink.createSymbolicLink(physicalDirectory.asFragment());
+    Path moved = fixture.getChild("moved-theme");
+    physicalDirectory.renameTo(moved);
+    physicalDirectory.createSymbolicLink(moved.asFragment());
+    assertThrows(java.io.IOException.class,
+        () -> DarwinSandboxedSpawnRunner.authorizedDeclaredPackageSource(
+            source, name, declaredInputs, inputs, metadata, execRoot, workspace,
+            /* outputBase= */ null));
+    assertThrows(NativePosixFilesException.class,
+        () -> DarwinCloneFiles.clonefileIntoVerifiedSourceRoot(
+            authorized.root().getPathString(), authorized.relative().getPathString(),
+            sandboxRoot.getPathString(), "swapped",
+            DarwinCloneFiles.stat(moved.getChild("main.scss").getPathString(), false)));
+    assertThat(sandboxRoot.getChild("swapped").exists()).isFalse();
   }
 
   @Test
@@ -775,6 +1148,51 @@ public final class DarwinSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTe
             sourceRoot.getPathString(), "node_modules/escape/index.ts",
             sandboxRoot.getPathString(), "escaped", DarwinCloneFiles.stat(file.getPathString(), true)));
     assertThat(sandboxRoot.getChild("escaped").exists()).isFalse();
+  }
+
+  @Test
+  public void verifiedSourceRootToleratesUnrelatedSiblingCreation() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path fixture = testRoot.resolveSymbolicLinks().getChild("verified-clone-siblings");
+    Path sourceRoot = fixture.getChild("source-root");
+    Path parent = sourceRoot.getChild("generated");
+    Path sandboxRoot = fixture.getChild("sandbox-root");
+    parent.createDirectoryAndParents();
+    sandboxRoot.createDirectory();
+    Path source = parent.getChild("entry.scss");
+    FileSystemUtils.writeContentAsLatin1(source, "declared");
+    DarwinCloneFiles.Stat identity = DarwinCloneFiles.stat(source.getPathString(), false);
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicReference<Exception> failure = new AtomicReference<>();
+    CountDownLatch started = new CountDownLatch(1);
+    Thread writer = new Thread(() -> {
+      Path sibling = parent.getChild("other.scss");
+      try {
+        while (!stop.get()) {
+          FileSystemUtils.writeContentAsLatin1(sibling, "unrelated");
+          sibling.delete();
+          started.countDown();
+        }
+      } catch (Exception e) {
+        failure.set(e);
+        started.countDown();
+      }
+    });
+    writer.start();
+    try {
+      assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+      for (int i = 0; i < 40; i++) {
+        DarwinCloneFiles.clonefileIntoVerifiedSourceRoot(
+            sourceRoot.getPathString(), "generated/entry.scss", sandboxRoot.getPathString(),
+            "copy-" + i, identity);
+      }
+    } finally {
+      stop.set(true);
+      writer.join();
+    }
+    assertThat(failure.get()).isNull();
+    assertThat(FileSystemUtils.readContentAsLatin1(sandboxRoot.getChild("copy-39")))
+        .isEqualTo("declared");
   }
 
   @Test

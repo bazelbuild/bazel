@@ -449,13 +449,40 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
                   ? sandboxBase.getChild(CLONE_PRIVATE_SANDBOX_DIR)
                   : null) {
             @Override
+            protected void copyFile(Path source, Path target) throws IOException {
+              PathFragment staged = target.relativeTo(sandboxExecRoot);
+              if (source.equals(execRoot.getRelative(staged))
+                  && declaredSourceAliasRoot(
+                      source, staged, declaredInputs, inputs, context.getInputMetadataProvider(),
+                      execRoot, executableCacheBase) != null
+                  && readVerifiedSourceLink(
+                      source, staged, declaredInputs, inputs, context.getInputMetadataProvider(),
+                      execRoot, workspace, executableCacheBase) == null) {
+                try {
+                  FileStamp before = FileStamp.of(
+                      DarwinCloneFiles.stat(source.getPathString(), /* follow= */ false));
+                  if (cloneDeclaredWorkspaceSourceAlias(source, target, before)) {
+                    return;
+                  }
+                } catch (NativePosixFilesException e) {
+                  throw new IOException(e.getMessage(), e);
+                }
+                throw new IOException("Sandbox declared source alias changed while staging: "
+                    + source);
+              }
+              super.copyFile(source, target);
+            }
+
+            @Override
             protected void cloneFile(
                 Path source, Path target, @Nullable FileStamp expected) throws IOException {
               if (expected == null) {
                 throw new IOException("Clone source has no captured physical identity: " + source);
               }
               CloneSource location =
-                  authorizedCloneSource(source, execRoot, workspace, executableCacheBase);
+                  authorizedDeclaredPackageSource(
+                      source, target.relativeTo(sandboxExecRoot), declaredInputs, inputs,
+                      context.getInputMetadataProvider(), execRoot, workspace, executableCacheBase);
               try {
                 DarwinCloneFiles.clonefileIntoVerifiedSourceRoot(
                     location.root().getPathString(),
@@ -464,7 +491,10 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
                     target.relativeTo(sandboxExecRoot).getPathString(),
                     expected.asNativeStat());
                 if (!location.equals(
-                    authorizedCloneSource(source, execRoot, workspace, executableCacheBase))) {
+                    authorizedDeclaredPackageSource(
+                        source, target.relativeTo(sandboxExecRoot), declaredInputs, inputs,
+                        context.getInputMetadataProvider(), execRoot, workspace,
+                        executableCacheBase))) {
                   throw new IOException("Clone source repository changed while staging: " + source);
                 }
               } catch (NativePosixFilesException e) {
@@ -472,6 +502,50 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
                     e.getMessage() + " (source root " + location.root() + ", relative "
                         + location.relative() + ")", e);
               }
+            }
+
+            @Override
+            protected boolean cloneDeclaredWorkspaceSourceAlias(
+                Path source, Path target, FileStamp linkStamp) throws IOException {
+              PathFragment staged = target.relativeTo(sandboxExecRoot);
+              Path sourceRoot = declaredSourceAliasRoot(
+                  source, staged, declaredInputs, inputs, context.getInputMetadataProvider(),
+                  execRoot, executableCacheBase);
+              if (sourceRoot == null) {
+                return false;
+              }
+              CloneSource location =
+                  authorizedCloneSource(source, execRoot, workspace, executableCacheBase);
+              if (!location.relative().equals(staged)
+                  || !(location.root().equals(execRoot)
+                      || staged.segmentCount() == 1
+                          && sourceRoot.equals(workspace)
+                          && location.root().equals(workspace))) {
+                return false;
+              }
+              Path physical = sourceRoot.getRelative(staged);
+              try {
+                DarwinCloneFiles.Stat fileStamp =
+                    DarwinCloneFiles.stat(physical.getPathString(), /* follow= */ false);
+                DarwinCloneFiles.clonefileIntoVerifiedSourceRoot(
+                    sourceRoot.getPathString(), staged.getPathString(),
+                    sandboxExecRoot.getPathString(), staged.getPathString(), fileStamp);
+                if (!linkStamp.asNativeStat().equals(
+                        DarwinCloneFiles.stat(source.getPathString(), /* follow= */ false))
+                    || !fileStamp.equals(
+                        DarwinCloneFiles.stat(physical.getPathString(), /* follow= */ false))
+                    || !location.equals(
+                        authorizedCloneSource(source, execRoot, workspace, executableCacheBase))
+                    || !sourceRoot.equals(declaredSourceAliasRoot(
+                        source, staged, declaredInputs, inputs, context.getInputMetadataProvider(),
+                        execRoot, executableCacheBase))) {
+                  throw new IOException("Sandbox declared source alias changed while staging: "
+                      + source);
+                }
+              } catch (NativePosixFilesException e) {
+                throw new IOException(e.getMessage(), e);
+              }
+              return true;
             }
 
             @Override
@@ -525,7 +599,9 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
             @Override
             protected String readSourceLink(Path source) throws IOException {
               CloneSource location =
-                  authorizedCloneSource(source, execRoot, workspace, executableCacheBase);
+                  authorizedDeclaredPackageSource(
+                      source, source.relativeTo(execRoot), declaredInputs, inputs,
+                      context.getInputMetadataProvider(), execRoot, workspace, executableCacheBase);
               try {
                 return DarwinCloneFiles.readlinkRawIntoVerifiedSourceRoot(
                     location.root().getPathString(), location.relative().getPathString());
@@ -595,6 +671,34 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
 
   record CloneSource(Path root, PathFragment relative) {}
 
+  @VisibleForTesting
+  static String readVerifiedSourceLink(
+      Path source, PathFragment staged, Map<PathFragment, ActionInput> declaredInputs,
+      SandboxInputs inputs,
+      InputMetadataProvider metadataProvider, Path execRoot, @Nullable Path workspace,
+      @Nullable Path outputBase) throws IOException {
+    // Top-level workspace aliases already resolve to physical files through the authorized root.
+    CloneSource location = authorizedDeclaredPackageSource(
+        source, staged, declaredInputs, inputs, metadataProvider, execRoot, workspace, outputBase);
+    try {
+      String raw = DarwinCloneFiles.readlinkRawIntoVerifiedSourceRoot(
+          location.root().getPathString(), location.relative().getPathString());
+      PathFragment name = source.relativeTo(execRoot);
+      Path sourceRoot = name.equals(staged) && name.segmentCount() > 1
+          ? declaredSourceAliasRoot(
+              source, name, declaredInputs, inputs, metadataProvider, execRoot, outputBase)
+          : null;
+      if (raw != null && sourceRoot != null
+          && raw.equals(sourceRoot.getRelative(name).getPathString())) {
+        // A split symlink forest plants exact declared source leaves below physical dirs.
+        return null;
+      }
+      return raw;
+    } catch (NativePosixFilesException e) {
+      throw new IOException(e.getMessage(), e);
+    }
+  }
+
   static CloneSource authorizedCloneSource(
       Path source, Path execRoot, @Nullable Path workspace, @Nullable Path outputBase)
       throws IOException {
@@ -636,6 +740,77 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
           physicalRepository, relative.subFragment(2, relative.segmentCount()));
     }
     return new CloneSource(root, relative);
+  }
+
+  @VisibleForTesting
+  static CloneSource authorizedDeclaredPackageSource(
+      Path source, PathFragment staged, Map<PathFragment, ActionInput> declaredInputs,
+      SandboxInputs inputs, InputMetadataProvider metadataProvider, Path execRoot,
+      @Nullable Path workspace, @Nullable Path outputBase) throws IOException {
+    CloneSource ordinary = authorizedCloneSource(source, execRoot, workspace, outputBase);
+    PathFragment name = ordinary.relative();
+    if (!ordinary.root().equals(execRoot) || !name.equals(staged)
+        || name.segmentCount() < 3) {
+      return ordinary;
+    }
+    Path prefix = execRoot;
+    for (int i = 0; i < name.segmentCount() - 1; i++) {
+      prefix = prefix.getChild(name.getSegment(i));
+      if (!prefix.isSymbolicLink()) {
+        continue;
+      }
+      PathFragment packagePrefix = name.subFragment(0, i + 1);
+      ActionInput input = declaredInputs.get(name);
+      if (i == 0
+          || !source.equals(inputs.getFiles().get(name))
+          || !(input instanceof SourceArtifact artifact)
+          || !name.equals(artifact.getExecPath())
+          || artifact.getRoot().isExternal()
+          || !prefix.getParentDirectory().equals(
+              prefix.getParentDirectory().resolveSymbolicLinks())) {
+        throw new IOException("Clone source traverses an untrusted package link: " + prefix);
+      }
+      // The artifact's Bazel source root, not the link text, authorizes this forest edge.
+      Path sourceRoot = artifact.getRoot().getRoot().asPath();
+      Path physicalDirectory = sourceRoot.getRelative(packagePrefix);
+      if (sourceRoot.getFileSystem() != execRoot.getFileSystem()
+          || sourceRoot.startsWith(execRoot)
+          || (outputBase != null && sourceRoot.startsWith(outputBase))
+          || !sourceRoot.isDirectory(Symlinks.NOFOLLOW)
+          || !sourceRoot.equals(sourceRoot.resolveSymbolicLinks())
+          || !physicalDirectory.isDirectory(Symlinks.NOFOLLOW)
+          || !physicalDirectory.equals(physicalDirectory.resolveSymbolicLinks())
+          || !prefix.readSymbolicLink().equals(physicalDirectory.asFragment())) {
+        throw new IOException("Clone source traverses an untrusted package link: " + prefix);
+      }
+      Path physical = sourceRoot.getRelative(name);
+      FileArtifactValue metadata = metadataProvider.getInputMetadata(artifact);
+      if (metadata == null || metadata.isRemote()) {
+        throw new IOException("Clone package source is not a declared physical file: " + source);
+      }
+      if (physical.isSymbolicLink()) {
+        // Stage relative link text in the private sandbox; never follow its host referent.
+        String raw;
+        try {
+          raw = DarwinCloneFiles.readlinkRawIntoVerifiedSourceRoot(
+              physicalDirectory.getPathString(),
+              name.subFragment(i + 1, name.segmentCount()).getPathString());
+        } catch (NativePosixFilesException e) {
+          throw new IOException(e.getMessage(), e);
+        }
+        if (raw == null || raw.startsWith("/")) {
+          throw new IOException("Clone package source link is not relative: " + source);
+        }
+      } else if (!physical.isFile(Symlinks.NOFOLLOW)
+          || !physical.equals(physical.resolveSymbolicLinks())
+          || metadata.getType() != FileStateType.REGULAR_FILE
+          || metadata.getDigest() == null || metadata.getDigest().length != 32) {
+        throw new IOException("Clone package source is not a declared physical file: " + source);
+      }
+      return new CloneSource(
+          physicalDirectory, name.subFragment(i + 1, name.segmentCount()));
+    }
+    return ordinary;
   }
 
   private Path stageDeclaredExecutable(
@@ -706,6 +881,63 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       return true;
     }
     return isDeclaredSourceReferent(referent, declaredInputs, inputs, metadataProvider, execRoot);
+  }
+
+  @VisibleForTesting
+  static boolean isDeclaredWorkspaceSourceAlias(
+      Path source, PathFragment name, Map<PathFragment, ActionInput> declaredInputs,
+      SandboxInputs inputs, InputMetadataProvider metadataProvider, Path execRoot,
+      @Nullable Path workspace) throws IOException {
+    return workspace != null
+        && workspace.equals(declaredSourceAliasRoot(
+            source, name, declaredInputs, inputs, metadataProvider, execRoot,
+            /* outputBase= */ null));
+  }
+
+  @Nullable
+  private static Path declaredSourceAliasRoot(
+      Path source, PathFragment name, Map<PathFragment, ActionInput> declaredInputs,
+      SandboxInputs inputs, InputMetadataProvider metadataProvider, Path execRoot,
+      @Nullable Path outputBase) throws IOException {
+    if (name.isEmpty()
+        || !source.equals(execRoot.getRelative(name))
+        || !source.equals(inputs.getFiles().get(name))
+        || !(declaredInputs.get(name) instanceof SourceArtifact artifact)
+        || !name.equals(artifact.getExecPath())
+        || artifact.getRoot() == null
+        || artifact.getRoot().isExternal()
+        || !source.isSymbolicLink()
+        || !source.getParentDirectory().isDirectory(Symlinks.NOFOLLOW)
+        || !source.getParentDirectory().equals(
+            source.getParentDirectory().resolveSymbolicLinks())) {
+      return null;
+    }
+    Path sourceRoot = artifact.getRoot().getRoot().asPath();
+    if (sourceRoot.getFileSystem() != execRoot.getFileSystem()
+        || sourceRoot.startsWith(execRoot)
+        || (outputBase != null && sourceRoot.startsWith(outputBase))
+        || !sourceRoot.isDirectory(Symlinks.NOFOLLOW)
+        || !sourceRoot.equals(sourceRoot.resolveSymbolicLinks())) {
+      return null;
+    }
+    Path physical = sourceRoot.getRelative(name);
+    if (!physical.isFile(Symlinks.NOFOLLOW)
+        || !physical.equals(physical.resolveSymbolicLinks())) {
+      return null;
+    }
+    FileArtifactValue metadata = metadataProvider.getInputMetadata(artifact);
+    if (metadata == null || metadata.getType() != FileStateType.REGULAR_FILE
+        || metadata.getDigest() == null || metadata.getDigest().length != 32
+        || metadata.isRemote()) {
+      return null;
+    }
+    try {
+      // Never authorize a different host path merely because the link resolves to the same file.
+      return physical.getPathString().equals(DarwinCloneFiles.readlink(source.getPathString()))
+          ? sourceRoot : null;
+    } catch (NativePosixFilesException e) {
+      throw new IOException(e.getMessage(), e);
+    }
   }
 
   private static boolean isDeclaredSourceReferent(

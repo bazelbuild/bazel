@@ -1359,6 +1359,12 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
       sourceLinkSeen.set(true);
       snapshot = null;
       String destination = readSourceLink(source);
+      if (destination == null) {
+        if (before != null && cloneDeclaredWorkspaceSourceAlias(source, target, before)) {
+          return;
+        }
+        throw new IOException("Sandbox input symlink changed while staging: " + source);
+      }
       if (materializeGeneratedToolAlias(source, target, destination, before,
           /* replaceStagedLink= */ false)) {
         return;
@@ -1410,7 +1416,7 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
           if (source != null && source.getFileSystem() instanceof UnixFileSystem
               && source.isSymbolicLink()) {
             FileStamp before = stamp(source, /* follow= */ false);
-            String raw = readSourceLink(source);
+            String raw = readRequiredSourceLink(source);
             if (!raw.equals(readLink(child))) {
               throw new IOException("Cloned input tree link changed while staging: " + source);
             }
@@ -1448,7 +1454,11 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
   protected String readLink(Path link) throws IOException {
     try {
       // PathFragment.readSymbolicLink() normalizes a/.., which changes symlink semantics.
-      return DarwinCloneFiles.readlink(link.getPathString());
+      String target = DarwinCloneFiles.readlink(link.getPathString());
+      if (target == null) {
+        throw new IOException("Sandbox input symlink changed while staging: " + link);
+      }
+      return target;
     } catch (NativePosixFilesException e) {
       throw new IOException(e.getMessage(), e);
     }
@@ -1456,6 +1466,19 @@ class ContainedCopyingSandboxedSpawn extends CopyingSandboxedSpawn {
 
   protected String readSourceLink(Path source) throws IOException {
     return readLink(source);
+  }
+
+  protected boolean cloneDeclaredWorkspaceSourceAlias(Path source, Path target, FileStamp linkStamp)
+      throws IOException {
+    return false;
+  }
+
+  private String readRequiredSourceLink(Path source) throws IOException {
+    String target = readSourceLink(source);
+    if (target == null) {
+      throw new IOException("Sandbox input symlink changed while staging: " + source);
+    }
+    return target;
   }
 
   @Nullable

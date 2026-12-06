@@ -290,6 +290,78 @@ public class ContainedCopyingSandboxedSpawnTest {
   }
 
   @Test
+  public void sourceLeafStopsBeingSymlinkDuringReadFailsClosed() throws Exception {
+    Path source = workspace.getRelative("alias.txt");
+    source.createSymbolicLink(PathFragment.create("input.txt"));
+    PathFragment staged = PathFragment.create("bazel-out/darwin_arm64-fastbuild/bin/pkg/alias.txt");
+
+    IOException error =
+        assertThrows(
+            IOException.class,
+            () ->
+                spawn(ImmutableMap.of(staged, source), ImmutableMap.of(), link -> null)
+                    .createFileSystem());
+
+    assertThat(error).hasMessageThat().contains("Sandbox input symlink changed while staging");
+    assertThat(sandboxExecRoot.getRelative(staged).exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void declaredRelativeSourceLeafCannotEscapePrivateExecroot() throws Exception {
+    Path source = workspace.getChild("alias.txt");
+    source.createSymbolicLink(PathFragment.create("../../../secret"));
+    FileSystemUtils.writeContentAsLatin1(sandbox.getChild("secret"), "host secret");
+    PathFragment staged = PathFragment.create("styles/theme/alias.txt");
+
+    IOException error = assertThrows(
+        IOException.class,
+        () -> spawn(ImmutableMap.of(staged, source), ImmutableMap.of()).createFileSystem());
+
+    assertThat(error).hasMessageThat().contains("escapes execroot");
+  }
+
+  @Test
+  public void sourceTreeLinkStopsBeingSymlinkDuringReadFailsClosed() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
+    Path root = fs.getPath(Files.createTempDirectory("clone-tree-link-race-").toString())
+        .resolveSymbolicLinks();
+    Path tree = root.getChild("tree");
+    tree.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(tree.getChild("input.txt"), "declared");
+    Path alias = tree.getChild("alias.txt");
+    alias.createSymbolicLink(PathFragment.create("input.txt"));
+    Path privateRoot = root.getChild("sandbox");
+    privateRoot.createDirectory();
+    Path privateExecRoot = privateRoot.getChild("execroot");
+    ContainedCopyingSandboxedSpawn staged =
+        new ContainedCopyingSandboxedSpawn(
+            privateRoot, privateExecRoot, ImmutableList.of("/bin/true"), ImmutableMap.of(),
+            new SandboxInputs(ImmutableMap.of(PathFragment.create("tree"), tree),
+                ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()), ImmutableSet.of(),
+            new SynchronousTreeDeleter(), null, "Test", null, /* allowStash= */ false) {
+          @Override
+          protected String readSourceLink(Path source) throws IOException {
+            if (source.equals(alias)) {
+              source.delete();
+              FileSystemUtils.writeContentAsLatin1(source, "replaced");
+            }
+            try {
+              return DarwinCloneFiles.readlink(source.getPathString());
+            } catch (NativePosixFilesException e) {
+              throw new IOException(e);
+            }
+          }
+        };
+
+    IOException error = assertThrows(IOException.class, staged::createFileSystem);
+
+    assertThat(error).hasMessageThat().contains("Sandbox input symlink changed while staging");
+    assertThat(privateExecRoot.getRelative("tree/alias.txt").isSymbolicLink()).isTrue();
+  }
+
+  @Test
   public void nativeCloneRejectsSwappedSymlinkDestinationParent() throws Exception {
     assumeTrue(OS.getCurrent() == OS.DARWIN);
     FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, "");
