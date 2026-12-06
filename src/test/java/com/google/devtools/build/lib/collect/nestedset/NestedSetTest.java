@@ -812,6 +812,45 @@ public final class NestedSetTest {
     assertThat(singletonB).isNotSameInstanceAs(singletonA);
   }
 
+  private record InternedByEquality(String name) implements NestedSetsShouldBeInternedByEquality {}
+
+  private static NestedSet<InternedByEquality> internedSet(Order order, String... names) {
+    NestedSetBuilder<InternedByEquality> builder = NestedSetBuilder.newBuilder(order);
+    for (String name : names) {
+      builder.add(new InternedByEquality(name));
+    }
+    return NestedSetInterner.internUnowned(builder.buildUnowned());
+  }
+
+  @Test
+  public void internUnowned_equalSets_returnsSameInstance() {
+    NestedSet<InternedByEquality> set = internedSet(Order.STABLE_ORDER, "a", "b");
+    NestedSet<InternedByEquality> singleton = internedSet(Order.STABLE_ORDER, "a");
+    NestedSet<InternedByEquality> union =
+        NestedSetInterner.internUnowned(
+            NestedSetBuilder.<InternedByEquality>stableOrder()
+                .add(new InternedByEquality("c"))
+                .addTransitive(set)
+                .buildUnowned());
+
+    assertThat(internedSet(Order.STABLE_ORDER, "a", "b")).isSameInstanceAs(set);
+    assertThat(internedSet(Order.STABLE_ORDER, "a")).isSameInstanceAs(singleton);
+    assertThat(
+            NestedSetInterner.internUnowned(
+                NestedSetBuilder.<InternedByEquality>stableOrder()
+                    .add(new InternedByEquality("c"))
+                    .addTransitive(internedSet(Order.STABLE_ORDER, "a", "b"))
+                    .buildUnowned()))
+        .isSameInstanceAs(union);
+
+    NestedSet<InternedByEquality> compileOrder = internedSet(Order.COMPILE_ORDER, "a", "b");
+    assertThat(compileOrder).isNotSameInstanceAs(set);
+    assertThat(compileOrder.getChildren()).isSameInstanceAs(set.getChildren());
+
+    NestedSetInterner.clear();
+    assertThat(internedSet(Order.STABLE_ORDER, "a", "b")).isNotSameInstanceAs(set);
+  }
+
   @Test
   public void interning_multiElementNestedSetOfInteger_isNotInterned() {
     NestedSet<Integer> nestedSetA = nestedSetBuilder(1, 2).build();

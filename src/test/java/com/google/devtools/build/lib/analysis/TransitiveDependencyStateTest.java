@@ -142,6 +142,17 @@ public final class TransitiveDependencyStateTest {
     }
   }
 
+  @Test
+  public void transitivePackages_equalSets_areSameInstance() {
+    ImmutableList<Package.Metadata> packages = createFakePackageMetadataList(2);
+    var first = newTransitiveState();
+    var second = newTransitiveState();
+    packages.forEach(first::updateTransitivePackages);
+    packages.forEach(second::updateTransitivePackages);
+
+    assertThat(second.transitivePackages()).isSameInstanceAs(first.transitivePackages());
+  }
+
   private static TransitiveDependencyState newTransitiveState() {
     return new TransitiveDependencyState(
         /* storeTransitivePackages= */ true, /* prerequisitePackages= */ p -> null);
