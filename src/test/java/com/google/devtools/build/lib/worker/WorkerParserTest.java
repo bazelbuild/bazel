@@ -28,16 +28,23 @@ import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.UserExecException;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Kind;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot.Tool;
 import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingException;
+import com.google.protobuf.ByteString;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -328,6 +335,38 @@ public class WorkerParserTest {
     assertThat(fooKey.isSandboxed()).isTrue();
     assertThat(barKey.isSandboxed()).isFalse();
     assertThat(sandboxingMapCalls.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void clonePrivateBootstrapForcesSandboxedSingleplexWithDefaultSettings()
+      throws Exception {
+    WorkerOptions options = Options.getDefaults(WorkerOptions.class);
+    options.setWorkerMultiplex(true);
+    WorkerParser parser =
+        new WorkerParser(fs.getPath("/outputbase/execroot"), options, LocalEnvProvider.NOOP, null);
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+    when(context.getInputMetadataProvider()).thenReturn(mock(InputMetadataProvider.class));
+    Spawn spawn = createWorkerSpawn("Foo");
+    ToolBootstrapSnapshot snapshot =
+        new ToolBootstrapSnapshot(
+            Map.of(
+                PathFragment.create("bin/tool"),
+                new Tool(
+                    Kind.FILE,
+                    PathFragment.create("bin/tool"),
+                    null,
+                    ByteString.copyFrom(new byte[32]))));
+
+    WorkerKey ordinary = parser.compute(spawn, context).getWorkerKey();
+    WorkerKey privateKey =
+        parser.compute(spawn, context, snapshot, Label.parseCanonicalUnchecked("//pkg:tool"), "cfg")
+            .getWorkerKey();
+
+    assertThat(ordinary.isMultiplex()).isTrue();
+    assertThat(ordinary.isSandboxed()).isFalse();
+    assertThat(privateKey.isSandboxed()).isTrue();
+    assertThat(privateKey.isMultiplex()).isFalse();
+    assertThat(privateKey.isClonePrivate()).isTrue();
   }
 
   private static Spawn createWorkerSpawn(String mnemonic) {

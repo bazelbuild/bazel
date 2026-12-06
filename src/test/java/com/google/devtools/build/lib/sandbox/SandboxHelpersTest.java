@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.vfs.PathFragment.HIERARCHICAL_COMPARATOR;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -26,6 +27,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ParamFileActionInput;
@@ -38,6 +40,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
+import com.google.devtools.build.lib.sandbox.SandboxHelpers.CapturedVirtualInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxContents;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
@@ -57,6 +60,7 @@ import com.google.devtools.common.options.Options;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -66,6 +70,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -148,6 +153,197 @@ public class SandboxHelpersTest {
         .containsExactly("-a", "-b")
         .inOrder();
     assertThat(execRoot.getChild("paramFile").isExecutable()).isTrue();
+  }
+
+  @Test
+  public void processInputFiles_precomputedVirtualDigestDoesNotWrite() throws Exception {
+    VirtualActionInput input = ActionsTestUtil.createVirtualActionInput("flags.params", "hello");
+    var mapping = inputMap(input);
+    CapturedVirtualInputs captured = SandboxHelpers.captureVirtualInputs(mapping, execRoot);
+
+    SandboxInputs result = SandboxHelpers.processInputFiles(mapping, execRoot, captured.digests());
+
+    assertThat(captured.contents().get(input)).isEqualTo("hello".getBytes(UTF_8));
+    assertThat(result.getVirtualInputDigests().get(input))
+        .isEqualTo(fs.getDigestFunction().getHashFunction().hashBytes("hello".getBytes(UTF_8)).asBytes());
+    assertThat(execRoot.getChild("flags.params").exists()).isFalse();
+    assertThrows(IOException.class,
+        () -> SandboxHelpers.processInputFiles(mapping, execRoot, ImmutableMap.of()));
+    assertThat(execRoot.getChild("flags.params").exists()).isFalse();
+  }
+
+  @Test
+  public void captureVirtualInputs_doesNotFollowHostSymlinkOrReplaceItsTarget() throws Exception {
+    Path outside = scratch.file("/outside/flags.params", "original");
+    execRoot.getChild("alias").createSymbolicLink(outside.getParentDirectory().asFragment());
+    VirtualActionInput input =
+        ActionsTestUtil.createVirtualActionInput("alias/flags.params", "replacement");
+
+    CapturedVirtualInputs captured = SandboxHelpers.captureVirtualInputs(inputMap(input), execRoot);
+
+    assertThat(captured.contents().get(input)).isEqualTo("replacement".getBytes(UTF_8));
+    assertThat(FileSystemUtils.readContentAsLatin1(outside)).isEqualTo("original\n");
+    assertThat(outside.getParentDirectory().readdir(Symlinks.NOFOLLOW))
+        .containsExactly(new Dirent("flags.params", Dirent.Type.FILE));
+  }
+
+  @Test
+  public void clonePrivateVirtualMappingIsValidatedBeforeAnyWrite() throws Exception {
+    AtomicInteger writes = new AtomicInteger();
+    VirtualActionInput first = countingVirtual("first.params", writes);
+    VirtualActionInput second = ActionsTestUtil.createVirtualActionInput("second.params", "second");
+    var mismapped = new TreeMap<PathFragment, ActionInput>(HIERARCHICAL_COMPARATOR);
+    mismapped.put(first.getExecPath(), first);
+    mismapped.put(PathFragment.create("wrong.params"), second);
+    assertThrows(IOException.class, () -> SandboxHelpers.captureVirtualInputs(mismapped, execRoot));
+    assertThat(writes.get()).isEqualTo(0);
+
+    var collision = new TreeMap<PathFragment, ActionInput>(HIERARCHICAL_COMPARATOR);
+    collision.put(first.getExecPath(), first);
+    collision.put(PathFragment.create("mapped/physical"),
+        ActionInputHelper.fromPath(first.getExecPath()));
+    assertThrows(IOException.class, () -> SandboxHelpers.captureVirtualInputs(collision, execRoot));
+    assertThat(writes.get()).isEqualTo(0);
+    assertThat(execRoot.getChild("first.params").exists()).isFalse();
+  }
+
+  @Test
+  public void captureVirtualInputs_omitsNestedVirtualAndKeepsEmptyMarkerWithoutContent()
+      throws Exception {
+    AtomicInteger writes = new AtomicInteger();
+    VirtualActionInput nested = countingVirtual("dir/nested.params", writes);
+    var mapping = new TreeMap<PathFragment, ActionInput>(HIERARCHICAL_COMPARATOR);
+    mapping.put(PathFragment.create("dir"), ActionInputHelper.fromPath("dir"));
+    mapping.put(nested.getExecPath(), nested);
+    mapping.put(PathFragment.create("empty"), VirtualActionInput.EMPTY_MARKER);
+
+    CapturedVirtualInputs captured = SandboxHelpers.captureVirtualInputs(mapping, execRoot);
+
+    assertThat(writes.get()).isEqualTo(0);
+    assertThat(captured.digests()).containsKey(VirtualActionInput.EMPTY_MARKER);
+    assertThat(captured.digests()).hasSize(1);
+    assertThat(captured.digests().get(VirtualActionInput.EMPTY_MARKER))
+        .isEqualTo(VirtualActionInput.EMPTY_MARKER.atomicallyWriteRelativeTo(execRoot));
+    assertThat(captured.contents()).isEmpty();
+    assertThat(execRoot.readdir(Symlinks.NOFOLLOW)).isEmpty();
+  }
+
+  @Test
+  public void captureVirtualInputs_hashesExactlySerializedNewlinesAndReturnsDefensiveBytes()
+      throws Exception {
+    ParamFileActionInput param =
+        new ParamFileActionInput(
+            PathFragment.create("nested/flags.params"),
+            ImmutableList.of("-a", "-b"), ParameterFileType.UNQUOTED);
+    CapturedVirtualInputs captured = SandboxHelpers.captureVirtualInputs(inputMap(param), execRoot);
+    byte[] content = "-a\n-b\n".getBytes(UTF_8);
+    byte[] digest = fs.getDigestFunction().getHashFunction().hashBytes(content).asBytes();
+
+    assertThat(captured.contents().get(param)).isEqualTo(content);
+    assertThat(captured.digests().get(param)).isEqualTo(digest);
+    captured.contents().get(param)[0] = 0;
+    captured.digests().get(param)[0] = 0;
+    assertThat(captured.contents().get(param)).isEqualTo(content);
+    assertThat(captured.digests().get(param)).isEqualTo(digest);
+    assertThat(execRoot.getChild("nested").exists()).isFalse();
+  }
+
+  @Test
+  public void captureVirtualInputs_rejectsMoreThanOneMiBPerInputWithoutWriting() throws Exception {
+    AtomicInteger writes = new AtomicInteger();
+    VirtualActionInput maximum = sizedVirtual("maximum.params", 1 << 20, writes);
+    VirtualActionInput oversized = sizedVirtual("oversized.params", (1 << 20) + 1, writes);
+
+    CapturedVirtualInputs captured =
+        SandboxHelpers.captureVirtualInputs(inputMap(maximum), execRoot);
+    assertThat(captured.contents().get(maximum)).hasLength(1 << 20);
+    assertThat(
+            assertThrows(
+                IOException.class,
+                () -> SandboxHelpers.captureVirtualInputs(inputMap(oversized), execRoot)))
+        .hasMessageThat().contains("virtual input exceeds size limit");
+    assertThat(writes.get()).isEqualTo(2);
+    assertThat(execRoot.readdir(Symlinks.NOFOLLOW)).isEmpty();
+  }
+
+  @Test
+  public void captureVirtualInputs_rejectsMoreThanOneMiBAcrossInputsWithoutWriting()
+      throws Exception {
+    AtomicInteger writes = new AtomicInteger();
+    VirtualActionInput first = sizedVirtual("first.params", 768 << 10, writes);
+    VirtualActionInput second = sizedVirtual("second.params", 256 << 10, writes);
+    VirtualActionInput extra = sizedVirtual("third.params", 1, writes);
+
+    CapturedVirtualInputs captured =
+        SandboxHelpers.captureVirtualInputs(inputMap(first, second), execRoot);
+    assertThat(captured.contents().get(first)).hasLength(768 << 10);
+    assertThat(captured.contents().get(second)).hasLength(256 << 10);
+    assertThat(
+            assertThrows(
+                IOException.class,
+                () -> SandboxHelpers.captureVirtualInputs(inputMap(first, second, extra), execRoot)))
+        .hasMessageThat().contains("virtual inputs exceed total size limit");
+    assertThat(writes.get()).isEqualTo(5);
+    assertThat(execRoot.readdir(Symlinks.NOFOLLOW)).isEmpty();
+  }
+
+  @Test
+  public void captureVirtualInputs_rejectsTooManyMappingsBeforeSerialization() throws Exception {
+    AtomicInteger writes = new AtomicInteger();
+    VirtualActionInput flag = countingVirtual("a.params", writes);
+    var mapping = new TreeMap<PathFragment, ActionInput>(HIERARCHICAL_COMPARATOR);
+    mapping.put(flag.getExecPath(), flag);
+    for (int i = 0; i < 131072; i++) {
+      PathFragment path = PathFragment.create("physical/" + i);
+      mapping.put(path, ActionInputHelper.fromPath(path));
+    }
+
+    assertThat(
+            assertThrows(
+                IOException.class, () -> SandboxHelpers.captureVirtualInputs(mapping, execRoot)))
+        .hasMessageThat().contains("mapping exceeds entry limit");
+    assertThat(writes.get()).isEqualTo(0);
+    assertThat(execRoot.readdir(Symlinks.NOFOLLOW)).isEmpty();
+  }
+
+  private static VirtualActionInput sizedVirtual(String path, int size, AtomicInteger writes) {
+    return new VirtualActionInput() {
+      @Override
+      public String getExecPathString() {
+        return path;
+      }
+
+      @Override
+      public PathFragment getExecPath() {
+        return PathFragment.create(path);
+      }
+
+      @Override
+      public void writeTo(OutputStream out) throws IOException {
+        writes.incrementAndGet();
+        out.write(new byte[size]);
+      }
+    };
+  }
+
+  private static VirtualActionInput countingVirtual(String path, AtomicInteger writes) {
+    return new VirtualActionInput() {
+      @Override
+      public String getExecPathString() {
+        return path;
+      }
+
+      @Override
+      public PathFragment getExecPath() {
+        return PathFragment.create(path);
+      }
+
+      @Override
+      public void writeTo(OutputStream out) throws IOException {
+        writes.incrementAndGet();
+        out.write("content".getBytes(UTF_8));
+      }
+    };
   }
 
   @Test

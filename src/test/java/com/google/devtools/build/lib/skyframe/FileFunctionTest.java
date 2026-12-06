@@ -28,12 +28,14 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.testing.EqualsTester;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.actions.FileValue.DifferentRealPathFileValueWithStoredChain;
 import com.google.devtools.build.lib.actions.FileValue.DifferentRealPathFileValueWithoutStoredChain;
 import com.google.devtools.build.lib.actions.FileValue.SymlinkFileValueWithStoredChain;
 import com.google.devtools.build.lib.actions.FileValue.SymlinkFileValueWithoutStoredChain;
+import com.google.devtools.build.lib.actions.MetadataDigestUtils;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionFunction;
@@ -277,9 +279,9 @@ public class FileFunctionTest {
     new EqualsTester()
         .addEqualityGroup(valueA1, valueA2)
         .addEqualityGroup(valueB1, valueB2)
-        // Both 'f' and 'c' are transitively symlinks to 'a', so all of these FileValues ought to be
-        // equal.
-        .addEqualityGroup(valueC1, valueC2, valueF1, valueF2)
+        // The link path is part of the provenance even if the referent is the same.
+        .addEqualityGroup(valueC1, valueC2)
+        .addEqualityGroup(valueF1, valueF2)
         .addEqualityGroup(valueD1, valueD2)
         .addEqualityGroup(valueDA1, valueDA2)
         .addEqualityGroup(valueE1, valueE2)
@@ -686,6 +688,65 @@ public class FileFunctionTest {
     p = symlink("symlink", "bar");
     FileValue b = valueForPath(p);
     assertThat(b).isNotEqualTo(a);
+  }
+
+  @Test
+  public void testSameBytesSymlinkRetargetInvalidatesFileAndLinkedChild() throws Exception {
+    file("a/child", "same");
+    file("b/child", "same");
+    Path link = symlink("link", "a");
+    MemoizingEvaluator evaluator = makeEvaluator();
+    FileValue before = valueForPathHelper(pkgRoot, path("link/child"), evaluator);
+    byte[] digest = before.getDigest();
+
+    link.delete();
+    symlink("link", "b");
+    differencer.invalidate(ImmutableList.of(fileStateSkyKey("link")));
+    FileValue after = valueForPathHelper(pkgRoot, path("link/child"), evaluator);
+    assertThat(after.getDigest()).isEqualTo(digest);
+    assertThat(after).isNotEqualTo(before);
+    assertThat(after.getSymlinkProvenance()).isNotEqualTo(before.getSymlinkProvenance());
+    assertThat(sourceMetadataDigest("link/child", after))
+        .isNotEqualTo(sourceMetadataDigest("link/child", before));
+  }
+
+  @Test
+  public void testRawLinkSpellingInvalidatesFileAndLinkedChild() throws Exception {
+    AtomicReference<String> raw = new AtomicReference<>("./dir");
+    createFsAndRoot(
+        new CustomInMemoryFs(manualClock) {
+          @Override
+          public String readSymbolicLinkRaw(PathFragment path) throws IOException {
+            return path.getBaseName().equals("link")
+                ? raw.get()
+                : super.readSymbolicLinkRaw(path);
+          }
+        });
+    file("dir/child", "same");
+    symlink("link", "dir");
+    MemoizingEvaluator evaluator = makeEvaluator();
+    FileValue directBefore = valueForPathHelper(pkgRoot, path("link"), evaluator);
+    FileValue before = valueForPathHelper(pkgRoot, path("link/child"), evaluator);
+    raw.set("dir");
+    differencer.invalidate(ImmutableList.of(fileStateSkyKey("link")));
+    FileValue directAfter = valueForPathHelper(pkgRoot, path("link"), evaluator);
+    FileValue after = valueForPathHelper(pkgRoot, path("link/child"), evaluator);
+    assertThat(directAfter.getSymlinkProvenance())
+        .isNotEqualTo(directBefore.getSymlinkProvenance());
+    assertThat(directAfter).isNotEqualTo(directBefore);
+    assertThat(after.getDigest()).isEqualTo(before.getDigest());
+    assertThat(after.realRootedPath(rootedPath("link/child")))
+        .isEqualTo(before.realRootedPath(rootedPath("link/child")));
+    assertThat(after).isNotEqualTo(before);
+    assertThat(sourceMetadataDigest("link/child", after))
+        .isNotEqualTo(sourceMetadataDigest("link/child", before));
+  }
+
+  private static byte[] sourceMetadataDigest(String path, FileValue value) {
+    FileArtifactValue metadata =
+        FileArtifactValue.withSourceSymlinkProvenance(
+            FileArtifactValue.createForNormalFile(value.getDigest(), null, value.getSize()), value);
+    return MetadataDigestUtils.fromMetadata(ImmutableMap.of(PathFragment.create(path), metadata));
   }
 
   @Test
@@ -1439,7 +1500,8 @@ public class FileFunctionTest {
     directory("c");
     RootedPath rootedPath = rootedPath("a");
     FileValue fileValue = valueForRootedPath(rootedPath);
-    assertThat(fileValue).isInstanceOf(SymlinkFileValueWithStoredChain.class);
+    assertThat(((FileValue.WithSymlinkProvenance) fileValue).getDelegateForTesting())
+        .isInstanceOf(SymlinkFileValueWithStoredChain.class);
     assertThat(fileValue.getUnresolvedLinkTarget()).isEqualTo(PathFragment.create("b"));
     assertThat(fileValue.logicalChainDuringResolution(rootedPath))
         .containsExactly(rootedPath("a"), rootedPath("b"), rootedPath("c"))
@@ -1453,7 +1515,8 @@ public class FileFunctionTest {
     directory("c/d");
     RootedPath rootedPath = rootedPath("a/d");
     FileValue fileValue = valueForRootedPath(rootedPath);
-    assertThat(fileValue).isInstanceOf(DifferentRealPathFileValueWithStoredChain.class);
+    assertThat(((FileValue.WithSymlinkProvenance) fileValue).getDelegateForTesting())
+        .isInstanceOf(DifferentRealPathFileValueWithStoredChain.class);
     assertThat(fileValue.realRootedPath(rootedPath)).isEqualTo(rootedPath("c/d"));
     assertThat(fileValue.logicalChainDuringResolution(rootedPath))
         .containsExactly(rootedPath("a/d"), rootedPath("b/d"), rootedPath("c/d"))
@@ -1467,7 +1530,8 @@ public class FileFunctionTest {
     file("c");
     RootedPath rootedPath = rootedPath("a");
     FileValue fileValue = valueForRootedPath(rootedPath);
-    assertThat(fileValue).isInstanceOf(SymlinkFileValueWithoutStoredChain.class);
+    assertThat(((FileValue.WithSymlinkProvenance) fileValue).getDelegateForTesting())
+        .isInstanceOf(SymlinkFileValueWithoutStoredChain.class);
     assertThat(fileValue.getUnresolvedLinkTarget()).isEqualTo(PathFragment.create("b"));
     assertThrows(
         IllegalStateException.class, () -> fileValue.logicalChainDuringResolution(rootedPath));
@@ -1480,7 +1544,8 @@ public class FileFunctionTest {
     file("c/d");
     RootedPath rootedPath = rootedPath("a/d");
     FileValue fileValue = valueForRootedPath(rootedPath);
-    assertThat(fileValue).isInstanceOf(DifferentRealPathFileValueWithoutStoredChain.class);
+    assertThat(((FileValue.WithSymlinkProvenance) fileValue).getDelegateForTesting())
+        .isInstanceOf(DifferentRealPathFileValueWithoutStoredChain.class);
     assertThat(fileValue.realRootedPath(rootedPath)).isEqualTo(rootedPath("c/d"));
     assertThrows(
         IllegalStateException.class, () -> fileValue.logicalChainDuringResolution(rootedPath));
@@ -1498,7 +1563,8 @@ public class FileFunctionTest {
     directory("h");
     RootedPath rootedPath = rootedPath("a/d");
     FileValue fileValue = valueForRootedPath(rootedPath);
-    assertThat(fileValue).isInstanceOf(DifferentRealPathFileValueWithStoredChain.class);
+    assertThat(((FileValue.WithSymlinkProvenance) fileValue).getDelegateForTesting())
+        .isInstanceOf(DifferentRealPathFileValueWithStoredChain.class);
     assertThat(fileValue.realRootedPath(rootedPath)).isEqualTo(rootedPath("h"));
     assertThat(fileValue.logicalChainDuringResolution(rootedPath))
         .containsExactly(

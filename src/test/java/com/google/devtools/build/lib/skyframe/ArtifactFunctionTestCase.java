@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.skyframe;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
@@ -24,6 +25,7 @@ import com.google.devtools.build.lib.actions.util.InjectedActionLookupKey;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.clock.BlazeClock;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.skyframe.ExternalFilesHelper.ExternalFileAction;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheDeps;
@@ -51,6 +53,7 @@ import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import net.starlark.java.eval.StarlarkSemantics;
 import org.junit.Before;
 
 abstract class ArtifactFunctionTestCase {
@@ -101,6 +104,18 @@ abstract class ArtifactFunctionTestCase {
                 .put(
                     SkyFunctions.FILE,
                     new FileFunction(pkgLocator, directories, externalFilesHelper))
+                .put(SkyFunctions.DIRECTORY_LISTING, new DirectoryListingFunction())
+                .put(
+                    SkyFunctions.DIRECTORY_LISTING_STATE,
+                    new DirectoryListingStateFunction(externalFilesHelper, SyscallCache.NO_CACHE))
+                .put(
+                    SkyFunctions.RECURSIVE_FILESYSTEM_TRAVERSAL,
+                    new RecursiveFilesystemTraversalFunction(
+                        SyscallCache.NO_CACHE,
+                        directories
+                            .getOutputBase()
+                            .getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION)))
+                .put(SkyFunctions.IGNORED_SUBDIRECTORIES, IgnoredSubdirectoriesFunction.NOOP)
                 .put(
                     Artifact.ARTIFACT,
                     new ArtifactFunction(
@@ -114,7 +129,8 @@ abstract class ArtifactFunctionTestCase {
                 .put(
                     SkyFunctions.PACKAGE_LOOKUP,
                     new PackageLookupFunction(
-                        null, BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY))
+                        new AtomicReference<>(ImmutableSet.of()),
+                        BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY))
                 .put(
                     SkyFunctions.ACTION_TEMPLATE_EXPANSION,
                     new ActionTemplateExpansionFunction(actionKeyContext))
@@ -122,6 +138,7 @@ abstract class ArtifactFunctionTestCase {
             differencer);
     PrecomputedValue.BUILD_ID.set(differencer, UUID.randomUUID());
     PrecomputedValue.PATH_PACKAGE_LOCATOR.set(differencer, pkgLocator.get());
+    PrecomputedValue.STARLARK_SEMANTICS.set(differencer, StarlarkSemantics.DEFAULT);
     actions = new LinkedHashSet<>();
   }
 

@@ -222,6 +222,10 @@ public class ActionExecutionFunction implements SkyFunction {
   private SkyValue computeInternal(
       ActionLookupData actionLookupData, Action action, Environment env)
       throws ActionExecutionFunctionException, InterruptedException, UndoneInputsException {
+    if (SkyframeActionExecutor.isDarwinClonePrivateWorkerAction(action)
+        && PrecomputedValue.DARWIN_CLONE_PRIVATE_WORKERS.get(env) == null) {
+      return null;
+    }
     if (Actions.dependsOnBuildId(action)) {
       PrecomputedValue.BUILD_ID.get(env);
     }

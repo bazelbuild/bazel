@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.skyframe;
 
+import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.Mockito.when;
 
 import com.google.devtools.build.lib.actions.FileContentsProxy;
@@ -43,8 +44,19 @@ public class FileStateValueTest {
                 makeFileContentsProxy(/* ctime= */ 4, /* nodeId= */ 84)),
             FileStateValue.DIRECTORY_FILE_STATE_NODE,
             new FileStateValue.SymlinkFileStateValue(PathFragment.create("somewhere/elses")),
+            new FileStateValue.SymlinkFileStateValue(
+                PathFragment.create("somewhere/elses"), "./somewhere/elses"),
             FileStateValue.NONEXISTENT_FILE_STATE_NODE)
         .runTests();
+  }
+
+  @Test
+  public void rawLinkSpellingChangesStateAndFingerprint() {
+    var direct = new FileStateValue.SymlinkFileStateValue(PathFragment.create("a"), "a");
+    var dotted = new FileStateValue.SymlinkFileStateValue(PathFragment.create("./a"), "./a");
+    assertThat(direct.getSymlinkTarget()).isEqualTo(dotted.getSymlinkTarget());
+    assertThat(direct).isNotEqualTo(dotted);
+    assertThat(direct.getValueFingerprint()).isNotEqualTo(dotted.getValueFingerprint());
   }
 
   private static FileContentsProxy makeFileContentsProxy(long ctime, long nodeId)

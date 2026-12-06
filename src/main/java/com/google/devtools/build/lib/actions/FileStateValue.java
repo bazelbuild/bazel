@@ -93,7 +93,7 @@ public abstract class FileStateValue extends RegularFileValue implements HasDige
     }
     return switch (type) {
       case DIRECTORY -> DIRECTORY_FILE_STATE_NODE;
-      case SYMLINK -> new SymlinkFileStateValue(path.readSymbolicLinkUnchecked());
+      case SYMLINK -> symlinkState(path);
       case FILE, UNKNOWN -> {
         if (stat == null) {
           stat = syscallCache.statIfFound(path, Symlinks.NOFOLLOW);
@@ -124,13 +124,18 @@ public abstract class FileStateValue extends RegularFileValue implements HasDige
     } else if (statNoFollow.isDirectory()) {
       return DIRECTORY_FILE_STATE_NODE;
     } else if (statNoFollow.isSymbolicLink()) {
-      return new SymlinkFileStateValue(path.readSymbolicLinkUnchecked());
+      return symlinkState(path);
     }
     throw new InconsistentFilesystemException(
         "according to stat, existing path "
             + path
             + " is "
             + "neither a file nor directory nor symlink.");
+  }
+
+  private static SymlinkFileStateValue symlinkState(Path path) throws IOException {
+    String rawTarget = path.readSymbolicLinkRaw();
+    return new SymlinkFileStateValue(PathFragment.create(rawTarget), rawTarget);
   }
 
   /**
@@ -214,6 +219,11 @@ public abstract class FileStateValue extends RegularFileValue implements HasDige
 
   /** Returns the target of the symlink, or throws an exception if this is not a symlink. */
   public PathFragment getSymlinkTarget() {
+    throw new IllegalStateException();
+  }
+
+  /** Raw text of a symlink, including components removed by path normalization. */
+  public String getRawSymlinkTarget() {
     throw new IllegalStateException();
   }
 
@@ -624,10 +634,16 @@ public abstract class FileStateValue extends RegularFileValue implements HasDige
   public static final class SymlinkFileStateValue extends FileStateValue {
 
     private final PathFragment symlinkTarget;
+    private final String rawSymlinkTarget;
 
     @VisibleForTesting
     public SymlinkFileStateValue(PathFragment symlinkTarget) {
+      this(symlinkTarget, symlinkTarget.getPathString());
+    }
+
+    public SymlinkFileStateValue(PathFragment symlinkTarget, String rawSymlinkTarget) {
       this.symlinkTarget = symlinkTarget;
+      this.rawSymlinkTarget = rawSymlinkTarget;
     }
 
     @Override
@@ -641,16 +657,22 @@ public abstract class FileStateValue extends RegularFileValue implements HasDige
     }
 
     @Override
+    public String getRawSymlinkTarget() {
+      return rawSymlinkTarget;
+    }
+
+    @Override
     public boolean equals(Object obj) {
       if (!(obj instanceof SymlinkFileStateValue other)) {
         return false;
       }
-      return symlinkTarget.equals(other.symlinkTarget);
+      return symlinkTarget.equals(other.symlinkTarget)
+          && rawSymlinkTarget.equals(other.rawSymlinkTarget);
     }
 
     @Override
     public int hashCode() {
-      return symlinkTarget.hashCode();
+      return Objects.hash(symlinkTarget, rawSymlinkTarget);
     }
 
     @Nullable
@@ -661,7 +683,7 @@ public abstract class FileStateValue extends RegularFileValue implements HasDige
 
     @Override
     public byte[] getValueFingerprint() {
-      return new Fingerprint().addPath(symlinkTarget).digestAndReset();
+      return new Fingerprint().addString(rawSymlinkTarget).digestAndReset();
     }
 
     @Override

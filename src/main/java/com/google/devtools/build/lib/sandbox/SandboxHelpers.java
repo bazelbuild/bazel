@@ -54,6 +54,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -695,6 +696,137 @@ public final class SandboxHelpers {
   public static SandboxInputs processInputFiles(
       SortedMap<PathFragment, ActionInput> inputMap, Path execRoot)
       throws IOException, InterruptedException {
+    return processInputFiles(inputMap, execRoot, /* materializedVirtualInputs= */ null);
+  }
+
+  private static final int MAX_CAPTURED_VIRTUAL_INPUT_BYTES = 1 << 20;
+  private static final int MAX_CAPTURED_VIRTUAL_TOTAL_BYTES = 1 << 20;
+  private static final int MAX_CLONE_PRIVATE_INPUTS = 131072;
+
+  /** Immutable mapping and defensive bytes for the virtual inputs retained by input processing. */
+  public static final class CapturedVirtualInputs {
+    private final ImmutableMap<VirtualActionInput, byte[]> digests;
+    private final ImmutableMap<VirtualActionInput, byte[]> contents;
+
+    private CapturedVirtualInputs(
+        Map<VirtualActionInput, byte[]> digests, Map<VirtualActionInput, byte[]> contents) {
+      this.digests = copyBytes(digests);
+      this.contents = copyBytes(contents);
+    }
+
+    public Map<VirtualActionInput, byte[]> digests() {
+      return copyBytes(digests);
+    }
+
+    /** Empty-file markers have digests but no serialized content. */
+    public Map<VirtualActionInput, byte[]> contents() {
+      return copyBytes(contents);
+    }
+
+    private static ImmutableMap<VirtualActionInput, byte[]> copyBytes(
+        Map<VirtualActionInput, byte[]> source) {
+      ImmutableMap.Builder<VirtualActionInput, byte[]> copy = ImmutableMap.builder();
+      source.forEach((input, bytes) -> copy.put(input, bytes.clone()));
+      return copy.buildOrThrow();
+    }
+  }
+
+  /** Captures retained virtual inputs without writing to the host execroot. */
+  public static CapturedVirtualInputs captureVirtualInputs(
+      SortedMap<PathFragment, ActionInput> inputMap, Path execRoot)
+      throws IOException, InterruptedException {
+    Preconditions.checkArgument(
+        Objects.equals(inputMap.comparator(), HIERARCHICAL_COMPARATOR),
+        "inputMap must be sorted by PathFragment.HIERARCHICAL_COMPARATOR");
+    if (inputMap.size() > MAX_CLONE_PRIVATE_INPUTS) {
+      throw new IOException(
+          "Clone-private input mapping exceeds entry limit: " + inputMap.size());
+    }
+    Set<PathFragment> virtualPaths = new HashSet<>();
+    Set<PathFragment> physicalPaths = new HashSet<>();
+    for (Map.Entry<PathFragment, ActionInput> entry : inputMap.entrySet()) {
+      ActionInput input = entry.getValue();
+      if (input == null || entry.getKey() == null) {
+        throw new IOException("Invalid clone-private input mapping");
+      }
+      if (input instanceof VirtualActionInput virtual) {
+        if (!(virtual instanceof EmptyActionInput)) {
+          PathFragment destination = virtual.getExecPath();
+          if (destination == null || destination.isEmpty() || destination.isAbsolute()
+              || destination.containsUplevelReferences()
+              || !entry.getKey().equals(destination) || !virtualPaths.add(destination)) {
+            throw new IOException("Clone-private virtual input has mismatched destination");
+          }
+        }
+      } else {
+        physicalPaths.add(input.getExecPath());
+      }
+    }
+    if (!Collections.disjoint(virtualPaths, physicalPaths)) {
+      throw new IOException("Clone-private virtual input would overwrite a physical source");
+    }
+    Map<VirtualActionInput, byte[]> digests = new HashMap<>();
+    Map<VirtualActionInput, byte[]> contents = new HashMap<>();
+    int totalBytes = 0;
+    PathFragment lastFile = null;
+    for (Map.Entry<PathFragment, ActionInput> entry : inputMap.entrySet()) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      if (lastFile != null && entry.getKey().startsWith(lastFile)) {
+        continue;
+      }
+      ActionInput input = entry.getValue();
+      if (input instanceof VirtualActionInput virtual) {
+        if (virtual instanceof EmptyActionInput) {
+          digests.put(virtual, virtual.atomicallyWriteRelativeTo(execRoot));
+        } else {
+          int remainingBytes = MAX_CAPTURED_VIRTUAL_TOTAL_BYTES - totalBytes;
+          ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+          try (OutputStream bounded = new OutputStream() {
+            @Override
+            public void write(int value) throws IOException {
+              if (bytes.size() == MAX_CAPTURED_VIRTUAL_INPUT_BYTES) {
+                throw new IOException("Clone-private virtual input exceeds size limit");
+              }
+              if (bytes.size() == remainingBytes) {
+                throw new IOException("Clone-private virtual inputs exceed total size limit");
+              }
+              bytes.write(value);
+            }
+
+            @Override
+            public void write(byte[] buffer, int offset, int length) throws IOException {
+              if (length > MAX_CAPTURED_VIRTUAL_INPUT_BYTES - bytes.size()) {
+                throw new IOException("Clone-private virtual input exceeds size limit");
+              }
+              if (length > remainingBytes - bytes.size()) {
+                throw new IOException("Clone-private virtual inputs exceed total size limit");
+              }
+              bytes.write(buffer, offset, length);
+            }
+          }) {
+            virtual.writeTo(bounded);
+          }
+          byte[] content = bytes.toByteArray();
+          totalBytes += content.length;
+          contents.put(virtual, content);
+          digests.put(
+              virtual,
+              execRoot.getFileSystem().getDigestFunction().getHashFunction()
+                  .hashBytes(content).asBytes());
+        }
+      }
+      lastFile = input.isSymlink() ? null : entry.getKey();
+    }
+    return new CapturedVirtualInputs(digests, contents);
+  }
+
+  /** Uses precomputed digests without writing any virtual input; null selects the general path. */
+  public static SandboxInputs processInputFiles(
+      SortedMap<PathFragment, ActionInput> inputMap, Path execRoot,
+      @Nullable Map<VirtualActionInput, byte[]> materializedVirtualInputs)
+      throws IOException, InterruptedException {
     Preconditions.checkArgument(
         Objects.equals(inputMap.comparator(), HIERARCHICAL_COMPARATOR),
         "inputMap must be sorted by PathFragment.HIERARCHICAL_COMPARATOR");
@@ -714,7 +846,15 @@ public final class SandboxHelpers {
       }
       ActionInput actionInput = e.getValue();
       if (actionInput instanceof VirtualActionInput input) {
-        byte[] digest = input.atomicallyWriteRelativeTo(execRoot);
+        byte[] digest;
+        if (materializedVirtualInputs == null) {
+          digest = input.atomicallyWriteRelativeTo(execRoot);
+        } else {
+          digest = materializedVirtualInputs.get(input);
+          if (digest == null) {
+            throw new IOException("Clone-private virtual input was not securely materialized");
+          }
+        }
         virtualInputs.put(input, digest);
       }
 

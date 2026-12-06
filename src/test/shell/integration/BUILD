@@ -906,6 +906,29 @@ sh_test(
 )
 
 sh_test(
+    name = "darwin_clone_cache_provenance_test",
+    size = "large",
+    srcs = ["darwin_clone_cache_provenance_test.sh"],
+    data = [":test-deps"],
+    tags = [
+        "no-sandbox",
+        "no_windows",
+    ],
+)
+
+sh_test(
+    name = "darwin_clone_private_worker_test",
+    size = "large",
+    timeout = "long",
+    srcs = ["darwin_clone_private_worker_test.sh"],
+    data = [":test-deps"],
+    tags = [
+        "no-sandbox",
+        "no_windows",
+    ],
+)
+
+sh_test(
     name = "sandboxing_test",
     size = "large",
     srcs = ["sandboxing_test.sh"],

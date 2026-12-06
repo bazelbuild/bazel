@@ -306,17 +306,28 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
     final HasDigest metadata;
     @Nullable final RootedPath realPath;
     @Nullable final PathFragment unresolvedSymlinkTarget;
+    @Nullable final byte[] sourceSymlinkProvenance;
 
     FileInfo(
         FileType type,
         HasDigest metadata,
         @Nullable RootedPath realPath,
         @Nullable PathFragment unresolvedSymlinkTarget) {
+      this(type, metadata, realPath, unresolvedSymlinkTarget, null);
+    }
+
+    FileInfo(
+        FileType type,
+        HasDigest metadata,
+        @Nullable RootedPath realPath,
+        @Nullable PathFragment unresolvedSymlinkTarget,
+        @Nullable byte[] sourceSymlinkProvenance) {
       checkNotNull(metadata.getDigest(), metadata);
       this.type = checkNotNull(type);
       this.metadata = metadata;
       this.realPath = realPath;
       this.unresolvedSymlinkTarget = unresolvedSymlinkTarget;
+      this.sourceSymlinkProvenance = sourceSymlinkProvenance;
     }
 
     @Override
@@ -437,7 +448,8 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
           fileValue.isSymlink() ? FileType.DANGLING_SYMLINK : FileType.NONEXISTENT,
           withDigest(fileValue.realFileStateValue(), null, syscallCache),
           null,
-          fileValue.isSymlink() ? fileValue.getUnresolvedLinkTarget() : null);
+          fileValue.isSymlink() ? fileValue.getUnresolvedLinkTarget() : null,
+          fileValue.getSymlinkProvenance());
     }
 
     // If it exists, it may either be a symlink or a file/directory.
@@ -453,7 +465,8 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
         type,
         withDigest(fileValue.realFileStateValue(), path, syscallCache),
         fileValue.realRootedPath(rootedPath),
-        unresolvedLinkTarget);
+        unresolvedLinkTarget,
+        fileValue.getSymlinkProvenance());
   }
 
   /**
@@ -634,10 +647,11 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
     if (info.type.isSymlink()) {
       return RecursiveFilesystemTraversalValue.of(
           ResolvedFileFactory.symlinkToFile(
-              info.realPath, path, info.unresolvedSymlinkTarget, info.metadata));
+              info.realPath, path, info.unresolvedSymlinkTarget, info.metadata),
+          info.sourceSymlinkProvenance);
     } else {
       return RecursiveFilesystemTraversalValue.of(
-          ResolvedFileFactory.regularFile(path, info.metadata));
+          ResolvedFileFactory.regularFile(path, info.metadata), info.sourceSymlinkProvenance);
     }
   }
 
@@ -647,8 +661,19 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
       ImmutableList<RecursiveFilesystemTraversalValue> subdirTraversals) {
     // Collect transitive closure of files in subdirectories.
     NestedSetBuilder<ResolvedFile> paths = NestedSetBuilder.stableOrder();
+    Fingerprint provenance = null;
+    if (rootInfo.sourceSymlinkProvenance != null) {
+      provenance = new Fingerprint();
+      provenance.addBytes(rootInfo.sourceSymlinkProvenance);
+    }
     for (RecursiveFilesystemTraversalValue child : subdirTraversals) {
       paths.addTransitive(child.getTransitiveFiles());
+      if (child.getSourceSymlinkProvenance() != null) {
+        if (provenance == null) {
+          provenance = new Fingerprint();
+        }
+        provenance.addBytes(child.getSourceSymlinkProvenance());
+      }
     }
     ResolvedFile root;
     if (rootInfo.type.isSymlink()) {
@@ -666,7 +691,8 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
         paths.add(root);
       }
     }
-    return RecursiveFilesystemTraversalValue.of(root, paths.build());
+    return RecursiveFilesystemTraversalValue.of(
+        root, paths.build(), provenance == null ? null : provenance.digestAndReset());
   }
 
   private static HasDigest hashDirectorySymlink(

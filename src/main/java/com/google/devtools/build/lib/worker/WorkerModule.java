@@ -56,6 +56,9 @@ public class WorkerModule extends BlazeModule {
   WorkerPoolConfig config;
   @VisibleForTesting WorkerPool workerPool;
   @Nullable private WorkerLifecycleManager workerLifecycleManager;
+  private final WorkerSpawnRunner.VerifiedToolProofs verifiedToolProofs =
+      new WorkerSpawnRunner.VerifiedToolProofs();
+  @Nullable private ClonePrivateToolProofStore clonePrivateToolProofs;
 
   @Override
   public Iterable<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
@@ -95,6 +98,19 @@ public class WorkerModule extends BlazeModule {
     BlazeWorkspace workspace = env.getBlazeWorkspace();
     WorkerSandboxOptions workerSandboxOptions;
     SandboxOptions sandboxOptions = event.request().getOptions(SandboxOptions.class);
+    boolean privateWorkersEnabled =
+        OS.getCurrent() == OS.DARWIN
+            && sandboxOptions != null
+            && sandboxOptions.getExperimentalDarwinSandboxClonePrivateWorkers();
+    if (privateWorkersEnabled) {
+      if (clonePrivateToolProofs == null
+          || !clonePrivateToolProofs.matchesExecRoot(env.getExecRoot())) {
+        clonePrivateToolProofs = new ClonePrivateToolProofStore(env.getExecRoot());
+      }
+    } else if (clonePrivateToolProofs != null) {
+      clonePrivateToolProofs.clear();
+      clonePrivateToolProofs = null;
+    }
     if (options.getSandboxHardening()) {
       workerSandboxOptions =
           new WorkerSandboxOptions(
@@ -127,7 +143,10 @@ public class WorkerModule extends BlazeModule {
                 options.getUseCgroupsOnLinux());
 
     WorkerFactory newWorkerFactory =
-        new WorkerFactory(workerDir, options, workerSandboxOptions, treeDeleter, cgroupFactory);
+        new WorkerFactory(
+            workerDir, options, workerSandboxOptions, treeDeleter, cgroupFactory,
+            clonePrivateToolProofs,
+            privateWorkersEnabled ? workspace.getBinTools().getEmbeddedPath("process-wrapper") : null);
     if (!newWorkerFactory.equals(workerFactory)) {
       try {
         if (workerDir.exists()) {
@@ -162,6 +181,11 @@ public class WorkerModule extends BlazeModule {
           options.getWorkerVerbose());
       workerFactory = newWorkerFactory;
       workerFactory.setReporter(options.getWorkerVerbose() ? env.getReporter() : null);
+    } else {
+      if (workerFactory.updatePrivateConfiguration(newWorkerFactory)
+          && workerPool instanceof WorkerPoolImpl pool) {
+        pool.retireIdleClonePrivateWorkers();
+      }
     }
 
     WorkerPoolConfig newConfig =
@@ -228,6 +252,24 @@ public class WorkerModule extends BlazeModule {
   public void registerSpawnStrategies(
       SpawnStrategyRegistry.Builder registryBuilder, CommandEnvironment env) {
     checkNotNull(workerPool);
+    SandboxOptions sandboxOptions = env.getOptions().getOptions(SandboxOptions.class);
+    boolean cloneEnabled =
+        OS.getCurrent() == OS.DARWIN
+            && sandboxOptions != null
+            && (sandboxOptions.getExperimentalDarwinSandboxCloneInputs()
+                || sandboxOptions.getExperimentalDarwinSandboxClonePrivateWorkers());
+    boolean privateWorkersEnabled =
+        OS.getCurrent() == OS.DARWIN
+            && sandboxOptions != null
+            && sandboxOptions.getExperimentalDarwinSandboxClonePrivateWorkers();
+    if (cloneEnabled) {
+      if (sandboxOptions.getExperimentalDarwinSandboxCloneInputs()) {
+        registryBuilder.guardDarwinCloneWorkers();
+      }
+      if (privateWorkersEnabled) {
+        registryBuilder.guardMarkedDarwinCloneWorkers();
+      }
+    }
     LocalEnvProvider localEnvProvider = LocalEnvProvider.forCurrentOs(env.getClientEnv());
     WorkerSpawnRunner spawnRunner =
         new WorkerSpawnRunner(
@@ -241,7 +283,11 @@ public class WorkerModule extends BlazeModule {
             env.getOptions().getOptions(WorkerOptions.class),
             env.getOptions().getOptions(LocalExecutionOptions.class),
             WorkerProcessMetricsCollector.instance(),
-            env.getClock());
+            env.getClock(),
+            verifiedToolProofs,
+            privateWorkersEnabled,
+            clonePrivateToolProofs,
+            env.getRepoContentsCachePath());
     ExecutionOptions executionOptions =
         checkNotNull(env.getOptions().getOptions(ExecutionOptions.class));
     registryBuilder.registerStrategy(
@@ -268,6 +314,10 @@ public class WorkerModule extends BlazeModule {
   /** Shuts down the worker pool and sets {#code workerPool} to null. */
   private void shutdownPool(String reason, boolean alwaysLog, boolean workerVerbose) {
     Preconditions.checkArgument(!reason.isEmpty());
+    verifiedToolProofs.clear();
+    if (clonePrivateToolProofs != null) {
+      clonePrivateToolProofs.clear();
+    }
 
     if (workerPool != null) {
       if ((workerVerbose || alwaysLog) && env != null) {

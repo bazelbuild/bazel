@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.worker;
 
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
@@ -113,6 +114,13 @@ public class WorkerPoolImpl implements WorkerPool {
         .collect(toImmutableSet());
   }
 
+  /** Drops only idle private workers after their capability changes; other workers stay warm. */
+  void retireIdleClonePrivateWorkers() {
+    for (WorkerKeyPool pool : pools.values()) {
+      pool.retireIdleClonePrivateWorkers();
+    }
+  }
+
   @Override
   public Worker borrowWorker(WorkerKey key) throws IOException, InterruptedException {
     return getPool(key).borrowWorker(key);
@@ -156,7 +164,14 @@ public class WorkerPoolImpl implements WorkerPool {
     return new WorkerKeyPool(
         key,
         getMaxWorkerInstances(
-            singleplexMaxInstances, key.getMnemonic(), DEFAULT_MAX_SINGLEPLEX_WORKERS));
+            singleplexMaxInstances,
+            key.getMnemonic(),
+            key.isClonePrivate()
+                ? (DarwinCloneSingleplexWorker.nativeSwcStartup(key.getArgs())
+                        || (key.getMnemonic().equals("SWCWorkerCompile")
+                            && DarwinCloneSingleplexWorker.swcAddonStartup(key))
+                    ? 2 : 1)
+                : DEFAULT_MAX_SINGLEPLEX_WORKERS));
   }
 
   private Integer getMaxWorkerInstances(
@@ -221,6 +236,15 @@ public class WorkerPoolImpl implements WorkerPool {
     public WorkerKeyPool(WorkerKey key, int max) {
       this.key = key;
       this.max = max;
+    }
+
+    private synchronized void retireIdleClonePrivateWorkers() {
+      if (!key.isClonePrivate()) {
+        return;
+      }
+      for (Worker worker : ImmutableList.copyOf(idleWorkers)) {
+        invalidateWorker(worker, /* shouldShrinkPool= */ false);
+      }
     }
 
     private synchronized Set<Integer> evictWorkers(Set<Integer> workerIdsToEvict) {
@@ -293,11 +317,34 @@ public class WorkerPoolImpl implements WorkerPool {
         // Wait until the resources are available. We cannot do this while synchronized because that
         // would deadlock by blocking other threads from returning and thus freeing up quota for
         // this to proceed.
-        worker = pendingReq.await();
+        try {
+          worker = pendingReq.await();
+        } catch (InterruptedException e) {
+          abandonPendingRequest(pendingReq);
+          throw e;
+        }
+        // The returning thread validated against its own key, which may compare equal to this
+        // borrower's key even though the clone-private tool manifest has changed.
+        if (worker != null && !factory.validateWorker(key, worker)) {
+          try {
+            // A handed-off worker is no longer in activeSet or idleWorkers. Keep its reservation
+            // for the replacement instead of invalidating it as an active worker.
+            factory.destroyWorker(worker.getWorkerKey(), worker);
+          } catch (RuntimeException | Error e) {
+            releaseQuota();
+            throw e;
+          }
+          worker = null;
+        }
       }
 
       if (worker == null) {
-        worker = factory.create(key);
+        try {
+          worker = factory.create(key);
+        } catch (IOException | RuntimeException | Error e) {
+          releaseQuota();
+          throw e;
+        }
       }
 
       activeSet.add(worker);
@@ -356,15 +403,36 @@ public class WorkerPoolImpl implements WorkerPool {
         return;
       }
 
+      releaseQuota();
+    }
+
+    private synchronized void releaseQuota() {
       PendingWorkerRequest pendingReq = waitingQueue.poll();
       if (pendingReq == null) {
-        // Since there is no pending request, we free up this quota.
         acquired.decrementAndGet();
       } else {
-        // Since there is a pending request, hold onto this quota (and do not decrement acquired) so
-        // that other threads aren't able to borrow before this pending request (thus creating a
-        // race condition).
+        // Transfer the reservation directly so new borrowers cannot overtake this waiter.
         pendingReq.signal(null);
+      }
+    }
+
+    private synchronized void abandonPendingRequest(PendingWorkerRequest request) {
+      if (waitingQueue.remove(request)) {
+        return;
+      }
+      // A concurrent return or failed creation already transferred its reservation to this
+      // request. Pass it on rather than stranding the quota on an interrupted thread.
+      Worker handed = request.worker;
+      if (handed == null) {
+        releaseQuota();
+        return;
+      }
+      PendingWorkerRequest next = waitingQueue.poll();
+      if (next != null) {
+        next.signal(handed);
+      } else {
+        acquired.decrementAndGet();
+        idleWorkers.addLast(handed);
       }
     }
 

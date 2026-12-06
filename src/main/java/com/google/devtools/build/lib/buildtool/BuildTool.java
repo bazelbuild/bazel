@@ -86,12 +86,14 @@ import com.google.devtools.build.lib.runtime.KeepGoingOption;
 import com.google.devtools.build.lib.runtime.KeepStateAfterBuildOption;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser.BuildSettingLoader;
+import com.google.devtools.build.lib.sandbox.SandboxOptions;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.ActionQuery;
 import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteAnalysisCaching;
 import com.google.devtools.build.lib.skyframe.BuildResultListener;
+import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
 import com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeBuildView.BuildDriverKeyTestContext;
@@ -117,6 +119,7 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.CrashFailureDetails;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.RegexFilter;
 import com.google.devtools.build.lib.vfs.Path;
@@ -386,6 +389,22 @@ public class BuildTool {
       readerDeps = analysisDeps.readerDeps();
       writerDeps = analysisDeps.writerDeps();
 
+      SandboxOptions sandboxOptions = env.getOptions().getOptions(SandboxOptions.class);
+      boolean clonePrivateWorkers =
+          sandboxOptions != null
+              && sandboxOptions.getExperimentalDarwinSandboxClonePrivateWorkers();
+      checkDarwinCloneSkycacheCompatibility(
+          sandboxOptions != null
+              && (sandboxOptions.getExperimentalDarwinSandboxCloneInputs()
+                  || clonePrivateWorkers),
+          readerDeps.mode().isRetrievalEnabled() && !readerDeps.getSkycacheAnalysisOnly(),
+          writerDeps.mode().isUploadEnabled());
+      env.getSkyframeExecutor()
+          .injectExtraPrecomputedValues(
+              ImmutableList.of(
+                  PrecomputedValue.injected(
+                      PrecomputedValue.DARWIN_CLONE_PRIVATE_WORKERS, clonePrivateWorkers)));
+
       String actionExecutionSalt = computeActionExecutionSalt(request);
       env.getSkyframeExecutor().setSaltAndDeleteActionsIfChanged(actionExecutionSalt);
 
@@ -588,21 +607,50 @@ public class BuildTool {
 
   private String computeActionExecutionSalt(BuildRequest request)
       throws AbruptExitException, InterruptedException {
-    String salt = null;
-    BlazeModule saltModule = null;
+    ImmutableList.Builder<String> salts = ImmutableList.builder();
     for (BlazeModule module : runtime.getBlazeModules()) {
       String moduleSalt = module.getActionExecutionSalt(env, request);
       if (moduleSalt != null) {
-        checkState(
-            salt == null,
-            "Action execution salt already set by %s; cannot also be set by %s",
-            saltModule,
-            module);
-        salt = moduleSalt;
-        saltModule = module;
+        salts.add(moduleSalt);
       }
     }
-    return Strings.nullToEmpty(salt);
+    return combineActionExecutionSalts(salts.build());
+  }
+
+  @VisibleForTesting
+  static String combineActionExecutionSalts(Iterable<String> salts) {
+    ImmutableList.Builder<String> nonNullSalts = ImmutableList.builder();
+    for (String salt : salts) {
+      if (salt != null) {
+        nonNullSalts.add(salt);
+      }
+    }
+    ImmutableList<String> values = nonNullSalts.build();
+    if (values.isEmpty()) {
+      return "";
+    }
+    if (values.size() == 1) {
+      return values.get(0);
+    }
+    Fingerprint fingerprint = new Fingerprint();
+    fingerprint.addString("Bazel action execution salts v1").addInt(values.size());
+    values.forEach(fingerprint::addString);
+    return fingerprint.hexDigestAndReset();
+  }
+
+  @VisibleForTesting
+  static void checkDarwinCloneSkycacheCompatibility(
+      boolean cloneIsolationEnabled, boolean remoteActionValueRetrieval, boolean remoteUpload)
+      throws OptionsParsingException {
+    // A retrieved artifact can be clean without depending on its generating action. Invalidating
+    // action nodes cannot invalidate it. Conversely, uploaded action values can be retrieved by
+    // builds with clone isolation disabled, whose Skycache version does not include these flags.
+    if (cloneIsolationEnabled && (remoteActionValueRetrieval || remoteUpload)) {
+      throw new OptionsParsingException(
+          "Darwin clone-input or clone-private-worker isolation is incompatible with remote Skyframe"
+              + " action-value retrieval or upload; disable Skycache upload and use"
+              + " --experimental_skycache_analysis_only for retrieval");
+    }
   }
 
   private void buildTargetsWithoutMergedAnalysisExecution(

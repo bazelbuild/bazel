@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.exec.SpawnRunner;
@@ -62,12 +63,15 @@ import javax.annotation.Nullable;
 public final class SandboxModule extends BlazeModule {
 
   private static final String MAC_INDEX_FILE = ".DS_Store";
+  private static final String DARWIN_CLONE_ACTION_EXECUTION_SALT = "darwin-sandbox-clone-inputs-v2";
 
   private static final ImmutableSet<String> SANDBOX_BASE_PERSISTENT_DIRS =
       ImmutableSet.of(
           MAC_INDEX_FILE,
           SandboxStash.SANDBOX_STASH_BASE,
+          SandboxStash.CLONE_SANDBOX_STASH_BASE,
           SandboxStash.TEMPORARY_SANDBOX_STASH_BASE,
+          DarwinSandboxedSpawnRunner.LEGACY_DECLARED_TOOL_CACHE_BASE,
           AsynchronousTreeDeleter.MOVED_TRASH_DIR);
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
@@ -112,6 +116,15 @@ public final class SandboxModule extends BlazeModule {
     return commandName.equals("build")
         ? ImmutableList.of(SandboxOptions.class)
         : ImmutableList.of();
+  }
+
+  @Override
+  @Nullable
+  public String getActionExecutionSalt(CommandEnvironment env, BuildRequest request) {
+    SandboxOptions options = env.getOptions().getOptions(SandboxOptions.class);
+    return options != null && options.getExperimentalDarwinSandboxCloneInputs()
+        ? DARWIN_CLONE_ACTION_EXECUTION_SALT
+        : null;
   }
 
   /** Computes the path to the sandbox base tree for the given running command. */
@@ -277,6 +290,15 @@ public final class SandboxModule extends BlazeModule {
               + " --noexperimental_use_hermetic_linux_sandbox.");
     }
     boolean darwinSandboxSupported = DarwinSandboxedSpawnRunner.isSupported(cmdEnv);
+    checkDarwinCloneSupport(
+        options.getExperimentalDarwinSandboxCloneInputs()
+            || options.getExperimentalDarwinSandboxClonePrivateWorkers(),
+        darwinSandboxSupported);
+    if (options.getExperimentalDarwinSandboxCloneInputs()) {
+      builder.guardDarwinCloneExecution();
+    } else if (options.getExperimentalDarwinSandboxClonePrivateWorkers()) {
+      builder.guardMarkedDarwinCloneWorkers();
+    }
 
     ExecutionOptions executionOptions =
         checkNotNull(cmdEnv.getOptions().getOptions(ExecutionOptions.class));
@@ -354,6 +376,16 @@ public final class SandboxModule extends BlazeModule {
       // This makes the "sandboxed" strategy the default Spawn strategy, unless it is
       // overridden by a later BlazeModule.
       builder.setDefaultStrategies(ImmutableList.of("sandboxed"));
+    }
+  }
+
+  static void checkDarwinCloneSupport(boolean cloneInputs, boolean darwinSandboxSupported)
+      throws IOException {
+    if (cloneInputs && !darwinSandboxSupported) {
+      throw new IOException(
+          "--experimental_darwin_sandbox_clone_inputs or"
+              + " --experimental_darwin_sandbox_clone_private_workers requires a supported Darwin"
+              + " sandbox; refusing to fall back to processwrapper-sandbox");
     }
   }
 

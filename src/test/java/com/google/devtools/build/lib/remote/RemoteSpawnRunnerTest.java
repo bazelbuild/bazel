@@ -289,9 +289,13 @@ public class RemoteSpawnRunnerTest {
   private FakeSpawnExecutionContext getSpawnContext(Spawn spawn) {
     AbstractSpawnStrategy fakeLocalStrategy =
         new AbstractSpawnStrategy(localRunner, Options.getDefaults(ExecutionOptions.class)) {};
+    return getSpawnContext(spawn, ignored -> fakeLocalStrategy);
+  }
+
+  private FakeSpawnExecutionContext getSpawnContext(
+      Spawn spawn, RemoteLocalFallbackRegistry fallbackRegistry) {
     ClassToInstanceMap<ActionContext> actionContextRegistry =
-        ImmutableClassToInstanceMap.of(
-            RemoteLocalFallbackRegistry.class, (spawnInput) -> fakeLocalStrategy);
+        ImmutableClassToInstanceMap.of(RemoteLocalFallbackRegistry.class, fallbackRegistry);
 
     var actionInputFetcher =
         new RemoteActionInputFetcher(
@@ -494,6 +498,32 @@ public class RemoteSpawnRunnerTest {
     assertThat(result).isEqualTo(localResult);
     verify(localRunner).exec(spawn, policy);
     verify(service, never()).uploadOutputs(any(), any(), any(), any());
+  }
+
+  @Test
+  public void remoteLocalFallback_markedClonePrivateActionWithoutSafeStrategyFails()
+      throws Exception {
+    remoteOptions.setRemoteLocalFallback(true);
+    when(executor.executeRemotely(any(), any(), any()))
+        .thenThrow(new IOException("remote execution failed"));
+
+    Spawn spawn =
+        simpleSpawnWithExecutionInfo(
+            ImmutableMap.of(
+                ExecutionRequirements.SUPPORTS_WORKERS, "1",
+                "supports-darwin-clone-private-worker-bootstrap", "1",
+                "requires-worker-protocol", "proto"));
+    RemoteLocalFallbackRegistry fallbackRegistry = mock(RemoteLocalFallbackRegistry.class);
+    when(fallbackRegistry.getRemoteLocalFallbackStrategy(spawn)).thenReturn(null);
+    SpawnExecutionContext context = getSpawnContext(spawn, fallbackRegistry);
+
+    IOException failure =
+        assertThrows(IOException.class, () -> newSpawnRunner().exec(spawn, context));
+
+    assertThat(failure).hasMessageThat().isEqualTo("No safe local fallback for a remote action");
+    verify(executor).executeRemotely(any(), any(), any());
+    verify(fallbackRegistry).getRemoteLocalFallbackStrategy(spawn);
+    verify(localRunner, never()).exec(any(), any());
   }
 
   @Test

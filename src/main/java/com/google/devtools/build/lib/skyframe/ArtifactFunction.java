@@ -316,8 +316,9 @@ public final class ArtifactFunction implements SkyFunction {
     if (fileValue.realFileStateValue()
         instanceof RegularFileStateValueWithMetadata valueWithMetadata) {
       var metadata = valueWithMetadata.getMetadata();
-      sourceArtifactsSeen.accumulate(metadata);
-      return metadata;
+      var sourceMetadata = FileArtifactValue.withSourceSymlinkProvenance(metadata, fileValue);
+      sourceArtifactsSeen.accumulate(sourceMetadata);
+      return sourceMetadata;
     }
 
     if (fileValue.isDirectory()) {
@@ -387,6 +388,9 @@ public final class ArtifactFunction implements SkyFunction {
     for (ResolvedFile file : value.getTransitiveFiles().toList()) {
       fp.addString(file.getNameInSymlinkTree().getPathString());
       fp.addBytes(file.getMetadata().getDigest());
+    }
+    if (value.getSourceSymlinkProvenance() != null) {
+      fp.addBytes(value.getSourceSymlinkProvenance());
     }
     return FileArtifactValue.createForDirectoryWithHash(fp.digestAndReset());
   }

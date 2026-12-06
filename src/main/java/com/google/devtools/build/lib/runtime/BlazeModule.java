@@ -291,8 +291,8 @@ public abstract class BlazeModule implements OptionsSupplier {
    * incorporated into the action key, so Skyframe and action caches can invalidate or partition
    * cached action results when it changes.
    *
-   * <p>Called once per build before analysis starts. At most one module may return a non-null
-   * value; if multiple modules do, an {@link IllegalStateException} is thrown.
+   * <p>Called once per build before analysis starts. Non-null contributions from different modules
+   * are combined in module registration order.
    *
    * @throws AbruptExitException if computing the salt encounters a fatal error
    * @throws InterruptedException if interrupted while computing the salt

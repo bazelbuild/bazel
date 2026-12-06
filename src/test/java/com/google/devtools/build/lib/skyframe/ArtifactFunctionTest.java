@@ -40,7 +40,9 @@ import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.BasicActionLookupValue;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.MetadataDigestUtils;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.actions.util.TestAction.DummyAction;
 import com.google.devtools.build.lib.analysis.actions.SpawnActionTemplate;
@@ -103,6 +105,159 @@ public class ArtifactFunctionTest extends ArtifactFunctionTestCase {
   public void testBasicArtifactWithXattr() throws Exception {
     fastDigest = true;
     assertFileArtifactValueMatches();
+  }
+
+  @Test
+  public void sourceSymlinkRetargetSameBytesChangesLocalActionCacheDigest() throws Exception {
+    Artifact input = createSourceArtifact("link");
+    writeFile(root.getRelative("a"), "same");
+    writeFile(root.getRelative("b"), "same");
+    Path link = input.getPath();
+    link.createSymbolicLink(PathFragment.create("a"));
+    FileArtifactValue before = evaluateFileArtifactValue(input);
+
+    link.delete();
+    link.createSymbolicLink(PathFragment.create("b"));
+    differencer.invalidate(ImmutableList.of(FileStateValue.key(input.getRootedPath())));
+    FileArtifactValue after = evaluateFileArtifactValue(input);
+    assertThat(after.getDigest()).isEqualTo(before.getDigest());
+    assertThat(after).isNotEqualTo(before);
+    assertThat(after.couldBeModifiedSince(before)).isTrue();
+    assertThat(MetadataDigestUtils.fromMetadata(ImmutableMap.of(input.getExecPath(), after)))
+        .isNotEqualTo(
+            MetadataDigestUtils.fromMetadata(ImmutableMap.of(input.getExecPath(), before)));
+  }
+
+  @Test
+  public void sourceSymlinkWithEarlyFileMetadataRetainsProvenance() throws Exception {
+    Artifact input = createSourceArtifact("link");
+    Path target = root.getRelative("target");
+    writeFile(target, "same");
+    input.getPath().createSymbolicLink(PathFragment.create("target"));
+    FileArtifactValue cachedMetadata = FileArtifactValue.createForTesting(target);
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(createSourceArtifact("target").getRootedPath()),
+            Delta.justNew(new FileStateValue.RegularFileStateValueWithMetadata(cachedMetadata))));
+
+    FileArtifactValue value = evaluateFileArtifactValue(input);
+    assertThat(value.getDigest()).isEqualTo(cachedMetadata.getDigest());
+    assertThat(value.getSourceSymlinkProvenance()).isNotNull();
+    assertThat(value.couldBeModifiedSince(cachedMetadata)).isTrue();
+    assertThat(MetadataDigestUtils.fromMetadata(ImmutableMap.of(input.getExecPath(), value)))
+        .isNotEqualTo(
+            MetadataDigestUtils.fromMetadata(
+                ImmutableMap.of(input.getExecPath(), cachedMetadata)));
+  }
+
+  private void assertDirectoryCacheDigestChanges(
+      Artifact input, FileArtifactValue before, FileArtifactValue after) {
+    assertThat(after.getDigest()).isNotEqualTo(before.getDigest());
+    assertThat(after.couldBeModifiedSince(before)).isTrue();
+    assertThat(MetadataDigestUtils.fromMetadata(ImmutableMap.of(input.getExecPath(), after)))
+        .isNotEqualTo(
+            MetadataDigestUtils.fromMetadata(ImmutableMap.of(input.getExecPath(), before)));
+  }
+
+  @Test
+  public void sourceDirectoryRootLinkRetargetEqualContentsChangesCacheDigest() throws Exception {
+    Artifact input = createSourceArtifact("link");
+    writeFile(root.getRelative("a/child"), "same");
+    writeFile(root.getRelative("b/child"), "same");
+    Path link = input.getPath();
+    link.createSymbolicLink(PathFragment.create("a"));
+    FileArtifactValue before = evaluateFileArtifactValue(input);
+
+    link.delete();
+    link.createSymbolicLink(PathFragment.create("b"));
+    differencer.invalidate(ImmutableList.of(FileStateValue.key(input.getRootedPath())));
+    assertDirectoryCacheDigestChanges(input, before, evaluateFileArtifactValue(input));
+  }
+
+  @Test
+  public void sourceDirectoryRootLinkRawSpellingChangesCacheDigest() throws Exception {
+    Artifact input = createSourceArtifact("link");
+    writeFile(root.getRelative("dir/child"), "same");
+    input.getPath().createSymbolicLink(PathFragment.create("dir"));
+    // The filesystem normalizes link targets; inject two states with identical normalized targets.
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(input.getRootedPath()),
+            Delta.justNew(
+                new FileStateValue.SymlinkFileStateValue(
+                    PathFragment.create("dir"), "./dir"))));
+    FileArtifactValue before = evaluateFileArtifactValue(input);
+
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(input.getRootedPath()),
+            Delta.justNew(
+                new FileStateValue.SymlinkFileStateValue(PathFragment.create("dir"), "dir"))));
+    assertDirectoryCacheDigestChanges(input, before, evaluateFileArtifactValue(input));
+  }
+
+  @Test
+  public void emptySourceDirectoryBelowLinkRawSpellingChangesCacheDigest() throws Exception {
+    Artifact link = createSourceArtifact("link");
+    Artifact input = createSourceArtifact("link/empty");
+    root.getRelative("dir/empty").createDirectoryAndParents();
+    link.getPath().createSymbolicLink(PathFragment.create("dir"));
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(link.getRootedPath()),
+            Delta.justNew(
+                new FileStateValue.SymlinkFileStateValue(
+                    PathFragment.create("dir"), "./dir"))));
+    FileArtifactValue before = evaluateFileArtifactValue(input);
+
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(link.getRootedPath()),
+            Delta.justNew(
+                new FileStateValue.SymlinkFileStateValue(PathFragment.create("dir"), "dir"))));
+    assertDirectoryCacheDigestChanges(input, before, evaluateFileArtifactValue(input));
+  }
+
+  @Test
+  public void sourceDirectoryNestedLinkRawSpellingChangesCacheDigest() throws Exception {
+    Artifact input = createSourceArtifact("parent");
+    Artifact link = createSourceArtifact("parent/link");
+    writeFile(root.getRelative("parent/dir/child"), "same");
+    link.getPath().createSymbolicLink(PathFragment.create("dir"));
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(link.getRootedPath()),
+            Delta.justNew(
+                new FileStateValue.SymlinkFileStateValue(
+                    PathFragment.create("dir"), "./dir"))));
+    FileArtifactValue before = evaluateFileArtifactValue(input);
+
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(link.getRootedPath()),
+            Delta.justNew(
+                new FileStateValue.SymlinkFileStateValue(PathFragment.create("dir"), "dir"))));
+    assertDirectoryCacheDigestChanges(input, before, evaluateFileArtifactValue(input));
+  }
+
+  @Test
+  public void sourceDirectoryNestedLinkRetargetEqualContentsChangesCacheDigest() throws Exception {
+    Artifact input = createSourceArtifact("parent");
+    Artifact linkedFile = createSourceArtifact("parent/link/child");
+    Artifact link = createSourceArtifact("parent/link");
+    writeFile(root.getRelative("parent/a/child"), "same");
+    writeFile(root.getRelative("parent/b/child"), "same");
+    Path linkPath = link.getPath();
+    linkPath.createSymbolicLink(PathFragment.create("a"));
+    FileArtifactValue before = evaluateFileArtifactValue(input);
+    FileArtifactValue linkedFileBefore = evaluateFileArtifactValue(linkedFile);
+
+    linkPath.delete();
+    linkPath.createSymbolicLink(PathFragment.create("b"));
+    differencer.invalidate(ImmutableList.of(FileStateValue.key(link.getRootedPath())));
+    assertDirectoryCacheDigestChanges(input, before, evaluateFileArtifactValue(input));
+    assertThat(evaluateFileArtifactValue(linkedFile).getDigest())
+        .isEqualTo(linkedFileBefore.getDigest());
   }
 
   @Test

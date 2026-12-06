@@ -38,6 +38,11 @@ final class NativePosixFiles {
   @Nullable
   static native String readlink(String path) throws NativePosixFilesException;
 
+  /** Reads raw link text through a pinned, no-follow source-root parent. Returns null if not a link. */
+  @Nullable
+  static native String readlinkRawIntoVerifiedSourceRoot(String sourceRoot, String sourceRelative)
+      throws NativePosixFilesException;
+
   /**
    * Native wrapper around POSIX chmod(2) syscall.
    *
@@ -56,6 +61,11 @@ final class NativePosixFiles {
    */
   static native void symlink(String oldpath, String newpath) throws NativePosixFilesException;
 
+  /** Creates a symlink using a no-follow sandbox parent and unmodified link text. */
+  static native void symlinkIntoVerified(
+      String sandboxRoot, String targetRelative, String rawLinkText)
+      throws NativePosixFilesException;
+
   /**
    * Native wrapper around POSIX link(2) syscall.
    *
@@ -64,6 +74,17 @@ final class NativePosixFiles {
    * @throws NativePosixFilesException iff the link() syscall failed.
    */
   static native void link(String oldpath, String newpath) throws NativePosixFilesException;
+
+  /** Native wrapper around macOS clonefile(2). */
+  static native void clonefile(String source, String target) throws NativePosixFilesException;
+
+  static native void clonefileIntoVerified(
+      String source, String sandboxRoot, String targetRelative, long[] expected)
+      throws NativePosixFilesException;
+
+  static native void clonefileIntoVerifiedSourceRoot(
+      String sourceRoot, String sourceRelative, String sandboxRoot, String targetRelative,
+      long[] expected) throws NativePosixFilesException;
 
   /** How stat() and lstat() should handle errors. */
   static final class StatErrorHandling {
@@ -89,7 +110,7 @@ final class NativePosixFiles {
 
   /** File metadata, as returned by stat() or lstat(). */
   @SuppressWarnings("GoodTime")
-  record Stat(int mode, long mtimeNanos, long ctimeNanos, long size, long ino) {}
+  record Stat(int mode, long mtimeNanos, long ctimeNanos, long size, long ino, long dev) {}
 
   /**
    * Native wrapper around POSIX stat(2) syscall.
