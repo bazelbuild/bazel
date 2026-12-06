@@ -308,6 +308,10 @@ public class ExpandedSpawnLogContext extends SpawnLogContext {
 
       builder.setMetrics(getSpawnMetricsProto(result));
 
+      if (result.getExecutorHostName() != null) {
+        builder.setExecutorHostname(result.getExecutorHostName());
+      }
+
       try (SilentCloseable c1 = Profiler.instance().profile("logSpawn/write")) {
         rawOutputStream.write(builder.build());
       }

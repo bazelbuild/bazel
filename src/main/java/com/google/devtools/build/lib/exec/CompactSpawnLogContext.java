@@ -342,6 +342,10 @@ public class CompactSpawnLogContext extends SpawnLogContext {
       builder.setTimeoutMillis(timeout.toMillis());
       builder.setMetrics(getSpawnMetricsProto(result));
 
+      if (result.getExecutorHostName() != null) {
+        builder.setExecutorHostname(result.getExecutorHostName());
+      }
+
       logEntryWithoutId(() -> ExecLogEntry.newBuilder().setSpawn(builder));
     }
   }

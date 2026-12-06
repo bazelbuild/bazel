@@ -55,6 +55,7 @@ import com.google.devtools.build.lib.shell.Subprocess;
 import com.google.devtools.build.lib.shell.SubprocessBuilder;
 import com.google.devtools.build.lib.shell.TerminationStatus;
 import com.google.devtools.build.lib.util.CommandFailureUtils;
+import com.google.devtools.build.lib.util.NetUtil;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -227,6 +228,7 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
 
       SpawnResult.Builder spawnResultBuilder =
           getSpawnResultBuilder(context)
+              .setExecutorHostname(NetUtil.getCachedShortHostName())
               .setStatus(subprocessResult.status())
               .setExitCode(subprocessResult.exitCode())
               .setStartTime(subprocessResult.startTime())
