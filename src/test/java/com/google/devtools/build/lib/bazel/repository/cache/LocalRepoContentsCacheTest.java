@@ -75,7 +75,7 @@ public final class LocalRepoContentsCacheTest {
         .when(fileSystem)
         .deleteTreesBelow(any());
 
-    cache.createGcIdleTask(Duration.ZERO, Duration.ZERO).run();
+    cache.createGcIdleTask(Duration.ZERO, 0, Duration.ZERO).run();
 
     assertThat(markerCreated.get()).isTrue();
     assertThat(oldRepo.exists()).isFalse();
@@ -121,7 +121,7 @@ public final class LocalRepoContentsCacheTest {
                 root(cachePath).getRelative(LocalRepoContentsCache.LOCK_PATH));
         var usedByServer =
             ExternalFileSystemLock.getShared(root(cachePath).getRelative("first/used.lock"))) {
-      newCache(cachePath).createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run();
+      newCache(cachePath).createGcIdleTask(Duration.ofMillis(1), 0, Duration.ZERO).run();
     }
 
     assertThat(used.exists()).isTrue();
@@ -149,7 +149,7 @@ public final class LocalRepoContentsCacheTest {
     var cache = newCache(cachePath);
     assertThat(cache.useEntry("repo", candidate(cache, "first", used))).isTrue();
 
-    cache.createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run();
+    cache.createGcIdleTask(Duration.ofMillis(1), 0, Duration.ZERO).run();
 
     assertThat(used.exists()).isTrue();
     assertThat(unused.exists()).isFalse();
@@ -162,7 +162,7 @@ public final class LocalRepoContentsCacheTest {
     var cache = newCache(cachePath);
     var candidate = cache.getCandidateRepos("first").get(0);
 
-    cache.createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run();
+    cache.createGcIdleTask(Duration.ofMillis(1), 0, Duration.ZERO).run();
 
     assertThat(cache.useEntry("repo", candidate)).isFalse();
   }
@@ -198,7 +198,7 @@ public final class LocalRepoContentsCacheTest {
     var oldTrash = cachePath.getRelative(LocalRepoContentsCache.TRASH_PATH);
     oldTrash.getRelative("leftover").createDirectoryAndParents();
 
-    newCache(cachePath).createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+    newCache(cachePath).createGcIdleTask(Duration.ofDays(1), 0, Duration.ZERO).run();
 
     assertThat(old.exists()).isFalse();
     assertThat(old.getParentDirectory().getRelative("old.recorded_inputs").exists()).isFalse();
@@ -215,7 +215,7 @@ public final class LocalRepoContentsCacheTest {
 
     try (var command =
         ExternalFileSystemLock.getShared(cachePath.getRelative(LocalRepoContentsCache.LOCK_PATH))) {
-      newCache(cachePath).createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+      newCache(cachePath).createGcIdleTask(Duration.ofDays(1), 0, Duration.ZERO).run();
     }
 
     assertThat(old.exists()).isTrue();
@@ -227,7 +227,7 @@ public final class LocalRepoContentsCacheTest {
     var cachePath = newCachePath();
     var old = addOldLayoutEntry(cachePath, "old", 1);
 
-    newCache(cachePath).createGcIdleTask(Duration.ZERO, Duration.ZERO).run();
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, 0, Duration.ZERO).run();
 
     assertThat(old.exists()).isTrue();
   }
@@ -242,7 +242,7 @@ public final class LocalRepoContentsCacheTest {
     // The repo was refetched or switched to another entry.
     assertThat(cache.useEntry("repo", candidate(cache, "hash", second))).isTrue();
 
-    cache.createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run();
+    cache.createGcIdleTask(Duration.ofMillis(1), 0, Duration.ZERO).run();
 
     assertThat(first.exists()).isFalse();
     assertThat(second.exists()).isTrue();
@@ -258,7 +258,7 @@ public final class LocalRepoContentsCacheTest {
     assertThat(cache.useEntry("b", candidate(cache, "hash", shared))).isTrue();
     assertThat(cache.useEntry("a", candidate(cache, "hash", other))).isTrue();
 
-    cache.createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run();
+    cache.createGcIdleTask(Duration.ofMillis(1), 0, Duration.ZERO).run();
 
     assertThat(shared.exists()).isTrue();
     assertThat(other.exists()).isTrue();
@@ -294,8 +294,86 @@ public final class LocalRepoContentsCacheTest {
         .when(fileSystem)
         .renameTo(any(), any());
 
-    newCache(cachePath).createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run();
+    newCache(cachePath).createGcIdleTask(Duration.ofMillis(1), 0, Duration.ZERO).run();
 
     assertThat(ordinary.exists()).isFalse();
+  }
+
+  private static Path addSizedRepo(Path cachePath, String hash, int size, long mtimeNanos)
+      throws IOException {
+    var repo = addRepo(cachePath, hash, "repo");
+    FileSystemUtils.writeContent(repo.getRelative("data"), new byte[size]);
+    repo.getParentDirectory()
+        .getRelative("repo" + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX)
+        .setLastModifiedTimeNanos(mtimeNanos);
+    return repo;
+  }
+
+  @Test
+  public void gc_maxSizeDeletesLeastRecentlyUsedFirst() throws Exception {
+    var cachePath = newCachePath();
+    var oldest = addSizedRepo(cachePath, "a", 1000, 100);
+    var middle = addSizedRepo(cachePath, "b", 1000, 200);
+    var newest = addSizedRepo(cachePath, "c", 1000, 300);
+
+    // Zero max age keeps entries of any age, so only the size limit applies.
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, 2500, Duration.ZERO).run();
+
+    assertThat(oldest.exists()).isFalse();
+    assertThat(middle.exists()).isTrue();
+    assertThat(newest.exists()).isTrue();
+  }
+
+  @Test
+  public void gc_maxSizeKeepsEntriesInUseAndDeletesTheNextOnes() throws Exception {
+    var cachePath = newCachePath();
+    var oldestInUse = addSizedRepo(cachePath, "a", 1000, 100);
+    var middle = addSizedRepo(cachePath, "b", 1000, 200);
+    var newest = addSizedRepo(cachePath, "c", 1000, 300);
+
+    try (var usedByServer =
+        ExternalFileSystemLock.getShared(root(cachePath).getRelative("a/repo.lock"))) {
+      newCache(cachePath).createGcIdleTask(Duration.ZERO, 2500, Duration.ZERO).run();
+    }
+
+    // The oldest is in use, so the next oldest goes, which is enough.
+    assertThat(oldestInUse.exists()).isTrue();
+    assertThat(middle.exists()).isFalse();
+    assertThat(newest.exists()).isTrue();
+  }
+
+  @Test
+  public void gc_maxSizeZeroDoesNotLimitTheCache() throws Exception {
+    var cachePath = newCachePath();
+    var repo = addSizedRepo(cachePath, "a", 1000, 100);
+
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, 0, Duration.ZERO).run();
+
+    assertThat(repo.exists()).isTrue();
+  }
+
+  @Test
+  public void gc_maxSizeToleratesAnEntryDeletedWhileMeasuring() throws Exception {
+    var fileSystem = spy(new JavaIoFileSystem(DigestHashFunction.SHA256));
+    var cachePath = TestUtils.createUniqueTmpDir(fileSystem);
+    var vanishing = addSizedRepo(cachePath, "a", 1000, 100);
+    var kept = addSizedRepo(cachePath, "b", 1000, 200);
+    var newest = addSizedRepo(cachePath, "c", 1000, 300);
+    // Another server's GC deletes the oldest entry while this one walks it.
+    doAnswer(
+            invocation -> {
+              if (invocation.getArgument(0).equals(vanishing.asFragment())) {
+                throw new FileNotFoundException("deleted by another GC");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fileSystem)
+        .getDirectoryEntries(any());
+
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, 1500, Duration.ZERO).run();
+
+    // The vanished entry is not counted, so one more must go to fit the limit.
+    assertThat(kept.exists()).isFalse();
+    assertThat(newest.exists()).isTrue();
   }
 }

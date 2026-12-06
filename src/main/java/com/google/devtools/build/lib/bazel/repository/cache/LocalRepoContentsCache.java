@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.util.FileSystemLock.LockAlreadyHeldExceptio
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Symlinks;
@@ -35,12 +36,15 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 /**
@@ -57,7 +61,9 @@ import javax.annotation.Nullable;
  *
  * <p>On a cache hit (that is, the predeclared inputs hash matches, and recorded inputs are
  * up-to-date), the recorded inputs file has its mtime updated. Cached repos whose recorded inputs
- * file is older than {@code --repo_contents_cache_gc_max_age} are garbage collected.
+ * file is older than {@code --repo_contents_cache_gc_max_age} are garbage collected, and so are the
+ * least recently used ones while the cache is larger than {@code
+ * --repo_contents_cache_gc_max_size}.
  *
  * <p>A server that links an entry into its external directory holds a shared lock on the entry's
  * lock file {@code UUID.lock} until it exits, since the repo may be read at any later command.
@@ -356,8 +362,10 @@ public final class LocalRepoContentsCache {
    *
    * @param maxAge the maximum age of cached repos to keep in the cache. If zero, no repo will be
    *     garbage collected due to age.
+   * @param maxSize the maximum size in bytes of the cache after garbage collection, which then
+   *     deletes the least recently used repos. If zero, the size of the cache is not limited.
    */
-  public IdleTask createGcIdleTask(Duration maxAge, Duration idleDelay) {
+  public IdleTask createGcIdleTask(Duration maxAge, long maxSize, Duration idleDelay) {
     Preconditions.checkState(path != null);
     return new IdleTask() {
       @Override
@@ -374,7 +382,7 @@ public final class LocalRepoContentsCache {
       public void run() throws InterruptedException, IdleTaskException {
         try {
           Preconditions.checkState(path != null);
-          runGc(maxAge);
+          runGc(maxAge, maxSize);
           emptyTrash();
         } catch (IOException e) {
           throw new IdleTaskException(e);
@@ -383,7 +391,7 @@ public final class LocalRepoContentsCache {
     };
   }
 
-  private void runGc(Duration maxAge) throws InterruptedException, IOException {
+  private void runGc(Duration maxAge, long maxSize) throws InterruptedException, IOException {
     root.createDirectoryAndParents();
     root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
     Instant cutoff =
@@ -425,7 +433,7 @@ public final class LocalRepoContentsCache {
           if (Instant.ofEpochSecond(0, recordedInputsFile.getLastModifiedTimeNanos())
                   .isBefore(cutoff)
               || !seen.add(sha256.hashBytes(FileSystemUtils.readContent(recordedInputsFile)))) {
-            deleteEntry(recordedInputsFile, trashDir);
+            deleteEntry(recordedInputsFile, trashDir, file -> true);
           }
         } catch (FileNotFoundException e) {
           // Deleted by another server.
@@ -435,6 +443,9 @@ public final class LocalRepoContentsCache {
     }
     if (!maxAge.isZero()) {
       collectOldLayout(cutoff, trashDir);
+    }
+    if (maxSize > 0) {
+      deleteLeastRecentlyUsed(maxSize, trashDir);
     }
   }
 
@@ -492,18 +503,22 @@ public final class LocalRepoContentsCache {
   }
 
   /**
-   * Moves an entry to the trash, unless a live server uses it.
+   * Moves an entry to the trash, unless a live server uses it or {@code stillGarbage}, which is
+   * checked while the entry is locked, rejects it.
    *
    * @return whether the entry was deleted
    */
-  private synchronized boolean deleteEntry(Path recordedInputsFile, Path trashDir)
-      throws IOException {
+  private synchronized boolean deleteEntry(
+      Path recordedInputsFile, Path trashDir, Predicate<Path> stillGarbage) throws IOException {
     Path lockPath = entryLockPath(recordedInputsFile);
     if (usedEntries.containsKey(lockPath)) {
       return false;
     }
     try (var lock = FileSystemLock.tryGet(lockPath, LockMode.EXCLUSIVE)) {
       // Another server may have deleted the entry between listing it and getting the lock.
+      if (!recordedInputsFile.exists() || !stillGarbage.test(recordedInputsFile)) {
+        return false;
+      }
       boolean existed = recordedInputsFile.delete();
       var repoDir = CandidateRepo.fromRecordedInputsFile(recordedInputsFile).contentsDir;
       try {
@@ -545,6 +560,76 @@ public final class LocalRepoContentsCache {
         // Someone is about to create the entry.
       }
     }
+  }
+
+  private record SizedEntry(Path recordedInputsFile, long mtimeNanos, long size) {}
+
+  /**
+   * Deletes the least recently used entries until the cache is at most {@code maxSize} bytes. An
+   * entry that a server uses, or that was used since it was measured, is kept, and so is one that
+   * another GC deleted meanwhile.
+   */
+  private void deleteLeastRecentlyUsed(long maxSize, Path trashDir)
+      throws InterruptedException, IOException {
+    var entries = new ArrayList<SizedEntry>();
+    long total = 0;
+    for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
+      if (dirent.getType() != Dirent.Type.DIRECTORY || dirent.getName().equals(TRASH_PATH)) {
+        continue;
+      }
+      for (Path file : root.getChild(dirent.getName()).getDirectoryEntries()) {
+        if (!file.getBaseName().endsWith(RECORDED_INPUTS_SUFFIX)) {
+          continue;
+        }
+        if (Thread.interrupted()) {
+          throw new InterruptedException();
+        }
+        long size;
+        try {
+          size = treeSize(CandidateRepo.fromRecordedInputsFile(file).contentsDir);
+        } catch (IOException e) {
+          // Deleted by another server's GC while walking it.
+          continue;
+        }
+        total += size;
+        entries.add(new SizedEntry(file, getLastModifiedTimeOrZero(file), size));
+      }
+    }
+    entries.sort(comparingLong(SizedEntry::mtimeNanos));
+    for (SizedEntry entry : entries) {
+      if (total <= maxSize) {
+        return;
+      }
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      if (deleteEntry(
+          entry.recordedInputsFile(),
+          trashDir,
+          file -> getLastModifiedTimeOrZero(file) == entry.mtimeNanos())) {
+        total -= entry.size();
+      }
+    }
+  }
+
+  /** Returns the total size of the files below {@code dir}, without following symlinks. */
+  private static long treeSize(Path dir) throws IOException {
+    long size = 0;
+    var pending = new ArrayDeque<Path>();
+    pending.add(dir);
+    while (!pending.isEmpty()) {
+      Path current = pending.remove();
+      FileStatus status = current.statIfFound(Symlinks.NOFOLLOW);
+      if (status == null) {
+        continue;
+      }
+      if (status.isDirectory()) {
+        pending.addAll(current.getDirectoryEntries());
+      } else {
+        size += status.getSize();
+      }
+    }
+    return size;
   }
 
   private void emptyTrash() throws InterruptedException, IOException {
