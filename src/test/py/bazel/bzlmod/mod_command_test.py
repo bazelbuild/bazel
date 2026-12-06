@@ -1896,7 +1896,7 @@ class ModCommandTest(test_base.TestBase):
   def testShowToolchainsJson(self):
     self.setUpRegistrations()
     _, stdout, _ = self.RunBazel(
-        ['mod', 'show_toolchains', '<root>', 'foo', '--output=json']
+        ['mod', 'show_toolchains', 'my_project', 'foo', '--output=json']
     )
     self.assertListEqual(
         [
@@ -1996,6 +1996,26 @@ class ModCommandTest(test_base.TestBase):
         rstrip=True,
     )
     self.assertListEqual(['## bar@_:', ''], stdout)
+
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'show_toolchains',
+            '<root>',
+            '--base_module=my_project',
+            '--toolchain_type=@bar//:type',
+        ],
+        rstrip=True,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '//:root_tc',
+            '  @@//:root_tc (type @@bar+//:type from bar@_)',
+            '',
+        ],
+        stdout,
+    )
 
   def testShowToolchainsInvalidType(self):
     self.setUpRegistrations()

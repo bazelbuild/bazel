@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorValue.AugmentedModule;
+import com.google.devtools.build.lib.bazel.bzlmod.Module;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.Version;
 import com.google.devtools.build.lib.bazel.bzlmod.Version.ParseException;
@@ -144,8 +145,9 @@ public interface ModuleArg {
         return ImmutableSet.of(moduleKey());
       }
       ImmutableSet<ModuleKey> existingKeys =
-          depGraph.getDepGraph().keySet().stream()
-              .filter(key -> key.name().equals(moduleKey().name()))
+          depGraph.getDepGraph().values().stream()
+              .filter(module -> module.getName().equals(moduleKey().name()))
+              .map(Module::getKey)
               .collect(toImmutableSet());
       if (existingKeys.isEmpty()) {
         throw new InvalidArgumentException(
@@ -236,8 +238,9 @@ public interface ModuleArg {
     public ImmutableSet<ModuleKey> resolveToUsedModuleKeys(
         BazelDepGraphValue depGraph, ModuleKey baseModule) throws InvalidArgumentException {
       ImmutableSet<ModuleKey> keys =
-          depGraph.getDepGraph().keySet().stream()
-              .filter(key -> key.name().equals(moduleName()))
+          depGraph.getDepGraph().values().stream()
+              .filter(module -> module.getName().equals(moduleName()))
+              .map(Module::getKey)
               .collect(toImmutableSet());
       if (keys.isEmpty()) {
         throw new InvalidArgumentException(
