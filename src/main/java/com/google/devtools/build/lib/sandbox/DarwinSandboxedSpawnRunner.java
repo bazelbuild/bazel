@@ -1029,6 +1029,10 @@ final class DarwinSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
 
       if (!allowNetwork) {
         out.println("(deny network*)");
+      }
+      if (!allowNetwork && hostExecRoot == null) {
+        // Legacy actions keep local networking; cloned actions must not use a host service
+        // (including a Unix socket) to read files outside their private input tree.
         // Binding to any local address must be allowed: servers commonly bind to the wildcard
         // address (0.0.0.0 or ::), which the "localhost" filter does not match. Outbound
         // traffic stays restricted to loopback by the rules below, so a sandboxed spawn still

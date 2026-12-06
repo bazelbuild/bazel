@@ -101,6 +101,9 @@ same proof; otherwise staging rejects links that leave the sandbox.
 It restricts local strategy fallback, but does not contain surviving
 subprocesses or every OS service. Applying it to an entire JS build can make
 one-shot tool setup slower; measure the actual action graph first.
+When network access is disabled, cloned actions also deny loopback and Unix
+sockets; legacy Darwin sandboxes still allow those local connections. Actions
+explicitly allowed network access retain it.
 
 `--experimental_darwin_sandbox_clone_private_workers` instead confines only
 explicitly marked, singleplex protobuf workers and their marked preparation

@@ -29,10 +29,13 @@ import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -77,6 +80,99 @@ public final class DarwinCloneWorkerSandboxPolicyTest {
 
   private void writePolicy() throws IOException {
     DarwinCloneWorkerSandboxPolicy.write(policy, worker, host, workspace, executable, stdout, stderr);
+  }
+
+  private void writeOneShotPolicy(Path config, boolean cloned, boolean allowNetwork)
+      throws IOException {
+    DarwinSandboxedSpawnRunner.writeConfig(
+        config, Set.of(worker), Set.of(), allowNetwork,
+        /* statisticsPath= */ null, cloned ? host : null, cloned ? workspace : null,
+        cloned ? worker : null, cloned ? new FileOutErr(stdout, stderr) : null,
+        cloned ? executable : null, root);
+  }
+
+  @Test
+  public void oneShotNetworkPolicyPreservesLegacyAndExplicitNetworkAccess() throws Exception {
+    Path legacy = worker.getChild("legacy.sb");
+    Path cloned = worker.getChild("cloned.sb");
+    Path enabled = worker.getChild("enabled.sb");
+    writeOneShotPolicy(legacy, /* cloned= */ false, /* allowNetwork= */ false);
+    writeOneShotPolicy(cloned, /* cloned= */ true, /* allowNetwork= */ false);
+    writeOneShotPolicy(enabled, /* cloned= */ true, /* allowNetwork= */ true);
+
+    String legacyText = FileSystemUtils.readContent(legacy, UTF_8);
+    assertThat(legacyText).contains("(deny network*)");
+    assertThat(legacyText).contains("(allow network* (remote ip \"localhost:*\"))");
+    assertThat(legacyText).contains("(allow network* (local unix-socket))");
+    assertThat(legacyText).contains("(allow network* (remote unix-socket))");
+    String clonedText = FileSystemUtils.readContent(cloned, UTF_8);
+    assertThat(clonedText).contains("(deny network*)");
+    assertThat(clonedText).doesNotContain("(allow network");
+    String enabledText = FileSystemUtils.readContent(enabled, UTF_8);
+    assertThat(enabledText).doesNotContain("(deny network*)");
+  }
+
+  @Test
+  public void clonedOneShotCannotReadUndeclaredFileThroughLoopbackServer() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    Path secret = host.getChild("undeclared-secret");
+    FileSystemUtils.writeContentAsLatin1(secret, "host-only-secret\n");
+    Path legacy = worker.getChild("legacy.sb");
+    Path cloned = worker.getChild("cloned.sb");
+    Path enabled = worker.getChild("enabled.sb");
+    writeOneShotPolicy(legacy, /* cloned= */ false, /* allowNetwork= */ false);
+    writeOneShotPolicy(cloned, /* cloned= */ true, /* allowNetwork= */ false);
+    writeOneShotPolicy(enabled, /* cloned= */ true, /* allowNetwork= */ true);
+
+    // Check that a policy/exec failure cannot be mistaken for a denied connection.
+    Process bootstrap =
+        new ProcessBuilder("/usr/bin/sandbox-exec", "-f", cloned.getPathString(),
+            "/bin/sh", "-c", "exit 0")
+            .redirectError(stderr.getPathFile())
+            .start();
+    int bootstrapExitCode = bootstrap.waitFor();
+    assertWithMessage("sandbox-exec stderr: %s", FileSystemUtils.readContent(stderr, UTF_8))
+        .that(bootstrapExitCode).isEqualTo(0);
+
+    try (ServerSocket listener = new ServerSocket(0, 2, InetAddress.getLoopbackAddress())) {
+      listener.setSoTimeout(5000);
+      FutureTask<Void> server =
+          new FutureTask<>(
+              () -> {
+                for (int i = 0; i < 2; i++) {
+                  try (Socket client = listener.accept()) {
+                    client.getOutputStream().write(FileSystemUtils.readContent(secret));
+                  }
+                }
+                return null;
+              });
+      Thread serverThread = new Thread(server, "one-shot-loopback-file-server");
+      serverThread.setDaemon(true);
+      serverThread.start();
+
+      String port = Integer.toString(listener.getLocalPort());
+      for (Path config : List.of(legacy, cloned, enabled)) {
+        Process probe =
+            new ProcessBuilder(
+                    "/usr/bin/sandbox-exec", "-f", config.getPathString(),
+                    "/usr/bin/nc", "-v", "-G", "1", "-w", "2", "127.0.0.1", port)
+                .redirectOutput(stdout.getPathFile())
+                .redirectError(stderr.getPathFile())
+                .start();
+        int exitCode = probe.waitFor();
+        if (config.equals(cloned)) {
+          assertThat(exitCode).isNotEqualTo(0);
+          assertThat(FileSystemUtils.readContent(stdout, UTF_8)).isEmpty();
+          assertThat(FileSystemUtils.readContent(stderr, UTF_8))
+              .contains("Operation not permitted");
+        } else {
+          assertWithMessage("sandbox-exec stderr: %s", FileSystemUtils.readContent(stderr, UTF_8))
+              .that(exitCode).isEqualTo(0);
+          assertThat(FileSystemUtils.readContent(stdout, UTF_8)).isEqualTo("host-only-secret\n");
+        }
+      }
+      server.get(5, TimeUnit.SECONDS);
+    }
   }
 
   @Test
