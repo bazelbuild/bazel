@@ -58,15 +58,66 @@ class RepoContentsCacheTest(test_base.TestBase):
     with open(self._test_bazelrc, 'at') as f:
       f.write('common --repo_contents_cache=%s\n' % self.repo_contents_cache)
 
-  def hasCacheEntry(self):
-    for l1 in os.listdir(self.repo_contents_cache):
-      l1_path = os.path.join(self.repo_contents_cache, l1)
+  def cacheEntries(self):
+    """The recorded inputs files of the entries in the repo contents cache."""
+    # Entries live in the layout directory; the old layout directly in the
+    # cache directory is garbage collected as well, but never written.
+    layout = os.path.join(self.repo_contents_cache, 'v2')
+    entries = set()
+    if not os.path.isdir(layout):
+      return entries
+    for l1 in os.listdir(layout):
+      l1_path = os.path.join(layout, l1)
       if l1 != '_trash' and os.path.isdir(l1_path):
         for l2 in os.listdir(l1_path):
           if l2.endswith('.recorded_inputs'):
-            # we still have some cache entries!
-            return True
-    return False
+            entries.add(os.path.join(l1_path, l2))
+    return entries
+
+  def hasCacheEntry(self):
+    return bool(self.cacheEntries())
+
+  def myRepoEntries(self):
+    """The cache entries of the `my_repo` of the GC tests."""
+    entries = set()
+    for recorded_inputs in self.cacheEntries():
+      build_file = os.path.join(
+          recorded_inputs[: -len('.recorded_inputs')], 'BUILD'
+      )
+      if os.path.isfile(build_file) and 'haha' in open(build_file).read():
+        entries.add(recorded_inputs)
+    return entries
+
+  def assertCacheEntriesKept(self):
+    """Gives the GC of a running server time to wrongly delete its entries."""
+    entries = self.myRepoEntries()
+    self.assertNotEmpty(entries)
+    time.sleep(3)
+    self.assertEqual(entries, entries & self.myRepoEntries())
+
+  def collectWithAnotherServer(self):
+    """Collects the entries of servers that are gone, with another server.
+
+    The other server may use entries that are the same, which stay.
+    """
+    self.assertNotEmpty(self.myRepoEntries())
+    self.ScratchFile('gc/MODULE.bazel')
+    self.ScratchFile('gc/BUILD.bazel')
+    self.CopyFile(self.Path('.bazelrc'), 'gc/.bazelrc')
+    self.RunBazel(
+        [
+            'build',
+            '--repo_contents_cache_gc_max_age=1ms',
+            '--repo_contents_cache_gc_idle_delay=1ms',
+            '//:all',
+        ],
+        cwd=self.Path('gc'),
+    )
+    for _ in range(10):
+      if not self.myRepoEntries():
+        return
+      time.sleep(0.5)
+    self.fail('entries of exited servers still in the cache after 5 seconds')
 
   def sleepUntilCacheEmpty(self):
     for _ in range(10):
@@ -503,8 +554,16 @@ class RepoContentsCacheTest(test_base.TestBase):
     ])
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
 
-    # GC'd while server is alive: not cached, but also no crash
-    self.sleepUntilCacheEmpty()
+    # Kept while the server that uses it is alive, and still usable
+    self.assertCacheEntriesKept()
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('JUST FETCHED', stderr)
+    self.assertNoUnexpectedWarning(stderr)
+
+    # Collected once the server is gone
+    self.RunBazel(['shutdown'])
+    self.collectWithAnotherServer()
     _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
     stderr = '\n'.join(stderr)
     self.assertIn('JUST FETCHED', stderr)
@@ -538,8 +597,16 @@ class RepoContentsCacheTest(test_base.TestBase):
     ])
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
 
-    # GC'd while server is alive: not cached, but also no crash
-    self.sleepUntilCacheEmpty()
+    # Kept while the server that uses it is alive, and still usable
+    self.assertCacheEntriesKept()
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('JUST FETCHED', stderr)
+    self.assertNoUnexpectedWarning(stderr)
+
+    # Collected once the server is gone
+    self.RunBazel(['shutdown'])
+    self.collectWithAnotherServer()
     _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
     stderr = '\n'.join(stderr)
     self.assertIn('JUST FETCHED', stderr)
@@ -586,26 +653,20 @@ class RepoContentsCacheTest(test_base.TestBase):
     )
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
 
-    # GC'd while A's server is alive (after A's earlier cache miss) with
-    # subsequent GC run: not cached, but also no crash
-    self.sleepUntilCacheEmpty()
-    _, _, stderr = self.RunBazel(
-        [
-            'build',
-            '--repo_contents_cache_gc_max_age=1ms',
-            '--repo_contents_cache_gc_idle_delay=1ms',
-            '@my_repo//:haha',
-        ],
-        cwd=dir_a,
-    )
+    # Both servers use the entry, so a GC run by either of them keeps it, and
+    # it stays after the one that created it is gone.
+    self.assertCacheEntriesKept()
+    self.RunBazel(['shutdown'], cwd=dir_a)
+    self.assertCacheEntriesKept()
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'], cwd=dir_b)
     stderr = '\n'.join(stderr)
-    self.assertIn('JUST FETCHED', stderr)
+    self.assertNotIn('JUST FETCHED', stderr)
     self.assertNoUnexpectedWarning(stderr)
 
-    # GC'd while B's server is alive (after B's earlier cache hit):
-    # not cached, but also no crash
-    self.sleepUntilCacheEmpty()
-    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'], cwd=dir_b)
+    # Collected once no server uses it, and A fetches again.
+    self.RunBazel(['shutdown'], cwd=dir_b)
+    self.collectWithAnotherServer()
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'], cwd=dir_a)
     stderr = '\n'.join(stderr)
     self.assertIn('JUST FETCHED', stderr)
     self.assertNoUnexpectedWarning(stderr)
