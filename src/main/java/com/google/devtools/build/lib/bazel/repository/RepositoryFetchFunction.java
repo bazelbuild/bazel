@@ -273,6 +273,11 @@ public final class RepositoryFetchFunction implements SkyFunction {
           if (digestWriter
               .areRepositoryAndMarkerFileConsistent(env, candidate.recordedInputsFile())
               .isEmpty()) {
+            // Keeps garbage collection from deleting the entry while this server may read it. An
+            // entry that cannot be locked is as good as a missing one.
+            if (!repoContentsCache.useEntry(repositoryName.getName(), candidate)) {
+              continue;
+            }
             if (setupOverride(candidate.contentsDir().asFragment(), env, repoRoot, repositoryName)
                 == null) {
               return null;
@@ -367,7 +372,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
           try {
             newCacheEntry =
                 repoContentsCache.moveToCache(
-                    repoRoot, digestWriter.markerPath, digestWriter.predeclaredInputHash);
+                    repositoryName.getName(),
+                    repoRoot,
+                    digestWriter.markerPath,
+                    digestWriter.predeclaredInputHash);
           } catch (IOException e) {
             throw new RepositoryFunctionException(
                 new IOException(

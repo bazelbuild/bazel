@@ -215,7 +215,8 @@ public class BazelRepositoryModule extends BlazeModule {
   public void workspaceInit(
       BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {
     builder.allowExternalRepositories(true);
-    builder.setRepoContentsCachePathSupplier(repositoryCache.getRepoContentsCache()::getPath);
+    builder.setRepoContentsCachePathSupplier(
+        repositoryCache.getRepoContentsCache()::getEntriesPath);
 
     repositoryFetchFunction =
         new RepositoryFetchFunction(
