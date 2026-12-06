@@ -1210,6 +1210,10 @@ final class DarwinCloneSingleplexWorker extends SingleplexWorker {
       if (arg == null || arg.length() > 2048) {
         return false;
       }
+      if (arg.equals("--")) {
+        i++;
+        break;
+      }
       if (!arg.startsWith("--")) {
         break;
       }

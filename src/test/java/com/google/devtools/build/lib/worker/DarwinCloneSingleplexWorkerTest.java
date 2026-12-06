@@ -1779,6 +1779,15 @@ public final class DarwinCloneSingleplexWorkerTest {
     assertThat(DarwinCloneSingleplexWorker.safeInlineManyRequest(
         request, Set.of("src/a.ts"), outputs)).isTrue();
     assertThat(DarwinCloneSingleplexWorker.safeInlineManyRequest(
+        List.of("--emit-dts", "--declaration-maps", "--", "--source.ts", "dist/a.d.ts"),
+        Set.of("--source.ts"), outputs)).isTrue();
+    assertThat(DarwinCloneSingleplexWorker.safeInlineManyRequest(
+        List.of("--emit-dts", "--", "--", "dist/a.d.ts"),
+        Set.of("--source.ts"), outputs)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.safeInlineManyRequest(
+        List.of("--emit-dts", "--", "--source.ts", "../escape.d.ts"),
+        Set.of("--source.ts"), outputs)).isFalse();
+    assertThat(DarwinCloneSingleplexWorker.safeInlineManyRequest(
         request, Set.of("src/b.ts"), outputs)).isFalse();
     assertThat(DarwinCloneSingleplexWorker.safeInlineManyRequest(
         List.of("--emit-dts", "@../../secret", "src/a.ts", "dist/a.d.ts"),
