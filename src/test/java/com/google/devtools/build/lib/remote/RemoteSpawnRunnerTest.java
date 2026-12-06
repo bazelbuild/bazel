@@ -122,6 +122,8 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import com.google.rpc.Code;
+import com.google.rpc.PreconditionFailure;
+import com.google.rpc.PreconditionFailure.Violation;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -685,6 +687,8 @@ public class RemoteSpawnRunnerTest {
     // second attempt forcibly re-executes the action.
     verify(service).executeRemotely(any(), eq(true), any());
     verify(service).executeRemotely(any(), eq(false), any());
+    // The inputs haven't been lost, so the second attempt doesn't force their upload.
+    verify(service, times(2)).uploadInputsIfNotPresent(any(), eq(false));
   }
 
   @Test
@@ -1079,6 +1083,9 @@ public class RemoteSpawnRunnerTest {
     assertThat(requests.get(0).getSkipCacheLookup()).isFalse();
     // second should have been executed with skip cache lookup
     assertThat(requests.get(1).getSkipCacheLookup()).isTrue();
+    // The remote cache lost blobs, so the second attempt forces the upload of the inputs.
+    verify(service).uploadInputsIfNotPresent(any(), eq(false));
+    verify(service).uploadInputsIfNotPresent(any(), eq(true));
   }
 
   @Test
@@ -1164,12 +1171,53 @@ public class RemoteSpawnRunnerTest {
 
     // assert
     assertThat(res.status()).isEqualTo(Status.REMOTE_CACHE_FAILED);
-    verify(service, times(2)).uploadInputsIfNotPresent(any(), anyBoolean());
+    verify(service).uploadInputsIfNotPresent(any(), eq(false));
+    verify(service).uploadInputsIfNotPresent(any(), eq(true));
     verify(executor, never())
         .executeRemotely(
             any(RemoteActionExecutionContext.class),
             any(ExecuteRequest.class),
             any(OperationObserver.class));
+  }
+
+  @Test
+  public void missingInputsReportedByRemoteExecutorForceUploadOnRetry() throws Exception {
+    remoteOptions.setRemoteLocalFallback(false);
+
+    RemoteSpawnRunner runner = newSpawnRunner();
+    RemoteExecutionService service = runner.getRemoteExecutionService();
+
+    when(cache.downloadActionResult(
+            any(RemoteActionExecutionContext.class),
+            any(ActionKey.class),
+            /* inlineOutErr= */ eq(false),
+            /* inlineOutputFiles= */ eq(ImmutableSet.of())))
+        .thenReturn(null);
+    var missingInputs =
+        com.google.rpc.Status.newBuilder()
+            .setCode(Code.FAILED_PRECONDITION.getNumber())
+            .addDetails(
+                Any.pack(
+                    PreconditionFailure.newBuilder()
+                        .addViolations(Violation.newBuilder().setType("MISSING"))
+                        .build()))
+            .build();
+    when(executor.executeRemotely(
+            any(RemoteActionExecutionContext.class),
+            any(ExecuteRequest.class),
+            any(OperationObserver.class)))
+        .thenThrow(new IOException(new ExecutionStatusException(missingInputs, null)))
+        .thenReturn(
+            ExecuteResponse.newBuilder()
+                .setResult(ActionResult.newBuilder().setExitCode(0))
+                .build());
+
+    Spawn spawn = newSimpleSpawn();
+    SpawnResult res = runner.exec(spawn, getSpawnContext(spawn));
+
+    assertThat(res.status()).isEqualTo(Status.SUCCESS);
+    verify(service).uploadInputsIfNotPresent(any(), eq(false));
+    verify(service).uploadInputsIfNotPresent(any(), eq(true));
   }
 
   @Test

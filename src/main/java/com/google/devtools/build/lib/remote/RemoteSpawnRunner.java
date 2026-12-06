@@ -276,6 +276,7 @@ public class RemoteSpawnRunner implements SpawnRunner {
     }
 
     AtomicBoolean useCachedResult = new AtomicBoolean(acceptCachedResult);
+    // Set when an attempt fails because the remote cache lost blobs.
     AtomicBoolean forceUploadInput = new AtomicBoolean(false);
     try {
       return retrier.execute(
@@ -286,14 +287,16 @@ public class RemoteSpawnRunner implements SpawnRunner {
               Stopwatch uploadTime = Stopwatch.createStarted();
               try {
                 context.report(SPAWN_UPLOADING_EVENT);
-                // Upon retry, we force upload inputs
-                remoteExecutionService.uploadInputsIfNotPresent(
-                    action, forceUploadInput.getAndSet(true));
+                remoteExecutionService.uploadInputsIfNotPresent(action, forceUploadInput.get());
+                forceUploadInput.set(false);
               } catch (BulkTransferException e) {
                 // An input that is missing from the remote cache and not available locally can
                 // only be regenerated reliably by action rewinding or an invocation retry. Unwrap
                 // the LostInputsExecException, which is not classified as retryable.
                 e.getLostArtifacts(context.getInputMetadataProvider()::getInput).throwIfNotEmpty();
+                if (e.allCausedByCacheNotFoundException()) {
+                  forceUploadInput.set(true);
+                }
                 throw e;
               }
 
@@ -315,6 +318,11 @@ public class RemoteSpawnRunner implements SpawnRunner {
               clampTimeNanos = Profiler.instance().nanoTimeMaybe();
               result =
                   remoteExecutionService.executeRemotely(action, useCachedResult.get(), reporter);
+            } catch (IOException | RuntimeException e) {
+              if (ExecuteRetrier.reportsMissingInputs(e)) {
+                forceUploadInput.set(true);
+              }
+              throw e;
             }
             // In case of replies from server contains metadata, but none of them has EXECUTING
             // status.
@@ -358,6 +366,7 @@ public class RemoteSpawnRunner implements SpawnRunner {
                 // No cache hit, so if we retry this execution, we must no longer accept
                 // cached results, it must be reexecuted
                 useCachedResult.set(false);
+                forceUploadInput.set(true);
               }
               throw e;
             }
