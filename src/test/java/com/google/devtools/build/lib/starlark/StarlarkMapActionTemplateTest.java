@@ -474,11 +474,65 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
     write("test/data.txt", "a", "b", "c");
     buildTarget("//test:target");
     var outputTree = assertTreeBuilt("test/target_output_dir");
-    assertThat(getEntryNames(outputTree, "")).containsExactly("a.out", "b.out", "c.out");
+    assertThat(getEntryPaths(outputTree)).containsExactly("a.out", "b.out", "c.out");
 
     write("test/data.txt", "c", "d");
     buildTarget("//test:target");
-    assertThat(getEntryNames(outputTree, "")).containsExactly("c.out", "d.out");
+    assertThat(getEntryPaths(outputTree)).containsExactly("c.out", "d.out");
+  }
+
+  @Test
+  public void staleNestedOutputsDeletedAfterExpansionChanges() throws Exception {
+    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
+    write(
+        "test/rule_def.bzl",
+        """
+        def nested_map_impl(template_ctx, input_directories, output_directories, tools, **kwargs):
+            for f in input_directories["input_dir"].children:
+                o = template_ctx.declare_file(
+                    "%s/%s.out" % (f.basename[0], f.basename),
+                    directory = output_directories["output_dir"])
+                args = template_ctx.args()
+                args.add_all([o, f])
+                template_ctx.run(
+                    inputs = [f],
+                    outputs = [o],
+                    executable = tools["cat_tool"],
+                    arguments = [args],
+                )
+
+        def rule_impl(ctx):
+            input_dir = ctx.actions.declare_directory(ctx.attr.name + "_input_dir")
+            ctx.actions.run_shell(
+                inputs = [ctx.file.data],
+                outputs = [input_dir],
+                command = "while read n; do echo $n > %s/$n; done < %s" % (
+                    input_dir.path, ctx.file.data.path),
+            )
+            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
+            ctx.actions.map_directory(
+                implementation = nested_map_impl,
+                input_directories = {
+                    "input_dir": input_dir,
+                },
+                output_directories = {
+                    "output_dir": output_dir,
+                },
+                tools = {
+                    "cat_tool": ctx.attr.cat_tool.files_to_run,
+                },
+            )
+            return [DefaultInfo(files = depset([output_dir]))]
+        """);
+    write("test/data.txt", "a1", "a2", "b1");
+    buildTarget("//test:target");
+    var outputTree = assertTreeBuilt("test/target_output_dir");
+    assertThat(getEntryPaths(outputTree))
+        .containsExactly("a", "a/a1.out", "a/a2.out", "b", "b/b1.out");
+
+    write("test/data.txt", "a2", "c1");
+    buildTarget("//test:target");
+    assertThat(getEntryPaths(outputTree)).containsExactly("a", "a/a2.out", "c", "c/c1.out");
   }
 
   @Test
@@ -1135,14 +1189,10 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
         .collect(toImmutableSet());
   }
 
-  private ImmutableSet<String> getEntryNames(TreeArtifact tree, String relativeDir)
-      throws Exception {
-    return directories
-        .getExecRoot()
-        .getRelative(tree.getExecPath().getRelative(relativeDir))
-        .getDirectoryEntries()
-        .stream()
-        .map(Path::getBaseName)
+  private ImmutableSet<String> getEntryPaths(TreeArtifact tree) throws Exception {
+    Path treeDir = directories.getExecRoot().getRelative(tree.getExecPath());
+    return FileSystemUtils.traverseTree(treeDir, path -> true).stream()
+        .map(path -> path.relativeTo(treeDir).getPathString())
         .collect(toImmutableSet());
   }
 
