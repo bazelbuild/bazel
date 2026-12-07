@@ -483,6 +483,10 @@ genrule(
 
 rust_bootstrap_bundle(
     name = "bootstrap-rust",
+    cargo_lockfiles = [
+        "//src/rust:Cargo.lock",
+        "@com_google_protobuf//rust/bazel:Cargo.lock",
+    ],
     visibility = ["//:__pkg__"],
     deps = ["//src/main/java/com/google/devtools/build/lib/jni"],
 )

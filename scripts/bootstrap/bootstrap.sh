@@ -93,6 +93,7 @@ _BAZEL_ARGS="--spawn_strategy=standalone \
       --host_javacopt=-proc:full \
       --define=protobuf_allow_msvc=true \
       --define=grpc_no_ares=true \
+      --@com_google_protobuf//rust:rust_proto_library_kernel=upb \
       ${DIST_BOOTSTRAP_ARGS:-} \
       ${EXTRA_BAZEL_ARGS:-}"
 

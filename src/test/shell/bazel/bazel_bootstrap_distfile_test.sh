@@ -189,6 +189,7 @@ EOF
       build --nobuild --repository_cache=derived/repository_cache --repo_contents_cache= \
       --deleted_packages=third_party/remoteapis \
       --define=grpc_no_ares=true \
+      --@com_google_protobuf//rust:rust_proto_library_kernel=upb \
       --repo_env=APPLE_SUPPORT_LAYERING_CHECK_BETA=0 \
       --repo_env=RULES_RS_HOST_CARGO="${CARGO}" \
       --override_repository=$(cat derived/maven/MAVEN_CANONICAL_REPO_NAME)=derived/maven \
