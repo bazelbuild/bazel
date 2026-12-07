@@ -36,22 +36,23 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
   def setUp(self):
     test_base.TestBase.setUp(self)
     self._worker_port = self.StartRemoteWorker()
-    self.ScratchFile(
-        '.bazelrc',
-        [
-            'startup --experimental_remote_repo_contents_cache',
-            # Only use the remote repo contents cache.
-            'common --repo_contents_cache=',
-            'common --remote_cache=grpc://localhost:' + str(self._worker_port),
-            'common --auth_enabled=false',
-            'common --remote_timeout=3600s',
-            'common --verbose_failures',
-        ],
-    )
+    self.ScratchFile('.bazelrc', self.BazelrcLines())
 
   def tearDown(self):
     test_base.TestBase.tearDown(self)
     self.StopRemoteWorker()
+
+  def BazelrcLines(self):
+    """Returns the lines of the .bazelrc shared by all tests."""
+    return [
+        'startup --experimental_remote_repo_contents_cache',
+        # Only use the remote repo contents cache.
+        'common --repo_contents_cache=',
+        'common --remote_cache=grpc://localhost:' + str(self._worker_port),
+        'common --auth_enabled=false',
+        'common --remote_timeout=3600s',
+        'common --verbose_failures',
+    ]
 
   def RepoDir(self, repo_name, cwd=None):
     _, stdout, _ = self.RunBazel(['info', 'output_base'], cwd=cwd)
@@ -511,6 +512,51 @@ class RemoteRepoContentsCacheTest(test_base.TestBase):
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
 
     # The recorded input with a space in its name is found in the cache.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testRecordedInputs_lostBatch(self):
+    # An intermediate cache entry stores its batches of recorded inputs as
+    # stdout. A cache that doesn't check stdout when serving an action result
+    # can return the entry after evicting that blob, which must not keep the
+    # entry from being rewritten.
+    self.StopRemoteWorker()
+    self._worker_port = self.StartRemoteWorker(
+        ['--noaction_cache_integrity_check']
+    )
+    self.ScratchFile('.bazelrc', self.BazelrcLines())
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel', ['exports_files(["input.txt"])'])
+    self.ScratchFile('input.txt', ['input'])
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("data.txt", rctx.read(Label("//:input.txt")))',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The repo is refetched after its batch of recorded inputs is lost.
+    self.DeleteCasEntry(b'FILE:@@//input.txt\n')
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The refetch rewrote the entry, so it is found after expunging.
     self.RunBazel(['clean', '--expunge'])
     _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))

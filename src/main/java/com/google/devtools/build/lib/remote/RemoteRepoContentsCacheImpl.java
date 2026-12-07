@@ -50,6 +50,7 @@ import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.exec.SpawnRunner;
+import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext.CachePolicy;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient.ActionKey;
@@ -389,7 +390,13 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
               if (currentResult == null || !hasStdout(currentResult.actionResult())) {
                 return immediateFuture("");
               }
-              return fetchStdout(context, currentResult.actionResult());
+              // A cache may evict the stdout blob while it still serves the action result.
+              // Overwriting the result is then the only way to make the entry usable again.
+              return Futures.catching(
+                  fetchStdout(context, currentResult.actionResult()),
+                  CacheNotFoundException.class,
+                  e -> "",
+                  directExecutor());
             },
             directExecutor());
     return Futures.transformAsync(
