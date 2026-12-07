@@ -26,6 +26,7 @@
 #include "src/main/cpp/util/file_platform.h"
 #include "src/main/cpp/util/path.h"
 #include "src/main/cpp/util/path_platform.h"
+#include "src/main/cpp/util/strings.h"
 #include "src/main/native/windows/file.h"
 #include "src/test/cpp/util/test_util.h"
 #include "src/test/cpp/util/windows_test_util.h"
@@ -333,6 +334,84 @@ TEST_F(FileWindowsTest, TestMtimeHandling) {
   EXPECT_TRUE(RemoveDirectoryW(target.AsNativePath().c_str()));
   ASSERT_FALSE(IsUntampered(target));
   ASSERT_FALSE(IsUntampered(sym));
+}
+
+namespace {
+
+string MakeDeepSubdir(const string& root, const string& leaf) {
+  string dir = root;
+  const string segment(55, 'p');
+  for (int i = 0; i < 6; ++i) {
+    dir = JoinPath(dir, segment + std::to_string(i));
+  }
+  return JoinPath(dir, leaf);
+}
+
+string MakeUnshortenableDeepSubdir(const string& root) {
+  string dir = root;
+  // 4-char ASCII segments fit 8.3 format, so Windows does not generate short
+  // aliases for them; 55 segments (>275 chars) exceed MAX_PATH even when 8.3
+  // short names are enabled on the volume.
+  for (int i = 0; i < 55; ++i) {
+    dir = JoinPath(dir, "s" + std::to_string(100 + i));
+  }
+  return dir;
+}
+
+bool IsLongPathsEnabledInRegistry() {
+  DWORD value = 0;
+  DWORD size = sizeof(value);
+  LSTATUS status = ::RegGetValueW(
+      HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\FileSystem",
+      L"LongPathsEnabled", RRF_RT_REG_DWORD, nullptr, &value, &size);
+  return status == ERROR_SUCCESS && value != 0;
+}
+
+}  // namespace
+
+TEST_F(FileWindowsTest, ChangeDirectoryHandlesUnicodeAndLongPaths) {
+  const string original_cwd = GetCwd();
+  const string base = JoinPath(WstringToCstring(GetTestTmpDirW()), "chdir_test");
+  const string unicode_dir = JoinPath(base, "J\xc3\xb6rg");
+  const string long_dir = MakeDeepSubdir(base, "leaf_dir");
+  ASSERT_GT(long_dir.size(), static_cast<size_t>(MAX_PATH + 40));
+  ASSERT_TRUE(MakeDirectories(unicode_dir, 0777));
+  ASSERT_TRUE(MakeDirectories(long_dir, 0777));
+
+  EXPECT_FALSE(ChangeDirectory(JoinPath(base, "does_not_exist")));
+  EXPECT_TRUE(ChangeDirectory(unicode_dir));
+
+  // Verify SetCurrentDirectoryW succeeds on > MAX_PATH directories via 8.3
+  // short names (when available) or LongPathsEnabled + win_manifest.xml.
+  wstring wshort;
+  string error;
+  const bool has_short_path =
+      AsShortWindowsPath(CstringToWstring(long_dir), &wshort, &error) &&
+      wshort.size() < MAX_PATH - 1;
+  if (has_short_path || IsLongPathsEnabledInRegistry()) {
+    EXPECT_TRUE(ChangeDirectory(long_dir));
+    EXPECT_EQ(GetCwd(), WstringToCstring(wshort));
+  }
+
+  // When LongPathsEnabled is active, also test <=8-char segments whose
+  // 8.3-shortened path still exceeds MAX_PATH so win_manifest.xml's
+  // longPathAware setting is exercised even on NTFS volumes with 8.3 enabled.
+  if (IsLongPathsEnabledInRegistry()) {
+    const string unshortenable_dir = MakeUnshortenableDeepSubdir(base);
+    ASSERT_TRUE(MakeDirectories(unshortenable_dir, 0777));
+    wstring wunshort;
+    ASSERT_TRUE(AsShortWindowsPath(CstringToWstring(unshortenable_dir),
+                                   &wunshort, &error))
+        << error;
+    ASSERT_GT(wunshort.size(), static_cast<size_t>(MAX_PATH));
+    EXPECT_TRUE(ChangeDirectory(unshortenable_dir));
+    const string cwd = GetCwd();
+    EXPECT_GT(cwd.size(), static_cast<size_t>(MAX_PATH));
+    EXPECT_EQ(cwd, WstringToCstring(wunshort));
+  }
+
+  EXPECT_TRUE(ChangeDirectory(original_cwd));
+  EXPECT_TRUE(RemoveRecursively(Path(base)));
 }
 
 }  // namespace blaze_util
