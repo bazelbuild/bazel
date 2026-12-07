@@ -2188,6 +2188,76 @@ class ModCommandTest(test_base.TestBase):
         registrations[6],
     )
 
+  def testShowToolchainsReportsRepoErrors(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repos = use_extension("//:ext.bzl", "repos")',
+            'use_repo(repos, "broken_repo")',
+            'broken_ext = use_extension("//:ext.bzl", "broken_ext")',
+            'use_repo(broken_ext, "broken_ext_repo")',
+            'register_toolchains(',
+            '    "@no_such_repo//:all",',
+            '    "@broken_repo//:all",',
+            '    "@broken_ext_repo//:all",',
+            '    "//:all",',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD',
+        [
+            'toolchain_type(name = "type")',
+            'toolchain(name = "tc", toolchain_type = ":type", toolchain = ":impl")',
+            'toolchain(',
+            '    name = "broken_type_tc",',
+            '    toolchain_type = "@broken_ext_repo//:type",',
+            '    toolchain = ":impl",',
+            ')',
+            'filegroup(name = "impl")',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        [
+            'def _broken_repo_impl(rctx):',
+            '    fail("broken repo")',
+            'broken_repo = repository_rule(_broken_repo_impl)',
+            'repos = module_extension(',
+            '    lambda mctx: broken_repo(name = "broken_repo"),',
+            ')',
+            'broken_ext = module_extension(lambda mctx: fail("broken extension"))',
+        ],
+    )
+    exit_code, stdout, stderr = self.RunBazel(
+        ['mod', 'show_toolchains', '<root>'], rstrip=True, allow_failure=True
+    )
+    self.AssertNotExitCode(exit_code, 0, stderr)
+    self.assertIn(
+        'ERROR: Results are incomplete as 4 registered patterns or targets'
+        " couldn't be analyzed.",
+        stderr,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '@no_such_repo//:all',
+            "  error: No repository visible as '@no_such_repo' from main"
+            ' repository',
+            '@broken_repo//:all',
+            '  error: broken repo',
+            '@broken_ext_repo//:all',
+            '  error: error evaluating module extension'
+            ' @@//:ext.bzl%broken_ext',
+            '//:all',
+            '  @@//:broken_type_tc (error: error evaluating module extension'
+            ' @@//:ext.bzl%broken_ext)',
+            '  @@//:tc (type @@//:type)',
+            '',
+        ],
+        stdout,
+    )
+
   def testShowExecutionPlatforms(self):
     self.setUpRegistrations()
     _, stdout, _ = self.RunBazel(

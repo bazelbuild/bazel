@@ -28,7 +28,6 @@ import com.google.devtools.build.lib.cmdline.SignedTargetPattern;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.cmdline.TargetPattern;
 import com.google.devtools.build.lib.packages.BuildType;
-import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
@@ -39,7 +38,10 @@ import com.google.devtools.build.lib.skyframe.TargetPatternValue;
 import com.google.devtools.build.lib.skyframe.TargetPatternValue.TargetPatternKey;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
+import com.google.devtools.build.skyframe.SkyKey;
+import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
+import com.google.devtools.build.skyframe.SkyframeLookupResult.QueryDepCallback;
 import java.util.ArrayList;
 import java.util.HashSet;
 import javax.annotation.Nullable;
@@ -123,11 +125,8 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
         }
         TargetPatternValue expansion;
         try {
-          expansion =
-              (TargetPatternValue)
-                  expansions.getOrThrow(
-                      patternKeys.get(module, pattern), TargetParsingException.class);
-        } catch (TargetParsingException e) {
+          expansion = (TargetPatternValue) getValue(expansions, patternKeys.get(module, pattern));
+        } catch (ResolutionException e) {
           registrations.add(new Registration.Failed(pattern, e.getMessage()));
           continue;
         }
@@ -158,12 +157,8 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
   @Nullable
   protected Target getTarget(Label label) throws ResolutionException, InterruptedException {
     var packageId = label.getPackageIdentifier();
-    PackageValue packageValue;
-    try {
-      packageValue = (PackageValue) env.getValueOrThrow(packageId, NoSuchPackageException.class);
-    } catch (NoSuchPackageException e) {
-      throw new ResolutionException(e.getMessage());
-    }
+    var packageValue =
+        (PackageValue) getValue(env.getValuesAndExceptions(ImmutableList.of(packageId)), packageId);
     if (packageValue == null) {
       return null;
     }
@@ -211,7 +206,42 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
     return depGraph.getCanonicalRepoNameLookup().inverse().get(module);
   }
 
-  /** Thrown when a label can't be resolved to a target of the expected rule class. */
+  /**
+   * Returns the value of the given key, or null if it's missing.
+   *
+   * @throws ResolutionException if the evaluation of the key failed with an exception
+   */
+  @Nullable
+  private static SkyValue getValue(SkyframeLookupResult result, SkyKey key)
+      throws ResolutionException {
+    var lookup = new Lookup();
+    if (!result.queryDep(key, lookup)) {
+      return null;
+    }
+    if (lookup.exception != null) {
+      throw new ResolutionException(lookup.exception.getMessage());
+    }
+    return lookup.value;
+  }
+
+  /** Records the value or exception that {@link SkyframeLookupResult#queryDep} provides. */
+  private static final class Lookup implements QueryDepCallback {
+    @Nullable private SkyValue value;
+    @Nullable private Exception exception;
+
+    @Override
+    public void acceptValue(SkyKey key, SkyValue value) {
+      this.value = value;
+    }
+
+    @Override
+    public boolean tryHandleException(SkyKey key, Exception e) {
+      exception = e;
+      return true;
+    }
+  }
+
+  /** Thrown when a registered pattern or a label can't be resolved. */
   static final class ResolutionException extends Exception {
     ResolutionException(String message) {
       super(message);
