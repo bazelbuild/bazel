@@ -1393,7 +1393,7 @@ public final class TypeChecker extends NodeVisitor {
     StarlarkType expectedReturnType = typeTable.getReturnType(function);
     if (!StarlarkType.assignableFrom(expectedReturnType, returnType, typeContext)) {
       errorf(
-          ret.getResult().getStartLocation(),
+          ret.getResult() != null ? ret.getResult() : ret,
           "%s() declares return type '%s' but may return '%s'",
           function.getName(),
           expectedReturnType.typeRepr(),
