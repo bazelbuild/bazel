@@ -132,7 +132,6 @@ public class GoogleAuthUtilsTest {
                       ServerCallHandler<ReqT, RespT> next) {
                     acceptEncoding.set(
                         new String(headers.get(GrpcUtil.MESSAGE_ACCEPT_ENCODING_KEY), UTF_8));
-                    // Falls back to no compression if the client didn't advertise zstd.
                     call.setCompression("zstd");
                     return next.startCall(call, headers);
                   }

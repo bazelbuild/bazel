@@ -21,17 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
-/**
- * A gRPC {@link Codec} for the {@code zstd} message encoding.
- *
- * <p>This is gRPC's transport-level per-message compression, which is independent of the
- * compression of individual blobs offered by the remote execution API. It also covers data that
- * the latter can't express as compressed, such as output files and stdout/stderr inlined into an
- * {@code ActionResult}.
- *
- * <p>gRPC closes the streams returned by this class after every message, which releases the native
- * resources held by them.
- */
+/** A gRPC {@link Codec} for the {@code zstd} message encoding. */
 public final class ZstdGrpcCodec implements Codec {
   public static final ZstdGrpcCodec INSTANCE = new ZstdGrpcCodec();
 

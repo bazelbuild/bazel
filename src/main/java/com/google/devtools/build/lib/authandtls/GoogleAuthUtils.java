@@ -104,9 +104,7 @@ public final class GoogleAuthUtils {
               // breaks legitimately large messages such as the ActionResult of an action with
               // many output files (https://github.com/bazelbuild/bazel/issues/29821).
               .maxInboundMessageSize(Integer.MAX_VALUE)
-              // Advertise support for zstd-compressed responses in addition to gRPC's default of
-              // gzip. Servers can use this to compress large payloads that the remote execution
-              // API can't mark as compressed, such as outputs inlined into an ActionResult.
+              // Accept zstd-compressed responses in addition to gzip.
               .decompressorRegistry(DECOMPRESSOR_REGISTRY)
               .negotiationType(
                   isTlsEnabled(target) ? NegotiationType.TLS : NegotiationType.PLAINTEXT);
