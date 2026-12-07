@@ -467,9 +467,13 @@ public class AndroidConfiguration extends Fragment implements AndroidConfigurati
                 + "bundling the final APK.")
     public abstract boolean getJavaResourcesFromOptimizedJar();
 
+    // DO NOT inline this constant: it's used by copybara to alter the default value. It's
+    // different in Google and in OSS Bazel.
+    private static final String REMOVE_CTX_ANDROID_FRAGMENT_DEFAULT = "true";
+
     @Option(
         name = "incompatible_remove_ctx_android_fragment",
-        defaultValue = "false",
+        defaultValue = REMOVE_CTX_ANDROID_FRAGMENT_DEFAULT,
         documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
         effectTags = {OptionEffectTag.BUILD_FILE_SEMANTICS},
         metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},
