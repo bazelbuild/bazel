@@ -118,10 +118,11 @@ public class GoogleAuthUtilsTest {
             .build();
     byte[] response = "response ".repeat(10000).getBytes(UTF_8);
     AtomicReference<String> acceptEncoding = new AtomicReference<>();
+    CompressorRegistry compressorRegistry = CompressorRegistry.newEmptyInstance();
+    compressorRegistry.register(ZstdGrpcCodec.INSTANCE);
     Server server =
         NettyServerBuilder.forAddress(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
-            .compressorRegistry(
-                CompressorRegistry.newEmptyInstance().register(ZstdGrpcCodec.INSTANCE))
+            .compressorRegistry(compressorRegistry)
             .intercept(
                 new ServerInterceptor() {
                   @Override
@@ -130,8 +131,8 @@ public class GoogleAuthUtilsTest {
                       Metadata headers,
                       ServerCallHandler<ReqT, RespT> next) {
                     acceptEncoding.set(
-                        new String(headers.get(GrpcUtil.MESSAGE_ACCEPT_ENCODING), UTF_8));
-                    // Fails the call if the client didn't advertise support for zstd.
+                        new String(headers.get(GrpcUtil.MESSAGE_ACCEPT_ENCODING_KEY), UTF_8));
+                    // Falls back to no compression if the client didn't advertise zstd.
                     call.setCompression("zstd");
                     return next.startCall(call, headers);
                   }
