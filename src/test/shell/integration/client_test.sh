@@ -80,6 +80,18 @@ function test_multiple_requests_same_server() {
   expect_not_log "WARNING.* Running B\\(azel\\|laze\\) server needs to be killed"
 }
 
+function test_server_reused_without_starttime_file() {
+  if ! is_linux; then
+    return 0
+  fi
+  local server_pid1=$(bazel info server_pid 2>$TEST_log)
+  rm "$(bazel info output_base)/server/server.starttime" \
+      || fail "couldn't remove server.starttime"
+  local server_pid2=$(bazel info server_pid 2>$TEST_log)
+  assert_equals "$server_pid1" "$server_pid2"
+  expect_not_log "Starting local B\\(azel\\|laze\\) server"
+}
+
 function test_no_server_restart_if_options_order_changes() {
   local server_pid1=$(bazel \
                       --host_jvm_args=-Dfoo \
