@@ -132,6 +132,7 @@ EOF
     --extra_toolchains=//pkg:java_toolchain_definition \
     --java_language_version=21 \
     --java_runtime_version=remotejdk_25 \
+    --@rules_java//toolchains:incompatible_language_version_bootclasspath=false \
     &>"${TEST_log}" && fail "Expected build to fail"
 
   expect_log "error: \[BazelJavaConfiguration\] The Java 21 runtime used to run javac is not " \
@@ -181,6 +182,7 @@ EOF
     --extra_toolchains=//pkg:java_toolchain_definition \
     --tool_java_language_version=21 \
     --tool_java_runtime_version=remotejdk_25 \
+    --@rules_java//toolchains:incompatible_language_version_bootclasspath=false \
     &>"${TEST_log}" && fail "Expected build to fail"
 
   expect_log "error: \[BazelJavaConfiguration\] The Java 21 runtime used to run javac is not " \
