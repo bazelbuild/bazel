@@ -699,7 +699,6 @@ public class IndexRegistry implements Registry {
         .setRemote(sourceJson.remote)
         .setCommit(sourceJson.commit)
         .setShallowSince(sourceJson.shallowSince)
-        .setTag(sourceJson.tag)
         .setInitSubmodules(sourceJson.initSubmodules)
         .setVerbose(sourceJson.verbose)
         .setStripPrefix(sourceJson.stripPrefix)
