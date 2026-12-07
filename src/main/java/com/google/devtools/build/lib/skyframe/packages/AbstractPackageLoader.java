@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.packages;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.Streams.stream;
@@ -20,6 +21,7 @@ import static com.google.common.collect.Streams.stream;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -33,6 +35,7 @@ import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.concurrent.NamedForkJoinPool;
+import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventBusEventHandler;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.events.StoredEventHandler;
@@ -71,6 +74,7 @@ import com.google.devtools.build.lib.skyframe.PackageFunction;
 import com.google.devtools.build.lib.skyframe.PackageFunction.ActionOnIOExceptionReadingBuildFile;
 import com.google.devtools.build.lib.skyframe.PackageFunction.GlobbingStrategy;
 import com.google.devtools.build.lib.skyframe.PackageLookupFunction;
+import com.google.devtools.build.lib.skyframe.PackageLookupValue;
 import com.google.devtools.build.lib.skyframe.PackageValue;
 import com.google.devtools.build.lib.skyframe.PrecomputedFunction;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
@@ -94,13 +98,14 @@ import com.google.devtools.build.skyframe.EvaluationProgressReceiver;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.EventFilter;
 import com.google.devtools.build.skyframe.GraphInconsistencyReceiver;
+import com.google.devtools.build.skyframe.GroupedDeps;
 import com.google.devtools.build.skyframe.ImmutableDiff;
 import com.google.devtools.build.skyframe.InMemoryMemoizingEvaluator;
 import com.google.devtools.build.skyframe.Injectable;
-import com.google.devtools.build.skyframe.MemoizingEvaluator;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
+import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.Version;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -109,21 +114,27 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Module;
 import net.starlark.java.eval.StarlarkSemantics;
 
 /**
- * Abstract base class of a {@link PackageLoader} implementation that has no incrementality or
- * caching.
+ * Abstract base class of a {@link PackageLoader} implementation that caches `.bzl` modules and
+ * filesystem state across calls in its {@link LoadingContext} while evicting loaded packages after
+ * each call.
  */
 public abstract class AbstractPackageLoader implements PackageLoader {
 
   // See {@link PackageFactory.setMaxDirectoriesToEagerlyVisitInGlobbing}.
   private static final int MAX_DIRECTORIES_TO_EAGERLY_VISIT_IN_GLOBBING = 3000;
+  private static final int MAX_SYSCALL_CACHE_STATS = 100_000;
+  private static final int MAX_SYSCALL_CACHE_READDIRS = 20_000;
 
   private final ImmutableDiff preinjectedDiff;
   private final Differencer preinjectedDifferencer =
@@ -378,46 +389,130 @@ public abstract class AbstractPackageLoader implements PackageLoader {
   }
 
   private static class LoadingContext implements PackageLoader.LoadingContext {
-    private final MemoizingEvaluator evaluator;
+    private final InMemoryMemoizingEvaluator evaluator;
     private final EvaluationContext evaluationContext;
     private final StoredEventHandler storedEventHandler;
+    private final EmittedEventState emittedEventState;
+    // InMemoryMemoizingEvaluator only accepts an EvaluationProgressReceiver at construction time,
+    // while a single LoadingContext can be reused across multiple loadPackages() calls with
+    // different consumers. Delegate via an AtomicReference so each call can attach its own
+    // streaming receiver without modifying core Skyframe.
+    private final AtomicReference<EvaluationProgressReceiver> activeProgressReceiver;
 
     LoadingContext(
-        MemoizingEvaluator evaluator,
+        InMemoryMemoizingEvaluator evaluator,
         EvaluationContext evaluationContext,
-        StoredEventHandler storedEventHandler) {
+        StoredEventHandler storedEventHandler,
+        EmittedEventState emittedEventState,
+        AtomicReference<EvaluationProgressReceiver> activeProgressReceiver) {
       this.evaluator = evaluator;
       this.evaluationContext = evaluationContext;
       this.storedEventHandler = storedEventHandler;
+      this.emittedEventState = emittedEventState;
+      this.activeProgressReceiver = activeProgressReceiver;
     }
 
     @Override
-    public Result<PackageIdentifier, Package, NoSuchPackageException> loadPackages(
-        Iterable<PackageIdentifier> pkgIds) throws InterruptedException {
-      storedEventHandler.clear();
-      ImmutableSet<SkyKey> pkgKeys = ImmutableSet.copyOf(pkgIds);
-      EvaluationResult<PackageValue> evalResult = evaluator.evaluate(pkgKeys, evaluationContext);
-
-      ImmutableMap.Builder<PackageIdentifier, ValueOrException<Package, NoSuchPackageException>>
-          resultBuilder = ImmutableMap.builder();
-      for (SkyKey key : pkgKeys) {
-        ErrorInfo error = evalResult.getError(key);
-        PackageValue packageValue = evalResult.get(key);
-        checkState((error == null) != (packageValue == null));
-        PackageIdentifier pkgId = (PackageIdentifier) key.argument();
-        resultBuilder.put(
-            pkgId,
-            error != null
-                ? ValueOrException.ofException(exceptionFromErrorInfo(error, pkgId))
-                : ValueOrException.ofValue(packageValue.getPackage()));
-      }
-      return new Result<>(resultBuilder.buildOrThrow(), storedEventHandler.getEvents());
-    }
-
-    @Override
-    public Result<Label, Module, StarlarkModuleLoadingException> loadModules(Iterable<Label> labels)
+    public synchronized ImmutableList<Event> loadPackages(
+        Iterable<PackageIdentifier> pkgIds,
+        Consumer<ValueOrException<Package, NoSuchPackageException>> packageConsumer)
         throws InterruptedException {
       storedEventHandler.clear();
+      emittedEventState.clear();
+      ImmutableSet<PackageIdentifier> uniquePkgIds = ImmutableSet.copyOf(pkgIds);
+      Set<PackageIdentifier> pendingPkgIds = ConcurrentHashMap.newKeySet(uniquePkgIds.size());
+      pendingPkgIds.addAll(uniquePkgIds);
+      AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
+
+      try {
+        activeProgressReceiver.set(
+            createStreamingReceiver(pendingPkgIds, callbackFailure, packageConsumer));
+        EvaluationResult<PackageValue> evalResult;
+        try {
+          evalResult = evaluator.evaluate(uniquePkgIds, evaluationContext);
+        } finally {
+          activeProgressReceiver.set(EvaluationProgressReceiver.NULL);
+        }
+
+        Throwable failure = callbackFailure.get();
+        if (failure != null) {
+          Throwables.throwIfUnchecked(failure);
+          throw new AssertionError(failure);
+        }
+
+        deliverRemainingFromResult(uniquePkgIds, pendingPkgIds, evalResult, packageConsumer);
+        return storedEventHandler.getEvents();
+      } finally {
+        evictPackages(uniquePkgIds);
+      }
+    }
+
+    private static EvaluationProgressReceiver createStreamingReceiver(
+        Set<PackageIdentifier> pendingPkgIds,
+        AtomicReference<Throwable> callbackFailure,
+        Consumer<ValueOrException<Package, NoSuchPackageException>> packageConsumer) {
+      return new EvaluationProgressReceiver() {
+        @Override
+        public void evaluated(
+            SkyKey skyKey,
+            EvaluationState state,
+            @Nullable SkyValue newValue,
+            @Nullable ErrorInfo newError,
+            @Nullable GroupedDeps directDeps) {
+          if (callbackFailure.get() != null
+              || !state.versionChanged()
+              || (newValue == null && newError == null)
+              || !(skyKey instanceof PackageIdentifier pkgId)
+              || !pendingPkgIds.remove(pkgId)) {
+            return;
+          }
+          try {
+            packageConsumer.accept(toValueOrException(pkgId, (PackageValue) newValue, newError));
+          } catch (RuntimeException | Error t) {
+            callbackFailure.compareAndSet(null, t);
+          }
+        }
+      };
+    }
+
+    private static void deliverRemainingFromResult(
+        ImmutableSet<PackageIdentifier> uniquePkgIds,
+        Set<PackageIdentifier> pendingPkgIds,
+        EvaluationResult<PackageValue> evalResult,
+        Consumer<ValueOrException<Package, NoSuchPackageException>> packageConsumer) {
+      // Deliver any requested packages that were already evaluated in this LoadingContext (where
+      // versionChanged() was false) or finalized during post-evaluation cycle checking.
+      for (PackageIdentifier pkgId : uniquePkgIds) {
+        if (!pendingPkgIds.remove(pkgId)) {
+          continue;
+        }
+        ErrorInfo error = evalResult.getError(pkgId);
+        PackageValue packageValue = evalResult.get(pkgId);
+        checkState((error == null) != (packageValue == null));
+        packageConsumer.accept(toValueOrException(pkgId, packageValue, error));
+      }
+    }
+
+    private static ValueOrException<Package, NoSuchPackageException> toValueOrException(
+        PackageIdentifier pkgId, @Nullable PackageValue packageValue, @Nullable ErrorInfo error) {
+      return packageValue != null
+          ? ValueOrException.ofValue(packageValue.getPackage())
+          : ValueOrException.ofException(exceptionFromErrorInfo(checkNotNull(error), pkgId));
+    }
+
+    private void evictPackages(Iterable<PackageIdentifier> pkgIds) {
+      var graph = evaluator.getInMemoryGraph();
+      for (PackageIdentifier pkgId : pkgIds) {
+        graph.removeIfDone(pkgId); // The targets in the package
+        graph.removeIfDone(PackageLookupValue.key(pkgId)); // The node for the BUILD file
+      }
+    }
+
+    @Override
+    public synchronized Result<Label, Module, StarlarkModuleLoadingException> loadModules(
+        Iterable<Label> labels) throws InterruptedException {
+      storedEventHandler.clear();
+      emittedEventState.clear();
       ImmutableList<BzlLoadValue.Key> keys =
           stream(labels).map(BzlLoadValue::keyForBuild).collect(toImmutableList());
 
@@ -442,7 +537,7 @@ public abstract class AbstractPackageLoader implements PackageLoader {
     }
 
     @Override
-    public RepositoryMapping getRepositoryMapping() throws InterruptedException {
+    public synchronized RepositoryMapping getRepositoryMapping() throws InterruptedException {
       SkyKey key = RepositoryMappingValue.key(RepositoryName.MAIN);
       EvaluationResult<RepositoryMappingValue> evalResult =
           evaluator.evaluate(ImmutableList.of(key), evaluationContext);
@@ -467,7 +562,7 @@ public abstract class AbstractPackageLoader implements PackageLoader {
   }
 
   @Override
-  public LoadingContext makeLoadingContext() {
+  public PackageLoader.LoadingContext makeLoadingContext() {
     Reporter reporter = new Reporter(commonReporter);
     StoredEventHandler storedEventHandler = new StoredEventHandler();
     reporter.addHandler(storedEventHandler);
@@ -477,8 +572,15 @@ public abstract class AbstractPackageLoader implements PackageLoader {
             .setParallelism(skyframeThreads)
             .setEventHandler(reporter)
             .build();
-
-    return new LoadingContext(makeFreshEvaluator(), evaluationContext, storedEventHandler);
+    AtomicReference<EvaluationProgressReceiver> activeProgressReceiver =
+        new AtomicReference<>(EvaluationProgressReceiver.NULL);
+    EmittedEventState emittedEventState = new EmittedEventState();
+    return new LoadingContext(
+        makeFreshEvaluator(activeProgressReceiver, emittedEventState),
+        evaluationContext,
+        storedEventHandler,
+        emittedEventState,
+        activeProgressReceiver);
   }
 
   public ConfiguredRuleClassProvider getRuleClassProvider() {
@@ -499,14 +601,28 @@ public abstract class AbstractPackageLoader implements PackageLoader {
         "Unexpected Exception type from PackageValue for '" + pkgId + "'' with error: " + error, e);
   }
 
-  private MemoizingEvaluator makeFreshEvaluator() {
+  private InMemoryMemoizingEvaluator makeFreshEvaluator(
+      AtomicReference<EvaluationProgressReceiver> activeProgressReceiver,
+      EmittedEventState emittedEventState) {
+    EvaluationProgressReceiver progressReceiver =
+        new EvaluationProgressReceiver() {
+          @Override
+          public void evaluated(
+              SkyKey skyKey,
+              EvaluationState state,
+              @Nullable SkyValue newValue,
+              @Nullable ErrorInfo newError,
+              @Nullable GroupedDeps directDeps) {
+            activeProgressReceiver.get().evaluated(skyKey, state, newValue, newError, directDeps);
+          }
+        };
     return new InMemoryMemoizingEvaluator(
         makeFreshSkyFunctions(),
         preinjectedDifferencer,
-        EvaluationProgressReceiver.NULL,
+        progressReceiver,
         GraphInconsistencyReceiver.THROWING,
         EventFilter.FULL_STORAGE,
-        new EmittedEventState(),
+        emittedEventState,
         /* keepEdges= */ false,
         // Using pooled interner is unsound if there are multiple MemoizingEvaluators evaluating
         // concurrently.
@@ -522,7 +638,11 @@ public abstract class AbstractPackageLoader implements PackageLoader {
   private ImmutableMap<SkyFunctionName, SkyFunction> makeFreshSkyFunctions() {
     TimestampGranularityMonitor tsgm = new TimestampGranularityMonitor(BlazeClock.instance());
     DefaultSyscallCache syscallCache =
-        DefaultSyscallCache.newBuilder().setInitialCapacity(nonSkyframeGlobbingThreads).build();
+        DefaultSyscallCache.newBuilder()
+            .setInitialCapacity(nonSkyframeGlobbingThreads)
+            .setMaxStats(MAX_SYSCALL_CACHE_STATS)
+            .setMaxReaddirs(MAX_SYSCALL_CACHE_READDIRS)
+            .build();
     pkgFactory.setSyscallCache(syscallCache);
     pkgFactory.setMaxDirectoriesToEagerlyVisitInGlobbing(
         MAX_DIRECTORIES_TO_EAGERLY_VISIT_IN_GLOBBING);
