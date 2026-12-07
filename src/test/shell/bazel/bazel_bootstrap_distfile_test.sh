@@ -174,6 +174,16 @@ EOF
     # Ignore .bazelrc: it enables the hermetic LLVM toolchains, which are not
     # available offline. Flags from .bazelrc that the offline build needs are
     # set below, like in scripts/bootstrap/bootstrap.sh.
+    local extra_analysis_args=()
+    if is_windows; then
+      extra_analysis_args+=(
+        --host_platform=//:windows_host_platform
+        --platforms=//:windows_host_platform
+        --extra_execution_platforms=//:windows_host_platform
+        --extra_toolchains=@local_config_cc_toolchains//:all
+        --experimental_override_name_platform_in_output_dir=//:windows_host_platform=w
+      )
+    fi
     ./output/bazel --ignore_all_rc_files \
       --server_javabase=$JAVABASE --host_jvm_args=--add-opens=java.base/java.nio=ALL-UNNAMED \
       build --nobuild --repository_cache=derived/repository_cache --repo_contents_cache= \
@@ -188,6 +198,7 @@ EOF
       --@rules_rust//rust/settings:use_hermetic_macos_sdkroot=false \
       --extra_toolchains=@rules_python//python/runtime_env_toolchains:all \
       --extra_toolchains=fake_java_toolchain:all \
+      ${extra_analysis_args[@]+"${extra_analysis_args[@]}"} \
       src:bazel_nojdk &> "${TEST_log}" || fail "analysis with bootstrapped Bazel failed"
 }
 

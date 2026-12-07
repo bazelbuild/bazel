@@ -49,11 +49,15 @@ if [ -z "${_BOOTSTRAP_CARGO}" ]; then
 fi
 
 _BOOTSTRAP_CARGO_ARGS=()
+_WINDOWS_BOOTSTRAP_ARGS=""
 case "$(uname -s | tr '[:upper:]' '[:lower:]')" in
   msys*|mingw*|cygwin*)
     if [ -n "${_BOOTSTRAP_CARGO}" ]; then
       _BOOTSTRAP_CARGO="$(cygpath -m "${_BOOTSTRAP_CARGO}")"
     fi
+    _WINDOWS_BOOTSTRAP_ARGS="--extra_execution_platforms=//:windows_host_platform \
+      --extra_toolchains=@local_config_cc_toolchains//:all \
+      --experimental_override_name_platform_in_output_dir=//:windows_host_platform=w"
     ;;
 esac
 if [ -n "${_BOOTSTRAP_CARGO}" ]; then
@@ -70,6 +74,7 @@ _BAZEL_ARGS="--spawn_strategy=standalone \
       --repository_cache=derived/repository_cache \
       --repo_contents_cache= \
       --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0 \
+      ${_WINDOWS_BOOTSTRAP_ARGS} \
       --extra_toolchains=//scripts/bootstrap:all \
       --extra_toolchains=@local_config_rust//:all \
       --@rules_rust//rust/settings:use_hermetic_macos_sdkroot=false \
