@@ -639,6 +639,12 @@ public abstract class AbstractAction extends ActionKeyComputer implements Action
 
   @Override
   @Nullable
+  public final String getStarlarkProgressMessage() {
+    return getProgressMessage();
+  }
+
+  @Override
+  @Nullable
   public String getStarlarkContent() throws IOException, EvalException, InterruptedException {
     return null;
   }
