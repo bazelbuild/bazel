@@ -1,3 +1,17 @@
+# Copyright 2026 The Bazel Authors. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 import datetime, os, re
 from vars import input_data, upstream_repo, cherrypick_with_commits_infos
 from functions import cherry_pick, create_pr, issue_comment, get_pr_title_body, PushCpException, push_to_branch, get_middle_text
@@ -87,11 +101,14 @@ if len(successful_commits):
     elif len(successful_commits) == 1:
         pr_body = f"{successful_commits[0]['msg']}"
     if "awaiting-review" not in labels: labels.append("awaiting-review")
-    cherry_picked_pr_number = create_pr(reviewers, release_number, labels, issue_title, pr_body, release_branch_name, target_branch_name, input_data['user_name'])
-    issue_comment_body = f"The following commits were cherry-picked in https://github.com/{upstream_repo}/pull/{cherry_picked_pr_number}: "
-    for success_commit in successful_commits:
-        issue_comment_body += f"https://github.com/{input_data['api_repo_name']}/commit/{success_commit['commit_id']}, "
-    issue_comment_body = issue_comment_body[::-1].replace(" ,", ".", 1)[::-1]
+    try:
+        cherry_picked_pr_number = create_pr(reviewers, release_number, labels, issue_title, pr_body, release_branch_name, target_branch_name, input_data['user_name'])
+        issue_comment_body = f"The following commits were cherry-picked in https://github.com/{upstream_repo}/pull/{cherry_picked_pr_number}: "
+        for success_commit in successful_commits:
+            issue_comment_body += f"https://github.com/{input_data['api_repo_name']}/commit/{success_commit['commit_id']}, "
+        issue_comment_body = issue_comment_body[::-1].replace(" ,", ".", 1)[::-1]
+    except Exception as e:
+        issue_comment_body = str(e)
 
     if len(failed_commits):
         failure_commits_str = f"\nFailed commits (likely due to merge conflicts): "

@@ -1,5 +1,29 @@
-import os, subprocess, requests, re
-from vars import headers, token, upstream_repo, upstream_url
+# Copyright 2026 The Bazel Authors. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import os, subprocess, sys, requests, re
+from vars import cherry_picker_token, headers, labeler_token, upstream_repo, upstream_url
+
+_TOKEN_ENV_VARS = frozenset({"CHERRY_PICKER_TOKEN", "LABELER_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"})
+
+def _sanitized_env():
+    return {k: v for k, v in os.environ.items() if k not in _TOKEN_ENV_VARS}
+
+def _gh_env(gh_token):
+    env = _sanitized_env()
+    env["GH_TOKEN"] = gh_token
+    return env
 
 class PushCpException(Exception):
     pass
@@ -48,19 +72,17 @@ def extract_release_numbers_data(pr_number, api_repo_name):
     return milestoned_issues
 
 def issue_comment(issue_number, body_content, api_repo_name, is_prod):
-    if is_prod == True:
-        subprocess.run(['git', 'remote', 'add', 'upstream', upstream_url])
-        subprocess.run(['gh', 'repo', 'set-default', upstream_repo])
-        subprocess.run(['gh', 'issue', 'comment', str(issue_number), '--body', body_content])
-        subprocess.run(['git', 'remote', 'rm', 'upstream'])
-        subprocess.run(['gh', 'repo', 'set-default', api_repo_name])
-    else:
-        subprocess.run(['gh', 'issue', 'comment', str(issue_number), '--body', body_content])
+    repo = upstream_repo if is_prod else api_repo_name
+    subprocess.run(
+        ['gh', 'issue', 'comment', str(issue_number), '--repo', repo, '--body', body_content],
+        env=_gh_env(labeler_token),
+    )
 
 def update_lockfile(changed_files, has_conflicts):
     print("The lockfile(s) may need to be updated!")
     print(changed_files)
-    std_out_bazel_version = subprocess.Popen(["../bazelisk-linux-amd64", "--version"], stdout=subprocess.PIPE)
+    bazelisk_env = _sanitized_env()
+    std_out_bazel_version = subprocess.Popen(["../bazelisk-linux-amd64", "--version"], stdout=subprocess.PIPE, env=bazelisk_env)
     bazel_version_std_out = std_out_bazel_version.communicate()[0].decode()
     major_version_digit = int(re.findall(r"\d.\d.\d", bazel_version_std_out)[0].split(".")[0])
 
@@ -74,11 +96,11 @@ def update_lockfile(changed_files, has_conflicts):
 
         if "src/test/tools/bzlmod/MODULE.bazel.lock" in changed_files:
             print("src/test/tools/bzlmod/MODULE.bazel.lock needs to be updated. This may take awhile... Please be patient.")
-            subprocess.run(["../bazelisk-linux-amd64", "run", "//src/test/tools/bzlmod:update_default_lock_file"])
+            subprocess.run(["../bazelisk-linux-amd64", "run", "//src/test/tools/bzlmod:update_default_lock_file"], env=bazelisk_env)
             subprocess.run(["git", "add", "."])
 
         print("Running:  bazelisk-linux-amd64 mod deps --lockfile_mode=update")
-        subprocess.run(["../bazelisk-linux-amd64", "mod", "deps", "--lockfile_mode=update"])
+        subprocess.run(["../bazelisk-linux-amd64", "mod", "deps", "--lockfile_mode=update"], env=bazelisk_env)
         subprocess.run(["git", "add", "."])
         subprocess.run(['git', 'status'])
 
@@ -92,24 +114,23 @@ def update_lockfile(changed_files, has_conflicts):
 
 def cherry_pick(commit_id, release_branch_name, target_branch_name, requires_clone, requires_checkout, input_data):
     gh_cli_repo_name = f"{input_data['user_name']}/bazel"
-    gh_cli_repo_url = f"git@github.com:{gh_cli_repo_name}.git"
     master_branch = input_data["master_branch"]
     user_name = input_data["user_name"]
     user_email = input_data["email"]
+    cp_env = _gh_env(cherry_picker_token)
 
-    def clone_and_sync_repo(gh_cli_repo_name, master_branch, release_branch_name, user_name, gh_cli_repo_url, user_email):
+    def clone_and_sync_repo(gh_cli_repo_name, master_branch, release_branch_name, user_name, user_email):
         print("Cloning and syncing the repo...")
-        subprocess.run(['gh', 'repo', 'sync', gh_cli_repo_name, "-b", master_branch])
-        subprocess.run(['gh', 'repo', 'sync', gh_cli_repo_name, "-b", release_branch_name])
-        subprocess.run(['git', 'clone', f"https://{user_name}:{token}@github.com/{gh_cli_repo_name}.git"])
+        subprocess.run(['gh', 'auth', 'setup-git', '--hostname', 'github.com', '--force'], env=cp_env)
+        subprocess.run(['gh', 'repo', 'sync', gh_cli_repo_name, "-b", master_branch], env=cp_env)
+        subprocess.run(['gh', 'repo', 'sync', gh_cli_repo_name, "-b", release_branch_name], env=cp_env)
+        subprocess.run(['git', 'clone', f"https://github.com/{gh_cli_repo_name}.git"], env=cp_env)
         subprocess.run(['git', 'config', '--global', 'user.name', user_name])
         subprocess.run(['git', 'config', '--global', 'user.email', user_email])
         os.chdir("bazel")
-        subprocess.run(['git', 'remote', 'add', 'origin', gh_cli_repo_url])
-        subprocess.run(['git', 'remote', '-v'])
 
     def checkout_release_number(release_branch_name, target_branch_name):
-        subprocess.run(['git', 'fetch', '--all'])
+        subprocess.run(['git', 'fetch', '--all'], env=cp_env)
         status_checkout_release = subprocess.run(['git', 'checkout', release_branch_name])
         
         # Create the new release branch from the upstream if not exists already.
@@ -117,10 +138,9 @@ def cherry_pick(commit_id, release_branch_name, target_branch_name, requires_clo
             print(f"There is NO branch called {release_branch_name}...")
             print(f"Creating the {release_branch_name} from upstream, {upstream_url}")
             subprocess.run(['git', 'remote', 'add', 'upstream', upstream_url])
-            subprocess.run(['git', 'remote', '-v'])
             subprocess.run(['git', 'fetch', 'upstream'])
             subprocess.run(['git', 'branch', release_branch_name, f"upstream/{release_branch_name}"])
-            release_push_status = subprocess.run(['git', 'push', '--set-upstream', 'origin', release_branch_name])
+            release_push_status = subprocess.run(['git', 'push', '--set-upstream', 'origin', release_branch_name], env=cp_env)
             if release_push_status.returncode != 0:
                 raise Exception(f"The branch, {release_branch_name}, may not exist. Please retry the cherry-pick after the branch is created.")
             subprocess.run(['git', 'remote', 'rm', 'upstream'])
@@ -151,13 +171,13 @@ def cherry_pick(commit_id, release_branch_name, target_branch_name, requires_clo
         elif cherrypick_status.returncode == 0 and ("src/test/tools/bzlmod/MODULE.bazel.lock" in changed_files or "MODULE.bazel.lock" in changed_files):
             update_lockfile(changed_files, False)
         
-    if requires_clone == True: clone_and_sync_repo(gh_cli_repo_name, master_branch, release_branch_name, user_name, gh_cli_repo_url, user_email)
+    if requires_clone == True: clone_and_sync_repo(gh_cli_repo_name, master_branch, release_branch_name, user_name, user_email)
     if requires_checkout == True: checkout_release_number(release_branch_name, target_branch_name)
     run_cherry_pick(input_data["is_prod"], commit_id, target_branch_name)
 
 def push_to_branch(target_branch_name):
     print(f"Pushing it to branch: {target_branch_name}")
-    push_status = subprocess.run(['git', 'push', '--set-upstream', 'origin', target_branch_name])
+    push_status = subprocess.run(['git', 'push', '--set-upstream', 'origin', target_branch_name], env=_gh_env(cherry_picker_token))
     if push_status.returncode != 0: raise PushCpException(f"Cherry-pick was attempted, but failed to push. Please check if the branch, {target_branch_name}, already exists\ncc: @bazelbuild/triage")
 
 def get_cherry_picked_pr_number(head_branch, release_branch):
@@ -172,14 +192,42 @@ def get_cherry_picked_pr_number(head_branch, release_branch):
 
 def create_pr(reviewers, release_number, labels, pr_title, pr_body, release_branch_name, target_branch_name, user_name):
     head_branch = f"{user_name}:{target_branch_name}"
-    reviewers_str = ",".join(reviewers)
-    labels_str = ",".join(labels)
     modified_pr_title = f"[{release_number}] {pr_title}" if f"[{release_number}]" not in pr_title else pr_title
-    status_create_pr = subprocess.run(['gh', 'pr', 'create', "--repo", upstream_repo, "--title", modified_pr_title, "--body", pr_body, "--head", head_branch, "--base", release_branch_name,  '--label', labels_str, '--reviewer', reviewers_str])
-    if status_create_pr.returncode == 0:
-        cherry_picked_pr_number = get_cherry_picked_pr_number(head_branch, release_branch_name)
-        return cherry_picked_pr_number
-    else: raise Exception("PR failed to be created.")
+    status_create_pr = subprocess.run(
+        [
+            'gh', 'pr', 'create',
+            "--repo", upstream_repo,
+            "--title", modified_pr_title,
+            "--body", pr_body,
+            "--head", head_branch,
+            "--base", release_branch_name,
+        ],
+        env=_gh_env(cherry_picker_token),
+        capture_output=True,
+        text=True,
+    )
+    if status_create_pr.stdout:
+        print(status_create_pr.stdout, end="" if status_create_pr.stdout.endswith("\n") else "\n")
+    if status_create_pr.stderr:
+        print(status_create_pr.stderr, end="" if status_create_pr.stderr.endswith("\n") else "\n", file=sys.stderr)
+    if status_create_pr.returncode != 0:
+        raise Exception("PR failed to be created.")
+
+    match = re.search(r"/pull/(\d+)\b", status_create_pr.stdout)
+    cherry_picked_pr_number = int(match.group(1)) if match else get_cherry_picked_pr_number(head_branch, release_branch_name)
+    errors = []
+    for kind, flag, values in (("labels", "--add-label", labels), ("reviewers", "--add-reviewer", reviewers)):
+        if values and subprocess.run(
+            ['gh', 'pr', 'edit', str(cherry_picked_pr_number), '--repo', upstream_repo, flag, ",".join(values)],
+            env=_gh_env(labeler_token),
+        ).returncode != 0:
+            errors.append(kind)
+    if errors:
+        raise Exception(
+            f"Cherry-picked in https://github.com/{upstream_repo}/pull/{cherry_picked_pr_number}, "
+            f"but failed to apply {', '.join(errors)}. Please update the PR manually.\ncc: @bazelbuild/triage"
+        )
+    return cherry_picked_pr_number
 
 def get_labels(pr_number, api_repo_name):
     r = requests.get(f'https://api.github.com/repos/{api_repo_name}/issues/{pr_number}/labels', headers=headers)
@@ -188,7 +236,7 @@ def get_labels(pr_number, api_repo_name):
     return labels_list
 
 def get_pr_title_body(commit_id, api_repo_name):
-    response_commit = requests.get(f"https://api.github.com/repos/{api_repo_name}/commits/{commit_id}")
+    response_commit = requests.get(f"https://api.github.com/repos/{api_repo_name}/commits/{commit_id}", headers=headers)
     original_msg = response_commit.json()["commit"]["message"]
     pr_title = original_msg[:original_msg.index("\n\n")] if "\n\n" in original_msg else original_msg
     commit_str_body = f"Commit https://github.com/{api_repo_name}/commit/{commit_id}"
