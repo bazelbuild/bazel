@@ -196,6 +196,24 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
   public abstract boolean getExcludeStarlarkFlagsFromExecConfig();
 
   @Option(
+      name = "experimental_static_exec_baseline",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.AFFECTS_OUTPUTS},
+      metadataTags = {OptionMetadataTag.EXPERIMENTAL, OptionMetadataTag.NON_CONFIGURABLE},
+      help =
+          """
+          If true, the baseline that exec configurations' output directory names are computed
+          against is the exec transition applied to default options instead of to the top-level
+          options. Then an exec configuration gets the same `-exec-ST-<hash>` output directory
+          regardless of the command line it was reached from, so e.g. `--host_copt` changes don't
+          move tools whose transitions reset it.
+          """)
+  public abstract boolean getStaticExecBaseline();
+
+  public abstract void setStaticExecBaseline(boolean value);
+
+  @Option(
       name = "incompatible_read_aliased_transition_inputs",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,

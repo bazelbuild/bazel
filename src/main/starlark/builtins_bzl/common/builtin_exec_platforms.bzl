@@ -245,6 +245,7 @@ bazel_fragments["CoreOptions"] = fragment(
         "//command_line_option:experimental_exec_config",
         "//command_line_option:experimental_exclude_defines_from_exec_config",
         "//command_line_option:incompatible_exclude_starlark_flags_from_exec_config",
+        "//command_line_option:experimental_static_exec_baseline",
         "//command_line_option:incompatible_read_aliased_transition_inputs",
         "//command_line_option:experimental_propagate_custom_flag",
         "//command_line_option:allow_analysis_failures",

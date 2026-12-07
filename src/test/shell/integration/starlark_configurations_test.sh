@@ -1102,4 +1102,62 @@ EOF
 }
 
 
+function test_static_exec_baseline_keeps_exec_path_across_command_lines() {
+  rm -rf tools/allowlists/function_transition_allowlist
+  mkdir -p tools/allowlists/function_transition_allowlist
+  cat > tools/allowlists/function_transition_allowlist/BUILD <<EOF
+package_group(
+    name = "function_transition_allowlist",
+    packages = [
+        "//...",
+    ],
+)
+EOF
+  local -r pkg="${FUNCNAME[0]}"
+  mkdir -p "${pkg}"
+  cat > "${pkg}/defs.bzl" <<'EOF'
+def _reset_impl(settings, attr):
+    return {"//command_line_option:copt": [], "//command_line_option:host_copt": []}
+
+_reset = transition(
+    implementation = _reset_impl,
+    inputs = [],
+    outputs = ["//command_line_option:copt", "//command_line_option:host_copt"],
+)
+
+def _tool_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".out")
+    ctx.actions.write(out, "tool")
+    return [DefaultInfo(files = depset([out]))]
+
+tool = rule(implementation = _tool_impl, cfg = _reset)
+
+def _app_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".out")
+    ctx.actions.write(out, ctx.file.tool.path)
+    return [DefaultInfo(files = depset([out]))]
+
+app = rule(
+    implementation = _app_impl,
+    attrs = {"tool": attr.label(cfg = "exec", allow_single_file = True)},
+)
+EOF
+  cat > "${pkg}/BUILD" <<EOF
+load(":defs.bzl", "app", "tool")
+tool(name = "tool")
+app(name = "app", tool = ":tool")
+EOF
+
+  bazel aquery "deps(//${pkg}:app)" --experimental_static_exec_baseline \
+    > output1 2> "$TEST_log" || fail "aquery failed"
+  local -r path1=$(grep -o "[^ ]*-out/[^/]*/bin/${pkg}/tool.out" output1 | head -n 1)
+  [[ "${path1}" == *-exec* ]] || fail "expected tool.out in an exec configuration, got '${path1}'"
+
+  # The tool's transition resets --host_copt, so its exec configuration is the same.
+  bazel aquery "deps(//${pkg}:app)" --experimental_static_exec_baseline --host_copt=-O3 \
+    > output2 2> "$TEST_log" || fail "aquery failed"
+  local -r path2=$(grep -o "[^ ]*-out/[^/]*/bin/${pkg}/tool.out" output2 | head -n 1)
+  assert_equals "${path1}" "${path2}"
+}
+
 run_suite "${PRODUCT_NAME} starlark configurations tests"
