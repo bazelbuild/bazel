@@ -255,23 +255,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     if (proxy == null) {
       return false;
     }
-    return contentsDifferFromDigest(
-        getDigest(),
-        proxy,
-        digestCacheKey,
-        path,
-        path.statIfFound(Symlinks.FOLLOW),
-        ignoreCtimeChanges);
-  }
-
-  private static boolean contentsDifferFromDigest(
-      @Nullable byte[] digest,
-      FileContentsProxy proxy,
-      PathFragment digestCacheKey,
-      Path path,
-      @Nullable FileStatus stat,
-      boolean ignoreCtimeChanges)
-      throws IOException {
+    var stat = path.statIfFound(Symlinks.FOLLOW);
     if (stat == null || !stat.isFile()) {
       // The file no longer exists or changed type, so it certainly has changed.
       return true;
@@ -282,6 +266,12 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
       // case, so we check it first.
       return false;
     }
+    return digestDiffers(getDigest(), digestCacheKey, path, stat);
+  }
+
+  private static boolean digestDiffers(
+      @Nullable byte[] digest, PathFragment digestCacheKey, Path path, FileStatus stat)
+      throws IOException {
     if (digest == null) {
       // The contents can't be compared, so cautiously report them as modified.
       return true;
@@ -731,24 +721,33 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
         return false;
       }
       var stat = path.statIfFound(Symlinks.FOLLOW);
-      if (stat != null && stat.isFile() && proxy.isModified(FileContentsProxy.create(stat))) {
+      if (stat == null || !stat.isFile()) {
+        // The file no longer exists or changed type, so it certainly has changed.
+        return true;
+      }
+      var newProxy = FileContentsProxy.create(stat);
+      if (proxy.equals(newProxy)) {
+        // If the proxy is the same, then the file certainly hasn't been modified. This is the
+        // common case, so we check it first.
+        return false;
+      }
+      if (proxy.isModified(newProxy)) {
         // If the non-ctime information in the proxy changed, the file has certainly been modified
         // between the time the digest was computed and now.
         return true;
       }
-      // At this point at most the ctime changed, so some of the file's metadata may have changed
-      // since we computed the digest. Returning true here would allow us to cautiously report
-      // modification even in complex ABA scenarios (file modified, then modified back with its
-      // mtime reset). However, we would also report modification in case a hardlink to the file
-      // was created or removed, such as by the hermetic Linux sandbox or certain optimized copy
-      // actions. As a compromise, we check whether the current state of the file differs from the
-      // previous one, ignoring any inbetween modifications that may have happened.
+      // At this point the ctime changed, so some of the file's metadata has changed since we
+      // computed the digest. Returning true here would allow us to cautiously report modification
+      // even in complex ABA scenarios (file modified, then modified back with its mtime reset).
+      // However, we would also report modification in case a hardlink to the file was created or
+      // removed, such as by the hermetic Linux sandbox or certain optimized copy actions.
+      // As a compromise, we check whether the current state of the file differs from the previous
+      // one, ignoring any inbetween modifications that may have happened.
       //
       // Note that this path is always taken when using the hermetic Linux sandbox, but the
       // associated cost should amortize over the next build as the digest will be cached under the
       // new stat.
-      return FileArtifactValue.contentsDifferFromDigest(
-          digest, proxy, digestCacheKey, path, stat, /* ignoreCtimeChanges= */ false);
+      return digestDiffers(digest, digestCacheKey, path, stat);
     }
 
     @Override

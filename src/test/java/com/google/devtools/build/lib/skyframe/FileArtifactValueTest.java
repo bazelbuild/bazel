@@ -556,7 +556,7 @@ public final class FileArtifactValueTest {
 
     // Use the real file system as the semantics of moves are subtle and not necessarily fully
     // captured by the in-memory file system.
-    var realFs = new DigestCountingUnixFileSystem();
+    var realFs = new UnixFileSystem(DigestHashFunction.SHA256, /* hashAttributeName= */ "");
     var tempDirJvm = Files.createTempDirectory(null);
     tempDirJvm.toFile().deleteOnExit();
 
@@ -636,7 +636,7 @@ public final class FileArtifactValueTest {
   public void contentsDifferFromDigest_remoteFile() throws Exception {
     assume().that(OS.getCurrent()).isNotEqualTo(OS.WINDOWS);
 
-    var realFs = new DigestCountingUnixFileSystem();
+    var realFs = new UnixFileSystem(DigestHashFunction.SHA256, /* hashAttributeName= */ "");
     var tempDirJvm = Files.createTempDirectory(null);
     tempDirJvm.toFile().deleteOnExit();
 
