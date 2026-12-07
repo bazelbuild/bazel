@@ -235,6 +235,30 @@ public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
   }
 
   /**
+   * Infers the return type of an index expression in which this type is the object and a given type
+   * is the key; or null if this type cannot be indexed.
+   *
+   * @throws IndexException if values of this type can be indexed, but not with the given index
+   *     type.
+   */
+  @Nullable
+  public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) throws IndexException {
+    return null;
+  }
+
+  /**
+   * Infers the return type of an index expression in which this type is the object and a given
+   * integer value is the key; or null if this type cannot be indexed.
+   *
+   * @throws IndexException if values of this type can be indexed, but not with the given index
+   *     value.
+   */
+  @Nullable
+  public StarlarkType inferIndex(int key, TypeContext context) throws IndexException {
+    return inferIndex(Types.INT, context);
+  }
+
+  /**
    * Returns true iff the values of the two arbitrary (possibly union) types can be ordering
    * compared.
    */
@@ -272,5 +296,33 @@ public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
   @Override
   public boolean isOrEvaluatesToStarlarkType() {
     return true;
+  }
+
+  /**
+   * An exception indicating that a type does not support indexing with a given index type.
+   *
+   * <p>Should be transformed into a {@link SyntaxError} before reporting to the user.
+   */
+  public static sealed class IndexException extends Exception
+      permits IndexException.ForSequenceOrString {
+    private final StarlarkType supportedKeyType;
+
+    public IndexException(StarlarkType supportedKeyType) {
+      this.supportedKeyType = supportedKeyType;
+    }
+
+    public StarlarkType getSupportedKeyType() {
+      return supportedKeyType;
+    }
+
+    /**
+     * A variant of {@link IndexException} for sequence-like or string-like types which admit only
+     * integer keys for indexing.
+     */
+    public static final class ForSequenceOrString extends IndexException {
+      public ForSequenceOrString() {
+        super(Types.INT);
+      }
+    }
   }
 }

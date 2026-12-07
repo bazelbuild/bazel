@@ -42,6 +42,10 @@ public interface StarlarkIndexable extends StarlarkMembershipTestable {
    */
   // TODO(brandjon): Consider replacing this subinterface by changing StarlarkIndexable's methods'
   // signatures to take StarlarkThread in place of StarlarkSemantics.
+  //
+  // Note: StarlarkIndexable.Threaded does *not* extend StarlarkMembershipTestable because
+  // StarlarkMembershipTestable#containsKey doesn't take a StarlarkThread parameter. (This wart
+  // could be fixed by the above TODO.)
   interface Threaded {
     /** {@see StarlarkIndexable.getIndex} */
     Object getIndex(StarlarkThread starlarkThread, StarlarkSemantics semantics, Object key)

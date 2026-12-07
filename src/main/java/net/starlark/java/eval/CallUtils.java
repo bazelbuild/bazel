@@ -31,6 +31,7 @@ import net.starlark.java.annot.StarlarkAnnotations;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.annot.StarlarkMethod;
 import net.starlark.java.syntax.StarlarkType;
+import net.starlark.java.syntax.TokenKind;
 import net.starlark.java.syntax.TypeConstructor;
 import net.starlark.java.syntax.TypeContext;
 import net.starlark.java.syntax.Types;
@@ -193,6 +194,31 @@ public final class CallUtils {
     @Override
     public String typeRepr() {
       return typeRepr;
+    }
+
+    @Override
+    @Nullable
+    public StarlarkType inferBinaryOperator(
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
+      if ((operator == TokenKind.IN || operator == TokenKind.NOT_IN)
+          && !thisLeft
+          && (StarlarkMembershipTestable.class.isAssignableFrom(clazz)
+              || StarlarkIndexable.Threaded.class.isAssignableFrom(clazz))) {
+        // TODO: #32443 - Validate `that` type.
+        return Types.BOOL;
+      }
+      return null;
+    }
+
+    @Override
+    @Nullable
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) {
+      if (StarlarkIndexable.class.isAssignableFrom(clazz)
+          || StarlarkIndexable.Threaded.class.isAssignableFrom(clazz)) {
+        // TODO: #32443 - Validate keyType.
+        return Types.ANY;
+      }
+      return null;
     }
   }
 
