@@ -38,7 +38,6 @@ expected_modules=(
   abseil-py
   apple_support
   bazel_features
-  bazel_lib
   bazel_skylib
   bazel_worker_api
   bazel_worker_java
@@ -63,7 +62,6 @@ expected_modules=(
   rules_proto
   rules_python
   rules_robolectric
-  rules_rust
   rules_shell
   stardoc
   zlib
