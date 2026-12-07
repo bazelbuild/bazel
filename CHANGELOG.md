@@ -1,3 +1,75 @@
+## Release 11.0.0-pre.20261124.2 (2026-12-07)
+
+```
+Baseline: e9ea3d5611b6897cde782ff5150a01d209e1a463
+
+Cherry picks:
+
+   + d32fc0e25b7c7e9287245a4c976df1a34361942f:
+     Automated jj rollback of commit
+     fcb52a50fdc1340b756dd9f07a1f947cdd2a1076
+```
+
+Incompatible changes:
+
+  - Args.add(), add_all(), and add_joined() now automatically convert
+    Target values into the string representations of their label.
+  - `--run_under=` now resets Bazel to its default behavior when no
+    `--run_under` has been given
+  - Enforce `--allowed_local_actions_regex` across sandboxed, worker,
+    and dynamic execution
+
+New features:
+
+  - The new `File.rlocation_path` field returns the path of a file
+    accepted by the `Rlocation` function of runfiles libraries.
+  - `--test_output=streamed` now streams the output of remotely
+    executed tests while they run, on remote executors that advertise
+    live output streams in `ExecuteOperationMetadata`.
+
+Important changes:
+
+  - With `--watchfs`, Bazel no longer keeps using the old spelling of
+    a directory on a case-insensitive file system after a rename that
+    only changed its case.
+  - `--http_max_parallel_downloads` now applies per host. Bazel
+    registry files are fetched with a separate per-host limit of at
+    least 32 parallel downloads.
+  - On Windows, when `BAZEL_SH` is unset, the client no longer picks
+    the WSL `bash.exe` from `%WINDIR%` or
+    `%LOCALAPPDATA%\Microsoft\WindowsApps`, and falls back to Git for
+    Windows (machine or per-user install) when no other Bash is found.
+  - Updated the embedded JDK to 27.0.1.1 to address CVE-2026-114938
+    (see
+    https://openjdk.org/groups/vulnerability/advisories/2026-11-17).
+  - Fixed the handling of non-ASCII characters in invocation
+    policies, regex options, globs, path options and file system
+    error messages.
+  - Fixed the handling of non-ASCII characters in remote execution
+    and caching, credential helpers and the remote downloader.
+
+This release contains contributions from many people at Google, as well as Alex Scott, David Sanderson, David Zbarsky, Fabian Meumertzheim, Fabian Meumertzheim, Faris Basha TM, Martin Kuntz Jacobsen, Philipp Stephani, UebelAndre.
+
+## Release 11.0.0-pre.20261117.1 (2026-11-30)
+
+```
+Baseline: 19a00038636e68d1cf7e5da0d09fd8a3f2bbdc35
+```
+
+Important changes:
+
+  - Document that target names allow spaces, backticks, and non-ASCII
+    characters.
+  - Workspace-independent commands such as `version` work outside a
+    workspace with `--downloader_config` set.
+  - Buffered stdout/stderr is now reported to the Build Event
+    Protocol at least once per second, so BES frontends show
+    up-to-date console output while long-running actions execute.
+  - Add the `--redact_client_env` startup flag to redact additional
+    client environment variables from the server log.
+
+This release contains contributions from many people at Google, as well as Armando Montanez, Chuck Grindel, David Zbarsky, Dmitry Spikhalsky, Fabian Meumertzheim, Fabian Meumertzheim, Tamir Duberstein.
+
 ## Release 11.0.0-pre.20261114.1 (2026-11-19)
 
 ```
