@@ -2752,4 +2752,14 @@ public final class TypeCheckerTest {
         baz(z)
         """);
   }
+
+  @Test
+  public void bareReturn_violatingNonNoneReturnType() throws Exception {
+    assertInvalid(
+        ":2:5: f() declares return type 'int' but may return 'None'",
+        """
+        def f() -> int:
+            return
+        """);
+  }
 }
