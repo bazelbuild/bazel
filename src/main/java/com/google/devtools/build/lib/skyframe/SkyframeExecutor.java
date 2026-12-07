@@ -680,8 +680,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     return delegate != null && delegate.toValue() == value;
   }
 
-  @VisibleForTesting
-  public boolean isRemoteAnalysisCachingEnabled() {
+  private boolean isRemoteAnalysisCachingEnabled() {
     return skycacheCoordinator.mode().isRetrievalEnabled();
   }
 
@@ -1086,9 +1085,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
   /** Inform this SkyframeExecutor that a new command is starting. */
   public void noteCommandStart() {
-    // Prevent stale Skycache configuration from persisting between builds.
-    skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
-    skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
     if (workspaceInfoFromDiffReceiver != null) {
       workspaceInfoFromDiffReceiver.noteCommandStart();
     }
@@ -1232,6 +1228,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // Prevent stale Skycache configuration from persisting between cleans.
     remoteAnalysisCachingState = RemoteAnalysisCachingServerState.initializeEmpty();
     skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
+    skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
     remoteAnalysisCachingHasEverBeenEnabled = false;
     // cleanupInterningPools must be called before init(), since init() initializes a new graph,
     // losing all references to the SkyKeyInterners that must be cleaned up.
@@ -1254,6 +1251,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       // So that the supplier object can be GC-ed.
       mergedSkyframeAnalysisExecutionSupplier = null;
       clearPlatformMappingCache();
+      // Release per-command Skycache state (including FingerprintValueCache) so it is not retained
+      // between builds on idle servers.
+      skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
+      skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
     }
   }
 

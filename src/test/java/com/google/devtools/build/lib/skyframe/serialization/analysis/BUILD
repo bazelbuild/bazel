@@ -61,13 +61,17 @@ java_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skyvalue_retriever",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:event_listener",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_coordinator",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_reader_deps_provider",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_miss_reason_java_proto",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:eventbus",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -111,6 +115,8 @@ java_library(
         ":recording_event_listener",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_coordinator",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_reader_deps_provider",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_writer_deps_provider",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//third_party/java/error_prone:annotations",
