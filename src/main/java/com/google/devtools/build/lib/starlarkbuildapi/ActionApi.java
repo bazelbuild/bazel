@@ -50,11 +50,8 @@ public interface ActionApi extends StarlarkValue {
       doc =
           "The progress message of this action with the placeholders <code>%{label}</code>,"
               + " <code>%{input}</code> and <code>%{output}</code> expanded. Labels of targets"
-              + " outside the main repository use canonical repository names. <code>None</code> if"
-              + " the action doesn't report progress.",
-      structField = true,
-      allowReturnNones = true)
-  @Nullable
+              + " outside the main repository use canonical repository names.",
+      structField = true)
   String getStarlarkProgressMessage();
 
   @StarlarkMethod(
