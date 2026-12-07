@@ -975,10 +975,10 @@ public final class TypeChecker extends NodeVisitor {
     }
     if (comp.isDict()) {
       DictExpression.Entry bodyEntry = (DictExpression.Entry) comp.getBody();
-      return Types.dict(infer(bodyEntry.getKey()), infer(bodyEntry.getValue()));
+      return Types.dictRvalue(infer(bodyEntry.getKey()), infer(bodyEntry.getValue()));
     } else {
       Expression bodyElement = (Expression) comp.getBody();
-      return Types.list(infer(bodyElement));
+      return Types.listRvalue(infer(bodyElement));
     }
   }
 
