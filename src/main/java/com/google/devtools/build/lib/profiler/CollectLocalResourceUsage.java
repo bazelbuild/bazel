@@ -22,12 +22,12 @@ import static com.google.devtools.build.lib.util.ResourceUsage.PressureStallIndi
 import static java.util.stream.Collectors.groupingBy;
 
 import com.google.common.base.Preconditions;
-import com.google.common.base.Stopwatch;
 import com.google.common.collect.HashMultiset;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Multiset;
 import com.google.devtools.build.lib.actions.ResourceEstimator;
 import com.google.devtools.build.lib.bugreport.BugReporter;
+import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.profiler.Profiler.CounterSeriesCollector;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.unix.ProcMeminfoParser;
@@ -50,7 +50,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 
@@ -78,7 +77,8 @@ public class CollectLocalResourceUsage implements LocalResourceCollector {
   @Nullable
   private Map<CounterSeriesTask, TimeSeries> timeSeries;
 
-  private Stopwatch stopwatch;
+  private Clock clock;
+  private long startTimeNanos;
 
   private final WorkerProcessMetricsCollector workerProcessMetricsCollector;
 
@@ -118,7 +118,9 @@ public class CollectLocalResourceUsage implements LocalResourceCollector {
   }
 
   @Override
-  public void start() {
+  public void start(Clock clock) {
+    this.clock = clock;
+    this.startTimeNanos = clock.nanoTime();
     collector.setDaemon(true);
     collector.start();
   }
@@ -180,9 +182,7 @@ public class CollectLocalResourceUsage implements LocalResourceCollector {
         timeSeries = new LinkedHashMap<>();
       }
 
-      stopwatch = Stopwatch.createStarted();
-      Duration startTime = stopwatch.elapsed();
-      Duration previousElapsed = stopwatch.elapsed();
+      Duration previousElapsed = Duration.ZERO;
       profilingStarted = true;
       while (!stopLocalUsageCollection) {
         try {
@@ -190,15 +190,18 @@ public class CollectLocalResourceUsage implements LocalResourceCollector {
         } catch (InterruptedException e) {
           return;
         }
-        Duration nextElapsed = stopwatch.elapsed();
+        Duration nextElapsed = elapsed();
         double deltaNanos = nextElapsed.minus(previousElapsed).toNanos();
+        if (deltaNanos <= 0) {
+          continue;
+        }
         Duration finalPreviousElapsed = previousElapsed;
         synchronized (CollectLocalResourceUsage.this) {
           for (var collector : collectors) {
             collector.collect(
                 deltaNanos,
                 (type, value) ->
-                    addRange(type, startTime, finalPreviousElapsed, nextElapsed, value));
+                    addRange(type, finalPreviousElapsed, nextElapsed, value));
           }
         }
         previousElapsed = nextElapsed;
@@ -222,14 +225,16 @@ public class CollectLocalResourceUsage implements LocalResourceCollector {
     }
   }
 
+  private Duration elapsed() {
+    return Duration.ofNanos(clock.nanoTime() - startTimeNanos);
+  }
+
   synchronized void logCollectedData() {
     if (!profilingStarted) {
       return;
     }
     Preconditions.checkArgument(stopLocalUsageCollection);
-    long endTimeNanos = System.nanoTime();
-    long elapsedNanos = stopwatch.elapsed(TimeUnit.NANOSECONDS);
-    long startTimeNanos = endTimeNanos - elapsedNanos;
+    long elapsedNanos = elapsed().toNanos();
     Duration profileStart = Duration.ofNanos(startTimeNanos);
     int len = (int) (elapsedNanos / BUCKET_DURATION.toNanos()) + 1;
     Profiler profiler = Profiler.instance();
@@ -251,17 +256,14 @@ public class CollectLocalResourceUsage implements LocalResourceCollector {
   }
 
   private void addRange(
-      CounterSeriesTask type,
-      Duration startTime,
-      Duration previousElapsed,
-      Duration nextElapsed,
-      double value) {
+      CounterSeriesTask type, Duration previousElapsed, Duration nextElapsed, double value) {
     synchronized (this) {
       if (timeSeries == null) {
         return;
       }
       var series =
-          timeSeries.computeIfAbsent(type, unused -> new TimeSeries(startTime, BUCKET_DURATION));
+          timeSeries.computeIfAbsent(
+              type, unused -> new TimeSeries(Duration.ZERO, BUCKET_DURATION));
       series.addRange(previousElapsed, nextElapsed, value);
     }
   }

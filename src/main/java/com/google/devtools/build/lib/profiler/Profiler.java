@@ -521,7 +521,7 @@ public final class Profiler {
 
     this.localResourceCollector = localResourceCollector;
     // Start collecting Bazel and system-wide CPU metric collection.
-    this.localResourceCollector.start();
+    this.localResourceCollector.start(clock);
   }
 
   /**
