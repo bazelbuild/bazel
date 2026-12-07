@@ -17,7 +17,6 @@ import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.skyframe.serialization.FutureHelpers.waitForDeserializationFuture;
-import static com.google.devtools.build.lib.unsafe.UnsafeProvider.unsafe;
 
 import com.github.luben.zstd.RecyclingBufferPool;
 import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
@@ -37,7 +36,6 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissR
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult.QueryDepCallback;
-
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import java.io.ByteArrayInputStream;
@@ -213,31 +211,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
         lookupCollector,
         lookups -> new SkyframeLookupContinuation(lookups, futureResult),
         directExecutor());
-  }
-
-  // TODO: b/386384684 - remove Unsafe usage
-  @Override
-  @SuppressWarnings("SunApi") // TODO: b/331765692 - delete this
-  public void deserialize(CodedInputStream codedIn, Object parent, long offset)
-      throws IOException, SerializationException {
-    Object result = processTagAndDeserialize(codedIn);
-    if (result == null) {
-      return;
-    }
-
-    if (!(result instanceof ListenableFuture)) {
-      unsafe().putObject(parent, offset, result);
-      return;
-    }
-
-    addReadStatusFuture(
-        Futures.transform(
-            (ListenableFuture<?>) result,
-            value -> {
-              unsafe().putObject(parent, offset, value);
-              return null;
-            },
-            directExecutor()));
   }
 
   @Override

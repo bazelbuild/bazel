@@ -70,18 +70,6 @@ public interface AsyncDeserializationContext extends LeafDeserializationContext 
       throws IOException, SerializationException;
 
   /**
-   * Parses the next object from {@code codedIn} and writes it into {@code obj} at {@code offset}.
-   *
-   * <p>This is an overload of {@link #deserialize(CodedInputStream, Object, FieldSetter)} that uses
-   * an offset instead and avoids forcing the caller to perform a per-component allocation when
-   * deserializing an array. It has similar behavior. The result can be written asynchronously or
-   * not at all if its value was null.
-   */
-  @Deprecated // TODO: b/331765692 - delete this method
-  void deserialize(CodedInputStream codedIn, Object obj, long offset)
-      throws IOException, SerializationException;
-
-  /**
    * Parses the next object from {@code codedIn} and writes it into {@code arr} at {@code index}.
    *
    * <p>Deserialization may complete asynchronously, for example, when the input requires a Skyframe
