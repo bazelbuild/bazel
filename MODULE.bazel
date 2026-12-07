@@ -28,7 +28,7 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", repo_name = "com_google_protobuf")
 bazel_dep(name = "re2", version = "2025-11-05.bcr.1")
 bazel_dep(name = "rules_go", version = "0.62.0")
-bazel_dep(name = "rules_graalvm")
+bazel_dep(name = "rules_graalvm", version = "0.12.0")
 bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_jvm_external")
 bazel_dep(name = "rules_license", version = "1.0.0")
@@ -207,20 +207,6 @@ single_version_override(
         "//third_party:rules_rs_0.2.4_windows_msvc.patch",
     ],
     version = "0.2.4",
-)
-
-# TODO(pcloudy): Remove once the next version of rules_graalvm is available.
-single_version_override(
-    module_name = "rules_graalvm",
-    patch_strip = 1,
-    patches = [
-        "//third_party:rules_graalvm_fix.patch",
-        "//third_party:rules_graalvm_unicode.patch",
-        "//third_party:rules_graalvm_load_fix.patch",
-        "//third_party:rules_graalvm_bazel9_fixes.patch",
-        "//third_party:rules_graalvm_graalvm25.patch",
-    ],
-    version = "0.11.1",
 )
 
 single_version_override(
