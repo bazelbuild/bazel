@@ -116,7 +116,8 @@ class DumpContext {
  public:
   DumpContext(unique_ptr<uint8_t[]> data, const size_t size,
               const blaze_util::Path& path, std::mutex* dir_cache_lock,
-              std::set<blaze_util::Path>* dir_cache, std::mutex* error_lock_,
+              std::set<blaze_util::Path>* dir_cache,
+              std::mutex* error_lock,  // NOLINT(build/c++11)
               string* error_msg);
   void Run();
 
@@ -127,11 +128,11 @@ class DumpContext {
   const size_t size_;
   const blaze_util::Path path_;
 
-  std::mutex* dir_cache_lock_;
-  std::set<blaze_util::Path>* dir_cache_;
+  std::mutex* const dir_cache_lock_;  // NOLINT(build/c++11)
+  std::set<blaze_util::Path>* const dir_cache_;
 
-  std::mutex* error_lock_;
-  string* error_msg_;
+  std::mutex* const error_lock_;  // NOLINT(build/c++11)
+  string* const error_msg_;
 };
 
 VOID CALLBACK WorkCallback(_Inout_ PTP_CALLBACK_INSTANCE Instance,
@@ -228,12 +229,14 @@ DumpContext::DumpContext(unique_ptr<uint8_t[]> data, const size_t size,
                          const blaze_util::Path& path,
                          std::mutex* dir_cache_lock,
                          std::set<blaze_util::Path>* dir_cache,
-                         std::mutex* error_lock_, string* error_msg)
+                         std::mutex* error_lock,  // NOLINT(build/c++11)
+                         string* error_msg)
     : data_(std::move(data)),
       size_(size),
       path_(path),
       dir_cache_lock_(dir_cache_lock),
       dir_cache_(dir_cache),
+      error_lock_(error_lock),
       error_msg_(error_msg) {}
 
 void DumpContext::Run() {
