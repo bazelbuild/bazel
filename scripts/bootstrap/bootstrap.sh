@@ -31,6 +31,35 @@ fi
 
 : ${JAVA_VERSION:="25"}
 
+_BOOTSTRAP_CARGO="${CARGO:-}"
+if [ -n "${_BOOTSTRAP_CARGO}" ]; then
+  _BOOTSTRAP_CARGO="$(command -v "${_BOOTSTRAP_CARGO}" || printf '%s' "${_BOOTSTRAP_CARGO}")"
+fi
+if [ -z "${_BOOTSTRAP_CARGO}" ] && [ -n "${RUSTC:-}" ]; then
+  _rustc_dir="$(dirname "${RUSTC}")"
+  for _cand in "${_rustc_dir}/cargo" "${_rustc_dir}/cargo.exe"; do
+    if [ -x "${_cand}" ]; then
+      _BOOTSTRAP_CARGO="${_cand}"
+      break
+    fi
+  done
+fi
+if [ -z "${_BOOTSTRAP_CARGO}" ]; then
+  _BOOTSTRAP_CARGO="$(command -v cargo || true)"
+fi
+
+_BOOTSTRAP_CARGO_ARGS=()
+case "$(uname -s | tr '[:upper:]' '[:lower:]')" in
+  msys*|mingw*|cygwin*)
+    if [ -n "${_BOOTSTRAP_CARGO}" ]; then
+      _BOOTSTRAP_CARGO="$(cygpath -m "${_BOOTSTRAP_CARGO}")"
+    fi
+    ;;
+esac
+if [ -n "${_BOOTSTRAP_CARGO}" ]; then
+  _BOOTSTRAP_CARGO_ARGS=("--repo_env=RULES_RS_HOST_CARGO=${_BOOTSTRAP_CARGO}")
+fi
+
 # TODO: remove `--repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0` once all dependencies are
 #  mirrored. See https://github.com/bazelbuild/bazel/pull/19549 for more context.
 _BAZEL_ARGS="--spawn_strategy=standalone \
@@ -69,7 +98,8 @@ if [ -z "${BAZEL-}" ]; then
     local command=$1
     shift
     run_bazel_jar $command \
-        ${_BAZEL_ARGS} --verbose_failures \
+        ${_BAZEL_ARGS} ${_BOOTSTRAP_CARGO_ARGS[@]+"${_BOOTSTRAP_CARGO_ARGS[@]}"} \
+        --verbose_failures \
         --javacopt="-g" "${@}"
   }
 else
@@ -77,7 +107,8 @@ else
     local command=$1
     shift
     ${BAZEL} --bazelrc=${BAZELRC} ${BAZEL_DIR_STARTUP_OPTIONS} $command \
-        ${_BAZEL_ARGS} --verbose_failures \
+        ${_BAZEL_ARGS} ${_BOOTSTRAP_CARGO_ARGS[@]+"${_BOOTSTRAP_CARGO_ARGS[@]}"} \
+        --verbose_failures \
         --javacopt="-g" "${@}"
   }
 fi

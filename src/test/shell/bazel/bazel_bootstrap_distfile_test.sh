@@ -180,6 +180,7 @@ EOF
       --deleted_packages=third_party/remoteapis \
       --define=grpc_no_ares=true \
       --repo_env=APPLE_SUPPORT_LAYERING_CHECK_BETA=0 \
+      --repo_env=RULES_RS_HOST_CARGO="${CARGO}" \
       --override_repository=$(cat derived/maven/MAVEN_CANONICAL_REPO_NAME)=derived/maven \
       --java_language_version=${JAVA_VERSION} --tool_java_language_version=${JAVA_VERSION} \
       --java_runtime_version=local_jdk --tool_java_runtime_version=local_jdk \

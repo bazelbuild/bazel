@@ -1,3 +1,72 @@
+diff --git a/rs/extensions.bzl b/rs/extensions.bzl
+--- a/rs/extensions.bzl
++++ b/rs/extensions.bzl
+@@ -671,8 +671,23 @@
+     if allow_git_override != None and allow_git_override not in ("true", "false"):
+         fail("%s must be \"true\" or \"false\", got \"%s\"" % (_ALLOW_GIT_ENV, allow_git_override))
+ 
+-    # TODO(zbarsky): Kick off `cargo` fetch early to mitigate https://github.com/bazelbuild/bazel/issues/26995
+-    cargo_path = mctx.path(RS_HOST_CARGO_LABEL)
++    host_cargo_override = mctx.getenv("RULES_RS_HOST_CARGO")
++    if host_cargo_override:
++        if "/" not in host_cargo_override and "\\" not in host_cargo_override:
++            cargo_path = mctx.which(host_cargo_override)
++            if not cargo_path:
++                fail("RULES_RS_HOST_CARGO=%r was not found on PATH." % host_cargo_override)
++        else:
++            cargo_path = mctx.path(host_cargo_override)
++            if not cargo_path.exists:
++                fail("RULES_RS_HOST_CARGO=%r does not exist." % host_cargo_override)
++    elif RS_HOST_CARGO_LABEL:
++        # TODO(zbarsky): Kick off `cargo` fetch early to mitigate https://github.com/bazelbuild/bazel/issues/26995
++        cargo_path = mctx.path(RS_HOST_CARGO_LABEL)
++    else:
++        cargo_path = mctx.which("cargo")
++        if not cargo_path:
++            fail("Could not find host `cargo`; install Cargo or set RULES_RS_HOST_CARGO.")
+ 
+     existing_facts = getattr(mctx, "facts", {}) or {}
+     downloader_state = new_downloader_state()
+diff --git a/rs/private/host_cargo_repository.bzl b/rs/private/host_cargo_repository.bzl
+--- a/rs/private/host_cargo_repository.bzl
++++ b/rs/private/host_cargo_repository.bzl
+@@ -1,12 +1,15 @@
+ """Expose the selected host Cargo label."""
+ 
+ def _host_cargo_repository_impl(rctx):
+-    rctx.file("defs.bzl", 'RS_HOST_CARGO_LABEL = Label("%s")' % rctx.attr.cargo)
++    if rctx.attr.cargo:
++        rctx.file("defs.bzl", 'RS_HOST_CARGO_LABEL = Label("%s")' % rctx.attr.cargo)
++    else:
++        rctx.file("defs.bzl", "RS_HOST_CARGO_LABEL = None")
+     rctx.file("BUILD.bazel", 'exports_files(["defs.bzl"])')
+ 
+     return rctx.repo_metadata(reproducible = True)
+ 
+ host_cargo_repository = repository_rule(
+     implementation = _host_cargo_repository_impl,
+-    attrs = {"cargo": attr.label(allow_single_file = True, mandatory = True)},
++    attrs = {"cargo": attr.label(allow_single_file = True)},
+ )
+diff --git a/rs/private/registry_config_repository.bzl b/rs/private/registry_config_repository.bzl
+--- a/rs/private/registry_config_repository.bzl
++++ b/rs/private/registry_config_repository.bzl
+@@ -1,7 +1,14 @@
+ load(":cargo_credentials.bzl", "repository_registry_auth_headers")
+-load(":registry_utils.bzl", "registry_download_template")
++load(":registry_utils.bzl", "CRATES_IO_REGISTRY", "registry_download_template")
++
++_CRATES_IO_DL = "https://static.crates.io/crates/{crate}/{version}/download"
+ 
+ def _registry_config_repository_impl(rctx):
++    if rctx.attr.source == CRATES_IO_REGISTRY:
++        rctx.file("dl", _CRATES_IO_DL)
++        rctx.file("BUILD.bazel", "exports_files(['dl'])")
++        return rctx.repo_metadata(reproducible = True)
++
+     rctx.download(
+         rctx.attr.source.removeprefix("sparse+") + "config.json",
+         "config.json",
 diff --git a/rs/private/toolchains_repository.bzl b/rs/private/toolchains_repository.bzl
 --- a/rs/private/toolchains_repository.bzl
 +++ b/rs/private/toolchains_repository.bzl
@@ -22,7 +91,7 @@ diff --git a/rs/private/toolchains_repository.bzl b/rs/private/toolchains_reposi
 diff --git a/rs/toolchains/module_extension.bzl b/rs/toolchains/module_extension.bzl
 --- a/rs/toolchains/module_extension.bzl
 +++ b/rs/toolchains/module_extension.bzl
-@@ -484,35 +484,36 @@
+@@ -484,30 +484,30 @@
                  urls = urls,
              )
  
@@ -64,19 +133,9 @@ diff --git a/rs/toolchains/module_extension.bzl b/rs/toolchains/module_extension
 -    else:
 +    elif version_tags and version_tags[0].version in host_repos:
          host_cargo = "@%s//:bin/cargo%s" % (host_repos[version_tags[0].version].cargo, host_exe_suffix)
--    host_cargo_repository(
--        name = "host_cargo",
--        cargo = host_cargo,
--    )
-+    if host_cargo:
-+        host_cargo_repository(
-+            name = "host_cargo",
-+            cargo = host_cargo,
-+        )
- 
-     toolchain_labels_repository(name = "rust_toolchain_labels")
- 
-@@ -522,9 +523,10 @@
+     host_cargo_repository(
+         name = "host_cargo",
+@@ -522,9 +522,10 @@
      direct_deps = ["host_cargo", "rust_toolchain_labels"] if root_module_name == "rules_rs" else []
      direct_dev_deps = []
      for tag in version_tags:

@@ -187,8 +187,11 @@ single_version_override(
     module_name = "rules_rs",
     patch_strip = 1,
     patches = [
-        # TODO: Remove once upstream rules_rs defers host cargo errors on
-        # non-Tier-1 host architectures during module extension evaluation.
+        # Defer host cargo errors on non-Tier-1 host architectures, allow
+        # overriding host Cargo via RULES_RS_HOST_CARGO, and short-circuit
+        # crates.io registry config fetches for offline bootstrap.
+        # TODO: Remove once upstream rules_rs supports offline host cargo and
+        # crates.io metadata resolution.
         "//third_party:rules_rs_0.2.4_host_cargo.patch",
         # Use bundled rust-lld on Windows MSVC so rustc does not pass link.exe
         # flags to clang-cl.
