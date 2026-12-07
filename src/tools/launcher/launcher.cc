@@ -32,6 +32,7 @@
 #include "src/main/cpp/util/path_platform.h"
 #include "src/main/cpp/util/strings.h"
 #include "src/main/native/windows/process.h"
+#include "src/main/native/windows/util.h"
 #include "src/tools/launcher/util/data_parser.h"
 #include "src/tools/launcher/util/launcher_util.h"
 
@@ -272,13 +273,41 @@ ExitCode BinaryLauncherBase::LaunchProcess(const wstring& executable,
     SetEnv(L"RUNFILES_MANIFEST_ONLY", L"1");
     SetEnv(L"RUNFILES_MANIFEST_FILE", manifest_file);
   }
+
+  wstring launch_exe = executable;
+  if (launch_exe.size() >= 2 && launch_exe.front() == L'"' &&
+      launch_exe.back() == L'"') {
+    launch_exe = launch_exe.substr(1, launch_exe.size() - 2);
+  }
+  wstring cmdline_exe = launch_exe;
+  if (launch_exe.find_first_of(L"/\\") != wstring::npos) {
+    wstring normalized;
+    string unused_error;
+    if (blaze_util::AsWindowsPath(launch_exe, &normalized, &unused_error)) {
+      launch_exe = blaze_util::RemoveUncPrefixMaybe(normalized.c_str());
+    }
+  }
+
+  wstring quoted_exe;
+  wstring extended_exe;
+  if (bazel::windows::AsExecutablePathForCreateProcess(
+          launch_exe, &quoted_exe, &extended_exe)
+          .empty() &&
+      quoted_exe.size() >= 2 && quoted_exe.front() == L'"' &&
+      quoted_exe.back() == L'"') {
+    cmdline_exe = quoted_exe.substr(1, quoted_exe.size() - 2);
+  } else {
+    extended_exe.clear();
+  }
+
   CmdLine cmdline;
-  CreateCommandLine(&cmdline, executable, escaped_arguments);
+  CreateCommandLine(&cmdline, cmdline_exe, escaped_arguments);
   PROCESS_INFORMATION processInfo = {0};
   STARTUPINFOW startupInfo = {0};
   startupInfo.cb = sizeof(startupInfo);
   BOOL ok = CreateProcessW(
-      /* lpApplicationName */ nullptr,
+      /* lpApplicationName */ extended_exe.empty() ? nullptr
+                                                   : extended_exe.c_str(),
       /* lpCommandLine */ cmdline.cmdline,
       /* lpProcessAttributes */ nullptr,
       /* lpThreadAttributes */ nullptr,
