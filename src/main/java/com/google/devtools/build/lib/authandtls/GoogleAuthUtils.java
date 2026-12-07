@@ -32,6 +32,7 @@ import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import io.grpc.CallCredentials;
 import io.grpc.ClientInterceptor;
+import io.grpc.DecompressorRegistry;
 import io.grpc.ManagedChannel;
 import io.grpc.auth.MoreCallCredentials;
 import io.grpc.netty.GrpcSslContexts;
@@ -66,6 +67,9 @@ import jdk.net.ExtendedSocketOptions;
 /** Utility methods for using {@link AuthAndTLSOptions} with Google Cloud. */
 public final class GoogleAuthUtils {
 
+  private static final DecompressorRegistry DECOMPRESSOR_REGISTRY =
+      DecompressorRegistry.getDefaultInstance().with(ZstdGrpcCodec.INSTANCE, /* advertised= */ true);
+
   /**
    * Create a new gRPC {@link ManagedChannel}.
    *
@@ -99,6 +103,10 @@ public final class GoogleAuthUtils {
               // breaks legitimately large messages such as the ActionResult of an action with
               // many output files (https://github.com/bazelbuild/bazel/issues/29821).
               .maxInboundMessageSize(Integer.MAX_VALUE)
+              // Advertise support for zstd-compressed responses in addition to gRPC's default of
+              // gzip. Servers can use this to compress large payloads that the remote execution
+              // API can't mark as compressed, such as outputs inlined into an ActionResult.
+              .decompressorRegistry(DECOMPRESSOR_REGISTRY)
               .negotiationType(
                   isTlsEnabled(target) ? NegotiationType.TLS : NegotiationType.PLAINTEXT);
       if (options.getGrpcKeepaliveTime() != null && !options.getGrpcKeepaliveTime().isZero()) {

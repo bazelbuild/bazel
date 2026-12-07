@@ -15,6 +15,7 @@ java_library(
     name = "zstd",
     srcs = glob(["*.java"]),
     deps = [
+        "//third_party/java/grpc:core",
         "//third_party/java/guava:base",
         "//third_party/java/zstd_jni",
     ],
