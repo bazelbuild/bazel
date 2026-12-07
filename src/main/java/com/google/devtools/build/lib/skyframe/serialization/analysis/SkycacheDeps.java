@@ -103,6 +103,7 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       String serializedFrontierProfile,
       boolean skycacheAnalysisOnly,
       boolean emitUploadedEvents,
+      int maxSerializationCacheSize,
       Fingerprinter fingerprinterForAnalysisCaching,
       InMemoryGraph graph,
       EventBus eventBus,
@@ -129,7 +130,8 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
                     new FingerprintValueService(
                         commandExecutor,
                         store,
-                        new FingerprintValueCache(FingerprintValueCache.SyncMode.NOT_LINKED),
+                        new FingerprintValueCache(
+                            FingerprintValueCache.SyncMode.NOT_LINKED, maxSerializationCacheSize),
                         fingerprinterForAnalysisCaching),
                 directExecutor());
     this.fingerprintValueService =

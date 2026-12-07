@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeseriali
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses.SettableWriteStatus;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.ExecutionException;
 import javax.annotation.Nullable;
@@ -289,5 +290,38 @@ public final class FingerprintValueCacheTest {
     assertThat(cachedFuture.isDone()).isTrue();
     ExecutionException e = assertThrows(ExecutionException.class, cachedFuture::get);
     assertThat(e).hasCauseThat().isSameInstanceAs(MissingSharedValueBytesException.INSTANCE);
+  }
+
+  @Test
+  public void serializationCache_respectsMaxSize(@TestParameter({"0", "2"}) int maxSize) {
+    FingerprintValueService service =
+        FingerprintValueService.createForTesting(
+            FingerprintValueCache.SyncMode.NOT_LINKED, maxSize);
+
+    Object[] values = new Object[10];
+    try {
+      for (int i = 0; i < values.length; i++) {
+        values[i] = new Object();
+        PackedFingerprint fingerprint = getFingerprintForTesting("fp-" + i);
+        assertThat(
+                service.getOrClaimPutOperation(
+                    values[i],
+                    /* distinguisher= */ null,
+                    immediateFuture(new PutOperation(fingerprint, immediateWriteStatus()))))
+            .isNull();
+      }
+
+      service.cacheCleanUpForTesting();
+      assertThat(service.getSerializationCacheSizeForTesting()).isEqualTo(maxSize);
+    } finally {
+      Reference.reachabilityFence(values);
+    }
+  }
+
+  @Test
+  public void serializationCache_invalidMaxSizeThrows() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new FingerprintValueCache(FingerprintValueCache.SyncMode.NOT_LINKED, -2));
   }
 }

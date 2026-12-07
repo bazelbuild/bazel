@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.util.Objects.requireNonNull;
@@ -88,11 +89,7 @@ public final class FingerprintValueCache {
    *       FingerprintValueStore#put} operation.
    * </ul>
    */
-  private final Cache<Object, Object> serializationCache =
-      Caffeine.newBuilder()
-          .initialCapacity(SerializationConstants.DESERIALIZATION_POOL_SIZE)
-          .weakKeys()
-          .build();
+  private final Cache<Object, Object> serializationCache;
 
   private final SyncMode mode;
 
@@ -121,12 +118,39 @@ public final class FingerprintValueCache {
     NOT_LINKED,
   }
 
+  /** Constructs a {@link SyncMode#LINKED} cache with an unbounded serialization cache. */
   public FingerprintValueCache() {
     this(SyncMode.LINKED);
   }
 
+  /** Constructs a {@link FingerprintValueCache} with an unbounded serialization cache. */
   public FingerprintValueCache(SyncMode mode) {
+    this(mode, /* maxSerializationCacheSize= */ -1);
+  }
+
+  /**
+   * Constructs a {@link FingerprintValueCache}.
+   *
+   * @param mode synchronization behavior between the two caches
+   * @param maxSerializationCacheSize maximum number of entries in {@link #serializationCache}, or
+   *     {@code -1} for unbounded
+   */
+  public FingerprintValueCache(SyncMode mode, int maxSerializationCacheSize) {
+    checkArgument(
+        maxSerializationCacheSize >= -1,
+        "maxSerializationCacheSize must be >= -1, got %s",
+        maxSerializationCacheSize);
     this.mode = mode;
+    Caffeine<Object, Object> builder = Caffeine.newBuilder().weakKeys();
+    if (maxSerializationCacheSize >= 0) {
+      builder
+          .initialCapacity(
+              Math.min(SerializationConstants.DESERIALIZATION_POOL_SIZE, maxSerializationCacheSize))
+          .maximumSize(maxSerializationCacheSize);
+    } else {
+      builder.initialCapacity(SerializationConstants.DESERIALIZATION_POOL_SIZE);
+    }
+    this.serializationCache = builder.build();
   }
 
   @VisibleForTesting

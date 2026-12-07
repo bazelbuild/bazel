@@ -103,6 +103,16 @@ public final class FingerprintValueService implements KeyValueWriter {
     return createForTesting(new InMemoryFingerprintValueStore(), mode);
   }
 
+  @VisibleForTesting
+  public static FingerprintValueService createForTesting(
+      FingerprintValueCache.SyncMode mode, int maxSerializationCacheSize) {
+    return new FingerprintValueService(
+        new SafeExecutorOwner(newSingleThreadExecutor()),
+        new InMemoryFingerprintValueStore(),
+        new FingerprintValueCache(mode, maxSerializationCacheSize),
+        NONPROD_FINGERPRINTER);
+  }
+
   private static FingerprintValueService createForTesting(
       FingerprintValueStore store, FingerprintValueCache.SyncMode mode) {
     return new FingerprintValueService(
@@ -275,6 +285,11 @@ public final class FingerprintValueService implements KeyValueWriter {
   @VisibleForTesting
   public PackedFingerprint getCachedFingerprintForTesting(Object object) {
     return (PackedFingerprint) cache.getSerializationCache().getIfPresent(object);
+  }
+
+  @VisibleForTesting
+  public long getSerializationCacheSizeForTesting() {
+    return cache.getSerializationCache().estimatedSize();
   }
 
   @VisibleForTesting
