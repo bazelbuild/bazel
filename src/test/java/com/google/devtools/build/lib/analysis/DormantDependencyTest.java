@@ -1311,6 +1311,41 @@ binary = rule(
   }
 
   @Test
+  public void testChainedMaterializerReturningPackageGroupPassesTheEarlyCheck() throws Exception {
+    writeChainRules(
+        """
+        def _first(ctx):
+          return _lazy_of(ctx.attr.deps)
+
+        def _second(ctx):
+          print("SECOND HOP SAW " + ",".join([str(t.label) for t in ctx.attr._first]))
+          return []
+
+        binary = rule(
+          implementation = _binary_impl,
+          attrs = {
+              "deps": attr.label_list(for_dependency_resolution = True),
+              "_first": attr.label_list(materializer = _first, for_dependency_resolution = True),
+              "_second": attr.label_list(materializer = _second),
+          })
+        """);
+    scratch.overwriteFile(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "binary", "component")
+        component(name = "a", lazy = [":group"])
+        package_group(name = "group", packages = ["//dormant"])
+        binary(name = "bin", deps = [":a"])
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(ViewCreationFailedException.class, () -> update("//dormant:bin"));
+    assertContainsEvent("SECOND HOP SAW @@//dormant:group");
+    assertDoesNotContainEvent("marked as available in materializers");
+    assertContainsEvent("package group '//dormant:group' is misplaced here");
+  }
+
+  @Test
   public void testLabelInMaterializer() throws Exception {
     scratch.file(
         "dormant/dormant.bzl",
