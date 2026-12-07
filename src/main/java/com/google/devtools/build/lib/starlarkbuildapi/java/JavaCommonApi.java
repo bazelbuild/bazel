@@ -466,7 +466,8 @@ public interface JavaCommonApi<
         @Param(name = "additional_inputs"),
         @Param(name = "header_compilation_jar", named = true),
         @Param(name = "header_compilation_direct_deps", named = true),
-      })
+      },
+      useStarlarkThread = true)
   void createHeaderCompilationAction(
       StarlarkRuleContextT ctx,
       Info javaToolchain,
@@ -486,7 +487,8 @@ public interface JavaCommonApi<
       boolean enableDirectClasspath,
       Sequence<?> additionalInputs,
       FileT headerCompilationJar,
-      Depset headerCompilationDirectDeps)
+      Depset headerCompilationDirectDeps,
+      StarlarkThread thread)
       throws EvalException,
           TypeException,
           RuleErrorException,
@@ -533,7 +535,8 @@ public interface JavaCommonApi<
             defaultValue = "[]",
             named = true,
             positional = false),
-      })
+      },
+      useStarlarkThread = true)
   void createCompilationAction(
       StarlarkRuleContextT ctx,
       Info javaToolchain,
@@ -563,7 +566,8 @@ public interface JavaCommonApi<
       boolean enableDirectClasspath,
       Sequence<?> additionalInputs,
       Sequence<?> additionalOutputs,
-      Sequence<?> extraArgs)
+      Sequence<?> extraArgs,
+      StarlarkThread thread)
       throws EvalException,
           TypeException,
           RuleErrorException,
