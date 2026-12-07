@@ -40,6 +40,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
+import net.starlark.java.syntax.StarlarkType.IndexException;
 
 /**
  * Definitions of types.
@@ -224,6 +225,11 @@ public final class Types {
     }
 
     @Override
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) {
+      return ANY;
+    }
+
+    @Override
     protected boolean isComparable(StarlarkType that, TypeContext context) {
       // Instead of enumerating all comparable types here, allow StarlarkType#comparable to defer to
       // that.isComparable(ANY).
@@ -285,6 +291,11 @@ public final class Types {
       // Regard Never - as the bottom type - to be comparable to anything; in particular, this
       // allows empty lists (i.e. list[Never]) to be comparable to arbitrary non-empty lists.
       return true;
+    }
+
+    @Override
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) {
+      return NEVER;
     }
 
     @Override
@@ -466,6 +477,15 @@ public final class Types {
             !thisLeft && (that.equals(STR) || that.equals(ANY)) ? BOOL : null;
         default -> null;
       };
+    }
+
+    @Override
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context)
+        throws IndexException {
+      if (StarlarkType.assignableFrom(INT, keyType, context)) {
+        return STR;
+      }
+      throw new IndexException.ForSequenceOrString();
     }
 
     @Override
@@ -1663,6 +1683,17 @@ public final class Types {
     }
 
     @Override
+    public StarlarkType inferIndex(int key, TypeContext context) throws IndexException {
+      if (key < 0) {
+        key += getElementTypes().size();
+      }
+      if (0 <= key && key < getElementTypes().size()) {
+        return getElementTypes().get(key);
+      }
+      throw new IndexException.ForSequenceOrString();
+    }
+
+    @Override
     protected boolean isComparable(StarlarkType that, TypeContext context) {
       if (that.equals(Types.ANY)) {
         return true;
@@ -1851,6 +1882,15 @@ public final class Types {
     public List<StarlarkType> getSupertypes(TypeContext context) {
       return ImmutableList.of(collection(getElementType()));
     }
+
+    @Override
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context)
+        throws IndexException {
+      if (StarlarkType.assignableFrom(INT, keyType, context)) {
+        return getElementType();
+      }
+      throw new IndexException.ForSequenceOrString();
+    }
   }
 
   /** Sequence type. */
@@ -1971,6 +2011,15 @@ public final class Types {
                 : null;
         default -> super.inferBinaryOperator(operator, rhs, thisLeft, context);
       };
+    }
+
+    @Override
+    public StarlarkType inferIndex(StarlarkType indexExprKeyType, TypeContext context)
+        throws IndexException {
+      if (StarlarkType.assignableFrom(getKeyType(), indexExprKeyType, context)) {
+        return getValueType();
+      }
+      throw new IndexException(getKeyType());
     }
   }
 
