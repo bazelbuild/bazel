@@ -122,6 +122,7 @@ class PrepareContextTest(unittest.TestCase):
             "title": "[8.9.0] Fix Foo.a return value",
             "body": f"Fixes Foo.a\n(cherry picked from commit {mainline_sha})",
             "user": {"login": "wyv"},
+            "author_association": "MEMBER",
             "base": {"ref": "release-8.9.0", "sha": self.base_sha},
             "head": {"ref": "cp-clean", "sha": head_sha},
         }
@@ -210,6 +211,7 @@ class PrepareContextTest(unittest.TestCase):
             "title": "[8.9.0] Change Foo.a behavior",
             "body": f"(cherry picked from commit {mainline_sha})",
             "user": {"login": "wyv"},
+            "author_association": "MEMBER",
             "base": {"ref": "release-8.9.0", "sha": self.base_sha},
             "head": {"ref": "cp-conflict-extra", "sha": head_sha},
         }
@@ -1195,6 +1197,138 @@ class PrepareContextTest(unittest.TestCase):
         stage_dir=self.root / "stage_bin_delta",
     )
     self.assertFalse(bin_unchanged)
+
+  def test_collaborator_permission_gates_for_private_org_members(self):
+    self._git("checkout", "release-8.9.0")
+    self._git("checkout", "-b", "cp-priv-member")
+    (self.root / "src" / "Foo.java").write_text(
+        "class Foo {\n  int a() { return 2; }\n}\n", encoding="utf-8"
+    )
+    self._git("add", "src/Foo.java")
+    self._git("commit", "-m", "Update Foo.a")
+    head_sha = self._git_out("rev-parse", "HEAD")
+    self._git("checkout", "master")
+
+    perms = {
+        "private-maint": "write",
+        "private-admin": "admin",
+        "outsider": "none",
+    }
+
+    def run_main(env_overrides, pr_user, pr_assoc):
+      fetched_pr = False
+
+      def fake_gh_api(endpoint, *, paginate=False, optional=False):
+        nonlocal fetched_pr
+        if endpoint.startswith("repos/bazelbuild/bazel/collaborators/"):
+          login = endpoint.split("/")[4]
+          return {"permission": perms[login]} if login in perms else {}
+        if endpoint == "repos/bazelbuild/bazel/pulls/103":
+          fetched_pr = True
+          return {
+              "state": "open",
+              "draft": False,
+              "title": "[8.9.0] Update Foo.a",
+              "body": "",
+              "user": {"login": pr_user},
+              "author_association": pr_assoc,
+              "base": {"ref": "release-8.9.0", "sha": self.base_sha},
+              "head": {"ref": "cp-priv-member", "sha": head_sha},
+          }
+        return []
+
+      out_file = self.root / "out_auth.txt"
+      if out_file.exists():
+        out_file.unlink()
+      env = {
+          "REPOSITORY": "bazelbuild/bazel",
+          "EVENT_NAME": "pull_request_target",
+          "EVENT_ACTION": "ready_for_review",
+          "EVENT_SENDER": pr_user,
+          "COMMENT_AUTHOR_ASSOCIATION": "",
+          "PR_NUMBER": "103",
+          "GITHUB_OUTPUT": str(out_file),
+          **env_overrides,
+      }
+      with patch.dict(os.environ, env, clear=False), patch.object(
+          prepare_context, "gh_api", side_effect=fake_gh_api
+      ):
+        rc = prepare_context.main()
+      self.assertEqual(rc, 0)
+      return out_file.read_text(encoding="utf-8"), fetched_pr
+
+    # 1) Private org maintainer with author_association=NONE runs automatically.
+    out, _ = run_main({}, "private-maint", "NONE")
+    self.assertIn("should_run=true", out)
+    ctx = json.loads(
+        (self.root / ".gemini" / "context.json").read_text(encoding="utf-8")
+    )
+    self.assertEqual(ctx["pr_author_repo_permission"], "write")
+
+    # 2) Unassociated outsider is skipped on automatic pull_request_target.
+    out, _ = run_main({}, "outsider", "NONE")
+    self.assertIn("should_run=false", out)
+
+    # 3) Private org admin with COMMENT_AUTHOR_ASSOCIATION=NONE can run /review.
+    out, fetched = run_main(
+        {
+            "EVENT_NAME": "issue_comment",
+            "EVENT_ACTION": "created",
+            "EVENT_SENDER": "private-admin",
+            "COMMENT_AUTHOR_ASSOCIATION": "NONE",
+            "COMMENT_BODY": "@gemini-cli /review",
+        },
+        "outsider",
+        "NONE",
+    )
+    self.assertTrue(fetched)
+    self.assertIn("should_run=true", out)
+
+    # 4) Non-maintainer contributor cannot trigger /review via comment.
+    out, fetched = run_main(
+        {
+            "EVENT_NAME": "issue_comment",
+            "EVENT_ACTION": "created",
+            "EVENT_SENDER": "outsider",
+            "COMMENT_AUTHOR_ASSOCIATION": "CONTRIBUTOR",
+            "COMMENT_BODY": "@gemini-cli /review",
+        },
+        "outsider",
+        "CONTRIBUTOR",
+    )
+    self.assertFalse(fetched)
+    self.assertIn("should_run=false", out)
+
+    # 5) Failed permission lookup (e.g. HTTP 403/404 -> {}) for a comment sender fails closed.
+    out, fetched = run_main(
+        {
+            "EVENT_NAME": "issue_comment",
+            "EVENT_ACTION": "created",
+            "EVENT_SENDER": "lookup-error",
+            "COMMENT_AUTHOR_ASSOCIATION": "NONE",
+            "COMMENT_BODY": "@gemini-cli /review",
+        },
+        "outsider",
+        "NONE",
+    )
+    self.assertFalse(fetched)
+    self.assertIn("should_run=false", out)
+
+    # 6) Automated cherry-pick bot (bazel-skybot) runs automatically even with author_association=NONE.
+    out, _ = run_main({}, "bazel-skybot", "NONE")
+    self.assertIn("should_run=true", out)
+
+    # 7) Manual workflow_dispatch still records repo permission for private admin authors.
+    out, _ = run_main(
+        {"EVENT_NAME": "workflow_dispatch", "EVENT_ACTION": ""},
+        "private-admin",
+        "CONTRIBUTOR",
+    )
+    self.assertIn("should_run=true", out)
+    ctx = json.loads(
+        (self.root / ".gemini" / "context.json").read_text(encoding="utf-8")
+    )
+    self.assertEqual(ctx["pr_author_repo_permission"], "admin")
 
 
 if __name__ == "__main__":

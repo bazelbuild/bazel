@@ -28,6 +28,8 @@ from review_common import (
     SELF_REVIEW_REASON_SNIPPET,
     SHA_RE,
     TRUSTED_AUTHOR_ASSOCIATIONS,
+    TRUSTED_BOT_LOGINS,
+    TRUSTED_REPO_PERMISSIONS,
     append_step_summary,
     effective_review_state,
     is_safe_repo_rel_path,
@@ -661,9 +663,13 @@ def main():
       str(context.get("pr_author") or "").replace("\u200b", "").strip().lower()
   )
   author_assoc = str(context.get("pr_author_association") or "").strip().upper()
+  author_perm = (
+      str(context.get("pr_author_repo_permission") or "").strip().lower()
+  )
   is_trusted_author = (
-      raw_author in {"bazel-io", "bazel-skybot"}
+      raw_author in TRUSTED_BOT_LOGINS
       or author_assoc in TRUSTED_AUTHOR_ASSOCIATIONS
+      or author_perm in TRUSTED_REPO_PERMISSIONS
   )
 
   classification = context.get("overall_cherry_pick_classification")
@@ -795,7 +801,8 @@ def main():
         "Privilege guardrail: capping APPROVE to COMMENT"
         f" (classification={classification!r}, no_mainline={no_mainline},"
         f" has_high_risk_signal={has_high_risk_signal},"
-        f" author_association={author_assoc!r})."
+        f" author_association={author_assoc!r},"
+        f" author_repo_permission={author_perm!r})."
     )
     decision = "COMMENT"
     if no_mainline:

@@ -460,6 +460,22 @@ class PostReviewTest(unittest.TestCase):
           post_review.SELF_REVIEW_REASON_SNIPPET, posted[-1]["body"]
       )
 
+    # Private org members masked as NONE/CONTRIBUTOR still stay APPROVE when repo permission is write/admin.
+    for assoc, perm, expected_event in (
+        ("NONE", "write", "APPROVE"),
+        ("CONTRIBUTOR", "admin", "APPROVE"),
+        ("NONE", "read", "COMMENT"),
+    ):
+      self._write_context(
+          overall_cherry_pick_classification="CONFLICT_RESOLVED",
+          pr_author="private-maint",
+          pr_author_association=assoc,
+          pr_author_repo_permission=perm,
+      )
+      with patch.object(post_review, "gh_api_post", side_effect=fake_post):
+        self.assertEqual(post_review.main(), 0)
+      self.assertEqual(posted[-1]["event"], expected_event)
+
     # 4) Native --json-schema `structured_output` in CLI envelope is consumed directly (and review_schema.json is valid)
     self._write_context(pr_author="wyv", pr_author_association="MEMBER")
     schema_path = pathlib.Path(__file__).resolve().parent / "review_schema.json"

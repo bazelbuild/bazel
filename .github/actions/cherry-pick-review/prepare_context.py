@@ -33,6 +33,8 @@ from review_common import (
     SHA_RE,
     SHORT_SHA_RE,
     TRUSTED_AUTHOR_ASSOCIATIONS,
+    TRUSTED_BOT_LOGINS,
+    TRUSTED_REPO_PERMISSIONS,
     append_step_summary,
     effective_review_state,
     is_safe_repo_rel_path,
@@ -42,6 +44,7 @@ from review_common import (
 
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 RELEASE_BRANCH_RE = re.compile(r"^release-([A-Za-z0-9._-]+)$")
+GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(?:\[bot\])?$")
 MAX_AUTO_CLEAN_FILES = 500
 MAX_LOCKFILE_DIFF_LINES = 2000
 
@@ -139,6 +142,22 @@ def gh_api(endpoint, *, paginate=False, optional=False):
         json.loads(line) for line in res.stdout.splitlines() if line.strip()
     ]
   return json.loads(res.stdout)
+
+
+def get_repo_permission(repo, login):
+  """Returns the user's lowercase repo permission ('admin', 'write', 'read', 'none'), or '' if unavailable."""
+  login = str(login or "").strip()
+  if not login or not GITHUB_LOGIN_RE.fullmatch(login):
+    return ""
+  data = gh_api(
+      f"repos/{repo}/collaborators/{login}/permission",
+      optional=True,
+  )
+  if not isinstance(data, dict) or not data:
+    safe_login = sanitize_untrusted_str(login, max_len=80)
+    print(f"Warning: could not fetch repository permission for {safe_login!r}.")
+    return ""
+  return str(data.get("permission") or "").strip().lower()
 
 
 def run_git(args, cwd=None, check=False):
@@ -1571,6 +1590,10 @@ def main():
   repo = os.environ["REPOSITORY"].strip()
   event_name = os.environ["EVENT_NAME"].strip()
   event_action = os.environ.get("EVENT_ACTION", "").strip()
+  event_sender = os.environ.get("EVENT_SENDER", "").strip()
+  comment_author_assoc = (
+      os.environ.get("COMMENT_AUTHOR_ASSOCIATION", "").strip().upper()
+  )
   pr_number = str(os.environ["PR_NUMBER"]).strip()
   comment_body = os.environ.get("COMMENT_BODY", "").strip()
   input_context = os.environ.get("INPUT_CONTEXT", "").strip()
@@ -1587,6 +1610,25 @@ def main():
     with open(github_output, "a", encoding="utf-8") as out:
       out.write("should_run=false\n")
     return 0
+
+  if event_name == "issue_comment":
+    sender_perm = (
+        ""
+        if comment_author_assoc in TRUSTED_AUTHOR_ASSOCIATIONS
+        else get_repo_permission(repo, event_sender)
+    )
+    if (
+        comment_author_assoc not in TRUSTED_AUTHOR_ASSOCIATIONS
+        and sender_perm not in TRUSTED_REPO_PERMISSIONS
+    ):
+      safe_sender = sanitize_untrusted_str(event_sender, max_len=80)
+      return skip_run(
+          f"Skipping PR #{pr_number}: commenter {safe_sender!r} is not"
+          f" authorized (association={comment_author_assoc!r},"
+          f" permission={sender_perm!r}).",
+          f"Skipped PR #{pr_number} (commenter `{safe_sender}` is not"
+          " authorized to trigger `/review`)",
+      )
 
   pr_info = gh_api(f"repos/{repo}/pulls/{pr_number}")
   pr_state = pr_info.get("state")
@@ -1617,6 +1659,33 @@ def main():
         f" `trigger={trigger_type}`)",
     )
 
+  raw_pr_author = str((pr_info.get("user") or {}).get("login") or "")
+  pr_author_assoc = sanitize_untrusted_str(
+      pr_info.get("author_association") or "", max_len=40
+  ).upper()
+  is_trusted_pr_author = (
+      raw_pr_author.strip().lower() in TRUSTED_BOT_LOGINS
+      or pr_author_assoc in TRUSTED_AUTHOR_ASSOCIATIONS
+  )
+  pr_author_perm = (
+      "" if is_trusted_pr_author else get_repo_permission(repo, raw_pr_author)
+  )
+  if (
+      not is_manual
+      and not is_trusted_pr_author
+      and pr_author_assoc != "CONTRIBUTOR"
+      and pr_author_perm not in TRUSTED_REPO_PERMISSIONS
+  ):
+    safe_author = sanitize_untrusted_str(raw_pr_author, max_len=80)
+    return skip_run(
+        f"Skipping PR #{pr_number}: author {safe_author!r} is not eligible for"
+        f" automatic review (association={pr_author_assoc!r},"
+        f" permission={pr_author_perm!r}).",
+        f"Skipped PR #{pr_number} (author `{safe_author}` is not eligible for"
+        " automatic review; add `gemini-review` or comment"
+        " `@gemini-cli /review`)",
+    )
+
   if not SHA_RE.fullmatch(head_sha):
     raise ValueError(f"Invalid head SHA from GitHub PR API: {head_sha!r}")
   if not SHA_RE.fullmatch(base_sha):
@@ -1628,7 +1697,6 @@ def main():
   )
   additional_context = sanitize_untrusted_str(raw_context, max_len=500)
 
-  raw_pr_author = str((pr_info.get("user") or {}).get("login") or "")
   raw_pr_body = str(pr_info.get("body") or "")
   pr_comments = gh_api(
       f"repos/{repo}/issues/{pr_number}/comments?per_page=100",
@@ -1805,11 +1873,8 @@ def main():
       ),
       "pr_body": sanitize_untrusted_multiline(raw_pr_body, max_len=3000),
       "pr_author": sanitize_untrusted_str(raw_pr_author, max_len=80),
-      "pr_author_association": (
-          sanitize_untrusted_str(
-              pr_info.get("author_association") or "", max_len=40
-          ).upper()
-      ),
+      "pr_author_association": pr_author_assoc,
+      "pr_author_repo_permission": pr_author_perm,
       "trigger_type": trigger_type,
       "additional_context": additional_context,
       "files_truncated": files_truncated,

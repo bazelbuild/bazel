@@ -22,7 +22,11 @@ permissions:
   contents: read
 
 jobs:
-  review:
+  authorize:
+    # Check actor authorization before entering the review job's concurrency group
+    # so unauthorized comments or untrusted pushes cannot cancel an active review,
+    # and fall back to collaborator permissions when webhook author_association
+    # hides private org membership.
     if: |-
       github.event_name == 'workflow_dispatch' ||
       (
@@ -32,12 +36,7 @@ jobs:
           (github.event.action == 'labeled' && github.event.label.name == 'gemini-review') ||
           (
             contains(fromJSON('["opened", "synchronize", "ready_for_review", "reopened"]'), github.event.action) &&
-            github.event.pull_request.draft == false &&
-            (
-              github.event.pull_request.user.login == 'bazel-io' ||
-              github.event.pull_request.user.login == 'bazel-skybot' ||
-              contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.pull_request.author_association)
-            )
+            github.event.pull_request.draft == false
           )
         )
       ) ||
@@ -45,16 +44,93 @@ jobs:
         github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         github.event.sender.type == 'User' &&
-        startsWith(github.event.comment.body, '@gemini-cli /review') &&
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+        startsWith(github.event.comment.body, '@gemini-cli /review')
       )
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      authorized: ${{ steps.check.outputs.authorized }}
+      concurrency_group: ${{ steps.check.outputs.concurrency_group }}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: block
+          allowed-endpoints: api.github.com:443
+
+      - name: Authorize trigger actor
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_SENDER: ${{ github.event.sender.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          COMMENT_AUTHOR_ASSOCIATION: ${{ github.event.comment.author_association }}
+        run: |-
+          set -euo pipefail
+          authorized="false"
+
+          has_write_perm() {
+            local login="$1"
+            if [[ ! "${REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ ! "${login}" =~ ^[A-Za-z0-9-]+(\[bot\])?$ ]]; then
+              return 1
+            fi
+            local perm
+            perm="$(gh api "repos/${REPOSITORY}/collaborators/${login}/permission" --jq '.permission' 2>/dev/null || true)"
+            [[ "${perm}" == "admin" || "${perm}" == "write" ]]
+          }
+
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            authorized="true"
+          elif [[ "${EVENT_NAME}" == "pull_request_target" && "${EVENT_ACTION}" == "labeled" ]]; then
+            authorized="true"
+          elif [[ "${EVENT_NAME}" == "pull_request_target" ]]; then
+            author_lc="${PR_AUTHOR,,}"
+            case "${PR_AUTHOR_ASSOCIATION}" in
+              OWNER|MEMBER|COLLABORATOR|CONTRIBUTOR) authorized="true" ;;
+            esac
+            if [[ "${author_lc}" == "bazel-io" || "${author_lc}" == "bazel-skybot" ]]; then
+              authorized="true"
+            elif [[ "${authorized}" != "true" ]] && has_write_perm "${PR_AUTHOR}"; then
+              authorized="true"
+            fi
+          elif [[ "${EVENT_NAME}" == "issue_comment" ]]; then
+            case "${COMMENT_AUTHOR_ASSOCIATION}" in
+              OWNER|MEMBER|COLLABORATOR) authorized="true" ;;
+            esac
+            if [[ "${authorized}" != "true" ]] && has_write_perm "${EVENT_SENDER}"; then
+              authorized="true"
+            fi
+          fi
+
+          if [[ "${authorized}" == "true" && "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "authorized=true" >> "${GITHUB_OUTPUT}"
+            echo "concurrency_group=${WORKFLOW_NAME}-${PR_NUMBER}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Skipping review: trigger actor is not authorized (event=${EVENT_NAME}, action=${EVENT_ACTION})."
+            echo "authorized=false" >> "${GITHUB_OUTPUT}"
+            echo "concurrency_group=${WORKFLOW_NAME}-skipped-${RUN_ID}" >> "${GITHUB_OUTPUT}"
+          fi
+
+  review:
+    needs: authorize
+    if: needs.authorize.outputs.authorized == 'true'
     permissions:
       contents: read
       issues: write
       pull-requests: write
     concurrency:
-      group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}'
-      cancel-in-progress: true
+      group: ${{ needs.authorize.outputs.concurrency_group || format('skipped-{0}', github.run_id) }}
+      cancel-in-progress: ${{ needs.authorize.outputs.authorized == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
