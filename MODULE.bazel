@@ -67,6 +67,13 @@ rules_rust.patch(
         # TODO: Remove once https://github.com/bazelbuild/bazel/pull/30789 is
         # merged and included in `.bazelversion`.
         "//third_party:rules_rs_0.2.4_path_mapping.patch",
+        # Only pull @llvm//tools:llvm-ar into cargo_build_script when the
+        # hermetic macOS toolchain is enabled so offline bootstrap does not
+        # fetch prebuilt LLVM archives.
+        # TODO: Remove once upstream rules_rs updates its pinned rules_rust so
+        # cargo_build_script does not unconditionally depend on
+        # @llvm//tools:llvm-ar.
+        "//third_party:rules_rs_0.2.4_llvm_ar.patch",
     ],
     strip = 1,
 )
