@@ -18,12 +18,15 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.devtools.build.lib.analysis.constraints.ConstraintConstants.getOsFromConstraintsOrHost;
 import static com.google.devtools.build.lib.rules.cpp.CcModule.nullIfNone;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Interner;
 import com.google.common.collect.Iterables;
+import com.google.common.hash.Hashing;
+import com.google.common.io.Files;
 import com.google.devtools.build.docgen.annot.DocCategory;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
 import com.google.devtools.build.lib.actions.ActionOwner;
@@ -62,6 +65,7 @@ import com.google.devtools.build.lib.rules.cpp.CcToolchainVariables.MapVariables
 import com.google.devtools.build.lib.rules.cpp.CppLinkActionBuilder.LinkActionConstruction;
 import com.google.devtools.build.lib.starlarkbuildapi.FileApi;
 import com.google.devtools.build.lib.starlarkbuildapi.NativeComputedDefaultApi;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.List;
 import java.util.Objects;
@@ -181,76 +185,6 @@ public class CcStarlarkInternal implements StarlarkValue {
                 Sequence.cast(stringSequence, String.class, "string_sequence"))),
         String.class,
         "string_sequence");
-  }
-
-  @StarlarkMethod(
-      name = "solib_symlink_action",
-      documented = false,
-      parameters = {
-        @Param(name = "ctx", positional = false, named = true),
-        @Param(name = "artifact", positional = false, named = true),
-        @Param(name = "solib_directory", positional = false, named = true),
-        @Param(name = "runtime_solib_dir_base", positional = false, named = true),
-      })
-  public Artifact solibSymlinkAction(
-      StarlarkRuleContext ruleContext,
-      Artifact artifact,
-      String solibDirectory,
-      String runtimeSolibDirBase) {
-    return SolibSymlinkAction.getCppRuntimeSymlink(
-        ruleContext.getRuleContext(), artifact, solibDirectory, runtimeSolibDirBase);
-  }
-
-  @StarlarkMethod(
-      name = "dynamic_library_symlink",
-      documented = false,
-      parameters = {
-        @Param(name = "actions"),
-        @Param(name = "library"),
-        @Param(name = "solib_directory"),
-        @Param(name = "preserve_name"),
-        @Param(name = "prefix_consumer"),
-      })
-  public Artifact dynamicLibrarySymlinkAction(
-      StarlarkActionFactory actions,
-      Artifact library,
-      String solibDirectory,
-      boolean preserveName,
-      boolean prefixConsumer) {
-    return SolibSymlinkAction.getDynamicLibrarySymlink(
-        actions.getRuleContext(), solibDirectory, library, preserveName, prefixConsumer);
-  }
-
-  @StarlarkMethod(
-      name = "dynamic_library_symlink2",
-      documented = false,
-      parameters = {
-        @Param(name = "actions"),
-        @Param(name = "library"),
-        @Param(name = "solib_directory"),
-        @Param(name = "path"),
-      })
-  public Artifact dynamicLibrarySymlinkAction2(
-      StarlarkActionFactory actions, Artifact library, String solibDirectory, String path) {
-    return SolibSymlinkAction.getDynamicLibrarySymlink(
-        actions.getRuleContext(), solibDirectory, library, PathFragment.create(path));
-  }
-
-  @StarlarkMethod(
-      name = "dynamic_library_soname",
-      documented = false,
-      parameters = {
-        @Param(name = "actions"),
-        @Param(name = "path"),
-        @Param(name = "preserve_name"),
-      })
-  public String dynamicLibrarySoname(
-      WrappedStarlarkActionFactory actions, String path, boolean preserveName) {
-
-    return SolibSymlinkAction.getDynamicLibrarySoname(
-        PathFragment.create(path),
-        preserveName,
-        actions.construction.getContext().getConfiguration().getMnemonic());
   }
 
   @StarlarkMethod(
@@ -405,12 +339,25 @@ public class CcStarlarkInternal implements StarlarkValue {
 
   private static final Interner<Object> interner = BlazeInterners.newWeakInterner();
 
+  @VisibleForTesting public static final int MAX_FILENAME_LENGTH = 255;
+
   @StarlarkMethod(
       name = "maybe_hash_preserve_extension",
       documented = false,
       parameters = {@Param(name = "filename")})
   public String maybeHashPreserveExtension(String filename) {
-    return SolibSymlinkAction.maybeHashPreserveExtension(filename);
+    if (filename.length() <= MAX_FILENAME_LENGTH) {
+      return filename;
+    } else {
+      String hashedName =
+          Hashing.sha256().hashBytes(StringUnsafe.getInternalStringBytes(filename)).toString();
+      String extension = Files.getFileExtension(filename);
+      if (extension.isEmpty()) {
+        return hashedName;
+      } else {
+        return hashedName + "." + extension;
+      }
+    }
   }
 
   @StarlarkMethod(
