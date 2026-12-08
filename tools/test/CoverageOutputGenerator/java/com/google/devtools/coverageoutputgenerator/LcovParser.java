@@ -164,17 +164,13 @@ class LcovParser {
     String lineContent = line.substring(FN_MARKER.length());
     // Split into at most 2 tokens so commas inside the function name are preserved.
     String[] twoField = lineContent.split(DELIMITER, 2);
-    if (twoField.length < 2 || twoField[0].isEmpty() || twoField[1].isEmpty()) {
+    if (twoField.length < 2 || twoField[0].isEmpty() || twoField[1].isEmpty()
+        || twoField[1].startsWith(DELIMITER)) {
       logger.log(Level.WARNING, "Tracefile contains invalid FN line " + line);
       return false;
     }
     try {
       int lineNrFunctionStart = Integer.parseInt(twoField[0]);
-      // An empty second field (FN:1,,name) is malformed.
-      if (twoField[1].startsWith(DELIMITER)) {
-        logger.log(Level.WARNING, "Tracefile contains invalid FN line " + line);
-        return false;
-      }
       // If the second token is a non-negative integer it is the optional end-line field
       // (FN:<start>,<end>,<name> from #25118); the remainder is then the name. Otherwise
       // the entire second token is the name, and may itself contain commas.
