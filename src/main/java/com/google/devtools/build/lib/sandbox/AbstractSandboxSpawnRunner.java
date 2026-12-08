@@ -51,6 +51,7 @@ import com.google.devtools.build.lib.shell.Subprocess;
 import com.google.devtools.build.lib.shell.SubprocessBuilder;
 import com.google.devtools.build.lib.shell.TerminationStatus;
 import com.google.devtools.build.lib.util.CommandFailureUtils;
+import com.google.devtools.build.lib.util.NetUtil;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -198,7 +199,8 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
       Spawn originalSpawn, SandboxedSpawn sandbox, SpawnExecutionContext context)
       throws IOException, InterruptedException {
 
-    SpawnResult.Builder spawnResultBuilder = getSpawnResultBuilder(context);
+    SpawnResult.Builder spawnResultBuilder =
+        getSpawnResultBuilder(context).setExecutorHostname(NetUtil.getCachedShortHostName());
 
     FileOutErr outErr = context.getFileOutErr();
     Duration timeout = context.getTimeout();
