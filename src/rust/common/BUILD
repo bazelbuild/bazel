@@ -12,6 +12,22 @@ filegroup(
 )
 
 rust_library(
+    name = "compact_ptr",
+    srcs = ["compact_ptr.rs"],
+)
+
+rust_test(
+    name = "compact_ptr_test",
+    srcs = ["compact_ptr_test.rs"],
+    # Tests inspect the process-wide global PageTable.
+    args = ["--test-threads=1"],
+    deps = [
+        ":compact_ptr",
+        "@crates//googletest",
+    ],
+)
+
+rust_library(
     name = "panic_handler",
     srcs = ["panic_handler.rs"],
     deps = [
