@@ -397,8 +397,6 @@ public class RemoteActionFileSystem extends FileSystem {
       getFromFuture(downloadIfRemote(path));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      // Throw an InterruptedIOException so that callers can tell the interrupt apart from a genuine
-      // I/O failure and propagate it as such instead of failing the action.
       var interruptedIOException =
           new InterruptedIOException(
               String.format("Received interrupt while fetching file '%s'", path));

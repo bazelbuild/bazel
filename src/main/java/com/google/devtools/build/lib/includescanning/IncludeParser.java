@@ -62,7 +62,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
-import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -898,11 +897,6 @@ class IncludeParser {
             extractInclusions(
                 FileSystemUtils.readContent(actionExecutionContext.getInputPath(file)));
       } catch (InterruptedIOException e) {
-        // Reading the file was interrupted, e.g. while it was being fetched from a remote cache.
-        // This is not a parse failure, so neither fall back on remote parsing nor fail the action.
-        if (e instanceof SocketTimeoutException) {
-          throw e;
-        }
         var interruptedException = new InterruptedException(e.getMessage());
         interruptedException.initCause(e);
         throw interruptedException;

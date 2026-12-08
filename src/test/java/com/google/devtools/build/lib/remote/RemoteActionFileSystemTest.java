@@ -224,12 +224,9 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     try {
       e = assertThrows(IOException.class, actionFsPath::getInputStream);
     } finally {
-      // Clear the interrupt bit, which getInputStream must have restored.
       assertThat(Thread.interrupted()).isTrue();
     }
 
-    // An interrupt must remain distinguishable from a genuine I/O failure so that callers such as
-    // include scanning propagate it instead of failing the action.
     assertThat(e).isInstanceOf(InterruptedIOException.class);
     assertThat(e).hasCauseThat().isInstanceOf(InterruptedException.class);
   }
