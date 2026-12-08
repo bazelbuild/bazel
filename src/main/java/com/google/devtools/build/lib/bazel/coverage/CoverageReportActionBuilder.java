@@ -96,8 +96,9 @@ import javax.annotation.Nullable;
  */
 public final class CoverageReportActionBuilder {
 
+  // The report generator parses its inputs on 4 threads by default.
   private static final ResourceSet LOCAL_RESOURCES =
-      ResourceSet.createWithRamCpu(/* memoryMb= */ 750, /* cpu= */ 1);
+      ResourceSet.createWithRamCpu(/* memoryMb= */ 750, /* cpu= */ 4);
 
   // SpawnActions can't be used because they need the AnalysisEnvironment and this action is
   // created specially at the very end of the analysis phase when we don't have it anymore.
