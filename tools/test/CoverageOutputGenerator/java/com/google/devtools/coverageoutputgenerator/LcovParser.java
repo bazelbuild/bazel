@@ -162,8 +162,7 @@ class LcovParser {
   // FN:<line number of function start>,[<line number of function end>,]<function name>
   private boolean parseFNLine(String line) {
     String lineContent = line.substring(FN_MARKER.length());
-    // Split into exactly 2 tokens: the start-line and everything after it.
-    // This preserves commas that are part of the function name (e.g. "add(int, int)").
+    // Split into at most 2 tokens so commas inside the function name are preserved.
     String[] twoField = lineContent.split(DELIMITER, 2);
     if (twoField.length < 2 || twoField[0].isEmpty() || twoField[1].isEmpty()) {
       logger.log(Level.WARNING, "Tracefile contains invalid FN line " + line);
@@ -171,21 +170,17 @@ class LcovParser {
     }
     try {
       int lineNrFunctionStart = Integer.parseInt(twoField[0]);
-      // The optional end-line field (FN:<start>,<end>,<name>) is always a plain non-negative
-      // integer. Probe the next token: if it parses as an integer, consume it as the end-line
-      // (not used) and treat the remainder as the name; otherwise the entire rest is the name.
-      String[] rest = twoField[1].split(DELIMITER, 2);
-      String functionName;
-      if (rest.length == 2) {
-        try {
-          Integer.parseInt(rest[0]);
-          functionName = rest[1]; // three-field form: FN:<start>,<end>,<name>
-        } catch (NumberFormatException e) {
-          functionName = twoField[1]; // two-field form: FN:<start>,<name-with-commas>
-        }
-      } else {
-        functionName = twoField[1];
+      // An empty second field (FN:1,,name) is malformed.
+      if (twoField[1].startsWith(DELIMITER)) {
+        logger.log(Level.WARNING, "Tracefile contains invalid FN line " + line);
+        return false;
       }
+      // If the second token is a non-negative integer it is the optional end-line field
+      // (FN:<start>,<end>,<name> from #25118); the remainder is then the name. Otherwise
+      // the entire second token is the name, and may itself contain commas.
+      String[] rest = twoField[1].split(DELIMITER, 2);
+      String functionName =
+          (rest.length == 2 && isNonNegativeInt(rest[0])) ? rest[1] : twoField[1];
       if (functionName.isEmpty()) {
         logger.log(Level.WARNING, "Tracefile contains invalid FN line " + line);
         return false;
@@ -194,6 +189,18 @@ class LcovParser {
     } catch (NumberFormatException e) {
       logger.log(Level.WARNING, "Tracefile contains invalid line number on FN line " + line);
       return false;
+    }
+    return true;
+  }
+
+  private static boolean isNonNegativeInt(String s) {
+    if (s.isEmpty()) {
+      return false;
+    }
+    for (int i = 0; i < s.length(); i++) {
+      if (s.charAt(i) < '0' || s.charAt(i) > '9') {
+        return false;
+      }
     }
     return true;
   }
