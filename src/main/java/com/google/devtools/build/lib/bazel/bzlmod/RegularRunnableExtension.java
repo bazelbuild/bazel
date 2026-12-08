@@ -223,7 +223,7 @@ final class RegularRunnableExtension implements RunnableExtension {
       RepositoryMapping mainRepositoryMapping,
       Facts facts,
       RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode)
-      throws InterruptedException, ExternalDepsException {
+      throws InterruptedException, ExternalDepsException, EvalException {
     env.getListener().post(ModuleExtensionEvaluationProgress.ongoing(extensionId, "starting"));
     ModuleExtensionEvalStarlarkThreadContext threadContext =
         new ModuleExtensionEvalStarlarkThreadContext(
@@ -282,15 +282,6 @@ final class RegularRunnableExtension implements RunnableExtension {
       env.getListener().post(ModuleExtensionEvaluationProgress.finished(extensionId));
       return new RunModuleExtensionResult(
           moduleContext.getRecordedInputs(), threadContext.createRepos(), moduleExtensionMetadata);
-    } catch (EvalException e) {
-      if (!(e.getCause() instanceof ExternalDepsException)) {
-        // ExternalDepsException events should already have been reported.
-        env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
-      }
-      throw ExternalDepsException.withMessage(
-          ExternalDeps.Code.EXTENSION_EVAL_ERROR,
-          "error evaluating module extension %s",
-          extensionId);
     } catch (IOException e) {
       throw ExternalDepsException.withCauseAndMessage(
           ExternalDeps.Code.EXTERNAL_DEPS_UNKNOWN,

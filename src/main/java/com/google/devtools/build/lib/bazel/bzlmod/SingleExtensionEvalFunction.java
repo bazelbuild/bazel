@@ -42,6 +42,7 @@ import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
+import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
@@ -260,6 +261,17 @@ public class SingleExtensionEvalFunction implements SkyFunction {
               mainRepoMappingValue.repositoryMapping(),
               lockfileFacts,
               requireRepoExtensionMetadataMode);
+    } catch (EvalException e) {
+      var error =
+          ExternalDepsException.withMessage(
+              Code.EXTENSION_EVAL_ERROR, "error evaluating module extension %s", extensionId);
+      if (e.getCause() instanceof ExternalDepsException) {
+        // The dependency error has already been reported.
+        throw new SingleExtensionEvalFunctionException(error);
+      }
+      env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
+      // The extension may have failed before it could record all its inputs.
+      throw new SingleExtensionEvalFunctionException(error, Transience.TRANSIENT);
     } catch (ExternalDepsException e) {
       throw new SingleExtensionEvalFunctionException(e);
     }
@@ -549,7 +561,11 @@ public class SingleExtensionEvalFunction implements SkyFunction {
 
   private static final class SingleExtensionEvalFunctionException extends SkyFunctionException {
     SingleExtensionEvalFunctionException(ExternalDepsException cause) {
-      super(cause, Transience.PERSISTENT);
+      this(cause, Transience.PERSISTENT);
+    }
+
+    SingleExtensionEvalFunctionException(ExternalDepsException cause, Transience transience) {
+      super(cause, transience);
     }
   }
 }
