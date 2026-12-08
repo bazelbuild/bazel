@@ -92,8 +92,7 @@ public abstract class SerializationContext implements LeafSerializationContext {
    * parameters or instance state, as all instances of the same class share the same salt.
    *
    * @param child <em>non-null</em> object to be serialized
-   * @param distinguisher an optional distinguisher see {@link
-   *     FingerprintValueCache.FingerprintWithDistinguisher}
+   * @param distinguisher an optional distinguisher; see {@link FingerprintValueCache}
    */
   public <T> void putSharedValue(
       T child,

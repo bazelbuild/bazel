@@ -29,7 +29,6 @@ import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.ExecutionException;
-import javax.annotation.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -39,65 +38,47 @@ public final class FingerprintValueCacheTest {
   // FingerprintValueCache. The tests here test the logic in FingerprintValueCache but go through
   // through the FingerprintValueService to improve coverage there.
 
-  enum Distinguisher {
-    NULL_DISTINGUISHER(/* value= */ null),
-    NON_NULL_DISTINGUISHER(/* value= */ new Object());
-
-    @SuppressWarnings("ImmutableEnumChecker") // always an immutable instance
-    @Nullable
-    private final Object value;
-
-    Distinguisher(@Nullable Object value) {
-      this.value = value;
-    }
-
-    @Nullable
-    Object value() {
-      return value;
-    }
-  }
-
   @Test
-  public void putOperation_isCached(@TestParameter Distinguisher distinguisher) {
+  public void putOperation_isCached() {
     FingerprintValueService service =
         FingerprintValueService.createForTesting(FingerprintValueCache.SyncMode.LINKED);
 
     Object value = new Object();
 
     SettableFuture<PutOperation> op1 = SettableFuture.create();
-    Object result = service.getOrClaimPutOperation(value, distinguisher.value(), op1);
+    Object result = service.getOrClaimPutOperation(value, /* distinguisher= */ null, op1);
     assertThat(result).isNull();
 
     SettableFuture<PutOperation> op2 = SettableFuture.create();
-    result = service.getOrClaimPutOperation(value, distinguisher.value(), op2);
+    result = service.getOrClaimPutOperation(value, /* distinguisher= */ null, op2);
     assertThat(result).isSameInstanceAs(op1);
   }
 
   @Test
-  public void getOperation_isCached(@TestParameter Distinguisher distinguisher) {
+  public void getOperation_isCached() {
     FingerprintValueService service =
         FingerprintValueService.createForTesting(FingerprintValueCache.SyncMode.LINKED);
 
     PackedFingerprint fingerprint = getFingerprintForTesting("foo");
 
     SettableFuture<Object> op1 = SettableFuture.create();
-    Object result = service.getOrClaimGetOperation(fingerprint, distinguisher.value(), op1);
+    Object result = service.getOrClaimGetOperation(fingerprint, /* distinguisher= */ null, op1);
     assertThat(result).isNull();
 
     SettableFuture<Object> op2 = SettableFuture.create();
-    result = service.getOrClaimGetOperation(fingerprint, distinguisher.value(), op2);
+    result = service.getOrClaimGetOperation(fingerprint, /* distinguisher= */ null, op2);
     assertThat(result).isSameInstanceAs(op1);
   }
 
   @Test
-  public void putOperation_isUnwrapped(@TestParameter Distinguisher distinguisher) {
+  public void putOperation_isUnwrapped() {
     FingerprintValueService service =
         FingerprintValueService.createForTesting(FingerprintValueCache.SyncMode.LINKED);
 
     Object value = new Object();
 
     SettableFuture<PutOperation> putOp1 = SettableFuture.create();
-    Object putResult = service.getOrClaimPutOperation(value, distinguisher.value(), putOp1);
+    Object putResult = service.getOrClaimPutOperation(value, /* distinguisher= */ null, putOp1);
     assertThat(putResult).isNull();
 
     // Sets the `PutOperation` in `putOp1`, which triggers the first stage of unwrapping and
@@ -108,35 +89,36 @@ public final class FingerprintValueCacheTest {
 
     // A get of `fingerprint` now returns `value` immediately.
     SettableFuture<Object> getOp = SettableFuture.create();
-    Object getResult = service.getOrClaimGetOperation(fingerprint, distinguisher.value(), getOp);
+    Object getResult =
+        service.getOrClaimGetOperation(fingerprint, /* distinguisher= */ null, getOp);
     assertThat(getResult).isSameInstanceAs(value);
 
     // A second "put" of `value' sees the original, wrapped `putOp1`.
     SettableFuture<PutOperation> putOp2 = SettableFuture.create();
-    putResult = service.getOrClaimPutOperation(value, distinguisher.value(), putOp2);
+    putResult = service.getOrClaimPutOperation(value, /* distinguisher= */ null, putOp2);
     assertThat(putResult).isSameInstanceAs(putOp1);
 
     // Setting the write status fully unwraps the value.
     writeStatus.markSuccess();
-    putResult = service.getOrClaimPutOperation(value, distinguisher.value(), putOp2);
+    putResult = service.getOrClaimPutOperation(value, /* distinguisher= */ null, putOp2);
     assertThat(putResult).isSameInstanceAs(fingerprint);
   }
 
   @Test
-  public void getOperation_isUnwrapped(@TestParameter Distinguisher distinguisher) {
+  public void getOperation_isUnwrapped() {
     FingerprintValueService service =
         FingerprintValueService.createForTesting(FingerprintValueCache.SyncMode.LINKED);
 
     PackedFingerprint fingerprint = getFingerprintForTesting("foo");
 
     SettableFuture<Object> getOp = SettableFuture.create();
-    Object result = service.getOrClaimGetOperation(fingerprint, distinguisher.value(), getOp);
+    Object result = service.getOrClaimGetOperation(fingerprint, /* distinguisher= */ null, getOp);
     assertThat(result).isNull();
 
     // The first put operation is owned by the caller.
     Object value = new Object();
     SettableFuture<PutOperation> putOp = SettableFuture.create();
-    Object putResult = service.getOrClaimPutOperation(value, distinguisher.value(), putOp);
+    Object putResult = service.getOrClaimPutOperation(value, /* distinguisher= */ null, putOp);
     assertThat(putResult).isNull();
 
     // Completes the `getOp`, causing it to be unwrapped.
@@ -144,7 +126,7 @@ public final class FingerprintValueCacheTest {
 
     // The next put operation gets the unwrapped fingerprint.
     SettableFuture<PutOperation> putOp2 = SettableFuture.create();
-    putResult = service.getOrClaimPutOperation(value, distinguisher.value(), putOp2);
+    putResult = service.getOrClaimPutOperation(value, /* distinguisher= */ null, putOp2);
     assertThat(putResult).isSameInstanceAs(fingerprint);
 
     // Completing `putOp` overwrites values, but this is benign because `value`s fingerprint should
@@ -153,45 +135,12 @@ public final class FingerprintValueCacheTest {
     putOp.set(new PutOperation(fingerprint2, immediateWriteStatus()));
 
     SettableFuture<PutOperation> putOp3 = SettableFuture.create();
-    putResult = service.getOrClaimPutOperation(value, distinguisher.value(), putOp3);
+    putResult = service.getOrClaimPutOperation(value, /* distinguisher= */ null, putOp3);
     assertThat(putResult).isSameInstanceAs(fingerprint2);
   }
 
   @Test
-  public void distinguisher_distinguishesSameFingerprint() {
-    // Puts two values with the same fingerprint, but different distinguishers, then verifies that
-    // they are distinguishable on retrieval.
-    FingerprintValueService service =
-        FingerprintValueService.createForTesting(FingerprintValueCache.SyncMode.LINKED);
-
-    PackedFingerprint fingerprint = getFingerprintForTesting("foo");
-
-    ListenableFuture<PutOperation> put =
-        immediateFuture(new PutOperation(fingerprint, immediateWriteStatus()));
-
-    Object value1 = new Object();
-    Object distinguisher1 = new Object();
-    Object result = service.getOrClaimPutOperation(value1, distinguisher1, put);
-    assertThat(result).isNull();
-
-    Object value2 = new Object();
-    Object distinguisher2 = new Object();
-    // Reusing `put` here is fine because it's the same fingerprint.
-    result = service.getOrClaimPutOperation(value2, distinguisher2, put);
-    assertThat(result).isNull();
-
-    // The correct values are returned for the distinguisher values.
-    SettableFuture<Object> unusedGetOperation = SettableFuture.create();
-    result = service.getOrClaimGetOperation(fingerprint, distinguisher1, unusedGetOperation);
-    assertThat(result).isSameInstanceAs(value1);
-    result = service.getOrClaimGetOperation(fingerprint, distinguisher2, unusedGetOperation);
-    assertThat(result).isSameInstanceAs(value2);
-  }
-
-  @Test
-  public void notLinkedPut_doesNotAddGetEntry(
-      @TestParameter Distinguisher distinguisher,
-      @TestParameter FingerprintValueCache.SyncMode mode) {
+  public void notLinkedPut_doesNotAddGetEntry(@TestParameter FingerprintValueCache.SyncMode mode) {
     FingerprintValueService service = FingerprintValueService.createForTesting(mode);
 
     // Puts the `fingerprint` to `value` association into the service.
@@ -200,12 +149,12 @@ public final class FingerprintValueCacheTest {
     Object result =
         service.getOrClaimPutOperation(
             value,
-            distinguisher.value(),
+            /* distinguisher= */ null,
             immediateFuture(new PutOperation(fingerprint, immediateWriteStatus())));
     assertThat(result).isNull();
 
     SettableFuture<Object> getOperation = SettableFuture.create();
-    result = service.getOrClaimGetOperation(fingerprint, distinguisher.value(), getOperation);
+    result = service.getOrClaimGetOperation(fingerprint, /* distinguisher= */ null, getOperation);
     switch (mode) {
       case LINKED:
         assertThat(result).isSameInstanceAs(value);
@@ -218,20 +167,19 @@ public final class FingerprintValueCacheTest {
   }
 
   @Test
-  public void notLinkedGet_doesNotAddPutEntry(
-      @TestParameter Distinguisher distinguisher,
-      @TestParameter FingerprintValueCache.SyncMode mode) {
+  public void notLinkedGet_doesNotAddPutEntry(@TestParameter FingerprintValueCache.SyncMode mode) {
     FingerprintValueService service = FingerprintValueService.createForTesting(mode);
 
     // Puts the `value` to `fingerprint` association into the service.
     PackedFingerprint fingerprint = getFingerprintForTesting("foo");
     Object value = new Object();
     Object result =
-        service.getOrClaimGetOperation(fingerprint, distinguisher.value(), immediateFuture(value));
+        service.getOrClaimGetOperation(
+            fingerprint, /* distinguisher= */ null, immediateFuture(value));
     assertThat(result).isNull();
 
     var putOperation = SettableFuture.<PutOperation>create();
-    result = service.getOrClaimPutOperation(value, distinguisher.value(), putOperation);
+    result = service.getOrClaimPutOperation(value, /* distinguisher= */ null, putOperation);
     switch (mode) {
       case LINKED:
         assertThat(result).isSameInstanceAs(fingerprint);
@@ -244,15 +192,14 @@ public final class FingerprintValueCacheTest {
   }
 
   @Test(timeout = 30000) // timeout in case GcFinalization#awaitClear doesn't finish for any reason
-  public void missingSharedValueBytesException_isCached(@TestParameter Distinguisher distinguisher)
-      throws InterruptedException {
+  public void missingSharedValueBytesException_isCached() throws InterruptedException {
     FingerprintValueService service =
         FingerprintValueService.createForTesting(FingerprintValueCache.SyncMode.NOT_LINKED);
 
     PackedFingerprint fingerprint = getFingerprintForTesting("missing");
 
     SettableFuture<Object> op1 = SettableFuture.create();
-    Object result = service.getOrClaimGetOperation(fingerprint, distinguisher.value(), op1);
+    Object result = service.getOrClaimGetOperation(fingerprint, /* distinguisher= */ null, op1);
     assertThat(result).isNull();
 
     // Completes op1 with a MissingFingerprintValueException.
@@ -263,25 +210,26 @@ public final class FingerprintValueCacheTest {
     PackedFingerprint controlFingerprint = getFingerprintForTesting("control");
     var controlFuture = immediateFuture(new Object());
     var unused =
-        service.getOrClaimGetOperation(controlFingerprint, distinguisher.value(), controlFuture);
+        service.getOrClaimGetOperation(
+            controlFingerprint, /* distinguisher= */ null, controlFuture);
 
     WeakReference<Object> controlWeakReference = new WeakReference<>(controlFuture);
     controlFuture = null;
     GcFinalization.awaitClear(controlWeakReference);
 
-    // Forces Caffeine to remove controlFuture that was just GC'd.
+    // Forces cache maintenance to remove controlFuture that was just GC'd.
     service.cacheCleanUpForTesting();
 
     // The control object should be gone.
     assertThat(
             service.getOrClaimGetOperation(
-                controlFingerprint, distinguisher.value(), SettableFuture.create()))
+                controlFingerprint, /* distinguisher= */ null, SettableFuture.create()))
         .isNull();
 
     // A second get of `fingerprint` should now return an immediate failed future from
     // the cache. Note the absence of setting `op2`.
     SettableFuture<Object> op2 = SettableFuture.create();
-    result = service.getOrClaimGetOperation(fingerprint, distinguisher.value(), op2);
+    result = service.getOrClaimGetOperation(fingerprint, /* distinguisher= */ null, op2);
 
     assertThat(result).isNotNull(); // if this is null, the cache is not working.
     assertThat(result).isInstanceOf(ListenableFuture.class);

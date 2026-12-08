@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.skyframe.serialization;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
-import static java.util.Objects.requireNonNull;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -33,12 +32,6 @@ import javax.annotation.Nullable;
 /**
  * A bidirectional, in-memory, weak cache storing fingerprint ↔ value associations for the {@link
  * FingerprintValueStore}.
- *
- * <p>The cache supports the possibility of semantically different values having the same serialized
- * representation. For this reason, a distinguisher object can be included in the key for the
- * fingerprint ⇒ value mapping. This object should encapsulate all additional context necessary to
- * deserialize a value. The value ⇒ fingerprint mapping, on the other hand, is expected to be
- * deterministic. See {@link FingerprintWithDistinguisher}.
  */
 public final class FingerprintValueCache {
   /**
@@ -47,8 +40,7 @@ public final class FingerprintValueCache {
    * <p>Used to deduplicate fetches, or in some cases, where the object to be fetched was already
    * serialized, retrieves the already existing object.
    *
-   * <p>The keys can either be a {@link PackedFingerprint} or a {@link
-   * FingerprintWithDistinguisher}.
+   * <p>Keyed directly by the 128-bit fingerprint ({@code lo}, {@code hi}) without wrapper objects.
    *
    * <p>The values in this cache are always {@code Object} or {@code ListenableFuture<Object>}. We
    * avoid a common wrapper object both for memory efficiency and because our cache eviction policy
@@ -57,11 +49,7 @@ public final class FingerprintValueCache {
    * <p>While a fetch for the contents is outstanding, the value in the cache will be a {@link
    * ListenableFuture}. When it is resolved, it is replaced with the unwrapped {@code Object}.
    */
-  private final Cache<Object, Object> deserializationCache =
-      Caffeine.newBuilder()
-          .initialCapacity(SerializationConstants.DESERIALIZATION_POOL_SIZE)
-          .weakValues()
-          .build();
+  private final DeserializationCache deserializationCache = new DeserializationCache();
 
   private static final ListenableFuture<Object> MISSING_SHARED_VALUE_BYTES_FUTURE =
       immediateFailedFuture(MissingSharedValueBytesException.INSTANCE);
@@ -178,8 +166,9 @@ public final class FingerprintValueCache {
    * value is returned, the caller owns the {@code putOperation} and must ensure it completes and
    * handle its errors.
    *
-   * @param distinguisher an optional key distinguisher, see {@link FingerprintWithDistinguisher}
+   * @param distinguisher ignored; retained for caller compatibility
    */
+  // TODO: Remove the unused distinguisher parameter from FingerprintValueCache and its callers.
   @Nullable
   Object getOrClaimPutOperation(
       Object obj, @Nullable Object distinguisher, ListenableFuture<PutOperation> putOperation) {
@@ -191,7 +180,7 @@ public final class FingerprintValueCache {
     if (previous != null) {
       return previous;
     }
-    unwrapFingerprintWhenDone(obj, distinguisher, putOperation);
+    unwrapFingerprintWhenDone(obj, putOperation);
     return null;
   }
 
@@ -216,25 +205,31 @@ public final class FingerprintValueCache {
    * returns null, the caller must ensure that {@code getOperation} is eventually completed with the
    * or an error. The caller is responsible for handling errors.
    *
-   * @param distinguisher an optional distinguisher, see {@link FingerprintWithDistinguisher}
+   * @param distinguisher ignored; retained for caller compatibility
    */
+  // TODO: Remove the unused distinguisher parameter from FingerprintValueCache and its callers.
   @Nullable
   Object getOrClaimGetOperation(
       PackedFingerprint fingerprint,
       @Nullable Object distinguisher,
       ListenableFuture<Object> getOperation) {
-    Object key = createKey(fingerprint, distinguisher);
-    Object previous = deserializationCache.asMap().putIfAbsent(key, getOperation);
+    Object previous = deserializationCache.putIfAbsent(fingerprint, getOperation);
     if (previous != null) {
       return previous;
     }
-    unwrapValueWhenDone(fingerprint, key, getOperation);
+    unwrapValueWhenDone(fingerprint, getOperation);
     return null;
   }
 
+  /** Forces internal cache maintenance for testing. */
+  @VisibleForTesting
+  public void cleanUpForTesting() {
+    serializationCache.cleanUp();
+    deserializationCache.cleanUp();
+  }
+
   /** Populates the reverse mapping and unwraps futures when they are no longer needed. */
-  private void unwrapFingerprintWhenDone(
-      Object obj, @Nullable Object distinguisher, ListenableFuture<PutOperation> putOperation) {
+  private void unwrapFingerprintWhenDone(Object obj, ListenableFuture<PutOperation> putOperation) {
     Futures.addCallback(
         putOperation,
         new FutureCallback<PutOperation>() {
@@ -245,7 +240,7 @@ public final class FingerprintValueCache {
 
             if (mode.equals(SyncMode.LINKED)) {
               // Stores the reverse mapping in `deserializationCache`.
-              deserializationCache.put(createKey(operation.fingerprint(), distinguisher), obj);
+              deserializationCache.put(operation.fingerprint(), obj);
             }
 
             // It's possible to discard the outermost future at this point and only keep the
@@ -279,13 +274,13 @@ public final class FingerprintValueCache {
 
   /** Unwraps the future and populates the reverse mapping when done. */
   private void unwrapValueWhenDone(
-      PackedFingerprint fingerprint, Object key, ListenableFuture<Object> getOperation) {
+      PackedFingerprint fingerprint, ListenableFuture<Object> getOperation) {
     Futures.addCallback(
         getOperation,
         new FutureCallback<Object>() {
           @Override
           public void onSuccess(Object value) {
-            deserializationCache.put(key, value);
+            deserializationCache.put(fingerprint, value);
             if (mode.equals(SyncMode.LINKED)) {
               // Stores the reverse mapping in `serializationCache`.
               serializationCache.put(value, fingerprint);
@@ -300,7 +295,7 @@ public final class FingerprintValueCache {
             // shared value, it will consistently fail for any subsequent
             // lookups, so cache the failure.
             if (t instanceof MissingSharedValueBytesException) {
-              deserializationCache.put(key, MISSING_SHARED_VALUE_BYTES_FUTURE);
+              deserializationCache.put(fingerprint, MISSING_SHARED_VALUE_BYTES_FUTURE);
             }
 
             // TODO: b/417445528 - It might make sense to delete the failed deserialization future
@@ -310,47 +305,5 @@ public final class FingerprintValueCache {
           }
         },
         directExecutor());
-  }
-
-  private static Object createKey(PackedFingerprint fingerprint, @Nullable Object distinguisher) {
-    if (distinguisher == null) {
-      return fingerprint;
-    }
-    return FingerprintWithDistinguisher.of(fingerprint, distinguisher);
-  }
-
-  /**
-   * An extended {@link #deserializationCache} key, needed when the fingerprint alone is not enough.
-   *
-   * <p>The mapping stores a bidirectional fingerprint to value associations. However, there can be
-   * multiple values for the same fingerprint. For example, consider the parent and child objects
-   * (A, B). Suppose that both A and B share a common value S. When serializing B, S may be omitted
-   * because it is already known to A and can be reinjected during deserialization.
-   *
-   * <p>The problem is that the fingerprint of B does not include anything about the shared value S.
-   * So it could collide on fingerprint with some other (C, D) with a different shared value T.
-   *
-   * <p>Including a <em>distinguisher</em> in the key to account for the contextual value can be
-   * used to avoid conflicts in cases like this.
-   *
-   * @param fingerprint The primary key for a {@link #deserializationCache} entry.
-   * @param distinguisher A secondary key, sometimes needed to resolve ambiguity.
-   */
-  record FingerprintWithDistinguisher(PackedFingerprint fingerprint, Object distinguisher) {
-    FingerprintWithDistinguisher {
-      requireNonNull(fingerprint, "fingerprint");
-      requireNonNull(distinguisher, "distinguisher");
-    }
-
-    static FingerprintWithDistinguisher of(PackedFingerprint fingerprint, Object distinguisher) {
-      return new FingerprintWithDistinguisher(fingerprint, distinguisher);
-    }
-  }
-
-  /** Forces Caffeine's internal maintenance for testing. */
-  @VisibleForTesting
-  public void cleanUpForTesting() {
-    serializationCache.cleanUp();
-    deserializationCache.cleanUp();
   }
 }
