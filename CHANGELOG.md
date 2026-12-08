@@ -1,3 +1,65 @@
+## Release 11.0.0-pre.20261202.2 (2026-12-08)
+
+```
+Baseline: e71263d370d3c0cb35b79cb2421e62bbd32b002d
+
+Cherry picks:
+
+   + 7ed9d42cb1983555cad1bb1899341a86d0bfec2c:
+     Release 11.0.0-pre.20261202.2 (2026-12-08)
+   + dea835b4475f8fe443d50449961d29bfbb21c4f2:
+     Release 11.0.0-pre.20261202.2 (2026-12-08)
+```
+
+Incompatible changes:
+
+  - Added `--incompatible_separate_test_spawn_mnemonics`. When
+    enabled, test.xml generation and split coverage postprocessing
+    spawns use the `TestXmlGeneration` and
+    `TestCoveragePostProcessing` mnemonics instead of `TestRunner`.
+  - `--incompatible_remove_ctx_android_fragment` now defaults to
+    `true`; `ctx.fragments.android` is no longer exposed to Starlark
+    rule implementations.
+
+New features:
+
+  - Add `module_ctx.root_module` and `module_ctx.defining_module`.
+  - `module_ctx.watch()` and `repository_ctx.watch()` now accept
+    multiple paths in one call.
+
+Important changes:
+
+  - Users may specify `--max_query_expression_depth` to a positive
+    value to reject query expressions with a nesting depth exceeding
+    that value. Setting this flag ensures recurisve algorithms inside
+    that visit the expression structure will not produce a
+    `StackOverflowError`.
+  - The warning emitted when a build option change discards the
+    analysis cache now shows the old and new value of each changed
+    option.
+  - Repo rules and module extensions now rerun when the repo mapping
+    changes for a label in an `attr.label` default or in a string
+    passed to a repo rule by a module extension.
+  - Modules from a registry specified as `file://%workspace%/...` now
+    share repo contents cache entries across checkouts at different
+    paths.
+  - SkyQuery now omits inherited package default visibility edges on
+    rules when `--noimplicit_deps` is set, matching standard query.
+  - Local actions on macOS are now started concurrently, which
+    reduces the overhead of builds with many short local actions.
+  - `--memory_profile` output now includes a
+    `<phase>:rust-heap:used:<bytes>` line for each phase.
+  - Define the Bazel threat model.
+  - Fixed a race where interrupting a local command under dynamic
+    execution could return empty stdout and poison Bazel's cached
+    Xcode SDKROOT or DEVELOPER_DIR until server shutdown.
+  - Tests now support path mapping via
+    `--experimental_output_paths=strip` if they have the
+    `supports-path-mapping` execution requirement, e.g. via
+    `--modify_execution_info=TestRunner=+supports-path-mapping`.
+
+This release contains contributions from many people at Google, as well as Alex Scott, David Zbarsky, Fabian Meumertzheim, Lalita Hegade, Martin Kuntz Jacobsen, Salma Samy, Son Luong Ngoc.
+
 ## Release 11.0.0-pre.20261124.2 (2026-12-07)
 
 ```
