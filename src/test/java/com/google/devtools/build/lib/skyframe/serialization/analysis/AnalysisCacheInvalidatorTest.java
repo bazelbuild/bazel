@@ -124,10 +124,7 @@ public final class AnalysisCacheInvalidatorTest {
 
     // Simulate a cache hit by returning a non-empty response.
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(fingerprint.toBytes())))
-        .thenReturn(
-            immediateFuture(
-                new LookupResult(
-                    ByteString.copyFromUtf8("some_value"), MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forHit(ByteString.copyFromUtf8("some_value"))));
 
     AnalysisCacheInvalidator invalidator =
         new AnalysisCacheInvalidator(
@@ -158,7 +155,7 @@ public final class AnalysisCacheInvalidatorTest {
 
     // Simulate a cache miss by returning an empty response.
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(fingerprint.toBytes())))
-        .thenReturn(immediateFuture(new LookupResult(null, MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forMiss(MissReason.MISS_REASON_UNSPECIFIED)));
 
     AnalysisCacheInvalidator invalidator =
         new AnalysisCacheInvalidator(
@@ -194,12 +191,9 @@ public final class AnalysisCacheInvalidatorTest {
 
     // Simulate a cache hit _and_ miss for looking up multiple keys.
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(hitFingerprint.toBytes())))
-        .thenReturn(
-            immediateFuture(
-                new LookupResult(
-                    ByteString.copyFromUtf8("some_value"), MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forHit(ByteString.copyFromUtf8("some_value"))));
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(missFingerprint.toBytes())))
-        .thenReturn(immediateFuture(new LookupResult(null, MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forMiss(MissReason.MISS_REASON_UNSPECIFIED)));
 
     AnalysisCacheInvalidator invalidator =
         new AnalysisCacheInvalidator(
@@ -355,7 +349,7 @@ public final class AnalysisCacheInvalidatorTest {
         FingerprintValueService.computeFingerprint(
             fingerprintService, objectCodecs, key, frontierNodeVersion);
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(packedFingerprint.toBytes())))
-        .thenReturn(immediateFuture(new LookupResult(null, MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forMiss(MissReason.MISS_REASON_UNSPECIFIED)));
 
     AnalysisCacheInvalidator invalidator =
         new AnalysisCacheInvalidator(
@@ -433,15 +427,9 @@ public final class AnalysisCacheInvalidatorTest {
             fingerprintService, objectCodecs, key2, frontierNodeVersion);
 
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(fp1.toBytes())))
-        .thenReturn(
-            immediateFuture(
-                new LookupResult(
-                    ByteString.copyFromUtf8("val1"), MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forHit(ByteString.copyFromUtf8("val1"))));
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(fp2.toBytes())))
-        .thenReturn(
-            immediateFuture(
-                new LookupResult(
-                    ByteString.copyFromUtf8("val2"), MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forHit(ByteString.copyFromUtf8("val2"))));
 
     AnalysisCacheInvalidator invalidator =
         new AnalysisCacheInvalidator(
@@ -480,12 +468,9 @@ public final class AnalysisCacheInvalidatorTest {
             fingerprintService, objectCodecs, missKey, frontierNodeVersion);
 
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(hitFp.toBytes())))
-        .thenReturn(
-            immediateFuture(
-                new LookupResult(
-                    ByteString.copyFromUtf8("val"), MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forHit(ByteString.copyFromUtf8("val"))));
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(missFp.toBytes())))
-        .thenReturn(immediateFuture(new LookupResult(null, MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forMiss(MissReason.MISS_REASON_UNSPECIFIED)));
 
     AnalysisCacheInvalidator invalidator =
         new AnalysisCacheInvalidator(
@@ -524,9 +509,9 @@ public final class AnalysisCacheInvalidatorTest {
             fingerprintService, objectCodecs, key2, frontierNodeVersion);
 
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(fp1.toBytes())))
-        .thenReturn(immediateFuture(new LookupResult(null, MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forMiss(MissReason.MISS_REASON_UNSPECIFIED)));
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(fp2.toBytes())))
-        .thenReturn(immediateFuture(new LookupResult(null, MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forMiss(MissReason.MISS_REASON_UNSPECIFIED)));
 
     AnalysisCacheInvalidator invalidator =
         new AnalysisCacheInvalidator(
@@ -869,12 +854,9 @@ public final class AnalysisCacheInvalidatorTest {
             fingerprintService, objectCodecs, missKey, frontierNodeVersion);
 
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(hitFingerprint.toBytes())))
-        .thenReturn(
-            immediateFuture(
-                new LookupResult(
-                    ByteString.copyFromUtf8("some_value"), MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forHit(ByteString.copyFromUtf8("some_value"))));
     when(mockAnalysisCacheClient.lookup(ByteString.copyFrom(missFingerprint.toBytes())))
-        .thenReturn(immediateFuture(new LookupResult(null, MissReason.MISS_REASON_UNSPECIFIED)));
+        .thenReturn(immediateFuture(LookupResult.forMiss(MissReason.MISS_REASON_UNSPECIFIED)));
 
     AnalysisCacheInvalidator invalidator =
         new AnalysisCacheInvalidator(

@@ -1110,9 +1110,8 @@ public final class SkyValueRetrieverTest {
     captured
         .get(0)
         .set(
-            new LookupResult(
-                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes())),
-                MissReason.MISS_REASON_UNSPECIFIED));
+            LookupResult.forHit(
+                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes()))));
 
     var thrown =
         assertThrows(
@@ -1655,11 +1654,9 @@ public final class SkyValueRetrieverTest {
           ByteString key = invocation.getArgument(0);
           ByteString value = data.get(key);
           return immediateFuture(
-              new LookupResult(
-                  value,
-                  value == null
-                      ? MissReason.MISS_REASON_SKYVALUE_MISS
-                      : MissReason.MISS_REASON_UNSPECIFIED));
+              value == null
+                  ? LookupResult.forMiss(MissReason.MISS_REASON_SKYVALUE_MISS)
+                  : LookupResult.forHit(value));
         });
 
     return result;
