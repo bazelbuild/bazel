@@ -327,14 +327,46 @@ public class Main {
   static Coverage parseFilesInParallel(List<File> files, Parser parser, int parallelism)
       throws ExecutionException, InterruptedException {
     ForkJoinPool pool = new ForkJoinPool(parallelism);
-    // Files vary widely in size, so each one is parsed as a separate task.
+    List<List<File>> partitions = partitionBySize(files, parallelism);
     return pool.submit(
             () ->
-                files.parallelStream()
-                    .map((f) -> parseFilesSequentially(ImmutableList.of(f), parser))
+                partitions.parallelStream()
+                    .map((p) -> parseFilesSequentially(p, parser))
                     .reduce((c1, c2) -> Coverage.merge(c1, c2))
                     .orElse(Coverage.create()))
         .get();
+  }
+
+  /**
+   * Splits the given files into at most {@code count} contiguous partitions of similar total size.
+   */
+  @VisibleForTesting
+  static List<List<File>> partitionBySize(List<File> files, int count) {
+    long[] sizes = new long[files.size()];
+    long remainingSize = 0;
+    for (int i = 0; i < sizes.length; i++) {
+      sizes[i] = files.get(i).length();
+      remainingSize += sizes[i];
+    }
+    List<List<File>> partitions = new ArrayList<>();
+    int start = 0;
+    for (int remainingPartitions = count;
+        remainingPartitions > 1 && start < sizes.length;
+        remainingPartitions--) {
+      long targetSize = remainingSize / remainingPartitions;
+      int end = start;
+      long size = 0;
+      do {
+        size += sizes[end++];
+      } while (end < sizes.length && size < targetSize);
+      partitions.add(files.subList(start, end));
+      remainingSize -= size;
+      start = end;
+    }
+    if (start < sizes.length) {
+      partitions.add(files.subList(start, sizes.length));
+    }
+    return partitions;
   }
 
   /**
