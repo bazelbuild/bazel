@@ -1,3 +1,110 @@
+## Release 11.0.0-pre.20261202.2 (2026-12-08)
+
+```
+Baseline: e71263d370d3c0cb35b79cb2421e62bbd32b002d
+```
+
+Incompatible changes:
+
+  - Added `--incompatible_separate_test_spawn_mnemonics`. When
+    enabled, test.xml generation and split coverage postprocessing
+    spawns use the `TestXmlGeneration` and
+    `TestCoveragePostProcessing` mnemonics instead of `TestRunner`.
+  - `--incompatible_remove_ctx_android_fragment` now defaults to
+    `true`; `ctx.fragments.android` is no longer exposed to Starlark
+    rule implementations.
+
+New features:
+
+  - Add `module_ctx.root_module` and `module_ctx.defining_module`.
+  - `module_ctx.watch()` and `repository_ctx.watch()` now accept
+    multiple paths in one call.
+
+Important changes:
+
+  - Users may specify `--max_query_expression_depth` to a positive
+    value to reject query expressions with a nesting depth exceeding
+    that value. Setting this flag ensures recurisve algorithms inside
+    that visit the expression structure will not produce a
+    `StackOverflowError`.
+  - The warning emitted when a build option change discards the
+    analysis cache now shows the old and new value of each changed
+    option.
+  - Repo rules and module extensions now rerun when the repo mapping
+    changes for a label in an `attr.label` default or in a string
+    passed to a repo rule by a module extension.
+  - Modules from a registry specified as `file://%workspace%/...` now
+    share repo contents cache entries across checkouts at different
+    paths.
+  - SkyQuery now omits inherited package default visibility edges on
+    rules when `--noimplicit_deps` is set, matching standard query.
+  - Local actions on macOS are now started concurrently, which
+    reduces the overhead of builds with many short local actions.
+  - `--memory_profile` output now includes a
+    `<phase>:rust-heap:used:<bytes>` line for each phase.
+  - Define the Bazel threat model.
+  - Fixed a race where interrupting a local command under dynamic
+    execution could return empty stdout and poison Bazel's cached
+    Xcode SDKROOT or DEVELOPER_DIR until server shutdown.
+  - Tests now support path mapping via
+    `--experimental_output_paths=strip` if they have the
+    `supports-path-mapping` execution requirement, e.g. via
+    `--modify_execution_info=TestRunner=+supports-path-mapping`.
+
+This release contains contributions from many people at Google, as well as Alex Scott, David Zbarsky, Fabian Meumertzheim, Lalita Hegade, Martin Kuntz Jacobsen, Salma Samy, Son Luong Ngoc.
+
+## Release 11.0.0-pre.20261124.2 (2026-12-07)
+
+```
+Baseline: e9ea3d5611b6897cde782ff5150a01d209e1a463
+
+Cherry picks:
+
+   + d32fc0e25b7c7e9287245a4c976df1a34361942f:
+     Automated jj rollback of commit
+     fcb52a50fdc1340b756dd9f07a1f947cdd2a1076
+```
+
+Incompatible changes:
+
+  - Args.add(), add_all(), and add_joined() now automatically convert
+    Target values into the string representations of their label.
+  - `--run_under=` now resets Bazel to its default behavior when no
+    `--run_under` has been given
+  - Enforce `--allowed_local_actions_regex` across sandboxed, worker,
+    and dynamic execution
+
+New features:
+
+  - The new `File.rlocation_path` field returns the path of a file
+    accepted by the `Rlocation` function of runfiles libraries.
+  - `--test_output=streamed` now streams the output of remotely
+    executed tests while they run, on remote executors that advertise
+    live output streams in `ExecuteOperationMetadata`.
+
+Important changes:
+
+  - With `--watchfs`, Bazel no longer keeps using the old spelling of
+    a directory on a case-insensitive file system after a rename that
+    only changed its case.
+  - `--http_max_parallel_downloads` now applies per host. Bazel
+    registry files are fetched with a separate per-host limit of at
+    least 32 parallel downloads.
+  - On Windows, when `BAZEL_SH` is unset, the client no longer picks
+    the WSL `bash.exe` from `%WINDIR%` or
+    `%LOCALAPPDATA%\Microsoft\WindowsApps`, and falls back to Git for
+    Windows (machine or per-user install) when no other Bash is found.
+  - Updated the embedded JDK to 27.0.1.1 to address CVE-2026-114938
+    (see
+    https://openjdk.org/groups/vulnerability/advisories/2026-11-17).
+  - Fixed the handling of non-ASCII characters in invocation
+    policies, regex options, globs, path options and file system
+    error messages.
+  - Fixed the handling of non-ASCII characters in remote execution
+    and caching, credential helpers and the remote downloader.
+
+This release contains contributions from many people at Google, as well as Alex Scott, David Sanderson, David Zbarsky, Fabian Meumertzheim, Fabian Meumertzheim, Faris Basha TM, Martin Kuntz Jacobsen, Philipp Stephani, UebelAndre.
+
 ## Release 11.0.0-pre.20261117.1 (2026-11-30)
 
 ```
