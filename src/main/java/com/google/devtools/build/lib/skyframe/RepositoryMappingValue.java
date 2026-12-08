@@ -16,12 +16,10 @@ package com.google.devtools.build.lib.skyframe;
 
 import static java.util.Objects.requireNonNull;
 
-import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.bazel.bzlmod.Version;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
-import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
@@ -123,24 +121,22 @@ public record RepositoryMappingValue(
     return RepositoryMappingValue.Key.create(repositoryName);
   }
 
-  /** {@link SkyKey} for {@link RepositoryMappingValue}. */
-  // TODO: b/331765692 - migrate to a record once autocodec supports it.
-  @AutoValue
-  public abstract static class Key implements SkyKey {
-
-    /** The name of the repo to grab mappings for. */
-    public abstract RepositoryName repoName();
+  /**
+   * {@link SkyKey} for {@link RepositoryMappingValue}.
+   *
+   * @param repoName The name of the repo to grab mappings for.
+   */
+  @AutoCodec
+  public record Key(RepositoryName repoName) implements SkyKey {
+    public Key {
+      requireNonNull(repoName, "repoName");
+    }
 
     private static final SkyKeyInterner<Key> interner = SkyKey.newInterner();
 
+    @AutoCodec.Instantiator
     public static Key create(RepositoryName repoName) {
-      return interner.intern(new AutoValue_RepositoryMappingValue_Key(repoName));
-    }
-
-    @VisibleForSerialization
-    @AutoCodec.Interner
-    static Key intern(Key key) {
-      return interner.intern(key);
+      return interner.intern(new Key(repoName));
     }
 
     @Override

@@ -1799,6 +1799,21 @@ java_test(
 )
 
 java_test(
+    name = "RepositoryMappingValueCodecTest",
+    timeout = "short",
+    srcs = ["RepositoryMappingValueCodecTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/bazel/bzlmod:common",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:repository_mapping_value",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/testutils",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "RepositoryMappingFunctionTest",
     srcs = ["RepositoryMappingFunctionTest.java"],
     deps = [
