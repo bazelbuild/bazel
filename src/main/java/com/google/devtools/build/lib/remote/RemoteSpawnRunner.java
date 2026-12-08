@@ -514,8 +514,7 @@ public class RemoteSpawnRunner implements SpawnRunner {
         cacheHit,
         cacheName,
         inMemoryOutput,
-        result.getExecutionMetadata().getExecutionStartTimestamp(),
-        result.getExecutionMetadata().getExecutionCompletedTimestamp(),
+        result.getExecutionMetadata(),
         spawnMetrics
             .setFetchTimeInMs(
                 (int) fetchTime.elapsed().minus(networkTimeEnd.minus(networkTimeStart)).toMillis())
@@ -644,6 +643,10 @@ public class RemoteSpawnRunner implements SpawnRunner {
               .setStartTime(
                   Utils.timestampToInstant(
                       result.getExecutionMetadata().getExecutionStartTimestamp()));
+          if (!result.getExecutionMetadata().getWorker().isEmpty()) {
+            resultBuilder.setExecutorHostname(
+                unicodeToInternal(result.getExecutionMetadata().getWorker()));
+          }
         }
         return resultBuilder.build();
       }

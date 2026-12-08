@@ -200,6 +200,12 @@ message SpawnExec {
   // Timing, size and memory statistics.
   SpawnMetrics metrics = 20;
 
+  // The host name of the machine that executed the spawn, if known. For
+  // remote execution and remote cache hits, this is the worker name reported
+  // by the remote system, which for cache hits is the worker that originally
+  // executed the spawn.
+  string executor_hostname = 21;
+
   reserved 9, 17;
 }
 
@@ -417,6 +423,9 @@ message ExecLogEntry {
 
     // See SpawnExec.metrics.
     SpawnMetrics metrics = 18;
+
+    // See SpawnExec.executor_hostname.
+    string executor_hostname = 19;
   }
 
   // A symlink action, which is not backed by a spawn.
