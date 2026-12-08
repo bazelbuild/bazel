@@ -30,6 +30,7 @@ import com.google.common.collect.Streams;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.LabelListConverter;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.LabelToStringEntryConverter;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.packages.semantics.FlagConstants;
 import com.google.devtools.build.lib.util.EnvVar;
 import com.google.devtools.build.lib.util.RegexFilter;
 import com.google.devtools.common.options.Converters;
@@ -197,7 +198,7 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
 
   @Option(
       name = "incompatible_read_aliased_transition_inputs",
-      defaultValue = "false",
+      defaultValue = FlagConstants.DEFAULT_INCOMPATIBLE_READ_ALIASED_TRANSITION_INPUTS,
       documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,
       effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS, OptionEffectTag.AFFECTS_OUTPUTS},
       metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},
