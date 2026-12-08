@@ -162,19 +162,34 @@ class LcovParser {
   // FN:<line number of function start>,[<line number of function end>,]<function name>
   private boolean parseFNLine(String line) {
     String lineContent = line.substring(FN_MARKER.length());
-    String[] funcData = lineContent.split(DELIMITER, -1);
-    if (funcData.length < 2
-        || funcData.length > 3
-        || (funcData.length == 3 && funcData[2].isEmpty())
-        || funcData[0].isEmpty()
-        || funcData[1].isEmpty()) {
+    // Split into exactly 2 tokens: the start-line and everything after it.
+    // This preserves commas that are part of the function name (e.g. "add(int, int)").
+    String[] twoField = lineContent.split(DELIMITER, 2);
+    if (twoField.length < 2 || twoField[0].isEmpty() || twoField[1].isEmpty()) {
       logger.log(Level.WARNING, "Tracefile contains invalid FN line " + line);
       return false;
     }
     try {
-      int lineNrFunctionStart = Integer.parseInt(funcData[0]);
-      // Line number of function end is optional and not used.
-      String functionName = funcData[funcData.length - 1];
+      int lineNrFunctionStart = Integer.parseInt(twoField[0]);
+      // The optional end-line field (FN:<start>,<end>,<name>) is always a plain non-negative
+      // integer. Probe the next token: if it parses as an integer, consume it as the end-line
+      // (not used) and treat the remainder as the name; otherwise the entire rest is the name.
+      String[] rest = twoField[1].split(DELIMITER, 2);
+      String functionName;
+      if (rest.length == 2) {
+        try {
+          Integer.parseInt(rest[0]);
+          functionName = rest[1]; // three-field form: FN:<start>,<end>,<name>
+        } catch (NumberFormatException e) {
+          functionName = twoField[1]; // two-field form: FN:<start>,<name-with-commas>
+        }
+      } else {
+        functionName = twoField[1];
+      }
+      if (functionName.isEmpty()) {
+        logger.log(Level.WARNING, "Tracefile contains invalid FN line " + line);
+        return false;
+      }
       currentSourceFileCoverage.addFunctionLineNumber(functionName, lineNrFunctionStart);
     } catch (NumberFormatException e) {
       logger.log(Level.WARNING, "Tracefile contains invalid line number on FN line " + line);
@@ -186,7 +201,8 @@ class LcovParser {
   // FNDA:<execution count>,<function name>
   private boolean parseFNDALine(String line) {
     String lineContent = line.substring(FNDA_MARKER.length());
-    String[] funcData = lineContent.split(DELIMITER, -1);
+    // Limit to 2 tokens so commas inside the function name are preserved.
+    String[] funcData = lineContent.split(DELIMITER, 2);
     if (funcData.length != 2 || funcData[0].isEmpty() || funcData[1].isEmpty()) {
       logger.log(Level.WARNING, "Tracefile contains invalid FNDA line " + line);
       return false;
