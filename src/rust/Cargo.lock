@@ -22,6 +22,9 @@ name = "bazel-rust-deps"
 version = "0.0.0"
 dependencies = [
  "googletest",
+ "proc-macro2",
+ "quote",
+ "syn",
 ]
 
 [[package]]

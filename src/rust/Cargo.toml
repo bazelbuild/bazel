@@ -9,3 +9,6 @@ path = "empty.rs"
 
 [dependencies]
 googletest = "0.14.4"
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = "2.0.119"

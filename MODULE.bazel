@@ -644,7 +644,7 @@ local_repository(
 remote_coverage_tools_extension = use_extension("//tools/test:extensions.bzl", "remote_coverage_tools_extension")
 use_repo(remote_coverage_tools_extension, "remote_coverage_tools")
 
-crate = use_extension("@rules_rs//rs:extensions.bzl", "crate", dev_dependency = True)
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
     name = "crates",
     cargo_lock = "//src/rust:Cargo.lock",
