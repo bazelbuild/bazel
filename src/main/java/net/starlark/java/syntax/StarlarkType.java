@@ -36,14 +36,15 @@ public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
   }
 
   /**
-   * Returns the list of supertypes of this type.
+   * Returns the list of direct supertypes of this type (the resulting supertype graph must be
+   * acyclic).
    *
    * <p>Preferred order is from the most specific to the least specific supertype. But if that is
    * not possible, the order can be arbitrary.
    *
-   * <p>This method is intended to return only supertypes of other {@link StarlarkType} subclasses.
-   * To express subtype/supertype relation with other instances of the same {@link StarlarkType}
-   * subclass, use {@link #assignableFromHook}.
+   * <p>This method is intended to return only direct supertypes of other {@link StarlarkType}
+   * subclasses. To express subtype/supertype relation with other instances of the same {@link
+   * StarlarkType} subclass, use {@link #assignableFromHook}.
    */
   // TODO: #27370 - Add getSubtypes(), with the semantics that the actual subtype relation is the
   // union of these two methods.

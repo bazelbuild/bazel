@@ -2056,7 +2056,7 @@ public final class TypeCheckerTest {
         """);
     // Wrong shape
     assertInvalid(
-        "argument after * must be a sequence, not 'str'",
+        "argument after * must be an iterable, not 'str'",
         """
         def f(*args) -> int:
             return 0
@@ -2064,7 +2064,7 @@ public final class TypeCheckerTest {
         f(*args)
         """);
     assertInvalid(
-        "argument after * must be a sequence, not 'list[str] | str'",
+        "argument after * must be an iterable, not 'list[str] | str'",
         """
         def f(*args) -> int:
             return 0
