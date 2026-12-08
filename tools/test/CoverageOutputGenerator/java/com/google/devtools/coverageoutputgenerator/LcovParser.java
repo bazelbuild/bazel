@@ -164,7 +164,9 @@ class LcovParser {
     String lineContent = line.substring(FN_MARKER.length());
     // Split into at most 2 tokens so commas inside the function name are preserved.
     String[] twoField = lineContent.split(DELIMITER, 2);
-    if (twoField.length < 2 || twoField[0].isEmpty() || twoField[1].isEmpty()
+    if (twoField.length < 2
+        || twoField[0].isEmpty()
+        || twoField[1].isEmpty()
         || twoField[1].startsWith(DELIMITER)) {
       logger.log(Level.WARNING, "Tracefile contains invalid FN line " + line);
       return false;
