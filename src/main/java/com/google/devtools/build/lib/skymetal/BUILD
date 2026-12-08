@@ -32,6 +32,16 @@ java_library(
 )
 
 java_library(
+    name = "skymetal_panic_handler",
+    srcs = ["SkymetalPanicHandler.java"],
+    deps = [
+        ":skymetal_bridge",
+        "//src/main/java/com/google/devtools/build/lib/unsafe:string",
+        "//third_party/java/guava:base",
+    ],
+)
+
+java_library(
     name = "skymetal_memory",
     srcs = ["SkymetalMemory.java"],
     deps = [

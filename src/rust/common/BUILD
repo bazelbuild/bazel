@@ -36,6 +36,13 @@ rust_library(
     ],
 )
 
+rust_library(
+    name = "panic_handler_ffi",
+    srcs = ["panic_handler_ffi.rs"],
+    deps = [":panic_handler"],
+    alwayslink = True,
+)
+
 rust_binary(
     name = "panic_handler_test_helper",
     testonly = True,
@@ -56,6 +63,13 @@ rust_test(
         "@crates//googletest",
         "@rules_rust//rust/runfiles",
     ],
+)
+
+rust_library(
+    name = "panic_test_helper_ffi",
+    testonly = True,
+    srcs = ["panic_test_helper_ffi.rs"],
+    alwayslink = True,
 )
 
 rust_library(
