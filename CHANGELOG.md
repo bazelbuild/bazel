@@ -2,6 +2,11 @@
 
 ```
 Baseline: e71263d370d3c0cb35b79cb2421e62bbd32b002d
+
+Cherry picks:
+
+   + 7ed9d42cb1983555cad1bb1899341a86d0bfec2c:
+     Release 11.0.0-pre.20261202.2 (2026-12-08)
 ```
 
 Incompatible changes:
