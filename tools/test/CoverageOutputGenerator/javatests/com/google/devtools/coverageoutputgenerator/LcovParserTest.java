@@ -262,19 +262,19 @@ public class LcovParserTest {
   @Test
   public void testParseFnRejectsMalformedLines() throws IOException {
     // FN:1,,name has an empty middle field and should be rejected.
+    List<String> emptyMiddleLines =
+        ImmutableList.of("SF:SOURCE_FILE", "FN:1,,name", "end_of_record");
     List<SourceFileCoverage> emptyMiddle =
         LcovParser.parse(
-            new ByteArrayInputStream(
-                Joiner.on("\n").join("SF:SOURCE_FILE", "FN:1,,name", "end_of_record")
-                    .getBytes(UTF_8)));
+            new ByteArrayInputStream(Joiner.on("\n").join(emptyMiddleLines).getBytes(UTF_8)));
     assertThat(emptyMiddle.get(0).getAllFunctionLineNumbers()).isEmpty();
 
     // FN:1,2, has an empty name field and should be rejected.
+    List<String> emptyNameLines =
+        ImmutableList.of("SF:SOURCE_FILE", "FN:1,2,", "end_of_record");
     List<SourceFileCoverage> emptyName =
         LcovParser.parse(
-            new ByteArrayInputStream(
-                Joiner.on("\n").join("SF:SOURCE_FILE", "FN:1,2,", "end_of_record")
-                    .getBytes(UTF_8)));
+            new ByteArrayInputStream(Joiner.on("\n").join(emptyNameLines).getBytes(UTF_8)));
     assertThat(emptyName.get(0).getAllFunctionLineNumbers()).isEmpty();
   }
 
