@@ -41,6 +41,8 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -123,6 +125,12 @@ public final class CppIncludeScanningContextImpl implements CppIncludeScanningCo
       return collect(
           actionExecutionContext, includes, absoluteBuiltInIncludeDirs, action.getSourceFile());
     } catch (IOException e) {
+      if (e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException)) {
+        // An interrupt is not an action failure: propagate it so that it isn't reported as one.
+        var interruptedException = new InterruptedException(e.getMessage());
+        interruptedException.initCause(e);
+        throw interruptedException;
+      }
       throw new EnvironmentalExecException(
           e, createFailureDetail("Include scanning IOException", Code.SCANNING_IO_EXCEPTION));
     } catch (NoSuchPackageException e) {

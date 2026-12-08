@@ -60,6 +60,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.channels.SeekableByteChannel;
 import java.time.Instant;
@@ -396,7 +397,13 @@ public class RemoteActionFileSystem extends FileSystem {
       getFromFuture(downloadIfRemote(path));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new IOException(String.format("Received interrupt while fetching file '%s'", path), e);
+      // Throw an InterruptedIOException so that callers can tell the interrupt apart from a genuine
+      // I/O failure and propagate it as such instead of failing the action.
+      var interruptedIOException =
+          new InterruptedIOException(
+              String.format("Received interrupt while fetching file '%s'", path));
+      interruptedIOException.initCause(e);
+      throw interruptedIOException;
     } catch (BulkTransferException e) {
       var newlyLostInputs = e.getLostArtifacts(inputArtifactData::getInput);
       if (!newlyLostInputs.isEmpty()) {
