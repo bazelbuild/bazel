@@ -76,7 +76,8 @@ import javax.annotation.Nullable;
  * invocation. It can also be viewed as a single sink node of the action graph.
  *
  * <p>Its inputs are the individual coverage.dat files from the test outputs (each shard produces
- * one) and the baseline coverage artifacts. Note that each ConfiguredTarget among the transitive
+ * one) and the baseline coverage report, which a separate action that doesn't depend on any test
+ * merges from the baseline coverage artifacts. Note that each ConfiguredTarget among the transitive
  * dependencies of the top level test targets may provide baseline coverage artifacts.
  *
  * <p>The coverage report generation can have two phases, though they both run in the same action.
@@ -240,9 +241,7 @@ public final class CoverageReportActionBuilder {
       checkNotNull(actionOwner);
       NestedSet<Artifact> baselineCoverageArtifacts =
           getBaselineCoverageArtifacts(configuredTargets);
-      NestedSet<Artifact> coverageArtifacts =
-          builder.addTransitive(baselineCoverageArtifacts).build();
-      if (!coverageArtifacts.isEmpty()) {
+      if (!builder.isEmpty() || !baselineCoverageArtifacts.isEmpty()) {
         Artifact baselineLcovArtifact =
             factory.getDerivedArtifact(
                 TestRunnerAction.COVERAGE_TMP_ROOT.getRelative("baseline_lcov_files.tmp"),
@@ -265,6 +264,8 @@ public final class CoverageReportActionBuilder {
                 coverageHelper,
                 configuredTargets,
                 "_baseline_report.dat");
+        NestedSet<Artifact> coverageArtifacts =
+            builder.add(baselineReportAction.getPrimaryOutput()).build();
         Artifact coverageLcovArtifact =
             factory.getDerivedArtifact(
                 TestRunnerAction.COVERAGE_TMP_ROOT.getRelative("coverage_lcov_files.tmp"),

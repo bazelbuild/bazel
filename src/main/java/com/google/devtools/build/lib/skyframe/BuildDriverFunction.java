@@ -28,6 +28,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionConflictException;
+import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.AspectConfiguredEvent;
@@ -91,6 +92,7 @@ public class BuildDriverFunction implements SkyFunction {
   private final Supplier<RuleContextConstraintSemantics> ruleContextConstraintSemantics;
   private final Supplier<RegexFilter> extraActionFilterSupplier;
   private final Supplier<TestTypeResolver> testTypeResolver;
+  private Supplier<Artifact> baselineCoverageReport = () -> null;
   final AdditionalPostAnalysisDepsRequestedAndAvailable
       additionalPostAnalysisDepsRequestedAndAvailable;
 
@@ -145,6 +147,14 @@ public class BuildDriverFunction implements SkyFunction {
   public void setShouldCheckForConflictWithTraversal(
       Supplier<Boolean> shouldCheckForConflictWithTraversal) {
     this.shouldCheckForConflictWithTraversal = shouldCheckForConflictWithTraversal;
+  }
+
+  /**
+   * Sets the supplier of the baseline coverage report, which returns null until all top-level
+   * targets have been analyzed.
+   */
+  public void setBaselineCoverageReport(Supplier<Artifact> baselineCoverageReport) {
+    this.baselineCoverageReport = baselineCoverageReport;
   }
 
   /**
@@ -305,6 +315,17 @@ public class BuildDriverFunction implements SkyFunction {
         return null;
       }
 
+      // Send the TestAnalyzedEvent first to make sure the BuildResultListener is up-to-date before
+      // signaling that the analysis of this top level target has concluded.
+      if (isTest(state.testType)) {
+        postEventIfNecessary(
+            postedEventsTypes,
+            env,
+            TestAnalyzedEvent.create(
+                configuredTarget,
+                Preconditions.checkNotNull(buildConfigurationValue),
+                /* isSkipped= */ false));
+      }
       postEventIfNecessary(
           postedEventsTypes,
           env,
@@ -316,7 +337,6 @@ public class BuildDriverFunction implements SkyFunction {
       requestConfiguredTargetExecution(
           configuredTarget,
           buildDriverKey,
-          buildConfigurationValue,
           env,
           topLevelArtifactContext,
           postedEventsTypes,
@@ -597,12 +617,12 @@ public class BuildDriverFunction implements SkyFunction {
   private void requestConfiguredTargetExecution(
       ConfiguredTarget configuredTarget,
       BuildDriverKey buildDriverKey,
-      BuildConfigurationValue buildConfigurationValue,
       Environment env,
       TopLevelArtifactContext topLevelArtifactContext,
       Set<TopLevelStatusEvents.Type> postedEventsTypes,
       TestType testType)
       throws InterruptedException {
+    requestBaselineCoverageReport(env);
     ImmutableSet.Builder<Artifact> artifactsToBuild = ImmutableSet.builder();
     addExtraActionsIfRequested(
         configuredTarget.getProvider(ExtraActionArtifactsProvider.class),
@@ -624,13 +644,6 @@ public class BuildDriverFunction implements SkyFunction {
       declareDependenciesAndCheckValues(env, keysToRequest.build());
       return;
     }
-    postEventIfNecessary(
-        postedEventsTypes,
-        env,
-        TestAnalyzedEvent.create(
-            configuredTarget,
-            Preconditions.checkNotNull(buildConfigurationValue),
-            /* isSkipped= */ false));
 
     if (testType.equals(PARALLEL)) {
       // Only run non-exclusive tests here. Exclusive tests need to be run sequentially later.
@@ -657,6 +670,24 @@ public class BuildDriverFunction implements SkyFunction {
           env,
           TopLevelStatusEvents.TopLevelTargetBuiltEvent.create(
               ConfiguredTargetKey.fromConfiguredTarget(configuredTarget)));
+    }
+  }
+
+  /**
+   * Requests the baseline coverage report if it is already known so that it is built while the
+   * tests are running.
+   */
+  private void requestBaselineCoverageReport(Environment env) throws InterruptedException {
+    Artifact baselineCoverageReport = this.baselineCoverageReport.get();
+    if (baselineCoverageReport == null) {
+      return;
+    }
+    SkyKey key = Artifact.key(baselineCoverageReport);
+    try {
+      env.getValuesAndExceptions(ImmutableSet.of(key))
+          .getOrThrow(key, ActionExecutionException.class);
+    } catch (ActionExecutionException e) {
+      // The failure is reported when the coverage report is requested after all tests have run.
     }
   }
 
