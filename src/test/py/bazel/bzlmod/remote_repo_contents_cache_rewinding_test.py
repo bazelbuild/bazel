@@ -322,7 +322,7 @@ class RemoteRepoContentsCacheRewindingTest(
     )
     self.assertIn('JUST FETCHED', stderr)
 
-  def _setupLostRepoFileActionInput(self):
+  def _setupLostRepoFileActionInput(self, rewind=True):
     self.ScratchFile(
         'MODULE.bazel',
         [
@@ -353,7 +353,11 @@ class RemoteRepoContentsCacheRewindingTest(
             ')',
         ],
     )
-    args = ['build', '//main:use_data', '--rewind_lost_inputs']
+    args = [
+        'build',
+        '//main:use_data',
+        '--rewind_lost_inputs' if rewind else '--norewind_lost_inputs',
+    ]
     self.RunBazel(args + ['--nobuild'])
     self.RunBazel(['clean', '--expunge'])
     _, _, stderr = self.RunBazel(args + ['--nobuild'])
@@ -385,6 +389,22 @@ class RemoteRepoContentsCacheRewindingTest(
     # The next build fetches the repo again.
     _, _, stderr = self.RunBazel(args)
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testLostRemoteFile_actionInputWithoutRewinding(self):
+    # Enabling rewinding wouldn't help, so the error doesn't suggest it.
+    args = self._setupLostRepoFileActionInput(rewind=False)
+    exit_code, _, stderr = self.RunBazel(
+        args + ['--experimental_remote_cache_eviction_retries=0'],
+        allow_failure=True,
+    )
+    self.AssertExitCode(exit_code, 1, stderr)
+    stderr = '\n'.join(stderr)
+    self.assertIn(
+        "Lost inputs that are source files, which rewinding can't recover:"
+        ' data.txt',
+        stderr,
+    )
+    self.assertNotIn('pass --rewind_lost_inputs', stderr)
 
   def testLostRemoteFile_actionInputWithRewinding_retried(self):
     # The retried invocation fetches the repo with the lost file again.

@@ -68,7 +68,6 @@ import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException.Fa
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException.GenericActionRewindException;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.vfs.LostRepoFileRecorder;
-import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyFunction.Reset;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -162,11 +161,11 @@ public final class ActionRewindStrategy {
       Set<Artifact> builtArtifacts,
       Environment env)
       throws ActionRewindException, InterruptedException {
-    boolean lostSourceFiles = recordLostSourceFiles(lostOutputsByDigest.values());
-    checkRewindingEnabled(lostOutputsByDigest, LostType.OUTPUT, env.getListener());
-    if (lostSourceFiles) {
-      throw failForLostSourceFiles(lostOutputsByDigest, LostType.OUTPUT, env.getListener());
+    // Checked first, since enabling rewinding doesn't help with these.
+    if (recordLostRepoFiles(lostOutputsByDigest.values())) {
+      throw failForLostRepoFiles(lostOutputsByDigest, LostType.OUTPUT, env.getListener());
     }
+    checkRewindingEnabled(lostOutputsByDigest, LostType.OUTPUT, env.getListener());
 
     ImmutableList<LostInputRecord> lostRecords = createLostInputRecords(lostOutputsByDigest);
 
@@ -242,11 +241,11 @@ public final class ActionRewindStrategy {
       long actionStartTimeNanos)
       throws ActionRewindException, InterruptedException {
     ImmutableSetMultimap<String, ActionInput> lostInputsByDigest = e.getLostInputs();
-    boolean lostSourceFiles = recordLostSourceFiles(lostInputsByDigest.values());
-    checkRewindingEnabled(lostInputsByDigest, LostType.INPUT, env.getListener());
-    if (lostSourceFiles) {
-      throw failForLostSourceFiles(lostInputsByDigest, LostType.INPUT, env.getListener());
+    // Checked first, since enabling rewinding doesn't help with these.
+    if (recordLostRepoFiles(lostInputsByDigest.values())) {
+      throw failForLostRepoFiles(lostInputsByDigest, LostType.INPUT, env.getListener());
     }
+    checkRewindingEnabled(lostInputsByDigest, LostType.INPUT, env.getListener());
 
     ImmutableList<LostInputRecord> lostInputRecords = createLostInputRecords(lostInputsByDigest);
 
@@ -338,32 +337,33 @@ public final class ActionRewindStrategy {
   }
 
   /**
-   * Records lost source files with the file system that serves them, which can only be lost if
-   * they belong to an external repository retrieved from the remote repo contents cache.
+   * Records lost source files of external repositories retrieved from the remote repo contents
+   * cache with the file system that serves them. Other lost source files are left to the check in
+   * {@link #checkDerived}, which crashes because they can't be lost.
    *
-   * @return whether any of the lost artifacts is a source file
+   * @return whether any of the lost artifacts is such a repository file
    */
-  private static boolean recordLostSourceFiles(ImmutableCollection<ActionInput> lostArtifacts) {
-    boolean lostSourceFiles = false;
+  private static boolean recordLostRepoFiles(ImmutableCollection<ActionInput> lostArtifacts) {
+    boolean lostRepoFiles = false;
     for (ActionInput lost : lostArtifacts) {
-      if (lost instanceof Artifact artifact && artifact.isSourceArtifact()) {
-        lostSourceFiles = true;
-        Path path = artifact.getPath();
-        if (path.getFileSystem() instanceof LostRepoFileRecorder recorder) {
-          // The repository is fetched again after this command, which recovers the file.
-          var unused = recorder.recordLostRepoFile(path.asFragment());
-        }
+      // A recorded repository is fetched again after this command, which recovers the file.
+      if (lost instanceof Artifact artifact
+          && artifact.isSourceArtifact()
+          && artifact.getPath().getFileSystem() instanceof LostRepoFileRecorder recorder
+          && recorder.recordLostRepoFile(artifact.getPath().asFragment())) {
+        lostRepoFiles = true;
       }
     }
-    return lostSourceFiles;
+    return lostRepoFiles;
   }
 
   /**
-   * Returns the exception to fail with when lost artifacts include source files, which can't be
-   * recreated by rewinding actions. The file system that serves them fetches their repositories
-   * again after the command, so that a retried invocation or the next build recovers them.
+   * Returns the exception to fail with when lost artifacts include files of external repositories,
+   * which can't be recreated by rewinding actions. The file system that serves them fetches their
+   * repositories again after the command, so that a retried invocation or the next build recovers
+   * them.
    */
-  private ActionRewindException failForLostSourceFiles(
+  private ActionRewindException failForLostRepoFiles(
       ImmutableSetMultimap<String, ActionInput> lostArtifacts,
       LostType lostType,
       ExtendedEventHandler listener) {
