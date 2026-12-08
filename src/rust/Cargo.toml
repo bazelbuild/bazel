@@ -8,6 +8,7 @@ publish = false
 path = "empty.rs"
 
 [dependencies]
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 googletest = "0.14.4"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
