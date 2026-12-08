@@ -49,8 +49,8 @@ int main(int argc, char *argv[]) {
   SwitchToEuid();
   SwitchToEgid();
 
-  Redirect(opt.stdout_path, STDOUT_FILENO);
-  Redirect(opt.stderr_path, STDERR_FILENO);
+  Redirect(opt.stdout_path, STDOUT_FILENO, opt.append_output);
+  Redirect(opt.stderr_path, STDERR_FILENO, opt.append_output);
 
   LegacyProcessWrapper::RunCommand();
 

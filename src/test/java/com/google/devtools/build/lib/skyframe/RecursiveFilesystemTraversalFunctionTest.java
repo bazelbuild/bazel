@@ -25,6 +25,7 @@ import static org.junit.Assert.assertEquals;
 import com.google.auto.value.AutoValue;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.actions.ActionLookupData;
@@ -69,6 +70,7 @@ import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.skyframe.AbstractSkyKey;
+import com.google.devtools.build.skyframe.Differencer.DiffWithDelta.Delta;
 import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationContext;
 import com.google.devtools.build.skyframe.EvaluationProgressReceiver;
@@ -802,6 +804,38 @@ public final class RecursiveFilesystemTraversalFunctionTest extends FoundationTe
     assertThat(v4).isEqualTo(v3);
     assertTraversalRootHashesAreEqual(v3, v4);
     assertThat(progressReceiver.invalidations).doesNotContain(traversalRoot);
+  }
+
+  @Test
+  public void nestedSourceDirectoryLinkRawSpellingChangesTraversalValue() throws Exception {
+    Artifact parent = sourceArtifact("parent");
+    Artifact link = sourceArtifact("parent/link");
+    createFile(childOf(parent, "dir/child"), "same");
+    link.getPath().createSymbolicLink(PathFragment.create("dir"));
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(rootedPath(link)),
+            Delta.justNew(
+                new FileStateValue.SymlinkFileStateValue(
+                    PathFragment.create("dir"), "./dir"))));
+    TraversalRequest request = fileLikeRoot(parent);
+    RecursiveFilesystemTraversalValue before = evalTraversalRequest(request);
+
+    differencer.inject(
+        ImmutableMap.of(
+            FileStateValue.key(rootedPath(link)),
+            Delta.justNew(
+                new FileStateValue.SymlinkFileStateValue(PathFragment.create("dir"), "dir"))));
+    RecursiveFilesystemTraversalValue after = evalTraversalRequest(request);
+    assertThat(after).isNotEqualTo(before);
+    assertThat(after.getSourceSymlinkProvenance())
+        .isNotEqualTo(before.getSourceSymlinkProvenance());
+    assertThat(after.getTransitiveFiles().toList().stream()
+            .map(RecursiveFilesystemTraversalValue.ResolvedFile::getNameInSymlinkTree)
+            .toList())
+        .containsExactlyElementsIn(before.getTransitiveFiles().toList().stream()
+            .map(RecursiveFilesystemTraversalValue.ResolvedFile::getNameInSymlinkTree)
+            .toList());
   }
 
   @Test

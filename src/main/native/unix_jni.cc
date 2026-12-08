@@ -207,6 +207,8 @@ static jobject GetPosixError(JNIEnv* env, int saved_errno) {
       getStaticObjectField(env, error_class, "EACCES", field_sig);
   static const jobject error_eloop =
       getStaticObjectField(env, error_class, "ELOOP", field_sig);
+  static const jobject error_emfile =
+      getStaticObjectField(env, error_class, "EMFILE", field_sig);
   static const jobject error_etimedout =
       getStaticObjectField(env, error_class, "ETIMEDOUT", field_sig);
   static const jobject error_other =
@@ -221,6 +223,8 @@ static jobject GetPosixError(JNIEnv* env, int saved_errno) {
       return error_eacces;
     case ELOOP:  // Too many symbolic links encountered
       return error_eloop;
+    case EMFILE:  // Process file descriptor limit reached
+      return error_emfile;
     default:
       return error_other;
   }
@@ -341,13 +345,14 @@ static jobject NewStat(JNIEnv* env, const portable_stat_struct& stat_ref) {
   static const jclass stat_class =
       getClass(env, "com/google/devtools/build/lib/unix/NativePosixFiles$Stat");
   static const jmethodID file_status_class_ctor =
-      getConstructorID(env, stat_class, "(IJJJJ)V");
+      getConstructorID(env, stat_class, "(IJJJJJ)V");
   return env->NewObject(
       stat_class, file_status_class_ctor, static_cast<jint>(stat_ref.st_mode),
       static_cast<jlong>(StatEpochNanoseconds(stat_ref, STAT_MTIME)),
       static_cast<jlong>(StatEpochNanoseconds(stat_ref, STAT_CTIME)),
       static_cast<jlong>(stat_ref.st_size),
-      static_cast<jlong>(stat_ref.st_ino));
+      static_cast<jlong>(stat_ref.st_ino),
+      static_cast<jlong>(stat_ref.st_dev));
 }
 
 }  // namespace
@@ -701,13 +706,17 @@ static DIROrError ForceOpendir(JNIEnv *env,
     if (errno == ENOENT) {
       return {nullptr, errno};
     }
+    if (errno != EACCES) {
+      POST_DELETE_TREES_BELOW_EXCEPTION(env, errno, "opendir", dir_path, entry);
+      return {nullptr, errno};
+    }
     // If dir_fd is a readable but non-executable directory containing entry, we
     // could have obtained entry by readdir()-ing, but any attempt to open or
     // stat the entry would fail with EACCESS. In this case, we need to fix the
     // permissions on dir_fd (which we can do only if it's a "real" file
     // descriptor, not AT_FDCWD used as the starting point of DeleteTreesBelow
     // recursion).
-    if (errno == EACCES && dir_fd != AT_FDCWD) {
+    if (dir_fd != AT_FDCWD) {
       int err;
       RESTARTABLE(fchmod(dir_fd, 0700), err);
       if (err == -1) {
@@ -718,8 +727,43 @@ static DIROrError ForceOpendir(JNIEnv *env,
         return {nullptr, errno};
       }
     }
+    struct stat st;
     int err;
-    RESTARTABLE(fchmodat(dir_fd, entry, 0700, 0), err);
+    RESTARTABLE(fstatat(dir_fd, entry, &st, AT_SYMLINK_NOFOLLOW), err);
+    if (err == -1) {
+      if (errno != ENOENT) {
+        POST_DELETE_TREES_BELOW_EXCEPTION(env, errno, "fstatat", dir_path,
+                                          entry);
+      }
+      return {nullptr, errno};
+    }
+    if (!S_ISDIR(st.st_mode)) {
+      POST_DELETE_TREES_BELOW_EXCEPTION(env, ENOTDIR, "opendir", dir_path,
+                                        entry);
+      return {nullptr, ENOTDIR};
+    }
+    // The entry can still be swapped after fstatat; never chmod its link target.
+#if defined(__linux__)
+    int chmod_fd;
+    RESTARTABLE(openat(dir_fd, entry, O_PATH | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC),
+                chmod_fd);
+    if (chmod_fd == -1) {
+      err = -1;
+    } else {
+      // Old kernels do not support AT_SYMLINK_NOFOLLOW for fchmodat. Procfs
+      // resolves this path to the opened inode, even if the entry is swapped.
+      char fd_path[64];
+      snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", chmod_fd);
+      RESTARTABLE(fchmodat(AT_FDCWD, fd_path, 0700, 0), err);
+      int saved_errno = errno;
+      close(chmod_fd);
+      if (err == -1) {
+        errno = saved_errno;
+      }
+    }
+#else
+    RESTARTABLE(fchmodat(dir_fd, entry, 0700, AT_SYMLINK_NOFOLLOW), err);
+#endif
     if (err == -1) {
       if (errno != ENOENT) {
         POST_DELETE_TREES_BELOW_EXCEPTION(env, errno, "fchmodat", dir_path,

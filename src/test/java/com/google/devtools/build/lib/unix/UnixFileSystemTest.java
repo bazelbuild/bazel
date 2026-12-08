@@ -83,6 +83,24 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
   }
 
   @Test
+  public void nativeDeleteTreesBelowDoesNotChmodSymlinkTarget() throws Exception {
+    Path outside = absolutize("outside");
+    outside.createDirectory();
+    outside.chmod(0755);
+    Path retained = outside.getChild("retained");
+    FileSystemUtils.createEmptyFile(retained);
+    Path link = absolutize("link");
+    link.createSymbolicLink(outside.asFragment());
+
+    assertThrows(
+        NativePosixFilesException.class,
+        () -> NativePosixFiles.deleteTreesBelow(link.getPathString()));
+
+    assertThat(outside.stat().getPermissions()).isEqualTo(0755);
+    assertThat(retained.exists()).isTrue();
+  }
+
+  @Test
   public void testCircularSymlinkFound() throws Exception {
     Path linkA = absolutize("link-a");
     Path linkB = absolutize("link-b");

@@ -40,4 +40,12 @@ message CacheSalt {
   // Ensures that a scrubbed spawn can never collide with a non-scrubbed one.
   // See the documentation for the --experimental_remote_scrubbing_config flag.
   ScrubSalt scrub_salt = 3;
+
+  // Partitions remote and disk action cache entries when Darwin input cloning is requested.
+  // Absent when disabled to preserve existing action keys.
+  optional bool darwin_sandbox_clone_inputs = 4;
+
+  // A marked worker can run privately without globally cloning unrelated actions.
+  // This mode cannot share cache results with the all-actions cloning mode.
+  optional bool darwin_sandbox_clone_private_workers = 5;
 }

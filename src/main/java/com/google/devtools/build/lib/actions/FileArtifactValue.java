@@ -159,6 +159,12 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     return getDigest();
   }
 
+  /** Source-link identity used for action invalidation, not for the referent's content digest. */
+  @Nullable
+  public byte[] getSourceSymlinkProvenance() {
+    return null;
+  }
+
   /**
    * Returns the unresolved symlink target path, which is always normalized.
    *
@@ -242,6 +248,10 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
       return true;
     }
 
+    if (!Arrays.equals(getSourceSymlinkProvenance(), lastKnown.getSourceSymlinkProvenance())) {
+      return true;
+    }
+
     if (getDigest() != null && lastKnown.getDigest() != null) {
       // If we know the digests, we can tell with certainty whether the file has changed.
       return !Arrays.equals(getDigest(), lastKnown.getDigest()) || getSize() != lastKnown.getSize();
@@ -261,6 +271,10 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
       // Use the timestamp if the digest is not present, but not both. Modifying a timestamp while
       // keeping the contents of a file the same should not cause rebuilds.
       fp.addLong(getModifiedTime());
+    }
+    byte[] provenance = getSourceSymlinkProvenance();
+    if (provenance != null) {
+      fp.addBytes(provenance);
     }
   }
 
@@ -323,16 +337,24 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     // from the generating action, instead.
     checkState(!artifact.hasKnownGeneratingAction());
     checkState(!artifact.isConstantMetadata());
-    if (!fileValue.isFile()) {
-      return createForDirectory(artifact.getPath().stat());
-    }
-    return create(
-        artifact.getExecPath(),
-        artifact.getPath(),
-        fileValue.getSize(),
-        fileValue.realFileStateValue().getContentsProxy(),
-        fileValue.getDigest(),
-        xattrProvider);
+    FileArtifactValue metadata =
+        !fileValue.isFile()
+            ? createForDirectory(artifact.getPath().stat())
+            : create(
+                artifact.getExecPath(),
+                artifact.getPath(),
+                fileValue.getSize(),
+                fileValue.realFileStateValue().getContentsProxy(),
+                fileValue.getDigest(),
+                xattrProvider);
+    return withSourceSymlinkProvenance(metadata, fileValue);
+  }
+
+  /** Preserves the normal content digest while salting source metadata with resolved link text. */
+  public static FileArtifactValue withSourceSymlinkProvenance(
+      FileArtifactValue metadata, FileValue fileValue) {
+    byte[] provenance = fileValue.getSymlinkProvenance();
+    return provenance == null ? metadata : new SourceSymlinkArtifactValue(metadata, provenance);
   }
 
   public static FileArtifactValue createFromInjectedDigest(
@@ -423,6 +445,24 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
 
   public static FileArtifactValue createForUnresolvedSymlink(Path symlink) throws IOException {
     return new UnresolvedSymlinkArtifactValue(symlink);
+  }
+
+  /**
+   * Computes an unresolved symlink's digest from its normalized target, without reading the link.
+   * The path supplies the filesystem's digest function, not the target text.
+   */
+  public static byte[] computeUnresolvedSymlinkDigest(Path symlink, String normalizedTarget) {
+    byte[] digest =
+        symlink
+            .getFileSystem()
+            .getDigestFunction()
+            .getHashFunction()
+            .hashBytes(StringUnsafe.getInternalStringBytes(normalizedTarget))
+            .asBytes();
+
+    // Distinguish a symlink from a file containing the same text without weakening the hash.
+    digest[0] = (byte) (digest[0] ^ 0xff);
+    return digest;
   }
 
   public static FileArtifactValue createForNormalFile(
@@ -608,6 +648,141 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     @Override
     public String toString() {
       return MoreObjects.toStringHelper(this).add("digest", bytesToString(digest)).toString();
+    }
+  }
+
+  private static final class SourceSymlinkArtifactValue extends FileArtifactValue {
+    private final FileArtifactValue delegate;
+    private final byte[] provenance;
+
+    private SourceSymlinkArtifactValue(FileArtifactValue delegate, byte[] provenance) {
+      this.delegate = delegate;
+      this.provenance = provenance;
+    }
+
+    @Override
+    public byte[] getSourceSymlinkProvenance() {
+      return provenance;
+    }
+
+    @Override
+    @Nullable
+    public byte[] getValueFingerprint() {
+      byte[] fingerprint = delegate.getValueFingerprint();
+      return fingerprint == null
+          ? null
+          : new Fingerprint().addBytes(fingerprint).addBytes(provenance).digestAndReset();
+    }
+
+    @Override
+    public FileStateType getType() {
+      return delegate.getType();
+    }
+
+    @Override
+    public byte[] getDigest() {
+      return delegate.getDigest();
+    }
+
+    @Override
+    public long getSize() {
+      return delegate.getSize();
+    }
+
+    @Override
+    public long getModifiedTime() {
+      return delegate.getModifiedTime();
+    }
+
+    @Override
+    public FileContentsProxy getContentsProxy() {
+      return delegate.getContentsProxy();
+    }
+
+    @Override
+    public PathFragment getResolvedPath() {
+      return delegate.getResolvedPath();
+    }
+
+    @Override
+    public boolean isRemote() {
+      return delegate.isRemote();
+    }
+
+    @Override
+    public int getLocationIndex() {
+      return delegate.getLocationIndex();
+    }
+
+    @Override
+    public boolean isInMemoryOutput() {
+      return delegate.isInMemoryOutput();
+    }
+
+    @Override
+    public boolean wasMaterializedAsToplevelOutput() {
+      return delegate.wasMaterializedAsToplevelOutput();
+    }
+
+    @Override
+    public void setMaterializedAsToplevelOutput(boolean materializedAsToplevelOutput) {
+      delegate.setMaterializedAsToplevelOutput(materializedAsToplevelOutput);
+    }
+
+    @Override
+    public void setContentsProxy(FileContentsProxy proxy) {
+      delegate.setContentsProxy(proxy);
+    }
+
+    @Override
+    public Instant getExpirationTime() {
+      return delegate.getExpirationTime();
+    }
+
+    @Override
+    public void setExpirationTime(Instant expirationTime) {
+      delegate.setExpirationTime(expirationTime);
+    }
+
+    @Override
+    public boolean isInline() {
+      return delegate.isInline();
+    }
+
+    @Override
+    public InputStream getInputStream() {
+      return delegate.getInputStream();
+    }
+
+    @Override
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path)
+        throws IOException {
+      return delegate.wasModifiedSinceDigest(digestCacheKey, path);
+    }
+
+    @Override
+    protected boolean couldBeModifiedByMetadata(FileArtifactValue lastKnown) {
+      return delegate.couldBeModifiedByMetadata(lastKnown);
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      return obj instanceof SourceSymlinkArtifactValue other
+          && delegate.equals(other.delegate)
+          && Arrays.equals(provenance, other.provenance);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * delegate.hashCode() + Arrays.hashCode(provenance);
+    }
+
+    @Override
+    public String toString() {
+      return MoreObjects.toStringHelper(this)
+          .add("delegate", delegate)
+          .add("symlinkProvenance", bytesToString(provenance))
+          .toString();
     }
   }
 
@@ -1195,23 +1370,8 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
 
     private UnresolvedSymlinkArtifactValue(Path symlink) throws IOException {
       String symlinkTarget = symlink.readSymbolicLink().getPathString();
-
-      byte[] digest =
-          symlink
-              .getFileSystem()
-              .getDigestFunction()
-              .getHashFunction()
-              .hashBytes(StringUnsafe.getInternalStringBytes(symlinkTarget))
-              .asBytes();
-
-      // We need to be able to tell the difference between a symlink and a file containing the same
-      // text. So we transform the digest a bit. This works because if one wants to craft a file
-      // with the same digest as a symlink, one would need to mount a preimage attack on the digest
-      // function (this would be different if we tweaked the data before applying the hash function)
-      digest[0] = (byte) (digest[0] ^ 0xff);
-
       this.symlinkTarget = symlinkTarget;
-      this.digest = digest;
+      this.digest = computeUnresolvedSymlinkDigest(symlink, symlinkTarget);
     }
 
     @Override

@@ -105,6 +105,7 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.runtime.KeepGoingOption;
+import com.google.devtools.build.lib.sandbox.SandboxOptions;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.Execution;
 import com.google.devtools.build.lib.server.FailureDetails.Execution.Code;
@@ -114,6 +115,7 @@ import com.google.devtools.build.lib.skyframe.ActionExecutionState.ActionStepOrR
 import com.google.devtools.build.lib.skyframe.ActionExecutionState.SharedActionCallback;
 import com.google.devtools.build.lib.util.CrashFailureDetails;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystem.NotASymlinkException;
@@ -121,6 +123,7 @@ import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.OutputService.ActionFileSystemType;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.XattrProvider;
@@ -246,6 +249,7 @@ public final class SkyframeActionExecutor {
   private InputMetadataProvider perBuildFileCache;
   private ActionInputPrefetcher actionInputPrefetcher;
   private String actionExecutionSalt;
+  private String clonePrivateActionExecutionSalt;
   private int maxStdoutErrBytes;
 
   /** These variables are nulled out between executions. */
@@ -372,6 +376,13 @@ public final class SkyframeActionExecutor {
     this.actionCacheChecker = checkNotNull(actionCacheChecker);
     // Don't cache possibly stale data from the last build.
     this.options = options;
+    SandboxOptions sandboxOptions = options.getOptions(SandboxOptions.class);
+    boolean clonePrivateWorkersEnabled =
+        sandboxOptions != null
+            && sandboxOptions.getExperimentalDarwinSandboxClonePrivateWorkers();
+    // configure() supplies the global salt before this build's options are available here.
+    this.clonePrivateActionExecutionSalt =
+        clonePrivateActionExecutionSalt(actionExecutionSalt, clonePrivateWorkersEnabled);
     // Cache some option values for performance, since we consult them on every action.
     this.finalizeActions = buildRequestOptions.getFinalizeActions();
     this.rewindingEnabled = buildRequestOptions.getRewindLostInputs();
@@ -607,6 +618,84 @@ public final class SkyframeActionExecutor {
       return false;
     }
     return wasRewound(lookupValue.getActions().get(lookupData.getActionIndex()));
+  }
+
+  static boolean isDarwinClonePrivateWorkerAction(Action action) {
+    // Only opted-in actions depend on the clone-private execution mode.
+    return action.getExecutionInfo().containsKey("supports-darwin-clone-private-worker-bootstrap")
+        || action.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable")
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary")
+        || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary-env");
+  }
+
+  private static boolean validCachedRuntimePath(String runtime) {
+    if (runtime == null || runtime.isEmpty() || !PathFragment.isNormalized(runtime)) {
+      return false;
+    }
+    PathFragment path = PathFragment.create(runtime);
+    return !path.isAbsolute()
+        && !path.containsUplevelReferences()
+        && path.getPathString().equals(runtime);
+  }
+
+  private String actionExecutionSalt(Action action) {
+    return actionExecutionSalt(action, actionExecutionSalt, clonePrivateActionExecutionSalt);
+  }
+
+  static String actionExecutionSalt(Action action, String globalSalt, String clonePrivateSalt) {
+    String invalidMarker = null;
+    String runtime = action.getExecutionInfo().get("supports-darwin-clone-cached-runtime");
+    String auxiliary = action.getExecutionInfo().get("supports-darwin-clone-cached-auxiliary");
+    String auxiliaryEnv = action.getExecutionInfo().get("supports-darwin-clone-cached-auxiliary-env");
+    if (action.getExecutionInfo().containsKey("requires-darwin-clone-private-staging")
+        && !"1".equals(action.getExecutionInfo().get("requires-darwin-clone-private-staging"))) {
+      invalidMarker = "requires-darwin-clone-private-staging";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-private-worker-bootstrap")
+        && !"1".equals(
+            action.getExecutionInfo().get("supports-darwin-clone-private-worker-bootstrap"))) {
+      invalidMarker = "supports-darwin-clone-private-worker-bootstrap";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable")
+        && !"1".equals(
+            action.getExecutionInfo().get("supports-darwin-clone-cached-executable"))) {
+      invalidMarker = "supports-darwin-clone-cached-executable";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-runtime")
+        && !validCachedRuntimePath(runtime)) {
+      invalidMarker = "supports-darwin-clone-cached-runtime";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary")
+        && (!validCachedRuntimePath(auxiliary) || auxiliaryEnv == null
+            || auxiliary.equals(runtime)
+            || action.getExecutionInfo().containsKey("supports-darwin-clone-cached-executable"))) {
+      invalidMarker = "supports-darwin-clone-cached-auxiliary";
+    } else if (action.getExecutionInfo().containsKey("supports-darwin-clone-cached-auxiliary-env")
+        && (auxiliary == null || auxiliaryEnv == null
+            || !auxiliaryEnv.matches("[A-Z][A-Z0-9_]*")
+            || auxiliaryEnv.equals("PATH") || auxiliaryEnv.equals("HOME")
+            || auxiliaryEnv.equals("TMPDIR") || auxiliaryEnv.startsWith("BAZEL_")
+            || auxiliaryEnv.startsWith("JS_BINARY__") || auxiliaryEnv.startsWith("DYLD_")
+            || auxiliaryEnv.startsWith("LD_"))) {
+      invalidMarker = "supports-darwin-clone-cached-auxiliary-env";
+    }
+    if (invalidMarker != null) {
+      String value = action.getExecutionInfo().get(invalidMarker);
+      Fingerprint fingerprint = new Fingerprint()
+          .addString("Bazel invalid Darwin clone-private action cache v2")
+          .addString(clonePrivateSalt)
+          .addString(invalidMarker)
+          .addBoolean(value != null)
+          .addString(value == null ? "" : value);
+      return fingerprint.hexDigestAndReset();
+    }
+    return isDarwinClonePrivateWorkerAction(action) ? clonePrivateSalt : globalSalt;
+  }
+
+  static String clonePrivateActionExecutionSalt(String globalSalt, boolean enabled) {
+    return new Fingerprint()
+        .addString("Bazel Darwin clone-private worker action cache v1")
+        .addString(globalSalt)
+        .addBoolean(enabled)
+        .hexDigestAndReset();
   }
 
   /**
@@ -900,7 +989,7 @@ public final class SkyframeActionExecutor {
               handler,
               inputMetadataProvider,
               outputMetadataStore,
-              actionExecutionSalt,
+              actionExecutionSalt(action),
               outputChecker,
               useArchivedTreeArtifacts(action));
 
@@ -942,7 +1031,7 @@ public final class SkyframeActionExecutor {
                     handler,
                     inputMetadataProvider,
                     outputMetadataStore,
-                    actionExecutionSalt,
+                    actionExecutionSalt(action),
                     outputChecker,
                     useArchivedTreeArtifacts(action));
           }
@@ -993,7 +1082,7 @@ public final class SkyframeActionExecutor {
           outputMetadataStore,
           clientEnv,
           getOutputPermissions(),
-          actionExecutionSalt,
+          actionExecutionSalt(action),
           useArchivedTreeArtifacts(action));
     } catch (IOException e) {
       // Skyframe has already done all the filesystem access needed for outputs and swallows

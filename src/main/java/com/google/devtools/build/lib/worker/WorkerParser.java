@@ -24,9 +24,11 @@ import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtoco
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.actions.UserExecException;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
+import com.google.devtools.build.lib.worker.WorkerKey.ToolBootstrapSnapshot;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -84,6 +86,20 @@ public class WorkerParser {
    */
   public WorkerConfig compute(Spawn spawn, SpawnExecutionContext context)
       throws ExecException, IOException, InterruptedException {
+    return compute(spawn, context, null, null, null);
+  }
+
+  /** Clone-private keys require a snapshot captured by the runner for this exact spawn. */
+  public WorkerConfig compute(
+      Spawn spawn,
+      SpawnExecutionContext context,
+      ToolBootstrapSnapshot snapshot,
+      Label target,
+      String cohort)
+      throws ExecException, IOException, InterruptedException {
+    if ((snapshot == null) != (target == null) || (snapshot == null) != (cohort == null)) {
+      throw new IllegalArgumentException("Incomplete clone-private worker binding");
+    }
     String workerKeyMnemonic = getWorkerKeyMnemonic(spawn);
     // We assume that the spawn to be executed always gets at least one @flagfile.txt or
     // --flagfile=flagfile.txt argument, which contains the flags related to the work itself (as
@@ -99,19 +115,39 @@ public class WorkerParser {
 
     HashCode workerFilesCombinedHash = WorkerFilesHash.getCombinedHash(workerFiles);
 
+    WorkerProtocolFormat protocol = Spawns.getWorkerProtocolFormat(spawn);
+    if (snapshot != null && protocol != WorkerProtocolFormat.PROTO) {
+      throw new IOException("Clone-private worker bootstrap requires protobuf requests");
+    }
     WorkerKey key =
-        createWorkerKey(
-            spawn,
-            workerKeyMnemonic,
-            workerArgs,
-            env,
-            execRoot,
-            workerFilesCombinedHash,
-            workerFiles,
-            workerOptions,
-            workerSandboxingMap,
-            context.speculating(),
-            Spawns.getWorkerProtocolFormat(spawn));
+        snapshot == null
+            ? createWorkerKey(
+                spawn,
+                workerKeyMnemonic,
+                workerArgs,
+                env,
+                execRoot,
+                workerFilesCombinedHash,
+                workerFiles,
+                workerOptions,
+                workerSandboxingMap,
+                context.speculating(),
+                protocol)
+            : new WorkerKey(
+                workerArgs,
+                env,
+                execRoot,
+                workerKeyMnemonic,
+                workerFilesCombinedHash,
+                workerFiles,
+                /* sandboxed= */ true,
+                /* useInMemoryTracking= */ false,
+                /* multiplex= */ false,
+                /* cancellable= */ false,
+                protocol);
+    if (snapshot != null) {
+      key = key.forClonePrivateTarget(target, cohort, snapshot);
+    }
     return new WorkerConfig(key, flagFiles);
   }
 

@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.io.FileSymlinkException;
 import com.google.devtools.build.lib.io.FileSymlinkInfiniteExpansionException;
 import com.google.devtools.build.lib.io.FileSymlinkInfiniteExpansionUniquenessFunction;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -99,6 +100,32 @@ public class FileFunction implements SkyFunction {
     ImmutableList<RootedPath> pathToUnboundedAncestorSymlinkExpansionChain = null;
     ImmutableList<RootedPath> unboundedAncestorSymlinkExpansionChain = null;
 
+    @Nullable private Fingerprint symlinkProvenance;
+
+    void noteParent(FileValue parent) {
+      byte[] provenance = parent.getSymlinkProvenance();
+      if (provenance != null) {
+        if (symlinkProvenance == null) {
+          symlinkProvenance = new Fingerprint();
+        }
+        symlinkProvenance.addBytes(provenance);
+      }
+    }
+
+    void noteSymlink(RootedPath path, FileStateValue state) {
+      if (symlinkProvenance == null) {
+        symlinkProvenance = new Fingerprint();
+      }
+      symlinkProvenance.addPath(path.asPath().asFragment());
+      symlinkProvenance.addString(state.getRawSymlinkTarget());
+    }
+
+    FileValue withProvenance(FileValue value) {
+      return symlinkProvenance == null
+          ? value
+          : new FileValue.WithSymlinkProvenance(value, symlinkProvenance.digestAndReset());
+    }
+
     private SymlinkResolutionState() {}
   }
 
@@ -124,20 +151,21 @@ public class FileFunction implements SkyFunction {
     RootedPath rootedPathFromAncestors = resolveFromAncestorsResult.rootedPath;
     FileStateValue fileStateValueFromAncestors = resolveFromAncestorsResult.fileStateValue;
     if (fileStateValueFromAncestors.getType() == FileStateType.NONEXISTENT) {
-      return FileValue.value(
+      return symlinkResolutionState.withProvenance(FileValue.value(
           ImmutableList.copyOf(symlinkResolutionState.logicalChain),
           symlinkResolutionState.pathToUnboundedAncestorSymlinkExpansionChain,
           symlinkResolutionState.unboundedAncestorSymlinkExpansionChain,
           rootedPath,
           FileStateValue.NONEXISTENT_FILE_STATE_NODE,
           rootedPathFromAncestors,
-          fileStateValueFromAncestors);
+          fileStateValueFromAncestors));
     }
 
     RootedPath realRootedPath = rootedPathFromAncestors;
     FileStateValue realFileStateValue = fileStateValueFromAncestors;
 
     while (realFileStateValue.getType().isSymlink()) {
+      symlinkResolutionState.noteSymlink(realRootedPath, realFileStateValue);
       PartialResolutionResult getSymlinkTargetRootedPathResult =
           getSymlinkTargetRootedPath(
               realRootedPath, realFileStateValue.getSymlinkTarget(), symlinkResolutionState, env);
@@ -148,14 +176,14 @@ public class FileFunction implements SkyFunction {
       realFileStateValue = getSymlinkTargetRootedPathResult.fileStateValue;
     }
 
-    return FileValue.value(
+    return symlinkResolutionState.withProvenance(FileValue.value(
         ImmutableList.copyOf(symlinkResolutionState.logicalChain),
         symlinkResolutionState.pathToUnboundedAncestorSymlinkExpansionChain,
         symlinkResolutionState.unboundedAncestorSymlinkExpansionChain,
         rootedPath,
         fileStateValueFromAncestors,
         realRootedPath,
-        realFileStateValue);
+        realFileStateValue));
   }
 
   private static RootedPath getChild(
@@ -209,6 +237,7 @@ public class FileFunction implements SkyFunction {
     if (parentFileValue == null) {
       return null;
     }
+    symlinkResolutionState.noteParent(parentFileValue);
 
     RootedPath rootedPathFromAncestors =
         getChild(

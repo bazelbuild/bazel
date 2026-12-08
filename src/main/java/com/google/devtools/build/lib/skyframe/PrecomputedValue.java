@@ -98,6 +98,10 @@ public final class PrecomputedValue implements SkyValue {
   public static final Precomputed<Boolean> REMOTE_EXECUTION_ENABLED =
       new Precomputed<>("remote_execution_enabled");
 
+  /** Execution mode dependency of actions opting into Darwin clone-private workers. */
+  public static final Precomputed<Boolean> DARWIN_CLONE_PRIVATE_WORKERS =
+      new Precomputed<>("darwin_clone_private_workers");
+
   public static final Precomputed<LazyMacroExpansionPackages> LAZY_MACRO_EXPANSION_PACKAGES =
       new Precomputed<>("lazy_macro_expansion_packages");
 

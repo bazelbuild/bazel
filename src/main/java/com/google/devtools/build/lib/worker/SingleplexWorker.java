@@ -28,8 +28,14 @@ import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.LockSupport;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
 
@@ -46,6 +52,9 @@ import javax.annotation.concurrent.GuardedBy;
  */
 class SingleplexWorker extends Worker {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+  private static final long RESPONSE_POLL_MILLIS = 25;
+  private static final long EXITED_RESPONSE_GRACE_MILLIS = 200;
+  private static final long CLONE_PRIVATE_TERMINATION_MILLIS = 2000;
 
   /** The execution root of the worker. */
   protected final Path workDir;
@@ -62,6 +71,8 @@ class SingleplexWorker extends Worker {
   private WorkerProtocolImpl workerProtocol;
 
   private Subprocess process;
+
+  @Nullable private volatile Thread clonePrivateResponseReader;
 
   /** True if we deliberately destroyed this process. */
   private boolean wasDestroyed;
@@ -138,7 +149,10 @@ class SingleplexWorker extends Worker {
             switch (workerKey.getProtocolFormat()) {
               case JSON -> new JsonWorkerProtocol(process.getOutputStream(), recordingInputStream);
               case PROTO ->
-                  new ProtoWorkerProtocol(process.getOutputStream(), recordingInputStream);
+                  workerKey.isClonePrivate()
+                      ? ProtoWorkerProtocol.forClonePrivateWithMaxResponseBytes(
+                          process.getOutputStream(), recordingInputStream, 1024 * 1024 + 65536)
+                      : new ProtoWorkerProtocol(process.getOutputStream(), recordingInputStream);
             };
       }
     }
@@ -171,16 +185,93 @@ class SingleplexWorker extends Worker {
   }
 
   @Override
-  synchronized void putRequest(WorkRequest request) throws IOException {
-    if (workerProtocol == null) {
-      throw new IOException("Worker has been destroyed.");
+  void putRequest(WorkRequest request) throws IOException {
+    if (!workerKey.isClonePrivate()) {
+      synchronized (this) {
+        if (workerProtocol == null) {
+          throw new IOException("Worker has been destroyed.");
+        }
+        workerProtocol.putRequest(request);
+      }
+      return;
     }
-    workerProtocol.putRequest(request);
+    putClonePrivateRequest(request);
+  }
+
+  private void putClonePrivateRequest(WorkRequest request) throws IOException {
+    WorkerProtocolImpl protocol;
+    synchronized (this) {
+      if (workerProtocol == null) {
+        throw new IOException("Worker has been destroyed.");
+      }
+      protocol = workerProtocol;
+    }
+    FutureTask<Void> write =
+        new FutureTask<>(
+            () -> {
+              protocol.putRequest(request);
+              return null;
+            });
+    Thread writer = new Thread(write, "ClonePrivateWorkerRequest-" + workerId);
+    writer.setDaemon(true);
+    writer.start();
+    boolean completed = false;
+    long exitedAt = 0;
+    try {
+      while (true) {
+        synchronized (this) {
+          if (workerProtocol != protocol) {
+            throw new IOException("Worker has been destroyed.");
+          }
+        }
+        try {
+          write.get(RESPONSE_POLL_MILLIS, TimeUnit.MILLISECONDS);
+          synchronized (this) {
+            if (workerProtocol != protocol || !process.isAlive()) {
+              throw new IOException("Worker exited while writing a request");
+            }
+            completed = true;
+            return;
+          }
+        } catch (TimeoutException e) {
+          if (!process.isAlive()) {
+            if (exitedAt == 0) {
+              exitedAt = System.nanoTime();
+            } else if (System.nanoTime() - exitedAt
+                >= TimeUnit.MILLISECONDS.toNanos(EXITED_RESPONSE_GRACE_MILLIS)) {
+              throw new IOException("Worker exited with an incomplete request write");
+            }
+          }
+        } catch (ExecutionException e) {
+          if (e.getCause() instanceof IOException io) {
+            throw io;
+          }
+          throw new IOException("Could not write worker request", e.getCause());
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new InterruptedIOException("Interrupted while writing worker request");
+        }
+      }
+    } finally {
+      if (!completed) {
+        write.cancel(true);
+        destroy();
+      }
+    }
   }
 
   @Override
   WorkResponse getResponse(int requestId) throws IOException, InterruptedException {
     recordingInputStream.startRecording(4096);
+    if (workerKey.isClonePrivate()) {
+      WorkResponse response = getClonePrivateResponse();
+      if (response == null || response.getRequestId() != requestId || response.getWasCancelled()) {
+        destroy();
+        throw new IOException("Clone-private worker returned an unexpected response for request "
+            + requestId);
+      }
+      return response;
+    }
     while (recordingInputStream.available() == 0) {
       Thread.sleep(10);
       if (!process.isAlive()) {
@@ -194,6 +285,75 @@ class SingleplexWorker extends Worker {
         throw new IOException("Worker has been destroyed.");
       }
       return workerProtocol.getResponse();
+    }
+  }
+
+  private WorkResponse getClonePrivateResponse() throws IOException, InterruptedException {
+    WorkerProtocolImpl protocol;
+    synchronized (this) {
+      if (workerProtocol == null) {
+        throw new IOException("Worker has been destroyed.");
+      }
+      protocol = workerProtocol;
+    }
+    if (Thread.interrupted()) {
+      destroy();
+      throw new InterruptedException("Interrupted before reading worker response");
+    }
+
+    // A pipe read is not reliably interruptible, and EOF may never arrive if a descendant
+    // inherited stdout. Keep the caller free to invalidate the worker in either case.
+    FutureTask<WorkResponse> read = new FutureTask<>(protocol::getResponse);
+    Thread reader = new Thread(read, "ClonePrivateWorkerResponse-" + workerId);
+    reader.setDaemon(true);
+    clonePrivateResponseReader = reader;
+    reader.start();
+    boolean completed = false;
+    long exitedAt = 0;
+    try {
+      while (true) {
+        synchronized (this) {
+          if (workerProtocol != protocol) {
+            throw new IOException("Worker has been destroyed.");
+          }
+        }
+        try {
+          WorkResponse response = read.get(RESPONSE_POLL_MILLIS, TimeUnit.MILLISECONDS);
+          synchronized (this) {
+            if (workerProtocol != protocol || !process.isAlive()) {
+              throw new IOException("Worker exited before its response was accepted");
+            }
+            if (Thread.interrupted()) {
+              throw new InterruptedException("Interrupted while reading worker response");
+            }
+            completed = true;
+            return response;
+          }
+        } catch (TimeoutException e) {
+          if (!process.isAlive()) {
+            if (exitedAt == 0) {
+              exitedAt = System.nanoTime();
+            } else if (System.nanoTime() - exitedAt
+                >= TimeUnit.MILLISECONDS.toNanos(EXITED_RESPONSE_GRACE_MILLIS)) {
+              throw new IOException(
+                  "Worker exited without a complete response; stdout is still open");
+            }
+          }
+        } catch (ExecutionException e) {
+          if (e.getCause() instanceof IOException io) {
+            throw io;
+          }
+          if (e.getCause() instanceof RuntimeException runtime) {
+            throw runtime;
+          }
+          throw new IOException("Could not read worker response", e.getCause());
+        }
+      }
+    } finally {
+      if (!completed) {
+        read.cancel(true);
+        destroy();
+      }
     }
   }
 
@@ -215,8 +375,50 @@ class SingleplexWorker extends Worker {
       }
     }
     if (process != null) {
-      wasDestroyed = true;
-      process.destroyAndWait();
+      if (workerKey.isClonePrivate()) {
+        if (!wasDestroyed) {
+          wasDestroyed = true;
+          // JavaSubprocess termination closes its pipes and can block behind a concurrent write.
+          // Never do that on the caller, which must remain able to fail closed on the deadline.
+          Thread closer =
+              new Thread(
+                  () -> {
+                    try {
+                      process.close();
+                      if (process.isAlive()) {
+                        process.destroy();
+                      }
+                      recordingInputStream.close();
+                    } catch (IOException e) {
+                      logger.atWarning().withCause(e).log("Could not close clone-private streams.");
+                    }
+                  },
+                  "ClonePrivateWorkerClose-" + workerId);
+          closer.setDaemon(true);
+          closer.start();
+        }
+        long deadline =
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLONE_PRIVATE_TERMINATION_MILLIS);
+        boolean interrupted = Thread.interrupted();
+        try {
+          while (process.isAlive() && System.nanoTime() - deadline < 0) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(RESPONSE_POLL_MILLIS));
+            interrupted |= Thread.interrupted();
+          }
+        } finally {
+          if (interrupted) {
+            Thread.currentThread().interrupt();
+          }
+        }
+        if (process.isAlive()) {
+          // Do not let a sandboxed subclass remove a tree while its worker can still write it.
+          throw new IllegalStateException(
+              "Clone-private worker did not terminate: " + process.getProcessId());
+        }
+      } else {
+        wasDestroyed = true;
+        process.destroyAndWait();
+      }
     }
     if (cgroupFactory != null) {
       cgroupFactory.remove(workerId);
@@ -239,6 +441,15 @@ class SingleplexWorker extends Worker {
 
   @Override
   String getRecordingStreamMessage() {
+    if (workerKey.isClonePrivate()) {
+      // The read may still be blocked in the daemon thread after cancellation. Both available()
+      // and the recording buffer can race that read; do not wait for the pipe to close here.
+      Thread reader = clonePrivateResponseReader;
+      if (reader != null && reader.isAlive()) {
+        return "";
+      }
+      return recordingInputStream.getRecordedDataAsString();
+    }
     recordingInputStream.readRemaining();
     return recordingInputStream.getRecordedDataAsString();
   }
