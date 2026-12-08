@@ -68,6 +68,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -1258,7 +1259,8 @@ public final class SkyValueRetrieverTest {
 
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
     assertThat(thrown).hasCauseThat().hasMessageThat().contains("error setting value");
-    assertThat(state.getState()).isEqualTo(new NoCachedData(MissReason.MISS_REASON_UNSPECIFIED));
+    assertThat(state.getState())
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
   }
 
   private enum FailureLocation {
@@ -1326,7 +1328,8 @@ public final class SkyValueRetrieverTest {
         assertThat(thrown).hasCauseThat().hasCauseThat().isSameInstanceAs(failure);
       }
     }
-    assertThat(state.getState()).isEqualTo(new NoCachedData(MissReason.MISS_REASON_UNSPECIFIED));
+    assertThat(state.getState())
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
 
     // A subsequent Skyframe restart during local fallback immediately sees NoCachedData.
     assertThat(
@@ -1336,7 +1339,7 @@ public final class SkyValueRetrieverTest {
                 analysisCacheClient,
                 key,
                 state))
-        .isEqualTo(new NoCachedData(MissReason.MISS_REASON_UNSPECIFIED));
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
   }
 
   @Test
@@ -1578,6 +1581,16 @@ public final class SkyValueRetrieverTest {
 
     assertThat(first.getPrecomputedFingerprint()).isEqualTo(second.getPrecomputedFingerprint());
     assertThat(first).isEqualTo(second);
+  }
+
+  @Test
+  public void noCachedData_returnsCanonicalInstancePerReason() {
+    for (MissReason reason : EnumSet.allOf(MissReason.class)) {
+      NoCachedData first = NoCachedData.of(reason);
+      assertThat(first.reason()).isEqualTo(reason);
+      assertThat(NoCachedData.of(reason)).isSameInstanceAs(first);
+    }
+    assertThrows(NullPointerException.class, () -> NoCachedData.of(null));
   }
 
   @CanIgnoreReturnValue

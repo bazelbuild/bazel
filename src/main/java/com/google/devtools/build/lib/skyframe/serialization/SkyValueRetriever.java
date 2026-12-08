@@ -21,6 +21,7 @@ import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Maps;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -38,17 +39,13 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.google.protobuf.ByteString;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import javax.annotation.Nullable;
 
 /** Fetches remotely stored {@link SkyValue}s by {@link SkyKey}. */
 public final class SkyValueRetriever {
-
-  private static final NoCachedData SCHEDULING_HASHES_EXHAUSTED_RESULT =
-      new NoCachedData(MissReason.MISS_REASON_SCHEDULING_HASHES_EXHAUSTED);
-  private static final NoCachedData CACHE_SATURATED_RESULT =
-      new NoCachedData(MissReason.MISS_REASON_CACHE_SATURATED);
 
   private final FingerprintValueService fingerprintValueService;
   private final ObjectCodecs codecs;
@@ -225,7 +222,7 @@ public final class SkyValueRetriever {
     }
 
     private SerializationException failWithSerializationException(SerializationException e) {
-      transitionTo(new NoCachedData(e.getReason()));
+      transitionTo(NoCachedData.of(e.getReason()));
       return e;
     }
 
@@ -344,7 +341,37 @@ public final class SkyValueRetriever {
    *
    * <p>A typical client falls back on local computation upon seeing this.
    */
-  public record NoCachedData(MissReason reason) implements SerializationState, RetrievalResult {}
+  public static final class NoCachedData implements SerializationState, RetrievalResult {
+    private static final ImmutableMap<MissReason, NoCachedData> INSTANCES;
+
+    static {
+      EnumMap<MissReason, NoCachedData> instances = new EnumMap<>(MissReason.class);
+      for (MissReason reason : EnumSet.allOf(MissReason.class)) {
+        instances.put(reason, new NoCachedData(reason));
+      }
+      INSTANCES = Maps.immutableEnumMap(instances);
+    }
+
+    /** Returns the canonical instance for {@code reason}. */
+    public static NoCachedData of(MissReason reason) {
+      return INSTANCES.get(Preconditions.checkNotNull(reason));
+    }
+
+    private final MissReason reason;
+
+    private NoCachedData(MissReason reason) {
+      this.reason = reason;
+    }
+
+    public MissReason reason() {
+      return reason;
+    }
+
+    @Override
+    public String toString() {
+      return "NoCachedData[reason=" + reason + "]";
+    }
+  }
 
   /** The value was successfully retrieved. */
   public record RetrievedValue(SkyValue value) implements SerializationState, RetrievalResult {}
@@ -373,13 +400,16 @@ public final class SkyValueRetriever {
         switch (retrievalContext.getState()) {
           case InitialQuery unused -> {
             if (channelStateAdvisor.isSchedulingHashesExhausted()) {
-              retrievalContext.transitionTo(SCHEDULING_HASHES_EXHAUSTED_RESULT);
-              return SCHEDULING_HASHES_EXHAUSTED_RESULT;
+              NoCachedData result =
+                  NoCachedData.of(MissReason.MISS_REASON_SCHEDULING_HASHES_EXHAUSTED);
+              retrievalContext.transitionTo(result);
+              return result;
             }
 
             if (channelStateAdvisor.isSaturated()) {
-              retrievalContext.transitionTo(CACHE_SATURATED_RESULT);
-              return CACHE_SATURATED_RESULT;
+              NoCachedData result = NoCachedData.of(MissReason.MISS_REASON_CACHE_SATURATED);
+              retrievalContext.transitionTo(result);
+              return result;
             }
 
             PackedFingerprint cacheKey;
@@ -413,7 +443,7 @@ public final class SkyValueRetriever {
                   "getting cache response for " + key, e);
             }
             if (result.value() == null) {
-              retrievalContext.transitionTo(new NoCachedData(result.missReason()));
+              retrievalContext.transitionTo(NoCachedData.of(result.missReason()));
               continue;
             }
             if (fileOpNodes != null && result.invalidationFingerprint() != null) {
@@ -511,7 +541,7 @@ public final class SkyValueRetriever {
       //
       // TODO: b/438142239 - ideally, CancellationException would be handled by Skyframe. However,
       // it is only thrown by this method and NO_CACHED_DATA is a safe fallback.
-      var result = new NoCachedData(MissReason.MISS_REASON_UNSPECIFIED);
+      var result = NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED);
       retrievalContext.transitionTo(result);
       return result;
     }

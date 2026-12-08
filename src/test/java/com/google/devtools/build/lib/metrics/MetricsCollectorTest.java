@@ -1287,7 +1287,7 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
         };
     listener.recordRetrievalResult(new RetrievedValue(new SkyValue() {}), key1, 100L);
     listener.recordRetrievalResult(
-        new NoCachedData(MissReason.MISS_REASON_SKYVALUE_MISS), key2, 200L);
+        NoCachedData.of(MissReason.MISS_REASON_SKYVALUE_MISS), key2, 200L);
 
     buildTarget("//foo:foo");
 
