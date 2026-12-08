@@ -240,19 +240,23 @@ public class LcovParserTest {
   }
 
   @Test
-  public void testParseFnWithEndAndCommaInName() throws IOException {
-    // Regression guard: the three-field form FN:<start>,<end>,<name> must still work,
-    // including when the name itself contains commas.
+  public void testParseFnWithEndLineAndCommaInName() throws IOException {
+    // Three-field form FN:<start>,<end>,<name> where the name itself contains commas.
     List<String> traceFile =
         ImmutableList.of(
-            "SF:SOURCE_FILE", "FN:1,2,welcome", "FNDA:5,welcome", "FNF:1", "FNH:1",
+            "SF:SOURCE_FILE",
+            "FN:1,2,add(int, int)",
+            "FNDA:5,add(int, int)",
+            "FNF:1",
+            "FNH:1",
             "end_of_record");
     List<SourceFileCoverage> sourceFiles =
         LcovParser.parse(new ByteArrayInputStream(Joiner.on("\n").join(traceFile).getBytes(UTF_8)));
     SourceFileCoverage sourceFile = sourceFiles.get(0);
 
-    assertThat(sourceFile.getAllFunctionLineNumbers()).containsExactly(Map.entry("welcome", 1));
-    assertThat(sourceFile.getFunctionsExecution()).containsExactly("welcome", 5L);
+    assertThat(sourceFile.getAllFunctionLineNumbers())
+        .containsExactly(Map.entry("add(int, int)", 1));
+    assertThat(sourceFile.getFunctionsExecution()).containsExactly("add(int, int)", 5L);
   }
 
   @Test
