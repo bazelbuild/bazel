@@ -24,3 +24,17 @@ rust_test(
         "@crates//googletest",
     ],
 )
+
+rust_library(
+    name = "rc_file",
+    srcs = ["rc_file.rs"],
+)
+
+rust_test(
+    name = "rc_file_test",
+    srcs = ["rc_file_test.rs"],
+    deps = [
+        ":rc_file",
+        "@crates//googletest",
+    ],
+)
