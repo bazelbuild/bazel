@@ -48,6 +48,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions.OutputGroupFileModes;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.buildeventstream.LargeBuildEventSerializedEvent;
+import com.google.devtools.build.lib.buildeventstream.MpscBlockingDeque;
 import com.google.devtools.build.lib.buildeventstream.PathConverter;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.profiler.AutoProfiler;
@@ -62,14 +63,11 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
@@ -98,14 +96,13 @@ public final class BuildEventServiceUploader implements Runnable {
 
     /** Tells the event loop to send a build event. */
     record SendRegularBuildEvent(
-        long sequenceNumber,
         Instant creationTime,
         BuildEvent event,
         ListenableFuture<PathConverter> localFileUploadProgress)
         implements Command {}
 
     /** Tells the event loop that this is the last event of the stream. */
-    record SendLastBuildEvent(long sequenceNumber, Instant creationTime) implements Command {}
+    record SendLastBuildEvent(Instant creationTime) implements Command {}
 
     /** Tells the event loop to retransmit a serialized build event. */
     record SendSerializedBuildEvent(StreamEvent request) implements Command {}
@@ -137,7 +134,8 @@ public final class BuildEventServiceUploader implements Runnable {
   // be *before* the event_time for any BuildEvents uploaded after they are received via
   // `#enqueueEvent(BuildEvent)`.
   private final Instant eventStreamStartTime;
-  private boolean startedClose = false;
+  private volatile boolean startedClose = false;
+  private volatile boolean uploadThreadStarted = false;
 
   private final ScheduledExecutorService timeoutExecutor =
       MoreExecutors.listeningDecorator(
@@ -145,19 +143,16 @@ public final class BuildEventServiceUploader implements Runnable {
               new ThreadFactoryBuilder().setNameFormat("bes-uploader-timeout-%d").build()));
 
   /**
-   * The command queue contains two types of commands:
+   * Lock-free MPSC command queue feeding the single {@code bes-uploader} event-loop thread.
+   *
+   * <p>Contains two types of commands:
    *
    * <ul>
-   *   <li>Commands containing build events, sorted by sequence number, to be sent to the server.
+   *   <li>Commands containing build events to be assigned consecutive sequence numbers on the
+   *       consumer thread and sent to the server.
    *   <li>Commands that are used by {@link #publishBuildEvents()} to change state.
    */
-  private final BlockingDeque<Command> commandQueue = new LinkedBlockingDeque<>();
-
-  /**
-   * Computes sequence numbers for build events. As per the BES protocol, sequence numbers must be
-   * consecutive monotonically increasing natural numbers.
-   */
-  private final AtomicLong nextSeqNum = new AtomicLong(1);
+  private final MpscBlockingDeque<Command> commandQueue = new MpscBlockingDeque<>();
 
   private final Object lock = new Object();
 
@@ -218,18 +213,44 @@ public final class BuildEventServiceUploader implements Runnable {
 
   /** Enqueues an event for uploading to a BES backend. */
   void enqueueEvent(BuildEvent event) {
+    if (startedClose) {
+      return;
+    }
     // This needs to happen outside a synchronized block as it may trigger
     // stdout/stderr and lead to a deadlock. See b/109725432
     ListenableFuture<PathConverter> localFileUploadFuture =
         buildEventUploader.uploadReferencedLocalFiles(event.referencedLocalFiles());
 
-    // The generation of the sequence number and the addition to the {@link #commandQueue} should be
-    // atomic since BES expects the events in that exact order.
-    // More details can be found in b/131393380.
-    // TODO(bazel-team): Consider relaxing this invariant by having a more relaxed order.
+    if (startedClose) {
+      if (!localFileUploadFuture.isDone()) {
+        localFileUploadFuture.cancel(true);
+      }
+      return;
+    }
+
+    if (!uploadThreadStarted) {
+      ensureUploadThreadStarted();
+    }
+    if (event instanceof BuildCompletingEvent
+        || (event instanceof AbortedEvent && event.getEventId().hasBuildFinished())) {
+      if (!updateInvocationStatusIfOpen(event)) {
+        if (!localFileUploadFuture.isDone()) {
+          localFileUploadFuture.cancel(true);
+        }
+        return;
+      }
+    }
+
+    // Sequence numbers are assigned on the single consumer thread in publishBuildEvents() as
+    // commands are dequeued from the FIFO MPSC queue, avoiding producer-side locking.
+    commandQueue.addLast(
+        new Command.SendRegularBuildEvent(clock.now(), event, localFileUploadFuture));
+  }
+
+  private boolean updateInvocationStatusIfOpen(BuildEvent event) {
     synchronized (lock) {
       if (startedClose) {
-        return;
+        return false;
       }
       // BuildCompletingEvent marks the end of the build in the BEP event stream.
       if (event instanceof BuildCompletingEvent buildCompletingEvent) {
@@ -243,14 +264,7 @@ public final class BuildEventServiceUploader implements Runnable {
         // An AbortedEvent with a build finished ID means we are crashing.
         invocationStatus = InvocationStatus.FAILED;
       }
-      ensureUploadThreadStarted();
-
-      // TODO(b/131393380): {@link #nextSeqNum} doesn't need to be an AtomicInteger if it's
-      //  always used under lock. It would be cleaner and more performant to update the sequence
-      //  number when we take the item off the queue.
-      commandQueue.addLast(
-          new Command.SendRegularBuildEvent(
-              nextSeqNum.getAndIncrement(), clock.now(), event, localFileUploadFuture));
+      return true;
     }
   }
 
@@ -261,23 +275,17 @@ public final class BuildEventServiceUploader implements Runnable {
    * <p>The returned future completes when the upload completes. It's guaranteed to never fail.
    */
   public ListenableFuture<Void> close() {
-    ensureUploadThreadStarted();
+    if (!uploadThreadStarted) {
+      ensureUploadThreadStarted();
+    }
 
-    // The generation of the sequence number and the addition to the {@link #commandQueue} should be
-    // atomic since BES expects the events in that exact order.
-    // More details can be found in b/131393380.
-    // TODO(bazel-team): Consider relaxing this invariant by having a more relaxed order.
     synchronized (lock) {
       if (startedClose) {
         return closeFuture;
       }
       startedClose = true;
       // Enqueue the last event which will terminate the upload.
-      // TODO(b/131393380): {@link #nextSeqNum} doesn't need to be an AtomicInteger if it's
-      //  always used under lock. It would be cleaner and more performant to update the sequence
-      //  number when we take the item off the queue.
-      commandQueue.addLast(
-          new Command.SendLastBuildEvent(nextSeqNum.getAndIncrement(), clock.now()));
+      commandQueue.addLast(new Command.SendLastBuildEvent(clock.now()));
     }
 
     final SettableFuture<Void> finalCloseFuture = closeFuture;
@@ -464,6 +472,10 @@ public final class BuildEventServiceUploader implements Runnable {
     // The build events are stored in the order they were sent.
     Deque<Command.SendSerializedBuildEvent> ackQueue = new ArrayDeque<>();
     PendingQuiesce pendingQuiesce = null;
+    // As per the BES protocol, sequence numbers must be consecutive monotonically increasing
+    // natural numbers. Assigning them here on the single consumer thread avoids producer-side
+    // synchronization.
+    long nextSeqNum = 1;
     boolean lastEventSent = false;
     int acksReceived = 0;
     int retryAttempt = 0;
@@ -495,6 +507,11 @@ public final class BuildEventServiceUploader implements Runnable {
                 (status) -> commandQueue.addLast(new Command.StreamComplete(status)));
           }
           case Command.SendRegularBuildEvent sendRegularBuildEventCmd -> {
+            if (lastEventSent) {
+              // Discard events that raced with close() and landed after SendLastBuildEvent.
+              cancelLocalFileUpload(sendRegularBuildEventCmd);
+              break;
+            }
             // Invariant: commandQueue may contain commands of any type
             PathConverter pathConverter = waitForUploads(sendRegularBuildEventCmd);
 
@@ -504,7 +521,7 @@ public final class BuildEventServiceUploader implements Runnable {
             var bazelEvent =
                 new BazelEventImpl(
                     sendRegularBuildEventCmd.creationTime(),
-                    sendRegularBuildEventCmd.sequenceNumber(),
+                    nextSeqNum++,
                     serializedRegularBuildEvent.toByteArray());
             ackQueue.addLast(new Command.SendSerializedBuildEvent(bazelEvent));
             streamContext.sendOverStream(bazelEvent);
@@ -521,8 +538,7 @@ public final class BuildEventServiceUploader implements Runnable {
             // Invariant: the commandQueue may contain commands of any type
             lastEventSent = true;
             var streamFinishedEvent =
-                new StreamFinishedImpl(
-                    sendLastBuildEventCmd.creationTime(), sendLastBuildEventCmd.sequenceNumber());
+                new StreamFinishedImpl(sendLastBuildEventCmd.creationTime(), nextSeqNum++);
             ackQueue.addLast(new Command.SendSerializedBuildEvent(streamFinishedEvent));
             streamContext.sendOverStream(streamFinishedEvent);
             halfCloseEventUploadingStream();
@@ -653,7 +669,7 @@ public final class BuildEventServiceUploader implements Runnable {
           ackQueue.size(),
           Iterables.limit(ackQueue, limit),
           commandQueue.size(),
-          Iterables.limit(commandQueue, limit));
+          Iterables.limit(commandQueue.snapshot(), limit));
       if (streamContext != null) {
         streamContext.abortStream(AbortReason.CANCELLED, null);
       }
@@ -746,6 +762,7 @@ public final class BuildEventServiceUploader implements Runnable {
       if (uploadThread == null) {
         uploadThread = new Thread(this, "bes-uploader");
         uploadThread.start();
+        uploadThreadStarted = true;
       }
     }
   }
