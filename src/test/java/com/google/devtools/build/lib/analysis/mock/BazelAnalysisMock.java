@@ -476,7 +476,21 @@ launcher_flag_alias(
             """)
         .chmod(0755);
     config
-        .create("embedded_tools/tools/test/test-xml-generator.sh", "#!/bin/sh", "cp \"$1\" \"$2\"")
+        .create(
+            "embedded_tools/tools/test/test-xml-generator.sh",
+            """
+            #!/bin/sh
+            set -e
+            primary="$1"
+            xml="$2"
+            shift 4
+            # The primary capture is not staged if it is empty.
+            for log in "$primary" "$@"; do
+              if [ -f "$log" ]; then
+                cat "$log"
+              fi
+            done > "$xml"
+            """)
         .chmod(0755);
 
     // Use an alias package group to allow for modification at the simpler path

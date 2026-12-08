@@ -31,6 +31,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.DelegatingPairInputMetadataProvider;
@@ -98,6 +99,44 @@ public class MerkleTreeComputerTest {
     execRoot.createDirectoryAndParents();
     artifactRoot = ArtifactRoot.asDerivedRoot(execRoot, ArtifactRoot.RootType.OUTPUT, "outputs");
     checkNotNull(artifactRoot.getRoot().asPath()).createDirectoryAndParents();
+  }
+
+  @Test
+  public void buildForSpawn_usesRegisteredMetadataForCapturedLog() throws Exception {
+    var capturedLog = ActionInputHelper.fromPath("captured.log");
+    var capturedLogPath = execRoot.getRelative(capturedLog.getExecPath());
+    FileSystemUtils.writeContentAsLatin1(capturedLogPath, "captured output");
+    var metadataProvider = new FakeActionInputFileCache();
+    metadataProvider.put(capturedLog, FileArtifactValue.createForTesting(capturedLogPath));
+    capturedLogPath.setReadable(false);
+
+    var localInput = ActionInputHelper.fromPath("local.txt");
+    FileSystemUtils.writeContentAsLatin1(execRoot.getRelative(localInput.getExecPath()), "local");
+    var spawn = new SpawnBuilder().withInputs(capturedLog, localInput).build();
+
+    var tree =
+        (MerkleTree.Uploadable)
+            createMerkleTreeComputer(/* uploader= */ null)
+                .buildForSpawn(
+                    spawn,
+                    ImmutableSet.of(),
+                    /* scrubber= */ null,
+                    createSpawnExecutionContext(spawn, metadataProvider),
+                    MerkleTreeComputer.BlobPolicy.KEEP);
+
+    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
+    assertThat(findDirectory(tree).getFilesList())
+        .containsExactly(
+            FileNode.newBuilder()
+                .setName("captured.log")
+                .setDigest(digestUtil.computeAsUtf8("captured output"))
+                .setIsExecutable(true)
+                .build(),
+            FileNode.newBuilder()
+                .setName("local.txt")
+                .setDigest(digestUtil.computeAsUtf8("local"))
+                .setIsExecutable(true)
+                .build());
   }
 
   @Test
