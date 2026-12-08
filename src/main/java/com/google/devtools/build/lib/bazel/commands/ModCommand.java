@@ -75,7 +75,6 @@ import com.google.devtools.build.lib.shell.AbnormalTerminationException;
 import com.google.devtools.build.lib.shell.CommandException;
 import com.google.devtools.build.lib.skyframe.BzlLoadCycleReporter;
 import com.google.devtools.build.lib.skyframe.BzlmodRepoCycleReporter;
-import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.util.AbruptExitException;
@@ -745,16 +744,13 @@ public final class ModCommand implements BlazeCommand {
         return BlazeCommandResult.detailedExitCode(
             InterruptedFailureDetails.detailedExitCode(errorMessage));
       } catch (IOException e) {
-        String message =
+        // Not the failure's own exit code: REMOTE_CACHE_EVICTED would make BlazeCommandDispatcher
+        // retry the command, which needs ExecutionOptions that this command doesn't have.
+        return reportAndCreateFailureResult(
+            env,
             "Failed to materialize remote repo %s: %s"
-                .formatted(modTidyValue.buildozerRepo(), e.getMessage());
-        if (e instanceof DetailedException detailed) {
-          // Keep the failure's own exit code, e.g. so that the command is retried when a file of
-          // the repo has been evicted from the remote cache.
-          env.getReporter().handle(Event.error(message));
-          return BlazeCommandResult.detailedExitCode(detailed.getDetailedExitCode());
-        }
-        return reportAndCreateFailureResult(env, message, Code.BUILDOZER_FAILED);
+                .formatted(modTidyValue.buildozerRepo(), e.getMessage()),
+            Code.BUILDOZER_FAILED);
       }
     }
 
