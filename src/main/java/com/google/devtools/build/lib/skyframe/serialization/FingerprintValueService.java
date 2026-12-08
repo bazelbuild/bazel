@@ -219,18 +219,15 @@ public final class FingerprintValueService implements KeyValueWriter {
 
   /** Delegates to {@link FingerprintValueCache#getOrClaimPutOperation}. */
   @Nullable
-  Object getOrClaimPutOperation(
-      Object obj, @Nullable Object distinguisher, ListenableFuture<PutOperation> putOperation) {
-    return cache.getOrClaimPutOperation(obj, distinguisher, putOperation);
+  Object getOrClaimPutOperation(Object obj, ListenableFuture<PutOperation> putOperation) {
+    return cache.getOrClaimPutOperation(obj, putOperation);
   }
 
   /** Delegates to {@link FingerprintValueCache#getOrClaimGetOperation}. */
   @Nullable
   Object getOrClaimGetOperation(
-      PackedFingerprint fingerprint,
-      @Nullable Object distinguisher,
-      ListenableFuture<Object> getOperation) {
-    return cache.getOrClaimGetOperation(fingerprint, distinguisher, getOperation);
+      PackedFingerprint fingerprint, ListenableFuture<Object> getOperation) {
+    return cache.getOrClaimGetOperation(fingerprint, getOperation);
   }
 
   /** Computes the fingerprint of {@code bytes}. */

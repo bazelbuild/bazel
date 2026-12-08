@@ -63,7 +63,7 @@ public final class HeaderInfoCodec extends DeferredObjectCodec<HeaderInfo> {
     ImmutableList<HeaderInfo> deps = headerInfo.deps;
     codedOut.writeInt32NoTag(deps.size());
     for (HeaderInfo dep : deps) {
-      context.putSharedValue(dep, /* distinguisher= */ null, this, codedOut);
+      context.putSharedValue(dep, this, codedOut);
     }
   }
 
@@ -88,11 +88,7 @@ public final class HeaderInfoCodec extends DeferredObjectCodec<HeaderInfo> {
     for (int i = 0; i < depsCount; i++) {
       final int indexForCapture = i;
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          this,
-          builder,
-          (b, obj) -> b.deps[indexForCapture] = (HeaderInfo) obj);
+          codedIn, this, builder, (b, obj) -> b.deps[indexForCapture] = (HeaderInfo) obj);
     }
     return builder;
   }

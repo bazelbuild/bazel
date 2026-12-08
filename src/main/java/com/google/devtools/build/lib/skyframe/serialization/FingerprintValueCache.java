@@ -165,13 +165,9 @@ public final class FingerprintValueCache {
    * <p>If a previous operation is returned, {@code putOperation} is ignored. Otherwise, if a null
    * value is returned, the caller owns the {@code putOperation} and must ensure it completes and
    * handle its errors.
-   *
-   * @param distinguisher ignored; retained for caller compatibility
    */
-  // TODO: Remove the unused distinguisher parameter from FingerprintValueCache and its callers.
   @Nullable
-  Object getOrClaimPutOperation(
-      Object obj, @Nullable Object distinguisher, ListenableFuture<PutOperation> putOperation) {
+  Object getOrClaimPutOperation(Object obj, ListenableFuture<PutOperation> putOperation) {
     // Any contention here is caused by two threads racing to serialize the same object. Since
     // the serialization is pure CPU work, it's tempting to simplify this code by using
     // `computeIfAbsent` instead. That unfortunately leads to recursive `ConcurrentMap` updates,
@@ -204,15 +200,10 @@ public final class FingerprintValueCache {
    * <p>If a non-null value is returned, {@code getOperation} is ignored. Otherwise, when this
    * returns null, the caller must ensure that {@code getOperation} is eventually completed with the
    * or an error. The caller is responsible for handling errors.
-   *
-   * @param distinguisher ignored; retained for caller compatibility
    */
-  // TODO: Remove the unused distinguisher parameter from FingerprintValueCache and its callers.
   @Nullable
   Object getOrClaimGetOperation(
-      PackedFingerprint fingerprint,
-      @Nullable Object distinguisher,
-      ListenableFuture<Object> getOperation) {
+      PackedFingerprint fingerprint, ListenableFuture<Object> getOperation) {
     Object previous = deserializationCache.putIfAbsent(fingerprint, getOperation);
     if (previous != null) {
       return previous;

@@ -287,7 +287,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
   @Override
   public <T> void getSharedValue(
       CodedInputStream codedIn,
-      @Nullable Object distinguisher,
       DeferredObjectCodec<?> codec,
       T parent,
       FieldSetter<? super T> setter)
@@ -299,8 +298,7 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
     }
 
     SettableFuture<Object> getOperation = SettableFuture.create();
-    Object previous =
-        fingerprintValueService.getOrClaimGetOperation(fingerprint, distinguisher, getOperation);
+    Object previous = fingerprintValueService.getOrClaimGetOperation(fingerprint, getOperation);
     if (previous != null) {
       // This object was previously requested. Discards `getOperation`.
       if (previous instanceof ListenableFuture<?> previousValue) {

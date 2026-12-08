@@ -17,7 +17,6 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.protobuf.CodedInputStream;
 import java.io.IOException;
-import javax.annotation.Nullable;
 
 /**
  * Context provided to {@link ObjectCodec} implementations with methods compatible with asynchrony.
@@ -113,12 +112,9 @@ public interface AsyncDeserializationContext extends LeafDeserializationContext 
    * activities are complete.
    *
    * <p>TODO: b/297857068 - expose an API enabling callers to release the thread if it is blocked.
-   *
-   * @param distinguisher see documentation at {@link SerializationContext#putSharedValue}
    */
   <T> void getSharedValue(
       CodedInputStream codedIn,
-      @Nullable Object distinguisher,
       DeferredObjectCodec<?> codec,
       T obj,
       FieldSetter<? super T> setter)

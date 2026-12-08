@@ -1757,7 +1757,7 @@ public final class SkyValueRetrieverTest {
         codedOut.writeBoolNoTag(false);
       } else {
         codedOut.writeBoolNoTag(true);
-        context.putSharedValue(obj.ref, null, this, codedOut);
+        context.putSharedValue(obj.ref, this, codedOut);
       }
     }
 
@@ -1773,7 +1773,7 @@ public final class SkyValueRetrieverTest {
       }
 
       ValueWithReferenceBuilder sharedResult = new ValueWithReferenceBuilder(id);
-      context.getSharedValue(codedIn, null, this, sharedResult, ValueWithReferenceBuilder::setRef);
+      context.getSharedValue(codedIn, this, sharedResult, ValueWithReferenceBuilder::setRef);
       return sharedResult;
     }
   }
@@ -1800,7 +1800,7 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, TrivialValue value, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(value, /* distinguisher= */ null, TRIVIAL_SKY_VALUE_CODEC, codedOut);
+      context.putSharedValue(value, TRIVIAL_SKY_VALUE_CODEC, codedOut);
     }
 
     @Override
@@ -1808,12 +1808,7 @@ public final class SkyValueRetrieverTest {
         AsyncDeserializationContext context, CodedInputStream codedIn)
         throws SerializationException, IOException {
       var builder = SimpleDeferredValue.<TrivialValue>create();
-      context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          TRIVIAL_SKY_VALUE_CODEC,
-          builder,
-          SimpleDeferredValue::set);
+      context.getSharedValue(codedIn, TRIVIAL_SKY_VALUE_CODEC, builder, SimpleDeferredValue::set);
       return builder;
     }
   }
@@ -1833,7 +1828,7 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, TrivialValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(obj, /* distinguisher= */ null, TRIVIAL_SKY_VALUE_CODEC, codedOut);
+      context.putSharedValue(obj, TRIVIAL_SKY_VALUE_CODEC, codedOut);
     }
 
     @Override
@@ -1843,7 +1838,6 @@ public final class SkyValueRetrieverTest {
       var builder = SimpleDeferredValue.<TrivialValue>create();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           TRIVIAL_SKY_VALUE_CODEC,
           builder,
           (b, v) -> {
@@ -1912,7 +1906,7 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, TrivialValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(obj, /* distinguisher= */ null, innerCodec, codedOut);
+      context.putSharedValue(obj, innerCodec, codedOut);
     }
 
     @Override
@@ -1922,7 +1916,6 @@ public final class SkyValueRetrieverTest {
       var builder = SimpleDeferredValue.<TrivialValue>create();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           innerCodec,
           builder,
           (b, v) -> {
@@ -1949,10 +1942,8 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, MultiLookupValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.value1(), /* distinguisher= */ null, exampleValueCodec(), codedOut);
-      context.putSharedValue(
-          obj.value2(), /* distinguisher= */ null, exampleValueCodec(), codedOut);
+      context.putSharedValue(obj.value1(), exampleValueCodec(), codedOut);
+      context.putSharedValue(obj.value2(), exampleValueCodec(), codedOut);
     }
 
     @Override
@@ -1961,17 +1952,9 @@ public final class SkyValueRetrieverTest {
         throws SerializationException, IOException {
       var builder = new MultiLookupValueBuilder();
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          exampleValueCodec(),
-          builder,
-          MultiLookupValueBuilder::setValue1);
+          codedIn, exampleValueCodec(), builder, MultiLookupValueBuilder::setValue1);
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          exampleValueCodec(),
-          builder,
-          MultiLookupValueBuilder::setValue2);
+          codedIn, exampleValueCodec(), builder, MultiLookupValueBuilder::setValue2);
       return builder;
     }
 

@@ -84,7 +84,6 @@ public abstract class DeserializationContext implements AsyncDeserializationCont
   @Override
   public <T> void getSharedValue(
       CodedInputStream codedIn,
-      @Nullable Object distinguisher,
       DeferredObjectCodec<?> codec,
       T parent,
       FieldSetter<? super T> setter)
