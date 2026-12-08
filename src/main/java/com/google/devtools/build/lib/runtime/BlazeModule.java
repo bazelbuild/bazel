@@ -236,6 +236,15 @@ public abstract class BlazeModule implements OptionsSupplier {
     return null;
   }
 
+  /**
+   * Called at the beginning of each command after {@link #beforeCommand}, {@link
+   * #getOutputService}, and runtime setup for the command have completed.
+   *
+   * @param env the command environment
+   * @throws AbruptExitException modules can throw this exception to abort the command
+   */
+  public void commandStart(CommandEnvironment env) throws AbruptExitException {}
+
   @Override
   public Iterable<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
     return ImmutableList.of();

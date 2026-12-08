@@ -757,6 +757,14 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     }
   }
 
+  void commandStart(CommandEnvironment env) throws AbruptExitException {
+    for (BlazeModule module : blazeModules) {
+      try (SilentCloseable closeable = Profiler.instance().profile(module + ".commandStart")) {
+        module.commandStart(env);
+      }
+    }
+  }
+
   private void startForcedGcExecutor(Duration interval) {
     if (interval.isZero() || interval.isNegative()) {
       return;

@@ -150,7 +150,7 @@ public class CommandEnvironment {
 
   private boolean mergedAnalysisAndExecution;
 
-  private OutputService outputService;
+  private volatile OutputService outputService;
   private boolean hasSyncedPackageLoading = false;
   private boolean buildInfoPosted = false;
   private Optional<AdditionalConfigurationChangeEvent> additionalConfigurationChangeEvent =
@@ -961,9 +961,12 @@ public class CommandEnvironment {
     // Start the performance and memory profilers.
     runtime.beforeCommand(this, commonOptions);
 
+    runtime.commandStart(this);
+
     eventBus.post(new CommandStartEvent());
 
-    // Modules that are subscribed to CommandStartEvent may create pending exceptions.
+    // Modules notified on commandStart or subscribed to CommandStartEvent may create pending
+    // exceptions.
     throwPendingException();
   }
 
