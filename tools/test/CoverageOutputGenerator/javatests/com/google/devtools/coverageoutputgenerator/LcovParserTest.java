@@ -270,8 +270,7 @@ public class LcovParserTest {
     assertThat(emptyMiddle.get(0).getAllFunctionLineNumbers()).isEmpty();
 
     // FN:1,2, has an empty name field and should be rejected.
-    List<String> emptyNameLines =
-        ImmutableList.of("SF:SOURCE_FILE", "FN:1,2,", "end_of_record");
+    List<String> emptyNameLines = ImmutableList.of("SF:SOURCE_FILE", "FN:1,2,", "end_of_record");
     List<SourceFileCoverage> emptyName =
         LcovParser.parse(
             new ByteArrayInputStream(Joiner.on("\n").join(emptyNameLines).getBytes(UTF_8)));
