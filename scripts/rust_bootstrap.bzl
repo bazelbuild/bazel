@@ -472,7 +472,7 @@ def _rust_bootstrap_aspect_impl(target, ctx):
             dep[_RustBootstrapInfo]
             for dep in _iter_attr_targets(
                 ctx.rule.attr,
-                ("deps", "runtime_deps", "resources", "src", "_proto_lang_toolchain", "runtime"),
+                ("deps", "implementation_deps", "runtime_deps", "resources", "src", "_proto_lang_toolchain", "runtime"),
             )
             if _RustBootstrapInfo in dep
         ]
