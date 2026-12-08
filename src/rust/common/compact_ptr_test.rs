@@ -18,8 +18,33 @@ use std::sync::atomic::Ordering;
 use std::sync::Barrier;
 use std::thread;
 
-use compact_ptr::{PageLease, PageTable};
+use compact_ptr::{CompactPtr, PageLease, PageTable};
 use googletest::{expect_eq, expect_ne, expect_true, gtest};
+
+/// A 64 KiB heap-allocated `u64` buffer paired with its [`PageLease`].
+///
+/// `lease` is declared before `buf` so it drops (unregistering the slot) before `buf` is freed.
+struct RegisteredPage {
+    lease: PageLease,
+    buf: Box<[u64]>,
+}
+
+impl RegisteredPage {
+    fn new() -> Self {
+        let mut buf = vec![0u64; PageTable::WORDS_PER_PAGE].into_boxed_slice();
+        let base = NonNull::new(buf.as_mut_ptr().cast::<u8>()).expect("slice ptr must be non-null");
+        let lease = PageTable::register(base);
+        Self { lease, buf }
+    }
+
+    fn lease(&self) -> &PageLease {
+        &self.lease
+    }
+
+    fn u64_base(&self) -> *mut u64 {
+        self.buf.as_ptr().cast_mut()
+    }
+}
 
 fn load_base(table: &PageTable, page_id: u32) -> *mut u8 {
     table.bases()[page_id as usize].load(Ordering::Relaxed)
@@ -32,8 +57,31 @@ fn box_base(buf: &mut Box<u64>) -> NonNull<u8> {
 #[gtest]
 fn page_table_constants_match_expected_layout() {
     expect_true!(PageTable::ALIGN.is_power_of_two());
-    expect_eq!(PageTable::MAX_PAGES, 1 << 19);
+    expect_true!(PageTable::PAGE_SIZE.is_power_of_two());
+    expect_eq!(PageTable::WORDS_PER_PAGE * PageTable::ALIGN, PageTable::PAGE_SIZE);
+    expect_eq!(PageTable::MAX_PAGES * PageTable::PAGE_SIZE, 32 << 30);
     expect_eq!(load_base(PageTable::global(), 0), ptr::null_mut());
+}
+
+#[gtest]
+fn compact_ptr_layout_is_four_bytes_with_niche() {
+    expect_eq!(size_of::<CompactPtr<u64>>(), 4);
+    expect_eq!(align_of::<CompactPtr<u64>>(), 4);
+    expect_eq!(size_of::<Option<CompactPtr<u64>>>(), 4);
+}
+
+#[gtest]
+fn compact_ptr_is_covariant_over_t() {
+    fn shorten<'a>(_anchor: &'a u64, p: CompactPtr<&'a u64>) -> CompactPtr<&'a u64> {
+        p
+    }
+    let page = RegisteredPage::new();
+    let cptr: CompactPtr<&'static u64> = CompactPtr::from_lease(page.lease(), 0);
+    let local = 42u64;
+    let shortened = shorten(&local, cptr);
+    expect_eq!(shortened.page_id(), cptr.page_id());
+    expect_eq!(shortened.byte_offset(), cptr.byte_offset());
+    expect_eq!(shortened.as_ptr().addr(), cptr.as_ptr().addr());
 }
 
 #[gtest]
@@ -81,6 +129,55 @@ fn register_reuses_freed_ids() {
         leases.push(lease);
     }
     expect_eq!(reused_ids, first_ids);
+}
+
+#[gtest]
+fn from_lease_and_as_ptr_round_trip_across_offsets() {
+    let page = RegisteredPage::new();
+    let base = page.u64_base();
+    let mut pairs: Vec<(CompactPtr<u64>, *mut u64)> = Vec::with_capacity(256);
+    let mut seen: HashSet<CompactPtr<u64>> = HashSet::with_capacity(256);
+    for i in 0..256usize {
+        let byte_offset = i * PageTable::ALIGN;
+        let ptr = base.wrapping_add(i);
+        let cptr = CompactPtr::<u64>::from_lease(page.lease(), byte_offset);
+        expect_eq!(cptr.page_id(), page.lease().page_id());
+        expect_eq!(cptr.byte_offset(), byte_offset);
+        expect_eq!(cptr.as_ptr(), ptr);
+        expect_eq!(CompactPtr::<u64>::from_lease(page.lease(), byte_offset), cptr);
+        expect_eq!(format!("{cptr:p}"), format!("{ptr:p}"));
+        expect_eq!(
+            format!("{cptr:?}"),
+            format!(
+                "CompactPtr {{ page_id: {}, byte_offset: {byte_offset} }}",
+                page.lease().page_id()
+            )
+        );
+        expect_true!(seen.insert(cptr));
+        pairs.push((cptr, ptr));
+    }
+    for (cptr, ptr) in pairs {
+        expect_eq!(cptr.as_ptr(), ptr);
+    }
+}
+
+#[gtest]
+fn from_lease_and_as_ptr_round_trip_across_multiple_pages() {
+    let num_pages = 64;
+    let pages: Vec<RegisteredPage> = (0..num_pages).map(|_| RegisteredPage::new()).collect();
+    let mut handles: Vec<(CompactPtr<u64>, *mut u64)> = Vec::with_capacity(num_pages * 5);
+    for page in &pages {
+        let base = page.u64_base();
+        for &word_offset in &[0usize, 1, 2, 4095, 8191] {
+            let ptr = base.wrapping_add(word_offset);
+            let cptr = CompactPtr::<u64>::from_lease(page.lease(), word_offset * PageTable::ALIGN);
+            handles.push((cptr, ptr));
+        }
+    }
+
+    for (cptr, ptr) in handles {
+        expect_eq!(cptr.as_ptr(), ptr);
+    }
 }
 
 #[gtest]
@@ -162,6 +259,62 @@ fn concurrent_register_and_drop_across_threads() {
 }
 
 #[gtest]
+fn concurrent_register_encode_decode_and_drop_across_threads() {
+    const THREADS: usize = 8;
+    const ITEMS_PER_THREAD: usize = 512;
+
+    struct ThreadBatch {
+        page: RegisteredPage,
+        expected_addrs: Vec<usize>,
+    }
+
+    // Phase 1: Register, encode, and decode concurrently across threads while holding all pages
+    // live.
+    let mut batches: Vec<ThreadBatch> = Vec::with_capacity(THREADS);
+    thread::scope(|s| {
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                s.spawn(move || {
+                    let page = RegisteredPage::new();
+                    let base = page.u64_base();
+                    let mut expected_addrs = Vec::with_capacity(ITEMS_PER_THREAD);
+                    for i in 0..ITEMS_PER_THREAD {
+                        let ptr = base.wrapping_add(i);
+                        let cptr =
+                            CompactPtr::<u64>::from_lease(page.lease(), i * PageTable::ALIGN);
+                        assert_eq!(cptr.as_ptr(), ptr);
+                        expected_addrs.push(ptr.addr());
+                    }
+                    ThreadBatch { page, expected_addrs }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            batches.push(h.join().expect("encode thread must not panic"));
+        }
+    });
+
+    // Phase 2: Re-encode, decode, verify addresses, and drop (unregister) each batch on a
+    // different thread than the one that registered it.
+    batches.rotate_left(1);
+    thread::scope(|s| {
+        for batch in batches {
+            s.spawn(move || {
+                let base = batch.page.u64_base();
+                for (i, expected_addr) in batch.expected_addrs.iter().enumerate() {
+                    let cptr =
+                        CompactPtr::<u64>::from_lease(batch.page.lease(), i * PageTable::ALIGN);
+                    let decoded = cptr.as_ptr();
+                    assert_eq!(decoded, base.wrapping_add(i));
+                    assert_eq!(decoded.addr(), *expected_addr);
+                }
+            });
+        }
+    });
+}
+
+#[gtest]
 #[should_panic(expected = "8-byte-aligned")]
 fn register_under_aligned_base_panics() {
     let mut buf = [0u8; 16];
@@ -171,4 +324,38 @@ fn register_under_aligned_base_panics() {
         .find(|p| p.addr().get() & (PageTable::ALIGN - 1) != 0)
         .expect("16-byte buffer must contain an unaligned byte");
     let _lease = PageTable::register(misaligned);
+}
+
+#[gtest]
+#[should_panic(expected = "8-byte-aligned byte_offset < 65536")]
+fn from_lease_misaligned_offset_panics() {
+    let page = RegisteredPage::new();
+    let _ = CompactPtr::<u8>::from_lease(page.lease(), 12);
+}
+
+#[gtest]
+#[should_panic(expected = "8-byte-aligned byte_offset < 65536")]
+fn from_lease_out_of_range_offset_panics() {
+    let page = RegisteredPage::new();
+    let _ = CompactPtr::<u8>::from_lease(page.lease(), PageTable::PAGE_SIZE);
+}
+
+#[gtest]
+fn debug_formats_after_lease_drop_without_panicking() {
+    let (page_id, cptr) = {
+        let page = RegisteredPage::new();
+        let id = page.lease().page_id();
+        (id, CompactPtr::<u64>::from_lease(page.lease(), 8))
+    };
+    expect_eq!(format!("{cptr:?}"), format!("CompactPtr {{ page_id: {page_id}, byte_offset: 8 }}"));
+}
+
+#[gtest]
+#[should_panic(expected = "unregistered or evicted page_id")]
+fn as_ptr_after_lease_drop_panics() {
+    let cptr = {
+        let page = RegisteredPage::new();
+        CompactPtr::<u64>::from_lease(page.lease(), 8)
+    };
+    let _ = cptr.as_ptr();
 }
