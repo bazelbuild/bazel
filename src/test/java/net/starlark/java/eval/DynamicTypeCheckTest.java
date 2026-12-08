@@ -330,10 +330,10 @@ public class DynamicTypeCheckTest {
             "float: ([bool | float | int | str], /) -> float; is a reified type",
             "int: (bool | float | int | str, /, base: [int]) -> int; is a reified type",
             "dir: (object, /) -> list[str]",
-            "all: (Collection[object], /) -> bool",
-            "any: (Collection[object], /) -> bool",
+            "all: (Iterable[object], /) -> bool",
+            "any: (Iterable[object], /) -> bool",
             "range: (int, [int], [int], /) -> Sequence[int]",
-            "len: (Collection[object] | str, /) -> int");
+            "len: (Iterable[object] | str, /) -> int");
   }
 
   @Test
@@ -366,7 +366,7 @@ public class DynamicTypeCheckTest {
             "isspace: () -> bool",
             "istitle: () -> bool",
             "isupper: () -> bool",
-            "join: (Collection[str], /) -> str",
+            "join: (Iterable[str], /) -> str",
             "lower: () -> str",
             "lstrip: ([str | None], /) -> str",
             "removeprefix: (str, /) -> str",
@@ -406,7 +406,7 @@ public class DynamicTypeCheckTest {
         .containsExactly(
             "append: (Any, /) -> None",
             "clear: () -> None",
-            "extend: (Collection[Any], /) -> None",
+            "extend: (Iterable[Any], /) -> None",
             "index: (Any, [int], [int], /) -> int",
             "insert: (int, Any, /) -> None",
             "pop: ([int], /) -> Any",

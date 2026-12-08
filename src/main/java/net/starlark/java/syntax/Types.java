@@ -113,6 +113,8 @@ public final class Types {
   // A frequently-used empty tuple type.
   public static final FixedLengthTupleType EMPTY_TUPLE = tuple(ImmutableList.of());
   public static final HomogeneousTupleType HOMOGENEOUS_TUPLE_OF_ANY = homogeneousTuple(ANY);
+  // A frequently-used arbitrary iterable.
+  public static final IterableType ITERABLE_OF_ANY = iterable(ANY);
   // A frequently-used arbitrary collection.
   public static final CollectionType COLLECTION_OF_ANY = collection(ANY);
   // A struct allowing arbitrary field access, and assignable to and from any struct type.
@@ -138,6 +140,8 @@ public final class Types {
   public static final TypeConstructor DICT_CONSTRUCTOR = wrapTypeConstructor("dict", Types::dict);
   public static final TypeConstructor SET_CONSTRUCTOR = wrapTypeConstructor("set", Types::set);
   public static final TypeConstructor TUPLE_CONSTRUCTOR = wrapTupleConstructor();
+  public static final TypeConstructor ITERABLE_CONSTRUCTOR =
+      wrapTypeConstructor("Iterable", Types::iterable);
   public static final TypeConstructor COLLECTION_CONSTRUCTOR =
       wrapTypeConstructor("Collection", Types::collection);
   public static final TypeConstructor SEQUENCE_CONSTRUCTOR =
@@ -169,6 +173,7 @@ public final class Types {
         .put("dict", DICT_CONSTRUCTOR)
         .put("set", SET_CONSTRUCTOR)
         .put("tuple", TUPLE_CONSTRUCTOR)
+        .put("Iterable", ITERABLE_CONSTRUCTOR)
         .put("Collection", COLLECTION_CONSTRUCTOR)
         .put("Sequence", SEQUENCE_CONSTRUCTOR)
         .put("Mapping", MAPPING_CONSTRUCTOR)
@@ -751,6 +756,33 @@ public final class Types {
   }
 
   /**
+   * Finds the first (in DFS order) supertype that is an instance of a Java subtype of {@code
+   * toClass} (or the type itself, if it already is an instance of a Java subtype of {@code
+   * toClass}). Returns {@code defaultIfAny} if the type is {@link #ANY}; returns {@code null} if
+   * the type is non-{@link ANY} and no matching supertype is found.
+   *
+   * <p>This method does not support union types.
+   */
+  @Nullable
+  public static <T extends StarlarkType> T upcast(
+      StarlarkType from, Class<T> toClass, TypeContext context, T defaultIfAny) {
+    checkArgument(!(from instanceof UnionType), "upcast() does not support union types");
+    if (from.equals(ANY)) {
+      return defaultIfAny;
+    }
+    if (toClass.isAssignableFrom(from.getClass())) {
+      return toClass.cast(from);
+    }
+    for (StarlarkType supertype : from.getSupertypes(context)) {
+      @Nullable T result = upcast(supertype, toClass, context, defaultIfAny);
+      if (result != null) {
+        return result;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Finds the first {@link CallableType} in the type's hierarchy in DFS order. Returns {@link
    * ANY_CALLABLE} if the type is {@link ANY}; otherwise returns {@code null} if no callable type is
    * found.
@@ -760,19 +792,7 @@ public final class Types {
    */
   @Nullable
   public static CallableType toCallableType(StarlarkType type, TypeContext context) {
-    if (type.equals(ANY)) {
-      return ANY_CALLABLE;
-    }
-    if (type instanceof CallableType callable) {
-      return callable;
-    }
-    for (StarlarkType supertype : type.getSupertypes(context)) {
-      CallableType callable = toCallableType(supertype, context);
-      if (callable != null) {
-        return callable;
-      }
-    }
-    return null;
+    return upcast(type, CallableType.class, context, ANY_CALLABLE);
   }
 
   /**
@@ -1381,8 +1401,7 @@ public final class Types {
   public abstract static non-sealed class ListRvalueType extends BaseListType {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(
-          list(getElementType()), sequence(getElementType()), collection(getElementType()));
+      return ImmutableList.of(list(getElementType()));
     }
 
     @Override
@@ -1391,7 +1410,7 @@ public final class Types {
     }
 
     @Override
-    protected boolean isRvalueAssignableTo(AbstractCollectionType that, TypeContext context) {
+    protected boolean isRvalueAssignableTo(AbstractIterableType that, TypeContext context) {
       // Covariant in element type. Assignable only to types having a constructor which is a
       // constructor of one of this type's supertypes (in particular: not assignable to dicts,
       // sets, or application-defined types).
@@ -1399,7 +1418,8 @@ public final class Types {
       // deconstruction of getSupertypes().
       return (that instanceof BaseListType
               || that instanceof SequenceType
-              || that instanceof CollectionType)
+              || that instanceof CollectionType
+              || that instanceof IterableType)
           && StarlarkType.assignableFrom(that.getElementType(), this.getElementType(), context);
     }
   }
@@ -1412,7 +1432,7 @@ public final class Types {
   public abstract static non-sealed class ListType extends BaseListType {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(sequence(getElementType()), collection(getElementType()));
+      return ImmutableList.of(sequence(getElementType()));
     }
 
     @Override
@@ -1474,10 +1494,7 @@ public final class Types {
   public abstract static non-sealed class DictRvalueType extends BaseDictType {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(
-          dict(getKeyType(), getValueType()),
-          mapping(getKeyType(), getValueType()),
-          collection(getKeyType()));
+      return ImmutableList.of(dict(getKeyType(), getValueType()));
     }
 
     @Override
@@ -1511,7 +1528,7 @@ public final class Types {
   public abstract static non-sealed class DictType extends BaseDictType {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(mapping(getKeyType(), getValueType()), collection(getKeyType()));
+      return ImmutableList.of(mapping(getKeyType(), getValueType()));
     }
 
     @Override
@@ -1639,11 +1656,7 @@ public final class Types {
 
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      HomogeneousTupleType homogeneous = toHomogeneous();
-      return ImmutableList.of(
-          homogeneous,
-          sequence(homogeneous.getElementType()),
-          collection(homogeneous.getElementType()));
+      return ImmutableList.of(toHomogeneous());
     }
 
     @Override
@@ -1725,7 +1738,7 @@ public final class Types {
 
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(sequence(getElementType()), collection(getElementType()));
+      return ImmutableList.of(sequence(getElementType()));
     }
 
     @Override
@@ -1775,30 +1788,30 @@ public final class Types {
     }
   }
 
-  /** Collection type */
-  public static CollectionType collection(StarlarkType elementType) {
-    return intern(new AutoValue_Types_CollectionType(elementType));
+  /** Iterable type */
+  public static IterableType iterable(StarlarkType elementType) {
+    return intern(new AutoValue_Types_IterableType(elementType));
   }
 
-  /** Returns true if {@code type} may be used as a collection. */
-  public static boolean isCollection(StarlarkType type, TypeContext context) {
-    return StarlarkType.assignableFrom(COLLECTION_OF_ANY, type, context);
+  /** Returns true if {@code type} may be used as an iterable. */
+  public static boolean isIterable(StarlarkType type, TypeContext context) {
+    return StarlarkType.assignableFrom(ITERABLE_OF_ANY, type, context);
   }
 
   /**
-   * Abstract collection type implementing common functionality. Exists to be subclassed.
+   * Abstract iterable type implementing common functionality. Exists to be subclassed.
    *
    * <p>{@code AbstractCollectionType}'s default {@link #assignableFromHook} always returns false if
    * {@code t} is not an rvalue-subtype of this and not of the same Java class as this. Therefore,
    * subclasses having multiple Java classes corresponding to the same Starlark type family may need
    * to override {@link #assignableFromHook}.
    */
-  public abstract static class AbstractCollectionType extends StarlarkType {
+  public abstract static class AbstractIterableType extends StarlarkType {
     public abstract StarlarkType getElementType();
 
     @Override
     public boolean assignableFromHook(StarlarkType t, TypeContext context) {
-      if (t instanceof AbstractCollectionType that) {
+      if (t instanceof AbstractIterableType that) {
         if (that.isRvalueAssignableTo(this, context)) {
           return true;
         }
@@ -1820,10 +1833,62 @@ public final class Types {
      * <p>Intended to be invoked by {@link #assignableFromHook} implementations.
      */
     // TODO: #27370 - Consider elevating to StarlarkType level if useful for non-collection types.
-    protected boolean isRvalueAssignableTo(AbstractCollectionType that, TypeContext context) {
+    protected boolean isRvalueAssignableTo(AbstractIterableType that, TypeContext context) {
+      return false;
+    }
+  }
+
+  /** Iterable type. */
+  // We need IterableType to be a separate class from AbstractIterableType for 2 reasons.
+  // First, IterableType is an immutable view (and so can be covariant in element type), while
+  // AbstractIterableType has mutable subtypes (which are invariant in element type).
+  // Second, an @AutoValue class may not extend another - so we cannot have SequenceType or SetType
+  // be subclasses of IterableType (they are subclasses of AbstractIterableType instead).
+  @AutoValue
+  public abstract static class IterableType extends AbstractIterableType {
+    @Override
+    public boolean assignableFromHook(StarlarkType t, TypeContext context) {
+      if (t instanceof AbstractIterableType that) {
+        if (that.isRvalueAssignableTo(this, context)) {
+          return true;
+        }
+        // Covariant in element type when assigning from an Iterable (which is immutable)
+        return that instanceof IterableType
+            && StarlarkType.assignableFrom(this.getElementType(), that.getElementType(), context);
+      }
       return false;
     }
 
+    @Override
+    public final String typeRepr() {
+      return "Iterable[" + getElementType().typeRepr() + "]";
+    }
+
+    @Override
+    public IterableType toLvalue() {
+      return iterable(getElementType().toLvalue());
+    }
+  }
+
+  /** Collection type */
+  public static CollectionType collection(StarlarkType elementType) {
+    return intern(new AutoValue_Types_CollectionType(elementType));
+  }
+
+  /** Returns true if {@code type} may be used as a collection. */
+  public static boolean isCollection(StarlarkType type, TypeContext context) {
+    return StarlarkType.assignableFrom(COLLECTION_OF_ANY, type, context);
+  }
+
+  /**
+   * Abstract collection type implementing common functionality. Exists to be subclassed.
+   *
+   * <p>{@code AbstractCollectionType}'s default {@link #assignableFromHook} always returns false if
+   * {@code t} is not an rvalue-subtype of this and not of the same Java class as this. Therefore,
+   * subclasses having multiple Java classes corresponding to the same Starlark type family may need
+   * to override {@link #assignableFromHook}.
+   */
+  public abstract static class AbstractCollectionType extends AbstractIterableType {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
@@ -1844,6 +1909,11 @@ public final class Types {
   // be subclasses of CollectionType (they are subclasses of AbstractCollectionType instead).
   @AutoValue
   public abstract static class CollectionType extends AbstractCollectionType {
+    @Override
+    public List<StarlarkType> getSupertypes(TypeContext context) {
+      return ImmutableList.of(iterable(getElementType()));
+    }
+
     @Override
     public boolean assignableFromHook(StarlarkType t, TypeContext context) {
       if (t instanceof AbstractCollectionType that) {
@@ -1928,7 +1998,7 @@ public final class Types {
     }
 
     @Override
-    protected boolean isRvalueAssignableTo(AbstractCollectionType t, TypeContext context) {
+    protected boolean isRvalueAssignableTo(AbstractIterableType t, TypeContext context) {
       return false;
     }
   }
@@ -1978,7 +2048,7 @@ public final class Types {
     }
 
     @Override
-    protected boolean isRvalueAssignableTo(AbstractCollectionType t, TypeContext context) {
+    protected boolean isRvalueAssignableTo(AbstractIterableType t, TypeContext context) {
       return t instanceof AbstractMappingType that
           && this.isMappingRvalueAssignableTo(that, context);
     }

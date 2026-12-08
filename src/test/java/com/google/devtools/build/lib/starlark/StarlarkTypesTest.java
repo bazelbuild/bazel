@@ -49,6 +49,7 @@ import net.starlark.java.eval.Module;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkCallable;
 import net.starlark.java.eval.StarlarkIndexable;
+import net.starlark.java.eval.StarlarkIterable;
 import net.starlark.java.eval.StarlarkMembershipTestable;
 import net.starlark.java.syntax.AssignmentStatement;
 import net.starlark.java.syntax.Identifier;
@@ -1357,5 +1358,43 @@ public class StarlarkTypesTest extends BuildViewTestCase {
           .that(type.inferIndex(Types.ANY, getTypeContext()))
           .isNotNull();
     }
+  }
+
+  @Test
+  public void builtinIterables() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+
+    ImmutableSet<Class<?>> iterableClasses =
+        Classpath.findClasses("com/google/devtools/build").stream()
+            .filter(StarlarkIterable.class::isAssignableFrom)
+            .collect(toImmutableSet());
+    assertThat(iterableClasses).isNotEmpty();
+    for (Class<?> cls : iterableClasses) {
+      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls, false);
+      assertLt(cls.toString(), type, Types.ITERABLE_OF_ANY);
+    }
+  }
+
+  @Test
+  public void outputGroupInfo_isIterableOfStr() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+
+    checkValid(
+        """
+        def f(info: OutputGroupInfo) -> str:
+            it: Iterable[str] = info
+            for name in info:
+                s: str = name
+            return ",".join(info)
+        """);
+
+    checkInvalid(
+        "cannot assign type 'OutputGroupInfo' to 'bad' of type 'Iterable[int]'",
+        """
+        def f(info: OutputGroupInfo):
+            bad: Iterable[int] = info
+        """);
   }
 }

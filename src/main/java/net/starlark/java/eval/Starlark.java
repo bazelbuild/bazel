@@ -492,7 +492,7 @@ public final class Starlark {
       return Types.homogeneousTuple(Types.ANY);
     } else if (cls instanceof ParameterizedType ptype
         && ptype.getRawType() == StarlarkIterable.class) {
-      return Types.collection(
+      return Types.iterable(
           getStarlarkTypeFromJavaType(ptype.getActualTypeArguments()[0], objectIsAny));
     } else if (cls instanceof ParameterizedType ptype && ptype.getRawType() == Sequence.class) {
       return Types.sequence(
