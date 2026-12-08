@@ -76,18 +76,20 @@ def _expand_workspace(ctx, urls):
     workspace_root = str(ctx.workspace_root)
     return [url.replace("%workspace%", workspace_root) for url in urls]
 
-def _download_patch(ctx, patch_url, integrity, auth = None):
-    name = patch_url.split("/")[-1]
+def _download_patch(ctx, patch_index, patch_url, integrity, auth):
+    # Use the patch index to give URLs with the same basename distinct files.
+    name = str(patch_index) + "-" + patch_url.split("/")[-1]
     patch_path = ctx.path(_REMOTE_PATCH_DIR).get_child(name)
     urls = _expand_workspace(ctx, [patch_url])
-    download_info = ctx.download(
+    token = ctx.download(
         urls,
         patch_path,
         canonical_id = ctx.attr.canonical_id,
         auth = get_auth(ctx, urls) if auth == None else auth,
         integrity = integrity,
+        block = False,
     )
-    return patch_path, download_info
+    return patch_path, token
 
 def download_remote_files(ctx, auth = None):
     """Utility function for downloading remote files.
@@ -201,12 +203,15 @@ def patch(ctx, patches = None, patch_cmds = None, patch_cmds_win = None, patch_t
     if len(remote_patches) > 0 or len(patches) > 0 or len(patch_cmds) > 0:
         ctx.report_progress("Patching repository")
 
-    # Apply remote patches
+    # Start all remote patch downloads, then apply the patches in declaration order.
+    remote_patch_downloads = []
+    for patch_index, (patch_url, integrity) in enumerate(remote_patches.items()):
+        patchfile, token = _download_patch(ctx, patch_index, patch_url, integrity, auth)
+        remote_patch_downloads.append((patch_url, patchfile, token))
+
     remote_patches_download_info = {}
-    for patch_url in remote_patches:
-        integrity = remote_patches[patch_url]
-        patchfile, download_info = _download_patch(ctx, patch_url, integrity, auth)
-        remote_patches_download_info[patch_url] = download_info
+    for patch_url, patchfile, token in remote_patch_downloads:
+        remote_patches_download_info[patch_url] = token.wait()
         ctx.patch(patchfile, remote_patch_strip)
         ctx.delete(patchfile)
     ctx.delete(ctx.path(_REMOTE_PATCH_DIR))
