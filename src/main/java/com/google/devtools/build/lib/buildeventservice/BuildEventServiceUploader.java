@@ -345,8 +345,8 @@ public final class BuildEventServiceUploader implements Runnable {
   public void run() {
     try {
       if (publishLifecycleEvents) {
-        publishLifecycleEvent(new BuildEnqueuedImpl(commandStartTime));
-        publishLifecycleEvent(new InvocationStartedImpl(eventStreamStartTime));
+        publishLifecycleEvent(new LifecycleEvent.BuildEnqueued(commandStartTime));
+        publishLifecycleEvent(new LifecycleEvent.InvocationStarted(eventStreamStartTime));
       }
 
       try {
@@ -358,8 +358,8 @@ public final class BuildEventServiceUploader implements Runnable {
             invocationStatus = this.invocationStatus;
           }
           Instant now = clock.now();
-          publishLifecycleEvent(new InvocationFinishedImpl(now, invocationStatus));
-          publishLifecycleEvent(new BuildFinishedImpl(now, invocationStatus));
+          publishLifecycleEvent(new LifecycleEvent.InvocationFinished(now, invocationStatus));
+          publishLifecycleEvent(new LifecycleEvent.BuildFinished(now, invocationStatus));
         }
       }
       eventBus.post(BuildEventServiceAvailabilityEvent.ofSuccess());
@@ -502,10 +502,10 @@ public final class BuildEventServiceUploader implements Runnable {
                 createSerializedRegularBuildEvent(pathConverter, sendRegularBuildEventCmd);
 
             var bazelEvent =
-                new BazelEventImpl(
+                new StreamEvent.BazelEvent(
                     sendRegularBuildEventCmd.creationTime(),
                     sendRegularBuildEventCmd.sequenceNumber(),
-                    serializedRegularBuildEvent.toByteArray());
+                    serializedRegularBuildEvent);
             ackQueue.addLast(new Command.SendSerializedBuildEvent(bazelEvent));
             streamContext.sendOverStream(bazelEvent);
           }
@@ -521,7 +521,7 @@ public final class BuildEventServiceUploader implements Runnable {
             // Invariant: the commandQueue may contain commands of any type
             lastEventSent = true;
             var streamFinishedEvent =
-                new StreamFinishedImpl(
+                new StreamEvent.StreamFinished(
                     sendLastBuildEventCmd.creationTime(), sendLastBuildEventCmd.sequenceNumber());
             ackQueue.addLast(new Command.SendSerializedBuildEvent(streamFinishedEvent));
             streamContext.sendOverStream(streamFinishedEvent);

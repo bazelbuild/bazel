@@ -48,7 +48,7 @@ import org.junit.runners.JUnit4;
 public class BuildEventServiceGrpcClientTest {
 
   private static final CommandContext COMMAND_CONTEXT =
-      CommandContextImpl.builder()
+      CommandContext.builder()
           .setBuildId(UUID.randomUUID().toString())
           .setInvocationId(UUID.randomUUID().toString())
           .setAttemptNumber(1)
