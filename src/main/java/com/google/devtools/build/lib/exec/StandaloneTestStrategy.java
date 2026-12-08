@@ -27,6 +27,7 @@ import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
@@ -320,28 +321,71 @@ public class StandaloneTestStrategy extends TestStrategy {
       Path execRoot)
       throws ExecException, IOException, InterruptedException {
     ResolvedPaths resolvedPaths = testAction.resolve(execRoot);
-    Path out = actionExecutionContext.getInputPath(testAction.getTestLog());
+    Path out =
+        actionExecutionContext.getInputPath(
+            ActionInputHelper.fromPath(testAction.getTestStdoutPath()));
     Path err = resolvedPaths.getTestStderr();
     FileOutErr testOutErr = new FileOutErr(out, err);
-    Closeable streamed = null;
-    if (executionOptions.getTestOutput().equals(ExecutionOptions.TestOutputFormat.STREAMED)) {
-      streamed =
-          createStreamedTestOutput(
-              Reporter.outErrForReporter(actionExecutionContext.getEventHandler()), out);
-    }
+    testOutErr.createParentDirectories();
+    Closeable streamed =
+        executionOptions.getTestOutput() == ExecutionOptions.TestOutputFormat.STREAMED
+            ? createStreamedTestOutput(
+                Reporter.outErrForReporter(actionExecutionContext.getEventHandler()), out)
+            : null;
 
     long startTimeMillis = actionExecutionContext.getClock().currentTimeMillis();
-    SpawnStrategyResolver resolver = actionExecutionContext.getContext(SpawnStrategyResolver.class);
+    Throwable attemptFailure = null;
+    boolean attemptCompleted = false;
+    try (streamed;
+        testOutErr) {
+      TestAttemptResult result =
+          runTestAttempt(
+              testAction,
+              actionExecutionContext,
+              spawn,
+              actionExecutionContext.getContext(SpawnStrategyResolver.class),
+              resolvedPaths,
+              testOutErr,
+              startTimeMillis);
+      attemptCompleted = true;
+      return result;
+    } catch (IOException e) {
+      if (attemptCompleted) {
+        // Keep the output I/O failure code when a stream fails to close after a successful attempt.
+        var closeFailure = new EnvironmentalExecException(e, Code.TEST_OUT_ERR_IO_EXCEPTION);
+        attemptFailure = closeFailure;
+        throw closeFailure;
+      }
+      attemptFailure = e;
+      throw e;
+    } catch (ExecException | InterruptedException | RuntimeException | Error e) {
+      attemptFailure = e;
+      throw e;
+    } finally {
+      // Promote captured stdout to test.log even if the attempt or a helper fails.
+      // Both the capture and the streamed reader must be closed before renaming on Windows.
+      try {
+        if (out.exists()) {
+          out.renameTo(actionExecutionContext.getInputPath(testAction.getTestLog()));
+        }
+      } catch (IOException e) {
+        if (attemptFailure == null) {
+          throw new EnvironmentalExecException(e, Code.TEST_OUT_ERR_IO_EXCEPTION);
+        }
+        attemptFailure.addSuppressed(e);
+      }
+    }
+  }
 
-    return runTestAttempt(
-        testAction,
-        actionExecutionContext,
-        spawn,
-        resolver,
-        resolvedPaths,
-        testOutErr,
-        streamed,
-        startTimeMillis);
+  private static void addNonEmptyLogInput(
+      ActionExecutionContext context, Path path, ImmutableList.Builder<ActionInput> inputs)
+      throws IOException {
+    // An empty capture and an absent capture contribute the same XML content. Omit both so
+    // the helper's cache key is stable across local execution and cache hits.
+    FileStatus stat = path.statIfFound();
+    if (stat != null && stat.getSize() > 0) {
+      inputs.add(ActionInputHelper.fromPath(path.relativeTo(context.getExecRoot())));
+    }
   }
 
   private static void appendCoverageLog(FileOutErr coverageOutErr, FileOutErr outErr)
@@ -450,21 +494,30 @@ public class StandaloneTestStrategy extends TestStrategy {
   }
 
   /**
-   * A spawn to generate a test.xml file from the test log. This is only used if the test does not
-   * generate a test.xml file itself.
+   * A spawn to generate test.xml from raw test and coverage output. This is only used if the test
+   * does not generate test.xml itself.
    */
   private static Spawn createXmlGeneratingSpawn(
-      TestRunnerAction action, Spawn testSpawn, SpawnResult result) {
+      TestRunnerAction action,
+      Spawn testSpawn,
+      SpawnResult result,
+      ImmutableList<ActionInput> logInputs) {
     PathMapper pathMapper = testSpawn.getPathMapper();
-    ImmutableList<String> args =
-        ImmutableList.of(
-            pathMapper
-                .map(action.getTestXmlGeneratorScript().getExecPath())
-                .getCallablePathStringForOs(action.getExecutionSettings().getExecutionOs()),
-            pathMapper.getMappedExecPathString(action.getTestLog()),
-            pathMapper.getMappedExecPathString(action.getTestXml()),
-            Integer.toString(result.getWallTimeInMs() / 1000),
-            Integer.toString(result.exitCode()));
+    ImmutableList.Builder<String> args =
+        ImmutableList.<String>builder()
+            .add(
+                pathMapper
+                    .map(action.getTestXmlGeneratorScript().getExecPath())
+                    .getCallablePathStringForOs(action.getExecutionSettings().getExecutionOs()),
+                pathMapper.map(action.getTestStdoutPath()).getPathString(),
+                pathMapper.getMappedExecPathString(action.getTestXml()),
+                Integer.toString(result.getWallTimeInMs() / 1000),
+                Integer.toString(result.exitCode()));
+    for (ActionInput logInput : logInputs) {
+      if (!logInput.getExecPath().equals(action.getTestStdoutPath())) {
+        args.add(pathMapper.getMappedExecPathString(logInput));
+      }
+    }
     ImmutableMap<String, String> testEnv = testSpawn.getEnvironment();
     ImmutableMap.Builder<String, String> envBuilder = ImmutableMap.builder();
     // "PATH" and "TEST_BINARY" are also required, they should always be set in testEnv.
@@ -479,14 +532,16 @@ public class StandaloneTestStrategy extends TestStrategy {
     }
     return new SimpleSpawn(
         action,
-        args,
+        args.build(),
         envBuilder.buildOrThrow(),
         // Pass the execution info of the action which is identical to the supported tags set on
         // the test target. In particular, this does not set the test timeout on the spawn.
         action.getExecutionInfo(),
         SpawnInputs.of(
-            NestedSetBuilder.create(
-                Order.STABLE_ORDER, action.getTestXmlGeneratorScript(), action.getTestLog())),
+            NestedSetBuilder.<ActionInput>stableOrder()
+                .add(action.getTestXmlGeneratorScript())
+                .addAll(logInputs)
+                .build()),
         /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
         /* outputs= */ ImmutableSet.of(action.getTestXml()),
         /* mandatoryOutputs= */ null,
@@ -684,7 +739,6 @@ public class StandaloneTestStrategy extends TestStrategy {
       SpawnStrategyResolver resolver,
       ResolvedPaths resolvedPaths,
       FileOutErr fileOutErr,
-      Closeable streamed,
       long startTimeMillis)
       throws InterruptedException, ExecException, IOException {
 
@@ -707,13 +761,9 @@ public class StandaloneTestStrategy extends TestStrategy {
       testResultDataBuilder.setCachable(true).setTestPassed(true).setStatus(BlazeTestStatus.PASSED);
     } catch (SpawnExecException e) {
       if (e.isCatastrophic()) {
-        closeSuppressed(e, streamed);
-        closeSuppressed(e, fileOutErr);
         throw e;
       }
       if (!e.getSpawnResult().setupSuccess()) {
-        closeSuppressed(e, streamed);
-        closeSuppressed(e, fileOutErr);
         // Rethrow as the test could not be run and thus there's no point in retrying.
         throw e;
       }
@@ -723,10 +773,6 @@ public class StandaloneTestStrategy extends TestStrategy {
           .setCachable(e.getSpawnResult().status().isConsideredUserError())
           .setTestPassed(false)
           .setStatus(e.hasTimedOut() ? BlazeTestStatus.TIMEOUT : BlazeTestStatus.FAILED);
-    } catch (InterruptedException e) {
-      closeSuppressed(e, streamed);
-      closeSuppressed(e, fileOutErr);
-      throw e;
     }
     long endTimeMillis = actionExecutionContext.getClock().currentTimeMillis();
 
@@ -763,8 +809,6 @@ public class StandaloneTestStrategy extends TestStrategy {
               TEST_SHARD_STATUS_FILE. Either remove the 'shard_count' attribute or use a test \
               runner that supports sharding.\
               """);
-      closeSuppressed(e, streamed);
-      closeSuppressed(e, fileOutErr);
       throw e;
     }
 
@@ -785,6 +829,7 @@ public class StandaloneTestStrategy extends TestStrategy {
         .setRunDurationMillis(durationMillis)
         .setHasCoverage(testAction.isCoverageMode());
 
+    FileOutErr coverageOutErr = null;
     if (testAction.isCoverageMode() && testAction.getSplitCoveragePostProcessing()) {
       if (testResultDataBuilder.getTestPassed()) {
         if (testAction.getCoverageDirectoryTreeArtifact() == null) {
@@ -795,8 +840,6 @@ public class StandaloneTestStrategy extends TestStrategy {
                   "coverageDirectoryTreeArtifact is null:"
                       + " --experimental_split_coverage_postprocessing depends on"
                       + " --experimental_fetch_all_coverage_outputs being enabled");
-          closeSuppressed(e, streamed);
-          closeSuppressed(e, fileOutErr);
           throw e;
         }
         var unused =
@@ -829,7 +872,7 @@ public class StandaloneTestStrategy extends TestStrategy {
 
         Path out = testRoot.getChild("coverage.log");
         Path err = testRoot.getChild("coverage.err");
-        FileOutErr coverageOutErr = new FileOutErr(out, err);
+        coverageOutErr = new FileOutErr(out, err);
         ActionExecutionContext coverageActionExecutionContext =
             actionExecutionContext
                 .withFileOutErr(coverageOutErr)
@@ -839,14 +882,10 @@ public class StandaloneTestStrategy extends TestStrategy {
           spawnStrategyResolver.exec(coveragePostProcessingSpawn, coverageActionExecutionContext);
         } catch (SpawnExecException e) {
           if (e.isCatastrophic()) {
-            closeSuppressed(e, streamed);
-            closeSuppressed(e, fileOutErr);
             closeSuppressed(e, coverageOutErr);
             throw e;
           }
           if (!e.getSpawnResult().setupSuccess()) {
-            closeSuppressed(e, streamed);
-            closeSuppressed(e, fileOutErr);
             closeSuppressed(e, coverageOutErr);
             // Rethrow as the test could not be run and thus there's no point in retrying.
             throw e;
@@ -856,15 +895,12 @@ public class StandaloneTestStrategy extends TestStrategy {
               .setTestPassed(false)
               .setStatus(e.hasTimedOut() ? BlazeTestStatus.TIMEOUT : BlazeTestStatus.FAILED);
         } catch (ExecException | InterruptedException e) {
-          closeSuppressed(e, streamed);
-          closeSuppressed(e, fileOutErr);
           closeSuppressed(e, coverageOutErr);
           throw e;
         }
 
-        // Append all output from the coverage spawn to the test log.
+        // Keep raw coverage output available to the XML-generating spawn.
         coverageOutErr.close();
-        appendCoverageLog(coverageOutErr, fileOutErr);
       } else {
         Artifact coverageData = testAction.getCoverageData();
         if (coverageData != null) {
@@ -874,63 +910,78 @@ public class StandaloneTestStrategy extends TestStrategy {
       }
     }
 
-    Verify.verify(
-        !(testAction.isCoverageMode() && testAction.getSplitCoveragePostProcessing())
-            || actionExecutionContext
-                .getPathResolver()
-                .convertPath(testAction.getCoverageData().getPath())
-                .exists());
-    Verify.verifyNotNull(spawnResults);
-    Verify.verifyNotNull(testResultDataBuilder);
-
     try {
-      if (!fileOutErr.hasRecordedOutput()) {
-        // Make sure that the test.log exists.Spaw
-        FileSystemUtils.touchFile(fileOutErr.getOutputPath());
-      }
       fileOutErr.close();
-      // Append any error output to the test.log. This is very rare.
-      //
-      // Only write after the error output stream has been closed. Otherwise, Bazel cannot delete
-      // test.err file on Windows. See https://github.com/bazelbuild/bazel/issues/20741.
-      writeOutFile(fileOutErr.getErrorPath(), fileOutErr.getOutputPath());
-      if (streamed != null) {
-        streamed.close();
-      }
     } catch (IOException e) {
       throw new EnvironmentalExecException(e, Code.TEST_OUT_ERR_IO_EXCEPTION);
     }
 
     Path xmlOutputPath = resolvedPaths.getXmlOutputPath();
 
-    // If the test did not create a test.xml, then we run a separate action to create a test.xml
-    // from test.log. We do this as a spawn rather than doing it locally in-process, as the test.log
-    // file may only exist remotely (when remote execution is enabled), and we do not want to have
-    // to download it.
-    if (fileOutErr.getOutputPath().exists() && !xmlOutputPath.exists()) {
-      Spawn xmlGeneratingSpawn = createXmlGeneratingSpawn(testAction, spawn, spawnResults.get(0));
-      SpawnStrategyResolver spawnStrategyResolver =
-          actionExecutionContext.getContext(SpawnStrategyResolver.class);
-      // We treat all failures to generate the test.xml here as catastrophic, and won't rerun
-      // the test if this fails. We redirect the output to a temporary file.
-      FileOutErr xmlSpawnOutErr = actionExecutionContext.getFileOutErr().childOutErr();
+    Throwable xmlFailure = null;
+    try {
+      Verify.verify(
+          !(testAction.isCoverageMode() && testAction.getSplitCoveragePostProcessing())
+              || actionExecutionContext
+                  .getPathResolver()
+                  .convertPath(testAction.getCoverageData().getPath())
+                  .exists());
+      Verify.verifyNotNull(spawnResults);
+      Verify.verifyNotNull(testResultDataBuilder);
 
-      ActionExecutionContext xmlActionExecutionContext =
-          actionExecutionContext
-              .withFileOutErr(xmlSpawnOutErr)
-              .withOutputsAsInputs(ImmutableList.of(testAction.getTestLog()));
+      // Give the XML helper the raw streams as independent inputs for sandboxing and caching.
+      if (!xmlOutputPath.exists()) {
+        ImmutableList.Builder<ActionInput> logInputsBuilder = ImmutableList.builder();
+        addNonEmptyLogInput(actionExecutionContext, fileOutErr.getOutputPath(), logInputsBuilder);
+        if (coverageOutErr != null) {
+          addNonEmptyLogInput(
+              actionExecutionContext, coverageOutErr.getErrorPath(), logInputsBuilder);
+          addNonEmptyLogInput(
+              actionExecutionContext, coverageOutErr.getOutputPath(), logInputsBuilder);
+        }
+        addNonEmptyLogInput(actionExecutionContext, fileOutErr.getErrorPath(), logInputsBuilder);
+        ImmutableList<ActionInput> logInputs = logInputsBuilder.build();
+        Spawn xmlGeneratingSpawn =
+            createXmlGeneratingSpawn(testAction, spawn, spawnResults.get(0), logInputs);
+        SpawnStrategyResolver spawnStrategyResolver =
+            actionExecutionContext.getContext(SpawnStrategyResolver.class);
+        // XML failures remain catastrophic, but the raw test output must still be retained below.
+        FileOutErr xmlSpawnOutErr = actionExecutionContext.getFileOutErr().childOutErr();
+        ActionExecutionContext xmlActionExecutionContext =
+            actionExecutionContext.withFileOutErr(xmlSpawnOutErr).withOutputsAsInputs(logInputs);
+        try {
+          ImmutableList<SpawnResult> xmlSpawnResults =
+              spawnStrategyResolver.exec(xmlGeneratingSpawn, xmlActionExecutionContext);
+          spawnResults =
+              ImmutableList.<SpawnResult>builder()
+                  .addAll(spawnResults)
+                  .addAll(xmlSpawnResults)
+                  .build();
+        } catch (InterruptedException | ExecException e) {
+          closeSuppressed(e, xmlSpawnOutErr);
+          throw e;
+        }
+      }
+    } catch (ExecException | IOException | InterruptedException | RuntimeException | Error e) {
+      xmlFailure = e;
+      throw e;
+    } finally {
       try {
-
-        ImmutableList<SpawnResult> xmlSpawnResults =
-            spawnStrategyResolver.exec(xmlGeneratingSpawn, xmlActionExecutionContext);
-        spawnResults =
-            ImmutableList.<SpawnResult>builder()
-                .addAll(spawnResults)
-                .addAll(xmlSpawnResults)
-                .build();
-      } catch (InterruptedException | ExecException e) {
-        closeSuppressed(e, xmlSpawnOutErr);
-        throw e;
+        // Assemble test.log in the same order as the XML helper: test stdout, coverage stderr,
+        // coverage stdout, then test stderr. Keep the helper's inputs intact until it has run.
+        if (!fileOutErr.getOutputPath().exists()) {
+          FileSystemUtils.touchFile(fileOutErr.getOutputPath());
+        }
+        if (coverageOutErr != null) {
+          appendCoverageLog(coverageOutErr, fileOutErr);
+        }
+        // The streams are closed before deleting their files, including on Windows.
+        writeOutFile(fileOutErr.getErrorPath(), fileOutErr.getOutputPath());
+      } catch (IOException e) {
+        if (xmlFailure == null) {
+          throw new EnvironmentalExecException(e, Code.TEST_OUT_ERR_IO_EXCEPTION);
+        }
+        xmlFailure.addSuppressed(e);
       }
     }
 
