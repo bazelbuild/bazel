@@ -202,6 +202,60 @@ public class LcovParserTest {
   }
 
   @Test
+  public void testParseFnWithCommaInName() throws IOException {
+    List<String> traceFile =
+        ImmutableList.of(
+            "SF:SOURCE_FILE",
+            "FN:1,add(int, int)",
+            "FNDA:3,add(int, int)",
+            "FNF:1",
+            "FNH:1",
+            "end_of_record");
+    List<SourceFileCoverage> sourceFiles =
+        LcovParser.parse(new ByteArrayInputStream(Joiner.on("\n").join(traceFile).getBytes(UTF_8)));
+    SourceFileCoverage sourceFile = sourceFiles.get(0);
+
+    assertThat(sourceFile.getAllFunctionLineNumbers())
+        .containsExactly(Map.entry("add(int, int)", 1));
+    assertThat(sourceFile.getFunctionsExecution()).containsExactly("add(int, int)", 3L);
+  }
+
+  @Test
+  public void testParseFnWithMultipleCommasInName() throws IOException {
+    List<String> traceFile =
+        ImmutableList.of(
+            "SF:SOURCE_FILE",
+            "FN:1,operator,(A, B)",
+            "FNDA:5,operator,(A, B)",
+            "FNF:1",
+            "FNH:1",
+            "end_of_record");
+    List<SourceFileCoverage> sourceFiles =
+        LcovParser.parse(new ByteArrayInputStream(Joiner.on("\n").join(traceFile).getBytes(UTF_8)));
+    SourceFileCoverage sourceFile = sourceFiles.get(0);
+
+    assertThat(sourceFile.getAllFunctionLineNumbers())
+        .containsExactly(Map.entry("operator,(A, B)", 1));
+    assertThat(sourceFile.getFunctionsExecution()).containsExactly("operator,(A, B)", 5L);
+  }
+
+  @Test
+  public void testParseFnWithEndAndCommaInName() throws IOException {
+    // Regression guard: the three-field form FN:<start>,<end>,<name> must still work,
+    // including when the name itself contains commas.
+    List<String> traceFile =
+        ImmutableList.of(
+            "SF:SOURCE_FILE", "FN:1,2,welcome", "FNDA:5,welcome", "FNF:1", "FNH:1",
+            "end_of_record");
+    List<SourceFileCoverage> sourceFiles =
+        LcovParser.parse(new ByteArrayInputStream(Joiner.on("\n").join(traceFile).getBytes(UTF_8)));
+    SourceFileCoverage sourceFile = sourceFiles.get(0);
+
+    assertThat(sourceFile.getAllFunctionLineNumbers()).containsExactly(Map.entry("welcome", 1));
+    assertThat(sourceFile.getFunctionsExecution()).containsExactly("welcome", 5L);
+  }
+
+  @Test
   public void testParseLineWithHash() throws IOException {
     ImmutableList<String> traceFile =
         ImmutableList.of("SF:src.foo", "DA:1,1,hash", "end_of_record");
