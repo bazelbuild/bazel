@@ -111,7 +111,7 @@ public abstract class AnalysisOptions extends OptionsBase {
 
   @Option(
       name = "experimental_keep_change_prunable_nodes_during_gc",
-      defaultValue = "false",
+      defaultValue = "true",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
       metadataTags = OptionMetadataTag.EXPERIMENTAL,
       effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
