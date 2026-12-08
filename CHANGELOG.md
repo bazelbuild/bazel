@@ -7,6 +7,8 @@ Cherry picks:
 
    + 7ed9d42cb1983555cad1bb1899341a86d0bfec2c:
      Release 11.0.0-pre.20261202.2 (2026-12-08)
+   + dea835b4475f8fe443d50449961d29bfbb21c4f2:
+     Release 11.0.0-pre.20261202.2 (2026-12-08)
 ```
 
 Incompatible changes:
