@@ -424,10 +424,8 @@ public class BazelRepositoryModule extends BlazeModule {
                           + e.getMessage()));
           repositoryCache.getRepoContentsCache().setPath(null);
         } catch (InterruptedException e) {
-          throw new AbruptExitException(
-              InterruptedFailureDetails.detailedExitCode(
-                  "interrupted while waiting for the lock on the repo contents cache"),
-              e);
+          throw InterruptedFailureDetails.abruptExitException(
+              "interrupted while waiting for the lock on the repo contents cache", e);
         }
       }
       if (repositoryCache.getRepoContentsCache().isEnabled()) {
