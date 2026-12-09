@@ -81,7 +81,7 @@ import javax.annotation.Nullable;
  */
 @Immutable
 @ThreadSafe
-public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadata {
+public abstract class FileArtifactValue implements SkyValue, HasDigest {
   /**
    * The type of the underlying file system object. If it is a regular file, then it is guaranteed
    * to have a digest. Otherwise it does not have a digest.
@@ -101,6 +101,10 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
    */
   @Override
   public abstract byte[] getDigest();
+
+  /** Returns the file's size, or 0 if the underlying file system object is not a file. */
+  // TODO(ulfjack): Throw an exception if it's not a file.
+  public abstract long getSize();
 
   /**
    * Returns the last modified time in nanoseconds since UNIX epoch; see the documentation of {@link
@@ -185,12 +189,12 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     throw new UnsupportedOperationException();
   }
 
-  @Override
+  /** Returns whether the file contents exist remotely. */
   public boolean isRemote() {
     return false;
   }
 
-  @Override
+  /** Returns the location index for remote files. For non-remote files, returns 0. */
   public int getLocationIndex() {
     return 0;
   }

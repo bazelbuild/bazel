@@ -604,17 +604,9 @@ public class RemoteExecutionService {
 
       ActionKey actionKey = digestUtil.computeActionKey(action);
 
-      ActionExecutionMetadata actionMetadata = spawn.getResourceOwner();
       RequestMetadata metadata =
           TracingMetadataUtils.buildMetadata(
-              buildRequestId,
-              commandId,
-              actionKey.digest().getHash(),
-              actionMetadata != null ? actionMetadata.getMnemonic() : null,
-              actionMetadata != null && actionMetadata.getOwner().getLabel() != null
-                  ? actionMetadata.getOwner().getLabel().getCanonicalForm()
-                  : null,
-              actionMetadata != null ? actionMetadata.getOwner().getConfigurationChecksum() : null);
+              buildRequestId, commandId, actionKey.digest().getHash(), spawn.getResourceOwner());
       RemoteActionExecutionContext remoteActionExecutionContext =
           RemoteActionExecutionContext.create(
               spawn, context, metadata, getWriteCachePolicy(spawn), getReadCachePolicy(spawn));

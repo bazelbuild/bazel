@@ -49,7 +49,6 @@ import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.util.concurrent.AsyncCallable;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper.BasicActionInput;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -357,17 +356,9 @@ public final class MerkleTreeComputer {
         outputDirectories != null
             ? spawn.getInputFiles().plus(outputDirectories)
             : spawn.getInputFiles();
-    ActionExecutionMetadata actionMetadata = spawn.getResourceOwner();
     var metadata =
         TracingMetadataUtils.buildMetadata(
-            buildRequestId,
-            commandId,
-            "subtree",
-            actionMetadata != null ? actionMetadata.getMnemonic() : null,
-            actionMetadata != null && actionMetadata.getOwner().getLabel() != null
-                ? actionMetadata.getOwner().getLabel().getCanonicalForm()
-                : null,
-            actionMetadata != null ? actionMetadata.getOwner().getConfigurationChecksum() : null);
+            buildRequestId, commandId, "subtree", spawn.getResourceOwner());
     var remoteActionExecutionContext =
         RemoteActionExecutionContext.create(
             spawn,

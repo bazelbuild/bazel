@@ -99,7 +99,9 @@ java_library(
     name = "tracing_metadata_utils",
     srcs = ["TracingMetadataUtils.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_version_info",
+        "//src/main/java/com/google/devtools/build/lib/remote/options",
         "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//third_party/java/grpc:context",
         "//third_party/java/grpc:core",

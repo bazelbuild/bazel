@@ -753,8 +753,7 @@ public final class RemoteModule extends BlazeModule {
                   executorService,
                   remoteOptions,
                   authAndTlsOptions,
-                  TracingMetadataUtils.newExecHeadersInterceptor(
-                      remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteExecHeaders()),
+                  TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions),
                   loggingInterceptor,
                   downloadIdleTimeoutInterceptor,
                   remoteGrpcServiceConfig,
@@ -774,8 +773,7 @@ public final class RemoteModule extends BlazeModule {
                   executorService,
                   remoteOptions,
                   authAndTlsOptions,
-                  TracingMetadataUtils.newExecHeadersInterceptor(
-                      remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteExecHeaders()),
+                  TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions),
                   loggingInterceptor,
                   downloadIdleTimeoutInterceptor,
                   remoteGrpcServiceConfig,
@@ -797,8 +795,7 @@ public final class RemoteModule extends BlazeModule {
                 executorService,
                 remoteOptions,
                 authAndTlsOptions,
-                TracingMetadataUtils.newCacheHeadersInterceptor(
-                    remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteCacheHeaders()),
+                TracingMetadataUtils.newCacheHeadersInterceptor(remoteOptions),
                 loggingInterceptor,
                 downloadIdleTimeoutInterceptor,
                 remoteGrpcServiceConfig,

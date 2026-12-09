@@ -156,10 +156,7 @@ public class GrpcRemoteExecutorTest {
               public Single<ChannelConnectionWithServerCapabilities> create() {
                 ManagedChannel ch =
                     InProcessChannelBuilder.forName(fakeServerName)
-                        .intercept(
-                            TracingMetadataUtils.newExecHeadersInterceptor(
-                                remoteOptions.getRemoteHeaders(),
-                                remoteOptions.getRemoteExecHeaders()))
+                        .intercept(TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions))
                         .directExecutor()
                         .build();
                 ServerCapabilities caps =
@@ -561,10 +558,7 @@ public class GrpcRemoteExecutorTest {
                 channelCreations.incrementAndGet();
                 ManagedChannel ch =
                     InProcessChannelBuilder.forName(fakeServerName)
-                        .intercept(
-                            TracingMetadataUtils.newExecHeadersInterceptor(
-                                remoteOptions.getRemoteHeaders(),
-                                remoteOptions.getRemoteExecHeaders()))
+                        .intercept(TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions))
                         .build();
                 ServerCapabilities caps =
                     ServerCapabilities.newBuilder()
