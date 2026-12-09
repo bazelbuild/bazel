@@ -15,7 +15,6 @@
 package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
-import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.analysis.constraints.ConstraintConstants.getOsFromConstraintsOrHost;
 import static com.google.devtools.build.lib.packages.DeclaredExecGroup.DEFAULT_EXEC_GROUP_NAME;
 
@@ -298,10 +297,17 @@ public class RuleContext extends TargetContext
    */
   private static ImmutableSet<ConfiguredTargetAndData> getDirectPrerequisitesWithoutToolchainDeps(
       OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> prerequisiteMap) {
-    return prerequisiteMap.entries().stream()
-        .filter(e -> e.getKey().getAttribute() == null && !DependencyKind.isToolchain(e.getKey()))
-        .map(e -> e.getValue())
-        .collect(toImmutableSet());
+    ImmutableSet.Builder<ConfiguredTargetAndData> result = null;
+    for (var entry : prerequisiteMap.entries()) {
+      DependencyKind kind = entry.getKey();
+      if (kind.getAttribute() == null && !DependencyKind.isToolchain(kind)) {
+        if (result == null) {
+          result = ImmutableSet.builder();
+        }
+        result.add(entry.getValue());
+      }
+    }
+    return result == null ? ImmutableSet.of() : result.build();
   }
 
   public boolean isAllowTagsPropagation() {

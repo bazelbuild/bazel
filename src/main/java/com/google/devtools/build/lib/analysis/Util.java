@@ -26,7 +26,8 @@ import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.vfs.PathFragment;
-import java.util.List;
+import java.util.Collection;
+import java.util.Objects;
 import java.util.Set;
 
 /** Utility methods for use by ConfiguredTarget implementations. */
@@ -84,17 +85,19 @@ public abstract class Util {
     Set<ConfiguredTargetKey> explicitDeps = CompactHashSet.create();
     // Consider rule attribute dependencies.
     AttributeMap attributes = ruleContext.attributes();
-    for (String attrName : attributes.getAttributeNames()) {
-      List<ConfiguredTargetAndData> attrValues =
-          ruleContext.getPrerequisiteConfiguredTargets(attrName);
-      if (attrValues != null && !attrValues.isEmpty()) {
-        if (attributes.isAttributeValueExplicitlySpecified(attrName)) {
-          addLabelsAndConfigs(explicitDeps, attrValues);
-        } else {
-          addLabelsAndConfigs(maybeImplicitDeps, attrValues);
-        }
-      }
-    }
+    ruleContext
+        .getRulePrerequisitesCollection()
+        .forEachPrerequisiteGroup(
+            (attrName, deps) -> {
+              // Ignore non-attribute edges, such as toolchain dependencies handled below.
+              if (attributes.getAttributeDefinition(attrName) != null) {
+                addLabelsAndConfigs(
+                    attributes.isAttributeValueExplicitlySpecified(attrName)
+                        ? explicitDeps
+                        : maybeImplicitDeps,
+                    deps);
+              }
+            });
 
     if (ruleContext.getRule().useToolchainResolution()) {
       // Rules that participate in toolchain resolution implicitly depend on the target platform to
@@ -134,14 +137,22 @@ public abstract class Util {
   }
 
   private static void addLabelsAndConfigs(
-      Set<ConfiguredTargetKey> set, List<ConfiguredTargetAndData> deps) {
+      Set<ConfiguredTargetKey> set, Collection<ConfiguredTargetAndData> deps) {
     for (ConfiguredTargetAndData dep : deps) {
-      // Dereference any aliases that might be present.
-      set.add(
-          ConfiguredTargetKey.builder()
-              .setLabel(dep.getConfiguredTarget().getOriginalLabel())
-              .setConfiguration(dep.getConfiguration())
-              .build());
+      var target = dep.getConfiguredTarget();
+      Label label = target.getOriginalLabel();
+      BuildConfigurationValue configuration = dep.getConfiguration();
+      BuildConfigurationKey configKey = configuration == null ? null : configuration.getKey();
+      // A query edge uses the original label and has no execution platform override.
+      if (target.unwrapIfMerged().getLookupKey() instanceof ConfiguredTargetKey key
+          && key.getExecutionPlatformLabel() == null
+          && key.shouldApplyRuleTransition()
+          && label.equals(key.getLabel())
+          && Objects.equals(configKey, key.getConfigurationKey())) {
+        set.add(key);
+      } else {
+        set.add(ConfiguredTargetKey.builder().setLabel(label).setConfigurationKey(configKey).build());
+      }
     }
   }
 }

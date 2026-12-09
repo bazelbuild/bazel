@@ -73,11 +73,7 @@ public final class RuleConfiguredTarget extends AbstractConfiguredTarget {
   /** A set of this target's implicitDeps. */
   private final ImmutableList<ConfiguredTargetKey> implicitDeps;
 
-  /**
-   * An interner for the implicitDeps set. {@link Util.findImplicitDeps} is called upon every
-   * construction of a RuleConfiguredTarget and we expect many of these targets to contain the same
-   * set of implicit deps so this reduces the memory load per build.
-   */
+  /** Many configured targets share the same implicit dependencies. */
   private static final Interner<ImmutableList<ConfiguredTargetKey>> IMPLICIT_DEPS_INTERNER =
       BlazeInterners.newWeakInterner();
 
@@ -99,26 +95,25 @@ public final class RuleConfiguredTarget extends AbstractConfiguredTarget {
       ImmutableList<ActionAnalysisMetadata> actions) {
     super(actionLookupKey, visibility);
 
-    // We don't use ImmutableMap.Builder here to allow augmenting the initial list of 'default'
-    // providers by passing them in.
-    TransitiveInfoProviderMapBuilder providerBuilder =
-        new TransitiveInfoProviderMapBuilder().addAll(providers);
-    if (isCreatedInSymbolicMacro) {
-      // Rather than add a boolean field to all RuleConfiguredTargets, we add a marker provider to
-      // just the ones that are created in symbolic macros. (This tradeoff may make less sense if
-      // many targets are created in macros.)
-      providerBuilder.add(CreatedInSymbolicMacroMarker.INSTANCE);
-    }
-    if (isExemptFromTrimming) {
-      providerBuilder.add(TrimmingExemptMarker.INSTANCE);
-    }
-    checkState(providerBuilder.contains(RunfilesProvider.class), actionLookupKey);
-    checkState(providerBuilder.contains(FileProvider.class), actionLookupKey);
-    checkState(providerBuilder.contains(FilesToRunProvider.class), actionLookupKey);
+    checkState(providers.getProvider(RunfilesProvider.class) != null, actionLookupKey);
+    checkState(providers.getProvider(FileProvider.class) != null, actionLookupKey);
+    checkState(providers.getProvider(FilesToRunProvider.class) != null, actionLookupKey);
 
-    this.providers = providerBuilder.build();
+    // The incoming map is already immutable. Only markers require another snapshot.
+    if (isCreatedInSymbolicMacro || isExemptFromTrimming) {
+      var builder = new TransitiveInfoProviderMapBuilder().addAll(providers);
+      if (isCreatedInSymbolicMacro) {
+        builder.add(CreatedInSymbolicMacroMarker.INSTANCE);
+      }
+      if (isExemptFromTrimming) {
+        builder.add(TrimmingExemptMarker.INSTANCE);
+      }
+      providers = builder.build();
+    }
+    this.providers = providers;
     this.configConditions = configConditions;
-    this.implicitDeps = IMPLICIT_DEPS_INTERNER.intern(implicitDeps);
+    this.implicitDeps =
+        implicitDeps.isEmpty() ? ImmutableList.of() : IMPLICIT_DEPS_INTERNER.intern(implicitDeps);
     this.ruleClassId = ruleClassId;
     this.actions = actions;
   }
@@ -134,7 +129,9 @@ public final class RuleConfiguredTarget extends AbstractConfiguredTarget {
         /* isExemptFromTrimming= */ ruleContext.isExemptFromTrimming(),
         providers,
         ruleContext.getConfigConditions(),
-        Util.findImplicitDeps(ruleContext),
+        ruleContext.getAnalysisEnvironment().shouldCollectImplicitDeps()
+            ? Util.findImplicitDeps(ruleContext)
+            : ImmutableList.of(),
         ruleContext.getRule().getRuleClassObject().getRuleClassId(),
         actions);
     // Make sure that all declared output files are also created as artifacts. The

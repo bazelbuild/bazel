@@ -34,6 +34,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 
 /**
@@ -166,6 +167,14 @@ public final class ImmutableSortedKeyListMultimap<K extends Comparable<K>, V>
     @Override
     public void clear() {
       throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void forEach(BiConsumer<? super K, ? super Collection<V>> action) {
+      java.util.Objects.requireNonNull(action);
+      for (int i = 0; i < sortedKeys.length; i++) {
+        action.accept(sortedKeys[i], values[i]);
+      }
     }
 
     @Override
