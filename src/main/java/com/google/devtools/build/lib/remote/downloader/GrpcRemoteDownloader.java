@@ -28,6 +28,7 @@ import com.google.common.base.Strings;
 import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
 import com.google.devtools.build.lib.bazel.repository.downloader.Downloader;
 import com.google.devtools.build.lib.bazel.repository.downloader.HashOutputStream;
+import com.google.devtools.build.lib.bazel.repository.downloader.HttpDownloader;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.FetchId;
 import com.google.devtools.build.lib.buildeventstream.FetchEvent;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -206,13 +207,18 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
       var unused =
           retrier.execute(
               () -> {
-                try (OutputStream out = newOutputStream(destination, checksum)) {
-                  Utils.getFromFuture(
-                      cacheClient.downloadBlob(remoteActionExecutionContext, blobDigest, out));
-                } catch (OutputDigestMismatchException e) {
-                  e.setOutputPath(destination.getPathString());
-                  throw e;
-                }
+                HttpDownloader.stageAndRename(
+                    destination,
+                    tempDestination -> {
+                      try (OutputStream out = newOutputStream(tempDestination, checksum)) {
+                        Utils.getFromFuture(
+                            cacheClient.downloadBlob(
+                                remoteActionExecutionContext, blobDigest, out));
+                      } catch (OutputDigestMismatchException e) {
+                        e.setOutputPath(destination.getPathString());
+                        throw e;
+                      }
+                    });
                 return null;
               });
 

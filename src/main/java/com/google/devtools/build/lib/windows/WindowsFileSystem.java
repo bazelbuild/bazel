@@ -104,10 +104,14 @@ public class WindowsFileSystem extends JavaIoFileSystem {
 
   @Override
   public PathFragment readSymbolicLink(PathFragment path) throws IOException {
+    return PathFragment.create(readSymbolicLinkRaw(path));
+  }
+
+  @Override
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
     java.nio.file.Path nioPath = getNioPath(path);
-    return PathFragment.create(
-        StringEncoding.platformToInternal(
-            WindowsFileOperations.readSymlinkOrJunction(nioPath.toString())));
+    return StringEncoding.platformToInternal(
+        WindowsFileOperations.readSymlinkOrJunctionRaw(nioPath.toString()));
   }
 
   @Override

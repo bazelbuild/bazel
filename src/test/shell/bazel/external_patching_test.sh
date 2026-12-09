@@ -983,4 +983,133 @@ test_utils_patch_directory_from_attr() {
   do_test_utils_patch_directory "" 'patch_directory="sub",'
 }
 
+test_git_repository_remote_patches_symlink_rejected() {
+  if is_windows; then
+    return 0
+  fi
+
+  local extrepodir
+  extrepodir=$(pwd)
+  local extrepourl
+  extrepourl="$(get_extrepourl "${extrepodir}")"
+
+  export GIT_CONFIG_NOSYSTEM=YES
+
+  mkdir consumer
+  echo "UNMODIFIED_PLACEHOLDER" > consumer/BUILD.bazel
+  mkdir -p consumer/subdir
+
+  # Create a valid patch and a >=32 KiB payload with mismatching integrity.
+  cat > payload <<'EOF'
+--- a/foo.sh
++++ b/foo.sh
+@@ -1,3 +1,3 @@
+ #!/usr/bin/env sh
+-echo old
++echo new
+EOF
+  local valid_integrity
+  valid_integrity="sha256-$(openssl dgst -sha256 -binary < payload | openssl base64 -A)"
+
+  mkdir large
+  python3 - <<'EOF' > large/payload
+print("# " + ("A" * 40000))
+EOF
+  local wrong_integrity="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+  mkdir extgit
+  (
+    cd extgit
+    git init
+    git config user.email 'me@example.com'
+    git config user.name 'E X Ample'
+    echo "echo old" > foo.sh
+    mkdir .tmp_remote_patches
+    ln -s "${extrepodir}/consumer/BUILD.bazel" .tmp_remote_patches/payload
+    git add .
+    git commit --author="A U Thor <author@example.com>" -m 'initial commit'
+    git tag v1
+  )
+
+  mkdir main
+  cd main
+  local spec
+  for spec in \
+      "${extrepourl}/payload|${valid_integrity}" \
+      "${extrepourl}/large/payload|${wrong_integrity}"; do
+    local patch_url="${spec%%|*}"
+    local patch_integrity="${spec#*|}"
+    cat > "$(setup_module_dot_bazel)" <<EOF
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+git_repository(
+  name = "ext",
+  remote = "${extrepourl}/extgit/.git",
+  tag = "v1",
+  build_file_content = "exports_files([\"foo.sh\"])",
+  remote_patches = {"${patch_url}": "${patch_integrity}"},
+  remote_patch_strip = 1,
+)
+EOF
+    bazel build @ext//:foo.sh &> "${TEST_log}" 2>&1 \
+      && fail "Expected remote_patches symlink to fail for ${patch_url}"
+    expect_log "Cannot write outside of the repository directory"
+    [[ "$(cat "${extrepodir}/consumer/BUILD.bazel")" == "UNMODIFIED_PLACEHOLDER" ]] \
+      || fail "Consumer file modified for ${patch_url}"
+  done
+
+  # Also verify unnormalized "<symlink>/.." traversal via ctx.download fails.
+  touch BUILD
+  cat > ext_download.bzl <<EOF
+def _impl(ctx):
+  ctx.execute(["ln", "-s", "${extrepodir}/consumer/subdir", "escape_dir"])
+  ctx.execute(["ln", "-s", "escape_dir/..", "link_dir"])
+  ctx.download(url = "${extrepourl}/payload", output = "link_dir/BUILD.bazel", integrity = "${valid_integrity}")
+
+ext_download = repository_rule(implementation = _impl)
+EOF
+  cat > "$(setup_module_dot_bazel)" <<EOF
+ext_download = use_repo_rule("//:ext_download.bzl", "ext_download")
+ext_download(name = "ext_dl")
+EOF
+  bazel build @ext_dl//:all &> "${TEST_log}" 2>&1 \
+    && fail "Expected unnormalized symlink/.. traversal to fail"
+  expect_log "Cannot write outside of the repository directory"
+  [[ "$(cat "${extrepodir}/consumer/BUILD.bazel")" == "UNMODIFIED_PLACEHOLDER" ]] \
+    || fail "Consumer file modified via symlink/.. traversal"
+
+  # Also verify unnormalized "<symlink>/.." traversal via git_repository remote_patches fails.
+  cat > "${extrepodir}/patch_escape" <<'EOF'
+--- /dev/null
++++ b/link_dir/BUILD.bazel
+@@ -0,0 +1 @@
++# pwned
+EOF
+  local escape_integrity
+  escape_integrity="sha256-$(openssl dgst -sha256 -binary < "${extrepodir}/patch_escape" | openssl base64 -A)"
+  (
+    cd "${extrepodir}/extgit"
+    ln -s "${extrepodir}/consumer/subdir" escape_dir
+    ln -s "escape_dir/.." link_dir
+    git add escape_dir link_dir
+    git commit --author="A U Thor <author@example.com>" -m 'add unnormalized symlink'
+    git tag v2
+  )
+  cat > "$(setup_module_dot_bazel)" <<EOF
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+git_repository(
+  name = "ext_patch",
+  remote = "${extrepourl}/extgit/.git",
+  tag = "v2",
+  build_file_content = "exports_files([\"foo.sh\"])",
+  remote_patches = {"${extrepourl}/patch_escape": "${escape_integrity}"},
+  remote_patch_strip = 1,
+)
+EOF
+  bazel build @ext_patch//:foo.sh &> "${TEST_log}" 2>&1 \
+    && fail "Expected unnormalized symlink/.. traversal in remote_patches to fail"
+  expect_log "Cannot patch file outside of external repository"
+  [[ "$(cat "${extrepodir}/consumer/BUILD.bazel")" == "UNMODIFIED_PLACEHOLDER" ]] \
+    || fail "Consumer file modified via remote_patches symlink/.. traversal"
+}
+
 run_suite "external patching tests"
