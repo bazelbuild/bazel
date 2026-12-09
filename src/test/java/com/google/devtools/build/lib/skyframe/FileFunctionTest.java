@@ -61,6 +61,7 @@ import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileStateKey;
 import com.google.devtools.build.lib.vfs.FileStatus;
@@ -99,6 +100,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.StarlarkSemantics;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -129,6 +131,16 @@ public class FileFunctionTest {
     fastDigest = true;
     manualClock = new ManualClock();
     createFsAndRoot(new CustomInMemoryFs(manualClock));
+  }
+
+  @Before
+  public final void enableDigestCache() {
+    DigestUtils.configureCache(/* maximumSize= */ 100);
+  }
+
+  @After
+  public final void disableDigestCache() {
+    DigestUtils.configureCache(/* maximumSize= */ 0);
   }
 
   private void createFsAndRoot(CustomInMemoryFs fs) throws IOException {
@@ -656,6 +668,15 @@ public class FileFunctionTest {
     manualClock.advanceMillis(1);
     p.setLastModifiedTimeNanos(42);
     assertThat(valueForPath(p)).isNotEqualTo(value);
+  }
+
+  @Test
+  public void testBuildFileWithNoFastDigestAndNoDigestCacheHasNoDigest() throws Exception {
+    DigestUtils.configureCache(/* maximumSize= */ 0);
+    fastDigest = false;
+    Path p = file("pkg/BUILD", "some contents");
+
+    assertThat(valueForPath(p).getDigest()).isNull();
   }
 
   @Test

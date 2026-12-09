@@ -128,6 +128,11 @@ public class DigestUtils {
     globalCache = maximumSize == 0 ? null : DigestCache.create(maximumSize);
   }
 
+  /** Returns whether the cache is enabled. */
+  public static boolean isCacheEnabled() {
+    return globalCache != null;
+  }
+
   /**
    * Clears the cache contents without changing its size. No-op if the cache hasn't yet been
    * initialized.

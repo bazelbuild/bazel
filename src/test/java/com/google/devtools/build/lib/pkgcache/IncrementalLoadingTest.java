@@ -58,6 +58,7 @@ import com.google.devtools.build.lib.testutil.SkyframeExecutorTestHelper;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -78,6 +79,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.annotation.Nullable;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -92,6 +94,16 @@ public class IncrementalLoadingTest {
   protected PackageLoadingTester tester;
 
   private Path throwOnReaddir = null;
+
+  @Before
+  public final void enableDigestCache() {
+    DigestUtils.configureCache(/* maximumSize= */ 100);
+  }
+
+  @After
+  public final void disableDigestCache() {
+    DigestUtils.configureCache(/* maximumSize= */ 0);
+  }
 
   @Before
   public final void createTester() throws Exception {

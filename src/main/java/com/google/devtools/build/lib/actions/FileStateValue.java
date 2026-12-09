@@ -112,7 +112,10 @@ public abstract class FileStateValue extends RegularFileValue implements HasDige
         if (value instanceof RegularFileStateValueWithContentsProxy && shouldComputeDigest(path)) {
           try {
             // A cached digest is validated against the file's metadata, so the dependence on its
-            // ctime that createWithStatNoFollow registered with the tsgm remains.
+            // ctime that createWithStatNoFollow registered with the tsgm remains. Without a
+            // contents proxy, checks for modifications during action execution skip this file, as
+            // they do on filesystems that provide digests. A proxy would become stale once a touch
+            // of the file is pruned.
             yield new RegularFileStateValueWithDigest(
                 stat.getSize(), DigestUtils.manuallyComputeDigest(path, stat));
           } catch (IOException _) {
@@ -132,7 +135,11 @@ public abstract class FileStateValue extends RegularFileValue implements HasDige
   private static boolean shouldComputeDigest(Path path) {
     // Packages, compiled .bzl files and configured targets are never compared for equality, so the
     // FileStateValue of these files is the only place where a touch can be pruned. Checking an
-    // unchanged file is a lookup in the digest cache rather than a read.
+    // unchanged file is a lookup in the digest cache, so without the cache, every check would read
+    // the file.
+    if (!DigestUtils.isCacheEnabled()) {
+      return false;
+    }
     String pathString = path.getPathString();
     return pathString.endsWith("/BUILD")
         || pathString.endsWith("/BUILD.bazel")
