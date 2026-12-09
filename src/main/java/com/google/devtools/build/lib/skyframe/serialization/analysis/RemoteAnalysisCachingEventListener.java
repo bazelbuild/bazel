@@ -153,7 +153,7 @@ public class RemoteAnalysisCachingEventListener {
       case RetrievedValue unusedValue -> recordCacheHit(key, phaseDurationMicros);
       case NoCachedData noCachedData ->
           recordCacheMiss(key, noCachedData.reason(), phaseDurationMicros);
-      case Restart.RESTART -> {}
+      case Restart _ -> {}
     }
   }
 
