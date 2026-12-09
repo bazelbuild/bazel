@@ -892,23 +892,25 @@ public abstract class PackageFunction implements SkyFunction {
     List<Pair<Target, List<PackageLookupValue.Key>>> targetsAndSubpackagePackageLookupKeys =
         new ArrayList<>();
     Set<PackageLookupValue.Key> allPackageLookupKeys = new HashSet<>();
+    Map<PathFragment, List<PackageLookupValue.Key>> keysByDirectory = new HashMap<>();
     for (Target target : pkgBuilder.getTargets()) {
       Label label = target.getLabel();
       PathFragment dir = Label.getContainingDirectory(label);
       if (dir.equals(pkgDir)) {
         continue;
       }
-      List<PackageLookupValue.Key> subpackagePackageLookupKeys = new ArrayList<>();
-      String labelName = label.getName();
-      PathFragment labelAsRelativePath = PathFragment.create(labelName).getParentDirectory();
-      PathFragment subpackagePath = pkgDir;
-      for (String segment : labelAsRelativePath.segments()) {
-        // Please note that the order from the shallowest path to the deepest is preserved.
-        subpackagePath = subpackagePath.getRelative(segment);
-        PackageLookupValue.Key currentPackageLookupKey =
-            PackageLookupValue.key(PackageIdentifier.create(pkgId.getRepository(), subpackagePath));
-        subpackagePackageLookupKeys.add(currentPackageLookupKey);
-        allPackageLookupKeys.add(currentPackageLookupKey);
+      List<PackageLookupValue.Key> subpackagePackageLookupKeys = keysByDirectory.get(dir);
+      if (subpackagePackageLookupKeys == null) {
+        subpackagePackageLookupKeys = new ArrayList<>();
+        keysByDirectory.put(dir, subpackagePackageLookupKeys);
+        PathFragment subpackagePath = pkgDir;
+        for (String segment : PathFragment.create(label.getName()).getParentDirectory().segments()) {
+          subpackagePath = subpackagePath.getRelative(segment);
+          PackageLookupValue.Key key =
+              PackageLookupValue.key(PackageIdentifier.create(pkgId.getRepository(), subpackagePath));
+          subpackagePackageLookupKeys.add(key);
+          allPackageLookupKeys.add(key);
+        }
       }
       targetsAndSubpackagePackageLookupKeys.add(Pair.of(target, subpackagePackageLookupKeys));
     }
@@ -922,11 +924,17 @@ public abstract class PackageFunction implements SkyFunction {
       return;
     }
 
+    // Successful checks apply to all siblings. Replay errors per target in the original order.
+    List<PackageLookupValue.Key> lastChecked = null;
+    targets:
     for (Pair<Target, List<PackageLookupValue.Key>> targetAndSubpackagePackageLookupKeys :
         targetsAndSubpackagePackageLookupKeys) {
       Target target = targetAndSubpackagePackageLookupKeys.getFirst();
       List<PackageLookupValue.Key> targetPackageLookupKeys =
           targetAndSubpackagePackageLookupKeys.getSecond();
+      if (targetPackageLookupKeys == lastChecked) {
+        continue;
+      }
       // Iterate from the deepest potential subpackage to the shallowest in that we only want to
       // display the deepest subpackage in the error message for each target.
       for (PackageLookupValue.Key packageLookupKey : Lists.reverse(targetPackageLookupKeys)) {
@@ -949,9 +957,10 @@ public abstract class PackageFunction implements SkyFunction {
             pkgBuilder, pkgRoot, target, packageLookupKey.argument(), packageLookupValue)) {
           pkgBuilder.getTargets().remove(target);
           pkgBuilder.setContainsErrors();
-          break;
+          continue targets;
         }
       }
+      lastChecked = targetPackageLookupKeys;
     }
   }
 
