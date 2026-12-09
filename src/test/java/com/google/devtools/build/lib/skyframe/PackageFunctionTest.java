@@ -955,6 +955,43 @@ public class PackageFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void macroPrintsLabelBeforeMainRepoMappingIsComputed(@TestParameter boolean finalizer)
+      throws Exception {
+    scratch.file("/foo/MODULE.bazel", "module(name = 'foo')");
+    scratch.file(
+        "/foo/pkg/BUILD",
+        """
+        load(":defs.bzl", "my_macro")
+
+        my_macro(name = "foo")
+        """);
+    scratch.file(
+        "/foo/pkg/defs.bzl",
+        """
+        def _impl(name, visibility):
+            print("label:", Label("//pkg:file"))
+            native.filegroup(name = name)
+
+        my_macro = macro(implementation = _impl, finalizer = %s)
+        """
+            .formatted(finalizer ? "True" : "False"));
+    // Unlike a registry module's repo, this repo is defined without the main repo mapping, so the
+    // macro is the first to request it.
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "bazel_dep(name = 'foo')",
+        "local_path_override(module_name = 'foo', path = '/foo')");
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("MODULE.bazel")).build(),
+            Root.fromPath(rootDirectory));
+
+    assertThat(getTarget("@@foo+//pkg:foo").getPackage().containsErrors()).isFalse();
+    assertContainsEvent("label: @foo//pkg:file");
+  }
+
+  @Test
   public void testNoNewElementInMultipleGlob(@TestParameter ComputationMode computationMode)
       throws Exception {
     scratch.file(
