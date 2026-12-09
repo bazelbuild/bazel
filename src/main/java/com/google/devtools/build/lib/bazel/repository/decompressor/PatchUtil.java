@@ -27,6 +27,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -253,6 +254,9 @@ public class PatchUtil {
     boolean isDeleteFile = newFile == null && newContent.isEmpty();
 
     if (outputFile != null && !isDeleteFile) {
+      if (outputFile.isSymbolicLink()) {
+        outputFile.delete();
+      }
       writeFile(outputFile, newContent);
       if (filePermission != -1) {
         setFilePermission(outputFile, filePermission);
@@ -313,31 +317,13 @@ public class PatchUtil {
       return null;
     }
     Path filePath = outputDirectory.getRelative(path);
-    if (!filePath.startsWith(outputDirectory)) {
-      throw new PatchFailedException(
-          String.format(
-              "Cannot patch file outside of external repository (%s), file path = \"%s\" at line"
-                  + " %d",
-              outputDirectory.getPathString(), path, loc));
-    }
     try {
-      Path realOutputDirectory = null;
-      for (Path ancestor = filePath;
-          ancestor != null && !ancestor.equals(outputDirectory);
-          ancestor = ancestor.getParentDirectory()) {
-        if (ancestor.isSymbolicLink()) {
-          if (realOutputDirectory == null) {
-            realOutputDirectory = outputDirectory.resolveSymbolicLinks();
-          }
-          Path resolved = ancestor.resolveSymbolicLinks();
-          if (!resolved.startsWith(realOutputDirectory)) {
-            throw new PatchFailedException(
-                String.format(
-                    "Cannot patch file outside of external repository (%s), file path = \"%s\" at"
-                        + " line %d (resolves to %s)",
-                    outputDirectory.getPathString(), path, loc, resolved.getPathString()));
-          }
-        }
+      if (!PathContainment.isWithinRoot(outputDirectory, filePath, /* checkLeaf= */ true)) {
+        throw new PatchFailedException(
+            String.format(
+                "Cannot patch file outside of external repository (%s), file path = \"%s\" at line"
+                    + " %d",
+                outputDirectory.getPathString(), path, loc));
       }
     } catch (IOException e) {
       throw new PatchFailedException(
@@ -389,7 +375,7 @@ public class PatchUtil {
     }
     if (newFile == null) {
       newFileError = ", new file name is not specified";
-    } else if (newFile.exists()) {
+    } else if (newFile.exists(Symlinks.NOFOLLOW)) {
       newFileError = String.format(", new file name (%s) already exists", newFileStr);
     }
     if (!oldFileError.isEmpty() || !newFileError.isEmpty()) {

@@ -213,12 +213,20 @@ public class WindowsFileOperations {
   }
 
   public static String readSymlinkOrJunction(String name) throws IOException {
+    return WindowsPathOperations.removeUncPrefixAndUseSlashes(readSymlinkOrJunctionTarget(name));
+  }
+
+  public static String readSymlinkOrJunctionRaw(String name) throws IOException {
+    return WindowsPathOperations.formatSymlinkTarget(readSymlinkOrJunctionTarget(name));
+  }
+
+  private static String readSymlinkOrJunctionTarget(String name) throws IOException {
     String[] target = new String[] {null};
     String[] error = new String[] {null};
     switch (nativeReadSymlinkOrJunction(
         WindowsPathOperations.addUncPrefixAndUseBackslashes(name), target, error)) {
       case READ_SYMLINK_OR_JUNCTION_SUCCESS:
-        return WindowsPathOperations.removeUncPrefixAndUseSlashes(target[0]);
+        return target[0];
       case READ_SYMLINK_OR_JUNCTION_ACCESS_DENIED:
         throw new AccessDeniedException(name);
       case READ_SYMLINK_OR_JUNCTION_DOES_NOT_EXIST:
