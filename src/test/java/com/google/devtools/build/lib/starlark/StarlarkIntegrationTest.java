@@ -2560,6 +2560,40 @@ public class StarlarkIntegrationTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testConstantMetadataArtifactDefaultRootMatchesDeclareFile() throws Exception {
+    scratch.file(
+        // py_internal is a context-guarded value; it's permitted in //tools/build_defs/python/...
+        "tools/build_defs/python/test/rule.bzl",
+        """
+        def _impl(ctx):
+           const = py_internal.declare_constant_metadata_file(ctx = ctx, name = 'const.txt')
+           regular = ctx.actions.declare_file('regular.txt')
+           ctx.actions.write(const, '')
+           ctx.actions.write(regular, '')
+           return [DefaultInfo(files = depset([const, regular]))]
+        my_rule = rule(_impl)
+        """);
+    scratch.file("tools/build_defs/python/test/BUILD");
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//tools/build_defs/python/test:rule.bzl", "my_rule")
+        my_rule(name = 'xxx')
+        """);
+
+    ConfiguredTarget target = getConfiguredTarget("//test:xxx");
+    ImmutableList<Artifact> files =
+        target.getProvider(FileProvider.class).getFilesToBuild().toList();
+    assertThat(ActionsTestUtil.baseArtifactNames(files))
+        .containsExactly("const.txt", "regular.txt")
+        .inOrder();
+    Artifact constantMetadataFile = files.get(0);
+    Artifact regularFile = files.get(1);
+    assertThat(constantMetadataFile.isConstantMetadata()).isTrue();
+    assertThat(constantMetadataFile.getRoot()).isEqualTo(regularFile.getRoot());
+  }
+
+  @Test
   public void testCustomExecutableUsed() throws Exception {
     scratch.file(
         "test/rule.bzl",

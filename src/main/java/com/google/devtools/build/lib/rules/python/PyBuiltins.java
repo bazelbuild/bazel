@@ -54,6 +54,7 @@ import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.annot.StarlarkMethod;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Module;
+import net.starlark.java.eval.NoneType;
 import net.starlark.java.eval.Sequence;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkInt;
@@ -258,15 +259,29 @@ public abstract class PyBuiltins implements StarlarkValue {
 
   @StarlarkMethod(
       name = "declare_constant_metadata_file",
-      doc = "Declare a file that always reports it is unchanged.",
+      doc =
+          "Declares a file that always reports it is unchanged. Like ctx.actions.declare_file, the"
+              + " file is declared relative to the current package.",
       parameters = {
         @Param(name = "ctx", positional = false, named = true, defaultValue = "unbound"),
         @Param(name = "name", positional = false, named = true, defaultValue = "unbound"),
-        @Param(name = "root", positional = false, named = true, defaultValue = "unbound"),
+        @Param(
+            name = "root",
+            positional = false,
+            named = true,
+            defaultValue = "None",
+            allowedTypes = {
+              @ParamType(type = ArtifactRoot.class),
+              @ParamType(type = NoneType.class),
+            },
+            doc =
+                "The root to declare the file under. If None, the file is declared under the same"
+                    + " root as files declared with ctx.actions.declare_file."),
       })
   public Object declareConstantMetadataFile(
       StarlarkRuleContext ctx, String name, Object rootUnchecked) {
-    ArtifactRoot root = (ArtifactRoot) rootUnchecked;
+    ArtifactRoot root =
+        rootUnchecked == Starlark.NONE ? ctx.newFileRoot() : (ArtifactRoot) rootUnchecked;
     return ctx.getRuleContext()
         .getAnalysisEnvironment()
         .getConstantMetadataArtifact(
