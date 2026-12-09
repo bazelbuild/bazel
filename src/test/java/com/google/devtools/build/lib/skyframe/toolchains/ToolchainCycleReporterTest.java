@@ -365,8 +365,14 @@ public final class ToolchainCycleReporterTest extends ToolchainTestCase {
         """
         load(":defs.bzl", "inner_rule", "outer_rule")
 
+        config_setting(
+            name = "setting",
+            values = {"compilation_mode": "opt"},
+        )
+
         toolchain(
             name = "bad_toolchain",
+            target_settings = [":setting"],
             toolchain = "//toolchain:toolchain_1_impl",
             toolchain_type = "//toolchain:test_toolchain",
         )
