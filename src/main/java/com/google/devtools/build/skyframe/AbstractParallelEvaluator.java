@@ -1090,6 +1090,14 @@ abstract class AbstractParallelEvaluator {
 
     env.addTemporaryDirectDepsTo(entry);
 
+    if (graph instanceof InMemoryGraphImpl.EdgelessInMemoryGraphImpl edgeless
+        && entry.getClass() == NonIncrementalInMemoryNodeEntry.class
+        && !skyKey.supportsPartialReevaluation()
+        && oldDeps.isEmpty()
+        && ((NonIncrementalInMemoryNodeEntry) entry).trySignalDoneDeps(edgeless, newDeps)) {
+      return false;
+    }
+
     // Reset deps is usually empty. Avoid an unnecessary allocation from Sets.union if possible.
     ImmutableSet<SkyKey> resetDeps = entry.getResetDirectDeps();
     Set<SkyKey> alreadyRegisteredDeps;
@@ -1147,20 +1155,50 @@ abstract class AbstractParallelEvaluator {
       }
     }
 
-    for (SkyKey newDep : newlyAddedNewDeps) {
-      NodeEntry depEntry =
-          getOrRecreateDepEntry(newDep, newlyAddedNewDepNodes.get(), skyKey, Reason.RDEP_ADDITION);
+    // A final unregistered edge keeps a non-partial parent unready. Flush
+    // before registering that edge so a racing last child still owns the
+    // final signal if it completes asynchronously. Keep version checks for
+    // dirty checking and all subclass hooks for custom graphs.
+    int remaining =
+        alreadyRegisteredDeps.isEmpty()
+                && newDeps.size() >= 4
+                && graph.getClass() == InMemoryGraphImpl.class
+                && entry.getClass() == IncrementalInMemoryNodeEntry.class
+                && !skyKey.supportsPartialReevaluation()
+            ? newDeps.size()
+            : 0;
+    int deferred = 0;
+    try {
+      for (SkyKey newDep : newlyAddedNewDeps) {
+        if (remaining > 0 && --remaining == 0 && deferred > 0) {
+          int count = deferred;
+          deferred = 0;
+          ((IncrementalInMemoryNodeEntry) entry).signalDonePrefix(count);
+        }
+        NodeEntry depEntry =
+            getOrRecreateDepEntry(
+                newDep, newlyAddedNewDepNodes.get(), skyKey, Reason.RDEP_ADDITION);
 
-      DependencyState triState = depEntry.addReverseDepAndCheckIfDone(skyKey);
-      switch (maybeHandleUndoneDepForDoneEntry(entry, depEntry, triState, skyKey, newDep)) {
-        case DEP_DONE_SELF_SIGNALLED:
-          selfSignalled = true;
-          break;
-        case DEP_DONE_SELF_NOT_SIGNALLED:
-          break;
-        case DEP_NOT_DONE:
-          dirtyDepFound = true;
-          break;
+        DependencyState triState = depEntry.addReverseDepAndCheckIfDone(skyKey);
+        if (remaining > 0 && triState == DependencyState.DONE) {
+          deferred++;
+          continue;
+        }
+        switch (maybeHandleUndoneDepForDoneEntry(entry, depEntry, triState, skyKey, newDep)) {
+          case DEP_DONE_SELF_SIGNALLED:
+            selfSignalled = true;
+            break;
+          case DEP_DONE_SELF_NOT_SIGNALLED:
+            break;
+          case DEP_NOT_DONE:
+            dirtyDepFound = true;
+            break;
+        }
+      }
+    } finally {
+      // Also account for completed registrations on interruption.
+      if (deferred > 0) {
+        ((IncrementalInMemoryNodeEntry) entry).signalDonePrefix(deferred);
       }
     }
 

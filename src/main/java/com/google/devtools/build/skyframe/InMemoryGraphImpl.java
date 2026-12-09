@@ -89,7 +89,8 @@ public class InMemoryGraphImpl implements InMemoryGraph {
   private InMemoryGraphImpl(int initialCapacity, boolean usePooledInterning) {
     this.nodeMap = new ConcurrentHashMap<>(initialCapacity);
     this.getBatch = this::getIfPresent;
-    this.createIfAbsentBatch = this::createIfAbsent;
+    // The batch has already populated these entries. Preserve live recreation on misses.
+    this.createIfAbsentBatch = this::getOrCreateExisting;
     this.usePooledInterning = usePooledInterning;
     if (usePooledInterning) {
       SkyKeyInterner.setGlobalPool(new SkyKeyPool());
@@ -203,6 +204,11 @@ public class InMemoryGraphImpl implements InMemoryGraph {
     return createIfAbsentBatch;
   }
 
+  private InMemoryNodeEntry getOrCreateExisting(SkyKey key) {
+    InMemoryNodeEntry entry = getIfPresent(key);
+    return entry == null ? createIfAbsent(key) : entry;
+  }
+
   @CanIgnoreReturnValue
   private InMemoryNodeEntry createIfAbsent(SkyKey skyKey) {
     SkyKeyInterner<?> interner = skyKey.getSkyKeyInterner();
@@ -294,8 +300,30 @@ public class InMemoryGraphImpl implements InMemoryGraph {
 
   static final class EdgelessInMemoryGraphImpl extends InMemoryGraphImpl {
 
+    private final boolean lookupKeys;
+
     public EdgelessInMemoryGraphImpl(boolean usePooledInterning) {
-      super(usePooledInterning);
+      // The weak interner owns the keys for the entire lifetime of a one-shot graph.
+      // On a hit, the graph already holds the same canonical instance strongly.
+      // Large one-shot builds can size the table from a previous invocation's node count.
+      // The hint only affects initial allocation. ConcurrentHashMap still grows as needed.
+      super(
+          Math.max(1 << 10, Integer.getInteger("bazel.skyframe.expectedNodes", 1 << 10)),
+          /* usePooledInterning= */ false);
+      lookupKeys = usePooledInterning;
+      if (lookupKeys) {
+        SkyKeyInterner.setGlobalPool(new SkyKeyPool());
+      }
+    }
+
+    @Override
+    public void cleanupInterningPools() {
+      if (lookupKeys) {
+        SkyKeyInterner.setGlobalPool(null);
+        // The weak interner already owns all canonical keys. Release this throwaway graph
+        // without visiting every entry during command shutdown.
+        nodeMap = new ConcurrentHashMap<>();
+      }
     }
 
     @Override
@@ -315,6 +343,12 @@ public class InMemoryGraphImpl implements InMemoryGraph {
       InMemoryNodeEntry existing = nodeMap.get(sample);
       if (existing != null) {
         return existing.getKey();
+      }
+
+      // A one-shot graph never transfers ownership out of the weak interner,
+      // so concurrent insertion or removal cannot change the canonical key.
+      if (!usePooledInterning) {
+        return sample.getSkyKeyInterner().weakInternUnchecked(sample);
       }
 
       // Use computeIfAbsent not to mutate the map, but to call weakIntern under synchronization.

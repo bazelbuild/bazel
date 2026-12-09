@@ -177,6 +177,24 @@ public class NonIncrementalInMemoryNodeEntry
     return !hasUnsignaledDeps();
   }
 
+  // A done child in an edgeless graph ignores reverse deps. Check each child at
+  // registration time in case it was rewound. Until all checks pass, no parent
+  // signal or reverse edge has been recorded, so ordinary registration can retry.
+  final boolean trySignalDoneDeps(
+      InMemoryGraphImpl.EdgelessInMemoryGraphImpl graph, Set<SkyKey> deps) {
+    for (SkyKey key : deps) {
+      InMemoryNodeEntry child = graph.getIfPresent(key);
+      if (child == null || !child.isDone()) {
+        return false;
+      }
+    }
+    synchronized (this) {
+      checkNotNull(dirtyBuildingState).signalDonePrefix(deps.size());
+      checkState(!hasUnsignaledDeps(), this);
+    }
+    return true;
+  }
+
   @Override
   public final void removeReverseDep(SkyKey reverseDep) {
     checkNotNull(dirtyBuildingState, "Not evaluating: %s", this).removeReverseDep(reverseDep);
