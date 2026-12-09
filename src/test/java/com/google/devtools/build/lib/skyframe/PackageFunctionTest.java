@@ -957,6 +957,7 @@ public class PackageFunctionTest extends BuildViewTestCase {
   @Test
   public void macroPrintsLabelBeforeMainRepoMappingIsComputed(@TestParameter boolean finalizer)
       throws Exception {
+    preparePackageLoading(ComputationMode.MONOLITHIC_PACKAGE);
     scratch.file("/foo/MODULE.bazel", "module(name = 'foo')");
     scratch.file(
         "/foo/pkg/BUILD",
@@ -989,6 +990,8 @@ public class PackageFunctionTest extends BuildViewTestCase {
 
     assertThat(getTarget("@@foo+//pkg:foo").getPackage().containsErrors()).isFalse();
     assertContainsEvent("label: @foo//pkg:file");
+    assertThat(getSkyframeExecutor().getPackageProgressReceiver().progressState())
+        .isEqualTo(new Pair<>("1 packages loaded", ""));
   }
 
   @Test
