@@ -1076,6 +1076,40 @@ EOF
   expect_log "Cannot write outside of the repository directory"
   [[ "$(cat "${extrepodir}/consumer/BUILD.bazel")" == "UNMODIFIED_PLACEHOLDER" ]] \
     || fail "Consumer file modified via symlink/.. traversal"
+
+  # Also verify unnormalized "<symlink>/.." traversal via git_repository remote_patches fails.
+  cat > "${extrepodir}/patch_escape" <<'EOF'
+--- /dev/null
++++ b/link_dir/BUILD.bazel
+@@ -0,0 +1 @@
++# pwned
+EOF
+  local escape_integrity
+  escape_integrity="sha256-$(openssl dgst -sha256 -binary < "${extrepodir}/patch_escape" | openssl base64 -A)"
+  (
+    cd "${extrepodir}/extgit"
+    ln -s "${extrepodir}/consumer/subdir" escape_dir
+    ln -s "escape_dir/.." link_dir
+    git add escape_dir link_dir
+    git commit --author="A U Thor <author@example.com>" -m 'add unnormalized symlink'
+    git tag v2
+  )
+  cat > "$(setup_module_dot_bazel)" <<EOF
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+git_repository(
+  name = "ext_patch",
+  remote = "${extrepourl}/extgit/.git",
+  tag = "v2",
+  build_file_content = "exports_files([\"foo.sh\"])",
+  remote_patches = {"${extrepourl}/patch_escape": "${escape_integrity}"},
+  remote_patch_strip = 1,
+)
+EOF
+  bazel build @ext_patch//:foo.sh &> "${TEST_log}" 2>&1 \
+    && fail "Expected unnormalized symlink/.. traversal in remote_patches to fail"
+  expect_log "Cannot patch file outside of external repository"
+  [[ "$(cat "${extrepodir}/consumer/BUILD.bazel")" == "UNMODIFIED_PLACEHOLDER" ]] \
+    || fail "Consumer file modified via remote_patches symlink/.. traversal"
 }
 
 run_suite "external patching tests"
