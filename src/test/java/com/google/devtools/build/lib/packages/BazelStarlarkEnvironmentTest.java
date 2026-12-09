@@ -59,15 +59,24 @@ public final class BazelStarlarkEnvironmentTest extends BuildViewTestCase {
     return builder.build();
   }
 
-  // TODO(#11954): We want BUILD- and MODULE-loaded bzl files to have the exact same environment.
-  // In the meantime these two tests help avoid regressions.
+  // We need BUILD- and MODULE-loaded bzl files to have the exact same set of predeclared names
+  // in their environment, because BzlCompileValue uses the same key type for both types of bzl.
+  //
+  // TODO(#11954): Aspirationally, we would also like these two environments to define the exact
+  // same values for these predeclared names, along with the same contents for the `native`
+  // object.
 
-  // This property is important for BzlCompileFunction, which relies on the symbol names in the env
-  // matching even if the symbols themselves differ.
   @Test
   public void buildAndModuleBzlEnvsDeclareSameNames() throws Exception {
     assertThat(starlarkEnv.getUninjectedBuildBzlEnv().keySet())
         .containsExactlyElementsIn(starlarkEnv.getUninjectedModuleBzlEnv().keySet());
+  }
+
+  @Test
+  public void buildAndModuleBzlEnvsWithExtraTypeConstructorsDeclareSameNames() throws Exception {
+    assertThat(starlarkEnv.getUninjectedBuildBzlEnvWithExtraTypeConstructors().keySet())
+        .containsExactlyElementsIn(
+            starlarkEnv.getUninjectedModuleBzlEnvWithExtraTypeConstructors().keySet());
   }
 
   @Test

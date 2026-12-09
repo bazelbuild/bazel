@@ -1363,7 +1363,9 @@ public class BzlLoadFunction implements SkyFunction {
         // TODO(#11954): We should converge all .bzl dialects regardless of whether they're loaded
         //  by BUILD or MODULE.
         if (injectionDisabled || key instanceof BzlLoadValue.KeyForBzlmodBootstrap) {
-          return starlarkEnv.getUninjectedModuleBzlEnv();
+          return resolveTypeSyntax
+              ? starlarkEnv.getUninjectedModuleBzlEnvWithExtraTypeConstructors()
+              : starlarkEnv.getUninjectedModuleBzlEnv();
         }
         // Note that we don't actually fingerprint the injected builtins here. The actual builtins
         // values should not be used in MODULE-loaded .bzl files; they're only injected to avoid
@@ -1374,7 +1376,9 @@ public class BzlLoadFunction implements SkyFunction {
         // prohibit any meaningful use of injected builtins in MODULE-loaded .bzl files. This
         // additionally means that native repo rules should not be migrated to @_builtins; they
         // should just live in @bazel_tools instead.
-        return builtins.predeclaredForModuleBzl;
+        return resolveTypeSyntax
+            ? builtins.predeclaredForModuleBzlWithExtraTypeConstructors
+            : builtins.predeclaredForModuleBzl;
       } else if (key instanceof BzlLoadValue.KeyForBuiltins) {
         return resolveTypeSyntax
             ? starlarkEnv.getBuiltinsBzlEnvWithExtraTypeConstructors()

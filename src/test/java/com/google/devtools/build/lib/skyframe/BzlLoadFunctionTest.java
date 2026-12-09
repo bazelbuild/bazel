@@ -1321,6 +1321,36 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void staticTypeChecker_bzlmodKey_resolvesExtraTypeConstructors() throws Exception {
+    setBuildLanguageOptions("--experimental_starlark_static_type_checking");
+    scratch.file("a/BUILD");
+    scratch.file("a/foo.bzl", "x: File | None = None");
+
+    SkyKey key = BzlLoadValue.keyForBzlmod(Label.parseCanonical("//a:foo.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key).getModule().getExportType("x").toString()).isEqualTo("File | None");
+  }
+
+  @Test
+  public void staticTypeChecker_bzlmodKeyWithoutBuiltinsInjection_resolvesExtraTypeConstructors()
+      throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_static_type_checking", "--experimental_builtins_bzl_path=");
+    scratch.file("a/BUILD");
+    scratch.file("a/foo.bzl", "x: File | None = None");
+
+    SkyKey key = BzlLoadValue.keyForBzlmod(Label.parseCanonical("//a:foo.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key).getModule().getExportType("x").toString()).isEqualTo("File | None");
+  }
+
+  @Test
   public void testDynamicTypeChecker_detectsErrors() throws Exception {
     setBuildLanguageOptions(
         "--noexperimental_starlark_static_type_checking",

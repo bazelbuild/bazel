@@ -60,6 +60,12 @@ public final class StarlarkBuiltinsValue implements SkyValue {
   public final ImmutableMap<String, Object> predeclaredForModuleBzl;
 
   /**
+   * Like {@link #predeclaredForModuleBzl}, but with extra type constructor values that are only to
+   * be used in type-checked code, e.g. {@code File}.
+   */
+  public final ImmutableMap<String, Object> predeclaredForModuleBzlWithExtraTypeConstructors;
+
+  /**
    * Top-level predeclared symbols for a BUILD file, after builtins injection but before any prelude
    * file has been applied.
    */
@@ -78,6 +84,7 @@ public final class StarlarkBuiltinsValue implements SkyValue {
       ImmutableMap<String, Object> predeclaredForBuildBzl,
       ImmutableMap<String, Object> predeclaredForBuildBzlWithExtraTypeConstructors,
       ImmutableMap<String, Object> predeclaredForModuleBzl,
+      ImmutableMap<String, Object> predeclaredForModuleBzlWithExtraTypeConstructors,
       ImmutableMap<String, Object> predeclaredForBuild,
       ImmutableMap<String, Object> exportedToJava,
       byte[] transitiveDigest,
@@ -86,6 +93,8 @@ public final class StarlarkBuiltinsValue implements SkyValue {
     this.predeclaredForBuildBzlWithExtraTypeConstructors =
         predeclaredForBuildBzlWithExtraTypeConstructors;
     this.predeclaredForModuleBzl = predeclaredForModuleBzl;
+    this.predeclaredForModuleBzlWithExtraTypeConstructors =
+        predeclaredForModuleBzlWithExtraTypeConstructors;
     this.predeclaredForBuild = predeclaredForBuild;
     this.exportedToJava = exportedToJava;
     this.transitiveDigest = transitiveDigest;
@@ -96,6 +105,7 @@ public final class StarlarkBuiltinsValue implements SkyValue {
       ImmutableMap<String, Object> predeclaredForBuildBzl,
       ImmutableMap<String, Object> predeclaredForBuildBzlWithExtraTypeConstructors,
       ImmutableMap<String, Object> predeclaredForModuleBzl,
+      ImmutableMap<String, Object> predeclaredForModuleBzlWithExtraTypeConstructors,
       ImmutableMap<String, Object> predeclaredForBuild,
       ImmutableMap<String, Object> exportedToJava,
       byte[] transitiveDigest,
@@ -104,6 +114,7 @@ public final class StarlarkBuiltinsValue implements SkyValue {
         predeclaredForBuildBzl,
         predeclaredForBuildBzlWithExtraTypeConstructors,
         predeclaredForModuleBzl,
+        predeclaredForModuleBzlWithExtraTypeConstructors,
         predeclaredForBuild,
         exportedToJava,
         transitiveDigest,
@@ -123,6 +134,7 @@ public final class StarlarkBuiltinsValue implements SkyValue {
         /* predeclaredForBuildBzl= */ ImmutableMap.of(),
         /* predeclaredForBuildBzlWithExtraTypeConstructors= */ ImmutableMap.of(),
         /* predeclaredForModuleBzl= */ ImmutableMap.of(),
+        /* predeclaredForModuleBzlWithExtraTypeConstructors= */ ImmutableMap.of(),
         /* predeclaredForBuild= */ ImmutableMap.of(),
         /* exportedToJava= */ ImmutableMap.of(),
         /* transitiveDigest= */ new byte[] {},
