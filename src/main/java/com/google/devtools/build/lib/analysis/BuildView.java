@@ -378,7 +378,7 @@ public class BuildView {
           createTopLevelAspectKeys(
               aspects, aspectsParameters, labelToTargetMap, topLevelConfig, eventHandler);
 
-      getArtifactFactory().noteAnalysisStarting();
+      getArtifactFactory().noteAnalysisStarting(skyframeExecutor.tracksStateForIncrementality());
       SkyframeAnalysisResult skyframeAnalysisResult;
       try {
         if (includeExecutionPhase) {
