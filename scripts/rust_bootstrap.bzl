@@ -315,7 +315,11 @@ def _collect_aspect_crate_deps(
                 staged_srcs = staged_srcs,
                 is_proc_macro = sub_ci.type == "proc-macro",
                 features = (),
-                env = tuple(sorted(sub_ci.rustc_env.items())),
+                # Aspect-attached crates have no rule-declared `rustc_env`, and
+                # `CrateInfo.rustc_env` includes rules_rust-synthesized
+                # `CARGO_*` placeholders and C++ linker env (e.g. `LIB` or
+                # `LLVM_*` for proc-macros) that must not leak into bootstrap.
+                env = (),
                 cfgs = (),
                 has_cc_deps = False,
                 local_deps = tuple(sub_local_deps),
@@ -606,7 +610,15 @@ def _rust_bootstrap_aspect_impl(target, ctx):
         staged_srcs = staged_srcs,
         is_proc_macro = is_proc_macro,
         features = tuple(getattr(ctx.rule.attr, "crate_features", [])),
-        env = tuple(sorted(crate_info.rustc_env.items())),
+        # Use only explicit rule-declared `rustc_env`, not `crate_info.rustc_env`.
+        # rules_rust merges synthetic `CARGO_*` placeholders (`${pwd}`) and the
+        # C++ toolchain's linker env (for linked crates such as proc-macros,
+        # including `LIB=__hermetic_llvm_empty_lib__` from hermetic clang-cl on
+        # Windows and `COMPILER_PATH`/`LLVM_*` on Linux) into
+        # `CrateInfo.rustc_env`, which overrides `vcvarsall.bat`'s `LIB` during
+        # Stage 1 Windows bootstrap and leaks host toolchain paths into distfile
+        # workspaces.
+        env = tuple(sorted(getattr(ctx.rule.attr, "rustc_env", {}).items())),
         cfgs = cfgs,
         has_cc_deps = has_direct_cc_srcs,
         local_deps = tuple(local_deps),
