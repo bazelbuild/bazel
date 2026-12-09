@@ -2829,6 +2829,15 @@ public final class StarlarkRuleImplementationFunctionsTest extends BuildViewTest
   }
 
   @Test
+  public void testLazyArgsWithParamFileInvalidPath() throws Exception {
+    setRuleContext(createRuleContext("//foo:foo"));
+    ev.checkEvalErrorContains(
+        "Invalid value for parameter \"path\"",
+        "args = ruleContext.actions.args()",
+        "args.set_param_file_path('../bad.params')");
+  }
+
+  @Test
   public void testArgsAddInvalidTypesForArgAndValues() throws Exception {
     setRuleContext(createRuleContext("//foo:foo"));
     ev.checkEvalErrorContains(
