@@ -15,7 +15,12 @@ java_test(
     name = "UnsafeStringCodecTest",
     srcs = ["UnsafeStringCodecTest.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/runtime:memory_optimizations",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/testutils",
+        "//third_party/java/guava:collect",
         "//third_party/java/junit",
+        "//third_party/java/protobuf:protobuf_lite",
+        "//third_party/java/truth",
     ],
 )

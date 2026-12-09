@@ -24,6 +24,7 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSetInterner;
 import com.google.devtools.build.lib.runtime.MemoryPressure.MemoryPressureStats;
 import com.google.devtools.build.lib.runtime.MemoryPressureEvent;
 import com.google.devtools.build.lib.runtime.MemoryPressureOptions;
+import com.google.devtools.build.lib.skyframe.serialization.strings.UnsafeStringCodec;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 
 /**
@@ -114,6 +115,7 @@ public final class HighWaterMarkLimiter {
     // low-frequency objects.
     NestedSetInterner.clear();
     LabelNameDeduper.clear();
+    UnsafeStringCodec.clearDeduplicationCache();
   }
 
   /** Populate fields about cache drops. */

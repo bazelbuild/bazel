@@ -96,6 +96,7 @@ import com.google.devtools.build.lib.server.PidFileWatcher;
 import com.google.devtools.build.lib.server.ShutdownHooks;
 import com.google.devtools.build.lib.server.signal.InterruptSignalHandler;
 import com.google.devtools.build.lib.shell.CommandException;
+import com.google.devtools.build.lib.skyframe.serialization.strings.UnsafeStringCodec;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.CustomExitCodePublisher;
 import com.google.devtools.build.lib.util.CustomFailureDetailPublisher;
@@ -913,6 +914,7 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     env.getSkyframeExecutor().setOutputService(null);
     NestedSetInterner.clear();
     LabelNameDeduper.clear();
+    UnsafeStringCodec.clearDeduplicationCache();
 
     // Some module's commandComplete() relies on the stoppage of profiler. And it is impossible the
     // profiler is needed after all `BlazeModule.afterCommand`s are executed.
