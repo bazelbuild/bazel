@@ -273,6 +273,15 @@ public final class RepositoryFetchFunction implements SkyFunction {
           if (digestWriter
               .areRepositoryAndMarkerFileConsistent(env, candidate.recordedInputsFile())
               .isEmpty()) {
+            // The recorded inputs file of an entry can outlive its contents directory, for example
+            // if another process deleted it. Treat such an entry as a miss instead of failing.
+            Boolean contentsDirExists = isDirectory(env, candidate.contentsDir());
+            if (contentsDirExists == null) {
+              return null;
+            }
+            if (!contentsDirExists) {
+              continue;
+            }
             if (setupOverride(candidate.contentsDir().asFragment(), env, repoRoot, repositoryName)
                 == null) {
               return null;
@@ -824,6 +833,31 @@ public final class RepositoryFetchFunction implements SkyFunction {
     throw new RepositoryFunctionException(
         new AlreadyReportedRepositoryAccessException(new IOException(message)),
         Transience.PERSISTENT);
+  }
+
+  /**
+   * Returns whether {@code path} is a directory, or null if Skyframe values are missing.
+   *
+   * <p>Uses the same {@link FileValue} key as {@link #symlinkRepoRoot}, so that the repo is
+   * refetched if the directory goes away later.
+   */
+  @Nullable
+  private static Boolean isDirectory(Environment env, Path path) throws InterruptedException {
+    FileValue fileValue;
+    try {
+      fileValue =
+          (FileValue)
+              env.getValueOrThrow(
+                  FileValue.key(
+                      RootedPath.toRootedPath(Root.absoluteRoot(path.getFileSystem()), path)),
+                  IOException.class);
+    } catch (IOException e) {
+      return false;
+    }
+    if (fileValue == null) {
+      return null;
+    }
+    return fileValue.isDirectory();
   }
 
   @Nullable
