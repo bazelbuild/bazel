@@ -16,6 +16,7 @@ package net.starlark.java.syntax;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import javax.annotation.Nullable;
 
 /** Syntax node for a function call expression. */
 public final class CallExpression extends Expression {
@@ -26,6 +27,62 @@ public final class CallExpression extends Expression {
   private final int rparenOffset;
 
   private final int numPositionalArgs;
+
+  // Keep parameter names, never the called function or its module. A polymorphic
+  // call or a racing first use can lose a hit but cannot reuse the wrong layout.
+  @Nullable private transient KeywordLayout keywordLayout;
+
+  /** A permutation from actual arguments (then omitted parameters) to formal positions. */
+  public static final class KeywordLayout {
+    private final ImmutableList<String> parameters;
+    private final int[] positions;
+
+    private KeywordLayout(ImmutableList<String> parameters, int[] positions) {
+      this.parameters = parameters;
+      this.positions = positions;
+    }
+
+    public int position(int index) {
+      return positions[index];
+    }
+  }
+
+  /** Returns null for a call that requires the general argument binder. */
+  @Nullable
+  public KeywordLayout getKeywordLayout(ImmutableList<String> parameters, int count) {
+    KeywordLayout cached = keywordLayout;
+    if (cached != null && cached.parameters == parameters && cached.positions.length == count) {
+      return cached;
+    }
+    if (arguments.size() > count) {
+      return null;
+    }
+    int[] positions = new int[count];
+    boolean[] assigned = new boolean[count];
+    for (int i = 0; i < arguments.size(); i++) {
+      int index = i;
+      if (i >= numPositionalArgs) {
+        if (!(arguments.get(i) instanceof Argument.Keyword keyword)) {
+          return null;
+        }
+        index = parameters.indexOf(keyword.getName());
+        if (index < 0 || index >= count || assigned[index]) {
+          return null;
+        }
+      }
+      positions[i] = index;
+      assigned[index] = true;
+    }
+    int next = arguments.size();
+    for (int i = numPositionalArgs; i < count; i++) {
+      if (!assigned[i]) {
+        positions[next++] = i;
+      }
+    }
+    KeywordLayout result = new KeywordLayout(parameters, positions);
+    keywordLayout = result;
+    return result;
+  }
 
   CallExpression(
       FileLocations locs,

@@ -17,7 +17,7 @@ package net.starlark.java.eval;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -154,6 +154,7 @@ public final class StarlarkThread
   static final class Frame implements Debug.Frame {
     final StarlarkThread thread;
     StarlarkCallable fn; // the called function
+    private long functionsOnStack;
 
     @Nullable Debug.Debugger dbg; // the debugger, if active for this frame
 
@@ -278,14 +279,32 @@ public final class StarlarkThread
 
   private UncheckedExceptionContext uncheckedExceptionContext = () -> "";
 
-  /** Stack of active function calls. */
-  private final ArrayList<Frame> callstack = new ArrayList<>();
+  // Only the active prefix is visible to profilers and debuggers. Reuse the reset frame
+  // at a given depth in place, without moving it to and from a second list on every call.
+  // Only the interpreter's direct calls own their local array. Take the array
+  // out of circulation while evaluating arguments, which can re-enter the interpreter.
+  @Nullable private Object[] spareLocals;
 
-  /**
-   * Previously popped frames, available for reuse by {@link #push}. Since frames are pushed and
-   * popped in LIFO order, this saves allocating a new frame for every function call.
-   */
-  private final ArrayList<Frame> framePool = new ArrayList<>();
+  Object[] takeLocals(int count) {
+    Object[] values = spareLocals;
+    if (values == null || values.length != count) {
+      return new Object[count];
+    }
+    spareLocals = null;
+    return values;
+  }
+
+  void saveLocals(Object[] values) {
+    // Keep one small buffer per thread without retaining any Starlark values.
+    if (values.length <= 64) {
+      Arrays.fill(values, null);
+      spareLocals = values;
+    }
+  }
+
+  private static final Frame[] EMPTY_STACK = new Frame[0];
+  private Frame[] frames = EMPTY_STACK;
+  private int activeFrames;
 
   /** A hook for notifications of assignments at top level. */
   PostAssignHook postAssignHook;
@@ -303,7 +322,7 @@ public final class StarlarkThread
     }
 
     if (profiler != null) {
-      if (callstack.isEmpty()) {
+      if (activeFrames == 0) {
         // If this is the top-level frame, reset the CPU tick counter.
         cpuTicks.set(0);
       } else {
@@ -311,18 +330,26 @@ public final class StarlarkThread
         // misattributed to the next frame.
         int ticks = cpuTicks.getAndSet(0);
         if (ticks > 0) {
-          profiler.addEvent(ticks, callstack);
+          profiler.addEvent(ticks, Arrays.asList(frames).subList(0, activeFrames));
         }
       }
     }
 
-    int pooled = framePool.size();
-    Frame fr = pooled > 0 ? framePool.remove(pooled - 1) : new Frame(this);
+    if (activeFrames == frames.length) {
+      frames = Arrays.copyOf(frames, Math.max(8, frames.length * 2));
+    }
+    Frame fr = frames[activeFrames];
+    // A profiler callback from pop may re-enter the interpreter before reset.
+    if (fr == null || fr.fn != null) {
+      frames[activeFrames] = fr = new Frame(this);
+    }
     fr.init(fn);
-    callstack.add(fr);
+    long below = activeFrames == 0 ? 0 : frames[activeFrames - 1].functionsOnStack;
+    fr.functionsOnStack = fn instanceof StarlarkFunction f ? below | f.recursionBit : below;
+    activeFrames++;
 
     // Notify debug tools of the thread's first push.
-    if (callstack.size() == 1 && Debug.threadHook != null) {
+    if (activeFrames == 1 && Debug.threadHook != null) {
       Debug.threadHook.onPushFirst(this);
     }
 
@@ -337,13 +364,13 @@ public final class StarlarkThread
 
   /** Pops a function off the call stack. */
   void pop() {
-    int last = callstack.size() - 1;
-    Frame fr = callstack.get(last);
+    int last = activeFrames - 1;
+    Frame fr = frames[last];
 
     if (profiler != null) {
       int ticks = cpuTicks.getAndSet(0);
       if (ticks > 0) {
-        profiler.addEvent(ticks, callstack);
+        profiler.addEvent(ticks, Arrays.asList(frames).subList(0, activeFrames));
       }
 
       // If this is the final pop in this thread,
@@ -356,7 +383,7 @@ public final class StarlarkThread
       }
     }
 
-    callstack.remove(last); // pop
+    activeFrames = last; // pop
 
     // End wall-time profile span.
     CallProfiler callProfiler = StarlarkThread.callProfiler;
@@ -367,7 +394,6 @@ public final class StarlarkThread
     }
 
     fr.reset();
-    framePool.add(fr);
 
     // Notify debug tools of the thread's last pop.
     if (last == 0 && Debug.threadHook != null) {
@@ -455,9 +481,13 @@ public final class StarlarkThread
 
   /** Reports whether {@code fn} has been recursively reentered within this thread. */
   boolean isRecursiveCall(StarlarkFunction fn) {
+    // A missing bit rules out recursion. Collisions still compare the actual code objects.
+    if (activeFrames < 2 || (frames[activeFrames - 2].functionsOnStack & fn.recursionBit) == 0) {
+      return false;
+    }
     // Find fn buried within stack. (The top of the stack is assumed to be fn.)
-    for (int i = callstack.size() - 2; i >= 0; --i) {
-      Frame fr = callstack.get(i);
+    for (int i = activeFrames - 2; i >= 0; --i) {
+      Frame fr = frames[i];
       // We compare code, not closure values, otherwise one can defeat the
       // check by writing the Y combinator.
       if (fr.fn instanceof StarlarkFunction && ((StarlarkFunction) fr.fn).rfn.equals(fn.rfn)) {
@@ -486,12 +516,15 @@ public final class StarlarkThread
    * identifier resolution at top level.
    */
   private boolean toplevel() {
-    return callstack.size() < 2;
+    return activeFrames < 2;
   }
 
   // Returns the stack frame at the specified depth. 0 means top of stack, 1 is its caller, etc.
   Frame frame(int depth) {
-    return callstack.get(callstack.size() - 1 - depth);
+    if (depth < 0) {
+      throw new IndexOutOfBoundsException(depth);
+    }
+    return frames[activeFrames - 1 - depth];
   }
 
   /**
@@ -576,14 +609,14 @@ public final class StarlarkThread
   // Implementation of Debug.getCallStack.
   // Intentionally obscured to steer most users to the simpler getCallStack.
   ImmutableList<Debug.Frame> getDebugCallStack() {
-    return ImmutableList.copyOf(callstack);
+    return ImmutableList.copyOf(Arrays.asList(frames).subList(0, activeFrames));
   }
 
   @Nullable
   StarlarkFunction getInnermostEnclosingStarlarkFunction(int depth) {
     Preconditions.checkArgument(depth >= 0);
-    for (int i = callstack.size() - 1; i >= 0; i--) {
-      Debug.Frame fr = callstack.get(i);
+    for (int i = activeFrames - 1; i >= 0; i--) {
+      Debug.Frame fr = frames[i];
       if (fr.getFunction() instanceof StarlarkFunction) {
         if (depth == 0) {
           return (StarlarkFunction) fr.getFunction();
@@ -596,7 +629,7 @@ public final class StarlarkThread
 
   /** Returns the size of the callstack. This is needed for the debugger. */
   int getCallStackSize() {
-    return callstack.size();
+    return activeFrames;
   }
 
   /**
@@ -655,8 +688,9 @@ public final class StarlarkThread
    */
   public ImmutableList<CallStackEntry> getCallStack() {
     ImmutableList.Builder<CallStackEntry> stack =
-        ImmutableList.builderWithExpectedSize(callstack.size());
-    for (Frame fr : callstack) {
+        ImmutableList.builderWithExpectedSize(activeFrames);
+    for (int i = 0; i < activeFrames; i++) {
+      Frame fr = frames[i];
       stack.add(callStackEntry(fr.fn.getName(), fr.loc));
     }
     return stack.build();
@@ -664,9 +698,9 @@ public final class StarlarkThread
 
   /** Sets the given throwable's stack trace to a Java-style version of {@link #getCallStack}. */
   void fillInStackTrace(Throwable throwable) {
-    StackTraceElement[] trace = new StackTraceElement[callstack.size()];
-    for (int i = 0; i < callstack.size(); i++) {
-      Frame frame = callstack.get(i);
+    StackTraceElement[] trace = new StackTraceElement[activeFrames];
+    for (int i = 0; i < activeFrames; i++) {
+      Frame frame = frames[i];
       trace[trace.length - i - 1] =
           new StackTraceElement(
               "<starlark>", frame.fn.getName(), frame.loc.file(), frame.loc.line());

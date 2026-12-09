@@ -41,6 +41,7 @@ import net.starlark.java.syntax.Types;
 public sealed class StarlarkFunction implements StarlarkCallable {
 
   final Resolver.Function rfn;
+  final long recursionBit;
   // Types of functions with annotated signatures in this module (and therefore always excluding
   // <toplevel> or <expr>), indexed by their Resolver.Function#getFunctionId(). The size of the
   // array may be smaller than the number of functions in the file. Any function whose ID is not
@@ -53,6 +54,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
   // Index in Module.globals of ith Program global (Resolver.Binding(GLOBAL).index).
   // See explanation at Starlark.execFileProgram.
   final int[] globalIndex;
+  final Object[] externalBindings;
 
   // Default values of optional parameters.
   // Indices correspond to the subsequence of parameters after the initial
@@ -82,6 +84,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
         outerFn.annotatedFunctionTypes,
         outerFn.module,
         outerFn.globalIndex,
+        outerFn.externalBindings,
         defaultValues,
         freevars,
         token);
@@ -103,13 +106,16 @@ public sealed class StarlarkFunction implements StarlarkCallable {
       @Nullable Types.CallableType[] annotatedFunctionTypes,
       Module module,
       int[] globalIndex,
+      Object[] externalBindings,
       Tuple defaultValues,
       Tuple freevars,
       SymbolGenerator.Symbol<?> token) {
     this.rfn = rfn;
+    this.recursionBit = 1L << rfn.hashCode();
     this.annotatedFunctionTypes = annotatedFunctionTypes;
     this.module = module;
     this.globalIndex = globalIndex;
+    this.externalBindings = externalBindings;
     this.defaultValues = defaultValues;
     this.freevars = freevars;
     this.token = token;
@@ -653,37 +659,71 @@ public sealed class StarlarkFunction implements StarlarkCallable {
       }
 
       applyDefaultsReportMissingArgs();
-      // Spill indicated locals to cells
-      for (int index : rfn.getCellIndices()) {
-        locals[index] = new Cell(locals[index]);
-      }
-
-      // Check recursion
-      if (!thread.isRecursionAllowed() && thread.isRecursiveCall(owner)) {
-        throw Starlark.errorf("function '%s' called recursively", owner.getName());
-      }
-
-      Frame fr = thread.frame(0);
-      fr.locals = locals;
-      Object returnValue = Eval.execFunctionBody(fr, rfn.getBody());
-
-      // Return value dynamic type check, if enabled.
-      if (functionType != null) {
-        if (!TypeChecker.isValueSubtypeOf(
-            returnValue,
-            functionType.getReturnType(),
-            thread.getSemantics(),
-            thread.getTypeContext())) {
-          throw Starlark.errorf(
-              "%s(): returns value of type '%s', declares '%s'",
-              owner.getName(),
-              Starlark.getStarlarkType(returnValue, thread.getSemantics()),
-              functionType.getReturnType());
-        }
-      }
-
-      return returnValue;
+      return owner.execute(thread, locals, functionType);
     }
+  }
+
+  // Only the interpreter can supply a fresh locals array. Public callers
+  // retain ownership of their argument arrays and use the regular binder.
+  @Nullable
+  Object[] tryDirectLocals(StarlarkThread thread, int positionalCount, int supplied) {
+    int count = getNumNonResidualParameters();
+    if (supplied > count
+        || positionalCount > getNumOrdinaryParameters()
+        || rfn.hasVarargs()
+        || rfn.hasKwargs()
+        || thread.getSemantics()
+            .getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING)) {
+      return null;
+    }
+    int start = count - defaultValues.size();
+    if (supplied < start) {
+      return null;
+    }
+    Object[] locals = thread.takeLocals(rfn.getLocals().size());
+    for (int i = supplied; i < count; i++) {
+      Object value = defaultValues.get(i - start);
+      if (value == MANDATORY) {
+        return null;
+      }
+      locals[i] = value;
+    }
+    return locals;
+  }
+
+  Object execute(
+      StarlarkThread thread, Object[] locals, @Nullable Types.CallableType functionType)
+      throws EvalException, InterruptedException {
+    // Spill indicated locals to cells
+    for (int index : rfn.getCellIndices()) {
+      locals[index] = new Cell(locals[index]);
+    }
+
+    // Check recursion
+    if (!thread.isRecursionAllowed() && thread.isRecursiveCall(this)) {
+      throw Starlark.errorf("function '%s' called recursively", getName());
+    }
+
+    Frame fr = thread.frame(0);
+    fr.locals = locals;
+    Object returnValue = Eval.execFunctionBody(fr, rfn.getBody());
+
+    // Return value dynamic type check, if enabled.
+    if (functionType != null) {
+      if (!TypeChecker.isValueSubtypeOf(
+          returnValue,
+          functionType.getReturnType(),
+          thread.getSemantics(),
+          thread.getTypeContext())) {
+        throw Starlark.errorf(
+            "%s(): returns value of type '%s', declares '%s'",
+            getName(),
+            Starlark.getStarlarkType(returnValue, thread.getSemantics()),
+            functionType.getReturnType());
+      }
+    }
+
+    return returnValue;
   }
 
   private static final class Toplevel extends StarlarkFunction {
@@ -701,6 +741,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
           typeTable == null ? null : typeTable.getAnnotatedFunctionTypes(),
           module,
           globalIndex,
+          module.linkExternalBindings(rfn.getExternalBindings()),
           /* defaultValues= */ Tuple.empty(),
           /* freevars= */ Tuple.empty(),
           token);

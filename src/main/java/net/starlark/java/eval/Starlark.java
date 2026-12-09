@@ -1063,10 +1063,34 @@ public final class Starlark {
   public static Object positionalOnlyCall(
       StarlarkThread thread, StarlarkCallable callable, Object... positional)
       throws EvalException, InterruptedException {
+    return invokePositional(thread, callable, positional, false, -1);
+  }
+
+  // When direct is true, vector is the interpreter-owned locals array for
+  // an exact-arity Starlark call. All invocations share stack/error handling.
+  static Object invokePositional(
+      StarlarkThread thread, StarlarkCallable callable, Object[] vector, boolean direct, int builtinArity)
+      throws EvalException, InterruptedException {
+    return invokePositional(thread, callable, vector, direct, builtinArity, null, null, null);
+  }
+
+  static Object invokePositional(
+      StarlarkThread thread, StarlarkCallable callable, Object[] vector, boolean direct,
+      int builtinArity, @Nullable Object first, @Nullable Object second, @Nullable Object third)
+      throws EvalException, InterruptedException {
     // LINT.IfChange(positionalOnlyCall)
     thread.push(callable);
     try {
-      return callable.positionalOnlyCall(thread, positional);
+      if (first != null) {
+        return ((BuiltinFunction) callable).invokeDirect(thread, first, second, third);
+      }
+      if (direct) {
+        return ((StarlarkFunction) callable).execute(thread, vector, null);
+      }
+      if (builtinArity >= 0) {
+        return ((BuiltinFunction) callable).invokeVector(thread, vector, builtinArity);
+      }
+      return callable.positionalOnlyCall(thread, vector);
     } catch (UncheckedEvalException | UncheckedEvalError ex) {
       throw ex; // already wrapped
     } catch (RuntimeException ex) {
@@ -1078,6 +1102,9 @@ public final class Starlark {
       throw ex.ensureStack(thread);
     } finally {
       thread.pop();
+      if (direct) {
+        thread.saveLocals(vector);
+      }
     }
     // LINT.ThenChange(:fastcall)
   }
