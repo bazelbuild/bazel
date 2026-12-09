@@ -2,23 +2,27 @@ load("@rules_java//java:defs.bzl", "java_library")
 
 package(
     default_applicable_licenses = ["//:license"],
-    default_visibility = ["//src:__subpackages__"],
+    default_visibility = ["//src/main/java/com/google/devtools/build/lib:build_lib"],
 )
 
 filegroup(
     name = "srcs",
     srcs = glob(["**"]),
-    visibility = ["//src:__subpackages__"],
+    visibility = ["//src/main/java/com/google/devtools/build/lib:__pkg__"],
 )
 
 java_library(
     name = "execution_requirements",
     srcs = ["ExecutionRequirements.java"],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+    ],
     deps = [
         ":exec_exception",
         "//src/main/protobuf:failure_details_java_proto",
-        "//third_party:guava",
-        "//third_party:jsr305",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -40,157 +44,402 @@ java_library(
     ],
 )
 
+java_library(
+    name = "action_events",
+    srcs = [
+        "ActionChangePrunedEvent.java",
+        "ActionCompletionEvent.java",
+        "ActionExecutedEvent.java",
+        "ActionProgressEvent.java",
+        "ActionResultReceivedEvent.java",
+        "ActionScanningCompletedEvent.java",
+        "ActionStartedEvent.java",
+        "ActionUploadFinishedEvent.java",
+        "ActionUploadStartedEvent.java",
+        "CachedActionEvent.java",
+        "CachingActionEvent.java",
+        "DiscoveredInputsEvent.java",
+        "InjectedActionExecutionEvent.java",
+        "RunningActionEvent.java",
+        "ScanningActionEvent.java",
+        "SchedulingActionEvent.java",
+        "SpawnExecutedEvent.java",
+        "StoppedScanningActionEvent.java",
+        "UploadingActionEvent.java",
+    ],
+    deps = [
+        ":action_input_prefetcher",
+        ":action_lookup_data",
+        ":artifacts",
+        ":file_metadata",
+        ":output_metadata_store",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/events",
+        "//src/main/java/com/google/devtools/build/lib/remote:store",
+        "//src/main/java/com/google/devtools/build/lib/util/io",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/main/protobuf:failure_details_java_proto",
+        "//src/main/protobuf:spawn_java_proto",
+        "//third_party/google/protobuf:any_java_proto",
+        "//third_party/google/protobuf:timestamp_java_proto",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+        "@remoteapis//:build_bazel_remote_execution_v2_remote_execution_java_proto",
+    ],
+)
+
+java_library(
+    name = "commandline",
+    srcs = [
+        "AbstractCommandLine.java",
+        "CommandLine.java",
+        "CommandLines.java",
+        "SingleStringArgFormatter.java",
+    ],
+    deps = [
+        ":action_input_prefetcher",
+        ":artifacts",
+        ":commandline_item",
+        ":commandline_limits",
+        ":param_file_action_input",
+        ":param_file_info",
+        ":parameter_file",
+        "//src/main/java/com/google/devtools/build/lib/analysis/config:core_options",
+        "//src/main/java/com/google/devtools/build/lib/util",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/error_prone:annotations",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "action_exceptions",
+    srcs = [
+        "ActionConflictException.java",
+        "BuildFailedException.java",
+        "DigestOfDirectoryException.java",
+        "InputFileErrorException.java",
+        "MissingInputFileException.java",
+        "TopLevelOutputException.java",
+    ],
+    deps = [
+        ":action_input_prefetcher",
+        ":action_lookup_key",
+        ":artifact_owner",
+        ":artifacts",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
+        "//src/main/java/com/google/devtools/build/lib/events",
+        "//src/main/java/com/google/devtools/build/lib/packages",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:detailed_exceptions",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:sane_analysis_exception",
+        "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
+        "//src/main/java/com/google/devtools/build/lib/util:exit_code",
+        "//src/main/java/net/starlark/java/syntax",
+        "//src/main/protobuf:failure_details_java_proto",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "spawns",
+    srcs = [
+        "BaseSpawn.java",
+        "DynamicStrategyRegistry.java",
+        "SandboxedSpawnStrategy.java",
+        "SimpleSpawn.java",
+        "SpawnStrategy.java",
+        "Spawns.java",
+    ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        ":action_input",
+        ":action_input_prefetcher",
+        ":artifacts",
+        ":exec_exception",
+        ":execution_requirements",
+        ":localhost_capacity",
+        "//src/main/java/com/google/devtools/build/lib/analysis/platform",
+        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
+        "//src/main/java/com/google/devtools/build/lib/util",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//src/main/java/com/google/devtools/build/lib/util/io",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/protobuf:failure_details_java_proto",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "action_graph",
+    srcs = [
+        "ActionGraph.java",
+        "ActionGraphVisitor.java",
+        "ActionRegistry.java",
+        "BipartiteVisitor.java",
+        "MutableActionGraph.java",
+    ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        ":action_exceptions",
+        ":action_input_prefetcher",
+        ":action_lookup_key",
+        ":artifacts",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "action_input_map",
+    srcs = [
+        "ActionInputMap.java",
+        "ProxyMetadataFactory.java",
+    ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        ":action_input",
+        ":action_input_prefetcher",
+        ":artifacts",
+        ":file_metadata",
+        ":fileset_output_tree",
+        ":runfiles_metadata",
+        ":runfiles_tree",
+        "//src/main/java/com/google/devtools/build/lib/collect/compacthashmap",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:tree_artifact_value",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "completion_context",
+    srcs = [
+        "CompletionContext.java",
+        "EventReportingArtifacts.java",
+    ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        ":action_input",
+        ":action_input_map",
+        ":artifacts",
+        ":file_metadata",
+        ":fileset_output_symlink",
+        ":fileset_output_tree",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream",
+        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:tree_artifact_value",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "changed_files_message",
+    srcs = ["ChangedFilesMessage.java"],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/guava:collect",
+    ],
+)
+
+java_library(
+    name = "action_concurrency_meter",
+    srcs = ["ActionConcurrencyMeter.java"],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        "//third_party/java/flogger",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+    ],
+)
+
+java_library(
+    name = "action_log_buffer_path_generator",
+    srcs = ["ActionLogBufferPathGenerator.java"],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        ":artifacts",
+        "//src/main/java/com/google/devtools/build/lib/util/io",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+    ],
+)
+
+java_library(
+    name = "action_cache_checker",
+    srcs = [
+        "ActionCacheChecker.java",
+        "ActionCacheUtils.java",
+        "NotifyOnActionCacheHit.java",
+    ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        ":action_input_map",
+        ":action_input_prefetcher",
+        ":artifacts",
+        ":file_metadata",
+        ":output_checker",
+        ":output_metadata_store",
+        ":package_roots",
+        "//src/main/java/com/google/devtools/build/lib/actions/cache",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
+        "//src/main/java/com/google/devtools/build/lib/events",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:tree_artifact_value",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/main/protobuf:action_cache_java_proto",
+        "//third_party/java/auto:auto_value",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "action_lookup_value",
+    srcs = [
+        "ActionLookupValue.java",
+        "ActionTemplate.java",
+        "ActionWithDiscoveredInputsState.java",
+        "BasicActionLookupValue.java",
+    ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
+    deps = [
+        ":action_exceptions",
+        ":action_input_prefetcher",
+        ":action_lookup_key",
+        ":artifacts",
+        "//src/main/java/com/google/devtools/build/lib/analysis/platform",
+        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
+        "//src/main/java/com/google/devtools/build/lib/events",
+        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//src/main/java/net/starlark/java/eval",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
 # Action graph and cache.
 java_library(
     name = "actions",
     srcs = [
         "AbstractAction.java",
-        "AbstractCommandLine.java",
-        "ActionCacheChecker.java",
-        "ActionCacheUtils.java",
-        "ActionChangePrunedEvent.java",
-        "ActionCompletionEvent.java",
-        "ActionConcurrencyMeter.java",
-        "ActionConflictException.java",
-        "ActionContextMarker.java",
-        "ActionExecutedEvent.java",
-        "ActionGraph.java",
-        "ActionGraphVisitor.java",
-        "ActionInputMap.java",
         "ActionKeyComputer.java",
-        "ActionLogBufferPathGenerator.java",
-        "ActionLookupValue.java",
-        "ActionProgressEvent.java",
-        "ActionRegistry.java",
-        "ActionResultReceivedEvent.java",
-        "ActionScanningCompletedEvent.java",
-        "ActionStartedEvent.java",
-        "ActionTemplate.java",
-        "ActionUploadFinishedEvent.java",
-        "ActionUploadStartedEvent.java",
-        "ActionWithDiscoveredInputsState.java",
         "Actions.java",
-        "AlreadyReportedActionExecutionException.java",
-        "BaseSpawn.java",
-        "BasicActionLookupValue.java",
-        "BipartiteVisitor.java",
-        "BuildFailedException.java",
-        "CachedActionEvent.java",
-        "CachingActionEvent.java",
-        "ChangedFilesMessage.java",
-        "CommandAction.java",
-        "CommandLine.java",
-        "CommandLines.java",
-        "CompletionContext.java",
-        "DigestOfDirectoryException.java",
-        "DiscoveredInputsEvent.java",
-        "DynamicStrategyRegistry.java",
-        "EnvironmentalExecException.java",
-        "EventReportingArtifacts.java",
         "FailAction.java",
-        "InjectedActionExecutionEvent.java",
-        "InputFileErrorException.java",
         "MapBasedActionGraph.java",
-        "MissingInputFileException.java",
-        "MutableActionGraph.java",
-        "NotifyOnActionCacheHit.java",
-        "ProxyMetadataFactory.java",
-        "ResourceEstimator.java",
         "RichDataProducingAction.java",
         "RunfilesTreeAction.java",
-        "RunningActionEvent.java",
-        "SandboxedSpawnStrategy.java",
-        "ScanningActionEvent.java",
-        "SchedulingActionEvent.java",
-        "SimpleSpawn.java",
-        "SingleStringArgFormatter.java",
-        "SpawnActionExecutionException.java",
-        "SpawnExecutedEvent.java",
-        "SpawnStrategy.java",
-        "Spawns.java",
-        "StoppedScanningActionEvent.java",
-        "TestExecException.java",
-        "TopLevelOutputException.java",
-        "UploadingActionEvent.java",
-        "cache/ActionCache.java",
-        "cache/CompactPersistentActionCache.java",
-        "cache/PersistentStringIndexer.java",
-        "cache/PostableActionCacheStats.java",
+    ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
     ],
     exports = [
+        ":action_cache_checker",
+        ":action_concurrency_meter",
+        ":action_context_marker",
         ":action_environment",
+        ":action_events",
+        ":action_exceptions",
+        ":action_graph",
+        ":action_input_map",
         ":action_input_prefetcher",
         ":action_key_context",
-        ":build_configuration_event",
+        ":action_log_buffer_path_generator",
+        ":action_lookup_value",
+        ":changed_files_message",
+        ":commandline",
         ":commandline_limits",
+        ":completion_context",
         ":exec_exception",
-        ":has_digest",
-        ":output_checker",
-        ":total_and_configured_target_only_metric",
+        ":resource_estimator",
+        ":spawns",
+        ":tool_provider",
     ],
     deps = [
+        ":action_cache_checker",
         ":action_environment",
-        ":action_input",
+        ":action_exceptions",
+        ":action_graph",
         ":action_input_prefetcher",
         ":action_lookup_data",
         ":action_lookup_key",
-        ":artifact_owner",
+        ":action_lookup_value",
         ":artifacts",
-        ":commandline_item",
-        ":commandline_limits",
-        ":exec_exception",
-        ":execution_requirements",
         ":file_metadata",
-        ":fileset_output_symlink",
         ":fileset_output_tree",
         ":localhost_capacity",
-        ":output_checker",
-        ":package_roots",
-        ":param_file_action_input",
-        ":param_file_info",
-        ":parameter_file",
         ":runfiles_metadata",
         ":runfiles_tree",
-        "//src/main/java/com/google/devtools/build/lib/analysis/config:core_options",
         "//src/main/java/com/google/devtools/build/lib/analysis/platform",
-        "//src/main/java/com/google/devtools/build/lib/buildeventstream",
-        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
-        "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/collect/compacthashmap",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
-        "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
-        "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/packages",
-        "//src/main/java/com/google/devtools/build/lib/remote:store",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:detailed_exceptions",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:sane_analysis_exception",
         "//src/main/java/com/google/devtools/build/lib/skyframe:tree_artifact_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:visible-for-serialization",
         "//src/main/java/com/google/devtools/build/lib/starlarkbuildapi",
-        "//src/main/java/com/google/devtools/build/lib/unsafe:string",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
-        "//src/main/java/com/google/devtools/build/lib/util:exit_code",
-        "//src/main/java/com/google/devtools/build/lib/util:os",
-        "//src/main/java/com/google/devtools/build/lib/util:var_int",
-        "//src/main/java/com/google/devtools/build/lib/util/io",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe",
-        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//src/main/java/net/starlark/java/eval",
-        "//src/main/java/net/starlark/java/syntax",
-        "//src/main/protobuf:action_cache_java_proto",
         "//src/main/protobuf:extra_actions_base_java_proto",
         "//src/main/protobuf:failure_details_java_proto",
-        "//third_party:auto_value",
-        "//third_party:flogger",
-        "//third_party:guava",
-        "//third_party:jsr305",
-        "@com_google_protobuf//:protobuf_java",
-        "@remoteapis//:build_bazel_remote_execution_v2_remote_execution_java_proto",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:escape",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -205,8 +454,10 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/util",
-        "//third_party:guava",
-        "//third_party:jsr305",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:eventbus",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -215,8 +466,13 @@ java_library(
     srcs = ["ActionEnvironment.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/concurrent",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:visible-for-serialization",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant",
         "//src/main/java/com/google/devtools/build/lib/util",
-        "//third_party:guava",
+        "//src/main/java/com/google/devtools/build/lib/util:hash_codes",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
     ],
 )
 
@@ -227,9 +483,11 @@ java_library(
         ":action_lookup_key",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/skyframe:sky_functions",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:visible-for-serialization",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
         "//src/main/java/com/google/devtools/build/skyframe:execution_phase_skykey",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
-        "//third_party:guava",
+        "//third_party/java/guava:base",
     ],
 )
 
@@ -241,7 +499,8 @@ java_library(
         ":artifacts",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//third_party:guava",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
     ],
 )
 
@@ -256,7 +515,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/config",
         "//src/main/java/com/google/devtools/build/skyframe:cpu_heavy_skykey",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
-        "//third_party:jsr305",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -267,8 +526,10 @@ java_library(
         ":artifacts",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//third_party:caffeine",
-        "//third_party:guava",
+        "//third_party/java/caffeine",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:concurrent",
     ],
 )
 
@@ -309,7 +570,7 @@ java_library(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant",
-        "//third_party:jsr305",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -339,7 +600,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis/config:core_options",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
-        "//src/main/java/com/google/devtools/build/lib/collect/nestedset:is_artifact_for_nested_set",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/skyframe:sky_functions",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
@@ -350,7 +610,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:filetype",
         "//src/main/java/com/google/devtools/build/lib/util:hash_codes",
-        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:execution_phase_skykey",
@@ -358,11 +617,13 @@ java_library(
         "//src/main/java/net/starlark/java/annot",
         "//src/main/java/net/starlark/java/eval",
         "//src/main/java/net/starlark/java/lib",
-        "//third_party:caffeine",
-        "//third_party:error_prone_annotations",
-        "//third_party:guava",
-        "//third_party:jsr305",
-        "@com_google_protobuf//:protobuf_java",
+        "//third_party/java/caffeine",
+        "//third_party/java/error_prone:annotations",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -372,7 +633,7 @@ java_library(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
-        "//third_party:guava",
+        "//third_party/java/guava:collect",
     ],
 )
 
@@ -382,7 +643,7 @@ java_library(
         "CommandLineExpansionException.java",
         "CommandLineItem.java",
     ],
-    deps = ["//third_party:jsr305"],
+    deps = ["//third_party/java/jsr305_annotations"],
 )
 
 java_library(
@@ -393,12 +654,15 @@ java_library(
 java_library(
     name = "exec_exception",
     srcs = [
+        "EnvironmentalExecException.java",
         "ExecException.java",
+        "TestExecException.java",
         "UserExecException.java",
     ],
     deps = [
         "//src/main/protobuf:failure_details_java_proto",
-        "//third_party:jsr305",
+        "//third_party/java/guava:base",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -410,9 +674,12 @@ java_library(
         ":file_metadata",
         ":fileset_output_symlink",
         "//src/main/java/com/google/devtools/build/lib/skyframe:tree_artifact_value",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:visible-for-serialization",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant",
         "//src/main/java/com/google/devtools/build/lib/util",
-        "//src/main/java/com/google/devtools/build/lib/util:hash_codes",
-        "//third_party:guava",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
     ],
 )
 
@@ -424,7 +691,7 @@ java_library(
         ":file_metadata",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//third_party:guava",
+        "//third_party/java/guava:base",
     ],
 )
 
@@ -440,7 +707,8 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:hash_codes",
-        "//third_party:guava",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
     ],
 )
 
@@ -471,7 +739,6 @@ java_library(
         "FileStatusWithMetadata.java",
         "FileValue.java",
         "RichArtifactData.java",
-        "cache/MetadataDigestUtils.java",
     ],
     deps = [
         ":artifacts",
@@ -484,24 +751,28 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:visible-for-serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant",
+        "//src/main/java/com/google/devtools/build/lib/unsafe:string",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:hash_codes",
-        "//src/main/java/com/google/devtools/build/lib/util:var_int",
         "//src/main/java/com/google/devtools/build/lib/util/io",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
-        "//third_party:error_prone_annotations",
-        "//third_party:guava",
-        "//third_party:jsr305",
-        "@com_google_protobuf//:protobuf_java",
+        "//third_party/java/error_prone:annotations",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:hash",
+        "//third_party/java/guava:io",
+        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
 java_library(
     name = "has_digest",
     srcs = ["HasDigest.java"],
-    deps = ["@com_google_protobuf//:protobuf_java"],
+    deps = ["//third_party/java/protobuf:protobuf_lite"],
 )
 
 java_library(
@@ -509,6 +780,7 @@ java_library(
     srcs = ["ImportantOutputHandler.java"],
     deps = [
         ":action_input",
+        ":action_input_prefetcher",
         ":actions",
         ":artifacts",
         ":param_file_action_input",
@@ -517,13 +789,18 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/protobuf:failure_details_java_proto",
-        "//third_party:guava",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
     ],
 )
 
 java_library(
     name = "localhost_compute_resources",
     srcs = ["LocalHostComputeResources.java"],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
 )
 
 java_library(
@@ -534,17 +811,24 @@ java_library(
         "ResourceSet.java",
         "ResourceSetOrBuilder.java",
     ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
     deps = [
         ":exec_exception",
+        ":execution_requirements",
         ":localhost_compute_resources",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
         "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/worker:worker_key",
         "//src/main/java/com/google/devtools/common/options",
-        "//third_party:flogger",
-        "//third_party:guava",
-        "//third_party:jsr305",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -563,8 +847,8 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/protobuf:failure_details_java_proto",
-        "//third_party:guava",
-        "//third_party:jsr305",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -576,9 +860,10 @@ java_library(
         ":virtual_action_input",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//third_party:error_prone_annotations",
-        "//third_party:guava",
-        "//third_party:jsr305",
+        "//third_party/java/error_prone:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:io",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -588,9 +873,11 @@ java_library(
     deps = [
         ":parameter_file",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
-        "//third_party:error_prone_annotations",
-        "//third_party:guava",
-        "//third_party:jsr305",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
+        "//third_party/java/error_prone:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -602,7 +889,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util:filetype",
         "//src/main/java/com/google/devtools/build/lib/util:shell_escaper",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//third_party:guava",
+        "//third_party/java/guava:collect",
     ],
 )
 
@@ -612,21 +899,30 @@ java_library(
         "MachineLoadProvider.java",
         "ResourceManager.java",
     ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
+    ],
     deps = [
         ":actions",
+        ":exec_exception",
         ":localhost_capacity",
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/profiler:auto_profiler",
+        "//src/main/java/com/google/devtools/build/lib/unix:procmeminfo_parser",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/worker",
         "//src/main/java/com/google/devtools/build/lib/worker:worker_key",
         "//src/main/java/com/google/devtools/build/lib/worker:worker_pool",
         "//src/main/java/com/google/devtools/build/lib/worker:worker_process_status",
         "//src/main/protobuf:failure_details_java_proto",
-        "//third_party:flogger",
-        "//third_party:guava",
-        "//third_party:jsr305",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -640,7 +936,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//third_party:jsr305",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -650,7 +946,7 @@ java_library(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/skyframe:action_execution_value",
-        "//third_party:guava",
+        "//third_party/java/guava:base",
     ],
 )
 
@@ -659,18 +955,13 @@ java_library(
     srcs = ["ThreadStateReceiver.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/profiler",
-        "//third_party:error_prone_annotations",
+        "//third_party/java/error_prone:annotations",
     ],
 )
 
 java_library(
     name = "total_and_configured_target_only_metric",
     srcs = ["TotalAndConfiguredTargetOnlyMetric.java"],
-)
-
-java_library(
-    name = "action_execution_inactivity_event",
-    srcs = ["ActionExecutionInactivityEvent.java"],
 )
 
 java_library(
@@ -683,9 +974,9 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//third_party:error_prone_annotations",
-        "//third_party:guava",
-        "@com_google_protobuf//:protobuf_java",
+        "//third_party/java/error_prone:annotations",
+        "//third_party/java/guava:hash",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -702,6 +993,8 @@ java_library(
         "ActionOwner.java",
         "ActionResult.java",
         "AggregatedSpawnMetrics.java",
+        "AlreadyReportedActionExecutionException.java",
+        "CommandAction.java",
         "CommandLineExpansionException.java",
         "DelegatingPairInputMetadataProvider.java",
         "DiscoveredModulesPruner.java",
@@ -711,11 +1004,15 @@ java_library(
         "LostInputsExecException.java",
         "MissingDepExecException.java",
         "Spawn.java",
+        "SpawnActionExecutionException.java",
         "SpawnInputs.java",
         "SpawnMetrics.java",
         "SpawnResult.java",
         "StaticInputMetadataProvider.java",
-        "cache/OutputMetadataStore.java",
+    ],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+        "//src/main/java/com/google/devtools/build/lib:full_access",
     ],
     deps = [
         ":action_input",
@@ -726,6 +1023,7 @@ java_library(
         ":file_metadata",
         ":fileset_output_tree",
         ":localhost_capacity",
+        ":output_metadata_store",
         ":param_file_action_input",
         ":runfiles_metadata",
         ":runfiles_tree",
@@ -763,9 +1061,51 @@ java_library(
         "//src/main/protobuf:extra_actions_base_java_proto",
         "//src/main/protobuf:failure_details_java_proto",
         "//src/main/protobuf:spawn_java_proto",
-        "//third_party:auto_value",
-        "//third_party:guava",
-        "//third_party:jsr305",
-        "@com_google_protobuf//:protobuf_java",
+        "//third_party/java/auto:auto_value",
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:concurrent",
+        "//third_party/java/guava:primitives",
+        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
+    ],
+)
+
+java_library(
+    name = "metadata_digest_utils",
+    srcs = ["MetadataDigestUtils.java"],
+    deps = [
+        ":file_metadata",
+        "//src/main/java/com/google/devtools/build/lib/util",
+        "//src/main/java/com/google/devtools/build/lib/util:var_int",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+    ],
+)
+
+java_library(
+    name = "output_metadata_store",
+    srcs = ["OutputMetadataStore.java"],
+    deps = [
+        ":artifacts",
+        ":file_metadata",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:tree_artifact_value",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "action_context_marker",
+    srcs = ["ActionContextMarker.java"],
+)
+
+java_library(
+    name = "tool_provider",
+    srcs = ["ToolProvider.java"],
+    deps = [
+        ":artifacts",
+        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
+        "//third_party/java/jsr305_annotations",
     ],
 )

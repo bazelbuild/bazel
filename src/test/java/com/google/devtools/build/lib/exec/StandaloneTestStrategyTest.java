@@ -27,6 +27,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.MoreCollectors;
+import com.google.devtools.build.lib.actions.AbstractAction;
 import com.google.devtools.build.lib.actions.ActionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
@@ -35,12 +36,13 @@ import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.DiscoveredModulesPruner;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.OutputMetadataStore;
+import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.SpawnResult.Status;
 import com.google.devtools.build.lib.actions.SpawnStrategy;
 import com.google.devtools.build.lib.actions.ThreadStateReceiver;
-import com.google.devtools.build.lib.actions.cache.OutputMetadataStore;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.test.TestActionContext;
@@ -277,7 +279,7 @@ public final class StandaloneTestStrategyTest extends BuildViewTestCase {
         """);
     TestRunnerAction testRunnerAction = getTestAction("//standalone:simple_test");
 
-    String tmpDirName = TestStrategy.getTmpDirName(testRunnerAction);
+    String tmpDirName = TestStrategy.getTmpDirName(testRunnerAction, PathMapper.NOOP);
     // Make sure the length of tmpDirName doesn't change unexpectedy: it cannot be too long
     // because Windows and macOS have limitations on file path length.
     // Note: It's OK to update 32 to a smaller number if tmpDirName gets shorter.
@@ -630,6 +632,7 @@ public final class StandaloneTestStrategyTest extends BuildViewTestCase {
 
   @Test
   public void testThatTestLogAndOutputAreReturnedWithSplitXmlGeneration() throws Exception {
+    useConfiguration("--incompatible_separate_test_spawn_mnemonics");
     ExecutionOptions executionOptions = Options.getDefaults(ExecutionOptions.class);
     TestSummaryOptions testSummaryOptions = Options.getDefaults(TestSummaryOptions.class);
     executionOptions.setTestOutput(ExecutionOptions.TestOutputFormat.ERRORS);
@@ -656,31 +659,33 @@ public final class StandaloneTestStrategyTest extends BuildViewTestCase {
     SpawnResult xmlGeneratorSpawnResult = PASSED_TEST_SPAWN;
     List<FileOutErr> called = new ArrayList<>();
     when(spawnStrategy.exec(any(), any()))
-        .thenAnswer(
-            (invocation) -> {
-              Spawn spawn = invocation.getArgument(0);
-              // Test that both spawns have the local tag attached as a execution info
-              assertThat(spawn.getExecutionInfo()).containsKey("local");
-              ActionExecutionContext context = invocation.getArgument(1);
-              FileOutErr outErr = context.getFileOutErr();
-              called.add(outErr);
-              if (spawn.getOutputFiles().size() != 1) {
-                try (OutputStream stream = outErr.getOutputStream()) {
-                  stream.write("This will not appear in the test output: bla\n".getBytes(UTF_8));
-                  stream.write((TestLogHelper.HEADER_DELIMITER + "\n").getBytes(UTF_8));
-                  stream.write("This will appear in the test output: foo\n".getBytes(UTF_8));
-                }
-                throw new SpawnExecException(
-                    "Failure!!",
-                    testSpawnResult,
-                    /* forciblyRunRemotely= */ false,
-                    /* catastrophe= */ false);
-              } else {
-                String testName = "standalone/failing_test";
-                assertThat(spawn.getEnvironment()).containsEntry("TEST_BINARY", testName);
-                return ImmutableList.of(xmlGeneratorSpawnResult);
-              }
-            });
+        .thenAnswer(invocation -> {
+          Spawn spawn = invocation.getArgument(0);
+          // Test that both spawns have the local tag attached as a execution info
+          assertThat(spawn.getExecutionInfo()).containsKey("local");
+          ActionExecutionContext context = invocation.getArgument(1);
+          FileOutErr outErr = context.getFileOutErr();
+          called.add(outErr);
+          if (spawn.getOutputFiles().size() != 1) {
+            assertThat(spawn.getMnemonic()).isEqualTo(TestRunnerAction.MNEMONIC);
+            try (OutputStream stream = outErr.getOutputStream()) {
+              stream.write("This will not appear in the test output: bla\n".getBytes(UTF_8));
+              stream.write((TestLogHelper.HEADER_DELIMITER + "\n").getBytes(UTF_8));
+              stream.write("This will appear in the test output: foo\n".getBytes(UTF_8));
+            }
+            throw new SpawnExecException(
+                "Failure!!",
+                testSpawnResult,
+                /* forciblyRunRemotely= */ false,
+                /* catastrophe= */ false);
+          } else {
+            String testName = "standalone/failing_test";
+            assertThat(spawn.getEnvironment()).containsEntry("TEST_BINARY", testName);
+            assertThat(spawn.getMnemonic())
+                .isEqualTo(TestRunnerAction.TEST_XML_GENERATION_MNEMONIC);
+            return ImmutableList.of(xmlGeneratorSpawnResult);
+          }
+        });
 
     FileOutErr outErr = createTempOutErr(tmpDirRoot);
     ActionExecutionContext actionExecutionContext =
@@ -710,6 +715,74 @@ public final class StandaloneTestStrategyTest extends BuildViewTestCase {
     assertThat(outErr.getErrorPath().exists()).isFalse();
     assertThat(called).hasSize(2);
     assertThat(called).containsNoDuplicates();
+  }
+
+  @Test
+  public void xmlGeneratingSpawnDoesNotInheritTestResourceDeclarations() throws Exception {
+    useConfiguration("--incompatible_separate_test_spawn_mnemonics");
+    assertXmlGeneratingSpawnResources(TestRunnerAction.TEST_XML_GENERATION_MNEMONIC);
+  }
+
+  @Test
+  public void xmlGeneratingSpawnWithLegacyMnemonicDoesNotInheritTestResourceDeclarations()
+      throws Exception {
+    useConfiguration("--noincompatible_separate_test_spawn_mnemonics");
+    assertXmlGeneratingSpawnResources(TestRunnerAction.MNEMONIC);
+  }
+
+  private void assertXmlGeneratingSpawnResources(String expectedMnemonic) throws Exception {
+    ExecutionOptions executionOptions = Options.getDefaults(ExecutionOptions.class);
+    TestSummaryOptions testSummaryOptions = Options.getDefaults(TestSummaryOptions.class);
+    Path tmpDirRoot = TestStrategy.getTmpRoot(rootDirectory, outputBase, executionOptions);
+    TestedStandaloneTestStrategy standaloneTestStrategy =
+        new TestedStandaloneTestStrategy(executionOptions, testSummaryOptions, tmpDirRoot);
+
+    // The test declares a large resource footprint both via tags and via exec_properties; the
+    // test.xml generator must not be charged for either.
+    scratch.file("standalone/simple_test.sh", "this does not get executed, it is mocked out");
+    scratch.file(
+        "standalone/BUILD",
+        """
+        load('//test_defs:foo_test.bzl', 'foo_test')
+        foo_test(
+            name = "simple_test",
+            size = "small",
+            srcs = ["simple_test.sh"],
+            tags = ["resources:cpu:4"],
+            exec_properties = {"resources:memory": "8000"},
+        )
+        """);
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:simple_test");
+
+    List<Spawn> spawns = new ArrayList<>();
+    when(spawnStrategy.exec(any(), any()))
+        .thenAnswer(
+            (invocation) -> {
+              spawns.add(invocation.getArgument(0));
+              return ImmutableList.of(PASSED_TEST_SPAWN);
+            });
+
+    ActionExecutionContext actionExecutionContext =
+        new FakeActionExecutionContext(
+            createTempOutErr(tmpDirRoot), inputMetadataFor(testRunnerAction), spawnStrategy);
+
+    execute(testRunnerAction, actionExecutionContext, standaloneTestStrategy);
+
+    assertThat(spawns).hasSize(2);
+    Spawn testSpawn = spawns.get(0);
+    Spawn xmlGeneratingSpawn = spawns.get(1);
+    assertThat(xmlGeneratingSpawn.getMnemonic()).isEqualTo(expectedMnemonic);
+    assertThat(xmlGeneratingSpawn.getOutputFiles()).containsExactly(testRunnerAction.getTestXml());
+
+    // The test spawn honours the declared resources...
+    assertThat(testSpawn.getLocalResources().getCpuUsage()).isEqualTo(4.0);
+    assertThat(testSpawn.getLocalResources().getMemoryMb()).isEqualTo(8000.0);
+
+    // ...but the injected test.xml generator keeps its own modest, fixed footprint. Both
+    // declarations still reach it as execution info, so strategy selection is unaffected.
+    assertThat(xmlGeneratingSpawn.getLocalResources())
+        .isEqualTo(AbstractAction.DEFAULT_RESOURCE_SET);
+    assertThat(xmlGeneratingSpawn.getExecutionInfo()).containsKey("resources:cpu:4");
   }
 
   @Test
@@ -1223,5 +1296,192 @@ public final class StandaloneTestStrategyTest extends BuildViewTestCase {
 
     verify(spawnStrategy, times(2)).exec(any(), any()); // Only test + XML, no coverage merger.
     assertThat(testRunnerAction.getCoverageData().getPath().exists()).isTrue();
+  }
+
+  @Test
+  public void xmlGeneratingSpawnReceivesPassedStatus() throws Exception {
+    ExecutionOptions executionOptions = Options.getDefaults(ExecutionOptions.class);
+    TestSummaryOptions testSummaryOptions = Options.getDefaults(TestSummaryOptions.class);
+    Path tmpDirRoot = TestStrategy.getTmpRoot(rootDirectory, outputBase, executionOptions);
+    TestedStandaloneTestStrategy standaloneTestStrategy =
+        new TestedStandaloneTestStrategy(executionOptions, testSummaryOptions, tmpDirRoot);
+
+    scratch.file("standalone/pass_xml_status.sh", "mocked");
+    scratch.file(
+        "standalone/BUILD",
+        """
+        load('//test_defs:foo_test.bzl', 'foo_test')
+        foo_test(
+            name = "pass_xml_status",
+            size = "small",
+            srcs = ["pass_xml_status.sh"],
+        )
+        """);
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:pass_xml_status");
+
+    List<Spawn> spawns = new ArrayList<>();
+    when(spawnStrategy.exec(any(), any()))
+        .thenAnswer(invocation -> {
+          spawns.add(invocation.getArgument(0));
+          return ImmutableList.of(PASSED_TEST_SPAWN);
+        });
+
+    ActionExecutionContext context =
+        new FakeActionExecutionContext(
+            createTempOutErr(tmpDirRoot), inputMetadataFor(testRunnerAction), spawnStrategy);
+
+    execute(testRunnerAction, context, standaloneTestStrategy);
+
+    assertThat(spawns).hasSize(2);
+    assertThat(spawns.get(1).getEnvironment()).containsEntry("BAZEL_TEST_STATUS", "PASSED");
+  }
+
+  @Test
+  public void xmlGeneratingSpawnReceivesFailedStatus() throws Exception {
+    ExecutionOptions executionOptions = Options.getDefaults(ExecutionOptions.class);
+    TestSummaryOptions testSummaryOptions = Options.getDefaults(TestSummaryOptions.class);
+    Path tmpDirRoot = TestStrategy.getTmpRoot(rootDirectory, outputBase, executionOptions);
+    TestedStandaloneTestStrategy standaloneTestStrategy =
+        new TestedStandaloneTestStrategy(executionOptions, testSummaryOptions, tmpDirRoot);
+
+    scratch.file("standalone/fail_xml_status.sh", "mocked");
+    scratch.file(
+        "standalone/BUILD",
+        """
+        load('//test_defs:foo_test.bzl', 'foo_test')
+        foo_test(
+            name = "fail_xml_status",
+            size = "small",
+            srcs = ["fail_xml_status.sh"],
+        )
+        """);
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:fail_xml_status");
+
+    List<Spawn> spawns = new ArrayList<>();
+    when(spawnStrategy.exec(any(), any()))
+        .thenAnswer(invocation -> {
+          Spawn spawn = invocation.getArgument(0);
+          spawns.add(spawn);
+          if (spawns.size() == 1) {
+            throw new SpawnExecException("failed", FAILED_TEST_SPAWN, false);
+          }
+          return ImmutableList.of(PASSED_TEST_SPAWN);
+        });
+
+    ActionExecutionContext context =
+        new FakeActionExecutionContext(
+            createTempOutErr(tmpDirRoot), inputMetadataFor(testRunnerAction), spawnStrategy);
+
+    execute(testRunnerAction, context, standaloneTestStrategy);
+
+    assertThat(spawns).hasSize(2);
+    assertThat(spawns.get(1).getEnvironment()).containsEntry("BAZEL_TEST_STATUS", "FAILED");
+  }
+
+  @Test
+  public void xmlGeneratingSpawnReceivesTimeoutStatusAndOverridesTestEnv() throws Exception {
+    useConfiguration("--test_env=BAZEL_TEST_STATUS=PASSED");
+    ExecutionOptions executionOptions = Options.getDefaults(ExecutionOptions.class);
+    TestSummaryOptions testSummaryOptions = Options.getDefaults(TestSummaryOptions.class);
+    Path tmpDirRoot = TestStrategy.getTmpRoot(rootDirectory, outputBase, executionOptions);
+    TestedStandaloneTestStrategy standaloneTestStrategy =
+        new TestedStandaloneTestStrategy(executionOptions, testSummaryOptions, tmpDirRoot);
+
+    scratch.file("standalone/timeout_xml_status.sh", "mocked");
+    scratch.file(
+        "standalone/BUILD",
+        """
+        load('//test_defs:foo_test.bzl', 'foo_test')
+        foo_test(
+            name = "timeout_xml_status",
+            size = "small",
+            srcs = ["timeout_xml_status.sh"],
+        )
+        """);
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:timeout_xml_status");
+
+    SpawnResult timeoutSpawnResult =
+        new SpawnResult.Builder()
+            .setStatus(Status.TIMEOUT)
+            .setExitCode(SpawnResult.POSIX_TIMEOUT_EXIT_CODE)
+            .setFailureDetail(
+                FailureDetail.newBuilder()
+                    .setSpawn(FailureDetails.Spawn.newBuilder().setCode(Code.TIMEOUT))
+                    .build())
+            .setRunnerName("test")
+            .build();
+    List<Spawn> spawns = new ArrayList<>();
+    when(spawnStrategy.exec(any(), any()))
+        .thenAnswer(invocation -> {
+          Spawn spawn = invocation.getArgument(0);
+          spawns.add(spawn);
+          if (spawns.size() == 1) {
+            throw new SpawnExecException("timed out", timeoutSpawnResult, false);
+          }
+          return ImmutableList.of(PASSED_TEST_SPAWN);
+        });
+
+    ActionExecutionContext context =
+        new FakeActionExecutionContext(
+            createTempOutErr(tmpDirRoot), inputMetadataFor(testRunnerAction), spawnStrategy);
+
+    execute(testRunnerAction, context, standaloneTestStrategy);
+
+    assertThat(spawns).hasSize(2);
+    assertThat(spawns.get(1).getEnvironment()).containsEntry("BAZEL_TEST_STATUS", "TIMEOUT");
+  }
+
+  @Test
+  public void xmlGeneratingSpawnReceivesPerAttemptStatusOnFlakyRetry() throws Exception {
+    ExecutionOptions executionOptions = Options.getDefaults(ExecutionOptions.class);
+    TestSummaryOptions testSummaryOptions = Options.getDefaults(TestSummaryOptions.class);
+    Path tmpDirRoot = TestStrategy.getTmpRoot(rootDirectory, outputBase, executionOptions);
+    TestedStandaloneTestStrategy standaloneTestStrategy =
+        new TestedStandaloneTestStrategy(executionOptions, testSummaryOptions, tmpDirRoot);
+
+    scratch.file("standalone/flaky_timeout_xml_status.sh", "mocked");
+    scratch.file(
+        "standalone/BUILD",
+        """
+        load('//test_defs:foo_test.bzl', 'foo_test')
+        foo_test(
+            name = "flaky_timeout_xml_status",
+            size = "small",
+            srcs = ["flaky_timeout_xml_status.sh"],
+            flaky = True,
+        )
+        """);
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:flaky_timeout_xml_status");
+
+    SpawnResult timeoutSpawnResult =
+        new SpawnResult.Builder()
+            .setStatus(Status.TIMEOUT)
+            .setExitCode(SpawnResult.POSIX_TIMEOUT_EXIT_CODE)
+            .setFailureDetail(
+                FailureDetail.newBuilder()
+                    .setSpawn(FailureDetails.Spawn.newBuilder().setCode(Code.TIMEOUT))
+                    .build())
+            .setRunnerName("test")
+            .build();
+    List<Spawn> spawns = new ArrayList<>();
+    when(spawnStrategy.exec(any(), any()))
+        .thenAnswer(invocation -> {
+          Spawn spawn = invocation.getArgument(0);
+          spawns.add(spawn);
+          if (spawns.size() == 1) {
+            throw new SpawnExecException("timed out", timeoutSpawnResult, false);
+          }
+          return ImmutableList.of(PASSED_TEST_SPAWN);
+        });
+
+    ActionExecutionContext context =
+        new FakeActionExecutionContext(
+            createTempOutErr(tmpDirRoot), inputMetadataFor(testRunnerAction), spawnStrategy);
+
+    execute(testRunnerAction, context, standaloneTestStrategy);
+
+    assertThat(spawns).hasSize(4);
+    assertThat(spawns.get(1).getEnvironment()).containsEntry("BAZEL_TEST_STATUS", "TIMEOUT");
+    assertThat(spawns.get(3).getEnvironment()).containsEntry("BAZEL_TEST_STATUS", "PASSED");
   }
 }

@@ -13,20 +13,20 @@
 // limitations under the License.
 package com.google.devtools.build.lib.actions;
 
-import static java.util.Comparator.comparing;
-
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import com.google.devtools.build.lib.actions.Artifact.ConstantMetadataArtifact;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
+import com.google.devtools.build.lib.actions.Artifact.FilesetArtifact;
+import com.google.devtools.build.lib.actions.Artifact.RunfilesArtifact;
 import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifactType;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.util.Pair;
-import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
@@ -37,6 +37,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiFunction;
+import java.util.function.UnaryOperator;
 import javax.annotation.Nullable;
 
 /** A cache of Artifacts, keyed by Path. */
@@ -46,10 +47,11 @@ public class ArtifactFactory implements ArtifactResolver {
   private final Path execRootParent;
   private final Path externalSourceBase;
   private final PathFragment derivedPathPrefix;
-  private boolean siblingRepositoryLayout = false;
 
   /** Cache of source artifacts. */
   private final SourceArtifactCache sourceArtifactCache = new SourceArtifactCache();
+
+  private volatile UnaryOperator<PathFragment> execPathCanonicalizer = UnaryOperator.identity();
 
   /**
    * Map of package names to source root paths so that we can create source artifact paths given
@@ -77,11 +79,7 @@ public class ArtifactFactory implements ArtifactResolver {
      * may perform poorly if there are many artifacts with case-insensitively equivalent paths.
      */
     private final ConcurrentMap<PathFragment, Object /* Entry | CopyOnWriteArrayList<Entry> */>
-        pathToSourceArtifact =
-            new ConcurrentSkipListMap<>(
-                comparing(
-                    pathFragment -> StringEncoding.internalToUnicode(pathFragment.getPathString()),
-                    String.CASE_INSENSITIVE_ORDER));
+        pathToSourceArtifact = new ConcurrentSkipListMap<>(PathFragment::compareToIgnoringCase);
 
     /** Id of current build. Has to be increased every time before analysis starts. */
     private int buildId = -1;
@@ -259,10 +257,6 @@ public class ArtifactFactory implements ArtifactResolver {
     sourceArtifactCache.clear();
   }
 
-  public void setSiblingRepositoryLayout(boolean siblingRepositoryLayout) {
-    this.siblingRepositoryLayout = siblingRepositoryLayout;
-  }
-
   /**
    * Set the set of known packages and their corresponding source artifact roots. Must be called
    * exactly once after construction or clear().
@@ -275,6 +269,18 @@ public class ArtifactFactory implements ArtifactResolver {
 
   public synchronized void noteAnalysisStarting() {
     sourceArtifactCache.newBuild();
+  }
+
+  /**
+   * Sets the function that new artifacts pass their exec paths through, which may return an equal
+   * path fragment that is retained elsewhere anyway, such as by the action cache.
+   */
+  public void setExecPathCanonicalizer(UnaryOperator<PathFragment> execPathCanonicalizer) {
+    this.execPathCanonicalizer = execPathCanonicalizer;
+  }
+
+  private PathFragment execPath(ArtifactRoot root, PathFragment rootRelativePath) {
+    return execPathCanonicalizer.apply(root.getExecPath().getRelative(rootRelativePath));
   }
 
   @Override
@@ -297,7 +303,7 @@ public class ArtifactFactory implements ArtifactResolver {
     Preconditions.checkArgument(
         execPath.isAbsolute() == root.getRoot().isAbsolute(), "%s %s %s", execPath, root, owner);
     Preconditions.checkNotNull(owner, "%s %s", execPath, root);
-    return (SourceArtifact) getArtifact(root, execPath, owner, /* type= */ null);
+    return getArtifact(root, execPath, owner);
   }
 
   private void validatePath(PathFragment rootRelativePath, ArtifactRoot root) {
@@ -331,11 +337,10 @@ public class ArtifactFactory implements ArtifactResolver {
    * computed as {@code root.getRelative(rootRelativePath).relativeTo(root.execRoot)}.
    */
   // TODO(bazel-team): Don't allow root == execRootParent.
-  public Artifact.DerivedArtifact getDerivedArtifact(
+  public DerivedArtifact getDerivedArtifact(
       PathFragment rootRelativePath, ArtifactRoot root, ArtifactOwner owner) {
     validatePath(rootRelativePath, root);
-    return (Artifact.DerivedArtifact)
-        getArtifact(root, root.getExecPath().getRelative(rootRelativePath), owner, null);
+    return DerivedArtifact.create(root, execPath(root, rootRelativePath), (ActionLookupKey) owner);
   }
 
   /**
@@ -346,26 +351,16 @@ public class ArtifactFactory implements ArtifactResolver {
    * <p>The root must be below the execRootParent, and the execPath of the resulting Artifact is
    * computed as {@code root.getRelative(rootRelativePath).relativeTo(root.execRoot)}.
    */
-  public Artifact.DerivedArtifact getFilesetArtifact(
+  public FilesetArtifact getFilesetArtifact(
       PathFragment rootRelativePath, ArtifactRoot root, ArtifactOwner owner) {
     validatePath(rootRelativePath, root);
-    return (Artifact.DerivedArtifact)
-        getArtifact(
-            root,
-            root.getExecPath().getRelative(rootRelativePath),
-            owner,
-            SpecialArtifactType.FILESET);
+    return FilesetArtifact.create(root, execPath(root, rootRelativePath), (ActionLookupKey) owner);
   }
 
-  public Artifact.DerivedArtifact getRunfilesArtifact(
+  public RunfilesArtifact getRunfilesArtifact(
       PathFragment rootRelativePath, ArtifactRoot root, ArtifactOwner owner) {
     validatePath(rootRelativePath, root);
-    return (Artifact.DerivedArtifact)
-        getArtifact(
-            root,
-            root.getExecPath().getRelative(rootRelativePath),
-            owner,
-            SpecialArtifactType.RUNFILES);
+    return RunfilesArtifact.create(root, execPath(root, rootRelativePath), (ActionLookupKey) owner);
   }
 
   /**
@@ -375,15 +370,10 @@ public class ArtifactFactory implements ArtifactResolver {
    * <p>The root must be below the execRootParent, and the execPath of the resulting Artifact is
    * computed as {@code root.getRelative(rootRelativePath).relativeTo(root.execRoot)}.
    */
-  public Artifact.SpecialArtifact getTreeArtifact(
+  public TreeArtifact getTreeArtifact(
       PathFragment rootRelativePath, ArtifactRoot root, ArtifactOwner owner) {
     validatePath(rootRelativePath, root);
-    return (Artifact.SpecialArtifact)
-        getArtifact(
-            root,
-            root.getExecPath().getRelative(rootRelativePath),
-            owner,
-            SpecialArtifactType.TREE);
+    return TreeArtifact.create(root, execPath(root, rootRelativePath), (ActionLookupKey) owner);
   }
 
   /**
@@ -393,52 +383,40 @@ public class ArtifactFactory implements ArtifactResolver {
    * <p>The root must be below the execRootParent, and the execPath of the resulting Artifact is
    * computed as {@code root.getRelative(rootRelativePath).relativeTo(root.execRoot)}.
    */
-  public Artifact.SpecialArtifact getSymlinkArtifact(
+  public UnresolvedSymlinkArtifact getSymlinkArtifact(
       PathFragment rootRelativePath, ArtifactRoot root, ArtifactOwner owner) {
     validatePath(rootRelativePath, root);
-    return (Artifact.SpecialArtifact)
-        getArtifact(
-            root,
-            root.getExecPath().getRelative(rootRelativePath),
-            owner,
-            SpecialArtifactType.UNRESOLVED_SYMLINK);
+    return UnresolvedSymlinkArtifact.create(
+        root, execPath(root, rootRelativePath), (ActionLookupKey) owner);
   }
 
-  public Artifact.DerivedArtifact getConstantMetadataArtifact(
+  public ConstantMetadataArtifact getConstantMetadataArtifact(
       PathFragment rootRelativePath, ArtifactRoot root, ArtifactOwner owner) {
     validatePath(rootRelativePath, root);
-    return (Artifact.DerivedArtifact)
-        getArtifact(
-            root,
-            root.getExecPath().getRelative(rootRelativePath),
-            owner,
-            SpecialArtifactType.CONSTANT_METADATA);
+    return ConstantMetadataArtifact.create(
+        root, execPath(root, rootRelativePath), (ActionLookupKey) owner);
   }
 
   /**
    * Returns the Artifact for the specified path, creating one if not found and setting the <code>
    * root</code> and <code>execPath</code> to the specified values.
    */
-  private Artifact getArtifact(
-      ArtifactRoot root,
-      PathFragment execPath,
-      ArtifactOwner owner,
-      @Nullable SpecialArtifactType type) {
+  private SourceArtifact getArtifact(
+      ArtifactRoot root, PathFragment execPath, ArtifactOwner owner) {
     Preconditions.checkNotNull(root);
     Preconditions.checkNotNull(execPath);
-
-    if (!root.isSourceRoot()) {
-      return createArtifact(root, execPath, owner, type);
-    }
+    Preconditions.checkArgument(root.isSourceRoot(), "%s %s %s", execPath, root, owner);
 
     // Double-checked locking to avoid locking cost when possible.
     SourceArtifact firstArtifact = sourceArtifactCache.getArtifact(execPath);
     if (firstArtifact != null && !firstArtifact.differentOwnerOrRoot(owner, root)) {
       return firstArtifact;
     }
+    // The cache retains its key, so it has to be canonical as well.
+    PathFragment canonicalExecPath = execPathCanonicalizer.apply(execPath);
     SourceArtifactCache.Entry newEntry =
         sourceArtifactCache.computeEntry(
-            execPath,
+            canonicalExecPath,
             (k, entry) -> {
               if (entry == null
                   || entry.artifact() == null
@@ -447,7 +425,7 @@ public class ArtifactFactory implements ArtifactResolver {
                 // Artifacts with the same exec path but a different Owner, but we also need to
                 // reuse Artifacts from previous builds.
                 return new SourceArtifactCache.Entry(
-                    (SourceArtifact) createArtifact(root, execPath, owner, type),
+                    new SourceArtifact(root, canonicalExecPath, owner),
                     sourceArtifactCache.buildId);
               }
               return entry;
@@ -455,34 +433,9 @@ public class ArtifactFactory implements ArtifactResolver {
     return newEntry.artifact();
   }
 
-  private static Artifact createArtifact(
-      ArtifactRoot root,
-      PathFragment execPath,
-      ArtifactOwner owner,
-      @Nullable SpecialArtifactType type) {
-    Preconditions.checkNotNull(owner);
-    if (type == null) {
-      return root.isSourceRoot()
-          ? new Artifact.SourceArtifact(root, execPath, owner)
-          : DerivedArtifact.create(root, execPath, (ActionLookupKey) owner);
-    } else {
-      return SpecialArtifact.create(root, execPath, (ActionLookupKey) owner, type);
-    }
-  }
-
-  private boolean isDefinitelyNotSourceExecPath(PathFragment execPath) {
+  private static boolean isDefinitelyNotSourceExecPath(PathFragment execPath) {
     // Source exec paths cannot escape the source root.
-    if (siblingRepositoryLayout) {
-      // The exec path may start with .. if using --experimental_sibling_repository_layout, so test
-      // the subfragment from index 1 onwards.
-      if (execPath.subFragment(1).containsUplevelReferences()) {
-        return true;
-      }
-    } else if (execPath.containsUplevelReferences()) {
-      return true;
-    }
-
-    return false;
+    return execPath.containsUplevelReferences();
   }
 
   /**
@@ -547,8 +500,7 @@ public class ArtifactFactory implements ArtifactResolver {
       return null;
     }
 
-    Pair<RepositoryName, PathFragment> repo =
-        RepositoryName.fromPathFragment(dir, siblingRepositoryLayout);
+    Pair<RepositoryName, PathFragment> repo = RepositoryName.fromPathFragment(dir);
     if (repo != null) {
       repositoryName = repo.getFirst();
       dir = repo.getSecond();
@@ -661,8 +613,7 @@ public class ArtifactFactory implements ArtifactResolver {
     Preconditions.checkState(
         !execPath.startsWith(derivedPathPrefix), "%s is derived: %s", execPath, derivedPathPrefix);
 
-    Pair<RepositoryName, PathFragment> repo =
-        RepositoryName.fromPathFragment(execPath, siblingRepositoryLayout);
+    Pair<RepositoryName, PathFragment> repo = RepositoryName.fromPathFragment(execPath);
     RepositoryName repositoryName = RepositoryName.MAIN;
     PathFragment repositoryRelativePath = execPath;
     if (repo != null) {

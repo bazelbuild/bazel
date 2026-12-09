@@ -62,15 +62,16 @@ import com.google.devtools.build.lib.actions.extra.ExtraActionInfo;
 import com.google.devtools.build.lib.analysis.actions.PathMappers;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.CoreOptions.OutputPathsMode;
+import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.starlark.Args;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetOwnerScope;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadCompatible;
 import com.google.devtools.build.lib.exec.SpawnStrategyResolver;
-import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
@@ -143,6 +144,7 @@ public class CppCompileAction extends AbstractAction
   private final NestedSet<Artifact> additionalPrunableHeaders;
 
   @Nullable private final Artifact grepIncludes;
+  @Nullable private final PlatformInfo grepIncludesExecutionPlatform;
   private final boolean shareable;
   private final boolean shouldScanIncludes;
   private final boolean usePic;
@@ -195,15 +197,16 @@ public class CppCompileAction extends AbstractAction
    * building users of this module. Such users can get to this data through this action's {@link
    * com.google.devtools.build.lib.skyframe.ActionExecutionValue}
    *
-   * <p>This field is populated either based on the discovered headers in {@link #discoverInputs} or
-   * extracted from the action inputs when restoring it from the action cache.
+   * <p>This field is populated either based on the discovered headers in {@link #discoverInputs},
+   * extracted from the action inputs when restoring it from the action cache, or set to all
+   * transitive modules as an upper bound when include scanning is disabled.
    */
   private NestedSet<Artifact> discoveredModules = null;
 
   /**
    * Used modules that are not transitively used through other topLevelModules. This field can be
-   * written and read concurrently, please use {@link #getTopLevelModules} and {@link
-   * #setTopLevelModules} for accessing it.
+   * written and read concurrently, please use {@link #getTopLevelModules}, {@link
+   * #setTopLevelModules}, and {@link #setTopLevelModulesIfNull} for accessing it.
    *
    * <p>We choose synchronized methods over {@code AtomicReference} to avoid the memory overhead.
    */
@@ -268,6 +271,7 @@ public class CppCompileAction extends AbstractAction
       boolean needsIncludeValidation,
       ImmutableList<PathFragment> builtInIncludeDirectories,
       @Nullable Artifact grepIncludes,
+      @Nullable PlatformInfo grepIncludesExecutionPlatform,
       ImmutableList<Artifact> additionalOutputs,
       NestedSet<Artifact> moduleFiles,
       Artifact modmapInputFile) {
@@ -307,6 +311,7 @@ public class CppCompileAction extends AbstractAction
     this.usedModules = null;
     this.topLevelModules = null;
     this.grepIncludes = grepIncludes;
+    this.grepIncludesExecutionPlatform = grepIncludesExecutionPlatform;
     this.dotdFile = isGenerateDotdFile(sourceFile) ? dotdFile : null;
 
     NestedSetBuilder<Artifact> allowedDerivedInputsBuilder =
@@ -328,6 +333,7 @@ public class CppCompileAction extends AbstractAction
     this.allowedDerivedInputs = allowedDerivedInputsBuilder.build();
     this.moduleFiles = moduleFiles;
     this.modmapInputFile = modmapInputFile;
+    initializeModulesUpperBoundsIfNotScanningIncludes();
   }
 
   /** Constructor for serialization. */
@@ -345,6 +351,7 @@ public class CppCompileAction extends AbstractAction
       NestedSet<Artifact> allowedDerivedInputs,
       NestedSet<Artifact> additionalPrunableHeaders,
       @Nullable Artifact grepIncludes,
+      @Nullable PlatformInfo grepIncludesExecutionPlatform,
       boolean shareable,
       boolean shouldScanIncludes,
       boolean usePic,
@@ -371,6 +378,7 @@ public class CppCompileAction extends AbstractAction
     this.allowedDerivedInputs = allowedDerivedInputs;
     this.additionalPrunableHeaders = additionalPrunableHeaders;
     this.grepIncludes = grepIncludes;
+    this.grepIncludesExecutionPlatform = grepIncludesExecutionPlatform;
     this.shareable = shareable;
     this.shouldScanIncludes = shouldScanIncludes;
     this.usePic = usePic;
@@ -387,6 +395,31 @@ public class CppCompileAction extends AbstractAction
     this.builtInIncludeDirectories = builtInIncludeDirectories;
     this.moduleFiles = moduleFiles;
     this.modmapInputFile = modmapInputFile;
+    initializeModulesUpperBoundsIfNotScanningIncludes();
+  }
+
+  /**
+   * Without include scanning, the exact set of modules used by this compilation is unknown, so use
+   * a suitable upper bound: any directly usable module may be used as a top-level module and any
+   * transitive module may be needed as an input.
+   *
+   * <p>With include scanning, these values are computed in {@link #discoverInputs} instead.
+   */
+  private void initializeModulesUpperBoundsIfNotScanningIncludes() {
+    if (shouldScanIncludes || !useHeaderModules) {
+      return;
+    }
+    boolean separate =
+        getPrimaryOutput().equals(ccCompilationContext.getSeparateHeaderModule(usePic));
+    NestedSet<Artifact> topLevelModules = ccCompilationContext.getDirectModules(usePic, separate);
+    this.topLevelModules = topLevelModules;
+    if (getPrimaryOutput().isFileType(CppFileTypes.CPP_MODULE)
+        && !isCpp20ModuleCompilationAction(actionName)) {
+      this.discoveredModules =
+          NestedSetBuilder.fromNestedSet(ccCompilationContext.getTransitiveModules(usePic))
+              .addTransitive(topLevelModules)
+              .build();
+    }
   }
 
   private static ImmutableSet<Artifact> collectOutputs(
@@ -453,7 +486,7 @@ public class CppCompileAction extends AbstractAction
 
   @Override
   public ActionEnvironment getEnvironment() {
-    return configuration.getActionEnvironment();
+    return configuration.getActionEnvironment(getOwner().getExecutionPlatform());
   }
 
   @Override
@@ -533,8 +566,19 @@ public class CppCompileAction extends AbstractAction
         .build();
   }
 
+  @VisibleForTesting
+  public NestedSet<Artifact> getAdditionalPrunableHeadersForTesting() {
+    return additionalPrunableHeaders;
+  }
+
   private synchronized void setTopLevelModules(NestedSet<Artifact> value) {
     this.topLevelModules = value;
+  }
+
+  private synchronized void setTopLevelModulesIfNull(NestedSet<Artifact> value) {
+    if (this.topLevelModules == null) {
+      this.topLevelModules = value;
+    }
   }
 
   private synchronized NestedSet<Artifact> getTopLevelModules() {
@@ -614,7 +658,12 @@ public class CppCompileAction extends AbstractAction
 
     NestedSet<Artifact> topLevelModules = topLevelModulesBuilder.build();
     discoveredModulesBuilder.addTransitive(topLevelModules);
-    return new CppDiscoveredModules(discoveredModulesBuilder.buildInterruptibly(), topLevelModules);
+    NestedSet<Artifact> transitivelyUsed;
+    // TODO: b/542300922 - Remove once --experimental_skycache_analysis_only is the only mode.
+    try (var _ = NestedSetOwnerScope.enterWithoutIdentity()) {
+      transitivelyUsed = discoveredModulesBuilder.buildInterruptibly();
+    }
+    return new CppDiscoveredModules(transitivelyUsed, topLevelModules);
   }
 
   // TODO(b/213594908): Remove this method from Action interface once CppCompileAction is immutable.
@@ -651,11 +700,6 @@ public class CppCompileAction extends AbstractAction
       }
       commandLineKey = computeCommandLineKey(options);
       ImmutableList<PathFragment> systemIncludeDirs = getSystemIncludeDirs(options);
-      boolean siblingLayout =
-          actionExecutionContext
-              .getOptions()
-              .getOptions(BuildLanguageOptions.class)
-              .getExperimentalSiblingRepositoryLayout();
       if (!shouldScanIncludes) {
         usedCpp20Modules = computeUsedCpp20Modules(actionExecutionContext);
         // When not actually doing include scanning, add all prunable headers to additionalInputs.
@@ -668,7 +712,7 @@ public class CppCompileAction extends AbstractAction
                 .addAll(usedCpp20Modules)
                 .build();
         if (needsIncludeValidation) {
-          verifyActionIncludePaths(systemIncludeDirs, siblingLayout);
+          verifyActionIncludePaths(systemIncludeDirs);
         }
         return additionalInputs;
       }
@@ -683,13 +727,18 @@ public class CppCompileAction extends AbstractAction
       // In theory, we could verify include paths even earlier, but we want to avoid the restart
       // above necessitating a double-execution.
       if (needsIncludeValidation) {
-        verifyActionIncludePaths(systemIncludeDirs, siblingLayout);
+        verifyActionIncludePaths(systemIncludeDirs);
       }
       IncludeScanningHeaderData includeScanningHeaderData =
           includeScanningHeaderDataBuilder
               .setSystemIncludeDirs(systemIncludeDirs)
               .setCmdlineIncludes(getCmdlineIncludes(options))
               .setIsValidUndeclaredHeader(getValidUndeclaredHeaderPredicate())
+              // Register generated prunable/toolchain headers as declared so the include scanner
+              // can resolve them; it never stats output-directory paths. Keep in sync with the
+              // matching call in the rediscovery path below. See
+              // IncludeScanningHeaderData.Builder#addDeclaredHeaders.
+              .addDeclaredHeaders(additionalPrunableHeaders)
               .build();
       additionalInputs = findUsedHeaders(actionExecutionContext, includeScanningHeaderData);
       if (additionalInputs == null) {
@@ -765,9 +814,14 @@ public class CppCompileAction extends AbstractAction
     return grepIncludes;
   }
 
+  @Nullable
+  public PlatformInfo getGrepIncludesExecutionPlatform() {
+    return grepIncludesExecutionPlatform;
+  }
+
   /**
-   * Set by {@link #discoverInputs}. Returns a subset of {@link #getAdditionalInputs} or an empty
-   * {@link NestedSet}, if this is not a compile action producing a C++ module.
+   * Set by {@link #discoverInputs} or, when include scanning is disabled, in the constructor.
+   * Returns an empty {@link NestedSet}, if this is not a compile action producing a C++ module.
    */
   @Override
   public NestedSet<Artifact> getDiscoveredModules() {
@@ -1013,7 +1067,9 @@ public class CppCompileAction extends AbstractAction
     ParamFileInfo paramFileInfo = null;
     if (cppConfiguration().useArgsParamsFile()) {
       paramFileInfo =
-          ParamFileInfo.builder(ParameterFileType.GCC_QUOTED).setUseAlways(true).build();
+          ParamFileInfo.builder(getParameterFileType(featureConfiguration))
+              .setUseAlways(true)
+              .build();
     }
     CommandLineAndParamFileInfo commandLineAndParamFileInfo =
         new CommandLineAndParamFileInfo(commandLine, paramFileInfo);
@@ -1021,6 +1077,12 @@ public class CppCompileAction extends AbstractAction
     Args args = Args.forRegisteredAction(commandLineAndParamFileInfo, directoryInputs);
 
     return StarlarkList.immutableCopyOf(ImmutableList.of(args));
+  }
+
+  static ParameterFileType getParameterFileType(FeatureConfiguration featureConfiguration) {
+    return featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES)
+        ? ParameterFileType.WINDOWS
+        : ParameterFileType.GCC_QUOTED;
   }
 
   @Override
@@ -1152,8 +1214,7 @@ public class CppCompileAction extends AbstractAction
   }
 
   @VisibleForTesting
-  void verifyActionIncludePaths(
-      List<PathFragment> systemIncludeDirs, boolean siblingRepositoryLayout)
+  void verifyActionIncludePaths(List<PathFragment> systemIncludeDirs)
       throws ActionExecutionException {
     ImmutableSet<PathFragment> ignoredDirs = ImmutableSet.copyOf(getValidationIgnoredDirs());
     // We currently do not check the output of:
@@ -1171,15 +1232,9 @@ public class CppCompileAction extends AbstractAction
         continue;
       }
 
-      // Two conditions:
-      // 1. Paths cannot be absolute (e.g. multiple uplevels to /etc/passwd)
-      // 2. For relative paths, one starting ../ is okay for getting to a sibling repository.
-      PathFragment prefix =
-          siblingRepositoryLayout
-              ? LabelConstants.EXPERIMENTAL_EXTERNAL_PATH_PREFIX
-              : LabelConstants.EXTERNAL_PATH_PREFIX;
-      if (includePath.startsWith(prefix)) {
-        includePath = includePath.relativeTo(prefix);
+      // Paths cannot be absolute (e.g. multiple uplevels to /etc/passwd).
+      if (includePath.startsWith(LabelConstants.EXTERNAL_PATH_PREFIX)) {
+        includePath = includePath.relativeTo(LabelConstants.EXTERNAL_PATH_PREFIX);
       }
       if (includePath.isAbsolute() || includePath.containsUplevelReferences()) {
         String message =
@@ -1236,14 +1291,16 @@ public class CppCompileAction extends AbstractAction
   CcToolchainVariables getOverwrittenVariables() {
     if (useHeaderModules) {
       // TODO(cmita): Avoid keeping state in CppCompileAction.
-      // There are two cases for when this method might be called:
-      // 1. After input discovery, after which toplevelModules is set (in discoverInputs()).
-      // 2. After the action is loaded from the local action cache, leaving topLevelModules null.
-      //
-      // Ideally the same thing would be done in both cases, but as is, we just overestimate modules
-      // in the latter case using the inputs from the action cache.
+      // There are three cases for when this method might be called:
+      // 1. After input discovery, after which topLevelModules is set (in discoverInputs()).
+      // 2. Without include scanning, in which case topLevelModules is set to an upper bound in the
+      //    constructor.
+      // 3. After the action is loaded from the local action cache, leaving topLevelModules null in
+      //    the case of include scanning.
+      // Ideally the same thing would be done in all cases, but as is, we just overestimate modules
+      // in the last case using the inputs from the action cache.
       // Note that this breaks the invariant that Actions are immutable after the analysis phase.
-      NestedSet<Artifact> modules = shouldScanIncludes ? getTopLevelModules() : null;
+      NestedSet<Artifact> modules = getTopLevelModules();
       if (modules != null) {
         return calculateModuleVariable(modules);
       } else {
@@ -1275,11 +1332,14 @@ public class CppCompileAction extends AbstractAction
     super.updateInputs(inputs);
     if (getPrimaryOutput().isFileType(CppFileTypes.CPP_MODULE)
         && !isCpp20ModuleCompilationAction(actionName)) {
-      discoveredModules =
-          NestedSetBuilder.wrap(
-              Order.STABLE_ORDER,
-              Iterables.filter(
-                  inputs.toList(), input -> input.isFileType(CppFileTypes.CPP_MODULE)));
+      // TODO: b/542300922 - Remove once --experimental_skycache_analysis_only is the only mode.
+      try (var _ = NestedSetOwnerScope.enterWithoutIdentity()) {
+        discoveredModules =
+            NestedSetBuilder.wrap(
+                Order.STABLE_ORDER,
+                Iterables.filter(
+                    inputs.toList(), input -> input.isFileType(CppFileTypes.CPP_MODULE)));
+      }
     }
   }
 
@@ -1362,6 +1422,7 @@ public class CppCompileAction extends AbstractAction
         compileCommandLine.getEnvironment(PathMapper.NOOP),
         executionInfo,
         getCommandLineKey(),
+        getParameterFileType(featureConfiguration),
         ccCompilationContext.getDeclaredIncludeSrcs(),
         mandatoryInputs,
         mandatorySpawnInputs,
@@ -1380,6 +1441,7 @@ public class CppCompileAction extends AbstractAction
       Map<String, String> environmentVariables,
       Map<String, String> executionInfo,
       byte[] commandLineKey,
+      ParameterFileType parameterFileType,
       NestedSet<Artifact> declaredIncludeSrcs,
       NestedSet<Artifact> mandatoryInputs,
       NestedSet<Artifact> mandatorySpawnInputs,
@@ -1394,6 +1456,7 @@ public class CppCompileAction extends AbstractAction
     fp.addStringMap(environmentVariables);
     fp.addStringMap(executionInfo);
     fp.addBytes(commandLineKey);
+    fp.addString(parameterFileType.toString());
 
     actionKeyContext.addNestedSetToFingerprint(fp, declaredIncludeSrcs);
     fp.addInt(0); // mark the boundary between input types
@@ -1519,11 +1582,6 @@ public class CppCompileAction extends AbstractAction
     CppIncludeExtractionContext scanningContext =
         actionExecutionContext.getContext(CppIncludeExtractionContext.class);
     Path execRoot = actionExecutionContext.getExecRoot();
-    boolean siblingRepositoryLayout =
-        actionExecutionContext
-            .getOptions()
-            .getOptions(BuildLanguageOptions.class)
-            .getExperimentalSiblingRepositoryLayout();
 
     if (shouldParseShowIncludes()) {
       NestedSet<Artifact> discoveredInputs =
@@ -1532,7 +1590,6 @@ public class CppCompileAction extends AbstractAction
               scanningContext.getArtifactResolver(),
               showIncludesFilterForStdout,
               showIncludesFilterForStderr,
-              siblingRepositoryLayout,
               pathMapper);
       updateActionInputs(discoveredInputs);
       validateInclusions(actionExecutionContext, discoveredInputs);
@@ -1551,7 +1608,6 @@ public class CppCompileAction extends AbstractAction
             execRoot,
             scanningContext.getArtifactResolver(),
             dotDContents,
-            siblingRepositoryLayout,
             pathMapper);
     dotDContents = null; // Garbage collect in-memory .d contents.
 
@@ -1590,9 +1646,13 @@ public class CppCompileAction extends AbstractAction
       throw new ActionExecutionException(message, this, /* catastrophe= */ false, code);
     }
     List<String> args = null; // null means use a param file.
-    if (!featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE)) {
+    // On-demand param files take precedence so that toolchains can also enable
+    // COMPILER_PARAM_FILE for Bazel versions that don't support them.
+    boolean paramFileOnDemand =
+        featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE_ON_DEMAND);
+    if (paramFileOnDemand || !featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE)) {
       args = compileCommandLine.getArgumentsWithCompilerOptions(pathMapper, compilerOptions);
-      if (featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE_ON_DEMAND)) {
+      if (paramFileOnDemand) {
         int totalLength = 0;
         for (String arg : args) {
           totalLength += (arg.length() + 1);
@@ -1611,14 +1671,13 @@ public class CppCompileAction extends AbstractAction
               .getExecPath()
               .getParentDirectory()
               .getChild(outputFile.getFilename() + ".params");
-      String paramFileArg = "@" + paramFilePath.getSafePathString();
+      String paramFileArg = "@" + pathMapper.map(paramFilePath).getSafePathString();
       paramFileActionInput =
           new ParamFileActionInput(
               paramFilePath,
               paramFileArg,
               compilerOptions,
-              // TODO(b/132888308): Support MSVC, which has its own method of escaping strings.
-              ParameterFileType.GCC_QUOTED);
+              getParameterFileType(featureConfiguration));
       args =
           compileCommandLine.getArgumentsWithParameterFile(pathMapper, paramFileArg, paramFilePath);
     }
@@ -1787,12 +1846,9 @@ public class CppCompileAction extends AbstractAction
           /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
           getOutputs(),
           mandatoryOutputs,
-          () ->
+          (os, inputsSize) ->
               estimateResourceConsumptionLocal(
-                  enabledCppCompileResourcesEstimation(),
-                  getMnemonic(),
-                  OS.getCurrent(),
-                  inputs.flatten().size()),
+                  enabledCppCompileResourcesEstimation(), getMnemonic(), os, inputsSize),
           pathMapper);
     } catch (CommandLineExpansionException e) {
       String message =
@@ -1809,7 +1865,6 @@ public class CppCompileAction extends AbstractAction
       ArtifactResolver artifactResolver,
       ShowIncludesFilter showIncludesFilterForStdout,
       ShowIncludesFilter showIncludesFilterForStderr,
-      boolean siblingRepositoryLayout,
       PathMapper pathMapper)
       throws ActionExecutionException {
     Collection<Path> stdoutDeps = showIncludesFilterForStdout.getDependencies(execRoot);
@@ -1842,7 +1897,6 @@ public class CppCompileAction extends AbstractAction
         getAllowedDerivedInputs(),
         execRoot,
         artifactResolver,
-        siblingRepositoryLayout,
         pathMapper);
   }
 
@@ -1852,7 +1906,6 @@ public class CppCompileAction extends AbstractAction
       Path execRoot,
       ArtifactResolver artifactResolver,
       byte[] dotDContents,
-      boolean siblingRepositoryLayout,
       PathMapper pathMapper)
       throws ActionExecutionException {
     Preconditions.checkNotNull(getDotdFile(), "Trying to scan .d file which is unset");
@@ -1865,7 +1918,6 @@ public class CppCompileAction extends AbstractAction
         getAllowedDerivedInputs(),
         execRoot,
         artifactResolver,
-        siblingRepositoryLayout,
         pathMapper);
   }
 
@@ -1913,8 +1965,14 @@ public class CppCompileAction extends AbstractAction
       return;
     }
     Path outputPath = actionExecutionContext.getInputPath(gcnoFile);
-    if (outputPath.exists()) {
-      return;
+    try {
+      if (outputPath.exists()) {
+        return;
+      }
+    } catch (IOException e) {
+      String message = "Error checking whether '" + outputPath + "' exists: " + e.getMessage();
+      DetailedExitCode code = createDetailedExitCode(message, Code.COVERAGE_NOTES_CREATION_FAILURE);
+      throw new ActionExecutionException(message, e, this, false, code);
     }
     try {
       FileSystemUtils.createEmptyFile(outputPath);
@@ -1958,6 +2016,12 @@ public class CppCompileAction extends AbstractAction
               includeScanningHeaderData
                   .setSystemIncludeDirs(getSystemIncludeDirs())
                   .setCmdlineIncludes(getCmdlineIncludes(getCompilerOptions()))
+                  .setIsValidUndeclaredHeader(getValidUndeclaredHeaderPredicate())
+                  // Register generated prunable/toolchain headers as declared so the include
+                  // scanner can resolve them; it never stats output-directory paths. Keep in sync
+                  // with the matching call in discoverInputs above. See
+                  // IncludeScanningHeaderData.Builder#addDeclaredHeaders.
+                  .addDeclaredHeaders(additionalPrunableHeaders)
                   .build());
       if (usedHeaders == null) {
         return null;
@@ -1972,8 +2036,9 @@ public class CppCompileAction extends AbstractAction
       if (requiredModules == null) {
         return null;
       }
-      // Update state used when forming the command line.
-      setTopLevelModules(requiredModules.topLevel());
+      // Update the state that shadowing actions use to form their command line (getArguments()),
+      // unless discoverInputs() has already populated topLevelModules for this compile action.
+      setTopLevelModulesIfNull(requiredModules.topLevel());
 
       // Note that we do not update discoveredModules here even though it would allow to avoid
       // waste by sharing work with action execution (see discoverInputs).

@@ -313,7 +313,10 @@ EOF
       --remote_executor=grpc://localhost:${worker_port} \
       //a:test >& $TEST_log \
       || fail "Failed to build //a:test with remote execution"
-  expect_log "[0-9] processes: [0-9] internal, 2 remote\\."
+  # The exact number of actions depends on the toolchain in use (e.g. the Xcode
+  # toolchain from apple_support runs additional actions to set up its module
+  # maps), so only check that no action fell back to local execution.
+  expect_log "[0-9]* processes: [0-9]* internal, [0-9]* remote\\."
   diff bazel-bin/a/test ${TEST_TMPDIR}/test_expected \
       || fail "Remote execution generated different result"
 }
@@ -870,6 +873,85 @@ EOF
   # The current implementation of the remote worker does not terminate actions
   # when they time out, therefore we cannot verify that:
   # expect_not_log "Sleeping 3..."
+}
+
+function test_streamed_test_output() {
+  stop_worker
+  start_worker --live_output_streams
+
+  add_rules_shell "MODULE.bazel"
+  mkdir -p a
+  cat > a/BUILD <<'EOF'
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+sh_test(
+  name = "streaming",
+  srcs = ["streaming.sh"],
+)
+EOF
+  # The test only finishes once its first line has reached Bazel's output,
+  # which requires that line to be streamed while the test runs. The test
+  # runner merges stderr into the test log, so the stderr line is expected too.
+  cat > a/streaming.sh <<'EOF'
+#!/usr/bin/env bash
+echo "line before release"
+echo "stderr before release" >&2
+for i in {1..60}; do
+  if [[ -e "$RELEASE_FILE" ]]; then
+    echo "released"
+    exit 0
+  fi
+  sleep 1
+done
+echo "not released"
+exit 1
+EOF
+  chmod +x a/streaming.sh
+
+  local -r release_file="${TEST_TMPDIR}/release"
+  local -r output="${TEST_TMPDIR}/streamed_output"
+  rm -f "$release_file"
+  bazel test \
+      --spawn_strategy=remote \
+      --remote_executor=grpc://localhost:${worker_port} \
+      --test_output=streamed \
+      --test_env=RELEASE_FILE="$release_file" \
+      //a:streaming >& "$output" &
+  local -r bazel_pid=$!
+
+  local streamed=0
+  for i in {1..60}; do
+    if grep -q "line before release" "$output"; then
+      streamed=1
+      touch "$release_file"
+      break
+    fi
+    sleep 1
+  done
+  local exit_code=0
+  wait "$bazel_pid" || exit_code=$?
+  cp "$output" "$TEST_log"
+  [[ "$streamed" == 1 ]] || fail "Test output was not streamed while the test ran"
+  [[ "$exit_code" == 0 ]] || fail "Expected the test to pass, got exit code $exit_code"
+  # The live output is reconciled with the final output, so nothing is repeated.
+  expect_log_once "line before release"
+  expect_log_once "stderr before release"
+  expect_log_once "released"
+  [[ "$(grep -c "line before release" bazel-testlogs/a/streaming/test.log)" == 1 ]] \
+      || fail "Expected the line exactly once in test.log"
+
+  # A remote cache hit has no live output. The cached log is shown once.
+  bazel clean >& "$TEST_log"
+  bazel test \
+      --spawn_strategy=remote \
+      --remote_executor=grpc://localhost:${worker_port} \
+      --test_output=streamed \
+      --test_env=RELEASE_FILE="$release_file" \
+      //a:streaming >& "$TEST_log" || fail "Expected the test to pass from the cache"
+  expect_log "remote cache hit"
+  expect_log_once "line before release"
+  expect_log_once "released"
+  [[ "$(grep -c "line before release" bazel-testlogs/a/streaming/test.log)" == 1 ]] \
+      || fail "Expected the line exactly once in the cached test.log"
 }
 
 function test_passed_env_user() {
@@ -2060,6 +2142,29 @@ sh_test(
 EOF
 }
 
+function setup_exclusive_if_local_test_case() {
+  local extra_tag="${1:-}"
+  local tags='"exclusive-if-local"'
+  if [[ -n "${extra_tag}" ]]; then
+    tags="${tags}, \"${extra_tag}\""
+  fi
+  add_rules_shell "MODULE.bazel"
+  mkdir -p a
+  cat > a/success.sh <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+  chmod 755 a/success.sh
+  cat > a/BUILD <<EOF
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+sh_test(
+  name = "success_test",
+  srcs = ["success.sh"],
+  tags = [${tags}],
+)
+EOF
+}
+
 function test_exclusive_test_hit_remote_cache() {
   # Test that the exclusive test works with the remote cache.
   setup_exclusive_test_case
@@ -2112,6 +2217,33 @@ function test_exclusive_test_wont_remote_exec() {
 
   # test action + test xml generation
   expect_log "2.*-sandbox"
+}
+
+function test_exclusive_if_local_test_remote_exec() {
+  # Test that an exclusive-if-local test is allowed to run remotely in parallel
+  setup_exclusive_if_local_test_case
+
+  bazel test \
+    --remote_executor=grpc://localhost:${worker_port} \
+    //a:success_test >& $TEST_log || fail "Failed to test //a:success_test"
+
+  # test action + test xml generation should run remotely, not on local
+  expect_log "2 remote\\."
+  expect_not_log "-sandbox"
+}
+
+function test_exclusive_if_local_test_no_remote_exec_runs_locally() {
+  # Test that an exclusive-if-local test that is also tagged no-remote-exec stays
+  # serialized (runs locally) even when remote execution is enabled.
+  setup_exclusive_if_local_test_case "no-remote-exec"
+
+  bazel test \
+    --remote_executor=grpc://localhost:${worker_port} \
+    //a:success_test >& $TEST_log || fail "Failed to test //a:success_test"
+
+  # Because the test can't run remotely, it executes locally like an "exclusive" test
+  expect_log "2.*-sandbox"
+  expect_not_log "2 remote\\."
 }
 
 # TODO(alpha): Add a test that fails remote execution when remote worker
@@ -2244,13 +2376,6 @@ function test_empty_tree_artifact_as_inputs() {
     --remote_executor=grpc://localhost:${worker_port} \
     --experimental_remote_discard_merkle_trees=false \
     //pkg:a &>$TEST_log || fail "expected build to succeed without Merkle tree discarding"
-
-  bazel clean --expunge
-  bazel build \
-    --spawn_strategy=remote \
-    --remote_executor=grpc://localhost:${worker_port} \
-    --experimental_sibling_repository_layout \
-    //pkg:a &>$TEST_log || fail "expected build to succeed with sibling repository layout"
 }
 
 function test_empty_tree_artifact_as_inputs_remote_cache() {
@@ -2315,15 +2440,6 @@ function test_create_tree_artifact_outputs() {
     --remote_executor=grpc://localhost:${worker_port} \
     --experimental_remote_discard_merkle_trees=false \
     //pkg:a &>$TEST_log || fail "expected build to succeed without Merkle tree discarding"
-  [[ -f bazel-bin/pkg/a/non_empty_dir/out ]] || fail "expected tree artifact to contain a file"
-  [[ -d bazel-bin/pkg/a/empty_dir ]] || fail "expected directory to exist"
-
-  bazel clean --expunge
-  bazel build \
-    --spawn_strategy=remote \
-    --remote_executor=grpc://localhost:${worker_port} \
-    --experimental_sibling_repository_layout \
-    //pkg:a &>$TEST_log || fail "expected build to succeed with sibling repository layout"
   [[ -f bazel-bin/pkg/a/non_empty_dir/out ]] || fail "expected tree artifact to contain a file"
   [[ -d bazel-bin/pkg/a/empty_dir ]] || fail "expected directory to exist"
 }
@@ -3062,16 +3178,6 @@ function test_external_cc_test() {
       @other_repo//test >& $TEST_log || fail "Test should pass"
 }
 
-function test_external_cc_test_sibling_repository_layout() {
-  setup_external_cc_test
-
-  bazel test \
-      --test_output=errors \
-      --remote_executor=grpc://localhost:${worker_port} \
-      --experimental_sibling_repository_layout \
-      @other_repo//test >& $TEST_log || fail "Test should pass"
-}
-
 function do_test_unresolved_symlink() {
   local -r strategy=$1
   local -r link_target=$2
@@ -3162,7 +3268,7 @@ function setup_cc_binary_tool_with_dynamic_deps() {
   local repo=$1
 
   cat >> MODULE.bazel <<'EOF'
-bazel_dep(name = "apple_support", version = "2.5.2")
+bazel_dep(name = "apple_support", version = "2.8.4")
 local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
 local_repository(
   name = "other_repo",
@@ -3230,7 +3336,8 @@ int main() {
 EOF
 }
 
-function test_cc_binary_tool_with_dynamic_deps() {
+# TODO: Re-enable once rules_cc includes https://github.com/bazelbuild/rules_cc/pull/1000.
+function DISABLED_test_cc_binary_tool_with_dynamic_deps() {
   setup_cc_binary_tool_with_dynamic_deps .
 
   bazel build \
@@ -3238,28 +3345,11 @@ function test_cc_binary_tool_with_dynamic_deps() {
       //pkg:rule >& $TEST_log || fail "Build should succeed"
 }
 
-function test_cc_binary_tool_with_dynamic_deps_sibling_repository_layout() {
-  setup_cc_binary_tool_with_dynamic_deps .
-
-  bazel build \
-      --experimental_sibling_repository_layout \
-      --remote_executor=grpc://localhost:${worker_port} \
-      //pkg:rule >& $TEST_log || fail "Build should succeed"
-}
-
-function test_external_cc_binary_tool_with_dynamic_deps() {
+# TODO: Re-enable once rules_cc includes https://github.com/bazelbuild/rules_cc/pull/1000.
+function DISABLED_test_external_cc_binary_tool_with_dynamic_deps() {
   setup_cc_binary_tool_with_dynamic_deps other_repo
 
   bazel build \
-      --remote_executor=grpc://localhost:${worker_port} \
-      @other_repo//pkg:rule >& $TEST_log || fail "Build should succeed"
-}
-
-function test_external_cc_binary_tool_with_dynamic_deps_sibling_repository_layout() {
-  setup_cc_binary_tool_with_dynamic_deps other_repo
-
-  bazel build \
-      --experimental_sibling_repository_layout \
       --remote_executor=grpc://localhost:${worker_port} \
       @other_repo//pkg:rule >& $TEST_log || fail "Build should succeed"
 }

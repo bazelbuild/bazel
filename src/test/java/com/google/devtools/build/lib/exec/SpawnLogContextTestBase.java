@@ -13,17 +13,15 @@
 // limitations under the License.
 package com.google.devtools.build.lib.exec;
 
-import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.devtools.build.lib.cmdline.LabelConstants.MAIN_REPO_DIR_NAME;
 import static com.google.devtools.build.lib.exec.SpawnLogContext.millisToProto;
 import static com.google.devtools.build.lib.testutil.TestConstants.PRODUCT_NAME;
-import static com.google.devtools.build.lib.testutil.TestConstants.WORKSPACE_NAME;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Comparator.comparing;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
-import com.google.common.base.Utf8;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -31,8 +29,8 @@ import com.google.common.collect.ImmutableSortedMap;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifactType;
+import com.google.devtools.build.lib.actions.Artifact.FilesetArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
@@ -75,13 +73,15 @@ import com.google.devtools.build.lib.server.FailureDetails.Crash;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testutil.TestConstants;
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.OptionsParsingException;
@@ -120,8 +120,6 @@ public abstract class SpawnLogContextTestBase {
   protected BuildConfigurationValue configuration;
   protected StoredEventHandler storedEventHandler;
 
-  @TestParameter public boolean siblingRepositoryLayout;
-
   @Before
   public void setup() throws InvalidConfigurationException, OptionsParsingException {
     BuildOptions defaultBuildOptions = BuildOptions.of(ImmutableList.of(CoreOptions.class));
@@ -129,14 +127,14 @@ public abstract class SpawnLogContextTestBase {
         BuildConfigurationValue.createForTesting(
             defaultBuildOptions,
             "k8-fastbuild",
-            siblingRepositoryLayout,
             new BlazeDirectories(
                 new ServerDirectories(outputBase, outputBase, outputBase),
                 /* workspace= */ null,
                 TestConstants.PRODUCT_NAME),
             new BuildConfigurationValue.GlobalStateProvider() {
               @Override
-              public ActionEnvironment getActionEnvironment(BuildOptions buildOptions) {
+              public ActionEnvironment getActionEnvironment(
+                  BuildOptions buildOptions, OS executionOs) {
                 return ActionEnvironment.EMPTY;
               }
 
@@ -150,27 +148,22 @@ public abstract class SpawnLogContextTestBase {
               public ImmutableSet<String> getReservedActionMnemonics() {
                 return ImmutableSet.of();
               }
-
-              @Override
-              public String getRunfilesPrefix() {
-                return WORKSPACE_NAME;
-              }
             },
             new FragmentFactory());
-    outputDir = configuration.getBinDirectory(RepositoryName.MAIN);
-    execRoot = configuration.getDirectories().getExecRoot(WORKSPACE_NAME);
+    outputDir = configuration.getBinDirectory();
+    execRoot = configuration.getDirectories().getExecRoot();
     rootDir = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
 
     externalSourceRoot =
         ArtifactRoot.asExternalSourceRoot(
             Root.fromPath(externalRoot.getChild(externalRepo.getName())));
-    externalOutputDir = configuration.getBinDirectory(externalRepo);
+    externalOutputDir = configuration.getBinDirectory();
     storedEventHandler = new StoredEventHandler();
   }
 
   // A fake action filesystem that provides a fast digest, but refuses to compute it from the
   // file contents (which won't be available when building without the bytes).
-  protected static final class FakeActionFileSystem extends DelegateFileSystem {
+  protected static final class FakeActionFileSystem extends PathTransformingDelegateFileSystem {
     FakeActionFileSystem(FileSystem delegateFs) {
       super(delegateFs);
     }
@@ -344,7 +337,7 @@ public abstract class SpawnLogContextTestBase {
   public void testTreeInput(
       @TestParameter InputsMode inputsMode, @TestParameter DirContents dirContents)
       throws Exception {
-    SpecialArtifact treeInput =
+    TreeArtifact treeInput =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputDir, "tree");
 
     treeInput.getPath().createDirectoryAndParents();
@@ -448,7 +441,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/data.txt")
                     .setDigest(getDigest("abc"))
                     .setIsTool(inputsMode.isTool()))
@@ -498,7 +491,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/data.txt")
                     .setDigest(getDigest("abc"))
                     .setIsTool(true))
@@ -550,7 +543,7 @@ public abstract class SpawnLogContextTestBase {
                             .setPath(
                                 PRODUCT_NAME
                                     + "-out/k8-fastbuild/bin/foo.runfiles/"
-                                    + WORKSPACE_NAME
+                                    + MAIN_REPO_DIR_NAME
                                     + "/dir/data.txt")
                             .setDigest(getDigest("abc"))
                             .setIsTool(inputsMode.isTool())
@@ -568,18 +561,14 @@ public abstract class SpawnLogContextTestBase {
         PackageIdentifier.create(externalRepo, PathFragment.create("pkg"));
     Artifact externalSourceArtifact =
         ActionsTestUtil.createArtifact(
-            externalSourceRoot,
-            someRepoPkg.getExecPath(siblingRepositoryLayout).getChild("lib.py").getPathString());
+            externalSourceRoot, someRepoPkg.getExecPath().getChild("lib.py").getPathString());
     writeFile(externalSourceArtifact, "external_source");
     PackageIdentifier someRepoOtherPkg =
         PackageIdentifier.create(externalRepo, PathFragment.create("other/pkg"));
     Artifact externalGenArtifact =
         ActionsTestUtil.createArtifact(
             externalOutputDir,
-            someRepoOtherPkg
-                .getPackagePath(siblingRepositoryLayout)
-                .getChild("gen.py")
-                .getPathString());
+            someRepoOtherPkg.getPackagePath().getChild("gen.py").getPathString());
     writeFile(externalGenArtifact, "external_gen");
 
     PathFragment runfilesRoot = outputDir.getExecPath().getRelative("foo.runfiles");
@@ -619,7 +608,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/sub/__init__.py")
                     .setIsTool(inputsMode.isTool()))
             .addInputs(
@@ -627,7 +616,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/sub/dir/__init__.py")
                     .setIsTool(inputsMode.isTool()))
             .addInputs(
@@ -635,7 +624,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/sub/dir/script.py")
                     .setDigest(getDigest("abc"))
                     .setIsTool(inputsMode.isTool()))
@@ -688,21 +677,14 @@ public abstract class SpawnLogContextTestBase {
         PackageIdentifier.create(externalRepo, PathFragment.create("pkg"));
     Artifact externalSourceArtifact =
         ActionsTestUtil.createArtifact(
-            externalSourceRoot,
-            someRepoPkg
-                .getExecPath(siblingRepositoryLayout)
-                .getChild("source.txt")
-                .getPathString());
+            externalSourceRoot, someRepoPkg.getExecPath().getChild("source.txt").getPathString());
     writeFile(externalSourceArtifact, "external_source");
     PackageIdentifier someRepoOtherPkg =
         PackageIdentifier.create(externalRepo, PathFragment.create("other/pkg"));
     Artifact externalGenArtifact =
         ActionsTestUtil.createArtifact(
             externalOutputDir,
-            someRepoOtherPkg
-                .getPackagePath(siblingRepositoryLayout)
-                .getChild("gen.txt")
-                .getPathString());
+            someRepoOtherPkg.getPackagePath().getChild("gen.txt").getPathString());
     writeFile(externalGenArtifact, "external_gen");
 
     Artifact symlinkSourceTarget = ActionsTestUtil.createArtifact(rootDir, "pkg/target.txt");
@@ -763,7 +745,7 @@ public abstract class SpawnLogContextTestBase {
                 .setPath(
                     PRODUCT_NAME
                         + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                        + WORKSPACE_NAME
+                        + MAIN_REPO_DIR_NAME
                         + "/other/pkg/gen.txt")
                 .setDigest(getDigest("gen")))
         .addInputs(
@@ -771,7 +753,7 @@ public abstract class SpawnLogContextTestBase {
                 .setPath(
                     PRODUCT_NAME
                         + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                        + WORKSPACE_NAME
+                        + MAIN_REPO_DIR_NAME
                         + "/other/symlink")
                 .setDigest(getDigest("symlink_gen")))
         .addInputs(
@@ -779,7 +761,7 @@ public abstract class SpawnLogContextTestBase {
                 .setPath(
                     PRODUCT_NAME
                         + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                        + WORKSPACE_NAME
+                        + MAIN_REPO_DIR_NAME
                         + "/pkg/source.txt")
                 .setDigest(getDigest("source")))
         .addInputs(
@@ -787,7 +769,7 @@ public abstract class SpawnLogContextTestBase {
                 .setPath(
                     PRODUCT_NAME
                         + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                        + WORKSPACE_NAME
+                        + MAIN_REPO_DIR_NAME
                         + "/some/symlink")
                 .setDigest(getDigest("symlink_source")))
         .addInputs(
@@ -822,21 +804,14 @@ public abstract class SpawnLogContextTestBase {
         PackageIdentifier.create(externalRepo, PathFragment.create("pkg"));
     Artifact externalSourceArtifact =
         ActionsTestUtil.createArtifact(
-            externalSourceRoot,
-            someRepoPkg
-                .getExecPath(siblingRepositoryLayout)
-                .getChild("source.txt")
-                .getPathString());
+            externalSourceRoot, someRepoPkg.getExecPath().getChild("source.txt").getPathString());
     writeFile(externalSourceArtifact, "external_source");
     PackageIdentifier someRepoOtherPkg =
         PackageIdentifier.create(externalRepo, PathFragment.create("other/pkg"));
     Artifact externalGenArtifact =
         ActionsTestUtil.createArtifact(
             externalOutputDir,
-            someRepoOtherPkg
-                .getPackagePath(siblingRepositoryLayout)
-                .getChild("gen.txt")
-                .getPathString());
+            someRepoOtherPkg.getPackagePath().getChild("gen.txt").getPathString());
     writeFile(externalGenArtifact, "external_gen");
 
     Artifact symlinkTarget = ActionsTestUtil.createArtifact(outputDir, "pkg/root_target.txt");
@@ -853,7 +828,7 @@ public abstract class SpawnLogContextTestBase {
             runfilesRoot,
             ImmutableMap.of((symlinkUnderMain ? "" : "../some_repo/") + "symlink", symlinkTarget),
             ImmutableMap.of(
-                (rootSymlinkUnderMain ? WORKSPACE_NAME + "/" : "some_repo/") + "root_symlink",
+                (rootSymlinkUnderMain ? MAIN_REPO_DIR_NAME + "/" : "some_repo/") + "root_symlink",
                 rootSymlinkTarget),
             externalSourceArtifact,
             externalGenArtifact);
@@ -882,7 +857,7 @@ public abstract class SpawnLogContextTestBase {
             .setPath(
                 PRODUCT_NAME
                     + "-out/k8-fastbuild/bin/tools/foo.runfiles/%s/root_symlink"
-                        .formatted(rootSymlinkUnderMain ? WORKSPACE_NAME : "some_repo"))
+                        .formatted(rootSymlinkUnderMain ? MAIN_REPO_DIR_NAME : "some_repo"))
             .setDigest(getDigest("root_symlink_target"))
             .build());
     files.add(
@@ -890,7 +865,7 @@ public abstract class SpawnLogContextTestBase {
             .setPath(
                 PRODUCT_NAME
                     + "-out/k8-fastbuild/bin/tools/foo.runfiles/%s/symlink"
-                        .formatted(symlinkUnderMain ? WORKSPACE_NAME : "some_repo"))
+                        .formatted(symlinkUnderMain ? MAIN_REPO_DIR_NAME : "some_repo"))
             .setDigest(getDigest("symlink_target"))
             .build());
     files.add(
@@ -912,7 +887,7 @@ public abstract class SpawnLogContextTestBase {
               .setPath(
                   PRODUCT_NAME
                       + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                      + WORKSPACE_NAME
+                      + MAIN_REPO_DIR_NAME
                       + "/.runfile")
               .build());
     }
@@ -933,16 +908,11 @@ public abstract class SpawnLogContextTestBase {
         PackageIdentifier.create(externalRepo, PathFragment.create("pkg"));
     Artifact externalSourceArtifact =
         ActionsTestUtil.createArtifact(
-            externalSourceRoot,
-            someRepoPkg.getExecPath(siblingRepositoryLayout).getChild("file.txt").getPathString());
+            externalSourceRoot, someRepoPkg.getExecPath().getChild("file.txt").getPathString());
     writeFile(externalSourceArtifact, "external_source");
     Artifact externalGenArtifact =
         ActionsTestUtil.createArtifact(
-            externalOutputDir,
-            someRepoPkg
-                .getPackagePath(siblingRepositoryLayout)
-                .getChild("file.txt")
-                .getPathString());
+            externalOutputDir, someRepoPkg.getPackagePath().getChild("file.txt").getPathString());
     writeFile(externalGenArtifact, "external_gen");
 
     Artifact runfilesArtifact =
@@ -984,7 +954,7 @@ public abstract class SpawnLogContextTestBase {
                 .setPath(
                     PRODUCT_NAME
                         + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                        + WORKSPACE_NAME
+                        + MAIN_REPO_DIR_NAME
                         + "/pkg/file.txt")
                 .setDigest(getDigest("gen")))
         .addInputs(
@@ -1006,21 +976,14 @@ public abstract class SpawnLogContextTestBase {
         PackageIdentifier.create(externalRepo, PathFragment.create("pkg"));
     Artifact externalSourceArtifact =
         ActionsTestUtil.createArtifact(
-            externalSourceRoot,
-            someRepoPkg
-                .getExecPath(siblingRepositoryLayout)
-                .getChild("source.txt")
-                .getPathString());
+            externalSourceRoot, someRepoPkg.getExecPath().getChild("source.txt").getPathString());
     writeFile(externalSourceArtifact, "external_source");
     PackageIdentifier someRepoOtherPkg =
         PackageIdentifier.create(externalRepo, PathFragment.create("other/pkg"));
     Artifact externalGenArtifact =
         ActionsTestUtil.createArtifact(
             externalOutputDir,
-            someRepoOtherPkg
-                .getPackagePath(siblingRepositoryLayout)
-                .getChild("gen.txt")
-                .getPathString());
+            someRepoOtherPkg.getPackagePath().getChild("gen.txt").getPathString());
     writeFile(externalGenArtifact, "external_gen");
 
     Artifact symlinkSourceArtifact = ActionsTestUtil.createArtifact(rootDir, "pkg/not_source.txt");
@@ -1083,7 +1046,7 @@ public abstract class SpawnLogContextTestBase {
                 .setPath(
                     PRODUCT_NAME
                         + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                        + WORKSPACE_NAME
+                        + MAIN_REPO_DIR_NAME
                         + "/other/pkg/gen.txt")
                 .setDigest(getDigest("gen")))
         .addInputs(
@@ -1091,7 +1054,7 @@ public abstract class SpawnLogContextTestBase {
                 .setPath(
                     PRODUCT_NAME
                         + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                        + WORKSPACE_NAME
+                        + MAIN_REPO_DIR_NAME
                         + "/pkg/source.txt")
                 .setDigest(getDigest("source")))
         .addInputs(
@@ -1125,7 +1088,7 @@ public abstract class SpawnLogContextTestBase {
         createRunfilesTree(
             runfilesRoot,
             ImmutableMap.of(),
-            ImmutableMap.of(WORKSPACE_NAME + "/pkg/source.txt", symlinkSourceArtifact),
+            ImmutableMap.of(MAIN_REPO_DIR_NAME + "/pkg/source.txt", symlinkSourceArtifact),
             sourceArtifact);
 
     Spawn spawn = defaultSpawnBuilder().withInput(runfilesArtifact).build();
@@ -1149,7 +1112,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/pkg/source.txt")
                     .setDigest(getDigest("symlink_source")))
             .build());
@@ -1197,14 +1160,14 @@ public abstract class SpawnLogContextTestBase {
                         .setPath(
                             PRODUCT_NAME
                                 + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                                + WORKSPACE_NAME
+                                + MAIN_REPO_DIR_NAME
                                 + "/pkg/file.txt")
                         .setDigest(getDigest("file"))
                     : File.newBuilder()
                         .setPath(
                             PRODUCT_NAME
                                 + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                                + WORKSPACE_NAME
+                                + MAIN_REPO_DIR_NAME
                                 + "/pkg/file.txt")
                         .setSymlinkTargetPath("/some/path/other_file.txt"))
             .build());
@@ -1269,7 +1232,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/pkg/file.txt")
                     .setDigest(getDigest("gen")))
             .addInputs(
@@ -1277,7 +1240,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/pkg/other_file.txt")
                     .setDigest(getDigest("other_source")))
             .build());
@@ -1327,7 +1290,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/pkg/file.txt")
                     .setDigest(getDigest("gen")))
             .build());
@@ -1345,18 +1308,19 @@ public abstract class SpawnLogContextTestBase {
         ActionsTestUtil.createRunfilesArtifact(outputDir, "tools/foo.runfiles");
 
     PathFragment runfilesRoot = outputDir.getExecPath().getRelative("tools/foo.runfiles");
-    Runfiles.Builder runfiles = new Runfiles.Builder(WORKSPACE_NAME);
+    Runfiles.Builder runfiles = new Runfiles.Builder();
     if (rootSymlink) {
       Runfiles transitiveRunfiles =
-          new Runfiles.Builder(WORKSPACE_NAME)
-              .addRootSymlink(PathFragment.create(WORKSPACE_NAME + "/pkg/file.txt"), sourceFile)
-              .addRootSymlink(PathFragment.create(WORKSPACE_NAME + "/pkg/file.txt"), genFile)
+          new Runfiles.Builder()
+              .addRootSymlink(PathFragment.create(MAIN_REPO_DIR_NAME + "/pkg/file.txt"), sourceFile)
+              .addRootSymlink(PathFragment.create(MAIN_REPO_DIR_NAME + "/pkg/file.txt"), genFile)
               .build();
-      runfiles.addRootSymlink(PathFragment.create(WORKSPACE_NAME + "/pkg/file.txt"), sourceFile);
+      runfiles.addRootSymlink(
+          PathFragment.create(MAIN_REPO_DIR_NAME + "/pkg/file.txt"), sourceFile);
       runfiles.addRootSymlinks(transitiveRunfiles.getRootSymlinks());
     } else {
       Runfiles transitiveRunfiles =
-          new Runfiles.Builder(WORKSPACE_NAME)
+          new Runfiles.Builder()
               .addSymlink(PathFragment.create("pkg/file.txt"), sourceFile)
               .addSymlink(PathFragment.create("pkg/file.txt"), genFile)
               .build();
@@ -1386,7 +1350,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/pkg/file.txt")
                     .setDigest(getDigest("source")))
             .build());
@@ -1404,14 +1368,14 @@ public abstract class SpawnLogContextTestBase {
         ActionsTestUtil.createRunfilesArtifact(outputDir, "tools/foo.runfiles");
 
     PathFragment runfilesRoot = outputDir.getExecPath().getRelative("tools/foo.runfiles");
-    Runfiles.Builder runfiles = new Runfiles.Builder(WORKSPACE_NAME);
+    Runfiles.Builder runfiles = new Runfiles.Builder();
     // Arrange for (reference) equal SymlinkEntry instances to appear twice in the runfiles, both
     // first and last in compile order.
     if (rootSymlink) {
       Runfiles transitiveRunfiles =
-          new Runfiles.Builder(WORKSPACE_NAME)
-              .addRootSymlink(PathFragment.create(WORKSPACE_NAME + "/pkg/file.txt"), sourceFile)
-              .addRootSymlink(PathFragment.create(WORKSPACE_NAME + "/pkg/file.txt"), genFile)
+          new Runfiles.Builder()
+              .addRootSymlink(PathFragment.create(MAIN_REPO_DIR_NAME + "/pkg/file.txt"), sourceFile)
+              .addRootSymlink(PathFragment.create(MAIN_REPO_DIR_NAME + "/pkg/file.txt"), genFile)
               .build();
       runfiles.addRootSymlinks(
           NestedSetBuilder.wrap(
@@ -1419,7 +1383,7 @@ public abstract class SpawnLogContextTestBase {
       runfiles.addRootSymlinks(transitiveRunfiles.getRootSymlinks());
     } else {
       Runfiles transitiveRunfiles =
-          new Runfiles.Builder(WORKSPACE_NAME)
+          new Runfiles.Builder()
               .addSymlink(PathFragment.create("pkg/file.txt"), sourceFile)
               .addSymlink(PathFragment.create("pkg/file.txt"), genFile)
               .build();
@@ -1456,7 +1420,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/pkg/file.txt")
                     .setDigest(getDigest(expectedContent)))
             .build());
@@ -1496,10 +1460,10 @@ public abstract class SpawnLogContextTestBase {
                     "symlink", symlink),
             rootSymlinks
                 ? ImmutableMap.of(
-                    WORKSPACE_NAME + "/file", sourceFile,
-                    WORKSPACE_NAME + "/source_dir", sourceDir,
-                    WORKSPACE_NAME + "/gen_dir", genDir,
-                    WORKSPACE_NAME + "/symlink", symlink)
+                    MAIN_REPO_DIR_NAME + "/file", sourceFile,
+                    MAIN_REPO_DIR_NAME + "/source_dir", sourceDir,
+                    MAIN_REPO_DIR_NAME + "/gen_dir", genDir,
+                    MAIN_REPO_DIR_NAME + "/symlink", symlink)
                 : ImmutableMap.of());
 
     var spawnBuilder = defaultSpawnBuilder().withInput(runfilesArtifact);
@@ -1526,7 +1490,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/file")
                     .setDigest(getDigest("source"))
                     .setIsTool(inputsMode.isTool()))
@@ -1535,7 +1499,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/gen_dir/other_file")
                     .setDigest(getDigest("gen_dir_file"))
                     .setIsTool(inputsMode.isTool()))
@@ -1544,7 +1508,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/source_dir/some_file")
                     .setDigest(getDigest("source_dir_file"))
                     .setIsTool(inputsMode.isTool()))
@@ -1553,7 +1517,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/symlink")
                     .setSymlinkTargetPath("/some/path")
                     .setIsTool(inputsMode.isTool()))
@@ -1576,7 +1540,7 @@ public abstract class SpawnLogContextTestBase {
             runfilesRoot,
             rootSymlink ? ImmutableMap.of() : ImmutableMap.of("pkg/symlink", sourceFile),
             rootSymlink
-                ? ImmutableMap.of(WORKSPACE_NAME + "/pkg/symlink", sourceFile)
+                ? ImmutableMap.of(MAIN_REPO_DIR_NAME + "/pkg/symlink", sourceFile)
                 : ImmutableMap.of());
 
     Spawn spawn = defaultSpawnBuilder().withInput(runfilesArtifact).build();
@@ -1599,7 +1563,7 @@ public abstract class SpawnLogContextTestBase {
                     .setPath(
                         PRODUCT_NAME
                             + "-out/k8-fastbuild/bin/tools/foo.runfiles/"
-                            + WORKSPACE_NAME
+                            + MAIN_REPO_DIR_NAME
                             + "/pkg/symlink/file")
                     .setDigest(getDigest("abc")))
             .build());
@@ -1608,11 +1572,10 @@ public abstract class SpawnLogContextTestBase {
   @Test
   public void testFilesetInput(@TestParameter DirContents dirContents) throws Exception {
     Artifact filesetInput =
-        SpecialArtifact.create(
+        FilesetArtifact.create(
             outputDir,
             outputDir.getExecPath().getRelative("dir"),
-            ActionsTestUtil.NULL_ARTIFACT_OWNER,
-            SpecialArtifactType.FILESET);
+            ActionsTestUtil.NULL_ARTIFACT_OWNER);
 
     filesetInput.getPath().createDirectoryAndParents();
     if (!dirContents.isEmpty()) {
@@ -1752,7 +1715,7 @@ public abstract class SpawnLogContextTestBase {
       @TestParameter DirContents dirContents,
       @TestParameter OutputIndirection indirection)
       throws Exception {
-    SpecialArtifact treeOutput =
+    TreeArtifact treeOutput =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputDir, "tree");
 
     Path actualPath =
@@ -2056,6 +2019,23 @@ public abstract class SpawnLogContextTestBase {
   }
 
   @Test
+  public void testExecutorHostname() throws Exception {
+    SpawnLogContext context = createSpawnLogContext();
+
+    SpawnResult result = defaultSpawnResultBuilder().setExecutorHostname("worker-1").build();
+
+    context.logSpawn(
+        defaultSpawn(),
+        createInputMetadataProvider(),
+        createInputMap(),
+        fs,
+        defaultTimeout(),
+        result);
+
+    closeAndAssertLog(context, defaultSpawnExecBuilder().setExecutorHostname("worker-1").build());
+  }
+
+  @Test
   public void testTimeout() throws Exception {
     SpawnLogContext context = createSpawnLogContext();
 
@@ -2173,11 +2153,25 @@ public abstract class SpawnLogContextTestBase {
   }
 
   protected static RunfilesTree createRunfilesTree(
+      PathFragment root, boolean cacheMapping, Artifact... artifacts) {
+    return createRunfilesTree(root, ImmutableMap.of(), ImmutableMap.of(), cacheMapping, artifacts);
+  }
+
+  protected static RunfilesTree createRunfilesTree(
       PathFragment root,
       Map<String, Artifact> symlinks,
       Map<String, Artifact> rootSymlinks,
       NestedSet<Artifact> artifacts) {
-    Runfiles.Builder runfiles = new Runfiles.Builder(WORKSPACE_NAME);
+    return createRunfilesTree(root, symlinks, rootSymlinks, /* cacheMapping= */ false, artifacts);
+  }
+
+  protected static RunfilesTree createRunfilesTree(
+      PathFragment root,
+      Map<String, Artifact> symlinks,
+      Map<String, Artifact> rootSymlinks,
+      boolean cacheMapping,
+      NestedSet<Artifact> artifacts) {
+    Runfiles.Builder runfiles = new Runfiles.Builder();
     runfiles.addTransitiveArtifacts(artifacts);
     for (Map.Entry<String, Artifact> entry : symlinks.entrySet()) {
       runfiles.addSymlink(PathFragment.create(entry.getKey()), entry.getValue());
@@ -2186,7 +2180,7 @@ public abstract class SpawnLogContextTestBase {
       runfiles.addRootSymlink(PathFragment.create(entry.getKey()), entry.getValue());
     }
     runfiles.setEmptyFilesSupplier(BazelPyBuiltins.GET_INIT_PY_FILES);
-    return new RunfilesSupport.RunfilesTreeImpl(root, runfiles.build());
+    return new RunfilesSupport.RunfilesTreeImpl(root, runfiles.build(), cacheMapping);
   }
 
   protected static RunfilesTree createRunfilesTree(
@@ -2198,7 +2192,27 @@ public abstract class SpawnLogContextTestBase {
         root,
         symlinks,
         rootSymlinks,
+        /* cacheMapping= */ false,
         NestedSetBuilder.wrap(Order.COMPILE_ORDER, Arrays.asList(artifacts)));
+  }
+
+  protected static RunfilesTree createRunfilesTree(
+      PathFragment root,
+      Map<String, Artifact> symlinks,
+      Map<String, Artifact> rootSymlinks,
+      boolean cacheMapping,
+      Artifact... artifacts) {
+    return createRunfilesTree(
+        root,
+        symlinks,
+        rootSymlinks,
+        cacheMapping,
+        NestedSetBuilder.wrap(Order.COMPILE_ORDER, Arrays.asList(artifacts)));
+  }
+
+  protected static RunfilesTree createCachedRunfilesTree(PathFragment root, Artifact... artifacts) {
+    return createRunfilesTree(
+        root, ImmutableMap.of(), ImmutableMap.of(), /* cacheMapping= */ true, artifacts);
   }
 
   protected static InputMetadataProvider createInputMetadataProvider(Artifact... artifacts)
@@ -2210,9 +2224,9 @@ public abstract class SpawnLogContextTestBase {
       RunfilesTree runfilesTree, Artifact... artifacts) throws Exception {
     FakeActionInputFileCache builder = new FakeActionInputFileCache();
     for (Artifact artifact : artifacts) {
-      if (artifact.isTreeArtifact()) {
+      if (artifact instanceof TreeArtifact treeArtifact) {
         // Emulate ActionInputMap: add both tree and children.
-        TreeArtifactValue treeMetadata = createTreeArtifactValue(artifact);
+        TreeArtifactValue treeMetadata = createTreeArtifactValue(treeArtifact);
         builder.put(artifact, treeMetadata.getMetadata());
         for (Map.Entry<TreeFileArtifact, FileArtifactValue> entry :
             treeMetadata.getChildValues().entrySet()) {
@@ -2242,22 +2256,18 @@ public abstract class SpawnLogContextTestBase {
     when(inputMetadataProvider.getTreeMetadata(any()))
         .thenAnswer(
             invocation -> {
-              SpecialArtifact treeArtifact = invocation.getArgument(0);
+              TreeArtifact treeArtifact = invocation.getArgument(0);
               return createTreeArtifactValue(treeArtifact);
             });
 
     if (runfilesTree != null) {
       new SpawnInputExpander()
           .addSingleRunfilesTreeToInputs(
-              runfilesTree,
-              builder,
-              inputMetadataProvider,
-              PathMapper.NOOP,
-              PathFragment.EMPTY_FRAGMENT);
+              runfilesTree, builder, inputMetadataProvider, PathMapper.NOOP);
     }
 
     for (ActionInput actionInput : actionInputs) {
-      if (actionInput instanceof Artifact artifact && artifact.isTreeArtifact()) {
+      if (actionInput instanceof TreeArtifact artifact) {
         // Emulate SpawnInputExpander: expand to children, preserve if empty.
         TreeArtifactValue treeMetadata = createTreeArtifactValue(artifact);
         if (treeMetadata.getChildren().isEmpty()) {
@@ -2274,17 +2284,15 @@ public abstract class SpawnLogContextTestBase {
     return ImmutableSortedMap.copyOf(builder);
   }
 
-  protected static TreeArtifactValue createTreeArtifactValue(Artifact tree) throws Exception {
-    checkState(tree.isTreeArtifact());
-    TreeArtifactValue.Builder builder = TreeArtifactValue.newBuilder((SpecialArtifact) tree);
+  protected static TreeArtifactValue createTreeArtifactValue(TreeArtifact tree) throws Exception {
+    TreeArtifactValue.Builder builder = TreeArtifactValue.newBuilder(tree);
     TreeArtifactValue.visitTree(
         tree.getPath(),
         (parentRelativePath, type, traversedSymlink) -> {
           if (type.equals(Dirent.Type.DIRECTORY)) {
             return;
           }
-          TreeFileArtifact child =
-              TreeFileArtifact.createTreeOutput((SpecialArtifact) tree, parentRelativePath);
+          TreeFileArtifact child = TreeFileArtifact.createTreeOutput(tree, parentRelativePath);
           builder.putChild(child, FileArtifactValue.createForTesting(child));
         });
     return builder.build();
@@ -2298,9 +2306,10 @@ public abstract class SpawnLogContextTestBase {
       ImmutableMap<String, String> platformProperties) throws IOException, InterruptedException;
 
   protected Digest getDigest(String content) {
+    byte[] bytes = StringUnsafe.getInternalStringBytes(content);
     return Digest.newBuilder()
-        .setHash(digestHashFunction.getHashFunction().hashString(content, UTF_8).toString())
-        .setSizeBytes(Utf8.encodedLength(content))
+        .setHash(digestHashFunction.getHashFunction().hashBytes(bytes).toString())
+        .setSizeBytes(bytes.length)
         .setHashFunctionName(digestHashFunction.toString())
         .build();
   }

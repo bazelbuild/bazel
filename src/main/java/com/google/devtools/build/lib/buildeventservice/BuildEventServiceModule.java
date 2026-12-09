@@ -59,6 +59,7 @@ import com.google.devtools.build.lib.network.ConnectivityStatus.Status;
 import com.google.devtools.build.lib.network.ConnectivityStatusProvider;
 import com.google.devtools.build.lib.profiler.AutoProfiler;
 import com.google.devtools.build.lib.profiler.GoogleAutoProfilerUtils;
+import com.google.devtools.build.lib.profiler.MemoryProfiler;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BuildEventArtifactUploaderFactory;
 import com.google.devtools.build.lib.runtime.BuildEventStreamer;
@@ -75,12 +76,14 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
+import com.google.devtools.build.lib.util.io.AnsiTerminal;
 import com.google.devtools.build.lib.util.io.AnsiTerminal.Color;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
+import com.google.protobuf.Any;
 import com.google.protobuf.util.JsonFormat.TypeRegistry;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -118,10 +121,20 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
    */
   @VisibleForTesting static final int RUNS_PER_TEST_LIMIT = 100000;
 
+  /**
+   * Maximum time stdout/stderr stays buffered before it is reported as a progress event.
+   *
+   * <p>Without this, buffered output is only reported once {@code --bes_outerr_buffer_size} bytes
+   * have accumulated or another build event is posted. Neither may happen for a long time, e.g.
+   * while a single long-running test is executing.
+   */
+  private static final Duration OUT_ERR_FLUSH_INTERVAL = Duration.ofSeconds(1);
+
   private BuildEventProtocolOptions bepOptions;
   private AuthAndTLSOptions authTlsOptions;
   private BuildEventStreamOptions besStreamOptions;
   private boolean uiUsesColor;
+  private boolean uiUsesHyperlinks;
   private boolean isRunsPerTestOverTheLimit;
   private BuildEventArtifactUploaderFactory uploaderFactoryToCleanup;
 
@@ -155,6 +168,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
   @Nullable private String prevInvocationId;
   @Nullable private Reporter reporter;
   @Nullable private BuildEventStreamer streamer;
+  @Nullable private ScheduledExecutorService outErrFlushExecutor;
   @Nullable private ConnectivityStatusProvider connectivityProvider;
   private static final String CONNECTIVITY_CACHE_KEY = "BES";
 
@@ -373,8 +387,9 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
                     (perLabelOptions) ->
                         Integer.parseInt(Iterables.getOnlyElement(perLabelOptions.getOptions()))
                             > RUNS_PER_TEST_LIMIT);
-    this.uiUsesColor =
-        Preconditions.checkNotNull(parsingResult.getOptions(UiOptions.class)).useColor();
+    UiOptions uiOptions = Preconditions.checkNotNull(parsingResult.getOptions(UiOptions.class));
+    this.uiUsesColor = uiOptions.useColor();
+    this.uiUsesHyperlinks = uiOptions.useHyperlinks();
 
     ConnectivityStatus status = connectivityProvider.getStatus(CONNECTIVITY_CACHE_KEY);
     String buildEventUploadStrategy =
@@ -450,6 +465,24 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
     cmdEnv.getEventBus().register(streamer);
     registerOutAndErrOutputStreams();
 
+    if (besOptions.getExperimentalMemoryProfileAwaitBesQuiescence()
+        && parsingResult.getOptions(CommonCommandOptions.class).getMemoryProfilePath() != null) {
+      Duration besTimeout = besOptions.getBesTimeout();
+      MemoryProfiler.instance()
+          .setQuiescenceAwaiter(
+              () -> {
+                try {
+                  if (besTimeout.isPositive()) {
+                    streamer.getQuiescenceFuture().get(besTimeout.toMillis(), MILLISECONDS);
+                  } else {
+                    streamer.getQuiescenceFuture().get();
+                  }
+                } catch (ExecutionException | TimeoutException ignored) {
+                  // Failure or timeout in event transport shouldn't abort memory profiling.
+                }
+              });
+    }
+
     // This event should probably be posted in a more general place (e.g. {@link BuildTool};
     // however, so far the BES module is the only module that requires extra work after the build
     // so we post it here until it's needed for other modules.
@@ -479,6 +512,37 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
         });
     err.registerStreamer(streamer);
     out.registerStreamer(streamer);
+
+    BuildEventStreamer streamerToFlush = streamer;
+    outErrFlushExecutor =
+        Executors.newSingleThreadScheduledExecutor(
+            new ThreadFactoryBuilder()
+                .setNameFormat("bep-outerr-flush-%d")
+                .setDaemon(true)
+                .build());
+    var unused =
+        outErrFlushExecutor.scheduleWithFixedDelay(
+            () -> {
+              try {
+                // A no-op if nothing has been buffered since the last flush.
+                streamerToFlush.flush();
+              } catch (RuntimeException e) {
+                BugReport.sendNonFatalBugReport(e);
+                // Rethrow to cancel further periodic flushes.
+                throw e;
+              }
+            },
+            OUT_ERR_FLUSH_INTERVAL.toMillis(),
+            OUT_ERR_FLUSH_INTERVAL.toMillis(),
+            MILLISECONDS);
+  }
+
+  private void stopPeriodicOutErrFlush() {
+    if (outErrFlushExecutor != null) {
+      // Cancels future flushes, but lets an in-progress one complete.
+      outErrFlushExecutor.shutdown();
+      outErrFlushExecutor = null;
+    }
   }
 
   @Override
@@ -487,6 +551,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
   }
 
   private void forceShutdownBuildEventStreamer(AbortReason reason) {
+    stopPeriodicOutErrFlush();
     streamer.closeOnAbort(reason);
     closeFuturesWithTimeoutsMap =
         constructCloseFuturesMapWithTimeouts(streamer.getCloseFuturesMap());
@@ -674,6 +739,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
 
   @Override
   public void afterCommand() throws AbruptExitException {
+    stopPeriodicOutErrFlush();
     if (streamer != null) {
       if (!streamer.isClosed()) {
         // This should not occur, but close with an internal error if a {@link BuildEventStreamer}
@@ -709,23 +775,28 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
     this.reporter = null;
     this.streamer = null;
     this.buildEventOutputStreamFactory = null;
+    MemoryProfiler.instance().resetQuiescenceAwaiter();
   }
 
   private void constructAndMaybeReportInvocationIdUrl() {
     if (!getInvocationIdPrefix().isEmpty()) {
-      StringBuilder msg = new StringBuilder();
-      msg.append("Streaming build results to: ");
-      if (uiUsesColor) {
-        msg.append(new String(Color.CYAN.getEscapeSeq(), StandardCharsets.US_ASCII));
-      }
-      msg.append(getInvocationIdPrefix());
-      msg.append(invocationId);
-      if (uiUsesColor) {
-        msg.append(new String(Color.DEFAULT.getEscapeSeq(), StandardCharsets.US_ASCII));
-      }
-
-      reporter.handle(Event.info(msg.toString()));
+      String url = getInvocationIdPrefix() + invocationId;
+      reporter.handle(
+          Event.info(
+              "Streaming build results to: "
+                  + formatUrlForTerminal(url, uiUsesColor, uiUsesHyperlinks)));
     }
+  }
+
+  private static String formatUrlForTerminal(String url, boolean useColor, boolean useHyperlinks) {
+    String text = useHyperlinks ? AnsiTerminal.hyperlink(url, url) : url;
+    if (!useColor) {
+      return text;
+    }
+
+    return new String(Color.CYAN.getEscapeSeq(), StandardCharsets.US_ASCII)
+        + text
+        + new String(Color.DEFAULT.getEscapeSeq(), StandardCharsets.US_ASCII);
   }
 
   private void constructAndMaybeReportBuildRequestIdUrl() {
@@ -799,7 +870,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
     }
 
     CommandContext commandContext =
-        CommandContextImpl.builder()
+        CommandContext.builder()
             .setBuildId(buildRequestId)
             .setInvocationId(invocationId)
             .setAttemptNumber(cmdEnv.getAttemptNumber())
@@ -978,7 +1049,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
       @Nullable OptionsParsingResult startupOptionsProvider);
 
   /** Returns arbitrary metadata to be sent to the Build Event Service upon stream creation. */
-  protected List<byte[]> getStreamMetadata(CommandEnvironment cmdEnv) {
+  protected ImmutableList<Any> getStreamMetadata(CommandEnvironment cmdEnv) {
     return ImmutableList.of();
   }
 

@@ -15,7 +15,10 @@
 package com.google.devtools.build.lib.shell;
 
 import com.google.common.base.Preconditions;
+import com.google.common.base.Throwables;
 import com.google.common.collect.Lists;
+import com.google.common.util.concurrent.Uninterruptibles;
+import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.shell.SubprocessBuilder.StreamAction;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.StringEncoding;
@@ -24,9 +27,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ProcessBuilder.Redirect;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.locks.ReentrantLock;
 
 /** A subprocess factory that uses {@link java.lang.ProcessBuilder}. */
 public class JavaSubprocessFactory implements SubprocessFactory {
@@ -115,15 +123,10 @@ public class JavaSubprocessFactory implements SubprocessFactory {
     }
   }
 
-  public static final JavaSubprocessFactory INSTANCE = new JavaSubprocessFactory();
-  private final ReentrantLock lock = new ReentrantLock();
-
-  private JavaSubprocessFactory() {
-    // We are a singleton
-  }
-
-  // since we are a singleton, we represent an ideal global lock for
-  // process invocations, which is required due to the following race condition:
+  // Subprocesses fork from platform threads. See the doc comment on startOnPlatformThread for more
+  // details.
+  private static final ThreadFactory FORK_THREAD_FACTORY =
+      Thread.ofPlatform().daemon().name("subprocess-fork-", 0).factory();
 
   // Linux does not provide a safe API for a multi-threaded program to fork a subprocess.
   // Consider the case where two threads both write an executable file and then try to execute
@@ -139,11 +142,26 @@ public class JavaSubprocessFactory implements SubprocessFactory {
   // I was able to reproduce this problem reliably by running significantly more threads than
   // there are CPU cores on my workstation - the more threads the more likely it happens.
   //
-  // As a workaround, we use a lock around the fork.
+  // As a workaround, we fork from a single thread.
+  //
+  // Most other Unixes also return ETXTBSY when executing a file that is open for writing, but macOS
+  // doesn't.
+  private static final ExecutorService FORK_EXECUTOR =
+      switch (OS.getCurrent()) {
+        case LINUX, FREEBSD, OPENBSD, UNKNOWN ->
+            Executors.newSingleThreadExecutor(FORK_THREAD_FACTORY);
+        case DARWIN -> Executors.newCachedThreadPool(FORK_THREAD_FACTORY);
+        // Windows uses WindowsSubprocessFactory instead.
+        case WINDOWS -> null;
+      };
+
+  public static final JavaSubprocessFactory INSTANCE = new JavaSubprocessFactory();
+
+  private JavaSubprocessFactory() {}
+
   private Process start(ProcessBuilder builder) throws IOException {
-    lock.lock();
     try {
-      return builder.start();
+      return startOnPlatformThread(builder);
     } catch (IOException e) {
       if (e.getMessage().contains("Failed to exec spawn helper")) {
         // Detect permanent failures due to an upgrade of the underlying JDK version,
@@ -153,9 +171,42 @@ public class JavaSubprocessFactory implements SubprocessFactory {
                 + " used at startup. Re-rerunning the blaze invocation should succeed.",
             e);
       }
-      throw e;
-    } finally {
-      lock.unlock();
+      // The message contains the command line and working directory as platform strings.
+      throw new IOException(StringEncoding.platformToInternal(e.getMessage()), e);
+    }
+  }
+
+  /**
+   * Starts a subprocess by forking from a platform thread, which avoids pinning the carrier thread
+   * when using virtual threads. On Linux, the platform thread is also long-lived, which prevents
+   * the parent thread from being killed.
+   *
+   * <p>A virtual thread forks from its carrier thread. The carrier thread is detached while the
+   * virtual thread waits for the forked process to complete. If there isn't other work for the
+   * carrier thread to do, then it is idle and can be killed due to inactivity. The parent carrier
+   * thread being killed causes the linux-sandbox to die because it self destructs when its parent
+   * dies.
+   *
+   * <p>The default virtual thread scheduler uses a {@link java.util.concurrent.ForkJoinPool} for
+   * its carrier threads with an idle TTL of 30 seconds. Without a long-lived platform thread as the
+   * parent, builds can fail unexpectedly when actions take longer than 30 seconds.
+   */
+  private Process startOnPlatformThread(ProcessBuilder builder) throws IOException {
+    var started = new CountDownLatch(1);
+    Future<Process> future =
+        FORK_EXECUTOR.submit(() -> {
+          started.countDown();
+          return builder.start();
+        });
+    try (var _ = Profiler.instance().profile("wait for subprocess fork thread")) {
+      Uninterruptibles.awaitUninterruptibly(started);
+    }
+    try {
+      return Uninterruptibles.getUninterruptibly(future);
+    } catch (ExecutionException e) {
+      Throwables.throwIfInstanceOf(e.getCause(), IOException.class);
+      Throwables.throwIfUnchecked(e.getCause());
+      throw new IllegalStateException("Unexpected error starting subprocess", e.getCause());
     }
   }
 
@@ -169,25 +220,27 @@ public class JavaSubprocessFactory implements SubprocessFactory {
     builder.command(Lists.transform(params.getArgv(), StringEncoding::internalToPlatform));
     builder.environment().clear();
     (params.getEnv() != null ? params.getEnv() : params.getClientEnv())
-        .forEach(
-            (key, value) ->
-                builder
-                    .environment()
-                    .put(
-                        StringEncoding.internalToPlatform(key),
-                        StringEncoding.internalToPlatform(value)));
+        .forEach((key, value) ->
+            builder
+                .environment()
+                .put(
+                    StringEncoding.internalToPlatform(key),
+                    StringEncoding.internalToPlatform(value)));
 
     builder.redirectOutput(getRedirect(params.getStdout(), params.getStdoutFile()));
     builder.redirectError(getRedirect(params.getStderr(), params.getStderrFile()));
     builder.redirectErrorStream(params.redirectErrorStream());
     builder.directory(params.getWorkingDirectory());
 
-    // Deadline is now + given timeout.
+    Process process = start(builder);
+
+    // Compute the deadline after starting the process so that time spent waiting for a fork thread
+    // doesn't count towards the timeout.
     long deadlineMillis =
         params.getTimeoutMillis() > 0
             ? Math.addExact(System.currentTimeMillis(), params.getTimeoutMillis())
             : 0;
-    return new JavaSubprocess(start(builder), deadlineMillis);
+    return new JavaSubprocess(process, deadlineMillis);
   }
 
   /**

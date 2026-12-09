@@ -133,10 +133,6 @@ public abstract class AbstractQueryTest<T> {
 
   protected abstract QueryHelper<T> createQueryHelper();
 
-  /**
-   * Used to disable configurable attribute queries on DepServerQueryEnvironment, which doesn't
-   * support them.
-   */
   protected boolean testConfigurableAttributes() {
     return true;
   }
@@ -1871,6 +1867,8 @@ public abstract class AbstractQueryTest<T> {
     helper.writeFile("build_bazel_apple_support/BUILD");
     helper.writeFile(
         "build_bazel_apple_support/MODULE.bazel", "module(name='build_bazel_apple_support')");
+    helper.writeFile("apple_support_workspace/BUILD");
+    helper.writeFile("apple_support_workspace/MODULE.bazel", "module(name='apple_support')");
     helper.writeFile("third_party/bazel_rules/rules_cc/BUILD");
     helper.writeFile("third_party/bazel_rules/rules_cc/MODULE.bazel", "module(name='rules_cc')");
     helper.writeFile("third_party/bazel_rules/rules_shell/BUILD");
@@ -1890,6 +1888,8 @@ public abstract class AbstractQueryTest<T> {
     writeFile("extra/BUILD", "honest(name='extra', foo=[])");
 
     Truth.assertThat(evalToString("deps(//a:a)")).contains("//extra:extra");
+    Truth.assertThat(evalToString("deps(//a:a, 1)")).contains("//extra:extra");
+    Truth.assertThat(evalToString("deps(//a:a, 0)")).doesNotContain("//extra:extra");
   }
 
   @Test
@@ -2716,7 +2716,7 @@ public abstract class AbstractQueryTest<T> {
         label_flag(name = 'myflag', build_setting_default = ':thief')
         """);
 
-    assertThat(evalToString("deps(//donut:myflag, 1)" + getDependencyCorrectionWithGen()))
+    assertThat(evalToString("deps(//donut:myflag, 1)" + getDependencyCorrection()))
         .isEqualTo("//donut:myflag //donut:thief");
   }
 
@@ -2730,7 +2730,7 @@ public abstract class AbstractQueryTest<T> {
         label_setting(name = 'mysetting', build_setting_default = ':thief')
         """);
 
-    assertThat(evalToString("deps(//donut:mysetting, 1)" + getDependencyCorrectionWithGen()))
+    assertThat(evalToString("deps(//donut:mysetting, 1)" + getDependencyCorrection()))
         .isEqualTo("//donut:mysetting //donut:thief");
   }
 

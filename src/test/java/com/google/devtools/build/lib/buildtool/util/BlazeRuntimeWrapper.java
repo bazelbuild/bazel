@@ -17,7 +17,6 @@ package com.google.devtools.build.lib.buildtool.util;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
-import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.devtools.build.lib.runtime.Command.BuildPhase.NONE;
 import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_OP_COMMAND_EXTENSION_REPORTER;
 
@@ -31,7 +30,6 @@ import com.google.devtools.build.lib.analysis.AnalysisOptions;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
-import com.google.devtools.build.lib.analysis.config.Scope.ScopeType;
 import com.google.devtools.build.lib.bugreport.Crash;
 import com.google.devtools.build.lib.bugreport.CrashContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
@@ -61,7 +59,9 @@ import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.query2.cquery.ConfiguredTargetQueryEnvironment;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.QueryFunction;
 import com.google.devtools.build.lib.query2.engine.QueryExpression;
+import com.google.devtools.build.lib.query2.engine.QueryExpressionResolver;
 import com.google.devtools.build.lib.query2.engine.QueryParser;
+import com.google.devtools.build.lib.query2.engine.QueryParser.ParserOptions;
 import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.BlazeCommandUtils;
@@ -74,7 +74,6 @@ import com.google.devtools.build.lib.runtime.CommonCommandOptions;
 import com.google.devtools.build.lib.runtime.ConfigFlagDefinitions;
 import com.google.devtools.build.lib.runtime.KeepGoingOption;
 import com.google.devtools.build.lib.runtime.LoadingPhaseThreadsOption;
-import com.google.devtools.build.lib.runtime.OptionsSupplier;
 import com.google.devtools.build.lib.runtime.UiOptions;
 import com.google.devtools.build.lib.runtime.commands.AqueryCommand;
 import com.google.devtools.build.lib.runtime.commands.BuildCommand;
@@ -220,7 +219,7 @@ public class BlazeRuntimeWrapper {
 
     additionalOptionsClasses.addAll(
         BlazeCommandUtils.getOptions(
-            command.getClass(), runtime.getOptionsSuppliers(), runtime.getRuleClassProvider()));
+            command.getClass(), runtime.getBlazeModules(), runtime.getRuleClassProvider()));
     initializeOptionsParser(commandAnnotation, ignoreUserOptions);
 
     checkNotNull(
@@ -343,15 +342,6 @@ public class BlazeRuntimeWrapper {
     optionsParser = createOptionsParser(commandAnnotation, ignoreUserOptions);
     optionsParser.parse(optionsToParse);
 
-    // The exec transition has to know Starlark flags' scope types to figure out which flags should
-    // pass to the exec configuration vs. not. In production builds OptionsParser and
-    // StarlarkOptionsParser handle this. But BlazeRuntimeWrapper injects Starlark flags directly
-    // without going through normal parsing. So we have this extra step to provide default scope
-    // values. Ideally we could more closely match production parsing and avoid extra logic.
-    optionsParser.setScopesAttributes(
-        getStarlarkOptions().entrySet().stream()
-            .collect(toImmutableMap(Map.Entry::getKey, entry -> ScopeType.DEFAULT.toString())));
-
     // Allow the command to edit the options.
     command.editOptions(optionsParser);
 
@@ -389,9 +379,9 @@ public class BlazeRuntimeWrapper {
                 SandboxOptions.class));
     options.addAll(additionalOptionsClasses);
 
-    for (OptionsSupplier supplier : runtime.getOptionsSuppliers()) {
-      Iterables.addAll(options, supplier.getCommonCommandOptions());
-      Iterables.addAll(options, supplier.getCommandOptions(commandAnnotation.name()));
+    for (BlazeModule module : runtime.getBlazeModules()) {
+      Iterables.addAll(options, module.getCommonCommandOptions());
+      Iterables.addAll(options, module.getCommandOptions(commandAnnotation.name()));
     }
     options.addAll(runtime.getRuleClassProvider().getFragmentRegistry().getOptionsClasses());
     // Because the tests that use this class don't set sources for their options, the normal logic
@@ -457,6 +447,16 @@ public class BlazeRuntimeWrapper {
    * @param target the target to run the aquery against.
    */
   public void runAqueryExprCommand(String target) throws Exception {
+    runAqueryExprCommand(target, target);
+  }
+
+  /**
+   * Runs an aquery command with the given expression and target.
+   *
+   * @param aqueryExpr the aquery expression to evaluate.
+   * @param target the target to run the aquery against.
+   */
+  public void runAqueryExprCommand(String aqueryExpr, String target) throws Exception {
     newCommand(AqueryCommand.class);
     // Resetting the deserialized keys is necessary to avoid aquery using the pruned graph and
     // missing entries in its output. Since BlazeRuntimeWrapper is written using the method
@@ -464,7 +464,7 @@ public class BlazeRuntimeWrapper {
     QueryCommandUtils.resetDeserializedKeysFromRemoteAnalysisCache(getCommandEnvironment());
 
     AqueryProcessor aqueryProcessor =
-        new AqueryProcessor(getQueryExpression(target), TargetPattern.defaultParser());
+        new AqueryProcessor(getQueryExpression(aqueryExpr), TargetPattern.defaultParser());
     executeBuild(Arrays.asList(target), aqueryProcessor);
   }
 
@@ -505,7 +505,8 @@ public class BlazeRuntimeWrapper {
     for (QueryFunction queryFunction : getRuntime().getQueryFunctions()) {
       functions.put(queryFunction.getName(), queryFunction);
     }
-    return QueryParser.parse(cqueryExpr, functions);
+    return QueryExpressionResolver.resolve(
+        QueryParser.parse(cqueryExpr, ParserOptions.DEFAULT), functions);
   }
 
   void executeBuild(List<String> targets) throws Exception {

@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.ExtraActionArtifactsProvider;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.packages.Provider;
@@ -193,18 +192,34 @@ proto_lang_toolchain(
         )
         """);
 
-    String genfilesDir = targetConfig.getGenfilesFragment(RepositoryName.MAIN).getPathString();
+    String genfilesDir = targetConfig.getGenfilesFragment().getPathString();
 
     List<String> args =
         getGeneratingSpawnAction(getConfiguredTarget("//x:lite_pb2"), "x/protolib-lite-src.jar")
             .getRemainingArguments();
 
-    assertThat(args)
-        .containsAtLeast(
-            "--java_out=lite,immutable:" + genfilesDir + "/x/protolib-lite-src.jar",
-            "-I.",
-            "x/file.proto")
-        .inOrder();
+    // TODO(b/419881597): Remove Bazel branch once Bazel's @com_google_protobuf includes
+    // descriptor-based proto_common.compile.
+    if ("bazel".equals(TestConstants.PRODUCT_NAME)) {
+      assertThat(args)
+          .containsAtLeast(
+              "--java_out=lite,immutable:" + genfilesDir + "/x/protolib-lite-src.jar",
+              "-I.",
+              "x/file.proto")
+          .inOrder();
+    } else {
+      String binDir = targetConfig.getBinFragment().getPathString();
+      assertThat(args)
+          .containsAtLeast(
+              "--java_out=lite,immutable:" + genfilesDir + "/x/protolib-lite-src.jar",
+              "x/file.proto",
+              "--descriptor_set_in",
+              binDir
+                  + "/x/protolib-descriptor-set.proto.bin:"
+                  + binDir
+                  + "/x/protolib-source_code_info-set.proto.bin")
+          .inOrder();
+    }
   }
 
   @Test
@@ -296,18 +311,36 @@ proto_lang_toolchain(
         proto_library(name = "alpha")
         """);
 
-    String genfilesDir = targetConfig.getGenfilesFragment(RepositoryName.MAIN).getPathString();
+    String genfilesDir = targetConfig.getGenfilesFragment().getPathString();
 
     ConfiguredTarget litepb2 = getConfiguredTarget("//cross:lite_pb2");
 
     List<String> args =
         getGeneratingSpawnAction(litepb2, "cross/bravo-lite-src.jar").getRemainingArguments();
-    assertThat(args)
-        .containsAtLeast(
-            "--java_out=lite,immutable:" + genfilesDir + "/cross/bravo-lite-src.jar",
-            "-I.",
-            "cross/bravo.proto")
-        .inOrder();
+    // TODO(b/419881597): Remove Bazel branch once Bazel's @com_google_protobuf includes
+    // descriptor-based proto_common.compile.
+    if ("bazel".equals(TestConstants.PRODUCT_NAME)) {
+      assertThat(args)
+          .containsAtLeast(
+              "--java_out=lite,immutable:" + genfilesDir + "/cross/bravo-lite-src.jar",
+              "-I.",
+              "cross/bravo.proto")
+          .inOrder();
+    } else {
+      String binDir = targetConfig.getBinFragment().getPathString();
+      assertThat(args)
+          .containsAtLeast(
+              "--java_out=lite,immutable:" + genfilesDir + "/cross/bravo-lite-src.jar",
+              "cross/bravo.proto",
+              "--descriptor_set_in",
+              binDir
+                  + "/cross/alpha-descriptor-set.proto.bin:"
+                  + binDir
+                  + "/cross/bravo-descriptor-set.proto.bin:"
+                  + binDir
+                  + "/cross/bravo-source_code_info-set.proto.bin")
+          .inOrder();
+    }
 
     List<String> directJars =
         prettyArtifactNames(

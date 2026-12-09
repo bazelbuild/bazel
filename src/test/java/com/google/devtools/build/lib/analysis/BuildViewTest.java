@@ -33,13 +33,12 @@ import com.google.devtools.build.lib.analysis.util.MockRule;
 import com.google.devtools.build.lib.buildeventstream.NullConfiguration;
 import com.google.devtools.build.lib.causes.AnalysisFailedCause;
 import com.google.devtools.build.lib.causes.Cause;
+import com.google.devtools.build.lib.causes.LoadingFailedCause;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.OutputFilter.RegexOutputFilter;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Type.ConversionException;
-import com.google.devtools.build.lib.pkgcache.LoadingFailureEvent;
 import com.google.devtools.build.lib.skyframe.ActionLookupConflictFindingFunction;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.testutil.TestConstants.InternalTestExecutionMode;
@@ -47,11 +46,11 @@ import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.NotifyingHelper.Listener;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.junit.Ignore;
@@ -65,12 +64,11 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public class BuildViewTest extends BuildViewTestBase {
 
-  private static final Function<AnalysisFailureEvent, Pair<String, String>>
-      ANALYSIS_EVENT_TO_STRING_PAIR =
-          event ->
-              Pair.of(
-                  event.getFailedTarget().getLabel().toString(),
-                  event.getLegacyFailureReason().toString());
+  private static Pair<String, String> analysisEventToStringPair(AnalysisFailureEvent event) {
+    return Pair.of(
+        event.getFailedTarget().getLabel().toString(),
+        Iterables.getOnlyElement(event.getRootCauses().toList()).getLabel().toString());
+  }
 
   @Test
   public void directoryArtifactInRoot() throws Exception {
@@ -157,13 +155,9 @@ public class BuildViewTest extends BuildViewTestBase {
     ConfiguredTargetAndData ctad = getConfiguredTargetAndData("//pkg:a.out");
     OutputFileConfiguredTarget output = (OutputFileConfiguredTarget) ctad.getConfiguredTarget();
     Artifact outputArtifact = output.getArtifact();
-    assertThat(outputArtifact.getRoot())
-        .isEqualTo(
-            ctad.getConfiguration()
-                .getBinDirectory(output.getLabel().getPackageIdentifier().getRepository()));
+    assertThat(outputArtifact.getRoot()).isEqualTo(ctad.getConfiguration().getBinDirectory());
     assertThat(outputArtifact.getExecPath())
-        .isEqualTo(
-            ctad.getConfiguration().getBinFragment(RepositoryName.MAIN).getRelative("pkg/a.out"));
+        .isEqualTo(ctad.getConfiguration().getBinFragment().getRelative("pkg/a.out"));
     assertThat(outputArtifact.getRootRelativePath()).isEqualTo(PathFragment.create("pkg/a.out"));
 
     Action action = getGeneratingAction(outputArtifact);
@@ -255,7 +249,8 @@ public class BuildViewTest extends BuildViewTestBase {
 
     assertThat(recorder.events).hasSize(1);
     AnalysisFailureEvent event = recorder.events.get(0);
-    assertThat(event.getLegacyFailureReason().toString()).isEqualTo("//foo:bar");
+    assertThat(Iterables.getOnlyElement(event.getRootCauses().toList()).getLabel().toString())
+        .isEqualTo("//foo:bar");
     assertThat(event.getFailedTarget().getLabel().toString()).isEqualTo("//foo:foo");
 
     assertThat(recorder.causes).hasSize(1);
@@ -295,7 +290,7 @@ public class BuildViewTest extends BuildViewTestBase {
 
     assertThat(recorder.events).hasSize(1);
     AnalysisFailureEvent event = recorder.events.get(0);
-    assertThat(event.getLegacyFailureReason().toString())
+    assertThat(Iterables.getOnlyElement(event.getRootCauses().toList()).getLabel().toString())
         .isEqualTo("//non/existent/package:target");
     assertThat(event.getFailedTarget().getLabel().toString())
         .isEqualTo("//java:library_invalid_dep");
@@ -333,7 +328,7 @@ public class BuildViewTest extends BuildViewTestBase {
 
     assertThat(recorder.events).hasSize(1);
     AnalysisFailureEvent event = recorder.events.get(0);
-    assertThat(event.getLegacyFailureReason().toString())
+    assertThat(Iterables.getOnlyElement(event.getRootCauses().toList()).getLabel().toString())
         .isEqualTo("//non/existent/package:target");
     assertThat(event.getFailedTarget().getLabel().toString())
         .isEqualTo("//java:library_invalid_dep");
@@ -373,7 +368,7 @@ public class BuildViewTest extends BuildViewTestBase {
 
     assertThat(recorder.events).hasSize(1);
     AnalysisFailureEvent event = recorder.events.get(0);
-    assertThat(event.getLegacyFailureReason().toString())
+    assertThat(Iterables.getOnlyElement(event.getRootCauses().toList()).getLabel().toString())
         .isEqualTo("//non/existent/package:othergroup");
     assertThat(event.getFailedTarget().getLabel().toString())
         .isEqualTo("//java:library_invalid_visibility");
@@ -408,7 +403,8 @@ public class BuildViewTest extends BuildViewTestBase {
 
     assertThat(recorder.events).hasSize(1);
     AnalysisFailureEvent event = recorder.events.get(0);
-    assertThat(event.getLegacyFailureReason().toString()).isEqualTo("//foo:foo");
+    assertThat(Iterables.getOnlyElement(event.getRootCauses().toList()).getLabel().toString())
+        .isEqualTo("//foo:foo");
     assertThat(event.getFailedTarget().getLabel().toString()).isEqualTo("//foo:foo");
 
     assertThat(recorder.causes).hasSize(1);
@@ -451,9 +447,7 @@ public class BuildViewTest extends BuildViewTestBase {
         """);
 
     reporter.removeHandler(failFastHandler);
-    LoadingFailureRecorder loadingRecorder = new LoadingFailureRecorder();
     AnalysisFailureRecorder analysisRecorder = new AnalysisFailureRecorder();
-    eventBus.register(loadingRecorder);
     eventBus.register(analysisRecorder);
     AnalysisResult result = update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//pkg:foo");
     assertThat(result.hasError()).isTrue();
@@ -462,21 +456,21 @@ public class BuildViewTest extends BuildViewTestBase {
     AnalysisFailureEvent analysisFailureEvent = analysisRecorder.events.get(0);
     assertThat(analysisFailureEvent.getFailedTarget().getLabel().toString()).isEqualTo("//pkg:foo");
     ImmutableList<Cause> analysisFailureCauses = analysisFailureEvent.getRootCauses().toList();
-    Cause missingPackageCause =
-        analysisFailureCauses.get(0) instanceof AnalysisFailedCause
-            ? analysisFailureCauses.get(0)
-            : analysisFailureCauses.get(1);
-    assertThat(missingPackageCause.getLabel())
-        .isEqualTo(Label.parseCanonical("//nopackage:missing"));
+    assertThat(analysisFailureCauses).hasSize(2);
+    assertThat(
+            analysisFailureCauses.stream()
+                .filter(AnalysisFailedCause.class::isInstance)
+                .map(Cause::getLabel))
+        .containsExactly(Label.parseCanonical("//nopackage:missing"));
     assertContainsEvent("missing value for mandatory attribute 'outs'");
     assertContainsEvent("no such package 'nopackage'");
     // Skyframe correctly reports the other root cause as the genrule itself (since it is
     // missing attributes).
-    assertThat(loadingRecorder.events).hasSize(1);
-    assertThat(loadingRecorder.events)
-        .contains(
-            new LoadingFailureEvent(
-                Label.parseCanonical("//pkg:foo"), Label.parseCanonical("//pkg:foo")));
+    assertThat(
+            analysisFailureCauses.stream()
+                .filter(LoadingFailedCause.class::isInstance)
+                .map(Cause::getLabel))
+        .containsExactly(Label.parseCanonical("//pkg:foo"));
   }
 
   @Test
@@ -492,19 +486,15 @@ public class BuildViewTest extends BuildViewTestBase {
     scratch.file("c1/BUILD");
     scratch.file("c2/BUILD");
     reporter.removeHandler(failFastHandler);
-    LoadingFailureRecorder recorder = new LoadingFailureRecorder();
+    AnalysisFailureRecorder recorder = new AnalysisFailureRecorder();
     eventBus.register(recorder);
     AnalysisResult result = update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//gp");
     assertThat(result.hasError()).isTrue();
-    assertThat(recorder.events).hasSize(2);
-    assertThat(recorder.events)
-        .contains(
-            new LoadingFailureEvent(
-                Label.parseCanonical("//gp"), Label.parseCanonical("//c1:not")));
-    assertThat(recorder.events)
-        .contains(
-            new LoadingFailureEvent(
-                Label.parseCanonical("//gp"), Label.parseCanonical("//c2:not")));
+    assertThat(recorder.events).hasSize(1);
+    AnalysisFailureEvent event = recorder.events.get(0);
+    assertThat(event.getFailedTarget().getLabel()).isEqualTo(Label.parseCanonical("//gp"));
+    assertThat(event.getRootCauses().toList().stream().map(Cause::getLabel))
+        .containsExactly(Label.parseCanonical("//c1:not"), Label.parseCanonical("//c2:not"));
   }
 
   /**
@@ -1241,9 +1231,7 @@ public class BuildViewTest extends BuildViewTestBase {
         cc_library(name = 'baz', srcs = ['baz.cc'])
         """);
     reporter.removeHandler(failFastHandler);
-    LoadingFailureRecorder loadingFailureRecorder = new LoadingFailureRecorder();
     AnalysisFailureRecorder analysisFailureRecorder = new AnalysisFailureRecorder();
-    eventBus.register(loadingFailureRecorder);
     eventBus.register(analysisFailureRecorder);
     update(eventBus, defaultFlags().with(Flag.KEEP_GOING),
         "//cycle:foo", "//cycle:bat", "//cycle:baz");
@@ -1259,7 +1247,7 @@ public class BuildViewTest extends BuildViewTestBase {
     // test below.
     assertThat(
             Iterables.transform(
-                analysisFailureRecorder.events, ANALYSIS_EVENT_TO_STRING_PAIR::apply))
+                analysisFailureRecorder.events, BuildViewTest::analysisEventToStringPair))
         .containsExactly(
             Pair.of("//cycle:foo", "//cycle:foo"), Pair.of("//cycle:bat", "//cycle:bas"));
   }
@@ -1616,5 +1604,180 @@ public class BuildViewTest extends BuildViewTestBase {
     reporter.setOutputFilter(RegexOutputFilter.forPattern(Pattern.compile("^//pkg")));
     update("//pkg:foo");
     assertContainsEvent("DEBUG /workspace/pkg/BUILD:5:6: [\"foo\"]");
+  }
+
+  @CanIgnoreReturnValue
+  private AnalysisResult updateWithOutputGroups(
+      String target, List<String> outputGroups, boolean failOnUnknownOutputGroups)
+      throws Exception {
+    return updateWithAspectsAndOutputGroups(
+        ImmutableList.of(), outputGroups, failOnUnknownOutputGroups, target);
+  }
+
+  @CanIgnoreReturnValue
+  private AnalysisResult updateWithAspectsAndOutputGroups(
+      List<String> aspects,
+      List<String> outputGroups,
+      boolean failOnUnknownOutputGroups,
+      String... targets)
+      throws Exception {
+    TopLevelArtifactContext context =
+        new TopLevelArtifactContext(
+            false,
+            OutputGroupInfo.determineOutputGroups(
+                outputGroups,
+                /* extraDefaultOutputGroups= */ ImmutableList.of(),
+                OutputGroupInfo.ValidationMode.OFF,
+                /* shouldRunTests= */ false),
+            failOnUnknownOutputGroups,
+            /* forRunCommand= */ false);
+    return update(context, ImmutableList.copyOf(aspects), targets);
+  }
+
+  @Test
+  public void testUnknownOutputGroupWarning() throws Exception {
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    updateWithOutputGroups("//pkg:foo", ImmutableList.of("+unknown_group"), false);
+    assertContainsEvent(
+        "Output group 'unknown_group' was requested, but was not present on any top-level target or"
+            + " aspect");
+  }
+
+  @Test
+  public void testUnknownOutputGroupError() throws Exception {
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    reporter.removeHandler(failFastHandler);
+    ViewCreationFailedException e =
+        assertThrows(
+            ViewCreationFailedException.class,
+            () -> updateWithOutputGroups("//pkg:foo", ImmutableList.of("+unknown_group"), true));
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "Output group 'unknown_group' was requested, but was not present on any top-level"
+                + " target or aspect");
+    assertContainsEvent(
+        "Output group 'unknown_group' was requested, but was not present on any top-level target"
+            + " or aspect");
+  }
+
+  @Test
+  public void testKnownOutputGroupNoError() throws Exception {
+    scratch.file(
+        "pkg/rules.bzl",
+        """
+        def _impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".out")
+            ctx.actions.write(out, "hello")
+            return [OutputGroupInfo(my_group = depset([out]))]
+        my_rule = rule(implementation = _impl)
+        """);
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load(":rules.bzl", "my_rule")
+        my_rule(name = "foo")
+        """);
+    updateWithOutputGroups("//pkg:foo", ImmutableList.of("+my_group"), true);
+    assertNoEvents();
+  }
+
+  @Test
+  public void testKnownOutputGroupFromAspectNoError() throws Exception {
+    scratch.file(
+        "pkg/rules.bzl",
+        """
+        def _aspect_impl(target, ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".aspect.out")
+            ctx.actions.write(out, "hello")
+            return [OutputGroupInfo(my_aspect_group = depset([out]))]
+        my_aspect = aspect(implementation = _aspect_impl)
+        """);
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    updateWithAspectsAndOutputGroups(
+        ImmutableList.of("//pkg:rules.bzl%my_aspect"),
+        ImmutableList.of("+my_aspect_group"),
+        true,
+        "//pkg:foo");
+    assertNoEvents();
+  }
+
+  @Test
+  public void testRemovedOutputGroupNoError() throws Exception {
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    updateWithOutputGroups("//pkg:foo", ImmutableList.of("-unknown_group"), true);
+    assertNoEvents();
+  }
+
+  @Test
+  public void testMultipleUnknownOutputGroupsWarning() throws Exception {
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    updateWithOutputGroups(
+        "//pkg:foo", ImmutableList.of("+unknown_group1", "+unknown_group2"), false);
+    assertContainsEvent(
+        "Output group 'unknown_group1' was requested, but was not present on any top-level target"
+            + " or aspect");
+    assertContainsEvent(
+        "Output group 'unknown_group2' was requested, but was not present on any top-level target"
+            + " or aspect");
+  }
+
+  @Test
+  public void testMultipleUnknownOutputGroupsError() throws Exception {
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    reporter.removeHandler(failFastHandler);
+    ViewCreationFailedException e =
+        assertThrows(
+            ViewCreationFailedException.class,
+            () ->
+                updateWithOutputGroups(
+                    "//pkg:foo", ImmutableList.of("+unknown_group1", "+unknown_group2"), true));
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "Output groups 'unknown_group1', 'unknown_group2' were requested, but were not present"
+                + " on any top-level target or aspect");
+    assertContainsEvent(
+        "Output group 'unknown_group1' was requested, but was not present on any top-level target"
+            + " or aspect");
+    assertContainsEvent(
+        "Output group 'unknown_group2' was requested, but was not present on any top-level target"
+            + " or aspect");
+  }
+
+  @Test
+  public void testCustomUnderscoreOutputGroup_checked() throws Exception {
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    reporter.removeHandler(failFastHandler);
+    ViewCreationFailedException e =
+        assertThrows(
+            ViewCreationFailedException.class,
+            () -> updateWithOutputGroups("//pkg:foo", ImmutableList.of("+_custom_unknown"), true));
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "Output group '_custom_unknown' was requested, but was not present on any top-level"
+                + " target or aspect");
+  }
+
+  @Test
+  public void testValidationOutputGroups_noError() throws Exception {
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    updateWithOutputGroups("//pkg:foo", ImmutableList.of("+" + OutputGroupInfo.VALIDATION), true);
+    updateWithOutputGroups(
+        "//pkg:foo", ImmutableList.of("+" + OutputGroupInfo.VALIDATION_TOP_LEVEL), true);
+    updateWithOutputGroups(
+        "//pkg:foo", ImmutableList.of("+" + OutputGroupInfo.VALIDATION_TRANSITIVE), true);
+    assertNoEvents();
+  }
+
+  @Test
+  public void testInternalOutputGroups_noError() throws Exception {
+    scratch.file("pkg/BUILD", "genrule(name = 'foo', cmd = '', srcs = [], outs = ['a.out'])");
+    updateWithOutputGroups(
+        "//pkg:foo", ImmutableList.of("+custom_internal" + OutputGroupInfo.INTERNAL_SUFFIX), true);
+    updateWithOutputGroups(
+        "//pkg:foo", ImmutableList.of("+custom_internal" + OutputGroupInfo.INTERNAL_SUFFIX), false);
+    assertNoEvents();
   }
 }

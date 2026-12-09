@@ -2,8 +2,8 @@ name: Bug report
 description: File a bug report
 labels: ["type: bug", "untriaged"]
 assignees:
-  - bharadwaj08-one
-  - iancha1992
+  - TrigunTejaP
+  - maplesworld
   - deepalak56
 body:
   - type: markdown

@@ -34,7 +34,6 @@ import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.profiler.MemoryProfiler;
 import com.google.devtools.build.lib.profiler.Profiler;
-import com.google.devtools.build.lib.runtime.CommandDispatcher.LockingMode;
 import com.google.devtools.build.lib.runtime.CommandDispatcher.UiVerbosity;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.server.FailureDetails;
@@ -63,10 +62,12 @@ import com.google.devtools.common.options.OptionsParsingResult;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.ref.WeakReference;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -102,14 +103,15 @@ public final class BlazeCommandDispatcherTest {
     ServerDirectories serverDirectories =
         new ServerDirectories(
             scratch.dir("install_base"), scratch.dir("output_base"), scratch.dir("user_root"));
+    OptionsParsingResult startupOptionsProvider =
+        OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
     // no ConfiguredTargetFactory is needed for testing command dispatch
     BlazeRuntime.Builder builder =
         new BlazeRuntime.Builder()
             .setFileSystem(scratch.getFileSystem())
             .setServerDirectories(serverDirectories)
             .setProductName(productName)
-            .setStartupOptionsProvider(
-                OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build())
+            .setStartupOptionsProvider(startupOptionsProvider)
             .addBlazeModule(
                 new BlazeModule() {
                   @Override
@@ -473,7 +475,7 @@ public final class BlazeCommandDispatcherTest {
                     InvocationPolicy.getDefaultInstance(),
                     ImmutableList.of("bar"),
                     outErr,
-                    LockingMode.WAIT,
+                    Duration.ofMillis(Long.MAX_VALUE),
                     UiVerbosity.NORMAL,
                     "test client",
                     runtime.getClock().currentTimeMillis(),
@@ -499,6 +501,45 @@ public final class BlazeCommandDispatcherTest {
       // We don't care what happened on the threads, don't assert state to make sure we join both.
       blockCommandThread.join();
       blockedCommandThread.join();
+    }
+  }
+
+  @Test
+  public void testBlockForLockTimeoutExpires() throws Exception {
+    BlockCommand blockCommand = new BlockCommand();
+    runtime.overrideCommands(ImmutableList.of(blockCommand, bar));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime, /* serverPid= */ 42);
+
+    Thread blockCommandThread =
+        new TestThread(
+            () ->
+                dispatch.exec(ImmutableList.of("block"), "blocking client", new RecordingOutErr()));
+    try {
+      blockCommandThread.start();
+      blockCommand.awaitRunning();
+
+      BlazeCommandResult result =
+          dispatch.exec(
+              InvocationPolicy.getDefaultInstance(),
+              ImmutableList.of("bar"),
+              outErr,
+              Duration.ofMillis(50),
+              UiVerbosity.NORMAL,
+              "test client",
+              runtime.getClock().currentTimeMillis(),
+              /* startupOptionsTaggedWithBazelRc= */ Optional.empty(),
+              /* idleTaskResultsSupplier= */ () -> ImmutableList.of(),
+              /* commandExtensions= */ ImmutableList.of(),
+              /* commandExtensionReporter= */ (ext) -> {});
+
+      assertThat(result.getExitCode()).isEqualTo(ExitCode.LOCK_HELD_NOBLOCK_FOR_LOCK);
+      assertThat(outErr.errAsLatin1())
+          .contains(
+              "Another command (blocking client) is running. Exiting because --block_for_lock=50ms"
+                  + " timeout expired.");
+    } finally {
+      blockCommand.unblock();
+      blockCommandThread.join();
     }
   }
 
@@ -818,6 +859,71 @@ public final class BlazeCommandDispatcherTest {
     assertThat(result.getDetailedExitCode()).isEqualTo(optionsParseFailure);
     assertThat(outErr.errAsLatin1())
         .contains("Config value 'UNDEFINED_CONFIG_VALUE' is not defined in any .rc file");
+  }
+
+  @Test
+  public void tracksMostRecentInvocationId() throws Exception {
+    AtomicReference<UUID> idInBeforeCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInAfterCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInCommandComplete = new AtomicReference<>();
+    initializeRuntimeInternal(
+        new BlazeModule() {
+          @Override
+          public void beforeCommand(CommandEnvironment env) {
+            idInBeforeCommand.set(runtime.getMostRecentInvocationId());
+          }
+
+          @Override
+          public void afterCommand() {
+            idInAfterCommand.set(runtime.getMostRecentInvocationId());
+          }
+
+          @Override
+          public void commandComplete() {
+            idInCommandComplete.set(runtime.getMostRecentInvocationId());
+          }
+        });
+    @Command(name = "record_id", shortDescription = "", help = "")
+    class RecordIdCommand implements BlazeCommand {
+      @Override
+      public BlazeCommandResult exec(CommandEnvironment env, OptionsParsingResult options) {
+        idInCommand.set(runtime.getMostRecentInvocationId());
+        return BlazeCommandResult.success();
+      }
+    }
+    runtime.overrideCommands(ImmutableList.of(new RecordIdCommand()));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime);
+
+    assertThat(runtime.getMostRecentInvocationId()).isNull();
+
+    UUID firstId = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    assertThat(
+            dispatch
+                .exec(Arrays.asList("record_id", "--invocation_id=" + firstId), "test", outErr)
+                .isSuccess())
+        .isTrue();
+    assertThat(idInBeforeCommand.get()).isEqualTo(firstId);
+    assertThat(idInCommand.get()).isEqualTo(firstId);
+    assertThat(idInAfterCommand.get()).isEqualTo(firstId);
+    assertThat(idInCommandComplete.get()).isEqualTo(firstId);
+    assertThat(runtime.getMostRecentInvocationId()).isEqualTo(firstId);
+
+    // An early exit during option parsing still updates the most recent invocation ID.
+    UUID secondId = UUID.fromString("00000000-0000-0000-0000-000000000002");
+    assertThat(
+            dispatch
+                .exec(
+                    Arrays.asList(
+                        "record_id",
+                        "--invocation_id=" + secondId,
+                        "--config=UNDEFINED_CONFIG_VALUE"),
+                    "test",
+                    outErr)
+                .isSuccess())
+        .isFalse();
+    assertThat(idInBeforeCommand.get()).isEqualTo(secondId);
+    assertThat(runtime.getMostRecentInvocationId()).isEqualTo(secondId);
   }
 
   @Command(

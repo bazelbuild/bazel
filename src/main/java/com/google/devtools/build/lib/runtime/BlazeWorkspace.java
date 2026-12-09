@@ -44,6 +44,7 @@ import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.serialization.Fingerprinter;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
+import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.io.CommandExtensionReporter;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -56,6 +57,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import javax.annotation.Nullable;
 
 /**
@@ -149,7 +151,7 @@ public final class BlazeWorkspace {
           return;
         }
         // Note that this reads and writes to the field in the outer class.
-        actionCache = actionCache.trim(threshold, maxAge);
+        setActionCache(actionCache.trim(threshold, maxAge));
       } catch (IOException e) {
         throw new IdleTaskException(e);
       }
@@ -199,9 +201,7 @@ public final class BlazeWorkspace {
     return runtime;
   }
 
-  /**
-   * Returns the Blaze directories object for this runtime.
-   */
+  /** Returns the Blaze directories object for this runtime. */
   public BlazeDirectories getDirectories() {
     return directories;
   }
@@ -221,17 +221,16 @@ public final class BlazeWorkspace {
   /**
    * Returns the working directory of the server.
    *
-   * <p>This is often the first entry on the {@code --package_path}, but not always.
-   * Callers should certainly not make this assumption. The Path returned may be null.
+   * <p>This is often the first entry on the {@code --package_path}, but not always. Callers should
+   * certainly not make this assumption. The Path returned may be null.
    */
   public Path getWorkspace() {
     return directories.getWorkingDirectory();
   }
 
   /**
-   * Returns the output base directory associated with this Blaze server
-   * process. This is the base directory for shared Blaze state as well as tool
-   * and strategy specific subdirectories.
+   * Returns the output base directory associated with this Blaze server process. This is the base
+   * directory for shared Blaze state as well as tool and strategy specific subdirectories.
    */
   public Path getOutputBase() {
     return directories.getOutputBase();
@@ -289,13 +288,11 @@ public final class BlazeWorkspace {
     long currentTimeMillis = runtime.getClock().currentTimeMillis();
     lastExecutionRange =
         currentTimeMillis >= commandStartTime
-            ? Range.closed(commandStartTime, currentTimeMillis)
+            ? Range.closed(commandStartTime * 1_000_000, currentTimeMillis * 1_000_000)
             : null;
   }
 
-  /**
-   * Range that represents the last execution time of a build in millis since epoch.
-   */
+  /** Range that represents the last execution time of a build in nanos since epoch. */
   @Nullable
   public Range<Long> getLastExecutionTimeRange() {
     return lastExecutionRange;
@@ -324,7 +321,8 @@ public final class BlazeWorkspace {
       CommandExtensionReporter commandExtensionReporter,
       int attemptNumber,
       @Nullable String buildRequestIdOverride,
-      ConfigFlagDefinitions configFlagDefinitions) {
+      ConfigFlagDefinitions configFlagDefinitions)
+      throws AbruptExitException {
     quiescingExecutors.resetParameters(options);
     CommandEnvironment env =
         new CommandEnvironment(
@@ -354,7 +352,10 @@ public final class BlazeWorkspace {
     if (buildRequestOptions != null && !buildRequestOptions.getUseActionCache()) {
       // Drop the action cache reference to save memory since we don't need it for this build. If a
       // subsequent build needs it, getOrLoadPersistentActionCache will reload it from disk.
-      actionCache = null;
+      setActionCache(null);
+    } else if (actionCache != null) {
+      // Discard the load time if the command that loaded the action cache didn't report it.
+      var _ = actionCache.getLoadTime();
     }
     return env;
   }
@@ -369,7 +370,7 @@ public final class BlazeWorkspace {
     if (actionCache != null) {
       actionCache.clear();
     }
-    actionCache = null;
+    setActionCache(null);
     getActionCacheDirectory().deleteTree();
     getCorruptedActionCacheDirectory().deleteTree();
     getActionCacheTmpDirectory().deleteTree();
@@ -384,16 +385,25 @@ public final class BlazeWorkspace {
   public ActionCache getOrLoadPersistentActionCache(Reporter reporter) throws IOException {
     if (actionCache == null) {
       try (AutoProfiler p = profiledAndLogged("Loading action cache", ProfilerTask.INFO)) {
-        actionCache =
+        setActionCache(
             CompactPersistentActionCache.create(
                 getActionCacheDirectory(),
                 getCorruptedActionCacheDirectory(),
                 getActionCacheTmpDirectory(),
                 runtime.getClock(),
-                reporter);
+                reporter));
       }
     }
     return actionCache;
+  }
+
+  private void setActionCache(@Nullable ActionCache actionCache) {
+    this.actionCache = actionCache;
+    skyframeExecutor
+        .getSkyframeBuildView()
+        .getArtifactFactory()
+        .setExecPathCanonicalizer(
+            actionCache != null ? actionCache::canonicalizeExecPath : UnaryOperator.identity());
   }
 
   /**
@@ -408,9 +418,9 @@ public final class BlazeWorkspace {
   }
 
   /**
-   * Generates a README file in the output base directory. This README file
-   * contains the name of the workspace directory, so that users can figure out
-   * which output base directory corresponds to which workspace.
+   * Generates a README file in the output base directory. This README file contains the name of the
+   * workspace directory, so that users can figure out which output base directory corresponds to
+   * which workspace.
    */
   private void writeOutputBaseReadmeFile() {
     Preconditions.checkNotNull(getWorkspace());
@@ -490,7 +500,8 @@ public final class BlazeWorkspace {
   }
 
   @Nullable // Null for commands that don't have PackageOptions (version, help, shutdown, etc).
-  private PathPackageLocator getOrCreatePackageLocatorForCommand(OptionsParsingResult options) {
+  private PathPackageLocator getOrCreatePackageLocatorForCommand(OptionsParsingResult options)
+      throws AbruptExitException {
     var packageOptions = options.getOptions(PackageOptions.class);
     Path workspace = directories.getWorkspace();
     if (packageOptions == null || workspace == null) {

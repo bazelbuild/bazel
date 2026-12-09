@@ -15,7 +15,6 @@ package com.google.devtools.build.lib.runtime;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
-import static com.google.devtools.build.lib.bazel.BazelServices.BAZEL_SERVICES;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
@@ -386,16 +385,13 @@ public final class CommandInterruptionTest {
     executor = Executors.newSingleThreadExecutor();
     OptionsParsingResult startupOptionsProvider =
         OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
-    for (var service : BAZEL_SERVICES) {
-      service.globalInit(startupOptionsProvider, BAZEL_SERVICES);
-    }
     Scratch scratch = new Scratch();
     isTestShuttingDown = new AtomicBoolean(false);
     String productName = TestConstants.PRODUCT_NAME;
     ServerDirectories serverDirectories =
         new ServerDirectories(
             scratch.dir("install"), scratch.dir("output"), scratch.dir("user_root"));
-    BlazeRuntime runtime =
+    BlazeRuntime.Builder runtimeBuilder =
         new BlazeRuntime.Builder()
             .setFileSystem(scratch.getFileSystem())
             .setProductName(productName)
@@ -411,8 +407,8 @@ public final class CommandInterruptionTest {
                     builder.addConfigurationOptions(CoreOptions.class);
                     builder.addConfigurationOptions(TestConfiguration.TestOptions.class);
                   }
-                })
-            .build();
+                });
+    BlazeRuntime runtime = runtimeBuilder.build();
     snooze = new WaitForCompletionCommand(isTestShuttingDown);
     runtime.overrideCommands(ImmutableList.of(snooze));
     dispatcher = new BlazeCommandDispatcher(runtime);

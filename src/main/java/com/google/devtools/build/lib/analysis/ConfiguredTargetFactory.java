@@ -17,7 +17,6 @@ package com.google.devtools.build.lib.analysis;
 import static com.google.common.base.Preconditions.checkState;
 import static java.util.stream.Collectors.joining;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Supplier;
 import com.google.common.base.Verify;
@@ -47,6 +46,7 @@ import com.google.devtools.build.lib.analysis.test.AnalysisFailurePropagationExc
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetOwnerScope;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
@@ -68,7 +68,6 @@ import com.google.devtools.build.lib.packages.RuleVisibility;
 import com.google.devtools.build.lib.packages.StarlarkProviderIdentifier;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.TargetRecorder.MacroNamespaceViolationException;
-import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.profiler.memory.CurrentRuleTracker;
 import com.google.devtools.build.lib.server.FailureDetails.FailAction.Code;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator;
@@ -77,9 +76,9 @@ import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.FileKey;
 import com.google.devtools.build.lib.skyframe.IncrementalArtifactConflictFinder;
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
+import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -232,13 +231,18 @@ public final class ConfiguredTargetFactory {
       @Nullable NestedSet<Package.Metadata> transitivePackages,
       ExecGroupCollection.Builder execGroupCollectionBuilder,
       @Nullable StarlarkAttributeTransitionProvider starlarkExecTransition,
+      @Nullable RequiredConfigFragmentsProvider requiredConfigFragments,
+      boolean isExemptFromTrimming,
       boolean dependsOnFileKey)
-      throws InterruptedException,
+      throws IOException,
+          InterruptedException,
           ActionConflictException,
           InvalidExecGroupException,
           AnalysisFailurePropagationException {
+    // Nested sets created while analyzing the target, including building its RuleContext (e.g. the
+    // visibility set), are owned by the target.
     if (target instanceof Rule) {
-      try {
+      try (var _ = NestedSetOwnerScope.enter(configuredTargetKey)) {
         CurrentRuleTracker.beginConfiguredTarget(((Rule) target).getRuleClassObject());
         return createRule(
             analysisEnvironment,
@@ -251,12 +255,36 @@ public final class ConfiguredTargetFactory {
             toolchainContexts,
             transitivePackages,
             execGroupCollectionBuilder,
-            starlarkExecTransition);
+            starlarkExecTransition,
+            requiredConfigFragments,
+            isExemptFromTrimming);
       } finally {
         CurrentRuleTracker.endConfiguredTarget();
       }
     }
 
+    try (var _ = NestedSetOwnerScope.enter(configuredTargetKey)) {
+      return createNonRuleConfiguredTarget(
+          analysisEnvironment,
+          artifactFactory,
+          target,
+          config,
+          configuredTargetKey,
+          prerequisiteMap,
+          dependsOnFileKey);
+    }
+  }
+
+  @Nullable
+  private ConfiguredTarget createNonRuleConfiguredTarget(
+      AnalysisEnvironment analysisEnvironment,
+      ArtifactFactory artifactFactory,
+      Target target,
+      BuildConfigurationValue config,
+      ConfiguredTargetKey configuredTargetKey,
+      OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> prerequisiteMap,
+      boolean dependsOnFileKey)
+      throws InterruptedException {
     // Enforce that targets whose names are outside their declaring macro's namespace cannot be
     // analyzed. (createRule() already enforces this above for rule targets, with optional error
     // interception through analysis_test.)
@@ -281,95 +309,100 @@ public final class ConfiguredTargetFactory {
             ? getTransitiveVisibilityForCurrentPackage(
                 prerequisiteMap, analysisEnvironment.getEventHandler(), target)
             : null;
-    if (target instanceof OutputFile outputFile) {
-      TargetContext targetContext =
-          new TargetContext(
-              analysisEnvironment,
-              target,
-              config,
-              prerequisiteMap.get(DependencyKind.OUTPUT_FILE_RULE_DEPENDENCY),
-              visibility,
-              transitiveVisibility // We are passing around this object because it looks nice,
-              // but it's
-              // never used. OutputFiles get the transitive visibility from their generating rule.
-              );
-      if (analysisEnvironment.getSkyframeEnv().valuesMissing()) {
-        return null;
-      }
-      Label ruleLabel = outputFile.getGeneratingRule().getLabel();
-      RuleConfiguredTarget rule =
-          (RuleConfiguredTarget)
-              targetContext.findDirectPrerequisite(
-                  ruleLabel,
-                  // Don't pass a specific configuration, as we don't care what configuration the
-                  // generating rule is in. There can only be one actual dependency here, which is
-                  // the target that generated the output file.
-                  Optional.empty());
-      Verify.verifyNotNull(
-          rule, "While analyzing %s, missing generating rule %s", outputFile, ruleLabel);
-      // If analysis failures are allowed and the generating rule has failure info, just propagate
-      // it. The output artifact won't exist, so we can't create an OutputFileConfiguredTarget.
-      if (config.allowAnalysisFailures()
-          && rule.get(AnalysisFailureInfo.STARLARK_CONSTRUCTOR.getKey()) != null) {
-        return rule;
-      }
-      Artifact artifact = rule.findArtifactByOutputLabel(outputFile.getLabel());
-      return new OutputFileConfiguredTarget(targetContext, artifact, rule);
-    } else if (target instanceof InputFile inputFile) {
-      TargetContext targetContext =
-          new TargetContext(
-              analysisEnvironment,
-              target,
-              config,
-              prerequisiteMap.get(DependencyKind.OUTPUT_FILE_RULE_DEPENDENCY),
-              visibility,
-              transitiveVisibility);
-      SourceArtifact artifact =
-          artifactFactory.getSourceArtifact(
-              inputFile.getExecPath(
-                  analysisEnvironment
-                      .getStarlarkSemantics()
-                      .getBool(BuildLanguageOptions.EXPERIMENTAL_SIBLING_REPOSITORY_LAYOUT)),
-              inputFile.getPackageMetadata().sourceRoot(),
-              ConfiguredTargetKey.builder()
-                  .setLabel(target.getLabel())
-                  .setConfiguration(config)
-                  .build());
-      if (dependsOnFileKey) {
-        // This code branch is here because in the current implementation, the invalidation data for
-        // actions in the remote analysis cache is stored with the configured targets / aspects and
-        // is found by a simple "get if present" lookup in the Skyframe graph. With async analysis
-        // caching, this doesn't work because analysis nodes usually get uploaded before any actions
-        // execute.
-        if (analysisEnvironment.getSkyframeEnv().getValue(FileKey.create(artifact.getRootedPath()))
-            == null) {
-          return null;
+    return switch (target) {
+      case OutputFile outputFile -> {
+        TargetContext targetContext =
+            new TargetContext(
+                analysisEnvironment,
+                target,
+                config,
+                prerequisiteMap.get(DependencyKind.OUTPUT_FILE_RULE_DEPENDENCY),
+                visibility,
+                transitiveVisibility // We are passing around this object because it looks nice,
+                // but it's
+                // never used. OutputFiles get the transitive visibility from their generating rule.
+                );
+        if (analysisEnvironment.getSkyframeEnv().valuesMissing()) {
+          yield null;
         }
+        Label ruleLabel = outputFile.getGeneratingRule().getLabel();
+        RuleConfiguredTarget rule =
+            (RuleConfiguredTarget)
+                targetContext.findDirectPrerequisite(
+                    ruleLabel,
+                    // Don't pass a specific configuration, as we don't care what configuration the
+                    // generating rule is in. There can only be one actual dependency here, which is
+                    // the target that generated the output file.
+                    Optional.empty());
+        Verify.verifyNotNull(
+            rule, "While analyzing %s, missing generating rule %s", outputFile, ruleLabel);
+        // If analysis failures are allowed and the generating rule has failure info, just propagate
+        // it. The output artifact won't exist, so we can't create an OutputFileConfiguredTarget.
+        if (config.allowAnalysisFailures()
+            && rule.get(AnalysisFailureInfo.STARLARK_CONSTRUCTOR.getKey()) != null) {
+          yield rule;
+        }
+        Artifact artifact = rule.findArtifactByOutputLabel(outputFile.getLabel());
+        yield new OutputFileConfiguredTarget(targetContext, artifact, rule);
       }
-      return new InputFileConfiguredTarget(targetContext, artifact);
-    } else if (target instanceof PackageGroup packageGroup) {
-      TargetContext targetContext =
-          new TargetContext(
-              analysisEnvironment,
-              target,
-              config,
-              prerequisiteMap.get(DependencyKind.VISIBILITY_DEPENDENCY),
-              visibility,
-              /* transitiveVisibility= */ null);
-      // No transitive visibility checking on package_groups, in part because transitive visibility
-      // groups *are* package_groups, and
-      // we want to avoid circular dependencies.
-      return new PackageGroupConfiguredTarget(configuredTargetKey, targetContext, packageGroup);
-    } else if (target instanceof EnvironmentGroup) {
-      return new EnvironmentGroupConfiguredTarget(configuredTargetKey);
-    } else {
-      throw new AssertionError("Unexpected target class: " + target.getClass().getName());
-    }
+      case InputFile inputFile -> {
+        TargetContext targetContext =
+            new TargetContext(
+                analysisEnvironment,
+                target,
+                config,
+                prerequisiteMap.get(DependencyKind.OUTPUT_FILE_RULE_DEPENDENCY),
+                visibility,
+                transitiveVisibility);
+        SourceArtifact artifact =
+            artifactFactory.getSourceArtifact(
+                inputFile.getExecPath(),
+                inputFile.getPackageMetadata().sourceRoot(),
+                ConfiguredTargetKey.builder()
+                    .setLabel(target.getLabel())
+                    .setConfiguration(config)
+                    .build());
+        if (dependsOnFileKey) {
+          // This code branch is here because in the current implementation, the invalidation data
+          // for actions in the remote analysis cache is stored with the configured targets /
+          // aspects and is found by a simple "get if present" lookup in the Skyframe graph. With
+          // async analysis caching, this doesn't work because analysis nodes usually get uploaded
+          // before any actions execute.
+          if (analysisEnvironment
+                  .getSkyframeEnv()
+                  .getValue(FileKey.create(artifact.getRootedPath()))
+              == null) {
+            yield null;
+          }
+        }
+        yield new InputFileConfiguredTarget(targetContext, artifact);
+      }
+      case PackageGroup packageGroup -> {
+        TargetContext targetContext =
+            new TargetContext(
+                analysisEnvironment,
+                target,
+                config,
+                prerequisiteMap.get(DependencyKind.VISIBILITY_DEPENDENCY),
+                visibility,
+                /* transitiveVisibility= */ null);
+        // No transitive visibility checking on package_groups, in part because transitive
+        // visibility groups *are* package_groups, and we want to avoid circular dependencies.
+        yield new PackageGroupConfiguredTarget(configuredTargetKey, targetContext, packageGroup);
+      }
+      case EnvironmentGroup _ -> new EnvironmentGroupConfiguredTarget(configuredTargetKey);
+      default ->
+          throw new AssertionError("Unexpected target class: " + target.getClass().getName());
+    };
   }
 
   /**
    * Factory method: constructs a RuleConfiguredTarget of the appropriate class, based on the rule
    * class. May return null if an error occurred.
+   *
+   * @param prerequisiteMap the rule's dependencies. Toolchain dependencies may be present in this
+   *     map and are ignored by {@link RuleContext.Builder#setPrerequisites}; toolchains are
+   *     supplied via {@code toolchainContexts} instead.
    */
   @Nullable
   private ConfiguredTarget createRule(
@@ -383,8 +416,11 @@ public final class ConfiguredTargetFactory {
       @Nullable ToolchainCollection<ResolvedToolchainContext> toolchainContexts,
       @Nullable NestedSet<Package.Metadata> transitivePackages,
       ExecGroupCollection.Builder execGroupCollectionBuilder,
-      @Nullable StarlarkAttributeTransitionProvider starlarkExecTransition)
-      throws InterruptedException,
+      @Nullable StarlarkAttributeTransitionProvider starlarkExecTransition,
+      @Nullable RequiredConfigFragmentsProvider requiredConfigFragments,
+      boolean isExemptFromTrimming)
+      throws IOException,
+          InterruptedException,
           ActionConflictException,
           InvalidExecGroupException,
           AnalysisFailurePropagationException {
@@ -400,7 +436,7 @@ public final class ConfiguredTargetFactory {
             .setActionOwnerSymbol(configuredTargetKey)
             .setMutability(Mutability.create("configured target"))
             .setVisibility(convertVisibility(prerequisiteMap, env.getEventHandler(), rule))
-            .setPrerequisites(removeToolchainDeps(prerequisiteMap))
+            .setPrerequisites(prerequisiteMap)
             .setMaterializerTargets(materializerTargets)
             .setConfigConditions(configConditions)
             .setToolchainContexts(toolchainContexts)
@@ -409,14 +445,18 @@ public final class ConfiguredTargetFactory {
                     prerequisiteMap, env.getEventHandler(), rule))
             .setExecGroupCollectionBuilder(execGroupCollectionBuilder)
             .setRequiredConfigFragments(
-                RequiredFragmentsUtil.getRuleRequiredFragmentsIfEnabled(
-                    rule,
-                    configuration,
-                    ruleClassProvider.getFragmentRegistry().getUniversalFragments(),
-                    configConditions,
-                    Iterables.transform(
-                        prerequisiteMap.values(), ConfiguredTargetAndData::getConfiguredTarget),
-                    starlarkExecTransition))
+                requiredConfigFragments != null
+                    ? requiredConfigFragments
+                    : RequiredFragmentsUtil.getRuleRequiredFragmentsIfEnabled(
+                        rule,
+                        configuration,
+                        ruleClassProvider.getFragmentRegistry().getUniversalFragments(),
+                        configConditions,
+                        Iterables.transform(
+                            prerequisiteMap.values(), ConfiguredTargetAndData::getConfiguredTarget),
+                        toolchainContexts,
+                        starlarkExecTransition))
+            .setExemptFromTrimming(isExemptFromTrimming)
             .setTransitivePackagesForRunfileRepoMappingManifest(transitivePackages)
             .setConflictFinder(conflictFinder)
             .setAllowMaterializerRuleRealDeps(ruleClass.materializerRuleAllowsRealDeps())
@@ -659,25 +699,13 @@ public final class ConfiguredTargetFactory {
         + configurationId;
   }
 
-  @VisibleForTesting
-  public static OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> removeToolchainDeps(
-      OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> map) {
-    OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> result =
-        OrderedSetMultimap.create();
-
-    for (Map.Entry<DependencyKind, ConfiguredTargetAndData> entry : map.entries()) {
-      if (DependencyKind.isToolchain(entry.getKey())) {
-        continue;
-      }
-      result.put(entry.getKey(), entry.getValue());
-    }
-
-    return result;
-  }
-
   /**
    * Constructs a {@link ConfiguredAspect}. Returns null if an error occurs; in that case, {@code
    * aspectFactory} should call one of the error reporting methods of {@link RuleContext}.
+   *
+   * @param prerequisiteMap the aspect's dependencies. Toolchain dependencies may be present in this
+   *     map and are ignored by {@link RuleContext.Builder#setPrerequisites}; toolchains are
+   *     supplied via {@code toolchainContexts} instead.
    */
   public ConfiguredAspect createAspect(
       AnalysisEnvironment env,
@@ -696,7 +724,8 @@ public final class ConfiguredTargetFactory {
       @Nullable NestedSet<Package.Metadata> transitivePackages,
       AspectKeyCreator.AspectKey aspectKey,
       StarlarkAttributeTransitionProvider starlarkExecTransition)
-      throws InterruptedException,
+      throws IOException,
+          InterruptedException,
           ActionConflictException,
           InvalidExecGroupException,
           RuleErrorException {
@@ -708,7 +737,7 @@ public final class ConfiguredTargetFactory {
             .setMutability(Mutability.create("aspect"))
             .setVisibility(
                 convertVisibility(prerequisiteMap, env.getEventHandler(), associatedTarget))
-            .setPrerequisites(removeToolchainDeps(prerequisiteMap))
+            .setPrerequisites(prerequisiteMap)
             .setConfigConditions(configConditions)
             .setToolchainContexts(toolchainContexts)
             .setBaseTargetToolchainContexts(baseTargetToolchainContexts)
@@ -726,6 +755,7 @@ public final class ConfiguredTargetFactory {
                         Iterables.transform(
                             prerequisiteMap.values(), ConfiguredTargetAndData::getConfiguredTarget),
                         ImmutableList.of(configuredTarget)),
+                    toolchainContexts,
                     starlarkExecTransition))
             .setTransitivePackagesForRunfileRepoMappingManifest(transitivePackages)
             .setConflictFinder(conflictFinder)

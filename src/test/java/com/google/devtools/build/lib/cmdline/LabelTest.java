@@ -17,16 +17,22 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableTable;
 import com.google.common.collect.Tables;
 import com.google.common.testing.EqualsTester;
 import com.google.devtools.build.lib.cmdline.Label.PackageContext;
 import com.google.devtools.build.lib.cmdline.Label.RepoContext;
+import com.google.devtools.build.lib.cmdline.Label.RepoMappingEntry;
+import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.regex.Pattern;
+import net.starlark.java.eval.EvalException;
+import net.starlark.java.eval.Mutability;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkSemantics;
+import net.starlark.java.eval.StarlarkThread;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -337,10 +343,9 @@ public class LabelTest {
   @Test
   public void testGetWorkspaceRoot() throws Exception {
     Label label = Label.parseCanonical("//bar/baz");
-    assertThat(label.getWorkspaceRootForStarlarkOnly(StarlarkSemantics.DEFAULT)).isEmpty();
+    assertThat(label.getWorkspaceRootForStarlarkOnly()).isEmpty();
     label = Label.parseCanonical("@repo//bar/baz");
-    assertThat(label.getWorkspaceRootForStarlarkOnly(StarlarkSemantics.DEFAULT))
-        .isEqualTo("external/repo");
+    assertThat(label.getWorkspaceRootForStarlarkOnly()).isEqualTo("external/repo");
   }
 
   @Test
@@ -530,5 +535,80 @@ public class LabelTest {
             Tables.immutableCell(bar, "quux", foo),
             Tables.immutableCell(foo, "bar", quux))
         .inOrder();
+  }
+
+  @Test
+  public void simpleRepoMappingRecorder_sharesTransitiveEntries() {
+    var a = RepositoryName.createUnvalidated("a");
+    var b = RepositoryName.createUnvalidated("b");
+    var c = RepositoryName.createUnvalidated("c");
+
+    var common = new Label.SimpleRepoMappingRecorder();
+    common.record(c, "z", a);
+    NestedSet<RepoMappingEntry> commonEntries = common.recordedEntrySet();
+    var left = new Label.SimpleRepoMappingRecorder();
+    left.recordTransitive(commonEntries);
+    left.record(b, "y", c);
+    var right = new Label.SimpleRepoMappingRecorder();
+    right.recordTransitive(commonEntries);
+    right.record(b, "y", c);
+    right.record(a, "x", b);
+
+    var recorder = new Label.SimpleRepoMappingRecorder();
+    recorder.recordTransitive(left.recordedEntrySet());
+    recorder.recordTransitive(right.recordedEntrySet());
+    recorder.record(c, "z", a);
+    recorder.record(c, "z", a);
+
+    assertThat(recorder.recordedEntrySet().toList())
+        .containsExactly(
+            new RepoMappingEntry(a, "x", b),
+            new RepoMappingEntry(b, "y", c),
+            new RepoMappingEntry(c, "z", a));
+    assertThat(recorder.recordedEntries().cellSet())
+        .containsExactly(
+            Tables.immutableCell(a, "x", b),
+            Tables.immutableCell(b, "y", c),
+            Tables.immutableCell(c, "z", a))
+        .inOrder();
+  }
+
+  @Test
+  public void simpleRepoMappingRecorder_earlierSnapshotsDontChange() {
+    var a = RepositoryName.createUnvalidated("a");
+    var b = RepositoryName.createUnvalidated("b");
+
+    var recorder = new Label.SimpleRepoMappingRecorder();
+    recorder.record(b, "y", a);
+    NestedSet<RepoMappingEntry> entrySet = recorder.recordedEntrySet();
+    ImmutableTable<RepositoryName, String, RepositoryName> entries = recorder.recordedEntries();
+    recorder.record(a, "x", b);
+
+    assertThat(entrySet.toList()).containsExactly(new RepoMappingEntry(b, "y", a));
+    assertThat(entries.cellSet()).containsExactly(Tables.immutableCell(b, "y", a));
+    assertThat(recorder.recordedEntries().cellSet())
+        .containsExactly(Tables.immutableCell(a, "x", b), Tables.immutableCell(b, "y", a))
+        .inOrder();
+  }
+
+  @Test
+  public void getRelative_withoutBazelModuleContext() throws Exception {
+    try (Mutability mu = Mutability.create("test")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, StarlarkSemantics.DEFAULT);
+      Label base = Label.parseCanonical("@repo//foo:bar");
+      assertThat(base.getRelative(":baz", thread))
+          .isEqualTo(Label.parseCanonical("@repo//foo:baz"));
+      assertThat(base.getRelative("//pkg:baz", thread))
+          .isEqualTo(Label.parseCanonical("@repo//pkg:baz"));
+      assertThat(base.getRelative("//visibility:public", thread))
+          .isEqualTo(Label.parseCanonical("//visibility:public"));
+      EvalException e =
+          assertThrows(EvalException.class, () -> base.getRelative("@other//pkg:baz", thread));
+      assertThat(e)
+          .hasMessageThat()
+          .contains(
+              "Label.relative() with an argument containing a repository name can only be used"
+                  + " in .bzl files");
+    }
   }
 }

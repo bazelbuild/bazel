@@ -61,7 +61,14 @@ public final class SkycacheUploadClient {
             graph,
             fingerprintValueService,
             fingerprintValueService.getExecutor(),
-            /* profileCollector= */ null);
+            /* profileCollector= */ null,
+            // This client uploads during computation, so there is no selection to walk and no node
+            // graph to number ahead of time. Leaf IDs are therefore assigned on demand, which means
+            // this path does not get the run-length compression that dense IDs enable.
+            LeafIdAssignment.lazy(),
+            // In-degrees are still growing while this client uploads, so they cannot serve as
+            // reference counts. See FileDependencySerializer#releaseBitmaps.
+            /* releaseBitmaps= */ false);
     this.writeStatuses =
         new SelectedEntrySerializer.SerializationStatus(fileDependencySerializer.getCounters());
     var serializationStats = new SelectedEntrySerializer.SerializationStats();
@@ -103,7 +110,8 @@ public final class SkycacheUploadClient {
                     .addAll(temporaryDirectDeps.getAllElementsAsIterable())
                     .addAll(newlyRequestedDeps)
                     .build();
-        selectedEntrySerializer.uploadAnalysisEntry(analysisKey, value, deps);
+        selectedEntrySerializer.uploadAnalysisEntry(
+            analysisKey, value, deps, env.getMaxTransitiveSourceVersionSoFar());
       } else {
         // This is an execution-phase entry. We need the deps of its owner, which should be
         // available
@@ -130,7 +138,7 @@ public final class SkycacheUploadClient {
   }
 
   public void waitForCompletion() throws InterruptedException, ExecutionException {
-    writeStatuses.notifyAllStarted();
+    writeStatuses.finishRegistration();
     ImmutableList<Throwable> errors = writeStatuses.get();
     if (errors.isEmpty()) {
       return;

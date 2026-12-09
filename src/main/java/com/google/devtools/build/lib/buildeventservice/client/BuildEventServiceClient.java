@@ -14,15 +14,11 @@
 
 package com.google.devtools.build.lib.buildeventservice.client;
 
-import com.google.devtools.build.lib.skybridge.SkybridgeInterface;
 import java.util.concurrent.Future;
 import javax.annotation.Nullable;
 
 /** Interface used to abstract the Stubby and gRPC client implementations. */
-@SkybridgeInterface
 public interface BuildEventServiceClient {
-
-
 
   /** Callback for ACKed build events. */
   @FunctionalInterface
@@ -65,23 +61,11 @@ public interface BuildEventServiceClient {
   }
 
   /** The reason why a stream is being aborted. */
-  public final class AbortReason {
-    private final String name;
-
-    private AbortReason(String name) {
-      this.name = name;
-    }
-
+  enum AbortReason {
     /** The operation was cancelled. */
-    public static final AbortReason CANCELLED = new AbortReason("CANCELLED");
-
+    CANCELLED,
     /** A precondition was failed. */
-    public static final AbortReason FAILED_PRECONDITION = new AbortReason("FAILED_PRECONDITION");
-
-    @Override
-    public String toString() {
-      return name;
-    }
+    FAILED_PRECONDITION,
   }
 
   /** A handle to a bidirectional stream. */

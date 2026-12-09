@@ -15,6 +15,8 @@ package com.google.devtools.build.lib.vfs;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static com.google.devtools.build.lib.vfs.PathFragment.EMPTY_FRAGMENT;
 import static com.google.devtools.build.lib.vfs.PathFragment.HIERARCHICAL_COMPARATOR;
@@ -29,10 +31,12 @@ import com.google.devtools.build.lib.skyframe.serialization.testutils.Serializat
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameters;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -202,9 +206,84 @@ public final class PathFragmentTest {
   }
 
   @Test
+  public void testCompareToIgnoringCase() {
+    ImmutableList<PathFragment> fragments =
+        Stream.of(
+                "",
+                "a",
+                "A",
+                "ab",
+                "aB",
+                "a/b",
+                "A/b",
+                "a/bc",
+                "a/b-c",
+                "a/B-c",
+                "a-c",
+                "/a/b",
+                "/A/B/c.txt",
+                unicodeToInternal("ä"),
+                unicodeToInternal("Ä"),
+                unicodeToInternal("a/ä/😀"),
+                unicodeToInternal("a/Ä/😀"),
+                unicodeToInternal("a/äb"))
+            .map(PathFragment::create)
+            .collect(toImmutableList());
+    for (PathFragment a : fragments) {
+      for (PathFragment b : fragments) {
+        assertWithMessage("%s vs. %s", a, b)
+            .that(Integer.signum(a.compareToIgnoringCase(b)))
+            .isEqualTo(
+                Integer.signum(
+                    String.CASE_INSENSITIVE_ORDER.compare(
+                        internalToUnicode(a.getPathString()),
+                        internalToUnicode(b.getPathString()))));
+      }
+    }
+  }
+
+  @Test
+  public void testGetRelativeDescendant() {
+    PathFragment base = create("/a/b");
+    assertThat(base.getRelativeDescendant("c")).isEqualTo(create("/a/b/c"));
+    assertThat(base.getRelativeDescendant("c/d")).isEqualTo(create("/a/b/c/d"));
+    assertThat(base.getRelativeDescendant("c/../d")).isEqualTo(create("/a/b/d"));
+    assertThat(base.getRelativeDescendant("./c/./d/")).isEqualTo(create("/a/b/c/d"));
+    assertThat(base.getRelativeDescendant(".hidden/..file"))
+        .isEqualTo(create("/a/b/.hidden/..file"));
+    PathFragment root = create("/");
+    assertThat(root.getRelativeDescendant("c/d")).isEqualTo(create("/c/d"));
+    assertThat(EMPTY_FRAGMENT.getRelativeDescendant("c/d")).isEqualTo(create("c/d"));
+
+    for (String invalid :
+        ImmutableList.of(
+            "",
+            ".",
+            "./.",
+            "./",
+            "..",
+            "../c",
+            "../b/c",
+            "c/../../b/d",
+            "c/..",
+            "/c",
+            "/",
+            "/a/b/c")) {
+      assertThrows(
+          invalid, IllegalArgumentException.class, () -> base.getRelativeDescendant(invalid));
+    }
+    assertThrows(IllegalArgumentException.class, () -> root.getRelativeDescendant("."));
+    assertThrows(IllegalArgumentException.class, () -> root.getRelativeDescendant("../c"));
+    assertThrows(IllegalArgumentException.class, () -> EMPTY_FRAGMENT.getRelativeDescendant("."));
+  }
+
+  @Test
   public void testEmptyPathToEmptyPath() {
     assertThat(create("/").getPathString()).isEqualTo("/");
     assertThat(create("").getPathString()).isEqualTo("");
+    assertThat(create(".")).isSameInstanceAs(EMPTY_FRAGMENT);
+    assertThat(create("a/..")).isSameInstanceAs(EMPTY_FRAGMENT);
+    assertThat(create("/").toRelative()).isSameInstanceAs(EMPTY_FRAGMENT);
   }
 
   @Test
@@ -357,23 +436,25 @@ public final class PathFragmentTest {
 
   @Test
   public void testSubFragment() {
-    assertThat(create("/foo/bar/baz").subFragment(0, 3).getPathString()).isEqualTo("/foo/bar/baz");
-    assertThat(create("foo/bar/baz").subFragment(0, 3).getPathString()).isEqualTo("foo/bar/baz");
+    PathFragment absFooBarBaz = create("/foo/bar/baz");
+    PathFragment relFooBarBaz = create("foo/bar/baz");
+    assertThat(absFooBarBaz.subFragment(0, 3)).isSameInstanceAs(absFooBarBaz);
+    assertThat(relFooBarBaz.subFragment(0, 3)).isSameInstanceAs(relFooBarBaz);
+    assertThat(absFooBarBaz.subFragment(0)).isSameInstanceAs(absFooBarBaz);
+    assertThat(relFooBarBaz.subFragment(0)).isSameInstanceAs(relFooBarBaz);
     assertThat(create("/foo/bar/baz").subFragment(0, 2).getPathString()).isEqualTo("/foo/bar");
     assertThat(create("/foo/bar/baz").subFragment(1, 3).getPathString()).isEqualTo("bar/baz");
     assertThat(create("/foo/bar/baz").subFragment(0, 1).getPathString()).isEqualTo("/foo");
     assertThat(create("/foo/bar/baz").subFragment(1, 2).getPathString()).isEqualTo("bar");
     assertThat(create("/foo/bar/baz").subFragment(2, 3).getPathString()).isEqualTo("baz");
     assertThat(create("/foo/bar/baz").subFragment(0, 0).getPathString()).isEqualTo("/");
-    assertThat(create("foo/bar/baz").subFragment(0, 0).getPathString()).isEqualTo("");
-    assertThat(create("foo/bar/baz").subFragment(1, 1).getPathString()).isEqualTo("");
+    assertThat(create("foo/bar/baz").subFragment(0, 0)).isSameInstanceAs(EMPTY_FRAGMENT);
+    assertThat(create("foo/bar/baz").subFragment(1, 1)).isSameInstanceAs(EMPTY_FRAGMENT);
 
-    assertThat(create("/foo/bar/baz").subFragment(0).getPathString()).isEqualTo("/foo/bar/baz");
-    assertThat(create("foo/bar/baz").subFragment(0).getPathString()).isEqualTo("foo/bar/baz");
     assertThat(create("/foo/bar/baz").subFragment(1).getPathString()).isEqualTo("bar/baz");
     assertThat(create("foo/bar/baz").subFragment(1).getPathString()).isEqualTo("bar/baz");
     assertThat(create("foo/bar/baz").subFragment(2).getPathString()).isEqualTo("baz");
-    assertThat(create("foo/bar/baz").subFragment(3).getPathString()).isEqualTo("");
+    assertThat(create("foo/bar/baz").subFragment(3)).isSameInstanceAs(EMPTY_FRAGMENT);
 
     assertThrows(IndexOutOfBoundsException.class, () -> create("foo/bar/baz").subFragment(3, 2));
     assertThrows(IndexOutOfBoundsException.class, () -> create("foo/bar/baz").subFragment(4, 4));
@@ -623,6 +704,41 @@ public final class PathFragmentTest {
   }
 
   @Test
+  @TestParameters("{first: '', second: '', length: 0}")
+  @TestParameters("{first: '', second: 'a/b', length: 0}")
+  @TestParameters("{first: 'a/b', second: 'a/b', length: 3}")
+  @TestParameters("{first: 'a/b', second: 'x/b', length: 0}")
+  @TestParameters("{first: 'a/b', second: 'A/b', length: 0}")
+  @TestParameters("{first: 'a/b', second: 'a/b/c', length: 3}")
+  @TestParameters("{first: 'a/b', second: 'a/bc', length: 3}")
+  @TestParameters("{first: 'foo/bar', second: 'foo/baz', length: 6}")
+  @TestParameters("{first: '/', second: '/foo', length: 1}")
+  @TestParameters("{first: '/foo', second: 'foo', length: 0}")
+  @TestParameters("{first: 'C:/foo', second: 'D:/foo', length: 0}")
+  @TestParameters("{first: 'C:/foo', second: 'C:/far', length: 4}")
+  @TestParameters("{first: 'a/é', second: 'a/ê', length: 3}")
+  @TestParameters("{first: 'a/é', second: 'a/é/b', length: 4}")
+  @TestParameters("{first: 'a/😀', second: 'a/😁', length: 5}")
+  public void testCommonPrefixLength(String first, String second, int length) {
+    PathFragment p1 = create(unicodeToInternal(first));
+    // Ensure equal strings are also compared without taking the identity fast path.
+    PathFragment p2 = create(new String(unicodeToInternal(second).toCharArray()));
+
+    assertThat(p1.getCommonPrefixLength(p2)).isEqualTo(length);
+    assertThat(p2.getCommonPrefixLength(p1)).isEqualTo(length);
+    assertThat(p1.getCommonPrefixLength(p1)).isEqualTo(p1.getPathString().length());
+  }
+
+  @Test
+  public void testCommonPrefixLength_longPrefix(
+      @TestParameter({"7", "8", "9", "15", "16", "31", "32", "63", "64", "65"}) int length) {
+    String prefix = "a".repeat(length);
+
+    assertThat(create(prefix + "b").getCommonPrefixLength(create(prefix + "c"))).isEqualTo(length);
+    assertThat(create(prefix).getCommonPrefixLength(create(prefix + "b"))).isEqualTo(length);
+  }
+
+  @Test
   public void testHierarchicalComparator() {
     List<String> pathStrs =
         ImmutableList.of(
@@ -636,7 +752,12 @@ public final class PathFragmentTest {
             "foo/bar/baz",
             "foo/barfile",
             "foo/Bar",
-            "Foo/bar");
+            "Foo/bar",
+            unicodeToInternal("foo/é"),
+            unicodeToInternal("foo/é/baz"),
+            unicodeToInternal("foo/é-baz"),
+            unicodeToInternal("foo/ê"),
+            unicodeToInternal("foo/😀"));
     List<PathFragment> paths = toPaths(pathStrs);
     // First test that compareTo is self-consistent.
     for (PathFragment x : paths) {
@@ -676,6 +797,11 @@ public final class PathFragmentTest {
                 "foo/bar/baz",
                 "foo/bar.baz",
                 "foo/barfile",
+                unicodeToInternal("foo/é"),
+                unicodeToInternal("foo/é/baz"),
+                unicodeToInternal("foo/é-baz"),
+                unicodeToInternal("foo/ê"),
+                unicodeToInternal("foo/😀"),
                 "foo.bar"));
     assertThat(paths).isEqualTo(expectedOrder);
   }
@@ -699,7 +825,7 @@ public final class PathFragmentTest {
     assertThat(create("a/../..")).isEqualTo(create(".."));
     assertThat(create("a/../b")).isEqualTo(create("b"));
     assertThat(create("a/b/../b")).isEqualTo(create("a/b"));
-    assertThat(create("/..")).isEqualTo(create("/.."));
+    assertThat(create("/..")).isEqualTo(create("/"));
     assertThat(create("..")).isEqualTo(create(".."));
   }
 

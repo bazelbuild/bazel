@@ -24,7 +24,6 @@ import com.google.devtools.build.lib.analysis.Runfiles;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.RunfileSymlinksMode;
 import com.google.devtools.build.lib.analysis.util.ActionTester;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -41,7 +40,8 @@ public final class SymlinkTreeActionTest extends BuildViewTestCase {
   private enum RunfilesActionAttributes {
     RUNFILES,
     FIXED_ENVIRONMENT,
-    VARIABLE_ENVIRONMENT
+    VARIABLE_ENVIRONMENT,
+    PREFER_TARGET_CONFIGURATION_RUNFILES,
   }
 
   @Test
@@ -49,8 +49,7 @@ public final class SymlinkTreeActionTest extends BuildViewTestCase {
     Artifact filesetInputManifest =
         getTestAnalysisEnvironment()
             .getFilesetArtifact(
-                PathFragment.create("dir/manifest.in"),
-                targetConfig.getBinDirectory(RepositoryName.MAIN));
+                PathFragment.create("dir/manifest.in"), targetConfig.getBinDirectory());
     Artifact runfilesInputManifest = getBinArtifactWithNoOwner("dir/manifest.in");
     Artifact outputManifest = getBinArtifactWithNoOwner("dir/MANIFEST");
     Artifact runfile = getBinArtifactWithNoOwner("dir/runfile");
@@ -67,15 +66,16 @@ public final class SymlinkTreeActionTest extends BuildViewTestCase {
                       ActionsTestUtil.NULL_ACTION_OWNER,
                       runfilesInputManifest,
                       /* runfiles= */ attributesToFlip.contains(RunfilesActionAttributes.RUNFILES)
-                          ? new Runfiles.Builder("TESTING").addArtifact(runfile).build()
-                          : new Runfiles.Builder("TESTING").addArtifact(runfile2).build(),
+                          ? new Runfiles.Builder().addArtifact(runfile).build()
+                          : new Runfiles.Builder().addArtifact(runfile2).build(),
                       outputManifest,
                       /* repoMappingManifest= */ null,
                       createActionEnvironment(
                           attributesToFlip.contains(RunfilesActionAttributes.FIXED_ENVIRONMENT),
                           attributesToFlip.contains(RunfilesActionAttributes.VARIABLE_ENVIRONMENT)),
                       runfileSymlinksMode,
-                      "workspace"));
+                      attributesToFlip.contains(
+                          RunfilesActionAttributes.PREFER_TARGET_CONFIGURATION_RUNFILES)));
 
       tester =
           tester.combinations(
@@ -90,8 +90,7 @@ public final class SymlinkTreeActionTest extends BuildViewTestCase {
                       createActionEnvironment(
                           attributesToFlip.contains(FilesetActionAttributes.FIXED_ENVIRONMENT),
                           attributesToFlip.contains(FilesetActionAttributes.VARIABLE_ENVIRONMENT)),
-                      runfileSymlinksMode,
-                      "workspace"));
+                      runfileSymlinksMode));
     }
 
     tester.runTest();
@@ -117,7 +116,6 @@ public final class SymlinkTreeActionTest extends BuildViewTestCase {
                 outputManifest,
                 /* repoMappingManifest= */ null,
                 createActionEnvironment(false, false),
-                RunfileSymlinksMode.SKIP,
-                "workspace"));
+                RunfileSymlinksMode.SKIP));
   }
 }

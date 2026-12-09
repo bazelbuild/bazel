@@ -152,6 +152,21 @@ public class SafeExecutorTest {
   }
 
   @Test
+  public void safeExecutorOwner_shutdownAndTerminationForTesting() throws Exception {
+    ExecutorService delegate = Executors.newSingleThreadExecutor();
+    SafeExecutorOwner owner = new SafeExecutorOwner(delegate);
+
+    assertThat(owner.isShutdownForTesting()).isFalse();
+    assertThat(owner.isTerminatedForTesting()).isFalse();
+
+    owner.shutdownNow();
+    assertThat(owner.isShutdownForTesting()).isTrue();
+
+    owner.awaitTermination(Duration.ofSeconds(5));
+    assertThat(owner.isTerminatedForTesting()).isTrue();
+  }
+
+  @Test
   public void safeExecutorOwner_addCallback_success() throws Exception {
     ExecutorService delegate = Executors.newSingleThreadExecutor();
     SafeExecutorOwner owner = new SafeExecutorOwner(delegate);
@@ -532,6 +547,22 @@ public class SafeExecutorTest {
         SafeFutures.submitAsync(() -> immediateFuture("should_reject"), owner);
     ExecutionException e = assertThrows(ExecutionException.class, fut::get);
     assertThat(e).hasCauseThat().isInstanceOf(RejectedExecutionException.class);
+  }
+
+  @Test
+  public void safeFutures_unsupportedExecutor_throwsUnsupportedOperationException() {
+    SafeExecutor customExecutor =
+        new SafeExecutor() {
+          @Override
+          public void execute(RejectionHandlingRunnable task) {}
+
+          @Override
+          public <T> void addCallback(
+              ListenableFuture<T> future, FutureCallback<? super T> callback) {}
+        };
+
+    assertThrows(
+        UnsupportedOperationException.class, () -> SafeFutures.submit(() -> "val", customExecutor));
   }
 
   @Test

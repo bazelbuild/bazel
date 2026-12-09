@@ -19,7 +19,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.devtools.build.lib.actions.cache.OutputMetadataStore;
 import com.google.devtools.build.lib.analysis.SymlinkEntry;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.RunfileSymlinksMode;
 import com.google.devtools.build.lib.bugreport.BugReporter;
@@ -85,11 +84,6 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
     @Override
     public boolean isBuildRunfileLinks() {
       return wrapped.isBuildRunfileLinks();
-    }
-
-    @Override
-    public String getWorkspaceName() {
-      return wrapped.getWorkspaceName();
     }
 
     @Override
@@ -238,7 +232,7 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
   private final DiscoveredModulesPruner discoveredModulesPruner;
   private final SyscallCache syscallCache;
   private final ThreadStateReceiver threadStateReceiverForMetrics;
-  private final boolean fileSystemSupportsInputDiscovery;
+  private final boolean bustCaches;
 
   private ActionExecutionContext(
       Executor executor,
@@ -256,7 +250,7 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
       DiscoveredModulesPruner discoveredModulesPruner,
       SyscallCache syscallCache,
       ThreadStateReceiver threadStateReceiverForMetrics,
-      boolean fileSystemSupportsInputDiscovery) {
+      boolean bustCaches) {
     this.inputMetadataProvider = inputMetadataProvider;
     this.actionInputPrefetcher = actionInputPrefetcher;
     this.actionKeyContext = actionKeyContext;
@@ -275,7 +269,7 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
         executor == null ? null : executor.getExecRoot());
     this.discoveredModulesPruner = discoveredModulesPruner;
     this.syscallCache = syscallCache;
-    this.fileSystemSupportsInputDiscovery = fileSystemSupportsInputDiscovery;
+    this.bustCaches = bustCaches;
   }
 
   public ActionExecutionContext(
@@ -309,7 +303,42 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
         discoveredModulesPruner,
         syscallCache,
         threadStateReceiverForMetrics,
-        /* fileSystemSupportsInputDiscovery= */ false);
+        /* bustCaches= */ false);
+  }
+
+  public ActionExecutionContext(
+      Executor executor,
+      InputMetadataProvider inputMetadataProvider,
+      ActionInputPrefetcher actionInputPrefetcher,
+      ActionKeyContext actionKeyContext,
+      OutputMetadataStore outputMetadataStore,
+      boolean rewindingEnabled,
+      LostInputsCheck lostInputsCheck,
+      FileOutErr fileOutErr,
+      ExtendedEventHandler eventHandler,
+      Map<String, String> clientEnv,
+      @Nullable FileSystem actionFileSystem,
+      DiscoveredModulesPruner discoveredModulesPruner,
+      SyscallCache syscallCache,
+      ThreadStateReceiver threadStateReceiverForMetrics,
+      boolean bustCaches) {
+    this(
+        executor,
+        inputMetadataProvider,
+        actionInputPrefetcher,
+        actionKeyContext,
+        outputMetadataStore,
+        rewindingEnabled,
+        lostInputsCheck,
+        fileOutErr,
+        eventHandler,
+        clientEnv,
+        /* env= */ null,
+        actionFileSystem,
+        discoveredModulesPruner,
+        syscallCache,
+        threadStateReceiverForMetrics,
+        bustCaches);
   }
 
   public static ActionExecutionContext forInputDiscovery(
@@ -326,8 +355,7 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
       @Nullable FileSystem actionFileSystem,
       DiscoveredModulesPruner discoveredModulesPruner,
       SyscallCache syscalls,
-      ThreadStateReceiver threadStateReceiverForMetrics,
-      boolean fileSystemSupportsInputDiscovery) {
+      ThreadStateReceiver threadStateReceiverForMetrics) {
     return new ActionExecutionContext(
         executor,
         actionInputFileCache,
@@ -344,7 +372,11 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
         discoveredModulesPruner,
         syscalls,
         threadStateReceiverForMetrics,
-        fileSystemSupportsInputDiscovery);
+        /* bustCaches= */ false);
+  }
+
+  public boolean bustCaches() {
+    return bustCaches;
   }
 
   public ActionInputPrefetcher getActionInputPrefetcher() {
@@ -375,10 +407,6 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
   @Nullable
   public FileSystem getActionFileSystem() {
     return actionFileSystem;
-  }
-
-  public boolean fileSystemSupportsInputDiscovery() {
-    return fileSystemSupportsInputDiscovery;
   }
 
   public boolean isRewindingEnabled() {
@@ -566,7 +594,7 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
         discoveredModulesPruner,
         syscallCache,
         threadStateReceiverForMetrics,
-        fileSystemSupportsInputDiscovery);
+        bustCaches);
   }
 
   /**
@@ -620,7 +648,7 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
         discoveredModulesPruner,
         syscallCache,
         threadStateReceiverForMetrics,
-        fileSystemSupportsInputDiscovery);
+        bustCaches);
   }
 
   /**

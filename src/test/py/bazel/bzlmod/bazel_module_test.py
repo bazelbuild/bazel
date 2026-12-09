@@ -431,6 +431,48 @@ class BazelModuleTest(test_base.TestBase):
         stderr,
     )
 
+  def testFailedExtensionIsRetriedOnNextBuild(self):
+    state = pathlib.Path(self._temp, 'extension_state')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:extension.bzl", "ext")',
+            'use_repo(ext, "result")',
+        ],
+    )
+    self.ScratchFile('BUILD')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def _repo(ctx):',
+            '    ctx.file("BUILD", \'filegroup(name = "ok")\')',
+            'repo = repository_rule(implementation = _repo)',
+            'def _ext(ctx):',
+            '    state = ctx.read(%r, watch = "no")' % state.as_posix(),
+            '    if state != "ready":',
+            '        fail("extension saw " + state)',
+            '    repo(name = "result")',
+            'ext = module_extension(implementation = _ext)',
+        ],
+    )
+    args = ['build', '--noanalyze', '--lockfile_mode=off', '@result//:ok']
+    _, server_pid, _ = self.RunBazel(['info', 'server_pid'])
+
+    for value in ('first failure', 'second failure'):
+      state.write_text(value, encoding='utf-8')
+      exit_code, _, stderr = self.RunBazel(args, allow_failure=True)
+      self.AssertExitCode(exit_code, 48, stderr)
+      self.assertIn('extension saw ' + value, '\n'.join(stderr))
+
+    state.write_text('ready', encoding='utf-8')
+    self.RunBazel(args)
+    # The successful result remains valid because the extension did not watch
+    # state.
+    state.write_text('unexpected retry', encoding='utf-8')
+    self.RunBazel(args)
+    _, final_pid, _ = self.RunBazel(['info', 'server_pid'])
+    self.assertEqual(server_pid, final_pid)
+
   def testDownload(self):
     data_path = self.ScratchFile('data.txt', ['some data'])
     data_url = pathlib.Path(data_path).resolve().as_uri()
@@ -1278,6 +1320,14 @@ class BazelModuleTest(test_base.TestBase):
     self.assertIn('https://default-mirror1.example.com', stdout)
     self.assertIn('https://default-mirror2.example.com', stdout)
 
+  def testModuleMirrorForImplicitBcr(self):
+    self.RunBazel([
+        '--noworkspace_rc',
+        'info',
+        'release',
+        '--module_mirrors=https://bcr.bazel.build/=https://mirror.example.com',
+    ])
+
   def testPerRegistryModuleMirrors(self):
     """Tests that per-registry module mirrors are applied only to the specified registry."""
     second_registry = BazelRegistry(
@@ -1391,6 +1441,47 @@ class BazelModuleTest(test_base.TestBase):
     )
     self.assertIn('https://unknown-registry.example.com', stderr)
 
+  def testRepoRuleSymlinkIntoOtherRepo_otherRepoFetchedFirst(self):
+    # A repo that symlinks into another repo sees that repo's current contents
+    # when its packages are loaded, even after a server restart has left it
+    # without a Skyframe dependency on the other repo.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo_a = use_repo_rule("//:repos.bzl", "repo_a")',
+            'repo_b = use_repo_rule("//:repos.bzl", "repo_b")',
+            'repo_a(name = "a")',
+            'repo_b(name = "b")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repos.bzl',
+        [
+            'def _repo_b_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files(glob([\'tree/**\']))")',
+            '  rctx.file("tree/" + rctx.getenv("B_FILE"), "")',
+            'repo_b = repository_rule(_repo_b_impl)',
+            'def _repo_a_impl(rctx):',
+            '  rctx.symlink(Label("@b//:tree"), "linked")',
+            (
+                '  rctx.file("BUILD", "filegroup(name = \'all\', srcs ='
+                " glob(['linked/**']))\")"
+            ),
+            'repo_a = repository_rule(_repo_a_impl)',
+        ],
+    )
+    query = ['query', 'deps(@a//:all)', '--output=label']
+
+    _, stdout, _ = self.RunBazel(query + ['--repo_env=B_FILE=old'])
+    self.assertIn('//:linked/old', '\n'.join(stdout))
+
+    self.RunBazel(['shutdown'])
+    _, stdout, _ = self.RunBazel(query + ['--repo_env=B_FILE=new'])
+    stdout = '\n'.join(stdout)
+    self.assertIn('//:linked/new', stdout)
+    self.assertNotIn('//:linked/old', stdout)
+
   def testInvalidRepoRuleReferencedByTargetDoesNotCrash(self):
     self.ScratchFile(
         'MODULE.bazel',
@@ -1470,8 +1561,16 @@ class BazelModuleTest(test_base.TestBase):
     self.ScratchFile('foo_deps.txt', ['@bar//:output.txt'])
     self.ScratchFile('bar_deps.txt')
 
+    # The test harness disables the repo contents cache, which this test is
+    # about. Use a private one outside of the workspace.
+    repo_contents_cache = '--repo_contents_cache=' + os.path.join(
+        self._temp, 'repo_contents_cache'
+    )
+
     # First fetch: not cached
-    _, _, stderr = self.RunBazel(['build', '@foo//:output.txt'])
+    _, _, stderr = self.RunBazel(
+        ['build', repo_contents_cache, '@foo//:output.txt']
+    )
     self.assertIn('JUST FETCHED: bar', '\n'.join(stderr))
     self.assertIn('JUST FETCHED: foo', '\n'.join(stderr))
 
@@ -1479,7 +1578,7 @@ class BazelModuleTest(test_base.TestBase):
     self.RunBazel(['clean', '--expunge'])
     self.ScratchFile('foo_deps.txt')
     self.ScratchFile('bar_deps.txt', ['@foo//:output.txt'])
-    self.RunBazel(['build', '@foo//:output.txt'])
+    self.RunBazel(['build', repo_contents_cache, '@foo//:output.txt'])
 
 
 if __name__ == '__main__':

@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.FileStateValue;
+import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
@@ -38,7 +39,10 @@ import com.google.devtools.build.lib.bazel.repository.RepoMetadataRequirements;
 import com.google.devtools.build.lib.bazel.repository.RepositoryFetchFunction;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.LockfileMode;
+import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
+import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
+import com.google.devtools.build.lib.bazel.repository.downloader.HttpDownloader;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -52,9 +56,7 @@ import com.google.devtools.build.lib.skyframe.ExternalFilesHelper.ExternalFileAc
 import com.google.devtools.build.lib.skyframe.FileFunction;
 import com.google.devtools.build.lib.skyframe.FileStateFunction;
 import com.google.devtools.build.lib.skyframe.IgnoredSubdirectoriesFunction;
-import com.google.devtools.build.lib.skyframe.LocalRepositoryLookupFunction;
 import com.google.devtools.build.lib.skyframe.PackageLookupFunction;
-import com.google.devtools.build.lib.skyframe.PackageLookupFunction.CrossRepositoryLabelViolationStrategy;
 import com.google.devtools.build.lib.skyframe.PrecomputedFunction;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
@@ -63,6 +65,7 @@ import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.FileStateKey;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.SyscallCache;
@@ -79,12 +82,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.annotation.Nullable;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.syntax.Location;
 import org.junit.Before;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -92,6 +97,8 @@ import org.junit.runners.JUnit4;
 /** Tests for {@link ModuleFileFunction}. */
 @RunWith(JUnit4.class)
 public class ModuleFileFunctionTest extends FoundationTestCase {
+
+  @Rule public final TestHttpServer httpServer = new TestHttpServer();
 
   private MemoizingEvaluator evaluator;
   private RecordingDifferencer differencer;
@@ -104,10 +111,17 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
   }
 
   private void setUpWithBuiltinModules(ImmutableMap<String, NonRegistryOverride> builtinModules) {
+    registryFactory = new FakeRegistry.Factory();
+    setUpEvaluator(builtinModules, registryFactory, /* downloadManager= */ null);
+  }
+
+  private void setUpEvaluator(
+      ImmutableMap<String, NonRegistryOverride> builtinModules,
+      RegistryFactory customRegistryFactory,
+      @Nullable DownloadManager downloadManager) {
     differencer = new SequencedRecordingDifferencer();
     evaluationContext =
         EvaluationContext.newBuilder().setParallelism(8).setEventHandler(reporter).build();
-    registryFactory = new FakeRegistry.Factory();
     AtomicReference<PathPackageLocator> packageLocator =
         new AtomicReference<>(
             new PathPackageLocator(
@@ -126,10 +140,19 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
             directories);
     ConfiguredRuleClassProvider ruleClassProvider = AnalysisMock.get().createRuleClassProvider();
 
+    ModuleFileFunction moduleFileFunction =
+        new ModuleFileFunction(
+            ruleClassProvider.getBazelStarlarkEnvironment(), rootDirectory, builtinModules);
+    if (downloadManager != null) {
+      moduleFileFunction.setDownloadManager(downloadManager);
+    }
+
     evaluator =
         new InMemoryMemoizingEvaluator(
             ImmutableMap.<SkyFunctionName, SkyFunction>builder()
-                .put(SkyFunctions.FILE, new FileFunction(packageLocator, directories))
+                .put(
+                    SkyFunctions.FILE,
+                    new FileFunction(packageLocator, directories, externalFilesHelper))
                 .put(
                     FileStateKey.FILE_STATE,
                     new FileStateFunction(
@@ -140,20 +163,13 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 .put(
                     SkyFunctions.BAZEL_LOCK_FILE,
                     new BazelLockFileFunction(rootDirectory, directories.getOutputBase()))
-                .put(
-                    SkyFunctions.MODULE_FILE,
-                    new ModuleFileFunction(
-                        ruleClassProvider.getBazelStarlarkEnvironment(),
-                        rootDirectory,
-                        builtinModules))
+                .put(SkyFunctions.MODULE_FILE, moduleFileFunction)
                 .put(
                     SkyFunctions.PACKAGE_LOOKUP,
                     new PackageLookupFunction(
                         new AtomicReference<>(ImmutableSet.of()),
-                        CrossRepositoryLabelViolationStrategy.ERROR,
                         BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY))
                 .put(SkyFunctions.IGNORED_SUBDIRECTORIES, IgnoredSubdirectoriesFunction.NOOP)
-                .put(SkyFunctions.LOCAL_REPOSITORY_LOOKUP, new LocalRepositoryLookupFunction())
                 .put(SkyFunctions.PRECOMPUTED, new PrecomputedFunction())
                 .put(
                     SkyFunctions.REPOSITORY_DIRECTORY,
@@ -165,7 +181,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 .put(RepoDefinitionValue.REPO_DEFINITION, new RepoDefinitionFunction(directories))
                 .put(
                     SkyFunctions.REGISTRY,
-                    new RegistryFunction(registryFactory, directories.getWorkspace()))
+                    new RegistryFunction(customRegistryFactory, directories.getWorkspace()))
                 .put(SkyFunctions.REPO_SPEC, new RepoSpecFunction())
                 .put(SkyFunctions.YANKED_VERSIONS, new YankedVersionsFunction())
                 .put(
@@ -189,10 +205,12 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
     PrecomputedValue.PATH_PACKAGE_LOCATOR.set(differencer, packageLocator.get());
     ModuleFileFunction.IGNORE_DEV_DEPS.set(differencer, false);
     ModuleFileFunction.INJECTED_REPOSITORIES.set(differencer, ImmutableMap.of());
+    ModuleFileFunction.INJECTED_MODULES.set(differencer, ImmutableMap.of());
     ModuleFileFunction.MODULE_OVERRIDES.set(differencer, ImmutableMap.of());
     YankedVersionsUtil.ALLOWED_YANKED_VERSIONS.set(differencer, ImmutableList.of());
     BazelLockFileFunction.LOCKFILE_MODE.set(differencer, LockfileMode.UPDATE);
     RegistryFunction.MODULE_MIRRORS.set(differencer, ImmutableMap.of());
+    RegistryFunction.WATCHED_REGISTRIES.set(differencer, ImmutableSet.of());
   }
 
   @Test
@@ -217,7 +235,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "multiple_version_override(module_name='fff',versions=['1.0','2.0'])",
         "archive_override(module_name='ggg',urls=['https://hello.com/world.zip'])");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -269,7 +287,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("MODULE.bazel").getPathString(),
         "bazel_dep(name='bbb',version='1.0')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -296,7 +314,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa')",
         "single_version_override(module_name='aaa',version='7')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -318,7 +336,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa')",
         "local_path_override(module_name='bazel_tools',path='./bazel_tools_new')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -339,7 +357,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "multiple_version_override(module_name='fff',versions=['1.0','2.0'])",
         "archive_override(module_name='ggg',urls=['https://hello.com/world.zip'])");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
     ModuleFileFunction.IGNORE_DEV_DEPS.set(differencer, true);
     ModuleFileFunction.INJECTED_REPOSITORIES.set(differencer, ImmutableMap.of());
 
@@ -357,7 +375,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "include('//java:java.MODULE.bazel')",
         "bazel_dep(name='foo', version='1.0')",
         "register_toolchains('//:whatever')",
-        "include('//python:python.MODULE.bazel')");
+        "include('//python:python.MODULE.bazel', dev_dependency=True)");
     scratch.overwriteFile(rootDirectory.getRelative("java/BUILD").getPathString());
     scratch.overwriteFile(
         rootDirectory.getRelative("java/java.MODULE.bazel").getPathString(),
@@ -372,7 +390,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("python/toolchains/toolchains.MODULE.bazel").getPathString(),
         "register_toolchains('//:python-whatever')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -403,13 +421,81 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
   }
 
   @Test
+  public void testRootModule_include_nestedIncludeSurvivesRestart() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='aaa')",
+        "include('//:first.MODULE.bazel')",
+        "include('//:second.MODULE.bazel')");
+    scratch.overwriteFile(rootDirectory.getRelative("BUILD").getPathString());
+    Path first =
+        scratch.overwriteFile(
+            rootDirectory.getRelative("first.MODULE.bazel").getPathString(),
+            "include('//:nested.MODULE.bazel')");
+    scratch.overwriteFile(
+        rootDirectory.getRelative("nested.MODULE.bazel").getPathString(),
+        "bazel_dep(name='nested', version='1.0')");
+    scratch.overwriteFile(
+        rootDirectory.getRelative("second.MODULE.bazel").getPathString(),
+        "bazel_dep(name='second', version='1.0')");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    // Warm only the first FileValue so its nested include is discovered before the second
+    // FileValue causes a Skyframe restart.
+    EvaluationResult<FileValue> firstFileResult =
+        evaluator.evaluate(
+            ImmutableList.of(
+                FileValue.key(RootedPath.toRootedPath(Root.fromPath(rootDirectory), first))),
+            evaluationContext);
+    assertThat(firstFileResult.hasError()).isFalse();
+
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(result.get(ModuleFileValue.KEY_FOR_ROOT_MODULE).module().getDeps())
+        .containsExactly(
+            "nested", createModuleKey("nested", "1.0"), "second", createModuleKey("second", "1.0"))
+        .inOrder();
+  }
+
+  @Test
+  public void testRootModule_devIncludeIgnoredWithIgnoreDevDependency() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='aaa')",
+        "bazel_dep(name='foo', version='1.0')",
+        "include('//missing:dev.MODULE.bazel', dev_dependency=True)",
+        "include('//prod:prod.MODULE.bazel')");
+    scratch.overwriteFile(rootDirectory.getRelative("prod/BUILD").getPathString());
+    scratch.overwriteFile(
+        rootDirectory.getRelative("prod/prod.MODULE.bazel").getPathString(),
+        "bazel_dep(name='bar', version='2.0')",
+        "include('//missing:nested-dev.MODULE.bazel', dev_dependency=True)");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+    ModuleFileFunction.IGNORE_DEV_DEPS.set(differencer, true);
+
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(result.get(ModuleFileValue.KEY_FOR_ROOT_MODULE).module().getDeps())
+        .containsExactly("foo", createModuleKey("foo", "1.0"), "bar", createModuleKey("bar", "2.0"))
+        .inOrder();
+  }
+
+  @Test
   public void testRootModule_include_bad_otherRepoLabel() throws Exception {
     scratch.overwriteFile(
         rootDirectory.getRelative("MODULE.bazel").getPathString(),
         "module(name='aaa')",
         "include('@haha//java:java.MODULE.bazel')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -425,7 +511,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa')",
         "include(':relative.MODULE.bazel')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -441,7 +527,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa')",
         "include('//:MODULE.bazel.segment')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -457,7 +543,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa')",
         "include('//pkg:dir/.MODULE.bazel')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -474,7 +560,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa')",
         "include('//haha/:::.MODULE.bazel')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     EvaluationResult<RootModuleFileValue> result =
@@ -482,6 +568,89 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
             ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
     assertThat(result.hasError()).isTrue();
     assertThat(result.getError().toString()).contains("bad include label");
+  }
+
+  @Test
+  public void testRootModule_include_bad_selfCycle() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='aaa')",
+        "include('//java:java.MODULE.bazel')");
+    scratch.overwriteFile(rootDirectory.getRelative("java/BUILD").getPathString());
+    scratch.overwriteFile(
+        rootDirectory.getRelative("java/java.MODULE.bazel").getPathString(),
+        "include('//java:java.MODULE.bazel')");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    reporter.removeHandler(failFastHandler); // expect failures
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "include() cycle detected: //java:java.MODULE.bazel -> //java:java.MODULE.bazel");
+  }
+
+  @Test
+  public void testRootModule_include_bad_indirectCycle() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='aaa')",
+        "include('//java:java.MODULE.bazel')");
+    scratch.overwriteFile(rootDirectory.getRelative("java/BUILD").getPathString());
+    scratch.overwriteFile(
+        rootDirectory.getRelative("java/java.MODULE.bazel").getPathString(),
+        "include('//python:python.MODULE.bazel')");
+    scratch.overwriteFile(rootDirectory.getRelative("python/BUILD").getPathString());
+    scratch.overwriteFile(
+        rootDirectory.getRelative("python/python.MODULE.bazel").getPathString(),
+        "include('//java:java.MODULE.bazel')");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    reporter.removeHandler(failFastHandler); // expect failures
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "include() cycle detected: //java:java.MODULE.bazel -> //python:python.MODULE.bazel ->"
+            + " //java:java.MODULE.bazel");
+  }
+
+  @Test
+  public void testRootModule_include_sameFileMultipleTimes() throws Exception {
+    // The same file can be reached via multiple include() paths; it is then executed once per path,
+    // just as if its contents had been inlined at each call site.
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='aaa')",
+        "include('//java:java.MODULE.bazel')",
+        "include('//python:python.MODULE.bazel')");
+    scratch.overwriteFile(rootDirectory.getRelative("java/BUILD").getPathString());
+    scratch.overwriteFile(
+        rootDirectory.getRelative("java/java.MODULE.bazel").getPathString(),
+        "include('//common:common.MODULE.bazel')");
+    scratch.overwriteFile(rootDirectory.getRelative("python/BUILD").getPathString());
+    scratch.overwriteFile(
+        rootDirectory.getRelative("python/python.MODULE.bazel").getPathString(),
+        "include('//common:common.MODULE.bazel')");
+    scratch.overwriteFile(rootDirectory.getRelative("common/BUILD").getPathString());
+    scratch.overwriteFile(
+        rootDirectory.getRelative("common/common.MODULE.bazel").getPathString(),
+        "register_toolchains('//:common-toolchain')");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+    if (result.hasError()) {
+      fail(result.getError().toString());
+    }
+    assertThat(result.get(ModuleFileValue.KEY_FOR_ROOT_MODULE).module().getToolchainsToRegister())
+        .containsExactly("//:common-toolchain", "//:common-toolchain");
   }
 
   @Test
@@ -495,7 +664,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='bet-you-didnt-expect-this-didya')",
         "bazel_dep(name='java-foo', version='1.0', repo_name='foo')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     EvaluationResult<RootModuleFileValue> result =
@@ -521,7 +690,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("python/python.MODULE.bazel").getPathString(),
         "bazel_dep(name='python-foo', version='1.0', repo_name='foo')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     EvaluationResult<RootModuleFileValue> result =
@@ -544,7 +713,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("java/java.MODULE.bazel").getPathString(),
         "bazel_dep(name=FOO_NAME, version='1.0')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     EvaluationResult<RootModuleFileValue> result =
@@ -557,7 +726,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
   @Test
   public void forgotVersion() throws Exception {
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     SkyKey skyKey = ModuleFileValue.key(createModuleKey("bbb", ""));
     EvaluationResult<ModuleFileValue> result =
@@ -585,7 +754,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 createModuleKey("bbb", "1.0"),
                 "module(name='bbb',version='1.0');bazel_dep(name='ddd',version='3.0')");
     ModuleFileFunction.REGISTRIES.set(
-        differencer, ImmutableSet.of(registry1.getUrl(), registry2.getUrl(), registry3.getUrl()));
+        differencer, ImmutableList.of(registry1.getUrl(), registry2.getUrl(), registry3.getUrl()));
 
     SkyKey skyKey = ModuleFileValue.key(createModuleKey("bbb", "1.0"));
     EvaluationResult<ModuleFileValue> result =
@@ -611,7 +780,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 createModuleKey("foo", "1.0"),
                 "module(name='foo',version='1.0')",
                 "include('//java:MODULE.bazel.segment')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<ModuleFileValue> result =
         evaluator.evaluate(
@@ -619,6 +788,66 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
             evaluationContext);
     assertThat(result.hasError()).isTrue();
     assertThat(result.getError().toString()).contains("but it can only be used in the root module");
+  }
+
+  @Test
+  public void testRegistryModuleDevIncludeIsIgnored() throws Exception {
+    FakeRegistry registry =
+        registryFactory
+            .newFakeRegistry("/foo")
+            .addModule(
+                createModuleKey("foo", "1.0"),
+                "module(name='foo',version='1.0')",
+                "include('//missing:dev.MODULE.bazel', dev_dependency=True)");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    SkyKey skyKey = ModuleFileValue.key(createModuleKey("foo", "1.0"));
+    EvaluationResult<ModuleFileValue> result =
+        evaluator.evaluate(ImmutableList.of(skyKey), evaluationContext);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(result.get(skyKey).module().getName()).isEqualTo("foo");
+  }
+
+  @Test
+  public void testRegistryModuleVersionOmitted() throws Exception {
+    FakeRegistry registry =
+        registryFactory
+            .newFakeRegistry("/foo")
+            .addModule(
+                createModuleKey("foo", "1.0"),
+                "module(name='foo')",
+                "ext = use_extension('//:defs.bzl', 'ext')",
+                "use_repo(ext, my_repo='repo_{version}')");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    SkyKey skyKey = ModuleFileValue.key(createModuleKey("foo", "1.0"));
+    EvaluationResult<ModuleFileValue> result =
+        evaluator.evaluate(ImmutableList.of(skyKey), evaluationContext);
+    if (result.hasError()) {
+      fail(result.getError().toString());
+    }
+
+    InterimModule module = result.get(skyKey).module();
+    assertThat(module.getVersion()).isEqualTo(Version.parse("1.0"));
+    assertThat(module.getExtensionUsages().get(0).getProxies().get(0).getImports())
+        .containsExactly("my_repo", "repo_1.0");
+  }
+
+  @Test
+  public void testRegistryModuleVersionMismatch() throws Exception {
+    FakeRegistry registry =
+        registryFactory
+            .newFakeRegistry("/foo")
+            .addModule(createModuleKey("foo", "1.0"), "module(name='foo',version='2.0')");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    SkyKey skyKey = ModuleFileValue.key(createModuleKey("foo", "1.0"));
+    EvaluationResult<ModuleFileValue> result =
+        evaluator.evaluate(ImmutableList.of(skyKey), evaluationContext);
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getError().toString())
+        .contains("the MODULE.bazel file of foo@1.0 declares a different version (2.0)");
   }
 
   @Ignore(
@@ -642,7 +871,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
             .addModule(
                 createModuleKey("bbb", "1.0"),
                 "module(name='bbb',version='1.0');bazel_dep(name='ccc',version='3.0')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     // The version is empty here due to the override.
     SkyKey skyKey = ModuleFileValue.key(createModuleKey("bbb", ""));
@@ -658,6 +887,176 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 .setKey(createModuleKey("bbb", ""))
                 .addDep("ccc", createModuleKey("ccc", "2.0"))
                 .build());
+  }
+
+  @Test
+  public void testInjectedModule() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='aaa',version='0.1')");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+    String bbbPath = rootDirectory.getRelative("code_for_b").getPathString();
+    ModuleFileFunction.INJECTED_MODULES.set(
+        differencer, ImmutableMap.of("bbb", PathFragment.create(bbbPath)));
+
+    EvaluationResult<RootModuleFileValue> rootResult =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+    if (rootResult.hasError()) {
+      fail(rootResult.getError().toString());
+    }
+    RootModuleFileValue rootModuleFileValue = rootResult.get(ModuleFileValue.KEY_FOR_ROOT_MODULE);
+    assertThat(rootModuleFileValue.module())
+        .isEqualTo(
+            InterimModuleBuilder.create("aaa", "0.1")
+                .setKey(ModuleKey.ROOT)
+                .addDep("bbb", createModuleKey("bbb", ""))
+                .build());
+    assertThat(rootModuleFileValue.overrides())
+        .containsExactly("bbb", new NonRegistryOverride(LocalPathRepoSpecs.create(bbbPath)));
+    assertThat(rootModuleFileValue.nonRegistryOverrideCanonicalRepoToModuleName())
+        .containsExactly(RepositoryName.create("bbb+"), "bbb");
+    assertThat(rootModuleFileValue.nonRegistryOverrideModuleToRepoName())
+        .containsExactly("bbb", "bbb");
+  }
+
+  @Test
+  public void testInjectedModule_keptWithIgnoreDevDependency() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='aaa',version='0.1')",
+        "bazel_dep(name='ccc',version='1.0',dev_dependency=True)",
+        "local_path_override(module_name='ddd',path='somewhere/else')");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+    ModuleFileFunction.IGNORE_DEV_DEPS.set(differencer, true);
+    ModuleFileFunction.INJECTED_MODULES.set(
+        differencer, ImmutableMap.of("bbb", PathFragment.create("/code_for_b")));
+
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+    if (result.hasError()) {
+      fail(result.getError().toString());
+    }
+    // The dev dependency and the override from MODULE.bazel are dropped, but the injected module
+    // is kept.
+    RootModuleFileValue rootModuleFileValue = result.get(ModuleFileValue.KEY_FOR_ROOT_MODULE);
+    assertThat(rootModuleFileValue.module().getDeps())
+        .containsExactly("bbb", createModuleKey("bbb", ""));
+    assertThat(rootModuleFileValue.overrides())
+        .containsExactly("bbb", new NonRegistryOverride(LocalPathRepoSpecs.create("/code_for_b")));
+  }
+
+  private void assertInjectedModuleError(String expectedError, String... moduleFileLines)
+      throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(), moduleFileLines);
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+    ModuleFileFunction.INJECTED_MODULES.set(
+        differencer, ImmutableMap.of("bbb", PathFragment.create("/code_for_b")));
+    reporter.removeHandler(failFastHandler); // expect failures
+
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(expectedError);
+  }
+
+  @Test
+  public void testInjectedModule_bad_existingDep() throws Exception {
+    assertInjectedModuleError(
+        "--inject_module cannot inject 'bbb' as it is already in the dependency graph: the root"
+            + " module depends on it",
+        "module(name='aaa')",
+        "bazel_dep(name='bbb',version='1.0',repo_name='other_b')");
+  }
+
+  @Test
+  public void testInjectedModule_withExistingNodepDep() throws Exception {
+    // A nodep dep doesn't add bbb to the dependency graph, so injecting it is allowed.
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='aaa',version='0.1')",
+        "bazel_dep(name='bbb',version='1.0',repo_name=None)");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+    ModuleFileFunction.INJECTED_MODULES.set(
+        differencer, ImmutableMap.of("bbb", PathFragment.create("/code_for_b")));
+
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+    if (result.hasError()) {
+      fail(result.getError().toString());
+    }
+    RootModuleFileValue rootModuleFileValue = result.get(ModuleFileValue.KEY_FOR_ROOT_MODULE);
+    assertThat(rootModuleFileValue.module())
+        .isEqualTo(
+            InterimModuleBuilder.create("aaa", "0.1")
+                .setKey(ModuleKey.ROOT)
+                .addNodepDep(createModuleKey("bbb", "1.0"))
+                .addDep("bbb", createModuleKey("bbb", ""))
+                .build());
+    assertThat(rootModuleFileValue.overrides())
+        .containsExactly("bbb", new NonRegistryOverride(LocalPathRepoSpecs.create("/code_for_b")));
+  }
+
+  @Test
+  public void testInjectedModule_bad_existingOverride() throws Exception {
+    assertInjectedModuleError(
+        "--inject_module cannot inject 'bbb' as the root module already has an override for it",
+        "module(name='aaa')",
+        "single_version_override(module_name='bbb',version='1.0')");
+  }
+
+  @Test
+  public void testInjectedModule_bad_alsoOverriddenOnCommandLine() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(), "module(name='aaa')");
+    FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+    ModuleFileFunction.INJECTED_MODULES.set(
+        differencer, ImmutableMap.of("bbb", PathFragment.create("/code_for_b")));
+    ModuleFileFunction.MODULE_OVERRIDES.set(
+        differencer,
+        ImmutableMap.of("bbb", new NonRegistryOverride(LocalPathRepoSpecs.create("/other_b"))));
+
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getError().getException())
+        .hasMessageThat()
+        .contains("module 'bbb' is given to both --inject_module and --override_module");
+  }
+
+  @Test
+  public void testInjectedModule_bad_repoNameCollision() throws Exception {
+    assertInjectedModuleError(
+        "The repo name 'bbb' cannot be defined by --inject_module",
+        "module(name='aaa')",
+        "bazel_dep(name='ccc',version='1.0',repo_name='bbb')");
+  }
+
+  @Test
+  public void testInjectedModule_bad_rootModule() throws Exception {
+    assertInjectedModuleError(
+        "--inject_module cannot inject the root module 'bbb'", "module(name='bbb')");
+  }
+
+  @Test
+  public void testInjectedModule_bad_builtinModule() throws Exception {
+    setUpWithBuiltinModules(
+        ImmutableMap.of(
+            "bbb",
+            new NonRegistryOverride(
+                LocalPathRepoSpecs.create(rootDirectory.getRelative("bbb").getPathString()))));
+    assertInjectedModuleError(
+        "--inject_module cannot inject 'bbb' as it is a built-in module", "module(name='aaa')");
   }
 
   @Ignore(
@@ -695,7 +1094,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
             .addModule(
                 createModuleKey("bbb", "1.0"),
                 "module(name='bbb',version='1.0');bazel_dep(name='ccc',version='3.0')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     // The version is empty here due to the override.
     SkyKey skyKey = ModuleFileValue.key(createModuleKey("bbb", ""));
@@ -737,7 +1136,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         single_version_override(module_name='bbb', registry='%s')
         """
             .formatted(registry2.getUrl()));
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry1.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry1.getUrl()));
 
     // Override the registry for B to be registry2 (instead of the default registry1).
     SkyKey skyKey = ModuleFileValue.key(createModuleKey("bbb", "1.0"));
@@ -776,7 +1175,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 "maven.dep(coord='junit')",
                 "use_repo(maven, 'junit', 'guava')",
                 "maven.dep(coord='guava')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     ModuleKey myMod = createModuleKey("mymod", "1.0");
     SkyKey skyKey = ModuleFileValue.key(myMod);
@@ -932,7 +1331,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "myext4 = use_extension('//:defs.bzl','myext')",
         "myext4.tag(name = 'tag4')",
         "use_repo(myext4, 'delta')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of());
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of());
 
     SkyKey skyKey = ModuleFileValue.KEY_FOR_ROOT_MODULE;
     EvaluationResult<ModuleFileValue> result =
@@ -1063,7 +1462,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 "myext4 = use_extension('//:defs.bzl','myext')",
                 "myext4.tag(name = 'tag4')",
                 "use_repo(myext4, 'delta')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     ModuleKey myMod = createModuleKey("mymod", "1.0");
     SkyKey skyKey = ModuleFileValue.key(myMod);
@@ -1145,7 +1544,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 "module(name='mymod',version='1.0')",
                 "myext = use_extension('//:defs.bzl','myext')",
                 "use_repo(myext, mymod='some_repo')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     SkyKey skyKey = ModuleFileValue.key(createModuleKey("mymod", "1.0"));
     reporter.removeHandler(failFastHandler); // expect failures
@@ -1165,7 +1564,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                 "module(name='mymod',version='1.0')",
                 "myext = use_extension('//:defs.bzl','myext')",
                 "use_repo(myext, 'some_repo', again='some_repo')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     SkyKey skyKey = ModuleFileValue.key(createModuleKey("mymod", "1.0"));
     reporter.removeHandler(failFastHandler); // expect failures
@@ -1184,7 +1583,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "http_archive = use_repo_rule('@bazel_tools//:http.bzl','http_archive')",
         "http_archive(name='guava',url='guava.com')",
         "http_archive(name='vuaga',url='vuaga.com',dev_dependency=True)");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of());
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of());
 
     SkyKey skyKey = ModuleFileValue.KEY_FOR_ROOT_MODULE;
     EvaluationResult<ModuleFileValue> result =
@@ -1218,8 +1617,8 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                                 .setAttributeValues(
                                     AttributeValues.create(
                                         Dict.<String, Object>builder()
-                                            .put("name", "repo_name")
                                             .put("value", "something")
+                                            .put("name", "repo_name")
                                             .buildImmutable()))
                                 .setDevDependency(false)
                                 .setLocation(
@@ -1256,8 +1655,8 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                                 .setAttributeValues(
                                     AttributeValues.create(
                                         Dict.<String, Object>builder()
-                                            .put("name", "guava")
                                             .put("url", "guava.com")
+                                            .put("name", "guava")
                                             .buildImmutable()))
                                 .setDevDependency(false)
                                 .setLocation(
@@ -1269,8 +1668,8 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                                 .setAttributeValues(
                                     AttributeValues.create(
                                         Dict.<String, Object>builder()
-                                            .put("name", "vuaga")
                                             .put("url", "vuaga.com")
+                                            .put("name", "vuaga")
                                             .buildImmutable()))
                                 .setDevDependency(true)
                                 .setLocation(
@@ -1311,7 +1710,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa',version='0.1',compatibility_level=4)",
         "bazel_dep(name='bbb',version='1.0',max_compatibility_level=5)");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     evaluator.evaluate(ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
 
@@ -1357,6 +1756,76 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
     evaluator.evaluate(ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
 
     assertContainsEvent("invalid module name 'f.'");
+  }
+
+  @Test
+  public void bazelDep_selfDependencyWithRepoName() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='foo',version='1.0',repo_name='foo_self')",
+        "bazel_dep(name='foo',version='2.0',repo_name='foo_alias')");
+
+    reporter.removeHandler(failFastHandler);
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("module 'foo' cannot depend on itself");
+  }
+
+  @Test
+  public void bazelDep_selfNodepDependency() throws Exception {
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='foo',version='1.0')",
+        "bazel_dep(name='foo',version='2.0',repo_name=None)");
+
+    reporter.removeHandler(failFastHandler);
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("module 'foo' cannot depend on itself");
+  }
+
+  @Test
+  public void bazelDep_ignoredSelfDevDependency() throws Exception {
+    ModuleFileFunction.IGNORE_DEV_DEPS.set(differencer, true);
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name='foo',version='1.0')",
+        "bazel_dep(name='foo',version='2.0',repo_name='foo_alias',dev_dependency=True)");
+
+    reporter.removeHandler(failFastHandler);
+    EvaluationResult<RootModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("module 'foo' cannot depend on itself");
+  }
+
+  @Test
+  public void bazelDep_nonRootSelfDependency() throws Exception {
+    FakeRegistry registry =
+        registryFactory
+            .newFakeRegistry("/foo")
+            .addModule(
+                createModuleKey("foo", "1.0"),
+                "module(name='foo',version='1.0',repo_name='foo_self')",
+                "bazel_dep(name='foo',version='2.0',repo_name='foo_alias')");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    reporter.removeHandler(failFastHandler);
+    EvaluationResult<ModuleFileValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(ModuleFileValue.key(createModuleKey("foo", "1.0"))),
+            evaluationContext);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("module 'foo' cannot depend on itself");
   }
 
   @Test
@@ -1421,7 +1890,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
     scratch.overwriteFile(
         rootDirectory.getRelative("MODULE.bazel").getPathString(),
         "bazel_dep(name='foo',version='1.0')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of());
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of());
 
     SkyKey skyKey = ModuleFileValue.KEY_FOR_ROOT_MODULE;
     EvaluationResult<RootModuleFileValue> result =
@@ -1433,9 +1902,9 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
     assertThat(moduleFileValue.module())
         .isEqualTo(
             InterimModuleBuilder.create("", "")
+                .addDep("foo", createModuleKey("foo", "1.0"))
                 .addDep("bazel_tools", createModuleKey("bazel_tools", ""))
                 .addDep("other_tools", createModuleKey("other_tools", ""))
-                .addDep("foo", createModuleKey("foo", "1.0"))
                 .build());
     assertThat(moduleFileValue.overrides()).containsExactlyEntriesIn(builtinModules);
   }
@@ -1460,7 +1929,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("tools/MODULE.bazel").getPathString(),
         "module(name='bazel_tools',version='1.0')",
         "bazel_dep(name='foo',version='2.0')");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of());
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of());
 
     SkyKey skyKey = ModuleFileValue.key(createModuleKey("bazel_tools", ""));
     EvaluationResult<ModuleFileValue> result =
@@ -1484,7 +1953,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("MODULE.bazel").getPathString(),
         "module(name='aaa',version='0.1',repo_name='bbb')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -1508,7 +1977,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa',version='0.1',repo_name='bbb')",
         "bazel_dep(name='bbb',version='1.0')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     evaluator.evaluate(ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
@@ -1524,7 +1993,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "module(name='aaa',version='0.1',repo_name='bbb')",
         "module(name='aaa',version='0.1',repo_name='bbb')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     evaluator.evaluate(ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
@@ -1539,7 +2008,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "use_extension('//:extensions.bzl', 'my_ext')",
         "module(name='aaa',version='0.1',repo_name='bbb')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     evaluator.evaluate(ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
@@ -1553,7 +2022,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("MODULE.bazel").getPathString(),
         "if 3+5>7: module(name='aaa',version='0.1',repo_name='bbb')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     evaluator.evaluate(ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
@@ -1575,7 +2044,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("MODULE.bazel").getPathString(),
         "isolated_ext = use_extension('//:extensions.bzl', 'my_ext', isolate = True)");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -1601,7 +2070,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("MODULE.bazel").getPathString(),
         "use_extension('//:extensions.bzl', 'my_ext', isolate = True)");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     evaluator.evaluate(ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
@@ -1616,7 +2085,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         rootDirectory.getRelative("MODULE.bazel").getPathString(),
         "use_extension('//:extensions.bzl', 'my_ext', isolate = True)");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     reporter.removeHandler(failFastHandler); // expect failures
     evaluator.evaluate(ImmutableList.of(ModuleFileValue.KEY_FOR_ROOT_MODULE), evaluationContext);
@@ -1642,7 +2111,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "register_toolchains('//bar/...')");
 
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -1665,7 +2134,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "register_toolchains('bar/baz')");
 
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -1692,7 +2161,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         "register_toolchains('//bar:all')",
         "register_toolchains('//qux:baz')");
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
 
     EvaluationResult<RootModuleFileValue> result =
         evaluator.evaluate(
@@ -1805,7 +2274,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
   @Test
   public void testSingleVersionOverridePatches() throws Exception {
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
     ModuleKey bbb = createModuleKey("bbb", "1.0");
     registry.addModule(bbb, "module(name='bbb',version='1.0')");
 
@@ -1893,7 +2362,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
   @Test
   public void testSingleVersionOverridePatches_defaultPatchStripForGitPatch() throws Exception {
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
     ModuleKey bbb = createModuleKey("bbb", "1.0");
     registry.addModule(bbb, "module(name='bbb',version='1.0')");
 
@@ -1934,7 +2403,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
   @Test
   public void testSingleVersionOverridePatches_failsOnRename() throws Exception {
     FakeRegistry registry = registryFactory.newFakeRegistry("/foo");
-    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableSet.of(registry.getUrl()));
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
     ModuleKey bbb = createModuleKey("bbb", "1.0");
     registry.addModule(bbb, "module(name='bbb',version='1.0')");
 
@@ -2223,5 +2692,61 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
         module extension 'ext' at /workspace/MODULE.bazel:4:12. Please refer \
         to @my_repo directly.\
         """);
+  }
+
+  @Test
+  public void testPinnedModuleFileMissingDoesNotFailOverToNextRegistry() throws Exception {
+    httpServer.serve(
+        "/primary/modules/foo/1.0/MODULE.bazel", "module(name = 'foo', version = '1.0')");
+    httpServer.serve(
+        "/secondary/modules/foo/1.0/MODULE.bazel", "module(name = 'foo', version = '1.0')");
+    httpServer.start();
+    scratch.overwriteFile(
+        rootDirectory.getRelative("MODULE.bazel").getPathString(),
+        "module(name = 'root', version = '1.0')",
+        "bazel_dep(name = 'foo', version = '1.0')");
+
+    String primaryUrl = httpServer.getUrl() + "/primary";
+    ImmutableList<String> registries =
+        ImmutableList.of(primaryUrl, httpServer.getUrl() + "/secondary");
+    SkyKey fooKey = ModuleFileValue.key(createModuleKey("foo", "1.0"));
+
+    setUpHttpRegistryEvaluator(registries, scratch.dir("cache_initial"));
+    EvaluationResult<ModuleFileValue> initialResult =
+        evaluator.evaluate(ImmutableList.of(fooKey), evaluationContext);
+    assertThat(initialResult.hasError()).isFalse();
+    ModuleFileValue initialValue = initialResult.get(fooKey);
+    assertThat(initialValue.module().getRegistryUrl()).isEqualTo(primaryUrl);
+    BazelLockFileModule.updateLockfile(
+        rootDirectory,
+        BazelLockFileValue.builder()
+            .setRegistryFileHashes(initialValue.registryFileHashes())
+            .build());
+
+    httpServer.unserve("/primary/modules/foo/1.0/MODULE.bazel");
+    reporter.removeHandler(failFastHandler);
+
+    setUpHttpRegistryEvaluator(registries, scratch.dir("cache_cold"));
+    EvaluationResult<ModuleFileValue> failedResult =
+        evaluator.evaluate(ImmutableList.of(fooKey), evaluationContext);
+    assertThat(failedResult.hasError()).isTrue();
+    assertThat(failedResult.getError().getException())
+        .hasMessageThat()
+        .contains(
+            ("Error accessing registry %s: Failed to fetch registry file"
+                    + " %s/modules/foo/1.0/MODULE.bazel recorded in MODULE.bazel.lock: GET"
+                    + " returned 404 Not Found")
+                .formatted(primaryUrl, primaryUrl));
+  }
+
+  private void setUpHttpRegistryEvaluator(ImmutableList<String> registries, Path cacheDir) {
+    DownloadCache downloadCache = new DownloadCache();
+    downloadCache.setPath(cacheDir);
+    HttpDownloader httpDownloader = new HttpDownloader();
+    setUpEvaluator(
+        ImmutableMap.of(),
+        new RegistryFactoryImpl(Suppliers.ofInstance(ImmutableMap.of()), rootDirectory),
+        new DownloadManager(downloadCache, httpDownloader, httpDownloader, reporter));
+    ModuleFileFunction.REGISTRIES.set(differencer, registries);
   }
 }

@@ -19,9 +19,13 @@ import static com.google.common.truth.Truth.assertWithMessage;
 import static net.starlark.java.syntax.TestUtils.assertContainsError;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.truth.BooleanSubject;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
+import java.util.List;
 import javax.annotation.Nullable;
 import net.starlark.java.syntax.Resolver.Module;
 import org.junit.Test;
@@ -70,14 +74,18 @@ public class TypeTaggerTest {
       return typeTable().getType(function);
     }
 
-    /** Returns the type of a global. Does not support vars that are bound in a list assignment. */
+    /** Returns the type of a global. */
     @Nullable
     private StarlarkType getType(String name) {
       for (Statement stmt : file().getStatements()) {
         switch (stmt) {
           case AssignmentStatement assign -> {
-            if (assign.getLHS() instanceof Identifier id && id.getName().equals(name)) {
-              return typeTable().getType(id.getBinding());
+            List<Identifier> ids = new ArrayList<>();
+            collectAssignmentLhsIdentifiers(assign.getLHS(), ids);
+            for (Identifier id : ids) {
+              if (id.getName().equals(name)) {
+                return typeTable().getType(id.getBinding());
+              }
             }
           }
           case DefStatement def -> {
@@ -86,7 +94,6 @@ public class TypeTaggerTest {
             }
           }
           case TypeAliasStatement typeAlias -> {
-            // TODO: #27370 - give type aliases' values a sensible type.
             if (typeAlias.getIdentifier().getName().equals(name)) {
               return typeTable().getType(typeAlias.getIdentifier().getBinding());
             }
@@ -115,6 +122,18 @@ public class TypeTaggerTest {
       assertThat(lambda.getResolvedFunction()).isNotNull();
       return getType(lambda.getResolvedFunction());
     }
+
+    private void collectAssignmentLhsIdentifiers(Expression assignLHS, List<Identifier> ids) {
+      switch (assignLHS) {
+        case Identifier id -> ids.add(id);
+        case ListExpression list -> {
+          for (Expression elem : list.getElements()) {
+            collectAssignmentLhsIdentifiers(elem, ids);
+          }
+        }
+        default -> {} // Ignore index exprs.
+      }
+    }
   }
 
   /**
@@ -133,6 +152,7 @@ public class TypeTaggerTest {
   }
 
   /** As in {@link #tagFilePossiblyFailing} but asserts that even type tagging succeeded. */
+  @CanIgnoreReturnValue
   private Result tagFile(String... lines) throws Exception {
     Result result = tagFilePossiblyFailing(lines);
     assertThat(result.typeTable().errors()).isEmpty();
@@ -233,7 +253,7 @@ public class TypeTaggerTest {
     assertThat(extractType("list")).isEqualTo(Types.list(Types.ANY));
 
     assertExtractTypeFails("list[int, bool]", "list[] accepts exactly 1 argument but got 2");
-    assertExtractTypeFails("list[[int]]", "unexpected expression '[int]'");
+    assertExtractTypeFails("list[[int]]", "in application to list, got '[int]', expected a type");
     assertExtractTypeFails("list[int, ...]", "in application to list, got '...', expected a type");
     assertExtractTypeFails("list[()]", "in application to list, got '()', expected a type");
   }
@@ -292,6 +312,38 @@ public class TypeTaggerTest {
     // Just like for eval-time dict literals, keys must be unique.
     assertExtractTypeFails(
         "struct[{'foo': int, 'foo': bool}]", "dictionary expression has duplicate key: \"foo\"");
+  }
+
+  @Test
+  public void extractType_callable() throws Exception {
+    assertThat(extractType("Callable")).isEqualTo(Types.ANY_CALLABLE);
+    assertThat(extractType("Callable[[], int]"))
+        .isEqualTo(Types.simpleCallable(ImmutableList.of(), false, Types.INT));
+    assertThat(extractType("Callable[[int, bool], str]"))
+        .isEqualTo(Types.simpleCallable(ImmutableList.of(Types.INT, Types.BOOL), false, Types.STR));
+    assertThat(extractType("Callable[..., int]"))
+        .isEqualTo(Types.simpleCallable(ImmutableList.of(), true, Types.INT));
+
+    // Argument count
+    assertExtractTypeFails("Callable[int]", "Callable[] accepts exactly 2 arguments but got 1");
+    assertExtractTypeFails("Callable[[int]]", "Callable[] accepts exactly 2 arguments but got 1");
+    assertExtractTypeFails("Callable[...]", "Callable[] accepts exactly 2 arguments but got 1");
+    assertExtractTypeFails(
+        "Callable[[int], str, ...]", "Callable[] accepts exactly 2 arguments but got 3");
+    assertExtractTypeFails(
+        "Callable[[int], str, int]", "Callable[] accepts exactly 2 arguments but got 3");
+
+    // Argument type and shape
+    assertExtractTypeFails(
+        "Callable[int, int]",
+        "in application to Callable, got 'int' for argument #1, expected a list or '...'");
+    assertExtractTypeFails(
+        "Callable[[int], ...]",
+        "in application to Callable, got '...' for argument #2, expected a type");
+    assertExtractTypeFails(
+        "Callable[[[int]], int]", "in application to Callable, got '[int]', expected a type");
+    assertExtractTypeFails(
+        "Callable[[..., ...], int]", "in application to Callable, got '...', expected a type");
   }
 
   @Test
@@ -373,9 +425,10 @@ public class TypeTaggerTest {
   }
 
   @Test
-  public void annotationMustBeAtFirstOccurrence_innerFunction() throws Exception {
-    // Every function definition implicitly annotates its identifier as at least a Callable, even
-    // if the definition has no parameter or return type annotations.
+  public void annotationMustBeAtFirstOccurrence_innerFunction_inTypedCode() throws Exception {
+    // In a file containing any typed code, every function definition implicitly annotates its
+    // identifier as at least a Callable, even if the definition has no parameter or return type
+    // annotations.
     assertInvalid(
         "function 'g' was previously declared",
         """
@@ -384,10 +437,36 @@ public class TypeTaggerTest {
                 pass
             def g():
                 pass
+
+        def h():
+            x: Any  # typed code
+            pass
         """);
 
     assertInvalid(
         "function 'g' was previously declared",
+        """
+        def f():
+            g = 1
+            def g():
+                pass
+
+        _: Any  # typed code
+        """);
+  }
+
+  @Test
+  public void redeclaredInnerFunctions_ignoredInUntypedCode() throws Exception {
+    tagFile(
+        """
+        def f():
+            def g():
+                pass
+            def g():
+                pass
+        """);
+
+    tagFile(
         """
         def f():
             g = 1
@@ -424,15 +503,26 @@ public class TypeTaggerTest {
 
     assertThat(type).isNotNull();
     assertThat(type.getParameterNames()).containsExactly("a", "b", "d", "e").inOrder();
-    assertThat(type.getParameterTypes())
+    assertThat(type.getParameterTypesIfNonAny())
         .containsExactly(Types.INT, Types.ANY, Types.STR, Types.ANY)
         .inOrder();
     assertThat(type.getNumPositionalOnlyParameters()).isEqualTo(0);
     assertThat(type.getNumPositionalParameters()).isEqualTo(2);
-    assertThat(type.getMandatoryParameters()).containsExactly("a", "e").inOrder();
+    assertThat(getMandatoryParameters(type)).containsExactly("a", "e").inOrder();
     assertThat(type.getVarargsType()).isEqualTo(Types.BOOL);
     assertThat(type.getKwargsType()).isEqualTo(Types.INT);
     assertThat(type.getReturnType()).isEqualTo(Types.BOOL);
+  }
+
+  private static ImmutableList<String> getMandatoryParameters(Types.CallableType type) {
+    ImmutableList.Builder<String> builder = ImmutableList.builder();
+    ImmutableList<String> names = type.getParameterNames();
+    for (int i = 0; i < names.size(); i++) {
+      if (type.isMandatory(i)) {
+        builder.add(names.get(i));
+      }
+    }
+    return builder.build();
   }
 
   @Test
@@ -443,11 +533,12 @@ public class TypeTaggerTest {
             def f(*a, **b):
                 pass
             """);
-    Types.CallableType type = result.getType(getFirstStatement(DefStatement.class, result.file()));
+    Types.GeneralCallableType type =
+        result.getType(getFirstStatement(DefStatement.class, result.file()));
 
     assertThat(type).isNotNull();
     assertThat(type.getParameterNames()).isEmpty();
-    assertThat(type.getParameterTypes()).isEmpty();
+    assertThat(type.getParameterTypesIfNonAny()).isNull();
     assertThat(type.getVarargsType()).isEqualTo(Types.ANY);
     assertThat(type.getKwargsType()).isEqualTo(Types.ANY);
     assertThat(type.getReturnType()).isEqualTo(Types.ANY);
@@ -477,11 +568,11 @@ public class TypeTaggerTest {
             """);
     var outer = getFirstStatement(DefStatement.class, result.file());
     var inner = getFirstStatement(DefStatement.class, outer);
-    Types.CallableType type = result.getType(inner);
+    Types.GeneralCallableType type = result.getType(inner);
 
     assertThat(type).isNotNull();
     assertThat(type.getParameterNames()).containsExactly("a");
-    assertThat(type.getParameterTypes()).containsExactly(Types.INT);
+    assertThat(type.getParameterTypesIfNonAny()).containsExactly(Types.INT);
   }
 
   @Test
@@ -492,11 +583,12 @@ public class TypeTaggerTest {
             lambda x: 123
             """);
     var stmt = getFirstStatement(ExpressionStatement.class, result.file());
-    Types.CallableType type = result.getType((LambdaExpression) stmt.getExpression());
+    Types.GeneralCallableType type = result.getType((LambdaExpression) stmt.getExpression());
 
     assertThat(type).isNotNull();
     assertThat(type.getParameterNames()).containsExactly("x");
-    assertThat(type.getParameterTypes()).containsExactly(Types.ANY);
+    assertThat(type.getParameterTypesIfNonAny()).isNull();
+    assertThat(type.getParameterType(0)).isEqualTo(Types.ANY);
     assertThat(type.getReturnType()).isEqualTo(Types.ANY);
 
     result =
@@ -575,7 +667,7 @@ public class TypeTaggerTest {
     StarlarkType type = result.getType(stmt.getIdentifier());
 
     assertThat(type).isInstanceOf(Types.CallableType.class);
-    assertThat(((Types.CallableType) type).getParameterTypeByPos(0)).isEqualTo(Types.INT);
+    assertThat(((Types.CallableType) type).getParameterType(0)).isEqualTo(Types.INT);
   }
 
   @Test
@@ -593,7 +685,13 @@ public class TypeTaggerTest {
     }
 
     assertThat(bindingTypes)
-        .containsExactly(Types.INT, Types.ANY, Types.BOOL, Types.STR, Types.ANY, Types.INT)
+        .containsExactly(
+            Types.INT,
+            Types.ANY,
+            Types.homogeneousTuple(Types.BOOL),
+            Types.STR,
+            Types.ANY,
+            Types.dict(Types.STR, Types.INT))
         .inOrder();
   }
 
@@ -760,7 +858,13 @@ public class TypeTaggerTest {
     loader =
         importName ->
             TestUtils.LoadableModule.ofTypesAndConstructors(
-                "numeric", Types.ANY, Types.wrapType("numeric", Types.NUMERIC));
+                "numeric",
+                Types.ANY,
+                Types.wrapType("numeric", Types.NUMERIC),
+                "not_a_type",
+                Types.INT,
+                null);
+
     Result result =
         tagFile(
             """
@@ -768,10 +872,119 @@ public class TypeTaggerTest {
             x: numeric = 1
             """);
     assertThat(result.getType("x")).isEqualTo(Types.NUMERIC);
+
+    assertInvalid(
+        "local symbol 'not_a_type' cannot be used as a type",
+        """
+        load("//x:x.bzl", "not_a_type")
+        x: not_a_type = 1
+        """);
   }
 
   @Test
-  public void loadedTypeConstructor_cannotBeRebound() throws Exception {
+  public void freeBinding_capturingLoadedTypeConstructor_canBeUsedAsType() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.ofTypesAndConstructors(
+                "numeric", Types.ANY, Types.wrapType("numeric", Types.NUMERIC));
+    // Uses of a loaded symbol in function bodies are FREE bindings that capture the symbol. If that
+    // symbol is a type constructor, the FREE bindings can be used as types.
+    Result result =
+        tagFile(
+            """
+            load("//x:x.bzl", "numeric")
+
+            def outer(a: numeric) -> numeric:
+                outer_local: numeric = a
+                def inner(b: numeric) -> numeric:
+                    inner_local: numeric = cast(numeric, b)
+                    return inner_local
+                return inner(outer_local)
+            """);
+    DefStatement outer = (DefStatement) result.file().getStatements().get(1);
+    AssignmentStatement localAssign = (AssignmentStatement) outer.getBody().get(0);
+    DefStatement inner = (DefStatement) outer.getBody().get(1);
+    AssignmentStatement nestedAssign = (AssignmentStatement) inner.getBody().get(0);
+    CastExpression cast = (CastExpression) nestedAssign.getRHS();
+
+    assertThat(result.getType((Identifier) localAssign.getLHS())).isEqualTo(Types.NUMERIC);
+    assertThat(result.getType((Identifier) nestedAssign.getLHS())).isEqualTo(Types.NUMERIC);
+    assertThat(result.typeTable().getType(cast)).isEqualTo(Types.NUMERIC);
+    assertThat(result.getType(inner))
+        .isEqualTo(
+            Types.generalCallable(
+                ImmutableList.of("b"),
+                ImmutableList.of(Types.NUMERIC),
+                /* numPositionalOnlyParameters= */ 0,
+                /* numPositionalParameters= */ 1,
+                ImmutableSet.of("b"),
+                /* varargsType= */ null,
+                /* kwargsType= */ null,
+                Types.NUMERIC));
+  }
+
+  @Test
+  public void localVariable_shadowingLoadedTypeConstructor_rejectedAsType() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.ofTypesAndConstructors(
+                "numeric", Types.ANY, Types.wrapType("numeric", Types.NUMERIC));
+    assertInvalid(
+        ":4:8: local symbol 'numeric' cannot be used as a type",
+        """
+        load("//x:x.bzl", "numeric")
+        def outer():
+            numeric = 123
+            x: numeric = 1
+        """);
+  }
+
+  @Test
+  public void freeBinding_notCapturingLoadedTypeConstructor_rejectedAsType() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.ofTypesAndConstructors(
+                "numeric",
+                Types.ANY,
+                Types.wrapType("numeric", Types.NUMERIC),
+                "not_a_type",
+                Types.INT,
+                null);
+
+    // A FREE binding that captures a loaded symbol that is not a type constructor is not a type.
+    assertInvalid(
+        ":3:8: local symbol 'not_a_type' cannot be used as a type",
+        """
+        load("//x:x.bzl", "not_a_type")
+        def fn():
+            x: not_a_type = 1
+        """);
+
+    // A FREE binding that captures a local that shadows a type constructor is not a type.
+    assertInvalid(
+        ":5:12: local symbol 'numeric' cannot be used as a type",
+        """
+        load("//x:x.bzl", "numeric")
+        def outer():
+            numeric = 123
+            def inner():
+                x: numeric = 1
+        """);
+
+    // A FREE binding that captures an ordinary local variable from an enclosing function is most
+    // certainly not a type either.
+    assertInvalid(
+        ":4:12: local symbol 'ordinary_local' cannot be used as a type",
+        """
+        def outer():
+            ordinary_local = 123
+            def inner():
+                x: ordinary_local = 1
+        """);
+  }
+
+  @Test
+  public void loadedTypeConstructor_cannotBeRebound_inTypedCode() throws Exception {
     loader =
         importName ->
             TestUtils.LoadableModule.ofTypesAndConstructors(
@@ -792,6 +1005,7 @@ public class TypeTaggerTest {
         """
         load("//x:x.bzl", "numeric")
         numeric = 123
+        _: Any  # enable type syntax
         """);
 
     assertInvalid(
@@ -799,6 +1013,7 @@ public class TypeTaggerTest {
         """
         load("//x:x.bzl", "numeric")
         foo, bar, numeric = 123, 456, 789
+        _: Any  # enable type syntax
         """);
 
     assertInvalid(
@@ -806,8 +1021,41 @@ public class TypeTaggerTest {
         """
         load("//x:x.bzl", "numeric")
         def numeric(x):
-            return cast(int|float, x)
+            return cast(int|float, x)  # `cast` means typed code!
         """);
+  }
+
+  @Test
+  public void loadedTypeConstructor_canBeRebound_inUntypedCode() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.ofTypesAndConstructors(
+                "numeric", Types.ANY, Types.wrapType("numeric", Types.NUMERIC));
+    options.allowToplevelRebinding(true).loadBindsGlobally(true);
+    Result result =
+        tagFile(
+            """
+            load("//x:x.bzl", "numeric")
+            numeric = 123
+            """);
+    assertThat(result.getType("numeric")).isEqualTo(Types.ANY);
+
+    result =
+        tagFile(
+            """
+            load("//x:x.bzl", "numeric")
+            foo, bar, numeric = 123, 456, 789
+            """);
+    assertThat(result.getType("numeric")).isEqualTo(Types.ANY);
+
+    result =
+        tagFile(
+            """
+            load("//x:x.bzl", "numeric")
+            def numeric(x):
+                return x + 0
+            """);
+    assertThat(result.getType("numeric")).isInstanceOf(Types.CallableType.class);
   }
 
   @Test
@@ -824,6 +1072,9 @@ public class TypeTaggerTest {
             type custom_struct[T, U] = struct[{'a': T, 'b': U}, ...]
             z: custom_struct[int, int_or_str_or_list[bool]]
             """);
+    assertThat(result.getType("int_or_str")).isEqualTo(Types.TYPE);
+    assertThat(result.getType("int_or_str_or_list")).isEqualTo(Types.TYPE);
+    assertThat(result.getType("custom_struct")).isEqualTo(Types.TYPE);
     assertThat(result.getType("x")).isEqualTo(Types.union(Types.INT, Types.STR));
     assertThat(result.getType("y"))
         .isEqualTo(Types.union(Types.INT, Types.STR, Types.list(Types.FLOAT)));
@@ -948,5 +1199,152 @@ public class TypeTaggerTest {
         x: optional_list[int]
         type optional_list[T] = list[T] | None
         """);
+
+    // In particular, this implies that currently, a type alias cannot be used in its own
+    // definition.
+    // TODO: #27370 - Allow self-referential type aliases; they can be useful.
+    assertInvalid(
+        "name 'Node' is not defined",
+        """
+        type Node = str | list[Node]
+        """);
+    assertInvalid(
+        "name 'LinkedList' is not defined",
+        """
+        type LinkedList[T] = tuple[()] | tuple[T, LinkedList[T]]
+        """);
+    // But the following examples are silly, and need to stay illegal.
+    assertInvalid(
+        "name 'T' is not defined",
+        """
+        type T = list[T]
+        """);
+    assertInvalid(
+        "name 'T' is not defined",
+        """
+        type T[U] = None | T[int]
+        """);
+    assertInvalid(
+        "name 'U' is not defined",
+        """
+        type T = U
+        type U = T
+        """);
+  }
+
+  @Test
+  public void nonToplevelFunctionTypes_omitsUntypedFunctions() throws Exception {
+    Result untypedResult =
+        tagFile(
+            """
+            def outer():
+                def inner():
+                    pass
+                return inner
+
+            f = lambda x: x
+            """);
+    assertThat(untypedResult.typeTable().getAnnotatedFunctionTypes()).isEmpty();
+
+    Result partiallyTypedResult =
+        tagFile(
+            """
+            def typed_fn(x: int) -> int:
+                return x
+
+            def untyped_fn(y):
+                return lambda z: y + z
+            """);
+    DefStatement typedFn = (DefStatement) partiallyTypedResult.file().getStatements().get(0);
+    DefStatement untypedFn = (DefStatement) partiallyTypedResult.file().getStatements().get(1);
+    LambdaExpression lambda =
+        (LambdaExpression) ((ReturnStatement) untypedFn.getBody().get(0)).getResult();
+    assertThat(
+            partiallyTypedResult
+                .typeTable()
+                .getAnnotatedFunctionType(typedFn.getResolvedFunction()))
+        .isEqualTo(partiallyTypedResult.getType(typedFn));
+    assertThat(
+            partiallyTypedResult
+                .typeTable()
+                .getAnnotatedFunctionType(untypedFn.getResolvedFunction()))
+        .isNull();
+    assertThat(
+            partiallyTypedResult.typeTable().getAnnotatedFunctionType(lambda.getResolvedFunction()))
+        .isNull();
+    assertThat(partiallyTypedResult.getType(lambda)).isNotNull();
+    assertThat(partiallyTypedResult.typeTable().getAnnotatedFunctionTypes())
+        .asList()
+        .containsExactly(partiallyTypedResult.getType(typedFn), null, null);
+  }
+
+  @Test
+  public void functionType_sharesParameterNamesAndUntypedParameterTypes() throws Exception {
+    Result result =
+        tagFile(
+            """
+            def f(param_a, param_b = 1):
+                pass
+
+            def g(param_x, param_y = 2):
+                pass
+            """);
+    DefStatement fDef = (DefStatement) result.file().getStatements().get(0);
+    DefStatement gDef = (DefStatement) result.file().getStatements().get(1);
+    Types.GeneralCallableType fType = result.getType(fDef);
+    Types.GeneralCallableType gType = result.getType(gDef);
+
+    assertThat(fType.getParameterNames())
+        .isSameInstanceAs(fDef.getResolvedFunction().getParameterNames());
+    assertThat(gType.getParameterNames())
+        .isSameInstanceAs(gDef.getResolvedFunction().getParameterNames());
+    assertThat(fType.getParameterTypesIfNonAny()).isNull();
+    assertThat(gType.getParameterTypesIfNonAny()).isNull();
+    assertThat(fType.getMandatoryParamIndices()).isSameInstanceAs(gType.getMandatoryParamIndices());
+  }
+
+  @Test
+  public void functionType_withCompactMandatoryParamIndices_andMorethan64Parameters()
+      throws Exception {
+    List<String> params = new ArrayList<>();
+    for (int i = 0; i < 60; i++) {
+      params.add("p" + i);
+    }
+    for (int i = 60; i < 70; i++) {
+      params.add("p" + i + " = 1");
+    }
+    Result result = tagFile("def f(" + String.join(", ", params) + "):\n    pass\n");
+    DefStatement fDef = (DefStatement) result.file().getStatements().get(0);
+    Types.GeneralCallableType fType = result.getType(fDef);
+
+    assertThat(fType.getNumMandatoryParameters()).isEqualTo(60);
+    assertThat(fType.isMandatory(0)).isTrue();
+    assertThat(fType.isMandatory(59)).isTrue();
+    assertThat(fType.isMandatory(60)).isFalse();
+    // Verifies that Types.CompactMandatoryParamIndices supports querying indices above its storage
+    // range.
+    assertThat(fType.isMandatory(65)).isFalse();
+    assertThat(fType.isMandatory(69)).isFalse();
+  }
+
+  @Test
+  public void functionType_withMandatoryParamIndicesGreaterThan64() throws Exception {
+    List<String> params = new ArrayList<>();
+    for (int i = 0; i < 65; i++) {
+      params.add("p" + i);
+    }
+    for (int i = 65; i < 70; i++) {
+      params.add("p" + i + " = 1");
+    }
+    Result result = tagFile("def f(" + String.join(", ", params) + "):\n    pass\n");
+    DefStatement fDef = (DefStatement) result.file().getStatements().get(0);
+    Types.GeneralCallableType fType = result.getType(fDef);
+
+    assertThat(fType.getNumMandatoryParameters()).isEqualTo(65);
+    assertThat(fType.isMandatory(0)).isTrue();
+    assertThat(fType.isMandatory(63)).isTrue();
+    assertThat(fType.isMandatory(64)).isTrue();
+    assertThat(fType.isMandatory(65)).isFalse();
+    assertThat(fType.isMandatory(69)).isFalse();
   }
 }

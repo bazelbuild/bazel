@@ -26,6 +26,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec.DeferredValue;
 import com.google.devtools.build.lib.skyframe.serialization.NotNestedSet.NestedArrayCodec;
 import com.google.devtools.build.lib.skyframe.serialization.NotNestedSet.NotNestedSetCodec;
+import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.LookupAbandonedException;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.GetRecordingStore;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.GetRecordingStore.GetRequest;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -48,6 +49,8 @@ import org.junit.runner.RunWith;
 
 @RunWith(TestParameterInjector.class)
 public final class SerializationWithSkyframeTest {
+
+
   private final ObjectCodecs codecs =
       new ObjectCodecs(
           AutoRegistry.get()
@@ -323,7 +326,7 @@ public final class SerializationWithSkyframeTest {
   @Nullable
   private static ListenableFuture<?> processWithEntries(
       SkyframeLookupContinuation continuation, Map<SkyKey, Object> entries)
-      throws InterruptedException, SkyframeDependencyException {
+      throws InterruptedException, SkyframeDependencyException, LookupAbandonedException {
     return continuation.process(new EnvironmentForUtilities(entries::get));
   }
 
@@ -341,8 +344,7 @@ public final class SerializationWithSkyframeTest {
     public void serialize(
         SerializationContext context, SharedExampleValue value, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          value.value(), /* distinguisher= */ null, exampleValueCodec(), codedOut);
+      context.putSharedValue(value.value(), exampleValueCodec(), codedOut);
     }
 
     @Override
@@ -351,11 +353,7 @@ public final class SerializationWithSkyframeTest {
         throws SerializationException, IOException {
       var builder = new SharedExampleValueBuilder();
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          exampleValueCodec(),
-          builder,
-          SharedExampleValueBuilder::setValue);
+          codedIn, exampleValueCodec(), builder, SharedExampleValueBuilder::setValue);
       return builder;
     }
   }

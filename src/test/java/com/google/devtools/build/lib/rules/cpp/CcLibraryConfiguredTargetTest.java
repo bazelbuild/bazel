@@ -36,7 +36,7 @@ import com.google.devtools.build.lib.analysis.test.InstrumentedFilesInfo;
 import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.analysis.util.DummyTestFragment;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.packages.util.Crosstool.CcToolchainConfig;
@@ -229,10 +229,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
                     CppRuleClasses.SUPPORTS_INTERFACE_SHARED_LIBRARIES));
     useConfiguration(
         "--platforms=" + TestConstants.PLATFORM_LABEL,
-        "--experimental_platform_in_output_dir",
-        String.format(
-            "--experimental_override_name_platform_in_output_dir=%s=k8",
-            TestConstants.PLATFORM_LABEL));
+        String.format("--override_platform_cpu_name=%s=k8", TestConstants.PLATFORM_LABEL));
     ConfiguredTarget hello = getConfiguredTarget("//hello:hello");
     String cpu = "k8"; // CPU of the platform specified with --platforms
     Artifact archive = getBinArtifact("libhello.a", hello);
@@ -278,10 +275,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
                     CppRuleClasses.SUPPORTS_INTERFACE_SHARED_LIBRARIES));
     useConfiguration(
         "--platforms=" + TestConstants.PLATFORM_LABEL,
-        "--experimental_platform_in_output_dir",
-        String.format(
-            "--experimental_override_name_platform_in_output_dir=%s=k8",
-            TestConstants.PLATFORM_LABEL));
+        String.format("--override_platform_cpu_name=%s=k8", TestConstants.PLATFORM_LABEL));
     ConfiguredTarget hello = getConfiguredTarget("//hello:hello");
     String cpu = "k8"; // CPU of the platform specified with --platforms
     Artifact archive = getBinArtifact("libhello.a", hello);
@@ -341,7 +335,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             FileType.filter(getFilesToBuild(hello).toList(), CppFileTypes.SHARED_LIBRARY));
     SpawnAction action = (SpawnAction) getGeneratingAction(sharedObject);
     for (String option : action.getArguments()) {
-      assertThat(option).doesNotContain("-Wl,-soname");
+      assertThat(option).doesNotContain("-soname");
     }
 
     // With interface shared libraries.
@@ -353,7 +347,14 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             .iterator()
             .next();
     action = (SpawnAction) getGeneratingAction(sharedObject);
-    assertThat(action.getArguments()).contains("-Wl,-soname=libhello_Slibhello.so");
+    if (analysisMock.isThisBazel()) {
+      // Bazel's MODULE.bazel pins rules_cc 0.2.25, which passes a single -Wl,-soname= flag.
+      assertThat(action.getArguments()).contains("-Wl,-soname=libhello_Slibhello.so");
+    } else {
+      assertThat(action.getArguments())
+          .containsAtLeast("-Xlinker", "-soname=libhello_Slibhello.so")
+          .inOrder();
+    }
   }
 
   @Test
@@ -685,6 +686,92 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
         .contains(getBinArtifact("_objs/b/b.pic.pcm", moduleB));
     assertThat(aObjectAction.getInputs().toList())
         .contains(getGenfilesArtifact("b.cppmap", moduleB));
+    assertNoEvents();
+  }
+
+  @Test
+  public void testModuleUpperBoundsWithoutIncludeScanning() throws Exception {
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(MockCcSupport.HEADER_MODULES_FEATURES, CppRuleClasses.SUPPORTS_PIC));
+    useConfiguration("--platforms=" + TestConstants.PLATFORM_LABEL);
+    scratch.file(
+        "module/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        package(features = ['header_modules', 'use_header_modules'])
+        cc_library(
+            name = 'a',
+            srcs = ['a.h'],
+        )
+        cc_library(
+            name = 'b',
+            srcs = ['b.h'],
+            deps = [':a'],
+        )
+        cc_library(
+            name = 'c',
+            srcs = ['c.cc'],
+            deps = [':b'],
+        )
+        """);
+    Artifact aModuleArtifact =
+        getBinArtifact("_objs/a/a.pic.pcm", getConfiguredTarget("//module:a"));
+    Artifact bModuleArtifact =
+        getBinArtifact("_objs/b/b.pic.pcm", getConfiguredTarget("//module:b"));
+
+    // Without include scanning, all transitive modules are inputs to the object compile, but only
+    // the modules of direct dependencies are passed to the compiler as top-level modules.
+    Artifact cObjectArtifact = getBinArtifact("_objs/c/c.pic.o", getConfiguredTarget("//module:c"));
+    CppCompileAction cObjectAction = (CppCompileAction) getGeneratingAction(cObjectArtifact);
+    assertThat(getHeaderModules(cObjectAction.getInputs()))
+        .containsExactly(aModuleArtifact, bModuleArtifact);
+    assertThat(getHeaderModuleFlags(cObjectAction.getArguments())).containsExactly("b.pic.pcm");
+
+    // The same holds for the module compile of b, which additionally advertises all transitive
+    // modules as discovered modules for use by dependent actions.
+    CppCompileAction bModuleAction = (CppCompileAction) getGeneratingAction(bModuleArtifact);
+    assertThat(getHeaderModules(bModuleAction.getInputs())).containsExactly(aModuleArtifact);
+    assertThat(bModuleAction.getDiscoveredModules().toList()).containsExactly(aModuleArtifact);
+    assertNoEvents();
+  }
+
+  @Test
+  public void testModuleCodegenInputsWithoutIncludeScanning() throws Exception {
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder().withFeatures(MockCcSupport.HEADER_MODULES_FEATURES));
+    useConfiguration("--platforms=" + TestConstants.PLATFORM_LABEL);
+    scratch.file(
+        "module/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        package(features = ['header_modules', 'use_header_modules', 'header_module_codegen'])
+        cc_library(
+            name = 'a',
+            srcs = ['a.h'],
+        )
+        cc_library(
+            name = 'b',
+            srcs = ['b.h'],
+            deps = [':a'],
+        )
+        """);
+    Artifact aModuleArtifact = getBinArtifact("_objs/a/a.pcm", getConfiguredTarget("//module:a"));
+
+    // Compiling b's module file to an object file loads the module file, which in turn loads the
+    // module files it imports, so those are inputs even though the source of the codegen action is
+    // not itself compiled with header modules.
+    Artifact bModuleObjectArtifact =
+        getBinArtifact("_objs/b/b.pcm.o", getConfiguredTarget("//module:b"));
+    CppCompileAction bModuleCodegenAction =
+        (CppCompileAction) getGeneratingAction(bModuleObjectArtifact);
+    assertThat(getHeaderModules(bModuleCodegenAction.getInputs())).contains(aModuleArtifact);
     assertNoEvents();
   }
 
@@ -1231,9 +1318,8 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
         """);
     ConfiguredTarget target = getConfiguredTarget("//foo");
     CppCompileAction action = getCppCompileAction(target);
-    String genfilesDir =
-        getConfiguration(target).getGenfilesFragment(RepositoryName.MAIN).toString();
-    String binDir = getConfiguration(target).getBinFragment(RepositoryName.MAIN).toString();
+    String genfilesDir = getConfiguration(target).getGenfilesFragment().toString();
+    String binDir = getConfiguration(target).getBinFragment().toString();
     // Local include paths come first.
     assertContainsSublist(
         action.getCompilerOptions(),
@@ -1366,7 +1452,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
         "cc_library(name='a', srcs=['a.cc'], copts=['-Id/../../somewhere'])");
     CppCompileAction compileAction = getCppCompileAction("//root:a");
     try {
-      compileAction.verifyActionIncludePaths(compileAction.getSystemIncludeDirs(), false);
+      compileAction.verifyActionIncludePaths(compileAction.getSystemIncludeDirs());
     } catch (ActionExecutionException exception) {
       assertThat(exception)
           .hasMessageThat()
@@ -1384,7 +1470,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
         "cc_library(name='a', srcs=['a.cc'], copts=['-I/somewhere'])");
     CppCompileAction compileAction = getCppCompileAction("//root:a");
     try {
-      compileAction.verifyActionIncludePaths(compileAction.getSystemIncludeDirs(), false);
+      compileAction.verifyActionIncludePaths(compileAction.getSystemIncludeDirs());
     } catch (ActionExecutionException exception) {
       assertThat(exception)
           .hasMessageThat()
@@ -1402,7 +1488,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
         "cc_library(name='a', srcs=['a.cc'], copts=['-isystem../system'])");
     CppCompileAction compileAction = getCppCompileAction("//root:a");
     try {
-      compileAction.verifyActionIncludePaths(compileAction.getSystemIncludeDirs(), false);
+      compileAction.verifyActionIncludePaths(compileAction.getSystemIncludeDirs());
     } catch (ActionExecutionException exception) {
       assertThat(exception)
           .hasMessageThat()
@@ -1420,7 +1506,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
         "cc_library(name='a', srcs=['a.cc'], copts=['-isystem/system'])");
     CppCompileAction compileAction = getCppCompileAction("//root:a");
     try {
-      compileAction.verifyActionIncludePaths(compileAction.getSystemIncludeDirs(), false);
+      compileAction.verifyActionIncludePaths(compileAction.getSystemIncludeDirs());
     } catch (ActionExecutionException exception) {
       assertThat(exception)
           .hasMessageThat()
@@ -2194,12 +2280,10 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
         """);
 
     assertThat(getExecConfiguredTarget("//foo:public_dep")).isNotNull();
-    ;
-    assertDoesNotContainEvent("requires --experimental_cc_implementation_deps");
   }
 
   @Test
-  public void testImplementationDepsSucceedsWithoutFlag() throws Exception {
+  public void testImplementationDepsSucceeds() throws Exception {
     if (!analysisMock.isThisBazel()) {
       return;
     }
@@ -2219,8 +2303,6 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
         )
         """);
     assertThat(getConfiguredTarget("//foo:lib")).isNotNull();
-    ;
-    assertDoesNotContainEvent("requires --experimental_cc_implementation_deps");
   }
 
   @Test
@@ -2304,10 +2386,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
     useConfiguration(
         "--platforms=" + TestConstants.PLATFORM_LABEL,
         "--compilation_mode=fastbuild",
-        "--experimental_platform_in_output_dir",
-        String.format(
-            "--experimental_override_name_platform_in_output_dir=%s=k8",
-            TestConstants.PLATFORM_LABEL));
+        String.format("--override_platform_cpu_name=%s=k8", TestConstants.PLATFORM_LABEL));
 
     scratch.file(
         "no-transition/BUILD",
@@ -2340,7 +2419,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             "-Xlinker",
             "-rpath",
             "-Xlinker",
-            "$ORIGIN/main.runfiles/" + ruleClassProvider.getRunfilesPrefix() + "/_solib_k8/")
+            "$ORIGIN/main.runfiles/" + LabelConstants.MAIN_REPO_DIR_NAME + "/_solib_k8/")
         .inOrder();
     assertThat(linkArgv)
         .contains("-L" + TestConstants.PRODUCT_NAME + "-out/k8-fastbuild/bin/_solib_k8");
@@ -2364,10 +2443,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
     useConfiguration(
         "--platforms=" + TestConstants.PLATFORM_LABEL,
         "--compilation_mode=fastbuild",
-        "--experimental_platform_in_output_dir",
-        String.format(
-            "--experimental_override_name_platform_in_output_dir=%s=k8",
-            TestConstants.PLATFORM_LABEL));
+        String.format("--override_platform_cpu_name=%s=k8", TestConstants.PLATFORM_LABEL));
 
     scratch.file(
         "transition/BUILD",
@@ -2421,7 +2497,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             "-Xlinker",
             "-rpath",
             "-Xlinker",
-            "$ORIGIN/main.runfiles/" + ruleClassProvider.getRunfilesPrefix() + "/_solib_k8/")
+            "$ORIGIN/main.runfiles/" + LabelConstants.MAIN_REPO_DIR_NAME + "/_solib_k8/")
         .inOrder();
     assertThat(Joiner.on(" ").join(linkArgv))
         .contains("-Xlinker -rpath -Xlinker $ORIGIN/../../../k8-fastbuild-ST-");
@@ -2618,5 +2694,36 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
     CppCompileAction action = (CppCompileAction) getGeneratingAction(artifact);
     assertThat(action.getInputs().toList()).contains(getSourceArtifact("foo/compiler_input.txt"));
     assertThat(action.getArguments()).contains("-DFOO=foo/compiler_input.txt");
+  }
+
+  @Test
+  public void testAdditionalCompilerInputsAreIncludeScanningRoots() throws Exception {
+    AnalysisMock.get().ccSupport().setupCcToolchainConfig(mockToolsConfig);
+    scratch.file(
+        "foo/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        cc_library(
+            name = 'foo',
+            srcs = ['hello.cc'],
+            hdrs = ['other.h'],
+            additional_compiler_inputs = ['forced.def'],
+        )
+        """);
+    scratch.file(
+        "foo/hello.cc",
+        """
+        #define FORCED_HEADER "forced.def"
+        #include FORCED_HEADER
+        """);
+    scratch.file("foo/forced.def", "#include \"other.h\"");
+    scratch.file("foo/other.h");
+
+    ConfiguredTarget lib = getConfiguredTarget("//foo:foo");
+    Artifact artifact = getBinArtifact("_objs/foo/hello.o", lib);
+    CppCompileAction action = (CppCompileAction) getGeneratingAction(artifact);
+    Artifact forcedInput = getSourceArtifact("foo/forced.def");
+    assertThat(action.getInputs().toList()).contains(forcedInput);
+    assertThat(action.getIncludeScannerSources()).contains(forcedInput);
   }
 }

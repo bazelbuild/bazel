@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkState;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.ArtifactPathResolver;
 import com.google.devtools.build.lib.actions.CompletionContext;
 import com.google.devtools.build.lib.actions.CompletionContext.ArtifactReceiver;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
@@ -45,7 +46,7 @@ import java.util.Collection;
  */
 class NamedArtifactGroup implements BuildEvent {
   private final String name;
-  private final CompletionContext completionContext;
+  private final ArtifactPathResolver pathResolver;
   private final NestedSet<?> set; // of Artifact or ExpandedArtifact
 
   /**
@@ -54,7 +55,7 @@ class NamedArtifactGroup implements BuildEvent {
    */
   NamedArtifactGroup(String name, CompletionContext completionContext, NestedSet<?> set) {
     this.name = name;
-    this.completionContext = completionContext;
+    this.pathResolver = completionContext.pathResolver();
     this.set = set;
   }
 
@@ -76,14 +77,14 @@ class NamedArtifactGroup implements BuildEvent {
         case NormalExpandedArtifact(Artifact artifact, FileArtifactValue metadata) -> {
           artifacts.add(
               new LocalFile(
-                  completionContext.pathResolver().toPath(artifact),
+                  pathResolver.toPath(artifact),
                   LocalFileType.forArtifact(artifact, metadata),
                   metadata));
         }
         case FilesetExpandedArtifact(Artifact fileset, FilesetOutputSymlink link) -> {
           artifacts.add(
               new LocalFile(
-                  completionContext.pathResolver().toPath(link.target()),
+                  pathResolver.toPath(link.target()),
                   LocalFileType.forArtifact(link.target(), link.metadata()),
                   link.metadata()));
         }
@@ -103,12 +104,11 @@ class NamedArtifactGroup implements BuildEvent {
       BuildEventStreamProtos.File file =
           switch ((ExpandedArtifact) elem) {
             case NormalExpandedArtifact(Artifact artifact, FileArtifactValue metadata) -> {
-              String uri = pathConverter.apply(completionContext.pathResolver().toPath(artifact));
+              String uri = pathConverter.apply(pathResolver.toPath(artifact));
               yield TargetCompleteEvent.newFile(artifact, metadata, uri);
             }
             case FilesetExpandedArtifact(Artifact fileset, FilesetOutputSymlink link) -> {
-              String uri =
-                  pathConverter.apply(completionContext.pathResolver().toPath(link.target()));
+              String uri = pathConverter.apply(pathResolver.toPath(link.target()));
               yield TargetCompleteEvent.newFile(
                   fileset.getRoot(),
                   fileset.getRootRelativePath().getRelative(link.name()),
@@ -130,12 +130,17 @@ class NamedArtifactGroup implements BuildEvent {
 
   /**
    * Given a set whose leaf successors are {@link Artifact} and {@link ExpandedArtifact}, returns a
-   * new NestedSet whose leaf successors are all ExpandedArtifact. Non-leaf successors are
-   * unaltered.
+   * NestedSet whose leaf successors are all ExpandedArtifact. Non-leaf successors are unaltered
+   * unless all leaf successors are skipped and building the result inlines a non-leaf successor.
    */
   static NestedSet<?> expandSet(CompletionContext ctx, NestedSet<?> artifacts) {
+    ImmutableList<?> leaves = artifacts.getLeaves();
+    if (leaves.isEmpty()) {
+      return artifacts;
+    }
+
     NestedSetBuilder<Object> res = NestedSetBuilder.newBuilder(Order.STABLE_ORDER);
-    for (Object elem : artifacts.getLeaves()) {
+    for (Object elem : leaves) {
       switch (elem) {
         case ExpandedArtifact expandedArtifact -> {
           res.add(expandedArtifact);
@@ -160,23 +165,18 @@ class NamedArtifactGroup implements BuildEvent {
         }
       }
     }
-    boolean noDirects = res.isEmpty();
+    boolean hasDirects = !res.isEmpty();
 
-    ImmutableList<? extends NestedSet<?>> nonLeaves = artifacts.getNonLeaves();
-    for (NestedSet<?> succ : nonLeaves) {
+    for (NestedSet<?> succ : artifacts.getNonLeaves()) {
       res.addTransitive(succ);
     }
 
     NestedSet<?> result = res.build();
 
-    // If we have executed one call to res.addTransitive(x)
-    // and none to res.add, then res.build() simply returns x
-    // ("inlining"), which may violate our postcondition on elements.
-    // (This can happen if 'artifacts' contains one non-leaf successor
-    // and one or more leaf successors for which visitArtifacts is a no-op.)
-    //
-    // In that case we need to recursively apply the expansion. Ugh.
-    if (noDirects && nonLeaves.size() == 1) {
+    // Ensure the postcondition that every leaf successor is an ExpandedArtifact. Checking
+    // result.getLeaves() directly avoids relying on NestedSetBuilder.build() only inlining a
+    // single transitive child when no direct elements were added.
+    if (!hasDirects && !result.getLeaves().isEmpty()) {
       return expandSet(ctx, result);
     }
 

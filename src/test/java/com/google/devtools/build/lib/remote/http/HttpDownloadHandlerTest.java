@@ -29,14 +29,17 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.TooLongFrameException;
+import io.netty.handler.codec.compression.DecompressionException;
 import io.netty.handler.codec.http.DefaultHttpContent;
 import io.netty.handler.codec.http.DefaultHttpResponse;
 import io.netty.handler.codec.http.DefaultLastHttpContent;
+import io.netty.handler.codec.http.HttpContentDecompressor;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpResponse;
+import io.netty.handler.codec.http.HttpResponseDecoder;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.codec.http.LastHttpContent;
@@ -231,5 +234,39 @@ public class HttpDownloadHandlerTest extends AbstractHttpHandlerTest {
     assertThat(writePromise.cause()).isInstanceOf(IOException.class);
     assertThat(writePromise.cause()).hasMessageThat().isEqualTo("HTTP response too large");
     assertThat(writePromise.cause()).hasCauseThat().isInstanceOf(TooLongFrameException.class);
+  }
+
+  @Test
+  public void channelRead_corruptCompressedResponse_failsWithIoException() {
+    EmbeddedChannel ch =
+        new EmbeddedChannel(
+            new HttpResponseDecoder(),
+            new HttpContentDecompressor(0),
+            new HttpDownloadHandler(null, ImmutableList.of()));
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    DownloadCommand cmd = new DownloadCommand(CACHE_URI, true, DIGEST, out);
+    ChannelPromise writePromise = ch.newPromise();
+    ch.writeOneOutbound(cmd, writePromise);
+
+    ch.pipeline()
+        .fireChannelRead(
+            ByteBufUtil.writeAscii(
+                ch.alloc(),
+                """
+                HTTP/1.1 200 OK
+                Content-Encoding: gzip
+                Content-Length: 19
+
+                not-valid-gzip-data\
+                """
+                    .replace("\n", "\r\n")));
+
+    assertThat(writePromise.isDone()).isTrue();
+    assertThat(writePromise.cause()).isInstanceOf(IOException.class);
+    assertThat(writePromise.cause())
+        .hasMessageThat()
+        .isEqualTo("Failed to decode the HTTP response.");
+    assertThat(writePromise.cause()).hasCauseThat().isInstanceOf(DecompressionException.class);
+    assertThat(ch.isOpen()).isFalse();
   }
 }

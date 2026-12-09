@@ -19,6 +19,7 @@ import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetInterner;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
@@ -185,7 +186,11 @@ public final class TransitiveDependencyState {
         result.addTransitive(packageSet);
       }
 
-      return result.build();
+      // Built without an owner because transitivePackages is transient Skyframe bookkeeping that
+      // may be evaluated inside or outside NestedSetOwnerScope; RepoMappingManifestAction wraps it
+      // via NestedSetBuilder.owned when storing it in a serialized action field. Interned since
+      // many targets have the same transitive packages and Starlark never sees this set.
+      return NestedSetInterner.internUnowned(result.buildUnowned());
     }
   }
 

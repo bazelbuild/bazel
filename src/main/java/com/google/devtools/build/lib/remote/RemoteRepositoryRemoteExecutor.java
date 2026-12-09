@@ -13,7 +13,9 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote;
 
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static com.google.devtools.build.lib.remote.util.Utils.buildAction;
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 
 import build.bazel.remote.execution.v2.Action;
 import build.bazel.remote.execution.v2.ActionResult;
@@ -58,7 +60,6 @@ public class RemoteRepositoryRemoteExecutor implements RepositoryRemoteExecutor 
   private final DigestUtil digestUtil;
   private final String buildRequestId;
   private final String commandId;
-  private final String workspaceName;
 
   private final String remoteInstanceName;
   private final boolean acceptCached;
@@ -69,7 +70,6 @@ public class RemoteRepositoryRemoteExecutor implements RepositoryRemoteExecutor 
       DigestUtil digestUtil,
       String buildRequestId,
       String commandId,
-      String workspaceName,
       String remoteInstanceName,
       boolean acceptCached) {
     this.remoteCache = remoteCache;
@@ -77,7 +77,6 @@ public class RemoteRepositoryRemoteExecutor implements RepositoryRemoteExecutor 
     this.digestUtil = digestUtil;
     this.buildRequestId = buildRequestId;
     this.commandId = commandId;
-    this.workspaceName = workspaceName;
     this.remoteInstanceName = remoteInstanceName;
     this.acceptCached = acceptCached;
   }
@@ -91,7 +90,7 @@ public class RemoteRepositoryRemoteExecutor implements RepositoryRemoteExecutor 
         stdout = result.getStdoutRaw().toByteArray();
       } else if (result.hasStdoutDigest()) {
         stdout =
-            Utils.getFromFuture(
+            getFromFuture(
                 remoteCache.downloadBlob(
                     context, "<stdout>", /* execPath= */ null, result.getStdoutDigest()));
       }
@@ -101,7 +100,7 @@ public class RemoteRepositoryRemoteExecutor implements RepositoryRemoteExecutor 
         stderr = result.getStderrRaw().toByteArray();
       } else if (result.hasStderrDigest()) {
         stderr =
-            Utils.getFromFuture(
+            getFromFuture(
                 remoteCache.downloadBlob(
                     context, "<stderr>", /* execPath= */ null, result.getStderrDigest()));
       }
@@ -119,34 +118,52 @@ public class RemoteRepositoryRemoteExecutor implements RepositoryRemoteExecutor 
       String workingDirectory,
       Duration timeout)
       throws IOException, InterruptedException {
+    try {
+      return doExecute(
+          arguments, inputFiles, executionProperties, environment, workingDirectory, timeout);
+    } catch (IOException e) {
+      throw new IOException(Utils.grpcAwareErrorMessage(e, /* verboseFailures= */ false), e);
+    }
+  }
+
+  private ExecutionResult doExecute(
+      ImmutableList<String> arguments,
+      ImmutableSortedMap<PathFragment, Path> inputFiles,
+      ImmutableMap<String, String> executionProperties,
+      ImmutableMap<String, String> environment,
+      String workingDirectory,
+      Duration timeout)
+      throws IOException, InterruptedException {
     RequestMetadata metadata =
         TracingMetadataUtils.buildMetadata(buildRequestId, commandId, "repository_rule");
     RemoteActionExecutionContext context = RemoteActionExecutionContext.create(metadata);
 
     Platform platform = PlatformUtils.buildPlatformProto(executionProperties);
 
-    Command.Builder commandBuilder = Command.newBuilder().addAllArguments(arguments);
+    Command.Builder commandBuilder = Command.newBuilder();
+    for (String argument : arguments) {
+      commandBuilder.addArguments(internalToUnicode(argument));
+    }
     // Sorting the environment pairs by variable name.
     TreeSet<String> variables = new TreeSet<>(environment.keySet());
     for (String var : variables) {
-      commandBuilder.addEnvironmentVariablesBuilder().setName(var).setValue(environment.get(var));
+      commandBuilder
+          .addEnvironmentVariablesBuilder()
+          .setName(internalToUnicode(var))
+          .setValue(internalToUnicode(environment.get(var)));
     }
     if (platform != null) {
       commandBuilder.setPlatform(platform);
     }
     if (workingDirectory != null) {
-      commandBuilder.setWorkingDirectory(workingDirectory);
+      commandBuilder.setWorkingDirectory(internalToUnicode(workingDirectory));
     }
 
     Command command = commandBuilder.build();
     Digest commandHash = digestUtil.compute(command);
     var merkleTree =
         new MerkleTreeComputer(
-                digestUtil,
-                /* remoteExecutionCache= */ null,
-                buildRequestId,
-                commandId,
-                workspaceName)
+                digestUtil, /* remoteExecutionCache= */ null, buildRequestId, commandId)
             .buildForFiles(inputFiles);
     Action action =
         buildAction(
@@ -174,12 +191,7 @@ public class RemoteRepositoryRemoteExecutor implements RepositoryRemoteExecutor 
         additionalInputs.put(actionDigest, action);
         additionalInputs.put(commandHash, command);
 
-        remoteCache.ensureInputsPresent(
-            context,
-            merkleTree,
-            additionalInputs,
-            /* force= */ true,
-            /* remotePathResolver= */ null);
+        remoteCache.ensureInputsPresent(context, merkleTree, additionalInputs, /* force= */ true);
       }
 
       try (SilentCloseable c =

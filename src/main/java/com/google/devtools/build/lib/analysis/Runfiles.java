@@ -17,7 +17,6 @@ package com.google.devtools.build.lib.analysis;
 import static com.google.devtools.build.lib.actions.ActionKeyContext.describeNestedSetFingerprint;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Function;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -27,6 +26,7 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Streams;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.CommandLineItem;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
@@ -35,7 +35,6 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.concurrent.BlazeInterners;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
-import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.SerializationConstant;
@@ -44,7 +43,6 @@ import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -127,15 +125,6 @@ public final class Runfiles implements RunfilesApi {
       BlazeInterners.newWeakInterner();
 
   /**
-   * The directory to put all runfiles under.
-   *
-   * <p>Using "foo" will put runfiles under &lt;target&gt;.runfiles/foo.
-   *
-   * <p>This is either set to the workspace name, or the empty string.
-   */
-  private final String prefix;
-
-  /**
    * The artifacts that should be present in the runfiles directory.
    *
    * <p>This collection may not include any runfiles trees. These artifacts will be placed at a
@@ -164,8 +153,11 @@ public final class Runfiles implements RunfilesApi {
   /**
    * A nested set of all artifacts that this Runfiles entry contains symlinks to, including those at
    * their non-canonical locations which are in {@code symlinks} and {@code rootSymlinks}.
+   *
+   * <p>Computed on first access, possibly during the analysis of another target, so it is created
+   * without an owner and is not serialized (see {@link NestedSetBuilder#buildUnowned}).
    */
-  private NestedSet<Artifact> allArtifacts;
+  private transient NestedSet<Artifact> allArtifacts;
 
   /**
    * Interface used for adding empty files to the runfiles at the last minute. Mainly to support
@@ -199,13 +191,11 @@ public final class Runfiles implements RunfilesApi {
   private ConflictPolicy conflictPolicy;
 
   private Runfiles(
-      String prefix,
       NestedSet<Artifact> artifacts,
       NestedSet<SymlinkEntry> symlinks,
       NestedSet<SymlinkEntry> rootSymlinks,
       EmptyFilesSupplier emptyFilesSupplier,
       ConflictPolicy conflictPolicy) {
-    this.prefix = prefix;
     this.artifacts = Preconditions.checkNotNull(artifacts);
     this.symlinks = Preconditions.checkNotNull(symlinks);
     this.rootSymlinks = Preconditions.checkNotNull(rootSymlinks);
@@ -216,11 +206,6 @@ public final class Runfiles implements RunfilesApi {
   @Override
   public boolean isImmutable() {
     return true; // immutable and Starlark-hashable
-  }
-
-  /** Returns the runfiles' prefix. This is the same as the workspace name. */
-  public String getPrefix() {
-    return prefix;
   }
 
   /** Returns the collection of runfiles as artifacts. */
@@ -270,16 +255,17 @@ public final class Runfiles implements RunfilesApi {
     Map<PathFragment, Artifact> newManifest =
         Maps.newHashMapWithExpectedSize(workingManifest.size());
     Set<PathFragment> noFurtherObstructions = new HashSet<>();
+    ArrayList<PathFragment> parents = new ArrayList<>();
 
     outer:
     for (Map.Entry<PathFragment, Artifact> entry : workingManifest.entrySet()) {
       PathFragment source = entry.getKey();
       Artifact symlink = entry.getValue();
       // drop nested entries; warn if this changes anything
-      int n = source.segmentCount();
-      ArrayList<PathFragment> parents = new ArrayList<>(n);
-      for (int j = 1; j < n; ++j) {
-        PathFragment prefix = source.subFragment(0, n - j);
+      parents.clear();
+      PathFragment prefix = source;
+      while (prefix.isMultiSegment()) {
+        prefix = prefix.getParentDirectory();
         if (noFurtherObstructions.contains(prefix)) {
           break;
         }
@@ -290,7 +276,7 @@ public final class Runfiles implements RunfilesApi {
           if (receiver == RunfilesConflictReceiver.NO_OP) {
             continue outer;
           }
-          PathFragment suffix = source.subFragment(n - j, n);
+          PathFragment suffix = source.relativeTo(prefix);
           PathFragment viaAncestor = ancestor.getExecPath().getRelative(suffix);
           PathFragment expected = symlink.getExecPath();
           if (!viaAncestor.equals(expected)) {
@@ -307,7 +293,10 @@ public final class Runfiles implements RunfilesApi {
           continue outer;
         }
       }
-      noFurtherObstructions.addAll(parents);
+      // Indexed loop avoids allocating an Iterator instance for each entry.
+      for (int i = 0; i < parents.size(); i++) {
+        noFurtherObstructions.add(parents.get(i));
+      }
       newManifest.put(entry.getKey(), entry.getValue());
     }
     return newManifest;
@@ -327,7 +316,18 @@ public final class Runfiles implements RunfilesApi {
    */
   public SortedMap<PathFragment, Artifact> getRunfilesInputs(
       @Nullable Artifact repoMappingManifest) {
-    return getRunfilesInputs(RunfilesConflictReceiver.NO_OP, repoMappingManifest);
+    return getRunfilesInputs(RunfilesConflictReceiver.NO_OP, repoMappingManifest, null);
+  }
+
+  public SortedMap<PathFragment, Artifact> getRunfilesInputs(
+      @Nullable Artifact repoMappingManifest, @Nullable ArtifactRoot originatingTargetRoot) {
+    return getRunfilesInputs(
+        RunfilesConflictReceiver.NO_OP, repoMappingManifest, originatingTargetRoot);
+  }
+
+  SortedMap<PathFragment, Artifact> getRunfilesInputs(
+      RunfilesConflictReceiver receiver, @Nullable Artifact repoMappingManifest) {
+    return getRunfilesInputs(receiver, repoMappingManifest, null);
   }
 
   /**
@@ -337,17 +337,22 @@ public final class Runfiles implements RunfilesApi {
    * @param repoMappingManifest repository mapping manifest to add as a root symlink. This manifest
    *     has to be added automatically for every executable and is thus not part of the Runfiles
    *     advertised by a configured target.
+   * @param originatingTargetRoot the root of the originating target configuration, if available.
+   *     This is used to match runfiles to the configuration of the depending rule in the event of
+   *     conflicts. The configuration of the depending target is preferred.
    * @return Map<PathFragment, Artifact> path fragment to artifact, of normal source tree entries
    *     and elements that live outside the source tree. Null values represent empty input files.
    */
   SortedMap<PathFragment, Artifact> getRunfilesInputs(
-      RunfilesConflictReceiver receiver, @Nullable Artifact repoMappingManifest) {
+      RunfilesConflictReceiver receiver,
+      @Nullable Artifact repoMappingManifest,
+      @Nullable ArtifactRoot originatingTargetRoot) {
     Map<PathFragment, Artifact> manifest = new LinkedHashMap<>();
     for (SymlinkEntry entry : symlinks.toList()) {
-      checkAndPut(manifest, receiver, entry.getPath(), entry.getArtifact());
+      checkAndPut(manifest, receiver, entry.getPath(), entry.getArtifact(), originatingTargetRoot);
     }
     for (Artifact artifact : artifacts.toList()) {
-      checkAndPut(manifest, receiver, artifact.getRunfilesPath(), artifact);
+      checkAndPut(manifest, receiver, artifact.getRunfilesPath(), artifact, originatingTargetRoot);
     }
 
     manifest = filterListForObscuringSymlinks(receiver, manifest);
@@ -360,7 +365,7 @@ public final class Runfiles implements RunfilesApi {
     // Copy manifest map to another manifest map, prepending the workspace name to every path.
     // E.g. for workspace "myworkspace", the runfile entry "mylib.so"->"/path/to/mylib.so" becomes
     // "myworkspace/mylib.so"->"/path/to/mylib.so".
-    PathFragment workspaceName = PathFragment.create(prefix);
+    PathFragment workspaceName = PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
     boolean sawWorkspaceName = false;
     SortedMap<PathFragment, Artifact> finalManifest = new TreeMap<>();
 
@@ -382,11 +387,17 @@ public final class Runfiles implements RunfilesApi {
 
     for (SymlinkEntry entry : rootSymlinks.toList()) {
       sawWorkspaceName |= entry.getPath().startsWith(workspaceName);
-      checkAndPut(finalManifest, receiver, entry.getPath(), entry.getArtifact());
+      checkAndPut(
+          finalManifest, receiver, entry.getPath(), entry.getArtifact(), originatingTargetRoot);
     }
 
     if (repoMappingManifest != null) {
-      checkAndPut(finalManifest, receiver, REPO_MAPPING_PATH_FRAGMENT, repoMappingManifest);
+      checkAndPut(
+          finalManifest,
+          receiver,
+          REPO_MAPPING_PATH_FRAGMENT,
+          repoMappingManifest,
+          originatingTargetRoot);
     }
 
     if (!sawWorkspaceName) {
@@ -428,12 +439,12 @@ public final class Runfiles implements RunfilesApi {
     }
 
     if (allArtifacts == null) {
-      NestedSetBuilder<Artifact> builder = NestedSetBuilder.stableOrder();
-      builder
-          .addTransitive(artifacts)
-          .addAll(Iterables.transform(symlinks.toList(), SymlinkEntry::getArtifact))
-          .addAll(Iterables.transform(rootSymlinks.toList(), SymlinkEntry::getArtifact));
-      allArtifacts = builder.build();
+      allArtifacts =
+          NestedSetBuilder.<Artifact>stableOrder()
+              .addTransitive(artifacts)
+              .addAll(Iterables.transform(symlinks.toList(), SymlinkEntry::getArtifact))
+              .addAll(Iterables.transform(rootSymlinks.toList(), SymlinkEntry::getArtifact))
+              .buildUnowned();
     }
 
     return allArtifacts;
@@ -481,19 +492,27 @@ public final class Runfiles implements RunfilesApi {
       Map<PathFragment, Artifact> map,
       RunfilesConflictReceiver receiver,
       PathFragment path,
-      @Nullable Artifact artifact) {
+      @Nullable Artifact artifact,
+      @Nullable ArtifactRoot originatingTargetRoot) {
     if (artifact != null && artifact.isRunfilesTree()) {
       receiver.nestedRunfilesTree(artifact);
     } else {
-      map.put(path, artifact);
+      Artifact existing = map.put(path, artifact);
+      if (existing != null && originatingTargetRoot != null && artifact != null) {
+        // Found multiple artifacts at the same path. This means the same artifact in multiple
+        // configurations, so prefer the one that is in the same configuration as the overall target
+        // if possible. Using the artifact root is an indirect way to match configurations.
+        boolean existingMatches = existing.getRoot().equals(originatingTargetRoot);
+        boolean newMatches = artifact.getRoot().equals(originatingTargetRoot);
+        if (!newMatches && existingMatches) {
+          map.put(path, existing); // keep the existing artifact
+        }
+      }
     }
   }
 
   /** Builder for Runfiles objects. */
   public static final class Builder {
-
-    /** This is set to the workspace name */
-    private final String prefix;
 
     /**
      * This must be COMPILE_ORDER because {@link #getRunfilesInputs(RunfilesConflictReceiver,
@@ -509,28 +528,14 @@ public final class Runfiles implements RunfilesApi {
     /** Build the Runfiles object with this policy */
     private ConflictPolicy conflictPolicy = ConflictPolicy.WARN;
 
-    /**
-     * Only used for Runfiles.EMPTY.
-     */
-    private Builder() {
-      this.prefix = "";
-    }
-
-    /**
-     * Creates a builder with the given suffix.
-     *
-     * @param workspace is the string specified in workspace() in the WORKSPACE file.
-     */
-    public Builder(String workspace) {
-      this.prefix = workspace;
-    }
+    /** Creates a builder. */
+    public Builder() {}
 
     /**
      * Builds a new Runfiles object.
      */
     public Runfiles build() {
       return new Runfiles(
-          prefix,
           artifactsBuilder.build(),
           symlinksBuilder.build(),
           rootSymlinksBuilder.build(),
@@ -619,20 +624,6 @@ public final class Runfiles implements RunfilesApi {
       return this;
     }
 
-    /**
-     * Merges runfiles from a given runfiles support.
-     *
-     * @param runfilesSupport the runfiles support to be merged in
-     */
-    @CanIgnoreReturnValue
-    public Builder merge(@Nullable RunfilesSupport runfilesSupport) {
-      if (runfilesSupport == null) {
-        return this;
-      }
-      merge(runfilesSupport.getRunfiles());
-      return this;
-    }
-
     /** Adds the other {@link Runfiles} object transitively. */
     @CanIgnoreReturnValue
     public Builder merge(Runfiles runfiles) {
@@ -643,10 +634,6 @@ public final class Runfiles implements RunfilesApi {
       if (runfiles.isEmpty()) {
         return this;
       }
-      // The prefix should be the same within any blaze build, except for the EMPTY runfiles, which
-      // may have an empty prefix, but that is covered above.
-      Preconditions.checkArgument(
-          prefix.equals(runfiles.prefix), "%s != %s", prefix, runfiles.prefix);
       artifactsBuilder.addTransitive(runfiles.getArtifacts());
       symlinksBuilder.addTransitive(runfiles.getSymlinks());
       rootSymlinksBuilder.addTransitive(runfiles.getRootSymlinks());
@@ -659,144 +646,6 @@ public final class Runfiles implements RunfilesApi {
                 || emptyFilesSupplier.equals(otherSupplier));
       }
       return this;
-    }
-
-    /**
-     * Adds the runfiles for a particular target and visits the transitive closure of "srcs", "deps"
-     * and "data", collecting all of their respective runfiles.
-     */
-    @CanIgnoreReturnValue
-    public Builder addRunfiles(
-        RuleContext ruleContext, Function<TransitiveInfoCollection, Runfiles> mapping) {
-      Preconditions.checkNotNull(mapping);
-      Preconditions.checkNotNull(ruleContext);
-      addDataDeps(ruleContext);
-      addNonDataDeps(ruleContext, mapping);
-      return this;
-    }
-
-    /**
-     * Adds the files specified by a mapping from the transitive info collection to the runfiles.
-     *
-     * <p>Dependencies in {@code srcs} and {@code deps} are considered.
-     */
-    @CanIgnoreReturnValue
-    public Builder add(
-        RuleContext ruleContext, Function<TransitiveInfoCollection, Runfiles> mapping) {
-      Preconditions.checkNotNull(ruleContext);
-      Preconditions.checkNotNull(mapping);
-      for (TransitiveInfoCollection dep : getNonDataDeps(ruleContext)) {
-        Runfiles runfiles = mapping.apply(dep);
-        if (runfiles != null) {
-          merge(runfiles);
-        }
-      }
-
-      return this;
-    }
-
-    /** Collects runfiles from data dependencies of a target. */
-    @CanIgnoreReturnValue
-    public Builder addDataDeps(RuleContext ruleContext) {
-      addTargets(
-          getPrerequisites(ruleContext, "data"),
-          RunfilesProvider.DATA_RUNFILES,
-          ruleContext.getConfiguration().alwaysIncludeFilesToBuildInData());
-      return this;
-    }
-
-    /** Collects runfiles from "srcs" and "deps" of a target. */
-    @CanIgnoreReturnValue
-    Builder addNonDataDeps(
-        RuleContext ruleContext, Function<TransitiveInfoCollection, Runfiles> mapping) {
-      for (TransitiveInfoCollection target : getNonDataDeps(ruleContext)) {
-        addTargetExceptFileTargets(target, mapping);
-      }
-      return this;
-    }
-
-    @CanIgnoreReturnValue
-    public Builder addTargets(
-        Iterable<? extends TransitiveInfoCollection> targets,
-        Function<TransitiveInfoCollection, Runfiles> mapping,
-        boolean alwaysIncludeFilesToBuildInData) {
-      for (TransitiveInfoCollection target : targets) {
-        addTarget(target, mapping, alwaysIncludeFilesToBuildInData);
-      }
-      return this;
-    }
-
-    @CanIgnoreReturnValue
-    public Builder addTarget(
-        TransitiveInfoCollection target,
-        Function<TransitiveInfoCollection, Runfiles> mapping,
-        boolean alwaysIncludeFilesToBuildInData) {
-      return addTargetIncludingFileTargets(target, mapping, alwaysIncludeFilesToBuildInData);
-    }
-
-    @CanIgnoreReturnValue
-    private Builder addTargetExceptFileTargets(
-        TransitiveInfoCollection target, Function<TransitiveInfoCollection, Runfiles> mapping) {
-      Runfiles runfiles = mapping.apply(target);
-      if (runfiles != null) {
-        merge(runfiles);
-      }
-
-      return this;
-    }
-
-    private Builder addTargetIncludingFileTargets(
-        TransitiveInfoCollection target,
-        Function<TransitiveInfoCollection, Runfiles> mapping,
-        boolean alwaysIncludeFilesToBuildInData) {
-      if (target.getProvider(RunfilesProvider.class) == null
-          && mapping == RunfilesProvider.DATA_RUNFILES) {
-        // RuleConfiguredTarget implements RunfilesProvider, so this will only be called on
-        // FileConfiguredTarget instances.
-        // TODO(bazel-team): This is a terrible hack. We should be able to make this go away
-        // by implementing RunfilesProvider on FileConfiguredTarget. We'd need to be mindful
-        // of the memory use, though, since we have a whole lot of FileConfiguredTarget instances.
-        addTransitiveArtifacts(target.getProvider(FileProvider.class).getFilesToBuild());
-        return this;
-      }
-
-      if (alwaysIncludeFilesToBuildInData && mapping == RunfilesProvider.DATA_RUNFILES) {
-        // Ensure that `DefaultInfo.files` of Starlark rules is merged in so that native rules
-        // interoperate well with idiomatic Starlark rules..
-        // https://bazel.build/extending/rules#runfiles_features_to_avoid
-        // Internal tests fail if the order of filesToBuild is preserved.
-        addTransitiveArtifacts(
-            NestedSetBuilder.<Artifact>stableOrder()
-                .addTransitive(target.getProvider(FileProvider.class).getFilesToBuild())
-                .build());
-      }
-
-      return addTargetExceptFileTargets(target, mapping);
-    }
-
-    private static Iterable<TransitiveInfoCollection> getNonDataDeps(RuleContext ruleContext) {
-      return Iterables.concat(
-          // TODO(bazel-team): This line shouldn't be here. Removing it requires that no rules have
-          // dependent rules in srcs (except for filegroups and such), but always in deps.
-          // TODO(bazel-team): DONT_CHECK is not optimal here. Rules that use split configs need to
-          // be changed not to call into here.
-          getPrerequisites(ruleContext, "srcs"), getPrerequisites(ruleContext, "deps"));
-    }
-
-    /**
-     * For the specified attribute "attributeName" (which must be of type list(label)), resolves all
-     * the labels into ConfiguredTargets (for the same configuration as this one) and returns them
-     * as a list.
-     *
-     * <p>If the rule does not have the specified attribute, returns the empty list.
-     */
-    private static Iterable<? extends TransitiveInfoCollection> getPrerequisites(
-        RuleContext ruleContext, String attributeName) {
-      if (ruleContext.getRule().isAttrDefined(attributeName, BuildType.LABEL_LIST)) {
-        return ruleContext.getPrerequisites(attributeName);
-      } else {
-        return Collections.emptyList();
-      }
     }
   }
 
@@ -830,14 +679,11 @@ public final class Runfiles implements RunfilesApi {
   public Runfiles merge(RunfilesApi other, StarlarkThread thread) throws EvalException {
     Runfiles o = (Runfiles) other;
     if (isEmpty()) {
-      // This is not just a memory / performance optimization. The Builder requires a valid suffix,
-      // but the {@code Runfiles.EMPTY} singleton has an invalid one, which must not be used to
-      // construct a Runfiles.Builder.
       return o;
     } else if (o.isEmpty()) {
       return this;
     }
-    return new Runfiles.Builder(prefix)
+    return new Runfiles.Builder()
         .merge(this)
         .merge(o)
         .build()
@@ -846,16 +692,13 @@ public final class Runfiles implements RunfilesApi {
 
   @Override
   public Runfiles mergeAll(Sequence<?> sequence, StarlarkThread thread) throws EvalException {
-    // The delayed initialization of the Builder is not just a memory / performance optimization.
-    // The Builder requires a valid suffix, but the {@code Runfiles.EMPTY} singleton has an invalid
-    // one, which must not be used to construct a Runfiles.Builder.
     Builder builder = null;
     // When merging exactly one non-empty Runfiles object, we want to return that object and avoid a
     // Builder. This is a memory optimization and provides identical behavior for `x.merge_all([y])`
     // and `x.merge(y)` in Starlark.
     Runfiles uniqueNonEmptyMergee = null;
     if (!this.isEmpty()) {
-      builder = new Builder(prefix).merge(this);
+      builder = new Builder().merge(this);
       uniqueNonEmptyMergee = this;
     }
 
@@ -863,7 +706,7 @@ public final class Runfiles implements RunfilesApi {
     for (Runfiles runfiles : runfilesSequence) {
       if (!runfiles.isEmpty()) {
         if (builder == null) {
-          builder = new Builder(runfiles.prefix);
+          builder = new Builder();
           uniqueNonEmptyMergee = runfiles;
         } else {
           uniqueNonEmptyMergee = null;
@@ -884,8 +727,25 @@ public final class Runfiles implements RunfilesApi {
   /** Fingerprint this {@link Runfiles} tree, including the absolute paths of artifacts. */
   public void fingerprint(
       ActionKeyContext actionKeyContext, Fingerprint fp, boolean digestAbsolutePaths) {
+    fingerprint(actionKeyContext, fp, digestAbsolutePaths, null);
+  }
+
+  /**
+   * Fingerprint this {@link Runfiles} tree, including the absolute paths of artifacts.
+   *
+   * @param originatingTargetRoot the root of the originating target configuration, if available.
+   *     This is used to match runfiles to the configuration of the depending rule in the event of
+   *     conflicts.
+   */
+  public void fingerprint(
+      ActionKeyContext actionKeyContext,
+      Fingerprint fp,
+      boolean digestAbsolutePaths,
+      @Nullable ArtifactRoot originatingTargetRoot) {
     fp.addInt(conflictPolicy.ordinal());
-    fp.addString(prefix);
+    if (originatingTargetRoot != null) {
+      fp.addString(originatingTargetRoot.getExecPathString());
+    }
 
     actionKeyContext.addNestedSetToFingerprint(
         digestAbsolutePaths ? SYMLINK_ENTRY_ABSOLUTE_PATH_MAP_FN : SYMLINK_ENTRY_EXEC_PATH_MAP_FN,
@@ -905,8 +765,15 @@ public final class Runfiles implements RunfilesApi {
 
   /** Describes the inputs {@link #fingerprint} uses to aid describeKey() descriptions. */
   String describeFingerprint(boolean digestAbsolutePaths) {
+    return describeFingerprint(digestAbsolutePaths, null);
+  }
+
+  String describeFingerprint(
+      boolean digestAbsolutePaths, @Nullable ArtifactRoot originatingTargetRoot) {
     return String.format("conflictPolicy: %s\n", conflictPolicy)
-        + String.format("prefix: %s\n", prefix)
+        + String.format(
+            "originatingTargetRoot: %s\n",
+            originatingTargetRoot == null ? "null" : originatingTargetRoot.getExecPathString())
         + String.format(
             "symlinks: %s\n",
             describeNestedSetFingerprint(

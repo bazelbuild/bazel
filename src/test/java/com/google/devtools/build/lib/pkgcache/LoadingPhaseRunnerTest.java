@@ -59,6 +59,7 @@ import com.google.devtools.build.lib.runtime.QuiescingExecutorsImpl;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.skyframe.BazelSkyframeExecutorConstants;
 import com.google.devtools.build.lib.skyframe.PatternExpandingError;
+import com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
 import com.google.devtools.build.lib.testutil.ManualClock;
@@ -257,8 +258,7 @@ public final class LoadingPhaseRunnerTest {
         .hasMessageThat()
         .contains(
             "invalid package name 'foo//bar': package names may not contain '//' path separators");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("foo//bar:missing");
+    assertThat(e.getTargetPattern()).isEqualTo("foo//bar:missing");
   }
 
   @Test
@@ -268,13 +268,20 @@ public final class LoadingPhaseRunnerTest {
   }
 
   @Test
+  public void testEmptyTargetKeepGoing() throws Exception {
+    TargetPatternPhaseValue result = tester.loadKeepGoing("");
+    assertThat(result.hasError()).isTrue();
+    tester.assertContainsError("Skipping '': invalid target name '': empty target name");
+    tester.assertContainsWarning("Target pattern parsing failed.");
+  }
+
+  @Test
   public void testMistypedTargetKeepGoing() throws Exception {
     TargetPatternPhaseValue result = tester.loadKeepGoing("foo//bar:missing");
     assertThat(result.hasError()).isTrue();
     tester.assertContainsError(
         "invalid package name 'foo//bar': package names may not contain '//' path separators");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("foo//bar:missing");
+    assertParsingFailure(result, "foo//bar:missing", "invalid package name 'foo//bar'");
   }
 
   @Test
@@ -402,8 +409,7 @@ public final class LoadingPhaseRunnerTest {
     assertThat(result.hasError()).isTrue();
     tester.assertContainsError(
         "no such package 'base': Package is considered deleted due to --deleted_packages");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("//base");
+    assertParsingFailure(result, "//base", "no such package 'base'");
   }
 
   private void writeBuildFilesForTestFiltering() throws Exception {
@@ -458,6 +464,32 @@ public final class LoadingPhaseRunnerTest {
         .containsExactlyElementsIn(getLabels("//tests:t1", "//tests:t2"));
     assertThat(tester.getFilteredTargets()).isEmpty();
     assertThat(tester.getTestFilteredTargets()).isEmpty();
+  }
+
+  @Test
+  public void testBuildManualTestsIncludesNonTestManualTargets() throws Exception {
+    tester.addFile(
+        "pkg/BUILD",
+        """
+        filegroup(
+            name = "fg_manual",
+            srcs = ["foo.txt"],
+            tags = ["manual"],
+        )
+        filegroup(
+            name = "fg_regular",
+            srcs = ["bar.txt"],
+        )
+        """);
+    TargetPatternPhaseValue defaultResult = assertNoErrors(tester.load("//pkg:all"));
+    assertThat(defaultResult.getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//pkg:fg_regular"));
+
+    tester.useLoadingOptions("--build_manual_tests");
+    TargetPatternPhaseValue manualResult = assertNoErrors(tester.load("//pkg:all"));
+    assertThat(manualResult.getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//pkg:fg_regular", "//pkg:fg_manual"));
+    assertThat(tester.getFilteredTargets()).isEmpty();
   }
 
   @Test
@@ -1120,9 +1152,31 @@ public final class LoadingPhaseRunnerTest {
   public void testParsingFailureReported() throws Exception {
     TargetPatternPhaseValue loadingResult = tester.loadKeepGoing("//does_not_exist");
     assertThat(loadingResult.hasError()).isTrue();
-    ParsingFailedEvent event = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(event.getPattern()).isEqualTo("//does_not_exist");
-    assertThat(event.getMessage()).contains("BUILD file not found");
+    assertParsingFailure(loadingResult, "//does_not_exist", "BUILD file not found");
+  }
+
+  @Test
+  public void testParsingFailureReportedOnCacheHit() throws Exception {
+    for (int i = 0; i < 2; i++) {
+      TargetPatternPhaseValue result = tester.loadKeepGoing("//does_not_exist");
+      assertThat(result.hasError()).isTrue();
+      assertParsingFailure(result, "//does_not_exist", "BUILD file not found");
+    }
+
+    // Same for --nokeep_going cold and cached ErrorInfo.
+    for (int i = 0; i < 2; i++) {
+      TargetParsingException e =
+          assertThrows(TargetParsingException.class, () -> tester.load("//does_not_exist"));
+      assertThat(e.getTargetPattern()).isEqualTo("//does_not_exist");
+    }
+  }
+
+  private static void assertParsingFailure(
+      TargetPatternPhaseValue result, String expectedPattern, String expectedMessageSubstring) {
+    assertThat(result.getParsingFailures()).hasSize(1);
+    TargetPatternPhaseValue.ParsingFailure failure = result.getParsingFailures().get(0);
+    assertThat(failure.targetPattern()).isEqualTo(expectedPattern);
+    assertThat(failure.message()).contains(expectedMessageSubstring);
   }
 
   @Test
@@ -1635,32 +1689,32 @@ public final class LoadingPhaseRunnerTest {
 
   @Test
   public void testPackageLoadingError_keepGoing_explicitTarget() throws Exception {
-    runTestPackageLoadingError(/*keepGoing=*/ true, "//bad:BUILD");
+    runTestPackageLoadingError(/* keepGoing= */ true, "//bad:BUILD");
   }
 
   @Test
   public void testPackageLoadingError_noKeepGoing_explicitTarget() throws Exception {
-    runTestPackageLoadingError(/*keepGoing=*/ false, "//bad:BUILD");
+    runTestPackageLoadingError(/* keepGoing= */ false, "//bad:BUILD");
   }
 
   @Test
   public void testPackageLoadingError_keepGoing_targetsInPackage() throws Exception {
-    runTestPackageLoadingError(/*keepGoing=*/ true, "//bad:all");
+    runTestPackageLoadingError(/* keepGoing= */ true, "//bad:all");
   }
 
   @Test
   public void testPackageLoadingError_noKeepGoing_targetsInPackage() throws Exception {
-    runTestPackageLoadingError(/*keepGoing=*/ false, "//bad:all");
+    runTestPackageLoadingError(/* keepGoing= */ false, "//bad:all");
   }
 
   @Test
   public void testPackageLoadingError_keepGoing_targetsBeneathDirectory() throws Exception {
-    runTestPackageLoadingError(/*keepGoing=*/ true, "//bad/...");
+    runTestPackageLoadingError(/* keepGoing= */ true, "//bad/...");
   }
 
   @Test
   public void testPackageLoadingError_noKeepGoing_targetsBeneathDirectory() throws Exception {
-    runTestPackageLoadingError(/*keepGoing=*/ false, "//bad/...");
+    runTestPackageLoadingError(/* keepGoing= */ false, "//bad/...");
   }
 
   @Test
@@ -1800,7 +1854,7 @@ public final class LoadingPhaseRunnerTest {
 
     private final MockToolsConfig mockToolsConfig;
 
-    LoadingPhaseTester() throws IOException, OptionsParsingException {
+    LoadingPhaseTester() throws IOException, OptionsParsingException, AbruptExitException {
       this.workspace = fs.getPath("/workspace");
       workspace.createDirectory();
       mockToolsConfig = new MockToolsConfig(workspace);
@@ -1820,7 +1874,7 @@ public final class LoadingPhaseRunnerTest {
       PackageOptions options = Options.getDefaults(PackageOptions.class);
       storedErrors = new StoredEventHandler();
       skyframeExecutor =
-          BazelSkyframeExecutorConstants.newBazelSkyframeExecutorBuilder()
+          SequencedSkyframeExecutor.newBazelSkyframeExecutorBuilder()
               .setPkgFactory(pkgFactory)
               .setFileSystem(fs)
               .setDirectories(directories)
@@ -1911,19 +1965,19 @@ public final class LoadingPhaseRunnerTest {
     }
 
     public TargetPatternPhaseValue load(String... patterns) throws Exception {
-      return loadWithFlags(/*keepGoing=*/ false, /*determineTests=*/ false, patterns);
+      return loadWithFlags(/* keepGoing= */ false, /* determineTests= */ false, patterns);
     }
 
     TargetPatternPhaseValue loadKeepGoing(String... patterns) throws Exception {
-      return loadWithFlags(/*keepGoing=*/ true, /*determineTests=*/ false, patterns);
+      return loadWithFlags(/* keepGoing= */ true, /* determineTests= */ false, patterns);
     }
 
     TargetPatternPhaseValue loadTests(String... patterns) throws Exception {
-      return loadWithFlags(/*keepGoing=*/ false, /*determineTests=*/ true, patterns);
+      return loadWithFlags(/* keepGoing= */ false, /* determineTests= */ true, patterns);
     }
 
     TargetPatternPhaseValue loadTestsKeepGoing(String... patterns) throws Exception {
-      return loadWithFlags(/*keepGoing=*/ true, /*determineTests=*/ true, patterns);
+      return loadWithFlags(/* keepGoing= */ true, /* determineTests= */ true, patterns);
     }
 
     TargetPatternPhaseValue loadWithFlags(

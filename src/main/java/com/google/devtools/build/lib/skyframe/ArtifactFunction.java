@@ -27,7 +27,7 @@ import com.google.devtools.build.lib.actions.ActionTemplate;
 import com.google.devtools.build.lib.actions.ActionTemplateOutputEvent;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithMetadata;
@@ -43,9 +43,8 @@ import com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalFuncti
 import com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalValue.ResolvedFile;
 import com.google.devtools.build.lib.skyframe.TraversalRequest.DirectTraversalRoot;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.DetailedIOException;
@@ -75,7 +74,7 @@ public final class ArtifactFunction implements SkyFunction {
   private final MetadataConsumerForMetrics sourceArtifactsSeen;
   private final XattrProvider xattrProvider;
   private final SkyframeActionExecutor actionExecutor;
-  private final Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier;
+  private final Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier;
 
   /** A {@link SkyValue} representing a missing input file. */
   public static final class MissingArtifactValue implements SkyValue {
@@ -100,26 +99,12 @@ public final class ArtifactFunction implements SkyFunction {
     }
   }
 
-  private static class State implements SerializableSkyKeyComputeState {
-    @Nullable // initialized lazily
-    private RetrievalContext retrievalContext = null;
-
-    @Override
-    public RetrievalContext getRetrievalContext() {
-      if (retrievalContext == null) {
-        retrievalContext = new RetrievalContext();
-      }
-
-      return retrievalContext;
-    }
-  }
-
   public ArtifactFunction(
       Supplier<Boolean> mkdirForTreeArtifacts,
       MetadataConsumerForMetrics sourceArtifactsSeen,
       XattrProvider xattrProvider,
       SkyframeActionExecutor actionExecutor,
-      Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier) {
+      Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier) {
     this.mkdirForTreeArtifacts = mkdirForTreeArtifacts;
     this.sourceArtifactsSeen = sourceArtifactsSeen;
     this.xattrProvider = xattrProvider;
@@ -141,12 +126,12 @@ public final class ArtifactFunction implements SkyFunction {
 
     Artifact.DerivedArtifact derivedArtifact = (DerivedArtifact) artifact;
 
-    RemoteAnalysisCacheReaderDepsProvider remoteCachingDependencies =
-        cachingDependenciesSupplier.get();
+    SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()
         && !remoteCachingDependencies.getSkycacheAnalysisOnly()
         && !actionExecutor.shouldSkipRetrieval(derivedArtifact.getGeneratingActionKey())) {
-      switch (retrieveRemoteSkyValue(artifact, env, remoteCachingDependencies, State::new)) {
+      switch (retrieveRemoteSkyValue(
+          artifact, env, remoteCachingDependencies, SerializableSkyKeyComputeState::new)) {
         case SkyValueRetriever.Restart unused:
           return null;
         case SkyValueRetriever.RetrievedValue v:
@@ -244,7 +229,7 @@ public final class ArtifactFunction implements SkyFunction {
 
     // Aggregate the metadata for individual TreeFileArtifacts into a TreeArtifactValue for the
     // parent TreeArtifact.
-    SpecialArtifact parent = (SpecialArtifact) artifactDependencies.artifact;
+    TreeArtifact parent = (TreeArtifact) artifactDependencies.artifact;
     TreeArtifactValue.Builder treeBuilder = TreeArtifactValue.newBuilder(parent);
 
     for (ActionLookupData actionKey : expandedActionExecutionKeys) {
@@ -452,18 +437,12 @@ public final class ArtifactFunction implements SkyFunction {
         // No additional useful information from path.
         return String.format("%s '%s'", error, ownerLabel);
       }
-    } else {
-      // Not worth threading sibling repository layout config value all the way here: if either
-      // match, we know the label isn't useful.
-      for (boolean siblingRepositoryLayout : ImmutableList.of(Boolean.FALSE, Boolean.TRUE)) {
-        if (ownerLabel
-            .getRepository()
-            .getExecPath(siblingRepositoryLayout)
-            .getRelative(labelFragment)
-            .equals(artifact.getExecPath())) {
-          return String.format("%s '%s'", error, ownerLabel);
-        }
-      }
+    } else if (ownerLabel
+        .getRepository()
+        .getExecPath()
+        .getRelative(labelFragment)
+        .equals(artifact.getExecPath())) {
+      return String.format("%s '%s'", error, ownerLabel);
     }
 
     // TODO(bazel-team): when is this hit?
@@ -535,20 +514,7 @@ public final class ArtifactFunction implements SkyFunction {
       if (value == null) {
         return null;
       }
-      ImmutableList.Builder<ActionLookupData> expandedActionExecutionKeys =
-          ImmutableList.builderWithExpectedSize(value.getActions().size());
-      for (ActionAnalysisMetadata action : value.getActions()) {
-        // ActionTemplates expand into actions that can generate multiple output trees (as a whole),
-        // but an expanded action can generate outputs under only a single tree. As such, we only
-        // need to evaluate the action if it generates an output under the requested tree artifact.
-        for (Artifact output : action.getOutputs()) {
-          if (output.hasParent() && output.getParent().equals(artifact)) {
-            expandedActionExecutionKeys.add(((DerivedArtifact) output).getGeneratingActionKey());
-            break;
-          }
-        }
-      }
-      return expandedActionExecutionKeys.build();
+      return value.getGeneratingActionKeys(artifact);
     }
 
     @Override

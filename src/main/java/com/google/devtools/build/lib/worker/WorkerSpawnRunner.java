@@ -17,9 +17,9 @@ package com.google.devtools.build.lib.worker;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -45,7 +45,9 @@ import com.google.devtools.build.lib.exec.RunfilesTreeUpdater;
 import com.google.devtools.build.lib.exec.SpawnExecutingEvent;
 import com.google.devtools.build.lib.exec.SpawnRunner;
 import com.google.devtools.build.lib.exec.SpawnSchedulingEvent;
+import com.google.devtools.build.lib.exec.local.AllowedLocalActions;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
+import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
@@ -57,6 +59,7 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Worker.Code;
 import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.util.io.FileOutErr;
+import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -86,7 +89,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
    * The verbosity level implied by `--worker_verbose`. This value allows for manually setting some
    * only-slightly-verbose levels.
    */
-  private static final int VERBOSE_LEVEL = 10;
+  static final int VERBOSE_LEVEL = 10;
 
   /**
    * The next work request ID to use. This field is static so we don't reuse work request IDs across
@@ -101,6 +104,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
   private final ResourceManager resourceManager;
   private final RunfilesTreeUpdater runfilesTreeUpdater;
   private final WorkerOptions workerOptions;
+  private final LocalExecutionOptions localExecutionOptions;
   private final WorkerParser workerParser;
   private final WorkerProcessMetricsCollector metricsCollector;
 
@@ -113,6 +117,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
       ResourceManager resourceManager,
       RunfilesTreeUpdater runfilesTreeUpdater,
       WorkerOptions workerOptions,
+      LocalExecutionOptions localExecutionOptions,
       WorkerProcessMetricsCollector workerProcessMetricsCollector,
       Clock clock) {
     this.execRoot = execRoot;
@@ -121,6 +126,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
     this.runfilesTreeUpdater = runfilesTreeUpdater;
     this.workerParser = new WorkerParser(execRoot, workerOptions, localEnvProvider, binTools);
     this.workerOptions = workerOptions;
+    this.localExecutionOptions = localExecutionOptions;
     this.resourceManager.setWorkerPool(workers);
     this.metricsCollector = workerProcessMetricsCollector;
     this.metricsCollector.setClock(clock);
@@ -137,10 +143,16 @@ final class WorkerSpawnRunner implements SpawnRunner {
       return false;
     }
     // Note: `allowlist` is sorted, we could binary search.
-    if (workerOptions.getAllowlist() != null
-        && !workerOptions.getAllowlist().isEmpty()
-        && !workerOptions.getAllowlist().contains(Spawns.getWorkerKeyMnemonic(spawn))) {
-      return false;
+    if (workerOptions.getAllowlist() != null && !workerOptions.getAllowlist().isEmpty()) {
+      String workerKeyMnemonic;
+      try {
+        workerKeyMnemonic = Spawns.getWorkerKeyMnemonic(spawn);
+      } catch (IllegalArgumentException e) {
+        return false;
+      }
+      if (!workerOptions.getAllowlist().contains(workerKeyMnemonic)) {
+        return false;
+      }
     }
     if (spawn.getToolFiles().isEmpty()) {
       return false;
@@ -156,6 +168,12 @@ final class WorkerSpawnRunner implements SpawnRunner {
   @Override
   public SpawnResult exec(Spawn spawn, SpawnExecutionContext context)
       throws ExecException, IOException, InterruptedException {
+    SpawnResult denied =
+        AllowedLocalActions.denyIfNotAllowed(
+            localExecutionOptions, this, spawn.getResourceOwner().getMnemonic(), context);
+    if (denied != null) {
+      return denied;
+    }
     context.report(
         SpawnSchedulingEvent.create(
             WorkerKey.makeWorkerTypeName(
@@ -195,9 +213,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
           Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Setting up inputs")) {
         inputFiles =
             SandboxHelpers.processInputFiles(
-                context.getInputMapping(
-                    PathFragment.EMPTY_FRAGMENT, /* willAccessRepeatedly= */ true),
-                execRoot);
+                context.getInputMapping(/* willAccessRepeatedly= */ true), execRoot);
       }
       SandboxOutputs outputs = SandboxHelpers.getOutputs(spawn);
 
@@ -273,7 +289,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
       if (digestBytes == null || digestBytes.length == 0) {
         digest = ByteString.EMPTY;
       } else {
-        digest = ByteString.copyFromUtf8(HashCode.fromBytes(digestBytes).toString());
+        digest = DigestUtils.toHexByteString(digestBytes);
       }
 
       requestBuilder
@@ -288,6 +304,16 @@ final class WorkerSpawnRunner implements SpawnRunner {
       requestBuilder.setRequestId(requestIdCounter.getAndIncrement());
     }
     return requestBuilder.build();
+  }
+
+  @VisibleForTesting
+  WorkRequest createCancelRequest(int requestId) {
+    WorkRequest.Builder cancelRequestBuilder =
+        WorkRequest.newBuilder().setRequestId(requestId).setCancel(true);
+    if (workerOptions.getWorkerVerbose()) {
+      cancelRequestBuilder.setVerbosity(VERBOSE_LEVEL);
+    }
+    return cancelRequestBuilder.build();
   }
 
   /**
@@ -633,11 +659,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
               Worker w = worker;
               try {
                 if (canCancel) {
-                  WorkRequest cancelRequest =
-                      WorkRequest.newBuilder()
-                          .setRequestId(request.getRequestId())
-                          .setCancel(true)
-                          .build();
+                  WorkRequest cancelRequest = createCancelRequest(request.getRequestId());
                   w.putRequest(cancelRequest);
                 }
                 w.getResponse(request.getRequestId());

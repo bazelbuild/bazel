@@ -430,23 +430,25 @@ function test_console_log_for_tests() {
   # Get repeatable results from this test.
   bazel clean --expunge
 
+  # Skipped tests are counted in the final summary line, but not listed with the
+  # default --test_summary=short.
   bazel test \
     --host_platform=@//target_skipping:foo1_bar1_platform \
     --platforms=@//target_skipping:foo1_bar1_platform \
     ... &> "${TEST_log}" || fail "Bazel failed unexpectedly."
   expect_log 'Executed 1 out of 3 tests: 1 test passes and 2 were skipped'
   expect_log '^//target_skipping:pass_on_foo1  *  PASSED in'
-  expect_log '^//target_skipping:fail_on_foo2  *  SKIPPED$'
-  expect_log '^//target_skipping:pass_on_foo1_bar2  *  SKIPPED$'
+  expect_not_log '^//target_skipping:fail_on_foo2  *  SKIPPED$'
+  expect_not_log '^//target_skipping:pass_on_foo1_bar2  *  SKIPPED$'
 
   bazel test \
     --host_platform=@//target_skipping:foo2_bar1_platform \
     --platforms=@//target_skipping:foo2_bar1_platform \
     ... &> "${TEST_log}" && fail "Bazel passed unexpectedly."
   expect_log 'Executed 1 out of 3 tests: 1 fails .* and 2 were skipped.'
-  expect_log '^//target_skipping:pass_on_foo1  *  SKIPPED$'
+  expect_not_log '^//target_skipping:pass_on_foo1  *  SKIPPED$'
   expect_log '^//target_skipping:fail_on_foo2  *  FAILED in'
-  expect_log '^//target_skipping:pass_on_foo1_bar2  *  SKIPPED$'
+  expect_not_log '^//target_skipping:pass_on_foo1_bar2  *  SKIPPED$'
 
   # Use :all for this one to validate similar behaviour.
   bazel test \
@@ -455,7 +457,7 @@ function test_console_log_for_tests() {
     :all &> "${TEST_log}" || fail "Bazel failed unexpectedly."
   expect_log 'Executed 2 out of 3 tests: 2 tests pass and 1 was skipped'
   expect_log '^//target_skipping:pass_on_foo1  *  PASSED in'
-  expect_log '^//target_skipping:fail_on_foo2  *  SKIPPED$'
+  expect_not_log '^//target_skipping:fail_on_foo2  *  SKIPPED$'
   expect_log '^//target_skipping:pass_on_foo1_bar2  *  PASSED in'
 }
 
@@ -583,6 +585,7 @@ function test_success_on_incompatible_top_level_target_with_skipping() {
 
     bazel test \
       --show_result=10 \
+      --test_summary=detailed \
       --host_platform=@//target_skipping:foo1_bar1_platform \
       --platforms=@//target_skipping:foo1_bar1_platform \
       --build_event_text_file="${TEST_log}".build.json \
@@ -1508,6 +1511,52 @@ EOF
   expect_log 'INFO: Found 2 targets'
   expect_log '//target_skipping:depender (.*)'
   expect_log "//target_skipping:never_compatible (.*)"
+}
+
+# Printing the attributes of an incompatible target must not fail on a select()
+# that has no matching branch in the target's configuration. The select() is
+# printed as written instead.
+function test_cquery_incompatible_target_with_unmatched_select() {
+  mkdir -p target_skipping
+  cat >> target_skipping/BUILD <<'EOF'
+config_setting(
+    name = "never_set",
+    define_values = {"never_set": "1"},
+)
+filegroup(name = "real")
+alias(
+    name = "unmatched_select",
+    actual = select({":never_set": ":real"}),
+    target_compatible_with = ["@platforms//:incompatible"],
+)
+genrule(
+    name = "unmatched_select_genrule",
+    outs = ["unmatched_select_genrule.out"],
+    cmd = select({":never_set": "touch $@"}),
+    target_compatible_with = ["@platforms//:incompatible"],
+)
+EOF
+
+  for output in build proto streamed_proto textproto jsonproto; do
+    bazel cquery --output="${output}" //target_skipping:unmatched_select \
+      &> "${TEST_log}" \
+      || fail "Bazel cquery --output=${output} failed unexpectedly."
+    expect_log "unmatched_select"
+  done
+
+  bazel cquery --output=build //target_skipping:unmatched_select \
+    &> "${TEST_log}" || fail "Bazel cquery --output=build failed unexpectedly."
+  expect_log 'actual = select({"//target_skipping:never_set": "//target_skipping:real"})'
+
+  bazel cquery --output=textproto //target_skipping:unmatched_select \
+    &> "${TEST_log}" || fail "Bazel cquery --output=textproto failed unexpectedly."
+  expect_log "selector_list"
+  expect_log 'label: "//target_skipping:never_set"'
+
+  # An output file prints the attributes of its generating rule.
+  bazel cquery --output=build //target_skipping:unmatched_select_genrule.out \
+    &> "${TEST_log}" || fail "Bazel cquery --output=build failed unexpectedly."
+  expect_log 'cmd = select({"//target_skipping:never_set": "touch $@"})'
 }
 
 # Runs a cquery and makes sure that we can properly distinguish between

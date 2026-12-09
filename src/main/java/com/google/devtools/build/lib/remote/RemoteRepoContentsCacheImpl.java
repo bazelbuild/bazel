@@ -20,7 +20,7 @@ import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.common.util.concurrent.Futures.transformAsync;
 import static com.google.common.util.concurrent.Futures.whenAllSucceed;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
-import static com.google.devtools.build.lib.remote.util.Utils.waitForBulkTransfer;
+import static com.google.devtools.build.lib.remote.util.BulkTransfers.waitForBulkTransfer;
 import static com.google.devtools.build.lib.unsafe.StringUnsafe.getInternalStringBytes;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.stream.Collectors.joining;
@@ -42,19 +42,21 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.bazel.repository.DigestWriter;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
-import com.google.devtools.build.lib.exec.SpawnRunner;
+import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.ProfilerTask;
+import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.remote.common.ActionKey;
+import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext.CachePolicy;
+import com.google.devtools.build.lib.remote.common.RemoteCacheClient.Blob;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver;
-import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput;
 import com.google.devtools.build.lib.runtime.RemoteRepoContentsCache;
@@ -71,7 +73,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.SortedMap;
 import java.util.UUID;
 import javax.annotation.Nullable;
 
@@ -107,10 +108,11 @@ import javax.annotation.Nullable;
  */
 public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCache {
   // Salts all cache keys; change it whenever previously cached entries may no longer be valid.
-  private static final UUID GUID = UUID.fromString("0336b325-9db8-4592-a5eb-79b4970bc4ce");
+  private static final UUID GUID = UUID.fromString("5ab0ac92-9cd5-4d8a-ae69-efde245bef88");
   private static final String MARKER_FILE_PATH = ".recorded_inputs";
   private static final String REPO_DIRECTORY_PATH = "repo_contents";
   private static final Splitter SPLIT_ON_SPACE = Splitter.on(' ');
+  private static final Splitter SPLIT_ON_NEWLINE = Splitter.on('\n').omitEmptyStrings();
 
   // addOutputFiles and addOutputDirectories are deprecated in REAPI v2 in favor of addOutputPaths,
   // but are populated here for backwards compatibility with older RE backends.
@@ -137,7 +139,6 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
   private final boolean acceptCached;
   private final boolean uploadLocalResults;
   private final boolean verboseFailures;
-  private final DigestUtil digestUtil;
   private final Action baseAction;
   private final Digest commandDigest;
 
@@ -156,14 +157,13 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     this.acceptCached = acceptCached;
     this.uploadLocalResults = uploadLocalResults;
     this.verboseFailures = verboseFailures;
-    this.digestUtil = cache.digestUtil;
     this.baseAction =
         Action.newBuilder()
-            .setCommandDigest(digestUtil.compute(COMMAND))
-            .setInputRootDigest(digestUtil.compute(INPUT_ROOT))
+            .setCommandDigest(cache.digestUtil().compute(COMMAND))
+            .setInputRootDigest(cache.digestUtil().compute(INPUT_ROOT))
             .setPlatform(Platform.getDefaultInstance())
             .build();
-    this.commandDigest = digestUtil.compute(COMMAND);
+    this.commandDigest = cache.digestUtil().compute(COMMAND);
   }
 
   @Override
@@ -174,7 +174,7 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       String predeclaredInputHash,
       ExtendedEventHandler reporter)
       throws InterruptedException {
-    if (!(fetchedRepoDir.getFileSystem() instanceof RemoteExternalOverlayFileSystem)) {
+    if (!(fetchedRepoDir.getFileSystem() instanceof RemoteExternalOverlayFileSystem remoteFs)) {
       return;
     }
     var context = buildContext(repoName, CacheOp.UPLOAD);
@@ -182,10 +182,11 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       return;
     }
     ImmutableList<RepoRecordedInput.WithValue> recordedInputValues;
+    String markerFileContent;
     try {
+      markerFileContent = FileSystemUtils.readContent(fetchedRepoMarkerFile, ISO_8859_1);
       var maybeRecordedInputValues =
-          DigestWriter.readMarkerFile(
-              FileSystemUtils.readContent(fetchedRepoMarkerFile, ISO_8859_1), predeclaredInputHash);
+          DigestWriter.readMarkerFile(markerFileContent, predeclaredInputHash);
       if (maybeRecordedInputValues.isEmpty()) {
         return;
       }
@@ -202,23 +203,38 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       var finalHash =
           uploadIntermediateActionResults(context, predeclaredInputHash, recordedInputValues);
       var action = buildAction(finalHash);
-      var actionKey = new ActionKey(digestUtil.compute(action));
-      var remotePathResolver = new RepoRemotePathResolver(fetchedRepoMarkerFile, fetchedRepoDir);
-      var unused =
-          UploadManifest.create(
-                  cache.getRemoteCacheCapabilities(),
-                  digestUtil,
-                  remotePathResolver,
-                  actionKey,
-                  action,
-                  COMMAND,
-                  ImmutableList.of(fetchedRepoMarkerFile, fetchedRepoDir),
-                  /* outErr= */ null,
-                  /* exitCode= */ 0,
-                  /* startTime= */ Instant.now(),
-                  /* wallTimeInMs= */ 0,
-                  /* preserveExecutableBit= */ true)
-              .upload(context, cache, reporter);
+      var actionKey = new ActionKey(cache.digestUtil().compute(action));
+      var remotePathResolver =
+          new RepoRemotePathResolver(repoName, fetchedRepoMarkerFile, fetchedRepoDir);
+      UploadManifest manifest;
+      try (var span = profile(repoName, "Build repository upload manifest")) {
+        manifest =
+            UploadManifest.create(
+                cache.getRemoteCacheCapabilities(),
+                cache.digestUtil(),
+                remotePathResolver,
+                actionKey,
+                action,
+                COMMAND,
+                ImmutableList.of(fetchedRepoMarkerFile, fetchedRepoDir),
+                /* outErr= */ null,
+                /* exitCode= */ 0,
+                /* startTime= */ Instant.now(),
+                /* wallTimeInMs= */ 0,
+                /* preserveExecutableBit= */ true);
+      }
+      ActionResult result;
+      try (var span = profile(repoName, "Upload repository contents")) {
+        result = manifest.upload(context, cache, reporter, /* force= */ false);
+      }
+      // Relative repository-root symlinks have no directory Tree to install.
+      if (result.getOutputDirectoriesCount() != 1) {
+        return;
+      }
+      remoteFs.injectUploadedRepo(
+          repoName,
+          manifest.getDirectoryTree(result.getOutputDirectories(0).getTreeDigest()),
+          markerFileContent);
     } catch (ExecException | IOException e) {
       reporter.handle(
           Event.warn(
@@ -234,13 +250,26 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       String predeclaredInputHash,
       SkyFunction.Environment env)
       throws IOException, InterruptedException {
+    var profiler = Profiler.instance();
+    long profileStart =
+        profiler.isProfiling(ProfilerTask.REPO_CONTENTS_CACHE) ? profiler.nanoTimeMaybe() : -1;
+    String outcome = "error";
     try {
-      return doLookupCache(repoName, repoDir, predeclaredInputHash, env);
+      boolean hit = doLookupCache(repoName, repoDir, predeclaredInputHash, env);
+      if (profileStart != -1) {
+        outcome = hit ? "hit" : env.valuesMissing() ? "restart" : "miss";
+      }
+      return hit;
     } catch (IOException e) {
       throw new IOException(
           "Failed to look up repo %s in the remote repo contents cache: %s"
               .formatted(repoName, maybeGetStackTrace(e)),
           e);
+    } finally {
+      if (profileStart != -1) {
+        profiler.logSimpleTask(
+            profileStart, ProfilerTask.REPO_CONTENTS_CACHE, "Lookup " + outcome + ": " + repoName);
+      }
     }
   }
 
@@ -258,31 +287,40 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     if (!context.getReadCachePolicy().allowRemoteCache()) {
       return false;
     }
-    var finalEntry = fetchFinalCacheEntry(env, context, predeclaredInputHash);
+    CacheEntry.Final finalEntry;
+    try (var span = profile(repoName, "Resolve cache entry")) {
+      finalEntry = fetchFinalCacheEntry(env, context, repoName, predeclaredInputHash);
+    }
     if (env.valuesMissing() || finalEntry == null) {
       return false;
     }
 
     ListenableFuture<byte[]> markerFileContentFuture;
-    var markerFile = finalEntry.markerFile();
-    // Inlining is an optional feature, so we have to be prepared to download the marker file.
-    if (markerFile.getContents().isEmpty()) {
-      markerFileContentFuture =
-          cache.downloadBlob(
-              context, MARKER_FILE_PATH, /* execPath= */ null, markerFile.getDigest());
-    } else {
-      markerFileContentFuture = immediateFuture(markerFile.getContents().toByteArray());
+    ListenableFuture<Tree> repoDirectoryContentFuture;
+    try (var span = profile(repoName, "Read cache marker and Tree")) {
+      var markerFile = finalEntry.markerFile();
+      // Inlining is an optional feature, so we have to be prepared to download the marker file.
+      if (markerFile.getContents().isEmpty()) {
+        markerFileContentFuture =
+            cache.downloadBlob(
+                context, MARKER_FILE_PATH, /* execPath= */ null, markerFile.getDigest());
+      } else {
+        markerFileContentFuture = immediateFuture(markerFile.getContents().toByteArray());
+      }
+      var repoDirectory = finalEntry.repoDirectory();
+      repoDirectoryContentFuture =
+          transformAsync(
+              cache.downloadBlobAsByteString(
+                  context,
+                  REPO_DIRECTORY_PATH,
+                  /* execPath= */ null,
+                  repoDirectory.getTreeDigest()),
+              (treeBytes) ->
+                  immediateFuture(
+                      Tree.parseFrom(treeBytes, ExtensionRegistryLite.getEmptyRegistry())),
+              directExecutor());
+      waitForBulkTransfer(ImmutableList.of(markerFileContentFuture, repoDirectoryContentFuture));
     }
-    var repoDirectory = finalEntry.repoDirectory();
-    var repoDirectoryContentFuture =
-        transformAsync(
-            cache.downloadBlobAsByteString(
-                context, REPO_DIRECTORY_PATH, /* execPath= */ null, repoDirectory.getTreeDigest()),
-            (treeBytes) ->
-                immediateFuture(
-                    Tree.parseFrom(treeBytes, ExtensionRegistryLite.getEmptyRegistry())),
-            directExecutor());
-    waitForBulkTransfer(ImmutableList.of(markerFileContentFuture, repoDirectoryContentFuture));
 
     String markerFileContent = new String(markerFileContentFuture.resultNow(), ISO_8859_1);
     var maybeRecordedInputs = DigestWriter.readMarkerFile(markerFileContent, predeclaredInputHash);
@@ -300,8 +338,14 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       return false;
     }
 
-    return remoteFs.injectRemoteRepo(
-        repoName, repoDirectoryContentFuture.resultNow(), markerFileContent);
+    try (var span = profile(repoName, "Install cached repository")) {
+      return remoteFs.injectRemoteRepo(
+          repoName, repoDirectoryContentFuture.resultNow(), markerFileContent);
+    }
+  }
+
+  private static SilentCloseable profile(RepositoryName repo, String phase) {
+    return Profiler.instance().profile(ProfilerTask.REPO_CONTENTS_CACHE, () -> phase + ": " + repo);
   }
 
   private enum CacheOp {
@@ -345,7 +389,10 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     // The command is shared by all action results and small enough that FindMissingBlobs is not
     // worthwhile. The REAPI spec requires the command to be uploaded before an action result that
     // references it.
-    waitForBulkTransfer(ImmutableSet.of(cache.uploadBlob(context, commandDigest, COMMAND_BYTES)));
+    waitForBulkTransfer(
+        ImmutableSet.of(
+            cache.uploadBlob(
+                context, commandDigest, (Blob) COMMAND_BYTES::newInput, /* force= */ false)));
 
     String rollingHash = predeclaredInputHash;
     var batches = RepoRecordedInput.WithValue.splitIntoBatches(recordedInputValues);
@@ -376,17 +423,22 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       RemoteActionExecutionContext context,
       Action action,
       Collection<RepoRecordedInput> newInputs) {
-    var actionKey = digestUtil.computeActionKey(action);
+    var actionKey = cache.digestUtil().computeActionKey(action);
     var currentInputsFuture =
         Futures.transformAsync(
             cache.downloadActionResultAsync(
                 context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of()),
             (currentResult) -> {
-              if (currentResult == null
-                  || currentResult.actionResult().getStdoutDigest().getSizeBytes() == 0) {
+              if (currentResult == null || !hasStdout(currentResult.actionResult())) {
                 return immediateFuture("");
               }
-              return fetchStdout(context, currentResult.actionResult());
+              // A cache may evict the stdout blob while it still serves the action result.
+              // Overwriting the result is then the only way to make the entry usable again.
+              return Futures.catching(
+                  fetchStdout(context, currentResult.actionResult()),
+                  CacheNotFoundException.class,
+                  e -> "",
+                  directExecutor());
             },
             directExecutor());
     return Futures.transformAsync(
@@ -397,7 +449,9 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
           // and newlines to separate different batches.
           var newInputString =
               newInputs.stream().map(RepoRecordedInput::toString).collect(joining(" "));
-          if (currentInputsString.lines().anyMatch(newInputString::equals)) {
+          if (SPLIT_ON_NEWLINE
+              .splitToStream(currentInputsString)
+              .anyMatch(newInputString::equals)) {
             // The current batch of inputs is already present, no need to update the action result.
             return immediateFuture(null);
           }
@@ -412,12 +466,20 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
           // cache entry is an acceptable trade-off for simplicity.
           var newInputsString = newInputString + '\n' + currentInputsString;
           var stdoutBytes = getInternalStringBytes(newInputsString);
-          var stdoutDigest = digestUtil.compute(stdoutBytes);
+          var stdoutDigest = cache.digestUtil().compute(stdoutBytes);
           var actionResult =
               ActionResult.newBuilder().setExitCode(0).setStdoutDigest(stdoutDigest).build();
           return whenAllSucceed(
-                  cache.uploadBlob(context, actionKey.digest(), action.toByteString()),
-                  cache.uploadBlob(context, stdoutDigest, ByteString.copyFrom(stdoutBytes)))
+                  cache.uploadBlob(
+                      context,
+                      actionKey.digest(),
+                      (Blob) action.toByteString()::newInput,
+                      /* force= */ false),
+                  cache.uploadBlob(
+                      context,
+                      stdoutDigest,
+                      (Blob) ByteString.copyFrom(stdoutBytes)::newInput,
+                      /* force= */ false))
               .callAsync(
                   () -> cache.uploadActionResult(context, actionKey, actionResult),
                   directExecutor());
@@ -462,13 +524,14 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
   private CacheEntry.Final fetchFinalCacheEntry(
       SkyFunction.Environment env,
       RemoteActionExecutionContext context,
+      RepositoryName repoName,
       String predeclaredInputHash)
       throws IOException, InterruptedException {
     var currentHashes = ImmutableList.of(predeclaredInputHash);
     while (!currentHashes.isEmpty()) {
       var nextHashes = ImmutableList.<String>builder();
       for (var hash : currentHashes) {
-        switch (fetchCacheEntry(env, context, hash)) {
+        switch (fetchCacheEntry(env, context, repoName, hash)) {
           case CacheEntry.Final finalEntry -> {
             return finalEntry;
           }
@@ -492,15 +555,21 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
   // Returns null if and only if values are missing.
   @Nullable
   private CacheEntry fetchCacheEntry(
-      SkyFunction.Environment env, RemoteActionExecutionContext context, String inputHash)
+      SkyFunction.Environment env,
+      RemoteActionExecutionContext context,
+      RepositoryName repoName,
+      String inputHash)
       throws IOException, InterruptedException {
-    var actionKey = new ActionKey(digestUtil.compute(buildAction(inputHash)));
+    var actionKey = new ActionKey(cache.digestUtil().compute(buildAction(inputHash)));
     // The marker file is read right after and thus requested to be inlined. If the action result
     // is an intermediate node, the full result will be contained in the stdout, which should thus
     // also be inlined.
-    var cachedActionResult =
-        cache.downloadActionResult(
-            context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of(MARKER_FILE_PATH));
+    CombinedCache.CachedActionResult cachedActionResult;
+    try (var span = profile(repoName, "Read cache action result")) {
+      cachedActionResult =
+          cache.downloadActionResult(
+              context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of(MARKER_FILE_PATH));
+    }
     if (cachedActionResult == null) {
       return new CacheEntry.Intermediate(ImmutableList.of());
     }
@@ -520,51 +589,55 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     if (!(actionResult.getOutputFilesCount() == 0
         && actionResult.getOutputDirectoriesCount() == 0
         && actionResult.getOutputSymlinksCount() == 0
-        && actionResult.getStdoutDigest().getSizeBytes() > 0)) {
+        && hasStdout(actionResult))) {
       return new CacheEntry.Invalid(
           "Unexpected intermediate action result for remotely cached repo %s:\n%s"
               .formatted(context.getRequestMetadata().getActionId(), actionResult));
     }
-    var stdoutFuture = fetchStdout(context, actionResult);
-    waitForBulkTransfer(ImmutableList.of(stdoutFuture));
+    String recordedInputs;
+    try (var span = profile(repoName, "Read cache recorded input batch")) {
+      var stdoutFuture = fetchStdout(context, actionResult);
+      waitForBulkTransfer(ImmutableList.of(stdoutFuture));
+      recordedInputs = stdoutFuture.resultNow();
+    }
 
-    // The action result's stdout contains multiple lines, each representing a batch of
-    // RepoRecordedInputs separated by spaces. A given batch is valid only if all inputs in the
-    // batch are, but separate batches are tried independently.
-    var nextInputBatches =
-        stdoutFuture
-            .resultNow()
-            .lines()
-            .map(
-                line ->
-                    SPLIT_ON_SPACE
-                        .splitToStream(line)
-                        .map(RepoRecordedInput::parse)
-                        .collect(toImmutableList()))
-            .collect(toImmutableList());
-    var uniqueNextInputs =
-        nextInputBatches.stream().flatMap(List::stream).collect(toImmutableSet());
-    RepoRecordedInput.prefetch(env, directories, uniqueNextInputs);
-    if (env.valuesMissing()) {
-      return null;
-    }
-    var nextHashes = ImmutableList.<String>builder();
-    nextBatch:
-    for (var batch : nextInputBatches) {
-      var rollingHash = inputHash;
-      for (var input : batch) {
-        var value = input.getValue(env, directories);
-        // Values have been prefetched above.
-        Preconditions.checkState(!env.valuesMissing());
-        if (!(value instanceof RepoRecordedInput.MaybeValue.Valid(String valueString))) {
-          continue nextBatch;
-        }
-        rollingHash =
-            rollForwardHash(rollingHash, new RepoRecordedInput.WithValue(input, valueString));
+    try (var span = profile(repoName, "Check cache recorded inputs")) {
+      // The action result's stdout contains multiple lines, each representing a batch of
+      // RepoRecordedInputs separated by spaces. A given batch is valid only if all inputs in the
+      // batch are, but separate batches are tried independently.
+      var nextInputBatches =
+          SPLIT_ON_NEWLINE
+              .splitToStream(recordedInputs)
+              .map(line ->
+                  SPLIT_ON_SPACE
+                      .splitToStream(line)
+                      .map(RepoRecordedInput::parse)
+                      .collect(toImmutableList()))
+              .collect(toImmutableList());
+      var uniqueNextInputs =
+          nextInputBatches.stream().flatMap(List::stream).collect(toImmutableSet());
+      RepoRecordedInput.prefetch(env, directories, uniqueNextInputs);
+      if (env.valuesMissing()) {
+        return null;
       }
-      nextHashes.add(rollingHash);
+      var nextHashes = ImmutableList.<String>builder();
+      nextBatch:
+      for (var batch : nextInputBatches) {
+        var rollingHash = inputHash;
+        for (var input : batch) {
+          var value = input.getValue(env, directories);
+          // Values have been prefetched above.
+          Preconditions.checkState(!env.valuesMissing());
+          if (!(value instanceof RepoRecordedInput.MaybeValue.Valid(String valueString))) {
+            continue nextBatch;
+          }
+          rollingHash =
+              rollForwardHash(rollingHash, new RepoRecordedInput.WithValue(input, valueString));
+        }
+        nextHashes.add(rollingHash);
+      }
+      return new CacheEntry.Intermediate(nextHashes.build());
     }
-    return new CacheEntry.Intermediate(nextHashes.build());
   }
 
   private String rollForwardHash(String hash, RepoRecordedInput.WithValue inputWithValue) {
@@ -572,6 +645,12 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
         .addString(hash)
         .addString(inputWithValue.toString())
         .hexDigestAndReset();
+  }
+
+  /** Returns whether the action result has stdout, inline or in the CAS. */
+  private static boolean hasStdout(ActionResult actionResult) {
+    return !actionResult.getStdoutRaw().isEmpty()
+        || actionResult.getStdoutDigest().getSizeBytes() > 0;
   }
 
   private ListenableFuture<String> fetchStdout(
@@ -590,7 +669,8 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     return verboseFailures ? Throwables.getStackTraceAsString(e) : e.getMessage();
   }
 
-  private record RepoRemotePathResolver(Path fetchedRepoMarkerFile, Path fetchedRepoDir)
+  private record RepoRemotePathResolver(
+      RepositoryName repoName, Path fetchedRepoMarkerFile, Path fetchedRepoDir)
       implements RemotePathResolver {
 
     @Override
@@ -611,24 +691,17 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     }
 
     @Override
-    public PathFragment getWorkingDirectory() {
-      throw new UnsupportedOperationException("Not used");
-    }
-
-    @Override
     public Path outputPathToLocalPath(String outputPath) {
       throw new UnsupportedOperationException("Not used");
     }
 
     @Override
     public PathFragment localPathToExecPath(PathFragment localPath) {
-      throw new UnsupportedOperationException("Not used");
-    }
-
-    @Override
-    public SortedMap<PathFragment, ActionInput> getInputMapping(
-        SpawnRunner.SpawnExecutionContext context, boolean willAccessRepeatedly) {
-      throw new UnsupportedOperationException("Not used");
+      // The marker file is outside the exec root and thus identified by its absolute path.
+      if (localPath.equals(fetchedRepoMarkerFile.asFragment())) {
+        return localPath;
+      }
+      return repoName.getExecPath().getRelative(localPath.relativeTo(fetchedRepoDir.asFragment()));
     }
   }
 }

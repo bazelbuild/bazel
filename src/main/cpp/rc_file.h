@@ -15,6 +15,7 @@
 #define BAZEL_SRC_MAIN_CPP_RC_FILE_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include "src/main/cpp/workspace_layout.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/functional/function_ref.h"
+#include "absl/strings/string_view.h"
 
 namespace blaze {
 
@@ -52,8 +54,8 @@ class RcFile {
   static std::unique_ptr<RcFile> Parse(
       const std::string& filename, const WorkspaceLayout* workspace_layout,
       const std::string& workspace, const std::string& build_label,
-      const std::optional<SemVer>& sem_ver, ParseError* error,
-      std::string* error_text, int max_import_depth = MaxImportDepth,
+      ParseError* error, std::string* error_text,
+      int max_import_depth = MaxImportDepth,
       ReadFileFn read_file = &ReadFileDefault,
       CanonicalizePathFn canonicalize_path = &CanonicalizePathDefault);
 
@@ -97,12 +99,6 @@ class RcFile {
       CanonicalizePathFn canonicalize_path,
       std::vector<std::string>& import_stack, std::string* error_text,
       int max_import_depth, int current_depth);
-
-  ParseError ParseFile(
-      const std::string& filename, const std::string& workspace,
-      const WorkspaceLayout& workspace_layout, ReadFileFn read_file,
-      CanonicalizePathFn canonicalize_path,
-      std::vector<std::string>& import_stack, std::string* error_text);
 
   // Full closure of rcfile paths imported from this file (including itself).
   // These are all canonical paths, created with blaze_util::MakeCanonical.

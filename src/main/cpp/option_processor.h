@@ -138,7 +138,8 @@ class OptionProcessor {
   // to the server. The options are returned in the order they should be appear
   // on the command line (later options have precedence over earlier ones).
   static std::vector<BlazercOption> GetBlazercOptions(
-      const std::string& cwd, const std::vector<RcFile*>& blazercs);
+      const std::string& cwd, const std::vector<RcFile*>& blazercs,
+      bool quiet = false);
 
   // Constructs all synthetic command args that should be passed to the
   // server to configure blazerc options and client environment.
@@ -196,7 +197,6 @@ class OptionProcessor {
 blaze_exit_code::ExitCode ParseRcFile(
     const WorkspaceLayout* workspace_layout, const std::string& workspace,
     const std::string& rc_file_path, const std::string& build_label,
-    const std::optional<SemVer>& sem_ver,
     std::unique_ptr<RcFile>* result_rc_file, std::string* error,
     int max_import_depth = OptionProcessor::MaxImportDepth);
 

@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_TYPE_NAME;
-import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.CONSTRUCTOR_LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.makeGetterName;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.makeSetterName;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.findRelationWithGenerics;
@@ -26,6 +25,8 @@ import static java.util.stream.Collectors.joining;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Interner;
+import com.google.devtools.build.lib.concurrent.BlazeInterners;
 import com.google.devtools.build.lib.skyframe.serialization.AsyncDeserializationContext;
 import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
@@ -42,7 +43,6 @@ import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.TypeVariableName;
 import com.squareup.javapoet.WildcardTypeName;
 import java.io.IOException;
-import java.lang.invoke.MethodHandles;
 import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nullable;
@@ -113,38 +113,16 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
               defineDeserializedClass(
                   encodedType, annotation.deserializedInterface().get(), instantiator))
           .addMethod(defineAdditionalEncodedClassesMethod(encodedTypeName));
+      if (annotation.internDeserialized()) {
+        classBuilder.addField(defineInternerField());
+      }
     }
-  }
-
-  @Override
-  void generateConstructorPreamble(
-      TypeElement encodedType,
-      ImmutableList<FieldGenerator> fieldGenerators,
-      MethodSpec.Builder constructor) {
-    // Adds constructor-scoped MethodHandles.Lookup variables named `CONSTRUCTOR_LOOKUP_NAME<N>`.
-    // <N> is the hierarchy level of the lookup.
-    ImmutableList<TypeElement> lineage = getClassLineage(encodedType, env);
-    for (int i = 0; i < lineage.size(); i++) {
-      constructor.addStatement("$T $L", MethodHandles.Lookup.class, CONSTRUCTOR_LOOKUP_NAME + i);
-    }
-    constructor.beginControlFlow("try");
-    for (int i = 0; i < lineage.size(); i++) {
-      constructor.addStatement(
-          "$L = $T.privateLookupIn($T.class, $T.lookup())",
-          CONSTRUCTOR_LOOKUP_NAME + i,
-          MethodHandles.class,
-          getErasure(lineage.get(i), env),
-          MethodHandles.class);
-    }
-    constructor
-        .nextControlFlow("catch ($T e)", IllegalAccessException.class)
-        .addStatement("throw new $T(e)", IllegalStateException.class)
-        .endControlFlow();
   }
 
   /** Initializes the {@link DeferredObjectCodec#deserializeDeferred} method. */
   @Override
-  MethodSpec.Builder initializeDeserializeMethod(TypeName typeName) {
+  MethodSpec.Builder initializeDeserializeMethod(
+      TypeName typeName, ImmutableList<FieldGenerator> unusedFieldGenerators) {
     return MethodSpec.methodBuilder("deserializeDeferred")
         .addModifiers(Modifier.PUBLIC)
         .returns(DeferredObjectCodec.DeferredValue.class)
@@ -157,20 +135,8 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
   }
 
   @Override
-  void addImplementationToEndOfMethods(
-      MethodSpec.Builder constructor,
-      MethodSpec.Builder deserialize,
-      ImmutableList<FieldGenerator> fieldGenerators) {
-    if (fieldGenerators.stream().anyMatch(g -> g.getGetterName() == null)) {
-      // There are fields not retrieved by getters. The per-field section of the constructor
-      // performs reflective operations to obtain handles to the variables. These are enclosed in a
-      // common try-catch block.
-      constructor
-          .nextControlFlow(
-              "catch ($T|$T e)", NoSuchFieldException.class, IllegalAccessException.class)
-          .addStatement("throw new $T(e)", AssertionError.class)
-          .endControlFlow();
-    }
+  void finishDeserializeMethod(
+      MethodSpec.Builder deserialize, ImmutableList<FieldGenerator> unusedFieldGenerators) {
     deserialize.addStatement("return $L", BUILDER_NAME);
   }
 
@@ -232,7 +198,12 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
             .map(generator -> generator.getParameterName().toString())
             .collect(joining(", "));
     if (annotation.deserializedInterface().isPresent()) {
-      callMethod.addStatement("return new $L($L)", DESERIALIZED_CLASS_NAME, parameters);
+      if (annotation.internDeserialized()) {
+        callMethod.addStatement(
+            "return interner.intern(new $L($L))", DESERIALIZED_CLASS_NAME, parameters);
+      } else {
+        callMethod.addStatement("return new $L($L)", DESERIALIZED_CLASS_NAME, parameters);
+      }
     } else if (instantiator.getKind().equals(ElementKind.CONSTRUCTOR)) {
       callMethod.addStatement("return new $T($L)", encodedTypeName, parameters);
     } else { // a factory method otherwise
@@ -358,6 +329,19 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
                 ParameterizedTypeName.get(
                     ClassName.get(Class.class), WildcardTypeName.subtypeOf(encodedTypeName))))
         .addStatement("return $T.of($L.class)", ImmutableSet.class, DESERIALIZED_CLASS_NAME)
+        .build();
+  }
+
+  private static FieldSpec defineInternerField() {
+    return FieldSpec.builder(
+            ParameterizedTypeName.get(
+                ClassName.get(Interner.class),
+                ClassName.get(/* packageName= */ "", DESERIALIZED_CLASS_NAME)),
+            "interner",
+            Modifier.PRIVATE,
+            Modifier.STATIC,
+            Modifier.FINAL)
+        .initializer("$T.newWeakInterner()", BlazeInterners.class)
         .build();
   }
 }

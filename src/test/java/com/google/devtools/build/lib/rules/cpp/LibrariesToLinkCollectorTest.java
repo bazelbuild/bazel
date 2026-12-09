@@ -19,6 +19,7 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.actions.SpawnAction;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.packages.util.Crosstool.CcToolchainConfig;
 import com.google.devtools.build.lib.packages.util.MockToolsConfig;
 import com.google.devtools.build.lib.packages.util.ResourceLoader;
@@ -33,7 +34,7 @@ public final class LibrariesToLinkCollectorTest extends BuildViewTestCase {
   /* TODO: Add an integration test (maybe in cc_integration_test.sh) when a modular toolchain config
   is available.*/
   @Test
-  public void dynamicLink_siblingLayout_externalBinary_rpath() throws Exception {
+  public void dynamicLink_externalBinary_rpath() throws Exception {
     if (!analysisMock.isThisBazel()) {
       return;
     }
@@ -115,15 +116,11 @@ public final class LibrariesToLinkCollectorTest extends BuildViewTestCase {
     scratch.file("toolchain/librt.so");
     analysisMock.ccSupport().setupCcToolchainConfig(mockToolsConfig, CcToolchainConfig.builder());
 
-    setBuildLanguageOptions("--experimental_sibling_repository_layout");
     useConfiguration(
         "--extra_toolchains=//toolchain:toolchain",
         "--dynamic_mode=fully",
         "--platforms=" + TestConstants.PLATFORM_LABEL,
-        "--experimental_platform_in_output_dir",
-        String.format(
-            "--experimental_override_name_platform_in_output_dir=%s=k8",
-            TestConstants.PLATFORM_LABEL));
+        String.format("--override_platform_cpu_name=%s=k8", TestConstants.PLATFORM_LABEL));
 
     ConfiguredTarget target = getConfiguredTarget("@@src+//test:foo");
     assertThat(target).isNotNull();
@@ -131,11 +128,9 @@ public final class LibrariesToLinkCollectorTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binary);
     assertThat(linkAction).isNotNull();
 
-    String workspace = getTarget("//toolchain:toolchain").getPackageMetadata().workspaceName();
+    String workspace = LabelConstants.MAIN_REPO_DIR_NAME;
     List<String> linkArgs = linkAction.getArguments();
-    assertThat(linkArgs)
-        .contains(
-            "--runtime_library=../../../../k8-fastbuild/bin/_solib__toolchain_Cc_Utoolchain/");
+    assertThat(linkArgs).contains("--runtime_library=../../../_solib__toolchain_Cc_Utoolchain/");
     assertThat(linkArgs)
         .contains(
             "--runtime_library=foo.runfiles/" + workspace + "/_solib__toolchain_Cc_Utoolchain/");
@@ -144,7 +139,7 @@ public final class LibrariesToLinkCollectorTest extends BuildViewTestCase {
   }
 
   @Test
-  public void dynamicLink_siblingLayout_externalToolchain_rpath() throws Exception {
+  public void dynamicLink_externalToolchain_rpath() throws Exception {
     if (!analysisMock.isThisBazel()) {
       return;
     }
@@ -228,15 +223,11 @@ public final class LibrariesToLinkCollectorTest extends BuildViewTestCase {
 
     invalidatePackages();
 
-    setBuildLanguageOptions("--experimental_sibling_repository_layout");
     useConfiguration(
         "--extra_toolchains=@@toolchain+//:toolchain",
         "--dynamic_mode=fully",
         "--platforms=" + TestConstants.PLATFORM_LABEL,
-        "--experimental_platform_in_output_dir",
-        String.format(
-            "--experimental_override_name_platform_in_output_dir=%s=k8",
-            TestConstants.PLATFORM_LABEL));
+        String.format("--override_platform_cpu_name=%s=k8", TestConstants.PLATFORM_LABEL));
 
     ConfiguredTarget target = getConfiguredTarget("//src/test:foo");
     assertThat(target).isNotNull();
@@ -245,12 +236,12 @@ public final class LibrariesToLinkCollectorTest extends BuildViewTestCase {
     assertThat(linkAction).isNotNull();
 
     List<String> linkArgs = linkAction.getArguments();
+    assertThat(linkArgs).contains("--runtime_library=../../_solib__toolchain+_A_Cc_Utoolchain/");
     assertThat(linkArgs)
         .contains(
-            "--runtime_library=../../../../toolchain+/k8-fastbuild/bin/_solib__toolchain+_A_Cc_Utoolchain/");
-    assertThat(linkArgs)
-        .contains("--runtime_library=foo.runfiles/toolchain+/_solib__toolchain+_A_Cc_Utoolchain/");
-    assertThat(linkArgs)
-        .contains("--runtime_library=../../../toolchain+/_solib__toolchain+_A_Cc_Utoolchain/");
+            "--runtime_library=foo.runfiles/"
+                + LabelConstants.MAIN_REPO_DIR_NAME
+                + "/_solib__toolchain+_A_Cc_Utoolchain/");
+    assertThat(linkArgs).contains("--runtime_library=_solib__toolchain+_A_Cc_Utoolchain/");
   }
 }

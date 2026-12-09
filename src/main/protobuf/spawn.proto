@@ -200,6 +200,12 @@ message SpawnExec {
   // Timing, size and memory statistics.
   SpawnMetrics metrics = 20;
 
+  // The host name of the machine that executed the spawn, if known. For
+  // remote execution and remote cache hits, this is the worker name reported
+  // by the remote system, which for cache hits is the worker that originally
+  // executed the spawn.
+  string executor_hostname = 21;
+
   reserved 9, 17;
 }
 
@@ -225,18 +231,17 @@ message ExecLogEntry {
     // The hash function used to compute digests.
     string hash_function_name = 1;
 
-    // The name of the subdirectory of the runfiles tree corresponding to the
-    // main repository (also known as the "workspace name").
+    // The name of the subdirectory of the runfiles and execroot trees
+    // corresponding to the main repository (previously known as the
+    // "workspace name").
     //
-    // With --enable_bzlmod, this is always "_main", but can vary when using
-    // WORKSPACE.
+    // In Bazel 9+ this is always "_main".
     string workspace_runfiles_directory = 2;
-
-    // Whether --experimental_sibling_repository_layout is enabled.
-    bool sibling_repository_layout = 3;
 
     // The ID of the invocation.
     string id = 4;
+
+    reserved 3;
   }
 
   // An input or output file.
@@ -418,6 +423,9 @@ message ExecLogEntry {
 
     // See SpawnExec.metrics.
     SpawnMetrics metrics = 18;
+
+    // See SpawnExec.executor_hostname.
+    string executor_hostname = 19;
   }
 
   // A symlink action, which is not backed by a spawn.

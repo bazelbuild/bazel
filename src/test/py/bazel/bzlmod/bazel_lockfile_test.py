@@ -17,9 +17,11 @@
 import json
 import os
 import pathlib
+import re
 import tempfile
 
 from absl.testing import absltest
+
 from src.test.py.bazel import test_base
 from src.test.py.bazel.bzlmod.test_utils import BazelRegistry
 from src.test.py.bazel.bzlmod.test_utils import scratchFile
@@ -61,8 +63,9 @@ class BazelLockfileTest(test_base.TestBase):
     os.remove(self.Path('MODULE.bazel.lock'))
     _, stdout, _ = self.RunBazel(['info', 'output_base'])
     output_base = pathlib.Path(stdout[0].strip())
+    self.hidden_lockfile = output_base.joinpath('MODULE.bazel.lock')
     try:
-      os.remove(output_base.joinpath('MODULE.bazel.lock'))
+      os.remove(self.hidden_lockfile)
     except FileNotFoundError:
       pass
 
@@ -92,6 +95,40 @@ class BazelLockfileTest(test_base.TestBase):
             ' and parse the MODULE.bazel.lock file with error:'
             ' java.lang.IllegalStateException: Expected BEGIN_OBJECT but'
             ' was STRING'
+        ),
+        stderr,
+    )
+
+  def testInvalidChecksumInLockfile(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name = "aaa", version = "1.0")',
+        ],
+    )
+    self.ScratchFile('BUILD', ['filegroup(name = "hello")'])
+    self.RunBazel(['build', '--nobuild', '//:all'])
+
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    module_file_url = (
+        self.main_registry.getURL() + '/modules/aaa/1.0/MODULE.bazel'
+    )
+    self.assertIn(module_file_url, lockfile['registryFileHashes'])
+    lockfile['registryFileHashes'][module_file_url] = 'not a checksum'
+    with open(self.Path('MODULE.bazel.lock'), 'w') as f:
+      f.write(json.dumps(lockfile))
+
+    exit_code, _, stderr = self.RunBazel(
+        ['build', '--nobuild', '//:all'], allow_failure=True
+    )
+    stderr = '\n'.join(stderr)
+    self.AssertExitCode(exit_code, 48, stderr)
+    self.assertIn(
+        (
+            'ERROR: Error computing the main repository mapping: Failed to read'
+            ' and parse the MODULE.bazel.lock file with error:'
+            ' Invalid checksum: not a checksum.'
         ),
         stderr,
     )
@@ -166,6 +203,335 @@ class BazelLockfileTest(test_base.TestBase):
             'file for sss@1.3'
         ),
         stderr,
+    )
+
+  def testChangedRegistryFileHashIgnoredWithoutLockfile(self):
+    # Regression test for https://github.com/bazelbuild/bazel/issues/31101:
+    # --lockfile_mode=off must not consult the registry file hashes recorded
+    # in the lockfile.
+    self.main_registry.createShModule('sss', '1.3', {'aaa': '1.1'})
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name = "sss", version = "1.3")',
+        ],
+    )
+    self.ScratchFile('BUILD', ['filegroup(name = "hello")'])
+    self.RunBazel(['build', '--nobuild', '--lockfile_mode=update', '//:all'])
+
+    # Change registry -> update 'sss' module file (corrupt it)
+    module_dir = self.main_registry.root.joinpath('modules', 'sss', '1.3')
+    scratchFile(module_dir.joinpath('MODULE.bazel'), ['whatever!'])
+
+    # Shutdown bazel to empty any cache of the deps tree
+    self.RunBazel(['shutdown'])
+    # Running again with --lockfile_mode=off must fetch the changed module
+    # file instead of failing on the hash recorded in the lockfile, which
+    # shows up as an error parsing the corrupted content.
+    exit_code, _, stderr = self.RunBazel(
+        ['build', '--nobuild', '--lockfile_mode=off', '//:all'],
+        allow_failure=True,
+    )
+    self.AssertExitCode(exit_code, 48, stderr)
+    self.assertNotIn('Checksum was', '\n'.join(stderr))
+    self.assertIn(
+        (
+            'ERROR: Error computing the main repository mapping: in module '
+            'dependency chain <root> -> sss@1.3: error parsing MODULE.bazel '
+            'file for sss@1.3'
+        ),
+        stderr,
+    )
+
+  def testChangeModuleFileInWatchedLocalRegistryIsPickedUpWithoutShutdown(
+      self,
+  ):
+    local_registry = BazelRegistry(
+        os.path.join(self.registries_work_dir, 'local')
+    )
+    local_registry.createShModule('lll', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "lll", version = "1.0")']
+    )
+    self.ScratchFile('BUILD', ['filegroup(name = "hello")'])
+    registry_url = local_registry.getLocalURL()
+    registry_flags = [
+        '--registry=' + registry_url,
+        '--watch_registry=' + registry_url,
+    ]
+    self.RunBazel(['build', '--nobuild', *registry_flags, '//:all'])
+    # Run again so that the lockfile is unchanged by the next invocation, which
+    # would otherwise invalidate the registry on its own.
+    self.RunBazel(['build', '--nobuild', *registry_flags, '//:all'])
+
+    module_dir = local_registry.root.joinpath('modules', 'lll', '1.0')
+    scratchFile(module_dir.joinpath('MODULE.bazel'), ['whatever!'])
+
+    exit_code, _, stderr = self.RunBazel(
+        ['build', '--nobuild', *registry_flags, '//:all'], allow_failure=True
+    )
+    self.AssertExitCode(exit_code, 48, stderr)
+    self.assertIn(
+        'error parsing MODULE.bazel file for lll@1.0', '\n'.join(stderr)
+    )
+
+    scratchFile(
+        module_dir.joinpath('MODULE.bazel'),
+        ['module(name = "lll", version = "1.0")'],
+    )
+    self.RunBazel(['build', '--nobuild', *registry_flags, '//:all'])
+
+  def testChangeSourceJsonInWatchedLocalRegistryIsPickedUpWithoutShutdown(
+      self,
+  ):
+    local_registry = BazelRegistry(
+        os.path.join(self.registries_work_dir, 'local')
+    )
+    local_registry.setModuleBasePath('projects')
+    local_registry.createLocalPathModule('mmm', '1.0', 'mmm_v1')
+    scratchFile(
+        local_registry.projects.joinpath('mmm_v1', 'BUILD'),
+        ['filegroup(name = "v1")'],
+    )
+    scratchFile(
+        local_registry.projects.joinpath('mmm_v2', 'MODULE.bazel'),
+        ['module(name = "mmm", version = "1.0")'],
+    )
+    scratchFile(
+        local_registry.projects.joinpath('mmm_v2', 'BUILD'),
+        ['filegroup(name = "v2")'],
+    )
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "mmm", version = "1.0")']
+    )
+    self.ScratchFile('BUILD')
+    registry_url = local_registry.getLocalURL()
+    registry_flags = [
+        '--registry=' + registry_url,
+        '--watch_registry=' + registry_url,
+    ]
+    self.RunBazel(['build', *registry_flags, '@mmm//:v1'])
+    # Run again so that the lockfile is unchanged by the next invocation, which
+    # would otherwise invalidate the registry on its own.
+    self.RunBazel(['build', *registry_flags, '@mmm//:v1'])
+
+    source_json = local_registry.root.joinpath(
+        'modules', 'mmm', '1.0', 'source.json'
+    )
+    with source_json.open('w') as f:
+      json.dump({'type': 'local_path', 'path': 'mmm_v2'}, f)
+
+    self.RunBazel(['build', *registry_flags, '@mmm//:v2'])
+
+  def testYankVersionInWatchedLocalRegistryIsPickedUpWithoutShutdown(self):
+    local_registry = BazelRegistry(
+        os.path.join(self.registries_work_dir, 'local')
+    )
+    local_registry.createShModule('ooo', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "ooo", version = "1.0")']
+    )
+    self.ScratchFile('BUILD', ['filegroup(name = "hello")'])
+    registry_url = local_registry.getLocalURL()
+    registry_flags = [
+        '--registry=' + registry_url,
+        '--watch_registry=' + registry_url,
+    ]
+    self.RunBazel(['build', '--nobuild', *registry_flags, '//:all'])
+    # Run again so that the lockfile is unchanged by the next invocation, which
+    # would otherwise invalidate the registry on its own.
+    self.RunBazel(['build', '--nobuild', *registry_flags, '//:all'])
+
+    local_registry.addMetadata('ooo', yanked_versions={'1.0': 'dodgy'})
+
+    exit_code, _, stderr = self.RunBazel(
+        ['build', '--nobuild', *registry_flags, '//:all'], allow_failure=True
+    )
+    self.AssertNotExitCode(exit_code, 0, stderr)
+    self.assertIn(
+        'Yanked version detected in your resolved dependency graph: ooo@1.0',
+        '\n'.join(stderr),
+    )
+
+  def testChangeModuleBasePathInWatchedLocalRegistryIsPickedUpWithoutShutdown(
+      self,
+  ):
+    local_registry = BazelRegistry(
+        os.path.join(self.registries_work_dir, 'local')
+    )
+    local_registry.setModuleBasePath('projects_v1')
+    local_registry.createLocalPathModule('ppp', '1.0', 'ppp')
+    for version in ['v1', 'v2']:
+      project_dir = local_registry.root.joinpath('projects_' + version, 'ppp')
+      scratchFile(
+          project_dir.joinpath('MODULE.bazel'),
+          ['module(name = "ppp", version = "1.0")'],
+      )
+      scratchFile(
+          project_dir.joinpath('BUILD'), ['filegroup(name = "%s")' % version]
+      )
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "ppp", version = "1.0")']
+    )
+    self.ScratchFile('BUILD')
+    registry_url = local_registry.getLocalURL()
+    registry_flags = [
+        '--registry=' + registry_url,
+        '--watch_registry=' + registry_url,
+    ]
+    self.RunBazel(['build', *registry_flags, '@ppp//:v1'])
+    # Run again so that the lockfile is unchanged by the next invocation, which
+    # would otherwise invalidate the registry on its own.
+    self.RunBazel(['build', *registry_flags, '@ppp//:v1'])
+
+    local_registry.setModuleBasePath('projects_v2')
+
+    self.RunBazel(['build', *registry_flags, '@ppp//:v2'])
+
+  def testChangeModuleFileInWatchedWorkspaceRegistryIsPickedUpWithoutShutdown(
+      self,
+  ):
+    local_registry = BazelRegistry(os.path.join(self._test_cwd, 'registry'))
+    local_registry.createShModule('qqq', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "qqq", version = "1.0")']
+    )
+    self.ScratchFile('BUILD', ['filegroup(name = "hello")'])
+    # On Windows, %workspace% is C:/..., so file:///%workspace% is
+    # file:///C:/...
+    registry_flags = [
+        '--registry=file:///%workspace%/registry',
+        '--watch_registry=file:///%workspace%/registry',
+    ]
+    self.RunBazel(['build', '--nobuild', *registry_flags, '//:all'])
+    # Run again so that the lockfile is unchanged by the next invocation, which
+    # would otherwise invalidate the registry on its own.
+    self.RunBazel(['build', '--nobuild', *registry_flags, '//:all'])
+
+    module_dir = local_registry.root.joinpath('modules', 'qqq', '1.0')
+    scratchFile(module_dir.joinpath('MODULE.bazel'), ['whatever!'])
+
+    exit_code, _, stderr = self.RunBazel(
+        ['build', '--nobuild', *registry_flags, '//:all'], allow_failure=True
+    )
+    self.AssertExitCode(exit_code, 48, stderr)
+    self.assertIn(
+        'error parsing MODULE.bazel file for qqq@1.0', '\n'.join(stderr)
+    )
+
+  def testInvalidWatchedRegistryUrlFailsWithoutCrashingServer(self):
+    self.ScratchFile('MODULE.bazel')
+    self.ScratchFile('BUILD', ['filegroup(name = "hello")'])
+    _, stdout, _ = self.RunBazel(['info', 'server_pid'])
+    server_pid = stdout[0]
+
+    for url in [
+        'file:relative/registry',
+        'file://',
+        'https://bcr.bazel.build',
+    ]:
+      exit_code, _, stderr = self.RunBazel(
+          [
+              'build',
+              '--nobuild',
+              '--registry=' + url,
+              '--watch_registry=' + url,
+              '//:all',
+          ],
+          allow_failure=True,
+      )
+      self.AssertExitCode(exit_code, 2, stderr)
+      self.assertIn('Invalid --watch_registry=' + url, '\n'.join(stderr))
+
+    exit_code, _, stderr = self.RunBazel(
+        [
+            'build',
+            '--nobuild',
+            '--registry=https://bcr.bazel.build',
+            '--watch_registry=file:///path/to/registry',
+            '//:all',
+        ],
+        allow_failure=True,
+    )
+    self.AssertExitCode(exit_code, 2, stderr)
+    self.assertIn(
+        'Invalid --watch_registry=file:///path/to/registry: it must also be'
+        ' passed with --registry',
+        '\n'.join(stderr),
+    )
+
+    _, stdout, _ = self.RunBazel(['info', 'server_pid'])
+    self.assertEqual(stdout[0], server_pid)
+
+  def testWatchRegistryChecksRegistriesSetByInvocationPolicy(self):
+    local_registry = BazelRegistry(
+        os.path.join(self.registries_work_dir, 'local')
+    )
+    local_registry.createShModule('rrr', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "rrr", version = "1.0")']
+    )
+    self.ScratchFile('BUILD', ['filegroup(name = "hello")'])
+    registry_url = local_registry.getLocalURL()
+    policy = (
+        'flag_policies { flag_name: "registry" set_value { %s'
+        ' behavior: FINAL_VALUE_IGNORE_OVERRIDES } }'
+        % ' '.join(
+            'flag_value: "%s"' % url
+            for url in [registry_url, 'https://bcr.bazel.build']
+        )
+    )
+    # The policy replaces the --registry below, so the watched registry is
+    # only known to Bazel through the policy.
+    command = [
+        '--invocation_policy=' + policy,
+        'build',
+        '--nobuild',
+        '--registry=https://bcr.bazel.build',
+        '--watch_registry=' + registry_url,
+        '//:all',
+    ]
+    self.RunBazel(command)
+    # Run again so that the lockfile is unchanged by the next invocation, which
+    # would otherwise invalidate the registry on its own.
+    self.RunBazel(command)
+
+    module_dir = local_registry.root.joinpath('modules', 'rrr', '1.0')
+    scratchFile(module_dir.joinpath('MODULE.bazel'), ['whatever!'])
+
+    exit_code, _, stderr = self.RunBazel(command, allow_failure=True)
+    self.AssertExitCode(exit_code, 48, stderr)
+    self.assertIn(
+        'error parsing MODULE.bazel file for rrr@1.0', '\n'.join(stderr)
+    )
+
+  def testChangeModuleFileInUnwatchedLocalRegistryIsIgnoredUntilShutdown(self):
+    local_registry = BazelRegistry(
+        os.path.join(self.registries_work_dir, 'local')
+    )
+    local_registry.createShModule('nnn', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "nnn", version = "1.0")']
+    )
+    self.ScratchFile('BUILD', ['filegroup(name = "hello")'])
+    registry_flag = '--registry=' + local_registry.getLocalURL()
+    self.RunBazel(['build', '--nobuild', registry_flag, '//:all'])
+    # Run again so that the lockfile is unchanged by the next invocation, which
+    # would otherwise invalidate the registry on its own.
+    self.RunBazel(['build', '--nobuild', registry_flag, '//:all'])
+
+    module_dir = local_registry.root.joinpath('modules', 'nnn', '1.0')
+    scratchFile(module_dir.joinpath('MODULE.bazel'), ['whatever!'])
+
+    self.RunBazel(['build', '--nobuild', registry_flag, '//:all'])
+
+    self.RunBazel(['shutdown'])
+    exit_code, _, stderr = self.RunBazel(
+        ['build', '--nobuild', registry_flag, '//:all'], allow_failure=True
+    )
+    self.AssertExitCode(exit_code, 48, stderr)
+    self.assertIn(
+        'error parsing MODULE.bazel file for nnn@1.0', '\n'.join(stderr)
     )
 
   def testChangeModuleInRegistryWithLockfile(self):
@@ -645,7 +1011,7 @@ class BazelLockfileTest(test_base.TestBase):
 
     with open(self.Path('MODULE.bazel.lock'), 'r') as f:
       lockfile = json.loads(f.read().strip())
-      ext_keys = list(lockfile['moduleExtensions'].keys())
+      ext_keys = list(lockfile['moduleExtensions'])
       self.assertIn('//:extension.bzl%extA', ext_keys)
       self.assertIn('//:extension.bzl%extB', ext_keys)
 
@@ -789,18 +1155,18 @@ class BazelLockfileTest(test_base.TestBase):
     self.RunBazel(['build', '@hello//:all'])
     with open(self.Path('MODULE.bazel.lock'), 'r') as f:
       lockfile = json.loads(f.read().strip())
-      ext_keys = list(lockfile['moduleExtensions'].keys())
+      ext_keys = list(lockfile['moduleExtensions'])
       self.assertIn('//:extension.bzl%ext', ext_keys)
-      facts_keys = list(lockfile['facts'].keys())
+      facts_keys = list(lockfile['facts'])
       self.assertIn('//:extension.bzl%ext', facts_keys)
 
     self.ScratchFile('MODULE.bazel', [])
     self.RunBazel(['build', '//:all'])
     with open(self.Path('MODULE.bazel.lock'), 'r') as f:
       lockfile = json.loads(f.read().strip())
-      ext_keys = list(lockfile['moduleExtensions'].keys())
+      ext_keys = list(lockfile['moduleExtensions'])
       self.assertNotIn('//:extension.bzl%ext', ext_keys)
-      facts_keys = list(lockfile['facts'].keys())
+      facts_keys = list(lockfile['facts'])
       self.assertNotIn('//:extension.bzl%ext', facts_keys)
 
   def testNoAbsoluteRootModuleFilePath(self):
@@ -996,6 +1362,238 @@ class BazelLockfileTest(test_base.TestBase):
     stderr = ''.join(stderr)
     self.assertIn('I am running the extension', stderr)
     self.assertIn('I have changed now!', stderr)
+
+  def testModuleExtensionWatchesMultiplePaths(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            (
+                'local ='
+                ' use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl",'
+                ' "local_repository")'
+            ),
+            'local(name = "other", path = "other")',
+            'ext = use_extension("extension.bzl", "ext")',
+            'use_repo(ext, "watched")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile('present.txt', ['initial'])
+    self.ScratchFile('other/MODULE.bazel', ['module(name = "other")'])
+    self.ScratchFile('other/BUILD.bazel')
+    self.ScratchFile('other/watched.txt', ['initial'])
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def _repo_impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\'target\')")',
+            '_repo = repository_rule(implementation=_repo_impl)',
+            'def _ext_impl(ctx):',
+            '    root = ctx.path(Label("//:BUILD.bazel")).dirname',
+            '    present = root.get_child("present.txt")',
+            '    ctx.watch()',
+            '    missing = str(root.get_child("missing.txt"))',
+            '    ctx.watch(present, missing, Label("@other//:watched.txt"))',
+            '    print("batch watch executed")',
+            '    _repo(name="watched")',
+            'ext = module_extension(implementation=_ext_impl)',
+        ],
+    )
+    query = ['query', '@watched//:target']
+    _, _, stderr = self.RunBazel(query)
+    self.assertIn('batch watch executed', ''.join(stderr))
+
+    self.ScratchFile('unrelated.txt')
+    _, _, stderr = self.RunBazel(query)
+    self.assertNotIn('batch watch executed', ''.join(stderr))
+
+    for path in ('present.txt', 'missing.txt', 'other/watched.txt'):
+      self.ScratchFile(path, ['updated'])
+      _, _, stderr = self.RunBazel(query)
+      self.assertIn('batch watch executed', ''.join(stderr))
+
+  def testModuleExtensionWithCopiedFile(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'lockfile_ext = use_extension("extension.bzl", "lockfile_ext")',
+            'use_repo(lockfile_ext, "hello")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\'lala\')")',
+            '',
+            'repo_rule = repository_rule(implementation=impl)',
+            '',
+            'def _module_ext_impl(ctx):',
+            '    print("I am running the extension")',
+            '    ctx.copy(Label("//:hello.txt"), "copy/hello.txt")',
+            '    print(ctx.read("copy/hello.txt"))',
+            '    repo_rule(name="hello")',
+            '',
+            'lockfile_ext = module_extension(',
+            '    implementation=_module_ext_impl',
+            ')',
+        ],
+    )
+
+    self.ScratchFile('hello.txt', ['I will not stay the same.'])
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertIn('I am running the extension', stderr)
+    self.assertIn('I will not stay the same.', stderr)
+
+    # Shutdown bazel to empty cache and run with no changes
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertNotIn('I am running the extension', stderr)
+    self.assertNotIn('I will not stay the same.', stderr)
+
+    # Update file and rerun
+    self.ScratchFile('hello.txt', ['I have changed now!'])
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertIn('I am running the extension', stderr)
+    self.assertIn('I have changed now!', stderr)
+
+  def testModuleExtensionWithCopiedDirectory(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'lockfile_ext = use_extension("extension.bzl", "lockfile_ext")',
+            'use_repo(lockfile_ext, "hello")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\'lala\')")',
+            '',
+            'repo_rule = repository_rule(implementation=impl)',
+            '',
+            'def _module_ext_impl(ctx):',
+            '    print("I am running the extension")',
+            (
+                '    src ='
+                ' ctx.path(Label("//:BUILD.bazel")).dirname.get_child("dir")'
+            ),
+            '    ctx.copy(src, "copy")',
+            '    print(ctx.read("copy/sub/hello.txt"))',
+            '    repo_rule(name="hello")',
+            '',
+            'lockfile_ext = module_extension(',
+            '    implementation=_module_ext_impl',
+            ')',
+        ],
+    )
+
+    self.ScratchFile('dir/sub/hello.txt', ['I will not stay the same.'])
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertIn('I am running the extension', stderr)
+    self.assertIn('I will not stay the same.', stderr)
+
+    # Shutdown bazel to empty cache and run with no changes
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertNotIn('I am running the extension', stderr)
+    self.assertNotIn('I will not stay the same.', stderr)
+
+    # Update a file in the directory and rerun
+    self.ScratchFile('dir/sub/hello.txt', ['I have changed now!'])
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertIn('I am running the extension', stderr)
+    self.assertIn('I have changed now!', stderr)
+
+    # Add a file to the directory and rerun after a shutdown
+    self.RunBazel(['shutdown'])
+    self.ScratchFile('dir/sub/new.txt')
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertIn('I am running the extension', stderr)
+
+  def testModuleExtensionModifyingWatchedFile(self):
+    # Regression test for https://github.com/bazelbuild/bazel/issues/29114: an
+    # extension that reads a file, modifies it and then reads it again must not
+    # crash Bazel. The recorded digest of the file is the one observed before
+    # the modification, so the extension is re-evaluated exactly once more.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("extension.bzl", "ext")',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    if self.IsWindows():
+      write_cmd = '["cmd.exe", "/c", "echo modified> " + path]'
+    else:
+      write_cmd = '["/bin/sh", "-c", "echo modified > " + path]'
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\'repo\')")',
+            'repo_rule = repository_rule(implementation=impl)',
+            '',
+            'def _ext_impl(ctx):',
+            '    print("before: " + ctx.read(Label("//:data.txt")).strip())',
+            '    path = str(ctx.path(Label("//:data.txt")))',
+            '    result = ctx.execute(%s)' % write_cmd,
+            '    if result.return_code != 0:',
+            '        fail(result.stderr)',
+            '    print("after: " + ctx.read(Label("//:data.txt")).strip())',
+            '    repo_rule(name="repo")',
+            'ext = module_extension(implementation=_ext_impl)',
+        ],
+    )
+
+    self.ScratchFile('data.txt', ['original'])
+    _, _, stderr = self.RunBazel(['build', '@repo'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('before: original', stderr)
+    self.assertIn('after: modified', stderr)
+
+    # The recorded digest no longer matches the file on disk, so the lockfile
+    # is out of date and --lockfile_mode=error rejects it instead of
+    # re-evaluating the extension.
+    exit_code, _, stderr = self.RunBazel(
+        ['build', '--lockfile_mode=error', '@repo'], allow_failure=True
+    )
+    self.AssertExitCode(exit_code, 48, stderr)
+    stderr = '\n'.join(stderr)
+    self.assertIn(
+        'ERROR: MODULE.bazel.lock is no longer up-to-date because an input to'
+        " the extension '@@//:extension.bzl%ext' changed: file info or contents"
+        ' of @@//data.txt changed. Please run `bazel mod deps'
+        ' --lockfile_mode=update` to update your lockfile.',
+        stderr,
+    )
+    self.assertNotIn('before:', stderr)
+
+    # The file was modified by the extension itself, which invalidates the
+    # recorded digest and thus results in a re-evaluation. This time, the
+    # extension doesn't change the file's contents.
+    _, _, stderr = self.RunBazel(['build', '@repo'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('before: modified', stderr)
+    self.assertIn('after: modified', stderr)
+
+    # The re-evaluation left the file unchanged, so the extension is now stable
+    # and the lockfile is up to date.
+    _, _, stderr = self.RunBazel(['build', '--lockfile_mode=error', '@repo'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('before:', stderr)
+    self.assertNotIn('after:', stderr)
 
   def testOldVersion(self):
     self.ScratchFile('MODULE.bazel')
@@ -1428,7 +2026,7 @@ class BazelLockfileTest(test_base.TestBase):
       self.assertIn(win_key, extension_map)
       self.assertEqual(len(extension_map), 2)
       added_key = ''
-      for key in extension_map.keys():
+      for key in extension_map:
         if key != win_key:
           added_key = key
 
@@ -2074,6 +2672,179 @@ class BazelLockfileTest(test_base.TestBase):
     self.assertNotIn('ran the extension!', stderr)
     self.assertIn('STR=@@bar+//:lib_foo', stderr)
 
+  def testExtensionRepoMappingChange_tagDefault(self):
+    # Same as above, except that the label is the default of the tag attribute.
+    self.main_registry.createShModule('foo', '1.0')
+    self.main_registry.createShModule('bar', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0",repo_name="repo_name")',
+            'bazel_dep(name="bar",version="1.0")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'ext.tag()',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD.bazel',
+        [
+            'load("@repo//:defs.bzl", "STR")',
+            'print("STR="+STR)',
+            'filegroup(name="lol")',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD")',
+            '  rctx.file("defs.bzl", "STR = " + repr(str(rctx.attr.value)))',
+            'repo = repository_rule(_repo_impl,attrs={"value":attr.label()})',
+            'def _ext_impl(mctx):',
+            '  print("ran the extension!")',
+            '  repo(name = "repo", value = mctx.modules[0].tags.tag[0].label)',
+            'tag = tag_class(',
+            '  attrs = {',
+            '    "label": attr.label(default = "@repo_name//:lib_foo"),',
+            '  },',
+            ')',
+            'ext = module_extension(_ext_impl, tag_classes={"tag": tag})',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    self.assertIn('STR=@@foo+//:lib_foo', '\n'.join(stderr))
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    self.assertNotIn('ran the extension!', '\n'.join(stderr))
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    # Now, for something spicy: let repo_name point to bar and change nothing
+    # else. The extension should rerun despite the lockfile being present, and
+    # no usages or .bzl files having changed.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0")',
+            'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'ext.tag()',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('ran the extension!', stderr)
+    self.assertIn('STR=@@bar+//:lib_foo', stderr)
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    # More spicy! change the repo_name of foo, but nothing else.
+    # The extension should NOT rerun, since it never used the @other_name repo
+    # mapping.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0",repo_name="other_name")',
+            'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'ext.tag()',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('ran the extension!', stderr)
+    self.assertIn('STR=@@bar+//:lib_foo', stderr)
+
+  def testExtensionRepoMappingChange_repoRuleStringAttr(self):
+    # Same as above, except that the label is passed to the repo rule as a
+    # string. Labels of other repos generated by the extension don't use the
+    # repo mapping of the .bzl file.
+    self.main_registry.createShModule('foo', '1.0')
+    self.main_registry.createShModule('bar', '1.0')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0",repo_name="repo_name")',
+            'bazel_dep(name="bar",version="1.0")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD.bazel',
+        [
+            'load("@repo//:defs.bzl", "STR")',
+            'print("STR="+STR)',
+            'filegroup(name="lol")',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD")',
+            '  rctx.file("defs.bzl", "STR = " + repr(str(rctx.attr.value)))',
+            'repo = repository_rule(_repo_impl,attrs={"value":attr.label()})',
+            'def _ext_impl(mctx):',
+            '  print("ran the extension!")',
+            '  repo(name = "repo", value = "@repo_name//:lib_foo")',
+            '  repo(name = "other", value = "@other//:lib_foo")',
+            'ext = module_extension(_ext_impl)',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    self.assertIn('STR=@@foo+//:lib_foo', '\n'.join(stderr))
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    self.assertNotIn('ran the extension!', '\n'.join(stderr))
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    # Now, for something spicy: let repo_name point to bar and change nothing
+    # else. The extension should rerun despite the lockfile being present, and
+    # no usages or .bzl files having changed.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0")',
+            'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('ran the extension!', stderr)
+    self.assertIn('STR=@@bar+//:lib_foo', stderr)
+
+    # Shutdown bazel to make sure we rely on the lockfile and not skyframe
+    self.RunBazel(['shutdown'])
+    # More spicy! change the repo_name of foo, but nothing else.
+    # The extension should NOT rerun, since it never used the @other_name repo
+    # mapping.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name="foo",version="1.0",repo_name="other_name")',
+            'bazel_dep(name="bar",version="1.0",repo_name="repo_name")',
+            'ext = use_extension(":ext.bzl", "ext")',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', ':lol'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('ran the extension!', stderr)
+    self.assertIn('STR=@@bar+//:lib_foo', stderr)
+
   def testExtensionRepoMappingChange_loadsAndRepoRelativeLabels(self):
     # Regression test for #20721; same test as above, except that the call to
     # Label() in ext.bzl is now moved to @{foo,bar}//:defs.bzl and doesn't
@@ -2297,6 +3068,7 @@ class BazelLockfileTest(test_base.TestBase):
             'repo_rule = repository_rule(implementation=impl)',
             '',
             'def _ext_impl(ctx):',
+            '    print("evaluating reproducible extension")',
             '    repo_rule(name="repo")',
             '    return ctx.extension_metadata(',
             '        root_module_direct_deps=[],',
@@ -2307,13 +3079,38 @@ class BazelLockfileTest(test_base.TestBase):
         ],
     )
 
-    self.RunBazel(['build', '@repo//:all'])
+    # Populate the workspace lockfile without evaluating the extension.
+    self.RunBazel(['build', '//:all'])
     with open(self.Path('MODULE.bazel.lock'), 'r') as f:
-      lockfile = json.loads(f.read().strip())
+      lockfile_contents = f.read()
+      lockfile = json.loads(lockfile_contents)
       self.assertNotIn('//:extension.bzl%ext', lockfile['moduleExtensions'])
 
-    # Assert ext does NOT fail in error mode
-    self.RunBazel(['build', '@repo//:all', '--lockfile_mode=error'])
+    # Error mode may populate the hidden cache without changing the workspace
+    # lockfile. The cached result must survive a warm build and a server
+    # restart.
+    args = [
+        'build',
+        '@repo//:all',
+        '--lockfile_mode=error',
+        '--experimental_check_output_files=false',
+    ]
+    _, _, stderr = self.RunBazel(args)
+    self.assertIn('evaluating reproducible extension', ''.join(stderr))
+
+    # A warm build must read the new cache rather than rewrite the same data.
+    # Set a distinguishable timestamp even on file systems with coarse mtimes.
+    os.utime(self.hidden_lockfile, (100, 200))
+    before = self.hidden_lockfile.stat().st_mtime_ns
+    _, _, stderr = self.RunBazel(args)
+    self.assertNotIn('evaluating reproducible extension', ''.join(stderr))
+    self.assertEqual(self.hidden_lockfile.stat().st_mtime_ns, before)
+
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(args)
+    self.assertNotIn('evaluating reproducible extension', ''.join(stderr))
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      self.assertEqual(lockfile_contents, f.read())
 
     # Update extension to not be reproducible
     self.ScratchFile(
@@ -2622,6 +3419,62 @@ class BazelLockfileTest(test_base.TestBase):
     stderr = ''.join(stderr)
     self.assertIn('I am running the extension: 4.5.6', stderr)
 
+  def testModuleExtensionRerunsOnDevDependencyChange(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            (
+                'lockfile_ext = use_extension("//:extension.bzl",'
+                ' "lockfile_ext", dev_dependency = True)'
+            ),
+            'use_repo(lockfile_ext, "hello")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\'lala\')")',
+            '',
+            'repo_rule = repository_rule(implementation=impl)',
+            '',
+            'def _module_ext_impl(ctx):',
+            (
+                '    print("I am running the extension: " +'
+                ' str(ctx.root_module_has_non_dev_dependency))'
+            ),
+            '    repo_rule(name="hello")',
+            '',
+            'lockfile_ext = module_extension(',
+            '    implementation=_module_ext_impl',
+            ')',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertIn('I am running the extension: False', stderr)
+
+    # Shutdown bazel to empty cache and run with no changes
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertNotIn('I am running the extension:', stderr)
+
+    # Turn the usage into a non-dev dependency and rerun
+    self.RunBazel(['shutdown'])
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'lockfile_ext = use_extension("//:extension.bzl", "lockfile_ext")',
+            'use_repo(lockfile_ext, "hello")',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    stderr = ''.join(stderr)
+    self.assertIn('I am running the extension: True', stderr)
+
   def testModuleExtensionRerunsOnGetenvChanges(self):
     self.ScratchFile(
         'MODULE.bazel',
@@ -2846,6 +3699,61 @@ class BazelLockfileTest(test_base.TestBase):
     _, _, stderr = self.RunBazel(['build', '@hello//:all'])
     self.assertNotIn('Hello from the other side!', ''.join(stderr))
     self.assertIn('Unicode test: äöüÄÖÜß🌱', ''.join(stderr))
+
+  def testUnicodeFacts(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'lockfile_ext = use_extension("extension.bzl", "lockfile_ext")',
+            'use_repo(lockfile_ext, "hello")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\\"lala\\")")',
+            'repo_rule = repository_rule(implementation = impl)',
+            'def _mod_ext_impl(ctx):',
+            '    if "äöü€🌱" in ctx.facts:',
+            '        print("Fact: " + ctx.facts["äöü€🌱"])',
+            '    else:',
+            '        print("Fetching facts")',
+            '    repo_rule(name = "hello")',
+            '    return ctx.extension_metadata(',
+            '        reproducible = True,',
+            '        facts = {"äöü€🌱": "ÄÖÜ€🌱"},',
+            '    )',
+            'lockfile_ext = module_extension(implementation = _mod_ext_impl)',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    self.assertIn('Fetching facts', ''.join(stderr))
+    with open(self.Path('MODULE.bazel.lock'), 'r', encoding='utf-8') as f:
+      lockfile = f.read()
+    self.assertIn('"äöü€🌱": "ÄÖÜ€🌱"', lockfile)
+
+    # Clean out the hidden lockfile to ensure that the extension is evaluated
+    # again with the facts from the lockfile.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(
+        ['build', '@hello//:all', '--lockfile_mode=error']
+    )
+    self.assertIn('Fact: ÄÖÜ€🌱', ''.join(stderr))
+
+    # Facts written with JSON escapes, e.g. by a merge tool, are read
+    # correctly.
+    with open(self.Path('MODULE.bazel.lock'), 'w', encoding='utf-8') as f:
+      f.write(
+          lockfile.replace(
+              '"ÄÖÜ€🌱"', '"\\u00c4\\u00d6\\u00dc\\u20ac\\ud83c\\udf31"'
+          )
+      )
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@hello//:all'])
+    self.assertIn('Fact: ÄÖÜ€🌱', ''.join(stderr))
 
   def testFactsInReproducibleExtension(self):
     self.ScratchFile(
@@ -3410,6 +4318,294 @@ class BazelLockfileTest(test_base.TestBase):
     self.AssertExitCode(exit_code, 0, stderr, stdout)
     # Should not have "has changed its facts" error
     self.assertNotIn('has changed its facts', stderr)
+
+  def _setUpExtensionWithFacts(self, reproducible):
+    """Sets up a workspace with an extension producing two facts entries."""
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'lockfile_ext = use_extension("extension.bzl", "lockfile_ext")',
+            'use_repo(lockfile_ext, "hello")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel', ['filegroup(name = "unrelated")'])
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\\"lala\\")")',
+            'repo_rule = repository_rule(',
+            '    implementation = impl,',
+            '    attrs = {"hash": attr.string()},',
+            ')',
+            'def _mod_ext_impl(ctx):',
+            '    print("lockfile_ext is being evaluated")',
+            '    metadata = {',
+            '        "1.25.0": {"hash": "olleh"},',
+            '        "1.26.1": {"hash": "hello"},',
+            '    }',
+            '    repo_rule(',
+            '        name = "hello",',
+            '        hash = metadata["1.26.1"]["hash"],',
+            '    )',
+            '    return ctx.extension_metadata(',
+            '        reproducible = %s,' % repr(reproducible),
+            '        facts = metadata,',
+            '    )',
+            'lockfile_ext = module_extension(implementation = _mod_ext_impl)',
+        ],
+    )
+
+    # Initial build to generate the lockfile with facts.
+    self.RunBazel(['build', '@hello//:all', '--lockfile_mode=update'])
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    extension_id = '//:extension.bzl%lockfile_ext'
+    self.assertEqual(
+        lockfile['facts'][extension_id],
+        {'1.25.0': {'hash': 'olleh'}, '1.26.1': {'hash': 'hello'}},
+    )
+    return extension_id
+
+  def _dropFactsFromLockfile(self, extension_id, fact_key=None):
+    """Deletes facts from the workspace lockfile, entirely or a single key."""
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    if fact_key is None:
+      del lockfile['facts'][extension_id]
+    else:
+      del lockfile['facts'][extension_id][fact_key]
+    with open(self.Path('MODULE.bazel.lock'), 'w') as f:
+      json.dump(lockfile, f, indent=2)
+
+  def _addFactToLockfile(self, extension_id, fact_key, fact_value):
+    """Adds a facts entry to the workspace lockfile."""
+    # Simulates the workspace lockfile changing underneath a warm output base,
+    # e.g. due to a branch switch or pull that brings in facts produced by an
+    # evaluation of the extension on a different machine.
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    lockfile['facts'][extension_id][fact_key] = fact_value
+    with open(self.Path('MODULE.bazel.lock'), 'w') as f:
+      json.dump(lockfile, f, indent=2)
+
+  def testDeletedFactsRegeneratedByUpdateMode(self):
+    """Facts deleted from the workspace lockfile are restored by UPDATE mode.
+
+    Regression test for https://github.com/bazelbuild/bazel/issues/29161. For a
+    non-reproducible extension, the deleted facts are restored from the hidden
+    lockfile's copy without rerunning the extension: its cached result is
+    locked in the workspace lockfile, so a cold machine would not rerun it
+    either.
+    """
+    extension_id = self._setUpExtensionWithFacts(reproducible=False)
+    self._dropFactsFromLockfile(extension_id)
+
+    _, _, stderr = self.RunBazel(
+        ['build', '@hello//:all', '--lockfile_mode=update']
+    )
+    self.assertNotIn('lockfile_ext is being evaluated', '\n'.join(stderr))
+
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    self.assertEqual(
+        lockfile['facts'][extension_id],
+        {'1.25.0': {'hash': 'olleh'}, '1.26.1': {'hash': 'hello'}},
+    )
+
+  def testPartiallyDeletedFactsRegeneratedByUpdateMode(self):
+    """Individual facts entries deleted from the lockfile are regenerated.
+
+    Regression test for https://github.com/bazelbuild/bazel/issues/29161: the
+    original report deleted a single entry (e.g. "1.25.0") from an extension's
+    facts while keeping the others, so the extension's facts key itself is
+    still present in the lockfile.
+    """
+    extension_id = self._setUpExtensionWithFacts(reproducible=True)
+    self._dropFactsFromLockfile(extension_id, fact_key='1.25.0')
+
+    self.RunBazel(['build', '@hello//:all', '--lockfile_mode=update'])
+
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    self.assertEqual(
+        lockfile['facts'][extension_id],
+        {'1.25.0': {'hash': 'olleh'}, '1.26.1': {'hash': 'hello'}},
+    )
+
+  def testDeletedFactsRegeneratedByUpdateModeAfterUnrelatedBuild(self):
+    """Facts are regenerated even if an unrelated build runs after the edit.
+
+    The unrelated build must not overwrite the hidden lockfile's record of the
+    facts produced by the extension's most recent evaluation with the manually
+    edited workspace facts, as that record is what allows a later build to
+    detect that the extension has to be rerun.
+    """
+    extension_id = self._setUpExtensionWithFacts(reproducible=True)
+    self._dropFactsFromLockfile(extension_id, fact_key='1.25.0')
+
+    # This build does not evaluate the extension.
+    self.RunBazel(['build', '//:unrelated', '--lockfile_mode=update'])
+
+    self.RunBazel(['build', '@hello//:all', '--lockfile_mode=update'])
+
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    self.assertEqual(
+        lockfile['facts'][extension_id],
+        {'1.25.0': {'hash': 'olleh'}, '1.26.1': {'hash': 'hello'}},
+    )
+
+  def testExternallyUpdatedFactsKeptByUpdateModeForNonReproducibleExtension(
+      self,
+  ):
+    """UPDATE mode keeps updated facts of a non-reproducible extension.
+
+    The hidden lockfile records the facts produced by the most recent local
+    evaluation of the extension. If the workspace lockfile's facts for a
+    non-reproducible extension change without any of its inputs changing (e.g.
+    a branch switch or pull brings in a re-pin performed on another machine),
+    the cached result must be reused with the new facts as is: a cold machine
+    would not rerun the extension either and a rerun could require network
+    access or credentials that are only available to the person updating the
+    pins.
+    """
+    extension_id = self._setUpExtensionWithFacts(reproducible=False)
+    self._addFactToLockfile(extension_id, '1.27.0', {'hash': 'hola'})
+
+    _, _, stderr = self.RunBazel(
+        ['build', '@hello//:all', '--lockfile_mode=update']
+    )
+    self.assertNotIn('lockfile_ext is being evaluated', '\n'.join(stderr))
+
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    self.assertEqual(
+        lockfile['facts'][extension_id],
+        {
+            '1.25.0': {'hash': 'olleh'},
+            '1.26.1': {'hash': 'hello'},
+            '1.27.0': {'hash': 'hola'},
+        },
+    )
+
+  def testExternallyUpdatedFactsRegenerateReproducibleExtension(self):
+    """UPDATE mode reruns a reproducible extension on changed facts.
+
+    A reproducible extension's facts can only legitimately change together
+    with its inputs, so facts that differ from the record of its most recent
+    evaluation despite unchanged inputs indicate an edited workspace lockfile
+    and the extension is rerun to regenerate them. This is safe: a reproducible
+    extension's result is only ever cached in the machine-local hidden
+    lockfile, so a cold machine would rerun it anyway.
+    """
+    extension_id = self._setUpExtensionWithFacts(reproducible=True)
+    self._addFactToLockfile(extension_id, '1.27.0', {'hash': 'hola'})
+
+    _, _, stderr = self.RunBazel(
+        ['build', '@hello//:all', '--lockfile_mode=update']
+    )
+    self.assertIn('lockfile_ext is being evaluated', '\n'.join(stderr))
+
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = json.loads(f.read().strip())
+    self.assertEqual(
+        lockfile['facts'][extension_id],
+        {'1.25.0': {'hash': 'olleh'}, '1.26.1': {'hash': 'hello'}},
+    )
+
+  def testDeletedFactsDetectedByErrorModeForReproducibleExtension(self):
+    """ERROR mode reruns a reproducible extension on edited facts and fails.
+
+    Regression test for https://github.com/bazelbuild/bazel/issues/29161
+    """
+    extension_id = self._setUpExtensionWithFacts(reproducible=True)
+    self._dropFactsFromLockfile(extension_id, fact_key='1.25.0')
+
+    exit_code, stdout, stderr = self.RunBazel(
+        ['build', '@hello//:all', '--lockfile_mode=error'], allow_failure=True
+    )
+    stderr = ''.join(stderr)
+    self.AssertExitCode(exit_code, 48, stderr, stdout)
+    self.assertIn('has changed its facts', stderr)
+
+  def testDeletedFactsIgnoredByErrorModeForNonReproducibleExtension(self):
+    """ERROR mode does not fail on edited facts of a non-reproducible extension.
+
+    A non-reproducible extension must not be rerun in ERROR mode and failing
+    based on the hidden lockfile's purely machine-local record could produce
+    false positives after a rollback of the extension together with the
+    workspace lockfile (https://github.com/bazelbuild/bazel/issues/28717).
+    """
+    extension_id = self._setUpExtensionWithFacts(reproducible=False)
+    self._dropFactsFromLockfile(extension_id)
+
+    self.RunBazel(['build', '@hello//:all', '--lockfile_mode=error'])
+
+  def testNarrowBuildAfterHiddenLockfileUpdateKeepsUnrelatedPackages(self):
+    """Regression test for https://github.com/bazelbuild/bazel/issues/33075."""
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext_a = use_extension("//:extension.bzl", "ext_a")',
+            'use_repo(ext_a, "a")',
+            'ext_b = use_extension("//:extension.bzl", "ext_b")',
+            'use_repo(ext_b, "b")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD.bazel")',
+            '  rctx.file("defs.bzl", "VALUE = 1")',
+            '_repo = repository_rule(implementation = _repo_impl)',
+            'def _ext_a_impl(mctx):',
+            '  _repo(name = "a")',
+            '  mctx.read(mctx.path(Label("//:input_a.txt")))',
+            '  return mctx.extension_metadata(reproducible = True)',
+            'def _ext_b_impl(mctx):',
+            '  _repo(name = "b")',
+            '  return mctx.extension_metadata(reproducible = True)',
+            'ext_a = module_extension(implementation = _ext_a_impl)',
+            'ext_b = module_extension(implementation = _ext_b_impl)',
+        ],
+    )
+    self.ScratchFile('input_a.txt', ['1'])
+    self.ScratchFile(
+        'pa/BUILD.bazel',
+        ['load("@a//:defs.bzl", "VALUE")', 'filegroup(name = "t")'],
+    )
+    for i in range(3):
+      self.ScratchFile(
+          'p%d/BUILD.bazel' % i,
+          ['load("@b//:defs.bzl", "VALUE")', 'filegroup(name = "t")'],
+      )
+    all_targets = ['//pa:t', '//p0:t', '//p1:t', '//p2:t']
+    self.RunBazel(['build', '--nobuild'] + all_targets)
+
+    def assert_reloaded_packages(input_a, flags, expected):
+      # Rerunning ext_a rewrites the hidden lockfile, so the next command sees
+      # every node that depends on the lockfile as dirty.
+      self.ScratchFile('input_a.txt', [input_a])
+      self.RunBazel(['build', '--nobuild'] + flags + all_targets)
+      # The narrow build only verifies the dirty nodes of p0, which change
+      # prune.
+      self.RunBazel(['build', '--nobuild'] + flags + ['//p0:t'])
+      _, _, stderr = self.RunBazel(['build', '--nobuild'] + flags + all_targets)
+      stderr = '\n'.join(stderr)
+      match = re.search(r'Analyzed \d+ targets \((\d+) packages loaded', stderr)
+      self.assertIsNotNone(match, stderr)
+      self.assertEqual(match.group(1), expected, stderr)
+
+    # Without the flag, the dirty-node GC deletes the nodes of p1 and p2 even
+    # though they would change prune.
+    assert_reloaded_packages(
+        '2', ['--noexperimental_keep_change_prunable_nodes_during_gc'], '3'
+    )
+    # Only pa is reloaded since the narrow build didn't rerun ext_a.
+    assert_reloaded_packages('3', [], '1')
 
 
 if __name__ == '__main__':

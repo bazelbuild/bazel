@@ -17,17 +17,18 @@ import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.skyframe.serialization.FutureHelpers.waitForDeserializationFuture;
-import static com.google.devtools.build.lib.unsafe.UnsafeProvider.unsafe;
 
 import com.github.luben.zstd.RecyclingBufferPool;
-import com.github.luben.zstd.ZstdInputStream;
+import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableClassToInstanceMap;
+import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.AbstractFuture;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeFutures;
 import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec.DeferredValue;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore.MissingFingerprintValueException;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs.DebugContext;
@@ -35,8 +36,6 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissR
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult.QueryDepCallback;
-
-import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import java.io.ByteArrayInputStream;
@@ -54,7 +53,10 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
       ImmutableClassToInstanceMap<Object> dependencies,
       FingerprintValueService fingerprintValueService) {
     return new SharedValueDeserializationContext(
-        codecRegistry, dependencies, fingerprintValueService, /* skyframeLookupCollector= */ null);
+        codecRegistry,
+        dependencies,
+        fingerprintValueService,
+        /* skyframeLookupCollector= */ null);
   }
 
   private final FingerprintValueService fingerprintValueService;
@@ -103,7 +105,12 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
       ImmutableClassToInstanceMap<Object> dependencies,
       FingerprintValueService fingerprintValueService,
       @Nullable SkyframeLookupCollector skyframeLookupCollector) {
-    this(codecRegistry, dependencies, fingerprintValueService, skyframeLookupCollector, null);
+    this(
+        codecRegistry,
+        dependencies,
+        fingerprintValueService,
+        skyframeLookupCollector,
+        null);
   }
 
   private SharedValueDeserializationContext(
@@ -181,7 +188,11 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
     var lookupCollector = new SkyframeLookupCollector();
     var context =
         new SharedValueDeserializationContext(
-            codecRegistry, dependencies, fingerprintValueService, lookupCollector, debugContext);
+            codecRegistry,
+            dependencies,
+            fingerprintValueService,
+            lookupCollector,
+            debugContext);
     Object result;
     try {
       result = context.processTagAndDeserialize(codedIn);
@@ -200,31 +211,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
         lookupCollector,
         lookups -> new SkyframeLookupContinuation(lookups, futureResult),
         directExecutor());
-  }
-
-  // TODO: b/386384684 - remove Unsafe usage
-  @Override
-  @SuppressWarnings("SunApi") // TODO: b/331765692 - delete this
-  public void deserialize(CodedInputStream codedIn, Object parent, long offset)
-      throws IOException, SerializationException {
-    Object result = processTagAndDeserialize(codedIn);
-    if (result == null) {
-      return;
-    }
-
-    if (!(result instanceof ListenableFuture)) {
-      unsafe().putObject(parent, offset, result);
-      return;
-    }
-
-    addReadStatusFuture(
-        Futures.transform(
-            (ListenableFuture<?>) result,
-            value -> {
-              unsafe().putObject(parent, offset, value);
-              return null;
-            },
-            directExecutor()));
   }
 
   @Override
@@ -254,34 +240,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
             directExecutor()));
   }
 
-  // TODO: b/386384684 - remove Unsafe usage
-  @Override
-  @SuppressWarnings("SunApi") // TODO: b/331765692 - delete this
-  public void deserialize(CodedInputStream codedIn, Object parent, long offset, Runnable done)
-      throws IOException, SerializationException {
-    Object result = processTagAndDeserialize(codedIn);
-    if (result == null) {
-      done.run();
-      return;
-    }
-
-    if (!(result instanceof ListenableFuture)) {
-      unsafe().putObject(parent, offset, result);
-      done.run();
-      return;
-    }
-
-    addReadStatusFuture(
-        Futures.transform(
-            (ListenableFuture<?>) result,
-            value -> {
-              unsafe().putObject(parent, offset, value);
-              done.run();
-              return null;
-            },
-            directExecutor()));
-  }
-
   @Override
   public void deserializeArrayElement(CodedInputStream codedIn, Object[] arr, int index)
       throws IOException, SerializationException {
@@ -300,9 +258,35 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
   }
 
   @Override
+  public void deserializeArrayElement(
+      CodedInputStream codedIn, Object[] arr, int index, Runnable done)
+      throws IOException, SerializationException {
+    Object result = processTagAndDeserialize(codedIn);
+    if (result == null) {
+      done.run();
+      return;
+    }
+
+    if (result instanceof ListenableFuture<?> futureResult) {
+      addReadStatusFuture(
+          Futures.transform(
+              futureResult,
+              value -> {
+                arr[index] = value;
+                done.run();
+                return null;
+              },
+              directExecutor()));
+      return;
+    }
+
+    arr[index] = result;
+    done.run();
+  }
+
+  @Override
   public <T> void getSharedValue(
       CodedInputStream codedIn,
-      @Nullable Object distinguisher,
       DeferredObjectCodec<?> codec,
       T parent,
       FieldSetter<? super T> setter)
@@ -314,8 +298,7 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
     }
 
     SettableFuture<Object> getOperation = SettableFuture.create();
-    Object previous =
-        fingerprintValueService.getOrClaimGetOperation(fingerprint, distinguisher, getOperation);
+    Object previous = fingerprintValueService.getOrClaimGetOperation(fingerprint, getOperation);
     if (previous != null) {
       // This object was previously requested. Discards `getOperation`.
       if (previous instanceof ListenableFuture<?> previousValue) {
@@ -360,12 +343,11 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
       skyframeLookupCollector.notifyFetchStarting();
     }
     try {
-      Futures.addCallback(
-          fingerprintValueService.get(fingerprint),
-          new SharedBytesProcessor<>(fingerprint, codec, parent, setter, getOperation),
-          // Switches to another executor to avoid performing serialization work on an an RPC
-          // executor thread.
-          fingerprintValueService.getExecutor());
+      fingerprintValueService
+          .getExecutor()
+          .addCallback(
+              fingerprintValueService.get(fingerprint),
+              new SharedBytesProcessor<>(fingerprint, codec, parent, setter, getOperation));
     } catch (IOException
         // Avoids causing SettableFuture consumers to hang if when there are unexpected exceptions.
         | RuntimeException
@@ -405,46 +387,120 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
         onFailure(MissingSharedValueBytesException.INSTANCE);
         return;
       }
-      SharedValueDeserializationContext innerContext = getFreshContext(childFingerprint);
+      if (bytes.length == 0) {
+        onFailure(new SerializationException("Empty shared value payload"));
+        return;
+      }
+      if (ChunkedValueSerialization.isChunked(bytes)) {
+        ImmutableList<PackedFingerprint> chunkFps;
+        try {
+          chunkFps = ChunkedValueSerialization.parseChunkFingerprints(bytes);
+        } catch (IOException e) {
+          onFailure(e);
+          return;
+        }
+        List<ListenableFuture<byte[]>> chunkFutures = new ArrayList<>(chunkFps.size());
+        for (PackedFingerprint fp : chunkFps) {
+          try {
+            chunkFutures.add(fingerprintValueService.get(fp));
+          } catch (IOException e) {
+            onFailure(e);
+            return;
+          }
+        }
+        fingerprintValueService
+            .getExecutor()
+            .addCallback(
+                Futures.allAsList(chunkFutures),
+                new FutureCallback<List<byte[]>>() {
+                  @Override
+                  public void onSuccess(List<byte[]> chunks) {
+                    SharedBytesProcessor.this.onSuccess(chunks);
+                  }
+
+                  @Override
+                  public void onFailure(Throwable t) {
+                    SharedBytesProcessor.this.onFailure(t);
+                  }
+                });
+        return;
+      }
+
+      if (bytes[0] == ChunkedValueSerialization.UNCOMPRESSED) {
+        deserializeAndComplete(CodedInputStream.newInstance(bytes, 1, bytes.length - 1));
+        return;
+      }
+
+      decompressAndComplete(new ByteArrayInputStream(bytes, 1, bytes.length - 1));
+    }
+
+    private void onSuccess(List<byte[]> chunks) {
+      for (byte[] chunk : chunks) {
+        if (chunk == null) {
+          onFailure(MissingSharedValueBytesException.INSTANCE);
+          return;
+        }
+      }
+      decompressAndComplete(ChunkedValueSerialization.toSequenceInputStream(chunks));
+    }
+
+    private void decompressAndComplete(InputStream compressedStream) {
+      try (InputStream inputStream =
+          new ZstdInputStreamNoFinalizer(compressedStream, RecyclingBufferPool.INSTANCE)) {
+        deserializeAndComplete(CodedInputStream.newInstance(inputStream));
+      } catch (IOException | RuntimeException | Error e) {
+        // Error is caught here so getOperation and skyframeLookupCollector fail rather than
+        // leaving waiting threads blocked; callers unwrap and rethrow Error.
+        onFailure(e);
+      }
+    }
+
+    private void deserializeAndComplete(CodedInputStream codedIn) {
+      SharedValueDeserializationContext innerContext;
       DeferredValue<?> deferred;
       try {
-        try (InputStream inputStream = maybeDecompressBytes(bytes)) {
-          deferred =
-              codec.deserializeDeferred(innerContext, CodedInputStream.newInstance(inputStream));
-        }
+        innerContext = getFreshContext(childFingerprint);
+        deferred = codec.deserializeDeferred(innerContext, codedIn);
       } catch (SerializationException | IOException | RuntimeException | Error e) {
+        // Error is caught here so getOperation and skyframeLookupCollector fail rather than
+        // leaving waiting threads blocked; callers unwrap and rethrow Error.
         onFailure(e);
         return;
       }
+
       if (skyframeLookupCollector != null) {
-        // The codec above is responsible for calling `getSkyValue` so any SkyKey directly requested
-        // by this deserialization will be requested by this point and the notification can be sent.
+        // The codec above is responsible for calling `getSkyValue` so any SkyKey directly
+        // requested by this deserialization will be requested by this point and the notification
+        // can be sent.
         //
         // The inner reads could also call `getSkyValue` but have independent reference counting.
         skyframeLookupCollector.notifyFetchDone();
       }
-      List<ListenableFuture<?>> innerReadStatusFutures = innerContext.readStatusFutures;
-      if (innerReadStatusFutures == null || innerReadStatusFutures.isEmpty()) {
-        Object result;
-        try {
-          result = deferred.call();
+
+      try {
+        List<ListenableFuture<?>> innerReadStatusFutures = innerContext.readStatusFutures;
+        if (innerReadStatusFutures == null || innerReadStatusFutures.isEmpty()) {
+          Object result = deferred.call();
           setter.set(parent, result);
-        } catch (SerializationException e) {
-          getOperation.setException(e);
+          getOperation.set(result);
           return;
         }
-        getOperation.set(result);
-        return;
+        // Dispatching completion onto `fingerprintValueService.getExecutor()` prevents deep
+        // synchronous `CombinedFuture` chains on `directExecutor()` from throwing
+        // `StackOverflowError` inside `AbstractFuture.executeListener` and leaving ancestor
+        // futures permanently unresolved.
+        getOperation.setFuture(
+            SafeFutures.call(
+                Futures.whenAllSucceed(innerReadStatusFutures),
+                () -> {
+                  Object result = deferred.call();
+                  setter.set(parent, result);
+                  return result;
+                },
+                fingerprintValueService.getExecutor()));
+      } catch (SerializationException | RuntimeException | Error e) {
+        getOperation.setException(e);
       }
-      getOperation.setFuture(
-          Futures.whenAllSucceed(innerReadStatusFutures)
-              .call(
-                  () -> {
-                    Object result = deferred.call();
-                    setter.set(parent, result);
-                    return result;
-                  },
-                  directExecutor()));
     }
 
     @Override
@@ -456,21 +512,16 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
     }
   }
 
-  private static InputStream maybeDecompressBytes(byte[] bytes) throws IOException {
-    ByteArrayInputStream byteArrayInputStream =
-        new ByteArrayInputStream(bytes, 1, bytes.length - 1);
-    if (bytes[0] == (byte) 0) {
-      return byteArrayInputStream;
-    }
-    return new ZstdInputStream(byteArrayInputStream, RecyclingBufferPool.INSTANCE);
-  }
-
   @Override
   public SharedValueDeserializationContext getFreshContext() {
     // This overload is only used for nested set deserialization outside of remote analysis caching
     // so it's fine to nop out the debug context
     return new SharedValueDeserializationContext(
-        getRegistry(), getDependencies(), fingerprintValueService, skyframeLookupCollector, null);
+        getRegistry(),
+        getDependencies(),
+        fingerprintValueService,
+        skyframeLookupCollector,
+        null);
   }
 
   public SharedValueDeserializationContext getFreshContext(PackedFingerprint childFingerprint) {
@@ -580,9 +631,6 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
     private final T parent;
     private final FieldSetter<? super T> setter;
 
-    /** Set true if the Skyframe dependency has an exception. */
-    private boolean isFailed = false;
-
     @VisibleForTesting
     SkyframeLookup(SkyKey key, T parent, FieldSetter<? super T> setter) {
       this.key = key;
@@ -610,19 +658,8 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
       return true;
     }
 
-    boolean isFailed() {
-      return isFailed;
-    }
-
     void abandon(LookupAbandonedException exception) {
       setException(exception);
-    }
-
-    @Override
-    @CanIgnoreReturnValue
-    protected boolean setException(Throwable t) {
-      this.isFailed = true;
-      return super.setException(t);
     }
   }
 

@@ -53,7 +53,12 @@ using bazel::tools::test_wrapper::testing::TestOnly_ToZipEntryPaths;
 
 class TestWrapperWindowsTest : public ::testing::Test {
  public:
+  void SetUp() override {
+    SetEnvironmentVariableW(L"BAZEL_TEST_STATUS", nullptr);
+  }
+
   void TearDown() override {
+    SetEnvironmentVariableW(L"BAZEL_TEST_STATUS", nullptr);
     blaze_util::DeleteAllUnder(blaze_util::GetTestTmpDirW());
   }
 };
@@ -418,6 +423,7 @@ TEST_F(TestWrapperWindowsTest, TestCreateUndeclaredOutputsAnnotations) {
   EXPECT_TRUE(CreateDirectoryW((root + L"\\foo").c_str(), nullptr));
   EXPECT_TRUE(CreateDirectoryW((root + L"\\bar.part").c_str(), nullptr));
   EXPECT_TRUE(blaze_util::CreateDummyFile(root + L"\\a.part", "Hello a"));
+  EXPECT_TRUE(blaze_util::CreateDummyFile(root + L"\\a.pb", "Proto a"));
   EXPECT_TRUE(blaze_util::CreateDummyFile(root + L"\\b.txt", "Hello b"));
   EXPECT_TRUE(blaze_util::CreateDummyFile(root + L"\\c.part", "Hello c"));
   EXPECT_TRUE(blaze_util::CreateDummyFile(root + L"\\foo\\d.part", "Hello d"));
@@ -475,6 +481,56 @@ TEST_F(TestWrapperWindowsTest, TestTee) {
   write1 = INVALID_HANDLE_VALUE;  // closes handle so the Tee thread can exit
 }
 
+TEST_F(TestWrapperWindowsTest, TestTeeStreamsRemainingDataOnDestruction) {
+  HANDLE read1_h, write1_h;
+  EXPECT_TRUE(CreatePipe(&read1_h, &write1_h, nullptr, 0));
+  bazel::windows::AutoHandle read1(read1_h), write1(write1_h);
+  HANDLE read2_h, write2_h;
+  EXPECT_TRUE(CreatePipe(&read2_h, &write2_h, nullptr, 0));
+  bazel::windows::AutoHandle read2(read2_h), write2(write2_h);
+  HANDLE read3_h, write3_h;
+  EXPECT_TRUE(CreatePipe(&read3_h, &write3_h, nullptr, 0));
+  bazel::windows::AutoHandle read3(read3_h), write3(write3_h);
+
+  std::unique_ptr<bazel::tools::test_wrapper::Tee> tee;
+  EXPECT_TRUE(TestOnly_CreateTee(&read1, &write2, &write3, &tee));
+
+  DWORD written, read;
+  char content[100];
+
+  EXPECT_TRUE(WriteFile(write1, "hello", 5, &written, nullptr));
+  EXPECT_EQ(written, 5);
+  write1 = INVALID_HANDLE_VALUE;
+  tee.reset();
+
+  EXPECT_TRUE(ReadFile(read2, content, 100, &read, nullptr));
+  EXPECT_EQ(std::string(content, read), "hello");
+  EXPECT_TRUE(ReadFile(read3, content, 100, &read, nullptr));
+  EXPECT_EQ(std::string(content, read), "hello");
+}
+
+TEST_F(TestWrapperWindowsTest, TestTeeStopsReadingOnDestructionAfterTimeout) {
+  HANDLE read1_h, write1_h;
+  EXPECT_TRUE(CreatePipe(&read1_h, &write1_h, nullptr, 0));
+  bazel::windows::AutoHandle read1(read1_h), write1(write1_h);
+  HANDLE read2_h, write2_h;
+  EXPECT_TRUE(CreatePipe(&read2_h, &write2_h, nullptr, 0));
+  bazel::windows::AutoHandle read2(read2_h), write2(write2_h);
+  HANDLE read3_h, write3_h;
+  EXPECT_TRUE(CreatePipe(&read3_h, &write3_h, nullptr, 0));
+  bazel::windows::AutoHandle read3(read3_h), write3(write3_h);
+
+  std::unique_ptr<bazel::tools::test_wrapper::Tee> tee;
+  EXPECT_TRUE(TestOnly_CreateTee(&read1, &write2, &write3, &tee));
+
+  // write1 stays open, so the Tee thread blocks in ReadFile until canceled.
+  ULONGLONG start = GetTickCount64();
+  tee.reset();
+  ULONGLONG elapsed_msec = GetTickCount64() - start;
+  EXPECT_GE(elapsed_msec, 4500u);
+  EXPECT_LT(elapsed_msec, 8000u);
+}
+
 TEST_F(TestWrapperWindowsTest, TestXmlWriterTestcaseHasClassname) {
   std::wstring tmpdir;
   GET_TEST_TMPDIR(&tmpdir);
@@ -498,6 +554,112 @@ TEST_F(TestWrapperWindowsTest, TestXmlWriterTestcaseHasClassname) {
   const auto testcase = xml.find("<testcase ");
   ASSERT_NE(testcase, std::string::npos);
   EXPECT_LT(xml.find(" classname=\"\"", testcase), xml.find('>', testcase));
+}
+
+void RunXmlWriterAndRead(const wchar_t* duration_str,
+                         const wchar_t* exit_code_str,
+                         const wchar_t* status_env, std::string* xml_out) {
+  std::wstring tmpdir;
+  GET_TEST_TMPDIR(&tmpdir);
+  std::wstring test_log = tmpdir + L"\\test.log";
+  std::wstring test_xml = tmpdir + L"\\test.xml";
+  ASSERT_TRUE(blaze_util::CreateDummyFile(test_log, ""));
+  if (status_env != nullptr) {
+    ASSERT_NE(SetEnvironmentVariableW(L"BAZEL_TEST_STATUS", status_env), 0);
+  } else {
+    SetEnvironmentVariableW(L"BAZEL_TEST_STATUS", nullptr);
+  }
+
+  wchar_t program[] = L"xml_writer";
+  std::wstring duration(duration_str);
+  std::wstring exit_code(exit_code_str);
+  wchar_t* argv[] = {program, &test_log[0], &test_xml[0], &duration[0],
+                     &exit_code[0]};
+  ASSERT_EQ(bazel::tools::test_wrapper::XmlWriterMain(5, argv), 0);
+
+  HANDLE h = FopenRead(test_xml);
+  ASSERT_NE(h, INVALID_HANDLE_VALUE);
+  char content[4096];
+  DWORD read;
+  ASSERT_TRUE(ReadFile(h, content, sizeof(content), &read, nullptr));
+  CloseHandle(h);
+  *xml_out = std::string(content, read);
+}
+
+TEST_F(TestWrapperWindowsTest, TestXmlWriterFallbackDefaultPassed) {
+  std::string xml;
+  ASSERT_NO_FATAL_FAILURE(RunXmlWriterAndRead(L"1", L"0", nullptr, &xml));
+  const auto properties = xml.find("<properties>");
+  const auto testcase = xml.find("<testcase ");
+  ASSERT_NE(properties, std::string::npos);
+  ASSERT_NE(testcase, std::string::npos);
+  EXPECT_LT(properties, testcase);
+  EXPECT_NE(xml.find("errors=\"0\""), std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.xml.generator\""
+                     " value=\"fallback\"/>"),
+            std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.test.status\" value=\"PASSED\"/>"),
+            std::string::npos);
+  EXPECT_EQ(xml.find("<error "), std::string::npos);
+}
+
+TEST_F(TestWrapperWindowsTest, TestXmlWriterFallbackDefaultFailed) {
+  std::string xml;
+  ASSERT_NO_FATAL_FAILURE(RunXmlWriterAndRead(L"1", L"1", nullptr, &xml));
+  EXPECT_NE(xml.find("errors=\"1\""), std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.xml.generator\""
+                     " value=\"fallback\"/>"),
+            std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.test.status\" value=\"FAILED\"/>"),
+            std::string::npos);
+  EXPECT_NE(xml.find("<error message=\"exited with error code 1\"></error>"),
+            std::string::npos);
+}
+
+TEST_F(TestWrapperWindowsTest, TestXmlWriterFallbackTimeoutMetadata) {
+  std::string xml;
+  ASSERT_NO_FATAL_FAILURE(RunXmlWriterAndRead(L"60", L"142", L"TIMEOUT", &xml));
+  EXPECT_NE(xml.find("errors=\"1\""), std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.xml.generator\""
+                     " value=\"fallback\"/>"),
+            std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.test.status\""
+                     " value=\"TIMEOUT\"/>"),
+            std::string::npos);
+  EXPECT_NE(xml.find("<error message=\"exited with error code 142\""
+                     " type=\"timeout\"></error>"),
+            std::string::npos);
+}
+
+TEST_F(TestWrapperWindowsTest, TestXmlWriterFallbackTimeoutZeroExitCode) {
+  std::string xml;
+  ASSERT_NO_FATAL_FAILURE(RunXmlWriterAndRead(L"60", L"0", L"TIMEOUT", &xml));
+  EXPECT_NE(xml.find("errors=\"1\""), std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.test.status\""
+                     " value=\"TIMEOUT\"/>"),
+            std::string::npos);
+  EXPECT_NE(xml.find("<error message=\"timed out\" type=\"timeout\"></error>"),
+            std::string::npos);
+}
+
+TEST_F(TestWrapperWindowsTest, TestXmlWriterFallbackFailedZeroExitCode) {
+  std::string xml;
+  ASSERT_NO_FATAL_FAILURE(RunXmlWriterAndRead(L"1", L"0", L"FAILED", &xml));
+  EXPECT_NE(xml.find("errors=\"1\""), std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.test.status\" value=\"FAILED\"/>"),
+            std::string::npos);
+  EXPECT_NE(xml.find("<error message=\"test failed (FAILED)\"></error>"),
+            std::string::npos);
+}
+
+TEST_F(TestWrapperWindowsTest, TestXmlWriterInvalidStatusFallsBackToExitCode) {
+  std::string xml;
+  ASSERT_NO_FATAL_FAILURE(
+      RunXmlWriterAndRead(L"1", L"2", L"bad\"status", &xml));
+  EXPECT_NE(xml.find("errors=\"1\""), std::string::npos);
+  EXPECT_NE(xml.find("<property name=\"bazel.test.status\" value=\"FAILED\"/>"),
+            std::string::npos);
+  EXPECT_EQ(xml.find("bad\"status"), std::string::npos);
 }
 
 void AssertCdataEncodeBuffer(const wchar_t* wline, const char* input,
@@ -763,6 +925,42 @@ TEST_F(TestWrapperWindowsTest, TestIFStreamLessDataThanTriplePageSize) {
   ASSERT_EQ(s->Peek(100, buf), 2);
   ASSERT_EQ(buf[0], 'n');
   ASSERT_EQ(buf[1], 'o');
+}
+
+class AutoUnsetEnv {
+ public:
+  explicit AutoUnsetEnv(const wchar_t* name) : name_(name) {}
+  ~AutoUnsetEnv() { ::SetEnvironmentVariableW(name_, nullptr); }
+
+ private:
+  const wchar_t* name_;
+};
+
+TEST_F(TestWrapperWindowsTest, TestGetEnv) {
+  // Test non-empty variable
+  std::wstring result;
+  ASSERT_TRUE(TestOnly_GetEnv(L"TEST_TMPDIR", &result));
+  ASSERT_FALSE(result.empty());
+
+  // Test unset / non-existent variable
+  ASSERT_TRUE(
+      TestOnly_GetEnv(L"THIS_VARIABLE_SHOULD_NOT_EXIST_12345", &result));
+  ASSERT_TRUE(result.empty());
+
+  // Test empty variable
+  {
+    AutoUnsetEnv auto_unset(L"BAZEL_TEST_EMPTY_ENV");
+    ASSERT_TRUE(::SetEnvironmentVariableW(L"BAZEL_TEST_EMPTY_ENV", L""));
+
+    // Case 1: Normal retrieval of empty variable
+    ASSERT_TRUE(TestOnly_GetEnv(L"BAZEL_TEST_EMPTY_ENV", &result));
+    ASSERT_TRUE(result.empty());
+
+    // Case 2: Retrieval when thread error code is pre-set to non-zero
+    ::SetLastError(ERROR_ACCESS_DENIED);
+    ASSERT_TRUE(TestOnly_GetEnv(L"BAZEL_TEST_EMPTY_ENV", &result));
+    ASSERT_TRUE(result.empty());
+  }
 }
 
 }  // namespace

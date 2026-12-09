@@ -21,6 +21,9 @@ import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -64,5 +67,52 @@ public class ShutdownHooksTest {
     underTest.runHooks();
 
     assertThat(toDelete.exists()).isTrue();
+  }
+
+  @Test
+  public void testRunsOutputBaseCleanupAfterDeletingRegisteredPaths() throws IOException {
+    Path toDelete = fileSystem.getPath("/some-path-to-delete");
+    toDelete.createDirectoryAndParents();
+
+    List<Boolean> existedDuringCleanup = new ArrayList<>();
+    ShutdownHooks underTest = ShutdownHooks.createUnregistered();
+    underTest.deleteOutputBaseAtExit(() -> {
+      try {
+        existedDuringCleanup.add(toDelete.exists());
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    });
+    underTest.deleteAtExit(toDelete);
+    underTest.runHooks();
+
+    assertThat(existedDuringCleanup).containsExactly(false);
+  }
+
+  @Test
+  public void testSkipOutputBaseCleanupIfDisabled() {
+    List<String> ran = new ArrayList<>();
+    ShutdownHooks underTest = ShutdownHooks.createUnregistered();
+    underTest.deleteOutputBaseAtExit(() -> ran.add("cleanup"));
+    underTest.disable();
+    underTest.runHooks();
+
+    assertThat(ran).isEmpty();
+  }
+
+  @Test
+  public void testSkipOutputBaseCleanupIfCanceled() throws IOException {
+    Path toDelete = fileSystem.getPath("/some-path-to-delete");
+    toDelete.createDirectoryAndParents();
+
+    List<String> ran = new ArrayList<>();
+    ShutdownHooks underTest = ShutdownHooks.createUnregistered();
+    underTest.deleteAtExit(toDelete);
+    underTest.deleteOutputBaseAtExit(() -> ran.add("cleanup"));
+    underTest.cancelOutputBaseDeletion();
+    underTest.runHooks();
+
+    assertThat(toDelete.exists()).isFalse();
+    assertThat(ran).isEmpty();
   }
 }

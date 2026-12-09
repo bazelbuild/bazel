@@ -25,7 +25,6 @@ import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.io.InconsistentFilesystemException;
 import com.google.devtools.build.lib.io.ProcessPackageDirectoryException;
-import com.google.devtools.build.lib.pkgcache.ParsingFailedEvent;
 import com.google.devtools.build.lib.skyframe.PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyException;
 import com.google.devtools.build.lib.skyframe.PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeyValue;
 import com.google.devtools.build.lib.skyframe.PrepareDepsOfPatternValue.PrepareDepsOfPatternSkyKeysAndExceptions;
@@ -60,11 +59,6 @@ public class PrepareDepsOfPatternsFunction implements SkyFunction {
     for (PrepareDepsOfPatternSkyKeyException skyKeyException :
         prepareDepsOfPatternSkyKeysAndExceptions.getExceptions()) {
       TargetParsingException e = skyKeyException.getException();
-      // We post an event here rather than in handleTargetParsingException because the
-      // TargetPatternFunction already posts an event unless the pattern cannot be parsed, in
-      // which case the caller (i.e., us) needs to post an event.
-      eventHandler.post(
-          new ParsingFailedEvent(skyKeyException.getOriginalPattern(), e.getMessage()));
       handleTargetParsingException(eventHandler, skyKeyException.getOriginalPattern(), e);
     }
 

@@ -29,8 +29,11 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "src/main/cpp/blaze_util.h"
 #include "src/main/cpp/blaze_util_platform.h"
@@ -40,7 +43,7 @@
 #include "src/main/cpp/util/file.h"
 #include "src/main/cpp/util/logging.h"
 #include "src/main/cpp/util/path.h"
-#include "src/main/cpp/util/strings.h"
+#include "absl/strings/match.h"
 
 namespace blaze {
 
@@ -192,22 +195,23 @@ std::unique_ptr<blaze_util::Path> GetProcessCWD(int pid) {
 }
 
 bool IsSharedLibrary(const string &filename) {
-  return blaze_util::ends_with(filename, ".dylib");
+  return absl::EndsWith(filename, ".dylib");
 }
 
 string GetSystemJavabase() {
   string java_home = GetPathEnv("JAVA_HOME");
   if (!java_home.empty()) {
-    string javac = blaze_util::JoinPath(java_home, "bin/javac");
-    if (access(javac.c_str(), X_OK) == 0) {
+    string java = blaze_util::JoinPath(java_home, "bin/java");
+    if (access(java.c_str(), X_OK) == 0) {
       return java_home;
     }
     BAZEL_LOG(WARNING)
-        << "Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.";
+        << "Ignoring JAVA_HOME, because it does not contain a bin/java "
+           "executable.";
   }
 
   // java_home will print a warning if no JDK could be found
-  FILE *output = popen("/usr/libexec/java_home -v 1.8+ 2> /dev/null", "r");
+  FILE *output = popen("/usr/libexec/java_home -v 25+ 2> /dev/null", "r");
   if (output == nullptr) {
     return "";
   }
@@ -250,6 +254,13 @@ bool VerifyServerProcess(int pid, const blaze_util::Path &output_base) {
   // unrelated process if the server died and the PID got reused.
   return killpg(pid, 0) == 0;
 }
+
+std::string ParseProcStatDiagnosis(absl::string_view /*statline*/,
+                                   int /*pid*/) {
+  return "";
+}
+
+std::string GetProcessTerminationDiagnosis(int /*pid*/) { return ""; }
 
 // Sets a flag on path to exclude the path from Apple's automatic backup service
 // (Time Machine)

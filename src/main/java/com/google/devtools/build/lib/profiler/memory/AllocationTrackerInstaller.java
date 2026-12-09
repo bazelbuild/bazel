@@ -18,6 +18,6 @@ import com.google.monitoring.runtime.instrumentation.AllocationRecorder;
 
 class AllocationTrackerInstaller {
   static void installAllocationTracker(AllocationTracker tracker) {
-    AllocationRecorder.addSampler(tracker);
+    AllocationRecorder.addSampler(tracker::sampleAllocation);
   }
 }

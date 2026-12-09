@@ -48,7 +48,8 @@ public final class IgnoredSubdirectories {
   // one because that allows for simpler equality checking and then matchingEntry() doesn't need to
   // allocate new objects.
   private final ImmutableList<String> patterns;
-  private final ImmutableList<String[]> splitPatterns;
+  // Marked transient because Codec omits this derived field when serializing in AUTO_CODEC layout.
+  private final transient ImmutableList<String[]> splitPatterns;
   private final ImmutableSet<PathFragment> traversalExclusions;
 
   public static ObjectCodec<IgnoredSubdirectories> ignoredSubdirectoriesCodec() {
@@ -61,6 +62,11 @@ public final class IgnoredSubdirectories {
     @Override
     public Class<? extends IgnoredSubdirectories> getEncodedClass() {
       return IgnoredSubdirectories.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override
@@ -171,8 +177,14 @@ public final class IgnoredSubdirectories {
       }
     }
 
+    ImmutableList<String> retainedPatterns = filteredPatterns.build();
+    if (filteredPrefixes.size() == prefixes.size()
+        && retainedPatterns.size() == patterns.size()
+        && filteredTraversalExclusions.size() == traversalExclusions.size()) {
+      return this;
+    }
     return new IgnoredSubdirectories(
-        filteredPrefixes, filteredPatterns.build(), filteredTraversalExclusions);
+        filteredPrefixes, retainedPatterns, filteredTraversalExclusions);
   }
 
   public ImmutableSet<PathFragment> prefixes() {
@@ -199,6 +211,31 @@ public final class IgnoredSubdirectories {
     }
 
     return true;
+  }
+
+  /** Reason why a directory is ignored. */
+  public enum IgnoredReason {
+    BAZELIGNORE,
+    REPO_BAZEL,
+  }
+
+  /** Returns the reason why a given directory is ignored or {@code null} if none. */
+  @Nullable
+  public IgnoredReason matchingEntryReason(PathFragment directory) {
+    for (PathFragment prefix : prefixes) {
+      if (directory.startsWith(prefix)) {
+        return IgnoredReason.BAZELIGNORE;
+      }
+    }
+
+    String[] segmentArray = Iterables.toArray(directory.segments(), String.class);
+    for (int i = 0; i < patterns.size(); i++) {
+      if (UnixGlob.matchesPrefix(splitPatterns.get(i), segmentArray)) {
+        return IgnoredReason.REPO_BAZEL;
+      }
+    }
+
+    return null;
   }
 
   /** Returns the entry that matches a given directory or {@code null} if none. */

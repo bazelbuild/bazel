@@ -14,12 +14,15 @@
 
 package com.google.devtools.build.lib.runtime;
 
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.mockito.Mockito.mock;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
+import com.google.common.collect.Sets;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
@@ -36,6 +39,7 @@ import com.google.devtools.build.lib.buildtool.buildevent.MainRepoMappingComputa
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventKind;
+import com.google.devtools.build.lib.events.ExtendedEventHandler.FetchProgress;
 import com.google.devtools.build.lib.pkgcache.LoadingPhaseCompleteEvent;
 import com.google.devtools.build.lib.runtime.UiOptions.UseCurses;
 import com.google.devtools.build.lib.server.TerminalSizeMonitor;
@@ -52,6 +56,7 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import net.starlark.java.syntax.Location;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.experimental.runners.Enclosed;
@@ -115,7 +120,6 @@ public class UiEventHandlerTest {
             new EventBus(),
             /* workspacePathFragment= */ null,
             skymeldMode,
-            /* newStatsSummary= */ false,
             terminalSizeMonitor);
     uiEventHandler.mainRepoMappingComputationStarted(new MainRepoMappingComputationStartingEvent());
     uiEventHandler.buildStarted(
@@ -242,6 +246,56 @@ public class UiEventHandlerTest {
       output.assertFlushed("hello there!\n");
     }
 
+    @Test
+    public void handleActionExecutionError_outputsErrorHeaderThenSubprocessStderr() {
+      Event errorEvent =
+          Event.error(
+              Location.fromFileLineColumn("pkg/foo/BUILD.bazel", 10, 5),
+              "Action failed: command failed");
+      Event.ProcessOutput processOutput =
+          new Event.ProcessOutput() {
+            @Override
+            public String getStdOutPath() {
+              return "stdout.log";
+            }
+
+            @Override
+            public long getStdOutSize() {
+              return 0;
+            }
+
+            @Override
+            public byte[] getStdOut() {
+              return new byte[0];
+            }
+
+            @Override
+            public String getStdErrPath() {
+              return "stderr.log";
+            }
+
+            @Override
+            public long getStdErrSize() {
+              return "compiler error: syntax error\n".length();
+            }
+
+            @Override
+            public byte[] getStdErr() {
+              return "compiler error: syntax error\n".getBytes(UTF_8);
+            }
+          };
+
+      uiEventHandler.handle(errorEvent.withProcessOutput(processOutput));
+
+      if (outputKind == EventKind.STDERR) {
+        output.assertFlushed(
+            "\033[31m\033[1mERROR: \033[0mpkg/foo/BUILD.bazel:10:5: Action failed: command"
+                + " failed"
+                + System.lineSeparator(),
+            "compiler error: syntax error\n");
+      }
+    }
+
     // This test only exercises progress bar code when testing stderr output, since we don't make
     // any assertions on stderr (where the progress bar is written) when testing stdout.
     @Test
@@ -303,6 +357,37 @@ public class UiEventHandlerTest {
       assertThat(output.flushed).hasSize(5);
       assertThat(output.flushed.get(3)).contains("Show me this!");
       assertThat(output.flushed.get(4)).doesNotContain(CLEAR_PROGRESS_BAR);
+    }
+
+    @Test
+    public void afterCommand_fetchNeverFinished_stopsUpdateThread() {
+      ImmutableSet<Thread> threadsBefore = liveUpdateThreads();
+      createUiEventHandler();
+      Thread updateThread =
+          Iterables.getOnlyElement(Sets.difference(liveUpdateThreads(), threadsBefore));
+
+      uiEventHandler.downloadProgress(
+          new FetchProgress() {
+            @Override
+            public String getResourceIdentifier() {
+              return "repository @@foo";
+            }
+
+            @Override
+            public String getProgress() {
+              return "starting";
+            }
+
+            @Override
+            public boolean isFinished() {
+              return false;
+            }
+          });
+      uiEventHandler.buildComplete(BUILD_COMPLETE_EVENT);
+      assertThat(updateThread.isAlive()).isTrue();
+
+      uiEventHandler.afterCommand(new AfterCommandEvent());
+      assertThat(updateThread.isAlive()).isFalse();
     }
 
     @Test
@@ -386,6 +471,12 @@ public class UiEventHandlerTest {
         }
       };
     }
+  }
+
+  private static ImmutableSet<Thread> liveUpdateThreads() {
+    return Thread.getAllStackTraces().keySet().stream()
+        .filter(thread -> thread.getName().equals("cli-update-thread"))
+        .collect(toImmutableSet());
   }
 
   private static int countOccurrences(String haystack, String needle) {

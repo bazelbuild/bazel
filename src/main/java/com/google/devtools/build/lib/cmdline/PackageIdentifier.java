@@ -96,20 +96,14 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
    * malformed repo name).
    */
   public static Optional<PackageIdentifier> discoverFromExecPath(
-      PathFragment execPath, boolean forFiles, boolean siblingRepositoryLayout) {
+      PathFragment execPath, boolean forFiles) {
     Preconditions.checkArgument(!execPath.isAbsolute(), execPath);
     PathFragment tofind =
         forFiles
             ? Preconditions.checkNotNull(
                 execPath.getParentDirectory(), "Must pass in files, not root directory")
             : execPath;
-    PathFragment prefix =
-        siblingRepositoryLayout
-            ? LabelConstants.EXPERIMENTAL_EXTERNAL_PATH_PREFIX
-            : LabelConstants.EXTERNAL_PATH_PREFIX;
-    if (tofind.startsWith(prefix)) {
-      // Using the path prefix can be either "external" or "..", depending on whether the sibling
-      // repository layout is used.
+    if (tofind.startsWith(LabelConstants.EXTERNAL_PATH_PREFIX)) {
       try {
         RepositoryName repository = RepositoryName.create(tofind.getSegment(1));
         return Optional.of(PackageIdentifier.create(repository, tofind.subFragment(2)));
@@ -119,6 +113,27 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
       }
     } else {
       return Optional.of(PackageIdentifier.createInMainRepo(tofind));
+    }
+  }
+
+  /**
+   * Returns the repository of the package identifier that {@link #discoverFromExecPath} returns for
+   * a file with the given exec path, or {@link Optional#empty()} if the path corresponds to an
+   * invalid label.
+   */
+  public static Optional<RepositoryName> discoverRepositoryFromExecPath(PathFragment execPath) {
+    Preconditions.checkArgument(!execPath.isAbsolute(), execPath);
+    if (!execPath.startsWith(LabelConstants.EXTERNAL_PATH_PREFIX)) {
+      return Optional.of(RepositoryName.MAIN);
+    }
+    if (!execPath.isMultiSegment()) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(RepositoryName.create(execPath.getSegment(1)));
+    } catch (LabelSyntaxException e) {
+      // The path corresponds to an invalid label.
+      return Optional.empty();
     }
   }
 
@@ -134,7 +149,9 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
    * Precomputed hash code. Hash/equality is based on repository and pkgName. Note that due to weak
    * interning, x.equals(y) usually implies x==y.
    */
-  private final int hashCode;
+  // Marked transient because PackageIdentifierLeafCodec omits this derived field when serializing
+  // in AUTO_CODEC layout.
+  private final transient int hashCode;
 
   private PackageIdentifier(RepositoryName repository, PathFragment pkgName) {
     this.repository = Preconditions.checkNotNull(repository);
@@ -181,20 +198,19 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
 
   /**
    * Returns the package path fragment to derived artifacts for this package. Returns pkgName if
-   * this is in the main repository or siblingRepositoryLayout is true. Otherwise, returns
-   * external/[repository name]/[pkgName].
+   * this is in the main repository. Otherwise, returns external/[repository name]/[pkgName].
    */
   // TODO(bazel-team): Rename getDerivedArtifactPath or similar.
-  public PathFragment getPackagePath(boolean siblingRepositoryLayout) {
-    return repository.isMain() || siblingRepositoryLayout
+  public PathFragment getPackagePath() {
+    return repository.isMain()
         ? pkgName
         : LabelConstants.EXTERNAL_PATH_PREFIX
             .getRelative(repository.getName())
             .getRelative(pkgName);
   }
 
-  public PathFragment getExecPath(boolean siblingRepositoryLayout) {
-    return repository.getExecPath(siblingRepositoryLayout).getRelative(pkgName);
+  public PathFragment getExecPath() {
+    return repository.getExecPath().getRelative(pkgName);
   }
 
   /**
@@ -351,6 +367,11 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
     @Override
     public Class<PackageIdentifier> getEncodedClass() {
       return PackageIdentifier.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override

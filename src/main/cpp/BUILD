@@ -1,18 +1,12 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//tools/res:win_res.bzl", "windows_resources")
 
 # Description:
 #   The Bazel launcher.
 package(
     default_visibility = ["//visibility:public"],
 )
-
-WIN_LINK_OPTS = [
-    "-DEFAULTLIB:advapi32.lib",  # GetUserNameW
-    "-DEFAULTLIB:ole32.lib",  # CoTaskMemFree
-    "-DEFAULTLIB:shell32.lib",  # SHGetKnownFolderPath
-    "-DEFAULTLIB:ws2_32.lib",  # grpc
-]
 
 cc_library(
     name = "blaze_util",
@@ -54,18 +48,45 @@ cc_library(
         ],
         "//src/conditions:openbsd": [
         ],
-        "//src/conditions:windows": WIN_LINK_OPTS,
+        # System libraries needed on Windows:
+        #   advapi32: GetUserNameW
+        #   ntdll, synchronization: Rust libstd (passed directly rather than via
+        #       -DEFAULTLIB: because rules_rs v0.2.4 omits them from msvc
+        #       stdlib_linkflags and MSVC link.exe needs explicit .lib inputs)
+        #   ole32:    CoTaskMemFree
+        #   shell32:  SHGetKnownFolderPath
+        #   ws2_32:   grpc
+        "//src/conditions:windows_msvc_like": [
+            "-DEFAULTLIB:advapi32.lib",
+            "-DEFAULTLIB:ole32.lib",
+            "-DEFAULTLIB:shell32.lib",
+            "-DEFAULTLIB:ws2_32.lib",
+            "ntdll.lib",
+            "synchronization.lib",
+        ],
+        "//src/conditions:linux": [
+            "-ldl",
+            "-lpthread",
+            "-lrt",
+        ],
         "//conditions:default": [
             "-lrt",
         ],
     }),
     deps = [
-        "//src/main/cpp/util",
         "//src/main/cpp/util:blaze_exit_code",
+        "//src/main/cpp/util:errors",
+        "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
+        "//src/main/cpp/util:md5",
+        "//src/main/cpp/util:port",
+        "//src/main/cpp/util:strings",
+        "//src/rust/util:util_ffi",
         "@abseil-cpp//absl/base:log_severity",
         "@abseil-cpp//absl/log:globals",
         "@abseil-cpp//absl/log:initialize",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/time",
     ] + select({
         "//src/conditions:windows": [
             "//src/main/native/windows:lib-file",
@@ -85,11 +106,51 @@ cc_library(
     ],
     deps = [
         ":blaze_util",
-        "//src/main/cpp/util",
+        ":startup_options",
         "//src/main/cpp/util:blaze_exit_code",
         "//src/main/cpp/util:errors",
+        "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
         "//third_party/ijar:zip",
+    ],
+)
+
+exports_files(["bazel.ico"])
+
+# The icon of bazel.exe.
+windows_resources(
+    name = "resources",
+    rc_files = ["resources.rc"],
+    resources = ["bazel.ico"],
+)
+
+cc_library(
+    name = "server_launcher",
+    srcs = [
+        "server_launcher.cc",
+    ],
+    hdrs = [
+        "server_launcher.h",
+    ],
+    copts = select({
+        "//src/conditions:windows_msvc_like": ["/wd4018"],
+        "//conditions:default": ["-Wno-sign-compare"],
+    }),
+    deps = [
+        ":blaze_util",
+        ":option_processor",
+        ":startup_options",
+        ":workspace_layout",
+        "//src/main/cpp/util:bazel_log_handler",
+        "//src/main/cpp/util:blaze_exit_code",
+        "//src/main/cpp/util:errors",
+        "//src/main/cpp/util:filesystem",
+        "//src/main/cpp/util:logging",
+        "//src/main/cpp/util:port",
+        "//src/main/cpp/util:strings",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/time",
     ],
 )
 
@@ -101,10 +162,7 @@ cc_binary(
         "main.cc",
         "server_process_info.cc",
         "server_process_info.h",
-    ] + select({
-        "//src/conditions:windows": ["resources.o"],
-        "//conditions:default": [],
-    }),
+    ],
     copts = select({
         "//src/conditions:windows_msvc_like": ["/wd4018"],
         "//conditions:default": ["-Wno-sign-compare"],
@@ -132,18 +190,26 @@ cc_binary(
         ":blaze_util",
         ":command_extension_adder",
         ":option_processor",
+        ":server_launcher",
         ":startup_interceptor",
         ":startup_options",
         ":workspace_layout",
-        "//src/main/cpp/util",
         "//src/main/cpp/util:bazel_log_handler",
+        "//src/main/cpp/util:blaze_exit_code",
         "//src/main/cpp/util:errors",
+        "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
+        "//src/main/cpp/util:port",
         "//src/main/cpp/util:strings",
         "//src/main/protobuf:command_server_cc_grpc",
         "//src/main/protobuf:command_server_cc_proto",
         "//third_party/ijar:zip",
-    ],
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/time",
+    ] + select({
+        "//src/conditions:windows": [":resources"],
+        "//conditions:default": [],
+    }),
 )
 
 cc_library(
@@ -187,14 +253,17 @@ cc_library(
     deps = [
         ":blaze_util",
         ":rc_file",
-        ":sem_ver",
         ":startup_options",
         ":workspace_layout",
-        "//src/main/cpp/util",
         "//src/main/cpp/util:blaze_exit_code",
+        "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
         "@abseil-cpp//absl/strings",
-    ],
+        "@abseil-cpp//absl/strings:str_format",
+    ] + select({
+        "//src/conditions:windows": ["//src/main/cpp/util:strings"],
+        "//conditions:default": [],
+    }),
 )
 
 genrule(
@@ -225,9 +294,14 @@ cc_library(
         ":blaze_util",
         ":jvm_module_options",
         ":workspace_layout",
-        "//src/main/cpp/util",
         "//src/main/cpp/util:blaze_exit_code",
         "//src/main/cpp/util:errors",
+        "//src/main/cpp/util:filesystem",
+        "//src/main/cpp/util:logging",
+        "//src/main/cpp/util:strings",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+        "@abseil-cpp//absl/time",
     ],
 )
 
@@ -244,6 +318,8 @@ cc_library(
         ":startup_options",
         ":workspace_layout",
         "//src/main/cpp/util:blaze_exit_code",
+        "//src/main/cpp/util:filesystem",
+        "//src/main/cpp/util:logging",
     ],
 )
 
@@ -257,7 +333,7 @@ cc_library(
     ],
     deps = [
         ":blaze_util",
-        "//src/main/cpp/util",
+        "//src/main/cpp/util:filesystem",
     ],
 )
 
@@ -273,8 +349,9 @@ cc_library(
         ":blaze_util",
         ":sem_ver",
         ":workspace_layout",
-        "//src/main/cpp/util",
+        "//src/main/cpp/util:filesystem",
         "//src/main/cpp/util:logging",
+        "//src/main/cpp/util:strings",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/functional:function_ref",

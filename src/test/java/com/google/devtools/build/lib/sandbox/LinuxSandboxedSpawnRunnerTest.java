@@ -29,7 +29,6 @@ import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
-import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.TreeDeleter;
@@ -44,6 +43,7 @@ import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.Options;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -82,7 +82,7 @@ public final class LinuxSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTes
   }
 
   @Test
-  public void exec_failingCommand_emitsSandboxDebugSuggestionInfoEvent() throws Exception {
+  public void exec_failingCommand_doesNotEmitSandboxDebugSuggestionInfoEvent() throws Exception {
     CommandEnvironment commandEnvironment = createCommandEnvironment();
     LinuxSandboxedSpawnRunner runner = setupSandboxAndCreateRunner(commandEnvironment);
     Spawn spawn = new SpawnBuilder("false").build();
@@ -94,8 +94,7 @@ public final class LinuxSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTes
     assertThat(spawnResult.exitCode()).isEqualTo(1);
     assertThat(spawnResult.getFailureMessage())
         .doesNotContain("Use --sandbox_debug to see verbose messages from the sandbox");
-    assertContainsEvent(
-        EventKind.INFO, "Use --sandbox_debug to see verbose messages from the sandbox");
+    assertDoesNotContainEvent("Use --sandbox_debug to see verbose messages from the sandbox");
   }
 
   @Test
@@ -258,6 +257,65 @@ public final class LinuxSandboxedSpawnRunnerTest extends SandboxedSpawnRunnerTes
 
     assertThat(writableDirs).contains(fs.getPath("/tmp"));
     assertThat(writableDirs).contains(fs.getPath("/dev/shm"));
+  }
+
+  @Test
+  public void exec_hermeticSandbox_blocksWriteThroughToGeneratedInput() throws Exception {
+    runtimeWrapper.addOptions(
+        "--experimental_use_hermetic_linux_sandbox",
+        "--sandbox_writable_path=" + testRoot.getPathString());
+    FileSystem fs = testRoot.getFileSystem();
+    for (String dir : ImmutableList.of("/bin", "/lib", "/lib64", "/usr")) {
+      Path hostPath = fs.getPath(dir);
+      if (hostPath.exists()) {
+        runtimeWrapper.addOptions(
+            "--sandbox_add_mount_pair=" + hostPath.resolveSymbolicLinks() + ":" + dir);
+      }
+    }
+    CommandEnvironment commandEnvironment = createCommandEnvironment();
+    LinuxSandboxedSpawnRunner runner = setupSandboxAndCreateRunner(commandEnvironment);
+
+    Path execRoot = commandEnvironment.getExecRoot();
+    Artifact srcInput =
+        ActionsTestUtil.createArtifact(
+            ArtifactRoot.asSourceRoot(Root.fromPath(execRoot)), execRoot.getRelative("src.txt"));
+    FileSystemUtils.writeContent(srcInput.getPath(), UTF_8, "source");
+
+    String outDir = commandEnvironment.getRuntime().getProductName() + "-out";
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, outDir);
+    Artifact input =
+        ActionsTestUtil.createArtifact(
+            outputRoot, execRoot.getRelative(outDir + "/k8-fastbuild/bin/victim.gen"));
+    Artifact output =
+        ActionsTestUtil.createArtifact(
+            outputRoot, execRoot.getRelative(outDir + "/k8-fastbuild/bin/out.txt"));
+    input.getPath().getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContent(input.getPath(), UTF_8, "original");
+
+    Spawn spawn =
+        new SpawnBuilder(
+                "/bin/sh",
+                "-c",
+                "[ ! -L src.txt ] && [ \"$(stat -Lc %h "
+                    + input.getExecPathString()
+                    + ")\" -eq 2 ] && echo ok > "
+                    + output.getExecPathString()
+                    + " && chmod u+w "
+                    + input.getExecPathString()
+                    + " && echo pwn > "
+                    + input.getExecPathString())
+            .withInputs(srcInput, input)
+            .withOutput(output)
+            .build();
+    SpawnExecutionContext policy = createSpawnExecutionContext(spawn);
+
+    SpawnResult spawnResult = runner.exec(spawn, policy);
+
+    assertThat(spawnResult.status()).isEqualTo(SpawnResult.Status.NON_ZERO_EXIT);
+    assertThat(FileSystemUtils.readLines(output.getPath(), UTF_8)).containsExactly("ok");
+    assertThat(FileSystemUtils.readContent(testRoot.getChild("stderr"), UTF_8))
+        .contains("Read-only file system");
+    assertThat(FileSystemUtils.readContent(input.getPath(), UTF_8)).isEqualTo("original");
   }
 
   private static LinuxSandboxedSpawnRunner setupSandboxAndCreateRunner(

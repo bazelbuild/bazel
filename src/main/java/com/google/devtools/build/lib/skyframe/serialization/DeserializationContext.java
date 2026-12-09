@@ -15,13 +15,11 @@
 package com.google.devtools.build.lib.skyframe.serialization;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static com.google.devtools.build.lib.unsafe.UnsafeProvider.unsafe;
 
 import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecRegistry.CodecDescriptor;
 import com.google.devtools.build.skyframe.SkyKey;
-
 import com.google.errorprone.annotations.ForOverride;
 import com.google.protobuf.CodedInputStream;
 import java.io.IOException;
@@ -65,21 +63,6 @@ public abstract class DeserializationContext implements AsyncDeserializationCont
     setter.set(parent, value);
   }
 
-  // TODO: b/386384684 - remove Unsafe usage
-  @Override
-  @SuppressWarnings("SunApi") // TODO: b/331765692 - delete this
-  public void deserialize(CodedInputStream codedIn, Object parent, long offset)
-      throws IOException, SerializationException {
-    unsafe().putObject(parent, offset, deserialize(codedIn));
-  }
-
-  @Override
-  public void deserialize(CodedInputStream codedIn, Object parent, long offset, Runnable done)
-      throws IOException, SerializationException {
-    deserialize(codedIn, parent, offset);
-    done.run();
-  }
-
   @Override
   public void deserializeArrayElement(CodedInputStream codedIn, Object[] arr, int index)
       throws IOException, SerializationException {
@@ -91,9 +74,16 @@ public abstract class DeserializationContext implements AsyncDeserializationCont
   }
 
   @Override
+  public void deserializeArrayElement(
+      CodedInputStream codedIn, Object[] arr, int index, Runnable done)
+      throws IOException, SerializationException {
+    deserializeArrayElement(codedIn, arr, index);
+    done.run();
+  }
+
+  @Override
   public <T> void getSharedValue(
       CodedInputStream codedIn,
-      @Nullable Object distinguisher,
       DeferredObjectCodec<?> codec,
       T parent,
       FieldSetter<? super T> setter)

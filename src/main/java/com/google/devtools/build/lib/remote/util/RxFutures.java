@@ -87,19 +87,9 @@ public class RxFutures {
 
               @Override
               public void onFailure(Throwable throwable) {
-                /*
-                 * CancellationException can be thrown in two cases:
-                 *   1. The ListenableFuture itself is cancelled.
-                 *   2. Completable is disposed by downstream.
-                 *
-                 * This check is used to prevent propagating CancellationException to downstream
-                 * when it has already disposed the Completable.
-                 */
-                if (throwable instanceof CancellationException && emitter.isDisposed()) {
-                  return;
-                }
-
-                emitter.onError(throwable);
+                // Downstream may have disposed the completable by cancelling the future or after
+                // the future failed, in which case the failure must be dropped.
+                emitter.tryOnError(throwable);
               }
             },
             executor);
@@ -157,19 +147,9 @@ public class RxFutures {
 
               @Override
               public void onFailure(Throwable throwable) {
-                /*
-                 * CancellationException can be thrown in two cases:
-                 *   1. The ListenableFuture itself is cancelled.
-                 *   2. Single is disposed by downstream.
-                 *
-                 * This check is used to prevent propagating CancellationException to downstream
-                 * when it has already disposed the Single.
-                 */
-                if (throwable instanceof CancellationException && emitter.isDisposed()) {
-                  return;
-                }
-
-                emitter.onError(throwable);
+                // Downstream may have disposed the single by cancelling the future or after
+                // the future failed, in which case the failure must be dropped.
+                emitter.tryOnError(throwable);
               }
             },
             executor);
@@ -262,5 +242,4 @@ public class RxFutures {
         });
     return future;
   }
-
 }

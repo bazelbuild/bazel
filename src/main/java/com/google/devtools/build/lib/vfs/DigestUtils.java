@@ -13,11 +13,18 @@
 // limitations under the License.
 package com.google.devtools.build.lib.vfs;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.stats.CacheStats;
+import com.github.benmanes.caffeine.cache.stats.ConcurrentStatsCounter;
+import com.github.benmanes.caffeine.cache.stats.StatsCounter;
 import com.google.common.base.Preconditions;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.UnsafeByteOperations;
 import java.io.IOException;
+import java.util.HexFormat;
 import javax.annotation.Nullable;
 
 /**
@@ -28,33 +35,70 @@ import javax.annotation.Nullable;
  * the {@link #configureCache(long)} function, but note that enabling this cache might have an
  * impact on correctness because not all changes to files can be purely detected from their
  * metadata.
+ *
+ * <p>The cache identifies a file by a {@link PathFragment}, which is either the exec path of an
+ * action input (see {@code ActionInput#getExecPath}) or the absolute path of a file that is only
+ * known by its {@link Path}. The two kinds cannot collide since one is relative and the other
+ * absolute. Every consumer that digests the file of an action input must key it by its exec path
+ * for their lookups to share an entry, and should do so even when the file is read through another
+ * path, such as on an action filesystem. The exec path is retained by the artifact for as long as
+ * the build refers to it, so such a key costs the cache nothing, whereas an absolute path has to be
+ * built and retained for the entry alone.
+ *
+ * <p>The methods taking a key verify that it identifies the path, which holds for every exec path
+ * since a path is always its root followed by its exec path.
  */
 public class DigestUtils {
   // Typical size for a digest byte array.
   public static final int ESTIMATED_SIZE = 32;
 
+  private static final HexFormat HEX_FORMAT = HexFormat.of();
+
   /**
-   * Keys used to cache the values of the digests for files where we don't have fast digests.
+   * The digest of a file together with the metadata of the file it was computed from, for files
+   * where we don't have fast digests.
    *
-   * <p>The cache keys are derived from many properties of the file metadata in an attempt to be
-   * able to detect most file changes.
+   * <p>The cache holds one such value per file. A lookup only uses the digest if the file's current
+   * metadata still matches, which is derived from many properties of the file metadata in an
+   * attempt to detect most file changes.
+   *
+   * <p>The metadata lives in the value rather than the key so that a file that changes does not
+   * leave a stale entry behind. The change time only moves forward, so a file's old metadata can
+   * never be observed again.
    */
-  private static record CacheKey(
-      PathFragment path, long nodeId, long changeTime, long lastModifiedTime, long size) {
-    /**
-     * Constructs a new cache key.
-     *
-     * @param path path to the file
-     * @param status file status data from which to obtain the cache key properties
-     * @throws IOException if reading the file status data fails
-     */
-    private CacheKey(Path path, FileStatus status) throws IOException {
-      this(
-          path.asFragment(),
-          status.getNodeId(),
-          status.getLastChangeTime(),
-          status.getLastModifiedTime(),
-          status.getSize());
+  private static final class CachedDigest {
+    private final long nodeId;
+    private final long changeTime;
+    private final long size;
+    private final byte[] digest;
+
+    private CachedDigest(FileStatus status, byte[] digest) throws IOException {
+      this.nodeId = status.getNodeId();
+      this.changeTime = status.getLastChangeTimeNanos();
+      this.size = status.getSize();
+      this.digest = digest;
+    }
+
+    /** Returns whether the digest is still valid for a file with the given metadata. */
+    private boolean matches(FileStatus status) throws IOException {
+      return nodeId == status.getNodeId()
+          && changeTime == status.getLastChangeTimeNanos()
+          && size == status.getSize();
+    }
+  }
+
+  /**
+   * The cache together with its statistics counter.
+   *
+   * <p>Hits and misses are recorded by {@link #manuallyComputeDigest} itself, through {@code
+   * stats}, so that a present but stale entry counts as a miss. The cache records evictions into
+   * the same counter.
+   */
+  private record DigestCache(Cache<PathFragment, CachedDigest> cache, StatsCounter stats) {
+    private static DigestCache create(long maximumSize) {
+      var stats = new ConcurrentStatsCounter();
+      return new DigestCache(
+          Caffeine.newBuilder().maximumSize(maximumSize).recordStats(() -> stats).build(), stats);
     }
   }
 
@@ -64,11 +108,10 @@ public class DigestUtils {
    * <p>This is null when the cache is disabled.
    *
    * <p>Note that we do not use a {@link com.github.benmanes.caffeine.cache.LoadingCache} because
-   * our keys represent the paths as strings, not as {@link Path} instances. As a result, the
-   * loading function cannot actually compute the digests of the files so we have to handle this
-   * externally.
+   * our keys only identify the files and are not {@link Path} instances. As a result, the loading
+   * function cannot actually compute the digests of the files so we have to handle this externally.
    */
-  private static Cache<CacheKey, byte[]> globalCache = null;
+  @Nullable private static DigestCache globalCache = null;
 
   /** Private constructor to prevent instantiation of utility class. */
   private DigestUtils() {}
@@ -82,11 +125,7 @@ public class DigestUtils {
    * @param maximumSize maximumSize of the cache in number of entries
    */
   public static void configureCache(long maximumSize) {
-    if (maximumSize == 0) {
-      globalCache = null;
-    } else {
-      globalCache = Caffeine.newBuilder().maximumSize(maximumSize).recordStats().build();
-    }
+    globalCache = maximumSize == 0 ? null : DigestCache.create(maximumSize);
   }
 
   /**
@@ -94,8 +133,9 @@ public class DigestUtils {
    * initialized.
    */
   public static void clearCache() {
-    if (globalCache != null) {
-      globalCache.invalidateAll();
+    DigestCache cache = globalCache;
+    if (cache != null) {
+      cache.cache().invalidateAll();
     }
   }
 
@@ -107,9 +147,9 @@ public class DigestUtils {
    * @return an immutable snapshot of the cache statistics
    */
   public static CacheStats getCacheStats() {
-    Cache<CacheKey, byte[]> cache = globalCache;
+    DigestCache cache = globalCache;
     Preconditions.checkNotNull(cache, "configureCache() must have been called with a size >= 0");
-    return cache.stats();
+    return cache.cache().stats();
   }
 
   /**
@@ -119,68 +159,83 @@ public class DigestUtils {
    * <p>If {@link Path#getFastDigest} has already been attempted and was not available, call {@link
    * #manuallyComputeDigest} to skip an additional attempt to obtain the fast digest.
    *
-   * <p>Prefer calling {@link #manuallyComputeDigest(Path, FileStatus)} when a recently obtained
-   * {@link FileStatus} is available.
+   * <p>Prefer {@link #getDigestWithManualFallback(PathFragment, Path, XattrProvider, FileStatus)}
+   * for the file of an action input.
    *
-   * @param path the file path
-   */
-  public static byte[] getDigestWithManualFallback(Path path, XattrProvider xattrProvider)
-      throws IOException {
-    return getDigestWithManualFallback(path, xattrProvider, null);
-  }
-
-  /**
-   * Same as {@link #getDigestWithManualFallback(Path, XattrProvider)}, but providing the ability to
-   * reuse a recently obtained {@link FileStatus}.
-   *
-   * @param path the file path
-   * @param status a recently obtained file status, if available
+   * @param path the file path, which is also the key under which the file is cached
+   * @param status a recently obtained file status, if available. Used to skip a stat.
    */
   public static byte[] getDigestWithManualFallback(
       Path path, XattrProvider xattrProvider, @Nullable FileStatus status) throws IOException {
+    return getDigestWithManualFallback(path.asFragment(), path, xattrProvider, status);
+  }
+
+  /**
+   * Same as {@link #getDigestWithManualFallback(Path, XattrProvider, FileStatus)}, with the file
+   * cached under {@code cacheKey} rather than under its path.
+   *
+   * @param cacheKey the key under which the file is cached, see the class documentation
+   * @param path the file path to stat and read
+   */
+  public static byte[] getDigestWithManualFallback(
+      PathFragment cacheKey, Path path, XattrProvider xattrProvider, @Nullable FileStatus status)
+      throws IOException {
     byte[] digest = xattrProvider.getFastDigest(path);
-    return digest != null ? digest : manuallyComputeDigest(path, status);
+    return digest != null ? digest : manuallyComputeDigest(cacheKey, path, status);
   }
 
   /**
    * Calculates a digest manually (i.e., assuming that a fast digest can't obtained).
    *
-   * <p>Prefer calling {@link #manuallyComputeDigest(Path, FileStatus)} when a recently obtained
-   * {@link FileStatus} is available.
+   * <p>Prefer {@link #manuallyComputeDigest(PathFragment, Path, FileStatus)} for the file of an
+   * action input.
    *
-   * @param path the file path
-   */
-  public static byte[] manuallyComputeDigest(Path path) throws IOException {
-    return manuallyComputeDigest(path, null);
-  }
-
-  /**
-   * Same as {@link #manuallyComputeDigest(Path)}, but providing the ability to reuse a recently
-   * obtained {@link FileStatus}.
-   *
-   * @param path the file path
-   * @param status a recently obtained file status, if available
+   * @param path the file path, which is also the key under which the file is cached
+   * @param status a recently obtained file status, if available. Used to skip a stat.
    */
   public static byte[] manuallyComputeDigest(Path path, @Nullable FileStatus status)
       throws IOException {
-    byte[] digest;
+    return manuallyComputeDigest(path.asFragment(), path, status);
+  }
 
+  /**
+   * Same as {@link #manuallyComputeDigest(Path, FileStatus)}, with the file cached under {@code
+   * cacheKey} rather than under its path.
+   *
+   * @param cacheKey the key under which the file is cached, see the class documentation
+   * @param path the file path to stat and read
+   * @param status a recently obtained file status, if available. Used to skip a stat.
+   */
+  public static byte[] manuallyComputeDigest(
+      PathFragment cacheKey, Path path, @Nullable FileStatus status) throws IOException {
+    checkArgument(
+        cacheKey.isAbsolute()
+            ? cacheKey.equals(path.asFragment())
+            : !cacheKey.isEmpty() && path.asFragment().endsWith(cacheKey),
+        "digest cache key %s does not identify %s",
+        cacheKey,
+        path);
     // Attempt a cache lookup if the cache is enabled.
-    Cache<CacheKey, byte[]> cache = globalCache;
-    CacheKey key = null;
+    DigestCache cache = globalCache;
     if (cache != null) {
-      key = new CacheKey(path, status != null ? status : path.stat());
-      digest = cache.getIfPresent(key);
-      if (digest != null) {
-        return digest;
+      if (status == null) {
+        status = path.stat();
       }
+      // Look up through the map view, which informs the eviction policy but does not record
+      // statistics, so that only a usable digest counts as a hit.
+      CachedDigest cached = cache.cache().asMap().get(cacheKey);
+      if (cached != null && cached.matches(status)) {
+        cache.stats().recordHits(1);
+        return cached.digest;
+      }
+      cache.stats().recordMisses(1);
     }
 
-    digest = path.getDigest();
+    byte[] digest = path.getDigest();
 
     Preconditions.checkNotNull(digest, "Missing digest for %s", path);
     if (cache != null) {
-      cache.put(key, digest);
+      cache.cache().put(cacheKey, new CachedDigest(status, digest));
     }
     return digest;
   }
@@ -204,5 +259,15 @@ public class DigestUtils {
       return lhs;
     }
     return combineUnordered(rhs, lhs);
+  }
+
+  /** Returns the lowercase hex encoding of the given bytes. */
+  public static ByteString toHexByteString(byte[] bytes) {
+    byte[] hex = new byte[2 * bytes.length];
+    for (int i = 0; i < bytes.length; i++) {
+      hex[2 * i] = (byte) HEX_FORMAT.toHighHexDigit(bytes[i]);
+      hex[2 * i + 1] = (byte) HEX_FORMAT.toLowHexDigit(bytes[i]);
+    }
+    return UnsafeByteOperations.unsafeWrap(hex);
   }
 }

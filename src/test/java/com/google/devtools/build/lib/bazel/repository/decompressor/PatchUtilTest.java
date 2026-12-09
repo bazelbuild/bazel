@@ -15,26 +15,39 @@
 package com.google.devtools.build.lib.bazel.repository.decompressor;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
 import com.github.difflib.patch.PatchFailedException;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.testutil.Scratch;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.lib.vfs.util.FileSystems;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
 /** Tests for {@link PatchUtil}. */
 @RunWith(JUnit4.class)
 public final class PatchUtilTest {
+
+  @Rule public final TemporaryFolder tempFolder = new TemporaryFolder();
 
   private final FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
   private final Scratch scratch = new Scratch(fs, "/root");
@@ -71,6 +84,43 @@ public final class PatchUtilTest {
   }
 
   @Test
+  public void testPatchKeepsCrlfLineEndings() throws IOException, PatchFailedException {
+    Path oldFile = scratch.file("/root/foo.txt");
+    FileSystemUtils.writeContent(oldFile, ISO_8859_1, "line1\r\nline2\r\nline3\r\n");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "--- a/foo.txt",
+            "+++ b/foo.txt",
+            "@@ -1,3 +1,3 @@",
+            " line1",
+            "-line2",
+            "+changed",
+            " line3");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(FileSystemUtils.readContent(oldFile, ISO_8859_1))
+        .isEqualTo("line1\r\nchanged\r\nline3\r\n");
+  }
+
+  @Test
+  public void testPatchKeepsLfLineEndings() throws IOException, PatchFailedException {
+    Path oldFile = scratch.file("/root/foo.txt", "line1", "line2", "line3");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "--- a/foo.txt",
+            "+++ b/foo.txt",
+            "@@ -1,3 +1,3 @@",
+            " line1",
+            "-line2",
+            "+changed",
+            " line3");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(FileSystemUtils.readContent(oldFile, ISO_8859_1))
+        .isEqualTo("line1\nchanged\nline3\n");
+  }
+
+  @Test
   public void testAddOneLineFile() throws IOException, PatchFailedException {
     Path patchFile =
         scratch.file(
@@ -86,6 +136,60 @@ public final class PatchUtilTest {
     Path newFile = root.getRelative("newfile");
     ImmutableList<String> newFileContent = ImmutableList.of("hello, world");
     assertThat(FileSystemUtils.readLines(newFile, UTF_8)).isEqualTo(newFileContent);
+  }
+
+  @Test
+  public void testAddTwoFilesWithoutSeparator() throws IOException, PatchFailedException {
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "--- a/newfile\t1969-12-31 16:00:00.000000000 -0800",
+            "+++ b/newfile\t2019-11-18 09:41:29.206408378 -0800",
+            "@@ -0,0 +1,2 @@",
+            "+I'm a new file",
+            "+hello, world",
+            "--- a/newfile2\t1969-12-31 16:00:00.000000000 -0800",
+            "+++ b/newfile2\t2019-11-18 09:46:48.146505886 -0800",
+            "@@ -0,0 +1,2 @@",
+            "+foo",
+            "+bar");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(FileSystemUtils.readLines(root.getRelative("newfile"), UTF_8))
+        .containsExactly("I'm a new file", "hello, world")
+        .inOrder();
+    assertThat(FileSystemUtils.readLines(root.getRelative("newfile2"), UTF_8))
+        .containsExactly("foo", "bar")
+        .inOrder();
+  }
+
+  @Test
+  public void testPatchTwoFilesWithoutSeparator() throws IOException, PatchFailedException {
+    Path foo = scratch.file("/root/foo.cc", "#include <stdio.h>", "", "void main(){", "}");
+    Path bar = scratch.file("/root/bar.cc", "void lib(){", "}");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "--- a/foo.cc",
+            "+++ b/foo.cc",
+            "@@ -1,4 +1,5 @@",
+            " #include <stdio.h>",
+            " ",
+            " void main(){",
+            "+  printf(\"Hello foo\");",
+            " }",
+            "--- a/bar.cc",
+            "+++ b/bar.cc",
+            "@@ -1,2 +1,3 @@",
+            " void lib(){",
+            "+  printf(\"Hello bar\");",
+            " }");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(FileSystemUtils.readLines(foo, UTF_8))
+        .containsExactly("#include <stdio.h>", "", "void main(){", "  printf(\"Hello foo\");", "}")
+        .inOrder();
+    assertThat(FileSystemUtils.readLines(bar, UTF_8))
+        .containsExactly("void lib(){", "  printf(\"Hello bar\");", "}")
+        .inOrder();
   }
 
   @Test
@@ -153,6 +257,27 @@ public final class PatchUtilTest {
     assertThat(FileSystemUtils.readLines(oldFile, UTF_8)).isEqualTo(newContent);
     // new file should not change
     assertThat(FileSystemUtils.readLines(newFile, UTF_8)).containsExactly("line one");
+  }
+
+  @Test
+  public void testNonAsciiFileNameAndContent() throws IOException, PatchFailedException {
+    // A single 0xE4 byte, which isn't valid UTF-8.
+    String latin1Line = "line \u00e4";
+    Path file =
+        scratch.file(unicodeToInternal("/root/fïlé.txt"), latin1Line, unicodeToInternal("old ü"));
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            unicodeToInternal("--- a/fïlé.txt"),
+            unicodeToInternal("+++ b/fïlé.txt"),
+            "@@ -1,2 +1,2 @@",
+            " " + latin1Line,
+            unicodeToInternal("-old ü"),
+            unicodeToInternal("+new €"));
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(FileSystemUtils.readLinesAsLatin1(file))
+        .containsExactly(latin1Line, unicodeToInternal("new €"))
+        .inOrder();
   }
 
   @Test
@@ -730,4 +855,526 @@ public final class PatchUtilTest {
         .hasMessageThat()
         .contains("The patch content must start with ---/+++ prelude lines at line 3");
   }
+
+  @Test
+  public void testApplyPatchWithNoNewlineAtEndOfFile_addNewline()
+      throws IOException, PatchFailedException {
+    // Regression test for https://github.com/bazelbuild/bazel/issues/17376
+    Path foo =
+        scratch.file(
+            "/root/FormatTokenSource.h",
+            "class IndexedTokenSource : public FormatTokenSource {",
+            "",
+            "#undef DEBUG_TYPE",
+            "",
+            "#endif");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "--- FormatTokenSource.h",
+            "+++ FormatTokenSource.h",
+            "@@ -1,5 +1,5 @@",
+            "-class IndexedTokenSource : public FormatTokenSource {",
+            "+class LLVM_GSL_POINTER IndexedTokenSource : public FormatTokenSource {",
+            " ",
+            " #undef DEBUG_TYPE",
+            " ",
+            "-#endif",
+            "\\ No newline at end of file",
+            "+#endif");
+    PatchUtil.apply(patchFile, 0, root);
+    ImmutableList<String> expected =
+        ImmutableList.of(
+            "class LLVM_GSL_POINTER IndexedTokenSource : public FormatTokenSource {",
+            "",
+            "#undef DEBUG_TYPE",
+            "",
+            "#endif");
+    assertThat(FileSystemUtils.readLines(foo, UTF_8)).isEqualTo(expected);
+  }
+
+  @Test
+  public void testApplyPatchWithNoNewlineAtEndOfFile_stillNoNewline()
+      throws IOException, PatchFailedException {
+    Path foo = scratch.file("/root/foo.txt", "line1", "line2", "#endif");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "--- a/foo.txt",
+            "+++ b/foo.txt",
+            "@@ -1,3 +1,3 @@",
+            " line1",
+            " line2",
+            "-#endif",
+            "\\ No newline at end of file",
+            "+#endif_modified",
+            "\\ No newline at end of file");
+    PatchUtil.apply(patchFile, 1, root);
+    ImmutableList<String> expected = ImmutableList.of("line1", "line2", "#endif_modified");
+    assertThat(FileSystemUtils.readLines(foo, UTF_8)).isEqualTo(expected);
+  }
+
+  @Test
+  public void testApplyPatchWithNoNewlineAtEndOfFile_contextLine()
+      throws IOException, PatchFailedException {
+    Path foo = scratch.file("/root/foo.txt", "old", "tail");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "--- a/foo.txt",
+            "+++ b/foo.txt",
+            "@@ -1,2 +1,2 @@",
+            "-old",
+            "+new",
+            " tail",
+            "\\ No newline at end of file");
+    PatchUtil.apply(patchFile, 1, root);
+    ImmutableList<String> expected = ImmutableList.of("new", "tail");
+    assertThat(FileSystemUtils.readLines(foo, UTF_8)).isEqualTo(expected);
+  }
+
+  @Test
+  public void testApplyPatchWithNoNewlineAtEndOfFile_addFile()
+      throws IOException, PatchFailedException {
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/newfile b/newfile",
+            "new file mode 100644",
+            "--- /dev/null",
+            "+++ b/newfile",
+            "@@ -0,0 +1 @@",
+            "+hello, world",
+            "\\ No newline at end of file");
+    PatchUtil.apply(patchFile, 1, root);
+    Path newFile = root.getRelative("newfile");
+    assertThat(FileSystemUtils.readLines(newFile, UTF_8)).containsExactly("hello, world");
+  }
+
+  @Test
+  public void testApplyPatchWithNoNewlineAtEndOfFile_deleteFile()
+      throws IOException, PatchFailedException {
+    Path oldFile = scratch.file("/root/oldfile", "bye, world");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "--- a/oldfile",
+            "+++ /dev/null",
+            "@@ -1 +0,0 @@",
+            "-bye, world",
+            "\\ No newline at end of file");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(oldFile.exists()).isFalse();
+  }
+
+  @Test
+  public void testApplyPatchWithNoNewlineAtEndOfFile_multipleFiles()
+      throws IOException, PatchFailedException {
+    Path foo = scratch.file("/root/foo.txt", "foo_old");
+    Path bar = scratch.file("/root/bar.txt", "bar_old");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/foo.txt b/foo.txt",
+            "--- a/foo.txt",
+            "+++ b/foo.txt",
+            "@@ -1 +1 @@",
+            "-foo_old",
+            "\\ No newline at end of file",
+            "+foo_new",
+            "diff --git a/bar.txt b/bar.txt",
+            "--- a/bar.txt",
+            "+++ b/bar.txt",
+            "@@ -1 +1 @@",
+            "-bar_old",
+            "+bar_new",
+            "\\ No newline at end of file");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(FileSystemUtils.readLines(foo, UTF_8)).containsExactly("foo_new");
+    assertThat(FileSystemUtils.readLines(bar, UTF_8)).containsExactly("bar_new");
+  }
+
+  @Test
+  public void testPatchFollowsDirectorySymlink_addFile() throws Exception {
+    Path repoDir = scratch.dir("/root/repo");
+    Path outsideDir = scratch.dir("/root/outside");
+    repoDir.getRelative("link").createSymbolicLink(PathFragment.create("/root/outside"));
+
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile2",
+            "--- /dev/null",
+            "+++ a/link/foo.txt",
+            "@@ -0,0 +1,2 @@",
+            "+hello",
+            "+world");
+
+    PatchFailedException e =
+        assertThrows(
+            PatchFailedException.class,
+            () ->
+                PatchUtil.apply(
+                    /* patchFile= */ patchFile, /* strip= */ 1, /* outputDirectory= */ repoDir));
+    assertThat(e).hasMessageThat().contains("Cannot patch file outside of external repository");
+    assertThat(outsideDir.getRelative("foo.txt").exists()).isFalse();
+  }
+
+  @Test
+  public void testPatchFollowsDirectorySymlink_rename() throws Exception {
+    Path repoDir = scratch.dir("/root/repo");
+    Path outsideDir = scratch.dir("/root/outside");
+    repoDir.getRelative("link").createSymbolicLink(PathFragment.create("/root/outside"));
+    scratch.file("/root/outside/foo.txt", "content");
+
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile3",
+            "diff --git a/link/foo.txt b/bar.txt",
+            "similarity index 100%",
+            "rename from link/foo.txt",
+            "rename to bar.txt");
+
+    PatchFailedException e =
+        assertThrows(
+            PatchFailedException.class,
+            () ->
+                PatchUtil.apply(
+                    /* patchFile= */ patchFile, /* strip= */ 1, /* outputDirectory= */ repoDir));
+    assertThat(e).hasMessageThat().contains("Cannot patch file outside of external repository");
+    assertThat(outsideDir.getRelative("foo.txt").exists()).isTrue();
+    assertThat(repoDir.getRelative("bar.txt").exists()).isFalse();
+  }
+
+  @Test
+  public void testPatchFollowsRelativeSymlinkOutsideRepository() throws Exception {
+    Path repoDir = scratch.dir("/root/repo");
+    Path outsideDir = scratch.dir("/root/outside");
+    repoDir.getRelative("link").createSymbolicLink(PathFragment.create("../outside"));
+
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile4",
+            "--- /dev/null",
+            "+++ a/link/foo.txt",
+            "@@ -0,0 +1,2 @@",
+            "+hello",
+            "+world");
+
+    PatchFailedException e =
+        assertThrows(
+            PatchFailedException.class,
+            () ->
+                PatchUtil.apply(
+                    /* patchFile= */ patchFile, /* strip= */ 1, /* outputDirectory= */ repoDir));
+    assertThat(e).hasMessageThat().contains("Cannot patch file outside of external repository");
+    assertThat(outsideDir.getRelative("foo.txt").exists()).isFalse();
+  }
+
+  @Test
+  public void testPatchIntermediateSymlinkPointingOutsideButLeafPointingInside() throws Exception {
+    Path repoDir = scratch.dir("/root/repo");
+    Path outsideDir = scratch.dir("/root/outside");
+    scratch.dir("/root/repo/sub");
+    repoDir.getRelative("link").createSymbolicLink(PathFragment.create("/root/outside"));
+    outsideDir.getRelative("back").createSymbolicLink(PathFragment.create("/root/repo/sub"));
+
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile5",
+            "--- /dev/null",
+            "+++ a/link/back/foo.txt",
+            "@@ -0,0 +1,2 @@",
+            "+hello",
+            "+world");
+
+    PatchFailedException e =
+        assertThrows(
+            PatchFailedException.class,
+            () ->
+                PatchUtil.apply(
+                    /* patchFile= */ patchFile, /* strip= */ 1, /* outputDirectory= */ repoDir));
+    assertThat(e).hasMessageThat().contains("Cannot patch file outside of external repository");
+    assertThat(outsideDir.getRelative("back/foo.txt").exists()).isFalse();
+  }
+
+  @Test
+  public void testPatchIntraRepositorySymlink() throws Exception {
+    Path repoDir = scratch.dir("/root/repo");
+    scratch.dir("/root/repo/sub");
+    repoDir.getRelative("link").createSymbolicLink(PathFragment.create("sub"));
+
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile6",
+            "--- /dev/null",
+            "+++ a/link/foo.txt",
+            "@@ -0,0 +1,2 @@",
+            "+hello",
+            "+world");
+
+    PatchUtil.apply(/* patchFile= */ patchFile, /* strip= */ 1, /* outputDirectory= */ repoDir);
+    assertThat(repoDir.getRelative("sub/foo.txt").exists()).isTrue();
+  }
+
+  @Test
+  public void testPatchOutputDirectoryIsSymlink() throws Exception {
+    Path repoDirReal = scratch.dir("/root/repo_real");
+    Path repoDirLink = scratch.dir("/root").getChild("repo_link");
+    repoDirLink.createSymbolicLink(PathFragment.create("repo_real"));
+
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile7",
+            "--- /dev/null",
+            "+++ a/foo.txt",
+            "@@ -0,0 +1,2 @@",
+            "+hello",
+            "+world");
+
+    PatchUtil.apply(/* patchFile= */ patchFile, /* strip= */ 1, /* outputDirectory= */ repoDirLink);
+    assertThat(repoDirReal.getRelative("foo.txt").exists()).isTrue();
+  }
+
+  @Test
+  public void testPatchLeafSymlinkHandling() throws Exception {
+    Path repoDir = scratch.dir("/root/repo");
+    Path outsideDir = scratch.dir("/root/outside");
+    scratch.file("/root/repo/src.txt", "source");
+    Path intraTarget = scratch.file("/root/repo/intra_target.txt", "keep");
+    repoDir
+        .getRelative("dangling_escape")
+        .createSymbolicLink(PathFragment.create("../outside/new.txt"));
+    repoDir.getRelative("intra_dangling").createSymbolicLink(PathFragment.create("missing_inside"));
+    Path intraLink = repoDir.getRelative("intra_link");
+    intraLink.createSymbolicLink(PathFragment.create("intra_target.txt"));
+
+    Path addEscapePatch =
+        scratch.file(
+            "/root/add_escape.patch",
+            "--- /dev/null",
+            "+++ b/dangling_escape",
+            "@@ -0,0 +1,1 @@",
+            "+pwn");
+    PatchFailedException addEscapeEx =
+        assertThrows(
+            PatchFailedException.class,
+            () -> PatchUtil.apply(addEscapePatch, /* strip= */ 1, repoDir));
+    assertThat(addEscapeEx)
+        .hasMessageThat()
+        .contains("Cannot patch file outside of external repository");
+    assertThat(outsideDir.getRelative("new.txt").exists()).isFalse();
+
+    Path renameEscapePatch =
+        scratch.file(
+            "/root/rename_escape.patch",
+            "diff --git a/src.txt b/dangling_escape",
+            "similarity index 100%",
+            "rename from src.txt",
+            "rename to dangling_escape");
+    PatchFailedException renameEscapeEx =
+        assertThrows(
+            PatchFailedException.class,
+            () -> PatchUtil.apply(renameEscapePatch, /* strip= */ 1, repoDir));
+    assertThat(renameEscapeEx)
+        .hasMessageThat()
+        .contains("Cannot patch file outside of external repository");
+    assertThat(outsideDir.getRelative("new.txt").exists()).isFalse();
+
+    Path renameIntraDanglingPatch =
+        scratch.file(
+            "/root/rename_intra_dangling.patch",
+            "diff --git a/src.txt b/intra_dangling",
+            "similarity index 100%",
+            "rename from src.txt",
+            "rename to intra_dangling");
+    PatchFailedException renameIntraEx =
+        assertThrows(
+            PatchFailedException.class,
+            () -> PatchUtil.apply(renameIntraDanglingPatch, /* strip= */ 1, repoDir));
+    assertThat(renameIntraEx).hasMessageThat().contains("already exists");
+
+    Path addIntraLinkPatch =
+        scratch.file(
+            "/root/add_intra_link.patch",
+            "--- /dev/null",
+            "+++ b/intra_link",
+            "@@ -0,0 +1,1 @@",
+            "+replaced");
+    PatchUtil.apply(addIntraLinkPatch, /* strip= */ 1, repoDir);
+    assertThat(intraLink.exists(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(intraLink.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readLines(intraLink, UTF_8)).containsExactly("replaced", "keep");
+    assertThat(FileSystemUtils.readLines(intraTarget, UTF_8)).containsExactly("keep");
+
+    Path addIntraDanglingPatch =
+        scratch.file(
+            "/root/add_intra_dangling.patch",
+            "--- /dev/null",
+            "+++ b/intra_dangling",
+            "@@ -0,0 +1,1 @@",
+            "+created");
+    PatchUtil.apply(addIntraDanglingPatch, /* strip= */ 1, repoDir);
+    Path intraDangling = repoDir.getRelative("intra_dangling");
+    assertThat(intraDangling.exists(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(intraDangling.isSymbolicLink()).isFalse();
+    assertThat(FileSystemUtils.readLines(intraDangling, UTF_8)).containsExactly("created");
+  }
+
+  @Test
+  public void testPatchRejectsUnnormalizedSymlinkTraversalOnRealFs() throws Exception {
+    FileSystem realFs = FileSystems.getNativeFileSystem();
+    Path testRoot =
+        realFs.getPath(tempFolder.newFolder("realfs").getCanonicalFile().getAbsolutePath());
+    Path realRepoDir = testRoot.getChild("repo");
+    realRepoDir.createDirectoryAndParents();
+    Path outsideSubdir = testRoot.getRelative("outside/subdir");
+    outsideSubdir.createDirectoryAndParents();
+    Path outsideSecret = testRoot.getRelative("outside/secret.txt");
+    FileSystemUtils.writeContent(outsideSecret, UTF_8, "original\n");
+    // Dummy file inside the repo so PathFragment normalization of "escape_dir/../secret.txt" ->
+    // "secret.txt" would resolve to an existing intra-repo path if raw targets were not checked.
+    FileSystemUtils.writeContent(realRepoDir.getChild("secret.txt"), UTF_8, "dummy\n");
+
+    java.nio.file.Path repoNio = java.nio.file.Path.of(realRepoDir.getPathString());
+    Files.createSymbolicLink(
+        repoNio.resolve("escape_dir"), java.nio.file.Path.of("../outside/subdir"));
+    Files.createSymbolicLink(repoNio.resolve("rel_escape"), java.nio.file.Path.of("escape_dir/.."));
+    Files.createSymbolicLink(
+        repoNio.resolve("leaf_escape"), java.nio.file.Path.of("escape_dir/../secret.txt"));
+    realRepoDir.getChild("real_sub").createDirectory();
+    Files.createSymbolicLink(
+        repoNio.resolve("sub_escape"), java.nio.file.Path.of("real_sub/../../outside"));
+    Files.createSymbolicLink(
+        repoNio.resolve("dot_escape"), java.nio.file.Path.of("./../outside/secret.txt"));
+
+    List<String> escapeDirs = new ArrayList<>();
+    escapeDirs.add("rel_escape");
+    escapeDirs.add("sub_escape");
+    if (OS.getCurrent() != OS.WINDOWS) {
+      Files.createSymbolicLink(
+          repoNio.resolve("abs_escape"),
+          java.nio.file.Path.of(realRepoDir.getPathString(), "escape_dir/.."));
+      escapeDirs.add("abs_escape");
+    }
+
+    for (String dir : escapeDirs) {
+      Path addPatch = testRoot.getChild("add_" + dir + ".patch");
+      FileSystemUtils.writeLinesAs(
+          addPatch, UTF_8, "--- /dev/null", "+++ b/" + dir + "/pwn.txt", "@@ -0,0 +1,1 @@", "+pwn");
+      PatchFailedException addEx =
+          assertThrows(
+              PatchFailedException.class,
+              () -> PatchUtil.apply(addPatch, /* strip= */ 1, realRepoDir));
+      assertThat(addEx)
+          .hasMessageThat()
+          .contains("Cannot patch file outside of external repository");
+    }
+
+    Path modifyPatch = testRoot.getChild("modify.patch");
+    FileSystemUtils.writeLinesAs(
+        modifyPatch,
+        UTF_8,
+        "--- a/rel_escape/secret.txt",
+        "+++ b/rel_escape/secret.txt",
+        "@@ -1 +1 @@",
+        "-original",
+        "+pwned");
+    PatchFailedException modifyEx =
+        assertThrows(
+            PatchFailedException.class,
+            () -> PatchUtil.apply(modifyPatch, /* strip= */ 1, realRepoDir));
+    assertThat(modifyEx)
+        .hasMessageThat()
+        .contains("Cannot patch file outside of external repository");
+
+    Path leafPatch = testRoot.getChild("leaf.patch");
+    FileSystemUtils.writeLinesAs(
+        leafPatch, UTF_8, "--- /dev/null", "+++ b/leaf_escape", "@@ -0,0 +1,1 @@", "+pwned");
+    PatchFailedException leafEx =
+        assertThrows(
+            PatchFailedException.class,
+            () -> PatchUtil.apply(leafPatch, /* strip= */ 1, realRepoDir));
+    assertThat(leafEx)
+        .hasMessageThat()
+        .contains("Cannot patch file outside of external repository");
+
+    Path dotPatch = testRoot.getChild("dot.patch");
+    FileSystemUtils.writeLinesAs(
+        dotPatch, UTF_8, "--- /dev/null", "+++ b/dot_escape", "@@ -0,0 +1,1 @@", "+pwned");
+    PatchFailedException dotEx =
+        assertThrows(
+            PatchFailedException.class,
+            () -> PatchUtil.apply(dotPatch, /* strip= */ 1, realRepoDir));
+    assertThat(dotEx).hasMessageThat().contains("Cannot patch file outside of external repository");
+
+    assertThat(testRoot.getRelative("outside/pwn.txt").exists()).isFalse();
+    assertThat(new String(FileSystemUtils.readContent(outsideSecret), UTF_8))
+        .isEqualTo("original\n");
+  }
+
+  @Test
+  public void testPatchSymlinkChainAndLoopLimits() throws Exception {
+    Path repoDir = scratch.dir("/root/chain_repo");
+    scratch.dir("/root/chain_repo/real");
+    // A chain of exactly MAX_SYMLINKS symlinks should succeed.
+    String prev = "real";
+    for (int i = 1; i <= FileSystem.MAX_SYMLINKS; i++) {
+      String name = "link_" + i;
+      repoDir.getRelative(name).createSymbolicLink(PathFragment.create(prev));
+      prev = name;
+    }
+    Path okPatch =
+        scratch.file(
+            "/root/chain_ok.patch",
+            "--- /dev/null",
+            "+++ b/link_" + FileSystem.MAX_SYMLINKS + "/ok.txt",
+            "@@ -0,0 +1,1 @@",
+            "+hello");
+    PatchUtil.apply(okPatch, /* strip= */ 1, repoDir);
+    assertThat(repoDir.getRelative("real/ok.txt").exists()).isTrue();
+
+    // Exceeding MAX_SYMLINKS must fail cleanly.
+    String tooLong = "link_" + (FileSystem.MAX_SYMLINKS + 1);
+    repoDir.getRelative(tooLong).createSymbolicLink(PathFragment.create(prev));
+    Path loopPatch =
+        scratch.file(
+            "/root/chain_fail.patch",
+            "--- /dev/null",
+            "+++ b/" + tooLong + "/fail.txt",
+            "@@ -0,0 +1,1 @@",
+            "+nope");
+    PatchFailedException loopEx =
+        assertThrows(
+            PatchFailedException.class, () -> PatchUtil.apply(loopPatch, /* strip= */ 1, repoDir));
+    assertThat(loopEx).hasMessageThat().contains("Too many levels of symbolic links");
+  }
+
+  @Test
+  public void testPatchRejectsCaseMismatchedAbsoluteSymlink() throws Exception {
+    // A case-sensitive file system that, like case-sensitive volumes on macOS, still reports that
+    // it
+    // may be case-insensitive. A case-only match of the root must not be trusted.
+    FileSystem caseSensitiveFs =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public boolean mayBeCaseOrNormalizationInsensitive() {
+            return true;
+          }
+        };
+    Path repoDir = caseSensitiveFs.getPath("/root/repo");
+    repoDir.createDirectoryAndParents();
+    Path siblingDir = caseSensitiveFs.getPath("/root/Repo");
+    siblingDir.createDirectoryAndParents();
+    repoDir.getRelative("abs_case").createSymbolicLink(PathFragment.create("/root/Repo"));
+
+    Path patch = caseSensitiveFs.getPath("/root/case.patch");
+    FileSystemUtils.writeLinesAs(
+        patch, UTF_8, "--- /dev/null", "+++ b/abs_case/pwn.txt", "@@ -0,0 +1,1 @@", "+pwn");
+    PatchFailedException ex =
+        assertThrows(
+            PatchFailedException.class, () -> PatchUtil.apply(patch, /* strip= */ 1, repoDir));
+    assertThat(ex).hasMessageThat().contains("Cannot patch file outside of external repository");
+    assertThat(siblingDir.getRelative("pwn.txt").exists()).isFalse();
+  }
 }
+

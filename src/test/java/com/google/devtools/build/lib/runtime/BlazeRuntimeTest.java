@@ -16,6 +16,9 @@ package com.google.devtools.build.lib.runtime;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_OP_COMMAND_EXTENSION_REPORTER;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -23,11 +26,17 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ResourceManager;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
-import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
+import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
+import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.RunfilesTreeUpdater;
+import com.google.devtools.build.lib.profiler.JsonProfile;
+import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.runtime.BlazeWorkspace.ActionCacheGarbageCollectorIdleTask;
+import com.google.devtools.build.lib.runtime.commands.InfoCommand;
 import com.google.devtools.build.lib.runtime.commands.VersionCommand;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.server.FailureDetails.Crash;
@@ -41,6 +50,8 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
@@ -51,8 +62,14 @@ import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.BytesValue;
 import com.google.protobuf.StringValue;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.FileDescriptor;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -73,31 +90,36 @@ public class BlazeRuntimeTest {
       OptionsParser.builder()
           .optionsClasses(
               ImmutableList.of(
-                  CommonCommandOptions.class, KeepStateAfterBuildOption.class, ClientOptions.class))
+                  CommonCommandOptions.class,
+                  KeepStateAfterBuildOption.class,
+                  ClientOptions.class,
+                  BuildRequestOptions.class,
+                  CoreOptions.class,
+                  TestOptions.class))
           .build();
   private final Thread commandThread = mock(Thread.class);
   private final AtomicReference<String> shutdownReason = new AtomicReference<>();
 
   @Test
-  public void manageProfiles() throws Exception {
+  public void manageRetainedOutputs() throws Exception {
     var dir = fs.getPath("/output");
     dir.createDirectory();
     dir.getChild("foo").createDirectory();
     dir.getChild("bar").getOutputStream().close();
     clock.advanceMillis(10);
-    var p1 = BlazeRuntime.manageProfiles(dir, "p1", 3);
+    var p1 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p1", 3);
     assertThat(p1.getBaseName()).isEqualTo("command-p1.profile.gz");
     p1.getOutputStream().close();
     clock.advanceMillis(10);
-    var p2 = BlazeRuntime.manageProfiles(dir, "p2", 3);
+    var p2 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p2", 3);
     assertThat(p2.getBaseName()).isEqualTo("command-p2.profile.gz");
     p2.getOutputStream().close();
     clock.advanceMillis(10);
-    var p3 = BlazeRuntime.manageProfiles(dir, "p3", 3);
+    var p3 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p3", 3);
     assertThat(p3.getBaseName()).isEqualTo("command-p3.profile.gz");
     p3.getOutputStream().close();
     clock.advanceMillis(10);
-    var p4 = BlazeRuntime.manageProfiles(dir, "p4", 3);
+    var p4 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p4", 3);
     assertThat(p4.getBaseName()).isEqualTo("command-p4.profile.gz");
     p4.getOutputStream().close();
     assertThat(dir.readdir(Symlinks.FOLLOW).stream().map(Dirent::getName))
@@ -108,11 +130,27 @@ public class BlazeRuntimeTest {
             "command-p3.profile.gz",
             "command-p4.profile.gz");
     clock.advanceMillis(10);
-    var p5 = BlazeRuntime.manageProfiles(dir, "p5", 1);
+    var p5 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p5", 1);
     assertThat(p5.getBaseName()).isEqualTo("command-p5.profile.gz");
     p5.getOutputStream().close();
     assertThat(dir.readdir(Symlinks.FOLLOW).stream().map(Dirent::getName))
         .containsExactly("foo", "bar", "command-p5.profile.gz");
+  }
+
+  @Test
+  public void manageRetainedOutputs_nonPositiveRetentionWindow() throws Exception {
+    var dir = fs.getPath("/output");
+    dir.createDirectory();
+    dir.getChild("bar").getOutputStream().close();
+    for (int retentionWindow : new int[] {0, -1, Integer.MIN_VALUE}) {
+      clock.advanceMillis(10);
+      var name = "p" + retentionWindow;
+      var p =
+          BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", name, retentionWindow);
+      p.getOutputStream().close();
+      assertThat(dir.readdir(Symlinks.FOLLOW).stream().map(Dirent::getName))
+          .containsExactly("bar", "command-" + name + ".profile.gz");
+    }
   }
 
   @Test
@@ -216,21 +254,105 @@ public class BlazeRuntimeTest {
   }
 
   @Test
+  public void forcedGc_disabledByDefault() throws Exception {
+    BlazeRuntime runtime = createRuntime();
+    CommandEnvironment env = createCommandEnvironment(runtime);
+    CommonCommandOptions options = Options.getDefaults(CommonCommandOptions.class);
+    assertThat(options.getForcedGcInterval()).isEqualTo(Duration.ZERO);
+    runtime.beforeCommand(env, options);
+    var _ =
+        runtime.afterCommand(
+            /* forceKeepStateForTesting= */ false, env, BlazeCommandResult.success());
+  }
+
+  @Test
+  public void forcedGc_runsDuringCommandAndStopsAfterCommand() throws Exception {
+    ByteArrayOutputStream profileOut = new ByteArrayOutputStream();
+    Profiler.instance()
+        .start(
+            EnumSet.of(ProfilerTask.MANUAL_GC),
+            profileOut,
+            Profiler.Format.JSON_TRACE_FILE_FORMAT,
+            "dummy_output_base",
+            UUID.randomUUID(),
+            /* recordAllDurations= */ true,
+            clock,
+            clock.nanoTime(),
+            /* slimProfile= */ false,
+            /* slimProfileSizeLimit= */ -1,
+            /* includePrimaryOutput= */ false,
+            /* includeTargetLabel= */ false,
+            /* includeConfiguration= */ false,
+            /* collectTaskHistograms= */ false);
+    try {
+      CountDownLatch gcLatch = new CountDownLatch(1);
+      var builder =
+          new BlazeRuntime.Builder()
+              .setFileSystem(fs)
+              .setProductName("foo product")
+              .setServerDirectories(serverDirectories)
+              .setStartupOptionsProvider(mock(OptionsParsingResult.class))
+              .setForcedGcAction(gcLatch::countDown);
+      BlazeRuntime runtime = builder.build();
+      CommandEnvironment env = createCommandEnvironment(runtime);
+
+      optionsParser.parse("--experimental_forced_gc_interval=1ms");
+      CommonCommandOptions options = optionsParser.getOptions(CommonCommandOptions.class);
+      runtime.beforeCommand(env, options);
+
+      assertThat(gcLatch.await(5, SECONDS)).isTrue();
+
+      var _ =
+          runtime.afterCommand(
+              /* forceKeepStateForTesting= */ false, env, BlazeCommandResult.success());
+      JsonProfile jsonProfile = new JsonProfile(new ByteArrayInputStream(profileOut.toByteArray()));
+      assertThat(
+              jsonProfile.getTraceEvents().stream()
+                  .anyMatch(e ->
+                      ProfilerTask.MANUAL_GC.description.equals(e.category())
+                          && "forced GC".equals(e.name())))
+          .isTrue();
+    } finally {
+      Profiler.instance().stop();
+      Profiler.instance().clear();
+    }
+  }
+
+  @Test
+  public void forcedGc_skippedForInfoCommand() throws Exception {
+    CountDownLatch gcLatch = new CountDownLatch(1);
+    var builder =
+        new BlazeRuntime.Builder()
+            .setFileSystem(fs)
+            .setProductName("foo product")
+            .setServerDirectories(serverDirectories)
+            .setStartupOptionsProvider(mock(OptionsParsingResult.class))
+            .setForcedGcAction(gcLatch::countDown);
+    BlazeRuntime runtime = builder.build();
+    BlazeWorkspace workspace =
+        runtime.initWorkspace(blazeDirectories, BinTools.empty(blazeDirectories));
+    CommandEnvironment env =
+        createCommandEnvironment(
+            runtime, workspace, optionsParser, InfoCommand.class.getAnnotation(Command.class));
+
+    optionsParser.parse("--experimental_forced_gc_interval=1ms");
+    CommonCommandOptions options = optionsParser.getOptions(CommonCommandOptions.class);
+    runtime.beforeCommand(env, options);
+
+    assertThat(gcLatch.await(50, MILLISECONDS)).isFalse();
+
+    var _ =
+        runtime.afterCommand(
+            /* forceKeepStateForTesting= */ false, env, BlazeCommandResult.success());
+  }
+
+  @Test
   public void runfilesTreeUpdater_distinctAcrossCommandsSharingWorkspace() throws Exception {
     // Two commands sharing one workspace must still get distinct updaters. This pins the command
     // scope against a potential regression of scoping the updater to the long-lived workspace:
     // its dedup map never evicts, so a reused updater would skip restaging a tree that changed
     // between commands.
-    BlazeRuntime runtime =
-        createRuntime(
-            ImmutableList.of(
-                new BlazeModule() {
-                  @Override
-                  public void initializeRuleClasses(ConfiguredRuleClassProvider.Builder builder) {
-                    builder.setRunfilesPrefix("_main");
-                  }
-                }),
-            ImmutableList.of());
+    BlazeRuntime runtime = createRuntime();
     BlazeWorkspace workspace =
         runtime.initWorkspace(blazeDirectories, BinTools.empty(blazeDirectories));
     CommandEnvironment firstEnv = createCommandEnvironment(runtime, workspace);
@@ -358,8 +480,7 @@ public class BlazeRuntimeTest {
   @Test
   public void addsCommandsFromModules() throws Exception {
     BlazeRuntime runtime =
-        createRuntime(
-            ImmutableList.of(new FooCommandModule(), new BarCommandModule()), ImmutableList.of());
+        createRuntime(ImmutableList.of(new FooCommandModule(), new BarCommandModule()));
 
     assertThat(runtime.getCommandMap().keySet()).containsExactly("foo", "bar").inOrder();
     assertThat(runtime.getCommandMap().get("foo")).isInstanceOf(FooCommandModule.FooCommand.class);
@@ -367,32 +488,223 @@ public class BlazeRuntimeTest {
   }
 
   @Test
-  public void returnsBothModulesAndServicesAsOptionsSuppliers() throws Exception {
-    var module = new BlazeModule() {};
-    var service = new BlazeService() {};
+  public void deleteOutputBase_doesNotDeleteWhenWorkspaceIsNull() throws Exception {
+    Path outputBase = blazeDirectories.getOutputBase();
+    outputBase.createDirectoryAndParents();
+    Path dummyFile = outputBase.getChild("dummy.txt");
+    FileSystemUtils.writeIsoLatin1(dummyFile, "content");
 
-    BlazeRuntime runtime = createRuntime(ImmutableList.of(module), ImmutableList.of(service));
+    BlazeRuntime uninitializedRuntime = createRuntime();
+    assertThat(uninitializedRuntime.getWorkspace()).isNull();
 
-    assertThat(runtime.getOptionsSuppliers()).containsExactly(module, service);
+    uninitializedRuntime.deleteOutputBase();
+
+    assertThat(outputBase.exists()).isTrue();
+    assertThat(dummyFile.exists()).isTrue();
+  }
+
+  @Test
+  public void deleteOutputBase_deletesDirectoryAndContents() throws Exception {
+    Path outputBase = blazeDirectories.getOutputBase();
+    outputBase.createDirectoryAndParents();
+    Path dummyFile = outputBase.getChild("dummy.txt");
+    FileSystemUtils.writeIsoLatin1(dummyFile, "content");
+    Path subDir = outputBase.getChild("subdir");
+    subDir.createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(subDir.getChild("nested.txt"), "nested");
+
+    BlazeRuntime runtime = createRuntime();
+    runtime.initWorkspace(blazeDirectories, BinTools.empty(blazeDirectories));
+
+    runtime.deleteOutputBase();
+
+    assertThat(outputBase.exists()).isFalse();
+  }
+
+  @Test
+  public void deleteOutputBase_removesDefaultConvenienceSymlinksWhenCommandRanWithoutOption()
+      throws Exception {
+    Path workspaceDir = blazeDirectories.getWorkspace();
+    workspaceDir.createDirectoryAndParents();
+    Path outputBase = blazeDirectories.getOutputBase();
+    outputBase.createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(outputBase.getChild("dummy.txt"), "content");
+
+    BlazeRuntime runtime = createRuntime();
+    CommandEnvironment env = createCommandEnvironment(runtime);
+    runtime.beforeCommand(env, optionsParser.getOptions(CommonCommandOptions.class));
+
+    Path symlink = workspaceDir.getChild(runtime.getProductName() + "-bin");
+    symlink.createSymbolicLink(outputBase);
+    assertThat(symlink.isSymbolicLink()).isTrue();
+
+    runtime.deleteOutputBase();
+
+    assertThat(outputBase.exists()).isFalse();
+    assertThat(symlink.exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void deleteOutputBase_removesCustomConvenienceSymlinksFromLastCommand() throws Exception {
+    Path workspaceDir = blazeDirectories.getWorkspace();
+    workspaceDir.createDirectoryAndParents();
+    Path outputBase = blazeDirectories.getOutputBase();
+    outputBase.createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(outputBase.getChild("dummy.txt"), "content");
+
+    BlazeRuntime runtime = createRuntime();
+    BlazeWorkspace workspace =
+        runtime.initWorkspace(blazeDirectories, BinTools.empty(blazeDirectories));
+    optionsParser.parse("--symlink_prefix=custom-");
+    CommandEnvironment buildEnv = createCommandEnvironment(runtime, workspace);
+    runtime.beforeCommand(buildEnv, optionsParser.getOptions(CommonCommandOptions.class));
+
+    // Simulate a subsequent non-build command (e.g. 'shutdown' or 'version') whose options do not
+    // include BuildRequestOptions.
+    OptionsParser nonBuildParser =
+        OptionsParser.builder()
+            .optionsClasses(
+                ImmutableList.of(
+                    CommonCommandOptions.class,
+                    KeepStateAfterBuildOption.class,
+                    ClientOptions.class))
+            .build();
+    CommandEnvironment shutdownEnv = createCommandEnvironment(runtime, workspace, nonBuildParser);
+    runtime.beforeCommand(shutdownEnv, nonBuildParser.getOptions(CommonCommandOptions.class));
+
+    Path customSymlink = workspaceDir.getChild("custom-bin");
+    customSymlink.createSymbolicLink(outputBase);
+    assertThat(customSymlink.isSymbolicLink()).isTrue();
+
+    runtime.deleteOutputBase();
+
+    assertThat(outputBase.exists()).isFalse();
+    assertThat(customSymlink.exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void deleteOutputBase_doesNotRemoveConvenienceSymlinksWhenNoCommandRan() throws Exception {
+    Path workspaceDir = blazeDirectories.getWorkspace();
+    workspaceDir.createDirectoryAndParents();
+    Path outputBase = blazeDirectories.getOutputBase();
+    outputBase.createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(outputBase.getChild("dummy.txt"), "content");
+
+    BlazeRuntime runtime = createRuntime();
+    runtime.initWorkspace(blazeDirectories, BinTools.empty(blazeDirectories));
+
+    Path symlink = workspaceDir.getChild(runtime.getProductName() + "-bin");
+    symlink.createSymbolicLink(outputBase);
+    assertThat(symlink.isSymbolicLink()).isTrue();
+
+    runtime.deleteOutputBase();
+
+    assertThat(outputBase.exists()).isFalse();
+    assertThat(symlink.isSymbolicLink()).isTrue();
+  }
+
+  @Test
+  public void deleteOutputBase_deletesReadOnlySubdirectory() throws Exception {
+    Path outputBase = blazeDirectories.getOutputBase();
+    Path subDir = outputBase.getChild("readonly");
+    subDir.createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(subDir.getChild("file.txt"), "content");
+    subDir.setWritable(false);
+
+    BlazeRuntime runtime = createRuntime();
+    runtime.initWorkspace(blazeDirectories, BinTools.empty(blazeDirectories));
+
+    runtime.deleteOutputBase();
+
+    assertThat(outputBase.exists()).isFalse();
+  }
+
+  @Test
+  public void deleteOutputBase_refusesToDeleteRootDirectory() throws Exception {
+    Path rootDir = fs.getPath("/");
+    ServerDirectories rootServerDirs =
+        new ServerDirectories(fs.getPath("/install"), rootDir, fs.getPath("/output_user"));
+    BlazeDirectories rootBlazeDirs =
+        new BlazeDirectories(rootServerDirs, fs.getPath("/workspace"), "blaze");
+    BlazeRuntime rootRuntime = createRuntime(rootServerDirs);
+    rootRuntime.initWorkspace(rootBlazeDirs, BinTools.empty(rootBlazeDirs));
+
+    rootRuntime.deleteOutputBase();
+
+    assertThat(rootDir.exists()).isTrue();
+  }
+
+  @Test
+  public void deleteOutputBase_handlesLongAndHyphenatedBasename() throws Exception {
+    String longHyphenatedName = "-" + "a".repeat(150);
+    Path longOb = fs.getPath("/output_user/" + longHyphenatedName);
+    longOb.createDirectoryAndParents();
+    FileSystemUtils.writeIsoLatin1(longOb.getChild("dummy.txt"), "content");
+
+    ServerDirectories longServerDirs =
+        new ServerDirectories(fs.getPath("/install"), longOb, fs.getPath("/output_user"));
+    BlazeDirectories longBlazeDirs =
+        new BlazeDirectories(longServerDirs, fs.getPath("/workspace"), "blaze");
+    BlazeRuntime longRuntime = createRuntime(longServerDirs);
+    longRuntime.initWorkspace(longBlazeDirs, BinTools.empty(longBlazeDirs));
+
+    longRuntime.deleteOutputBase();
+
+    assertThat(longOb.exists()).isFalse();
+  }
+
+  @Test
+  public void deleteOutputBase_doesNotCloseStandardOutputInTest() throws Exception {
+    Path outputBase = blazeDirectories.getOutputBase();
+    outputBase.createDirectoryAndParents();
+    BlazeRuntime runtime = createRuntime();
+    runtime.initWorkspace(blazeDirectories, BinTools.empty(blazeDirectories));
+
+    assertThat(FileDescriptor.out.valid()).isTrue();
+    runtime.deleteOutputBase();
+    assertThat(FileDescriptor.out.valid()).isTrue();
+  }
+
+  @Test
+  public void setMakeEnvironmentListener_throwsIfAlreadySet() throws Exception {
+    BlazeRuntime runtime = createRuntime();
+    CommandEnvironment env = createCommandEnvironment(runtime);
+    env.setMakeEnvironmentListener(unused -> {});
+    assertThrows(IllegalStateException.class, () -> env.setMakeEnvironmentListener(unused -> {}));
+  }
+
+  @Test
+  public void setParsingFailedListener_throwsIfAlreadySet() throws Exception {
+    BlazeRuntime runtime = createRuntime();
+    CommandEnvironment env = createCommandEnvironment(runtime);
+    env.setParsingFailedListener((unusedPattern, unusedMessage) -> {});
+    assertThrows(
+        IllegalStateException.class,
+        () -> env.setParsingFailedListener((unusedPattern, unusedMessage) -> {}));
   }
 
   private BlazeRuntime createRuntime() throws Exception {
-    return createRuntime(ImmutableList.of(), ImmutableList.of());
+    return createRuntime(ImmutableList.of());
   }
 
-  private BlazeRuntime createRuntime(Iterable<BlazeModule> modules, Iterable<BlazeService> services)
+  private BlazeRuntime createRuntime(ServerDirectories directories) throws Exception {
+    return createRuntime(directories, ImmutableList.of());
+  }
+
+  private BlazeRuntime createRuntime(Iterable<BlazeModule> modules) throws Exception {
+    return createRuntime(serverDirectories, modules);
+  }
+
+  private BlazeRuntime createRuntime(ServerDirectories directories, Iterable<BlazeModule> modules)
       throws Exception {
     var builder =
         new BlazeRuntime.Builder()
             .setFileSystem(fs)
             .setProductName("foo product")
-            .setServerDirectories(serverDirectories)
+            .setServerDirectories(directories)
             .setStartupOptionsProvider(mock(OptionsParsingResult.class));
     for (var module : modules) {
       builder.addBlazeModule(module);
-    }
-    for (var service : services) {
-      builder.addBlazeService(service);
     }
     return builder.build();
   }
@@ -405,13 +717,27 @@ public class BlazeRuntimeTest {
 
   private CommandEnvironment createCommandEnvironment(
       BlazeRuntime runtime, BlazeWorkspace workspace) {
+    return createCommandEnvironment(runtime, workspace, optionsParser);
+  }
+
+  private CommandEnvironment createCommandEnvironment(
+      BlazeRuntime runtime, BlazeWorkspace workspace, OptionsParsingResult options) {
+    return createCommandEnvironment(
+        runtime, workspace, options, VersionCommand.class.getAnnotation(Command.class));
+  }
+
+  private CommandEnvironment createCommandEnvironment(
+      BlazeRuntime runtime,
+      BlazeWorkspace workspace,
+      OptionsParsingResult options,
+      Command command) {
     return new CommandEnvironment(
         runtime,
         workspace,
         mock(EventBus.class),
         commandThread,
-        VersionCommand.class.getAnnotation(Command.class),
-        optionsParser,
+        command,
+        options,
         InvocationPolicy.getDefaultInstance(),
         /* packageLocator= */ null,
         SyscallCache.NO_CACHE,

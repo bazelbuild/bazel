@@ -10,9 +10,15 @@ genrule(
     name = "bash_completion",
     outs = ["bazel-complete.bash"],
     cmd = """
+    BAZEL_BIN=$$PWD/$(execpath //src:bazel)
     TMPDIR=$$(mktemp -d)
     trap 'rm -rf $$TMPDIR' EXIT
-    $(location //src:bazel) --batch --output_user_root=$$TMPDIR help completion bash > $@
+    mkdir -p $$TMPDIR/workspace $$TMPDIR/root
+    touch $$TMPDIR/workspace/MODULE.bazel
+    (
+      cd $$TMPDIR/workspace
+      "$$BAZEL_BIN" --ignore_all_rc_files --batch --output_user_root=$$TMPDIR/root help completion bash
+    ) > $@
     """,
     tools = ["//src:bazel"],
     visibility = [
@@ -60,6 +66,12 @@ filegroup(
     visibility = ["//src/test:__subpackages__"],
 )
 
+py_binary(
+    name = "merge_dist_lockfile",
+    srcs = ["merge_dist_lockfile.py"],
+    visibility = ["//:__pkg__"],
+)
+
 sh_test(
     name = "bazel_lockfile_merge_test",
     size = "small",
@@ -80,6 +92,8 @@ sh_test(
 filegroup(
     name = "srcs",
     srcs = glob(["**"]) + [
+        "//scripts/aquery_differ:srcs",
+        "//scripts/ctexplain:srcs",
         "//scripts/docs:srcs",
         "//scripts/packages:srcs",
         "//scripts/release:srcs",
@@ -91,7 +105,7 @@ filegroup(
 py_binary(
     name = "generate_fish_completion",
     srcs = ["generate_fish_completion.py"],
-    deps = ["//third_party/py/abseil"],
+    deps = ["@bazel_pip_dev_deps//absl_py"],
 )
 
 genrule(

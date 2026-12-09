@@ -79,6 +79,7 @@ import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import com.google.errorprone.annotations.FormatMethod;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -90,6 +91,7 @@ import javax.annotation.Nullable;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Mutability;
+import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.SymbolGenerator;
@@ -102,7 +104,7 @@ import net.starlark.java.syntax.Location;
 public class ModuleFileFunction implements SkyFunction {
 
   // Never empty.
-  public static final Precomputed<ImmutableSet<String>> REGISTRIES =
+  public static final Precomputed<ImmutableList<String>> REGISTRIES =
       new Precomputed<>("registries");
   public static final Precomputed<Boolean> IGNORE_DEV_DEPS =
       new Precomputed<>("ignore_dev_dependency");
@@ -111,6 +113,8 @@ public class ModuleFileFunction implements SkyFunction {
       new Precomputed<>("module_overrides");
   public static final Precomputed<ImmutableMap<String, PathFragment>> INJECTED_REPOSITORIES =
       new Precomputed<>("repository_injections");
+  public static final Precomputed<ImmutableMap<String, PathFragment>> INJECTED_MODULES =
+      new Precomputed<>("module_injections");
 
   private final BazelStarlarkEnvironment starlarkEnv;
   private final Path workspaceRoot;
@@ -219,12 +223,16 @@ public class ModuleFileFunction implements SkyFunction {
     }
     ModuleThreadContext moduleThreadContext;
     if (state.moduleFileMetadata.registry != null) {
-      if (!state.compiledModuleFile.includeStatements().isEmpty()) {
+      Optional<IncludeStatement> nonDevInclude =
+          state.compiledModuleFile.includeStatements().stream()
+              .filter(include -> !include.devDependency())
+              .findFirst();
+      if (nonDevInclude.isPresent()) {
         throw errorf(
             Code.BAD_MODULE,
             "include() directive found at %s, but it can only be used in the root module or in "
                 + "modules with non-registry overrides",
-            state.compiledModuleFile.includeStatements().getFirst().location());
+            nonDevInclude.get().location());
       }
       moduleThreadContext =
           execModuleFile(
@@ -236,6 +244,7 @@ public class ModuleFileFunction implements SkyFunction {
               /* ignoreDevDeps= */ true,
               builtinModules,
               /* injectedRepositories= */ ImmutableMap.of(),
+              /* injectedModules= */ ImmutableMap.of(),
               // Disable printing for modules from registries. We don't want them to be able to spam
               // the console during resolution.
               /* printIsNoop= */ true,
@@ -245,7 +254,7 @@ public class ModuleFileFunction implements SkyFunction {
     } else {
       moduleThreadContext =
           execNonRegistryModuleFile(
-              moduleKey, starlarkSemantics, env, SymbolGenerator.create(skyKey));
+              moduleKey, state, starlarkSemantics, env, SymbolGenerator.create(skyKey));
       if (moduleThreadContext == null) {
         return null;
       }
@@ -285,14 +294,27 @@ public class ModuleFileFunction implements SkyFunction {
   private SkyValue computeForRootModule(
       StarlarkSemantics starlarkSemantics, Environment env, SymbolGenerator<?> symbolGenerator)
       throws ModuleFileFunctionException, InterruptedException {
+    // Otherwise, the --override_module path would silently win over the --inject_module path.
+    Map<String, ModuleOverride> commandOverrides = MODULE_OVERRIDES.get(env);
+    for (String moduleName : INJECTED_MODULES.get(env).keySet()) {
+      if (commandOverrides.containsKey(moduleName)) {
+        throw errorf(
+            Code.BAD_MODULE,
+            "module '%s' is given to both --inject_module and --override_module; use"
+                + " --inject_module to add a new module, or --override_module to override a"
+                + " module that is already a dependency",
+            moduleName);
+      }
+    }
     var state = env.getState(State::new);
     if (state.compiledModuleFile == null) {
       RootedPath moduleFilePath = getModuleFilePath(workspaceRoot);
-      if (env.getValue(FileValue.key(moduleFilePath)) == null) {
+      FileValue moduleFileValue = (FileValue) env.getValue(FileValue.key(moduleFilePath));
+      if (moduleFileValue == null) {
         return null;
       }
       byte[] moduleFileContents;
-      if (moduleFilePath.asPath().exists()) {
+      if (moduleFileValue.exists()) {
         moduleFileContents = readModuleFile(moduleFilePath.asPath());
       } else {
         moduleFileContents = BZLMOD_REMINDER.getBytes(UTF_8);
@@ -319,7 +341,7 @@ public class ModuleFileFunction implements SkyFunction {
       }
     }
     var moduleThreadContext =
-        execNonRegistryModuleFile(ModuleKey.ROOT, starlarkSemantics, env, symbolGenerator);
+        execNonRegistryModuleFile(ModuleKey.ROOT, state, starlarkSemantics, env, symbolGenerator);
     if (moduleThreadContext == null) {
       return null;
     }
@@ -334,14 +356,17 @@ public class ModuleFileFunction implements SkyFunction {
   @Nullable
   private ModuleThreadContext execNonRegistryModuleFile(
       ModuleKey moduleKey,
+      State state,
       StarlarkSemantics starlarkSemantics,
       Environment env,
       SymbolGenerator<?> symbolGenerator)
       throws ModuleFileFunctionException, InterruptedException {
-    var state = env.getState(State::new);
     Preconditions.checkNotNull(state.compiledModuleFile);
+    boolean isRoot = moduleKey.equals(ModuleKey.ROOT);
+    boolean ignoreDevDeps = isRoot ? IGNORE_DEV_DEPS.get(env) : true;
     if (state.horizon == null) {
-      state.horizon = state.compiledModuleFile.includeStatements();
+      state.horizon =
+          activeIncludeStatements(state.compiledModuleFile.includeStatements(), ignoreDevDeps);
     }
     while (!state.horizon.isEmpty()) {
       var newHorizon =
@@ -351,20 +376,21 @@ public class ModuleFileFunction implements SkyFunction {
               state.horizon,
               env,
               starlarkSemantics,
-              starlarkEnv);
+              starlarkEnv,
+              ignoreDevDeps);
       if (newHorizon == null) {
         return null;
       }
       state.horizon = newHorizon;
     }
-    boolean isRoot = moduleKey.equals(ModuleKey.ROOT);
     return execModuleFile(
         state.compiledModuleFile,
         ImmutableMap.copyOf(state.includeLabelToCompiledModuleFile),
         moduleKey,
-        isRoot ? IGNORE_DEV_DEPS.get(env) : true,
+        ignoreDevDeps,
         builtinModules,
         isRoot ? INJECTED_REPOSITORIES.get(env) : ImmutableMap.of(),
+        isRoot ? INJECTED_MODULES.get(env) : ImmutableMap.of(),
         // Allow printing to aid in debugging non-registry overrides, which are often edited by the
         // user.
         /* printIsNoop= */ false,
@@ -374,9 +400,14 @@ public class ModuleFileFunction implements SkyFunction {
   }
 
   /**
-   * Reads, parses, and compiles all included module files named by {@code horizon}, stores the
-   * result in {@code includeLabelToCompiledModuleFile}, and finally returns the include statements
-   * of these newly compiled module files as a new "horizon".
+   * Reads, parses, and compiles all module files named by {@code horizon} that haven't been
+   * compiled yet, stores the result in {@code includeLabelToCompiledModuleFile}, and finally
+   * returns the include statements of these newly compiled module files as a new "horizon".
+   *
+   * <p>Skipping files that have already been compiled isn't just an optimization: without it, an
+   * {@code include()} cycle would keep the horizon non-empty forever and a "diamond" include
+   * structure would result in a number of compilations exponential in the include depth. Cycles are
+   * reported as an error when the module file is executed, see {@link ModuleThreadContext#include}.
    */
   @Nullable
   private static ImmutableList<IncludeStatement> advanceHorizon(
@@ -385,15 +416,27 @@ public class ModuleFileFunction implements SkyFunction {
       ImmutableList<IncludeStatement> horizon,
       Environment env,
       StarlarkSemantics starlarkSemantics,
-      BazelStarlarkEnvironment starlarkEnv)
+      BazelStarlarkEnvironment starlarkEnv,
+      boolean ignoreDevDeps)
       throws ModuleFileFunctionException, InterruptedException {
+    var seenIncludeLabels = new HashSet<>(includeLabelToCompiledModuleFile.keySet());
+    var pendingBuilder = ImmutableList.<IncludeStatement>builder();
+    for (var includeStatement : horizon) {
+      if (seenIncludeLabels.add(includeStatement.includeLabel())) {
+        pendingBuilder.add(includeStatement);
+      }
+    }
+    ImmutableList<IncludeStatement> pending = pendingBuilder.build();
+    if (pending.isEmpty()) {
+      return ImmutableList.of();
+    }
     // Includes are only allowed in the root module as well as those with non-registry overrides, so
     // their repo name never contains a version.
     var repoContext =
         Label.RepoContext.of(
             moduleKey.getCanonicalRepoNameWithoutVersion(), RepositoryMapping.EMPTY);
-    var includeLabels = new ArrayList<Label>(horizon.size());
-    for (var includeStatement : horizon) {
+    var includeLabels = new ArrayList<Label>(pending.size());
+    for (var includeStatement : pending) {
       if (!includeStatement.includeLabel().startsWith("//")) {
         throw errorf(
             Code.BAD_MODULE,
@@ -439,8 +482,8 @@ public class ModuleFileFunction implements SkyFunction {
             includeLabels.stream()
                 .map(l -> (SkyKey) PackageLookupValue.key(l.getPackageIdentifier()))
                 .collect(toImmutableSet()));
-    var rootedPaths = new ArrayList<RootedPath>(horizon.size());
-    for (int i = 0; i < horizon.size(); i++) {
+    var rootedPaths = new ArrayList<RootedPath>(pending.size());
+    for (int i = 0; i < pending.size(); i++) {
       Label includeLabel = includeLabels.get(i);
       PackageLookupValue pkgLookupValue =
           (PackageLookupValue)
@@ -458,8 +501,8 @@ public class ModuleFileFunction implements SkyFunction {
         throw errorf(
             Code.BAD_MODULE,
             "unable to load package for '%s' included at %s: %s",
-            horizon.get(i).includeLabel(),
-            horizon.get(i).location(),
+            pending.get(i).includeLabel(),
+            pending.get(i).location(),
             message);
       }
       rootedPaths.add(
@@ -468,18 +511,25 @@ public class ModuleFileFunction implements SkyFunction {
     result =
         env.getValuesAndExceptions(
             rootedPaths.stream().map(FileValue::key).collect(toImmutableSet()));
-    var newHorizon = ImmutableList.<IncludeStatement>builder();
-    for (int i = 0; i < horizon.size(); i++) {
-      FileValue fileValue = (FileValue) result.get(FileValue.key(rootedPaths.get(i)));
+    // Resolve all file dependencies before compiling so a restart cannot retain a compiled file
+    // while discarding its nested includes from the next horizon.
+    var fileValues = new ArrayList<FileValue>(pending.size());
+    for (var rootedPath : rootedPaths) {
+      FileValue fileValue = (FileValue) result.get(FileValue.key(rootedPath));
       if (fileValue == null) {
         return null;
       }
+      fileValues.add(fileValue);
+    }
+    var newHorizon = ImmutableList.<IncludeStatement>builder();
+    for (int i = 0; i < pending.size(); i++) {
+      FileValue fileValue = fileValues.get(i);
       if (!fileValue.isFile()) {
         throw errorf(
             Code.BAD_MODULE,
             "error reading '%s' included at %s: not a regular file",
-            horizon.get(i).includeLabel(),
-            horizon.get(i).location());
+            pending.get(i).includeLabel(),
+            pending.get(i).location());
       }
       byte[] bytes;
       try {
@@ -488,8 +538,8 @@ public class ModuleFileFunction implements SkyFunction {
         throw errorf(
             Code.BAD_MODULE,
             "error reading '%s' included at %s: %s",
-            horizon.get(i).includeLabel(),
-            horizon.get(i).location(),
+            pending.get(i).includeLabel(),
+            pending.get(i).location(),
             e.getMessage());
       }
       try {
@@ -500,13 +550,24 @@ public class ModuleFileFunction implements SkyFunction {
                 starlarkSemantics,
                 starlarkEnv,
                 env.getListener());
-        includeLabelToCompiledModuleFile.put(horizon.get(i).includeLabel(), compiledModuleFile);
-        newHorizon.addAll(compiledModuleFile.includeStatements());
+        includeLabelToCompiledModuleFile.put(pending.get(i).includeLabel(), compiledModuleFile);
+        newHorizon.addAll(
+            activeIncludeStatements(compiledModuleFile.includeStatements(), ignoreDevDeps));
       } catch (ExternalDepsException e) {
         throw new ModuleFileFunctionException(e, Transience.PERSISTENT);
       }
     }
     return newHorizon.build();
+  }
+
+  private static ImmutableList<IncludeStatement> activeIncludeStatements(
+      ImmutableList<IncludeStatement> includeStatements, boolean ignoreDevDeps) {
+    if (!ignoreDevDeps) {
+      return includeStatements;
+    }
+    return includeStatements.stream()
+        .filter(include -> !include.devDependency())
+        .collect(toImmutableList());
   }
 
   public static RootedPath getModuleFilePath(Path workspaceRoot) {
@@ -605,6 +666,7 @@ public class ModuleFileFunction implements SkyFunction {
       boolean ignoreDevDeps,
       ImmutableMap<String, NonRegistryOverride> builtinModules,
       Map<String, PathFragment> injectedRepositories,
+      Map<String, PathFragment> injectedModules,
       boolean printIsNoop,
       StarlarkSemantics starlarkSemantics,
       ExtendedEventHandler eventHandler,
@@ -640,6 +702,7 @@ public class ModuleFileFunction implements SkyFunction {
 
       compiledRootModuleFile.runOnThread(thread);
       injectRepos(injectedRepositories, context, thread);
+      injectModules(injectedModules, builtinModules, context, thread);
       for (Event warning : context.getWarnings()) {
         eventHandler.handle(warning);
       }
@@ -687,6 +750,55 @@ public class ModuleFileFunction implements SkyFunction {
           injectedRepository.getKey(),
           "by --inject_repository",
           thread.getCallStack());
+    }
+  }
+
+  // Adds a bazel_dep with a local_path_override for each module injected via --inject_module.
+  private static void injectModules(
+      Map<String, PathFragment> injectedModules,
+      ImmutableMap<String, NonRegistryOverride> builtinModules,
+      ModuleThreadContext context,
+      StarlarkThread thread)
+      throws EvalException {
+    // Injected modules are regular (non-dev) dependencies: like --override_module and
+    // --inject_repository, they are explicitly requested and thus still apply when
+    // --ignore_dev_dependency is set.
+    if (injectedModules.isEmpty()) {
+      return;
+    }
+    for (var injectedModule : injectedModules.entrySet()) {
+      String moduleName = injectedModule.getKey();
+      if (moduleName.equals(context.getModuleBuilder().getName())) {
+        throw Starlark.errorf("--inject_module cannot inject the root module '%s'", moduleName);
+      }
+      if (builtinModules.containsKey(moduleName)) {
+        throw Starlark.errorf(
+            "--inject_module cannot inject '%s' as it is a built-in module; use --override_module"
+                + " to override it instead",
+            moduleName);
+      }
+      // Deps of other modules on an injected module are checked in Discovery, as they aren't known
+      // yet. The root module's deps are checked here instead: this fails before any other module
+      // files are fetched and doesn't have to tell apart the dep added below. Nodep deps are
+      // deliberately not checked, see Discovery#checkInjectedModules.
+      if (context.hasDepOnModule(moduleName)) {
+        throw Starlark.errorf(
+            "--inject_module cannot inject '%s' as it is already in the dependency graph: the root"
+                + " module depends on it; use --override_module to override it instead",
+            moduleName);
+      }
+      if (context.hasOverride(moduleName)) {
+        throw Starlark.errorf(
+            "--inject_module cannot inject '%s' as the root module already has an override for"
+                + " it; use --override_module to override it instead",
+            moduleName);
+      }
+      context.addRepoNameUsage(moduleName, "by --inject_module", thread.getCallStack());
+      context.addDep(Optional.of(moduleName), new ModuleKey(moduleName, Version.EMPTY));
+      context.addCommandLineOverride(
+          moduleName,
+          new NonRegistryOverride(
+              LocalPathRepoSpecs.create(injectedModule.getValue().getPathString())));
     }
   }
 
@@ -745,11 +857,11 @@ public class ModuleFileFunction implements SkyFunction {
               + " non-registry override?",
           key.name());
     }
-    ImmutableSet<String> registries = Objects.requireNonNull(REGISTRIES.get(env));
+    ImmutableList<String> registries = Objects.requireNonNull(REGISTRIES.get(env));
     if (override instanceof RegistryOverride registryOverride) {
       String overrideRegistry = registryOverride.getRegistry();
       if (!overrideRegistry.isEmpty()) {
-        registries = ImmutableSet.of(overrideRegistry);
+        registries = ImmutableList.of(overrideRegistry);
       }
     } else if (override != null) {
       // This should never happen.

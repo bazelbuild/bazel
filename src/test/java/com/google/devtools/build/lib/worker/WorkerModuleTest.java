@@ -44,6 +44,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.Options;
+import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
 import java.io.IOException;
@@ -333,5 +334,28 @@ public class WorkerModuleTest {
 
   private static BuildStartingEvent buildStartingEvent(BuildRequest request) {
     return BuildStartingEvent.create("", false, request, "/workspace", "/workspace");
+  }
+
+  @Test
+  public void beforeCommand_clean_shutsDownWorkerPool() throws Exception {
+    WorkerModule module = new WorkerModule();
+    WorkerOptions options = WorkerOptions.DEFAULTS;
+    when(request.getOptions(WorkerOptions.class)).thenReturn(options);
+    setupEnvironment("/outputRoot");
+
+    module.beforeCommand(env);
+    module.buildStarting(buildStartingEvent(request));
+    assertThat(module.workerPool).isNotNull();
+
+    OptionsParser parser = OptionsParser.builder().optionsClasses(WorkerOptions.class).build();
+    parser.parse("--worker_verbose");
+    when(env.getCommandName()).thenReturn("clean");
+    when(env.getOptions()).thenReturn(parser);
+    module.beforeCommand(env);
+
+    assertThat(module.workerPool).isNull();
+    assertThat(storedEventHandler.getEvents()).hasSize(1);
+    assertThat(storedEventHandler.getEvents().get(0).getMessage())
+        .contains("Clean command is running, shutting down worker pool...");
   }
 }

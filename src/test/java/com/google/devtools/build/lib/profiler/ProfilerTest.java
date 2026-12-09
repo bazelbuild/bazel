@@ -16,7 +16,7 @@ package com.google.devtools.build.lib.profiler;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.devtools.build.lib.profiler.TraceProfilerService.Format.JSON_TRACE_FILE_FORMAT;
+import static com.google.devtools.build.lib.profiler.Profiler.Format.JSON_TRACE_FILE_FORMAT;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -41,11 +41,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.junit.After;
 import org.junit.AfterClass;
@@ -63,7 +66,6 @@ public final class ProfilerTest {
 
   @BeforeClass
   public static void setUp() {
-    Profiler.setTraceProfilerService(new TraceProfilerServiceImpl());
     BlazeClock.setClock(clock);
   }
 
@@ -98,8 +100,8 @@ public final class ProfilerTest {
     return profiledTasksBuilder.build();
   }
 
-  private ByteArrayOutputStream start(
-      ImmutableSet<ProfilerTask> tasks, TraceProfilerService.Format format) throws IOException {
+  private ByteArrayOutputStream start(ImmutableSet<ProfilerTask> tasks, Profiler.Format format)
+      throws IOException {
     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
     profiler.start(
         tasks,
@@ -140,11 +142,14 @@ public final class ProfilerTest {
   @Test
   public void testProfilerActivation() throws Exception {
     assertThat(profiler.isActive()).isFalse();
+    assertThat(profiler.isProfiling(ProfilerTask.LOCAL_PARSE)).isFalse();
     var unused = start(getAllProfilerTasks(), JSON_TRACE_FILE_FORMAT);
     assertThat(profiler.isActive()).isTrue();
+    assertThat(profiler.isProfiling(ProfilerTask.LOCAL_PARSE)).isTrue();
 
     profiler.stop();
     assertThat(profiler.isActive()).isFalse();
+    assertThat(profiler.isProfiling(ProfilerTask.LOCAL_PARSE)).isFalse();
   }
 
   @Test
@@ -303,6 +308,7 @@ public final class ProfilerTest {
         ImmutableList.of(workerMetric1, workerMetric2);
     WorkerProcessMetricsCollector workerProcessMetricsCollector =
         mock(WorkerProcessMetricsCollector.class);
+    // Use a CountDownLatch to wait for the metrics collection to complete.
     var metricsCollected = new CountDownLatch(1);
     when(workerProcessMetricsCollector.getLiveWorkerProcessMetrics())
         .thenAnswer(
@@ -312,7 +318,7 @@ public final class ProfilerTest {
             });
 
     LocalResourceUsageCollectors localCollectors =
-        new LocalResourceUsageCollectors(null, null, workerProcessMetricsCollector, null, null);
+        new LocalResourceUsageCollectors(null, null, workerProcessMetricsCollector, null);
     localCollectors.addCollectors(
         /* collectWorkerDataInProfiler= */ true,
         /* collectLoadAverage= */ false,
@@ -336,6 +342,7 @@ public final class ProfilerTest {
         /* includeTargetLabel= */ false,
         /* includeConfiguration */ false,
         /* collectTaskHistograms= */ true);
+    clock.advanceMillis(1000);
     metricsCollected.await(10, TimeUnit.SECONDS);
     profiler.stop();
 
@@ -349,8 +356,51 @@ public final class ProfilerTest {
             .filter(e -> e.name().contains("Per-mnemonic worker memory usage"))
             .collect(toImmutableList());
 
-    assertThat(totalWorkerMemoryUsageEvents).hasSize(1);
-    assertThat(perMnemonicWorkerMemoryUsageEvents).hasSize(1);
+    // Assert that the worker memory usage events are collected.
+    assertThat(totalWorkerMemoryUsageEvents).isNotEmpty();
+    assertThat(perMnemonicWorkerMemoryUsageEvents).isNotEmpty();
+  }
+
+  @Test
+  public void testResourceCollectorCollectsOnStop() throws Exception {
+    AtomicInteger collectCount = new AtomicInteger(0);
+    CounterSeriesCollector customCollector =
+        (deltaNanos, consumer) -> {
+          collectCount.incrementAndGet();
+          consumer.accept(new CounterSeriesTask("Test Series", "test_metric", null), 42.0);
+        };
+
+    profiler.registerCounterSeriesCollector(customCollector);
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    profiler.start(
+        getAllProfilerTasks(),
+        buffer,
+        JSON_TRACE_FILE_FORMAT,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        true,
+        clock,
+        clock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ false,
+        /* includeTargetLabel= */ false,
+        /* includeConfiguration= */ false,
+        /* collectTaskHistograms= */ true);
+
+    // Stop after a short delay without waiting for COLLECT_SLEEP_INTERVAL (200ms).
+    clock.advanceMillis(10);
+    profiler.stop();
+
+    JsonProfile jsonProfile = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
+    ImmutableList<TraceEvent> events =
+        jsonProfile.getTraceEvents().stream()
+            .filter(e -> e.name().equals("Test Series"))
+            .collect(toImmutableList());
+
+    assertThat(collectCount.get()).isAtLeast(1);
+    assertThat(events).isNotEmpty();
+    assertThat(events.get(0).args()).containsKey("test_metric");
   }
 
   @Test
@@ -587,22 +637,17 @@ public final class ProfilerTest {
     clock.advanceMillis(1);
     profiler.markPhase(ProfilePhase.ANALYZE);
     Thread thread2 =
-        new Thread(
-            () -> {
-              try (SilentCloseable c = profiler.profile(ProfilerTask.INFO, "complex task")) {
-                for (int i = 0; i < 100; i++) {
-                  Profiler.instance().logEvent(ProfilerTask.INFO, "thread2a");
-                }
-              }
-              try {
-                profiler.markPhase(ProfilePhase.EXECUTE);
-              } catch (InterruptedException e) {
-                throw new IllegalStateException(e);
-              }
-              for (int i = 0; i < 100; i++) {
-                Profiler.instance().logEvent(ProfilerTask.INFO, "thread2b");
-              }
-            });
+        new Thread(() -> {
+          try (SilentCloseable c = profiler.profile(ProfilerTask.INFO, "complex task")) {
+            for (int i = 0; i < 100; i++) {
+              Profiler.instance().logEvent(ProfilerTask.INFO, "thread2a");
+            }
+          }
+          profiler.markPhase(ProfilePhase.EXECUTE);
+          for (int i = 0; i < 100; i++) {
+            Profiler.instance().logEvent(ProfilerTask.INFO, "thread2b");
+          }
+        });
     thread2.start();
     thread2.join();
     profiler.logEvent(ProfilerTask.INFO, "last task");
@@ -712,6 +757,223 @@ public final class ProfilerTest {
     // The stop() call is here because the histograms are cleared in the stop call. See the
     // documentation of {@link Profiler#getTasksHistograms}.
     profiler.stop();
+  }
+
+  @Test
+  public void testTaskHistograms_emptyWhenNotActive() throws Exception {
+    assertThat(profiler.isActive()).isFalse();
+    assertThat(profiler.getTasksHistograms()).isEmpty();
+
+    startUnbuffered(getAllProfilerTasks());
+    profiler.logSimpleTaskDuration(
+        profiler.nanoTimeMaybe(), Duration.ofSeconds(10), ProfilerTask.INFO, "foo");
+    assertThat(profiler.getTasksHistograms()).isNotEmpty();
+    profiler.stop();
+
+    assertThat(profiler.isActive()).isFalse();
+    assertThat(profiler.getTasksHistograms()).isEmpty();
+  }
+
+  @Test
+  public void testTaskHistograms_actionTaskDuration() throws Exception {
+    startUnbuffered(getAllProfilerTasks());
+    profiler.logActionTaskDuration(
+        profiler.nanoTimeMaybe(),
+        Duration.ofSeconds(10),
+        ProfilerTask.ACTION,
+        "foo action",
+        "Mnemonic",
+        "out",
+        "//pkg:target",
+        "cfg");
+    StatRecorder actionStatRecorder =
+        profiler.getTasksHistograms().stream().filter(r -> !r.isEmpty()).collect(onlyElement());
+    assertThat(actionStatRecorder.toString()).contains("'ACTION'");
+    assertThat(actionStatRecorder.toString()).contains("Count: 1");
+    assertThat(actionStatRecorder.toString()).contains("[8192..16384 ms]");
+    profiler.stop();
+  }
+
+  @Test
+  public void testTaskHistograms_notRecordedWhenDisabled() throws Exception {
+    profiler.start(
+        getAllProfilerTasks(),
+        /* stream= */ null,
+        /* format= */ null,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        /* recordAllDurations= */ false,
+        BlazeClock.instance(),
+        BlazeClock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ false,
+        /* includeTargetLabel= */ false,
+        /* includeConfiguration= */ false,
+        /* collectTaskHistograms= */ false);
+    long now = profiler.nanoTimeMaybe();
+    profiler.logSimpleTaskDuration(now, Duration.ofSeconds(10), ProfilerTask.INFO, "foo");
+    profiler.logActionTaskDuration(
+        now,
+        Duration.ofSeconds(10),
+        ProfilerTask.ACTION,
+        "foo action",
+        "Mnemonic",
+        "out",
+        "//pkg:target",
+        "cfg");
+
+    assertThat(profiler.getTasksHistograms().stream().filter(r -> !r.isEmpty()).toList()).isEmpty();
+    profiler.stop();
+  }
+
+  @Test
+  public void testTaskHistograms_notRecordedWhenNotActive() throws Exception {
+    startUnbuffered(getAllProfilerTasks());
+    List<StatRecorder> activeHistograms = profiler.getTasksHistograms();
+    profiler.stop();
+
+    long now = profiler.nanoTimeMaybe();
+    profiler.logSimpleTask(now - 10_000_000L, now, ProfilerTask.HANDLE_GC_NOTIFICATION, "gc");
+    profiler.logSimpleTaskDuration(
+        now, Duration.ofSeconds(10), ProfilerTask.HANDLE_GC_NOTIFICATION, "inactive simple");
+    profiler.logActionTaskDuration(
+        now,
+        Duration.ofSeconds(10),
+        ProfilerTask.ACTION,
+        "inactive action",
+        "Mnemonic",
+        "out",
+        "//pkg:target",
+        "cfg");
+    profiler.logEvent(ProfilerTask.INFO, "inactive event");
+
+    // Only the INFO "Finishing" event emitted inside stop() before deactivation should be present.
+    StatRecorder onlyNonEmpty =
+        activeHistograms.stream().filter(r -> !r.isEmpty()).collect(onlyElement());
+    assertThat(onlyNonEmpty.toString()).contains("'INFO'");
+    assertThat(onlyNonEmpty.toString()).contains("Count: 1");
+  }
+
+  @Test
+  public void testNanoTimeMaybe_usesProfilerClockWhenActive() throws Exception {
+    ManualClock profilerClock = new ManualClock();
+    profilerClock.advanceMillis(clock.currentTimeMillis() + 123_456);
+    long blazeClockNanos = BlazeClock.nanoTime();
+    assertThat(profilerClock.nanoTime()).isNotEqualTo(blazeClockNanos);
+
+    profiler.start(
+        getAllProfilerTasks(),
+        /* stream= */ null,
+        /* format= */ null,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        /* recordAllDurations= */ false,
+        profilerClock,
+        profilerClock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ false,
+        /* includeTargetLabel= */ false,
+        /* includeConfiguration= */ false,
+        /* collectTaskHistograms= */ true);
+    assertThat(profiler.nanoTimeMaybe()).isEqualTo(profilerClock.nanoTime());
+
+    profiler.stop();
+    assertThat(profiler.nanoTimeMaybe()).isEqualTo(blazeClockNanos);
+  }
+
+  @Test
+  public void testLogSimpleTaskAndEvent_inactiveDoesNotReadClock() throws Exception {
+    Profiler unstarted = new Profiler();
+    unstarted.logSimpleTask(0L, ProfilerTask.INFO, "before start");
+    unstarted.logEvent(ProfilerTask.INFO, "before start");
+
+    AtomicInteger nanoTimeCalls = new AtomicInteger();
+    Clock countingClock =
+        new Clock() {
+          @Override
+          public long currentTimeMillis() {
+            return clock.currentTimeMillis();
+          }
+
+          @Override
+          public long nanoTime() {
+            nanoTimeCalls.incrementAndGet();
+            return clock.nanoTime();
+          }
+        };
+    profiler.start(
+        getAllProfilerTasks(),
+        /* stream= */ null,
+        /* format= */ null,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        /* recordAllDurations= */ false,
+        countingClock,
+        countingClock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ false,
+        /* includeTargetLabel= */ false,
+        /* includeConfiguration= */ false,
+        /* collectTaskHistograms= */ true);
+    profiler.stop();
+
+    int callsAfterStop = nanoTimeCalls.get();
+    profiler.logSimpleTask(0L, ProfilerTask.INFO, "inactive task");
+    assertThat(nanoTimeCalls.get()).isEqualTo(callsAfterStop);
+    profiler.logEvent(ProfilerTask.INFO, "inactive event");
+    assertThat(nanoTimeCalls.get()).isEqualTo(callsAfterStop);
+  }
+
+  @Test
+  public void testConcurrentLogTaskWithStartStopClear() throws Exception {
+    AtomicBoolean running = new AtomicBoolean(true);
+    CountDownLatch loggerStarted = new CountDownLatch(1);
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+
+    Thread loggerThread =
+        new Thread(() -> {
+          loggerStarted.countDown();
+          try {
+            while (running.get()) {
+              long now = profiler.nanoTimeMaybe();
+              profiler.logSimpleTask(now - 1_000_000L, now, ProfilerTask.INFO, "bg task");
+              profiler.logSimpleTask(now, ProfilerTask.VFS_STAT, "bg stat");
+              profiler.logActionTaskDuration(
+                  now,
+                  Duration.ofMillis(1),
+                  ProfilerTask.ACTION,
+                  "bg action",
+                  "Mnemonic",
+                  "out",
+                  "//pkg:target",
+                  "cfg");
+              profiler.logEvent(ProfilerTask.INFO, "bg event");
+              var _ = profiler.isProfiling(ProfilerTask.INFO);
+            }
+          } catch (Throwable t) {
+            failure.compareAndSet(null, t);
+          }
+        });
+    loggerThread.start();
+    assertThat(loggerStarted.await(10, TimeUnit.SECONDS)).isTrue();
+    try {
+      for (int i = 0; i < 50; i++) {
+        startUnbuffered(i % 2 == 0 ? getAllProfilerTasks() : ImmutableSet.of());
+        var _ = profiler.getTasksHistograms();
+        profiler.stop();
+        profiler.clear();
+      }
+    } finally {
+      running.set(false);
+      loggerThread.join(10_000);
+    }
+    assertThat(loggerThread.isAlive()).isFalse();
+    if (failure.get() != null) {
+      throw new AssertionError("Background logging thread failed", failure.get());
+    }
   }
 
   @Test
@@ -887,6 +1149,170 @@ public final class ProfilerTest {
                 .filter(traceEvent -> "012345".equals(traceEvent.configuration()))
                 .collect(Collectors.toList()))
         .hasSize(1);
+  }
+
+  @Test
+  public void testPrimaryOutputForCriticalPath() throws Exception {
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+
+    profiler.start(
+        getAllProfilerTasks(),
+        buffer,
+        JSON_TRACE_FILE_FORMAT,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        true,
+        clock,
+        clock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ true,
+        /* includeTargetLabel= */ false,
+        /* includeConfiguration= */ false,
+        /* collectTaskHistograms= */ true);
+    profiler.logActionTaskDuration(
+        clock.nanoTime(),
+        Duration.ofMillis(10),
+        ProfilerTask.CRITICAL_PATH_COMPONENT,
+        "test",
+        /* mnemonic= */ null,
+        "foo.out",
+        "//foo:bar",
+        /* configuration= */ null);
+    profiler.stop();
+
+    JsonProfile jsonProfile = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
+
+    assertThat(
+            jsonProfile.getTraceEvents().stream()
+                .filter(traceEvent -> Objects.equals(traceEvent.primaryOutputPath(), "foo.out")))
+        .hasSize(1);
+  }
+
+  @Test
+  public void testTargetLabelForCriticalPath() throws Exception {
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+
+    profiler.start(
+        getAllProfilerTasks(),
+        buffer,
+        JSON_TRACE_FILE_FORMAT,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        true,
+        clock,
+        clock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ false,
+        /* includeTargetLabel= */ true,
+        /* includeConfiguration= */ false,
+        /* collectTaskHistograms= */ true);
+    profiler.logActionTaskDuration(
+        clock.nanoTime(),
+        Duration.ofMillis(10),
+        ProfilerTask.CRITICAL_PATH_COMPONENT,
+        "test",
+        /* mnemonic= */ null,
+        "foo.out",
+        "//foo:bar",
+        /* configuration= */ null);
+    profiler.stop();
+
+    JsonProfile jsonProfile = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
+
+    assertThat(
+            jsonProfile.getTraceEvents().stream()
+                .filter(traceEvent -> Objects.equals(traceEvent.targetLabel(), "//foo:bar")))
+        .hasSize(1);
+  }
+
+  @Test
+  public void testTargetConfigurationForCriticalPath() throws Exception {
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+
+    profiler.start(
+        getAllProfilerTasks(),
+        buffer,
+        JSON_TRACE_FILE_FORMAT,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        true,
+        clock,
+        clock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ false,
+        /* includeTargetLabel= */ false,
+        /* includeConfiguration= */ true,
+        /* collectTaskHistograms= */ true);
+    profiler.logActionTaskDuration(
+        clock.nanoTime(),
+        Duration.ofMillis(10),
+        ProfilerTask.CRITICAL_PATH_COMPONENT,
+        "test",
+        /* mnemonic= */ null,
+        "foo.out",
+        "//foo:bar",
+        "012345");
+    profiler.stop();
+
+    JsonProfile jsonProfile = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
+
+    assertThat(
+            jsonProfile.getTraceEvents().stream()
+                .filter(traceEvent -> Objects.equals(traceEvent.configuration(), "012345")))
+        .hasSize(1);
+  }
+
+  @Test
+  public void testCriticalPathAllActionPropertiesAndTid() throws Exception {
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+
+    profiler.start(
+        getAllProfilerTasks(),
+        buffer,
+        JSON_TRACE_FILE_FORMAT,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        true,
+        clock,
+        clock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ true,
+        /* includeTargetLabel= */ true,
+        /* includeConfiguration= */ true,
+        /* collectTaskHistograms= */ true);
+    profiler.logActionTaskDuration(
+        clock.nanoTime(),
+        Duration.ofMillis(10),
+        ProfilerTask.CRITICAL_PATH_COMPONENT,
+        "action description",
+        "CppCompile",
+        "foo.out",
+        "//foo:bar",
+        "012345");
+    profiler.stop();
+
+    JsonProfile jsonProfile = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
+    List<TraceEvent> traceEvents =
+        jsonProfile.getTraceEvents().stream()
+            .filter(traceEvent -> Objects.equals(traceEvent.category(), "critical path component"))
+            .toList();
+
+    assertThat(traceEvents).hasSize(1);
+    TraceEvent event = traceEvents.get(0);
+    assertThat(event.primaryOutputPath()).isEqualTo("foo.out");
+    assertThat(event.targetLabel()).isEqualTo("//foo:bar");
+    assertThat(event.mnemonic()).isEqualTo("CppCompile");
+    assertThat(event.configuration()).isEqualTo("012345");
+    assertThat(event.threadId()).isEqualTo(ThreadMetadata.CRITICAL_PATH_THREAD_ID);
+    assertThat(event.args()).isNotNull();
+    assertThat(event.args().get("tid")).isNotNull();
+    assertThat(event.args().get("target")).isEqualTo("//foo:bar");
+    assertThat(event.args().get("mnemonic")).isEqualTo("CppCompile");
+    assertThat(event.args().get("configuration")).isEqualTo("012345");
   }
 
   private ByteArrayOutputStream getJsonProfileOutputStream(SlimProfileConfiguration slimProfile)
@@ -1268,7 +1694,7 @@ public final class ProfilerTest {
     profiler.start(
         getAllProfilerTasks(),
         outputStream,
-        TraceProfilerService.Format.JSON_TRACE_FILE_COMPRESSED_FORMAT,
+        Profiler.Format.JSON_TRACE_FILE_COMPRESSED_FORMAT,
         "dummy_output_base",
         UUID.randomUUID(),
         false,

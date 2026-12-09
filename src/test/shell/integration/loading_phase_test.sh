@@ -260,6 +260,33 @@ function test_glob_with_subpackage() {
     assert_equals "3" $(wc -l "$TEST_log")
 }
 
+function test_unrelated_glob_change_pruned() {
+    # Adding a file that the glob does not match changes the directory listing and thus dirties the
+    # shared glob, but the glob re-evaluates to the same matches and change-prunes.
+    local -r pkg="${FUNCNAME}"
+    mkdir -p "$pkg/data" || fail "could not create \"$pkg/data\""
+    echo a > "$pkg/data/f0.txt"
+    echo b > "$pkg/data/f1.txt"
+    echo '[filegroup(name = "t%d" % i, srcs = glob(["data/*.txt"])) for i in range(21)]' \
+        > "$pkg/BUILD"
+
+    local -r gc_flag="--experimental_keep_change_prunable_nodes_during_gc"
+    bazel build "$gc_flag" "//$pkg:all" >& "$TEST_log" || fail "Expected initial build to succeed"
+    local before="$(bazel dump --skyframe=count 2>/dev/null \
+        | awk '/^CONFIGURED_TARGET/{print $2}')"
+
+    # Add a file not matched by the glob (dirties the directory listing; the glob change-prunes),
+    # build only one target (orphaning the other 20), then a no-op build to flush the dirty-node
+    # GC's deferred deletions.
+    echo unrelated > "$pkg/data/notes.md"
+    bazel build "$gc_flag" "//$pkg:t0" >& "$TEST_log" || fail "Expected build of t0 to succeed"
+    bazel build "$gc_flag" "//$pkg:t0" >& "$TEST_log" || fail "Expected flush build to succeed"
+    local after="$(bazel dump --skyframe=count 2>/dev/null \
+        | awk '/^CONFIGURED_TARGET/{print $2}')"
+
+    assert_equals "$before" "$after"
+}
+
 function test_glob_with_subpackage2() {
     local -r pkg="${FUNCNAME}"
     mkdir -p "$pkg" || fail "could not create \"$pkg\""
@@ -463,6 +490,89 @@ EOF
     grep -q sorted "${TEST_TMPDIR}/pprof" ||
       fail "string '$str' not found in profiler output"
   done
+}
+
+function test_starlark_cpu_profile_unicode_file_name() {
+  if is_windows; then
+    echo "Starlark profiler is not supported on Microsoft Windows."
+    return
+  fi
+
+  local -r pkg=$FUNCNAME
+  mkdir -p $pkg
+  echo 'load("ünïcödë.bzl", "main"); main()' > $pkg/BUILD
+  cat > $pkg/ünïcödë.bzl <<'EOF'
+def main():
+   for i in range(2000):
+      foo()
+def foo():
+   list(range(10000))
+   sorted(range(10000))
+EOF
+  bazel query --starlark_cpu_profile="${TEST_TMPDIR}/pprof.gz" $pkg/BUILD
+  gunzip "${TEST_TMPDIR}/pprof.gz"
+  # Force a C locale to match the UTF-8 bytes of the file name in the binary
+  # profile.
+  LC_ALL=C grep -aq "$pkg/ünïcödë.bzl" "${TEST_TMPDIR}/pprof" ||
+    fail "file name not found in profiler output"
+}
+
+function test_starlark_cpu_profile_after_early_failure() {
+  if is_windows; then
+    echo "Starlark profiler is not supported on Microsoft Windows."
+    return
+  fi
+
+  mkdir -p test
+  echo 'filegroup(name = "target")' > test/BUILD
+  local server_pid
+  server_pid=$(bazel info server_pid) || fail "could not get server PID"
+  bazel build --starlark_cpu_profile="${TEST_TMPDIR}/failed.pprof.gz" \
+    --//missing:flag=value //test:target >"$TEST_log" 2>&1 && fail "expected a missing flag error"
+  expect_log "no such package 'missing'"
+
+  bazel build --starlark_cpu_profile="${TEST_TMPDIR}/next.pprof.gz" \
+    //test:target >"$TEST_log" 2>&1 || fail "profiler did not recover after an early exit"
+  [[ $(bazel info server_pid) == "$server_pid" ]] || fail "server restarted"
+  gzip -t "${TEST_TMPDIR}/failed.pprof.gz" || fail "failed-command profile was not finalized"
+  gzip -t "${TEST_TMPDIR}/next.pprof.gz" || fail "next-command profile was not finalized"
+}
+
+function test_starlark_cpu_profile_after_output_error() {
+  mkdir -p test "${TEST_TMPDIR}/profile-directory"
+  echo 'filegroup(name = "target")' > test/BUILD
+  local server_pid
+  server_pid=$(bazel info server_pid) || fail "could not get server PID"
+  bazel build --starlark_cpu_profile="${TEST_TMPDIR}/profile-directory" \
+    //test:target >"$TEST_log" 2>&1 && fail "expected a profile output error"
+  expect_log "Starlark CPU profiler:"
+
+  bazel build //test:target >"$TEST_log" 2>&1 || fail "JSON profiler did not recover"
+  [[ $(bazel info server_pid) == "$server_pid" ]] || fail "server restarted"
+}
+
+function test_starlark_cpu_profile_after_write_error() {
+  if is_windows; then
+    echo "Starlark profiler is not supported on Microsoft Windows."
+    return
+  fi
+
+  if [[ ! -c /dev/full ]]; then
+    echo "This test needs /dev/full to fail writes after opening the profile."
+    return
+  fi
+
+  mkdir -p test
+  echo 'filegroup(name = "target")' > test/BUILD
+  local server_pid
+  server_pid=$(bazel info server_pid) || fail "could not get server PID"
+  bazel build --starlark_cpu_profile=/dev/full --//missing:flag=value \
+    //test:target >"$TEST_log" 2>&1 && fail "expected a missing flag error"
+  expect_log "no such package 'missing'"
+  expect_log "No space left on device"
+
+  bazel build //test:target >"$TEST_log" 2>&1 || fail "profilers did not recover after a write error"
+  [[ $(bazel info server_pid) == "$server_pid" ]] || fail "server restarted"
 }
 
 # Test that actions.write correctly emits a UTF-8 encoded attribute value as

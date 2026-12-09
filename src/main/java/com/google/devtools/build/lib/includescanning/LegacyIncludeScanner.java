@@ -50,13 +50,13 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
-import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
@@ -252,8 +252,19 @@ public class LegacyIncludeScanner implements IncludeScanner {
         // Construct the full framework path path/to/foo.framework.
         PathFragment fullFrameworkPath = includePath.getRelative(frameworkName);
 
-        if (onlyCheckGenerated && !isOutputFile(fullFrameworkPath)) {
-          return LocateOnPathResult.createNotFound(viewedIllegalOutput);
+        boolean isOutputDirectory = isOutputFile(fullFrameworkPath);
+        if (onlyCheckGenerated && !isOutputDirectory) {
+          continue;
+        }
+        // Mirror the directoryExists() optimization in isFile(): because isFile() is called below
+        // with relHeaderPath rather than the full framework-qualified include path, its loop only
+        // checks subdirectories within relHeaderPath and not fullFrameworkPath itself. Checking
+        // fullFrameworkPath once upfront avoids probing both Headers/ and PrivateHeaders/ when the
+        // source .framework directory does not exist under this search path.
+        if (!isOutputDirectory
+            && !fullFrameworkPath.isAbsolute()
+            && !pathCache.directoryExists(fullFrameworkPath)) {
+          continue;
         }
 
         // Look for header in path/to/foo.framework/Headers/
@@ -263,8 +274,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
 
         viewedIllegalOutput =
             viewedIllegalOutput || isIllegalOutputFile(fullHeaderPath, headerData);
-        boolean isOutputDirectory = fullHeaderPath.startsWith(outputPathFragment);
-        if (isFile(fullHeaderPath, relHeaderPath, isOutputDirectory, headerData)) {
+        if (isFile(fullHeaderPath, relHeaderPath, !isOutputDirectory, headerData)) {
           foundHeaderPath = fullHeaderPath;
         } else {
           // Look for header in path/to/foo.framework/PrivateHeaders/
@@ -272,7 +282,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
               fullFrameworkPath.getRelative("PrivateHeaders").getRelative(relHeaderPath);
           viewedIllegalOutput =
               viewedIllegalOutput || isIllegalOutputFile(fullHeaderPath, headerData);
-          if (isFile(fullHeaderPath, relHeaderPath, isOutputDirectory, headerData)) {
+          if (isFile(fullHeaderPath, relHeaderPath, !isOutputDirectory, headerData)) {
             foundHeaderPath = fullHeaderPath;
           } else {
             continue;
@@ -444,11 +454,6 @@ public class LegacyIncludeScanner implements IncludeScanner {
   private final PathExistenceCache pathCache;
 
   private final ExecutorService includePool;
-  private final boolean shouldShuffle;
-
-  // We are using this Random just for shuffling, so keep the order deterministic by hardcoding
-  // the seed.
-  private static final Random CONSTANT_SEED_RANDOM = new Random(88);
 
   /**
    * Constructs a new IncludeScanner
@@ -462,7 +467,6 @@ public class LegacyIncludeScanner implements IncludeScanner {
   LegacyIncludeScanner(
       IncludeParser parser,
       ExecutorService includePool,
-      boolean shouldShuffle,
       ConcurrentMap<Artifact, ListenableFuture<Collection<Inclusion>>> cache,
       PathExistenceCache pathCache,
       List<PathFragment> quoteIncludePaths,
@@ -474,7 +478,6 @@ public class LegacyIncludeScanner implements IncludeScanner {
       Supplier<SpawnIncludeScanner> spawnIncludeScannerSupplier) {
     this.parser = parser;
     this.includePool = includePool;
-    this.shouldShuffle = shouldShuffle;
     this.fileParseCache = cache;
     this.pathCache = pathCache;
     this.artifactFactory = Preconditions.checkNotNull(artifactFactory);
@@ -808,7 +811,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
         try {
           inclusions = Preconditions.checkNotNull(previous.get(), source);
         } catch (ExecutionException e) {
-          // An exception occured when some other thread tried to load the same file that we are
+          // An exception occurred when some other thread tried to load the same file that we are
           // waiting for. If this is a MissingDepExecException, we have to simply retry as otherwise
           // we'd end up in an unexpected state (not requesting any deps, but claiming that there
           // are missing ones). For other exceptions, this might not be necessary but is safe to do
@@ -816,21 +819,15 @@ public class LegacyIncludeScanner implements IncludeScanner {
         }
       }
 
-      Collection<Inclusion> maybeShuffledInclusions;
-      if (shouldShuffle) {
-        // Shuffle the inclusions to get better parallelism. See b/62200470.
-        List<Inclusion> shuffledInclusions = new ArrayList<>(inclusions);
-        Collections.shuffle(shuffledInclusions, CONSTANT_SEED_RANDOM);
-        maybeShuffledInclusions = shuffledInclusions;
-      } else {
-        maybeShuffledInclusions = inclusions;
-      }
+      // Shuffle the inclusions to get better parallelism. See b/62200470.
+      List<Inclusion> shuffledInclusions = new ArrayList<>(inclusions);
+      Collections.shuffle(shuffledInclusions, ThreadLocalRandom.current());
 
       // For each inclusion: get or locate its target file & recursively process
       IncludeScannerHelper helper =
           new IncludeScannerHelper(includePaths, quoteIncludePaths, source);
       PathFragment parent = source.getExecPath().getParentDirectory();
-      for (Inclusion inclusion : maybeShuffledInclusions) {
+      for (Inclusion inclusion : shuffledInclusions) {
         findAndProcess(
             helper.createInclusionWithContext(inclusion, contextPathPos, contextKind),
             source,

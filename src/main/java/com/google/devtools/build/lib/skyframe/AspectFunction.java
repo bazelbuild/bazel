@@ -58,6 +58,7 @@ import com.google.devtools.build.lib.analysis.producers.DependencyContextProduce
 import com.google.devtools.build.lib.analysis.producers.UnloadedToolchainContextsInputs;
 import com.google.devtools.build.lib.analysis.producers.UnloadedToolchainContextsProducer;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.causes.LabelCause;
@@ -65,6 +66,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetOwnerScope;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.packages.Aspect;
@@ -88,9 +90,8 @@ import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BuildViewProvider;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
@@ -103,6 +104,7 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import com.google.devtools.build.skyframe.state.Driver;
 import com.google.devtools.build.skyframe.state.StateMachine;
+import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -166,7 +168,7 @@ final class AspectFunction implements SkyFunction {
    */
   private final BaseTargetPrerequisitesSupplier baseTargetPrerequisitesSupplier;
 
-  private final Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier;
+  private final Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier;
   private final AnalysisProgressReceiver analysisProgressReceiver;
 
   AspectFunction(
@@ -175,7 +177,7 @@ final class AspectFunction implements SkyFunction {
       boolean storeTransitivePackages,
       PrerequisitePackageFunction prerequisitePackages,
       BaseTargetPrerequisitesSupplier baseTargetPrerequisitesSupplier,
-      Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier,
+      Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier,
       AnalysisProgressReceiver analysisProgressReceiver) {
     this.buildViewProvider = buildViewProvider;
     this.ruleClassProvider = ruleClassProvider;
@@ -186,8 +188,8 @@ final class AspectFunction implements SkyFunction {
     this.analysisProgressReceiver = analysisProgressReceiver;
   }
 
-  static class State
-      implements SerializableSkyKeyComputeState, UnloadedToolchainContextsProducer.ResultSink {
+  static class State extends SerializableSkyKeyComputeState
+      implements UnloadedToolchainContextsProducer.ResultSink {
     @Nullable InitialValues initialValues;
 
     final DependencyResolver.State computeDependenciesState;
@@ -210,9 +212,6 @@ final class AspectFunction implements SkyFunction {
     // Will be true if the target doesn't require toolchain resolution.
     boolean baseTargetHasNoToolchains;
 
-    @Nullable // Initialized lazily
-    private RetrievalContext retrievalContext = null;
-
     private State(
         boolean storeTransitivePackages, PrerequisitePackageFunction prerequisitePackages) {
       this.computeDependenciesState =
@@ -231,15 +230,6 @@ final class AspectFunction implements SkyFunction {
     @Override
     public void acceptUnloadedToolchainContextsError(ToolchainException error) {
       this.baseTargetUnloadedToolchainContextsError = error;
-    }
-
-    @Override
-    public RetrievalContext getRetrievalContext() {
-      if (retrievalContext == null) {
-        retrievalContext = new RetrievalContext();
-      }
-
-      return retrievalContext;
     }
   }
 
@@ -266,8 +256,7 @@ final class AspectFunction implements SkyFunction {
     java.util.function.Supplier<State> stateSupplier =
         () -> new State(storeTransitivePackages, prerequisitePackages);
 
-    RemoteAnalysisCacheReaderDepsProvider remoteCachingDependencies =
-        cachingDependenciesSupplier.get();
+    SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()) {
       switch (retrieveRemoteSkyValue(key, env, remoteCachingDependencies, stateSupplier)) {
         case SkyValueRetriever.Restart unused:
@@ -381,7 +370,8 @@ final class AspectFunction implements SkyFunction {
 
       List<ConfiguredAspect> directlyRequiredAspects =
           Lists.transform(key.getBaseKeys(), k -> ((AspectValue) aspectValues.get(k)));
-      try {
+      // The merged sets are owned by the merged aspects, whose keys determine the merge's result.
+      try (var _ = NestedSetOwnerScope.enter(key.getBaseKeys())) {
         associatedTarget = MergedConfiguredTarget.of(associatedTarget, directlyRequiredAspects);
       } catch (MergingException e) {
         env.getListener().handle(Event.error(target.getLocation(), e.getMessage()));
@@ -416,7 +406,10 @@ final class AspectFunction implements SkyFunction {
                     ? null
                     : targetAndConfiguration.getConfiguration().getOptions(),
                 (bzlKey) ->
-                    (BzlLoadValue) env.getValueOrThrow(bzlKey, BzlLoadFailedException.class));
+                    (BzlLoadValue) env.getValueOrThrow(bzlKey, BzlLoadFailedException.class),
+                targetAndConfiguration.getConfiguration() == null
+                    ? StarlarkBuildSettingsDetailsValue.EMPTY
+                    : targetAndConfiguration.getConfiguration().starlarkFlagDetails());
         if (starlarkExecTransition == null) {
           return null; // Need Skyframe deps.
         }
@@ -939,7 +932,7 @@ final class AspectFunction implements SkyFunction {
                 .add(originalTarget.getPackageMetadata())
                 .addTransitive(transitiveState.transitivePackages())
                 .addTransitive(real.getTransitivePackages())
-                .build()
+                .buildUnowned()
             : null;
 
     analysisProgressReceiver.doneConfigureAspect();
@@ -995,13 +988,17 @@ final class AspectFunction implements SkyFunction {
         view.createAnalysisEnvironment(key, events, env, configuration, starlarkBuiltinsValue);
 
     ConfiguredAspect configuredAspect;
+    NestedSet<Package.Metadata> transitivePackages;
     if (aspect.getDefinition().applyToGeneratingRules()
         && associatedTarget instanceof OutputFile outputFile) {
       Label label = outputFile.getGeneratingRule().getLabel();
       return createAliasAspect(
           env, associatedTarget, key, aspect, key.withLabel(label), transitiveState);
     } else {
-      try {
+      transitivePackages = transitiveState.transitivePackages();
+      // Nested sets created while analyzing the aspect, including building its RuleContext, are
+      // owned by the aspect.
+      try (var _ = NestedSetOwnerScope.enter(key)) {
         CurrentRuleTracker.beginConfiguredAspect(aspect.getAspectClass());
         configuredAspect =
             view.getConfiguredTargetFactory()
@@ -1018,9 +1015,11 @@ final class AspectFunction implements SkyFunction {
                     baseTargetToolchainContexts,
                     execGroupCollectionBuilder,
                     configuration,
-                    transitiveState.transitivePackages(),
+                    transitivePackages,
                     key,
                     starlarkExecTransition);
+      } catch (IOException e) {
+        throw new AspectFunctionException(e);
       } catch (MissingDepException e) {
         Preconditions.checkState(env.valuesMissing());
         return null;
@@ -1059,7 +1058,7 @@ final class AspectFunction implements SkyFunction {
     if (configuredAspect != NonApplicableAspect.INSTANCE) {
       analysisProgressReceiver.doneConfigureAspect();
     }
-    return AspectValue.create(key, aspect, configuredAspect, transitiveState.transitivePackages());
+    return AspectValue.create(key, aspect, configuredAspect, transitivePackages);
   }
 
   private static boolean targetSatisfiesAspect(Target target, Aspect aspect) {
@@ -1104,6 +1103,10 @@ final class AspectFunction implements SkyFunction {
 
     public AspectFunctionException(RuleErrorException cause) {
       super(cause, Transience.PERSISTENT);
+    }
+
+    public AspectFunctionException(IOException cause) {
+      super(cause, Transience.TRANSIENT);
     }
   }
 }

@@ -293,7 +293,6 @@ EOF
   # Set javabase to an absolute path.
   bazel build //$pkg/java/hello:hello //$pkg/java/hello:hello_deploy.jar \
       "$stamp_arg" \
-      --extra_toolchains="//tools/jdk:all" \
       --extra_toolchains="//$pkg/jvm:all" \
       --platforms="//$pkg/jvm:platform" \
       "$embed_label" >&"$TEST_log" \
@@ -858,6 +857,41 @@ EOF
   bazel build --java_header_compilation=true \
     //$pkg/java/test:liba.jar >& "$TEST_log" && fail "Unexpected success"
   expect_log "symbol not found missing.NoSuch"
+}
+
+function test_header_compilation_root_relative_path_jdeps() {
+  local -r pkg="${FUNCNAME[0]}"
+  mkdir -p "$pkg/java/test/" || fail "Expected success"
+  cat > "$pkg/java/test/A.java" <<'EOF'
+package test;
+public class A extends B {}
+EOF
+  cat > "$pkg/java/test/B.java" <<'EOF'
+package test;
+public class B extends C {}
+EOF
+  cat > "$pkg/java/test/C.java" <<'EOF'
+package test;
+public class C {}
+EOF
+  cat > "$pkg/java/test/BUILD" <<'EOF'
+load("@rules_java//java:java_library.bzl", "java_library")
+java_library(name='a', srcs=['A.java'], deps=[':b'])
+java_library(name='b', srcs=['B.java'], deps=[':c'])
+java_library(name='c', srcs=['C.java'])
+EOF
+
+  local -r jdeps="${PRODUCT_NAME}-bin/$pkg/java/test/libb-hjar.jdeps"
+  for mode in javabuilder off; do
+    bazel clean
+    bazel build \
+      --java_header_compilation=true \
+      --experimental_turbine_output_root_relative_path \
+      --experimental_java_classpath="$mode" \
+      //"$pkg"/java/test:a || fail "build failed in mode $mode"
+    grep -a -q "${PRODUCT_NAME}-out/[^/]*/bin/$pkg/java/test/libc-hjar.jar" "$jdeps" \
+      || fail "expected exec path in $jdeps (mode=$mode)"
+  done
 }
 
 function test_arg_compile_action() {

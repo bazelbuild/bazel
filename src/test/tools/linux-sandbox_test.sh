@@ -149,4 +149,49 @@ test_hermetic_sandbox_root_readonly() {
     fail "Host file was modified!"
   fi
 }
+
+test_hermetic_writable_dir_with_writable_ancestor() {
+  local sbroot="${TEST_TMPDIR}/root"
+  local sb_out="${sbroot}/work/out"
+  mkdir -p "$sb_out"
+
+  # Bazel passes /tmp as writable, which contains the sandbox root when the
+  # output base is under /tmp.
+  "${LINUX_SANDBOX}" -W "${sbroot}/work" -h "${sbroot}" \
+    -w "${TEST_TMPDIR}" -w "${sb_out}" \
+    -M /bin -m /bin -M /lib -m /lib -M /lib64 -m /lib64 -M /usr -m /usr \
+    -- /bin/sh -c 'echo ok > out/file' &> "$TEST_log" \
+    || fail "Could not write to a writable dir under the sandbox root"
+
+  assert_equals "ok" "$(cat "${sb_out}/file")"
+}
+
+test_leaked_fd_closed() {
+  (
+    exec 7>&1
+    "${LINUX_SANDBOX}" -W "${TEST_TMPDIR}" -- /bin/sh -c '
+      if [ -e /proc/self/fd/7 ]; then
+        exit 1
+      fi
+      exit 0
+    ' &> "$TEST_log"
+  ) || fail "Leaked file descriptor 7 was not closed by linux-sandbox"
+}
+
+test_leaked_fd_closed_with_debug() {
+  local debug_log="${TEST_TMPDIR}/debug.log"
+  (
+    exec 7>&1
+    "${LINUX_SANDBOX}" -D "${debug_log}" -W "${TEST_TMPDIR}" -- /bin/sh -c '
+      if [ -e /proc/self/fd/7 ]; then
+        exit 1
+      fi
+      exit 0
+    ' &> "$TEST_log"
+  ) || fail "Leaked file descriptor 7 was not closed when -D debug was enabled"
+  if [ ! -s "${debug_log}" ]; then
+    fail "Debug log was not written"
+  fi
+}
+
 run_suite "linux-sandbox mounts tests"

@@ -21,7 +21,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import com.github.luben.zstd.ZstdInputStream;
-import com.github.luben.zstd.ZstdOutputStream;
+import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -42,6 +42,7 @@ import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.DiscoveredInputsEvent;
 import com.google.devtools.build.lib.actions.ExecutionGraph;
+import com.google.devtools.build.lib.actions.OutputMetadataStore;
 import com.google.devtools.build.lib.actions.ResourceSet;
 import com.google.devtools.build.lib.actions.SimpleSpawn;
 import com.google.devtools.build.lib.actions.Spawn;
@@ -49,7 +50,6 @@ import com.google.devtools.build.lib.actions.SpawnExecutedEvent;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.SpawnResult.Status;
-import com.google.devtools.build.lib.actions.cache.OutputMetadataStore;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil.MockAction;
 import com.google.devtools.build.lib.bugreport.BugReporter;
@@ -83,7 +83,6 @@ import javax.annotation.Nullable;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
 
 /** Unit tests for {@link ExecutionGraphModule}. */
 @RunWith(TestParameterInjector.class)
@@ -473,8 +472,8 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
   private enum FailingOutputStreamFactory {
     CLOSE {
       @Override
-      public ZstdOutputStream get() throws IOException {
-        return new ZstdOutputStream(OutputStream.nullOutputStream()) {
+      public ZstdOutputStreamNoFinalizer get() throws IOException {
+        return new ZstdOutputStreamNoFinalizer(OutputStream.nullOutputStream()) {
           @Override
           public synchronized void close() throws IOException {
             throw new IOException("Simulated close failure");
@@ -485,8 +484,8 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
     /** Called from {@link com.google.protobuf.CodedOutputStream#flush}. */
     WRITE {
       @Override
-      public ZstdOutputStream get() throws IOException {
-        return new ZstdOutputStream(OutputStream.nullOutputStream()) {
+      public ZstdOutputStreamNoFinalizer get() throws IOException {
+        return new ZstdOutputStreamNoFinalizer(OutputStream.nullOutputStream()) {
           @Override
           public synchronized void write(byte[] b, int off, int len) throws IOException {
             throw new IOException("oh no!");
@@ -495,7 +494,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
       }
     };
 
-    abstract ZstdOutputStream get() throws IOException;
+    abstract ZstdOutputStreamNoFinalizer get() throws IOException;
   }
 
   /** Regression test for b/218721483. */
@@ -516,7 +515,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
           protected void updateLogs(BuildToolLogCollection logs) {}
 
           @Override
-          protected ZstdOutputStream createCompressingOutputStream() throws IOException {
+          protected ZstdOutputStreamNoFinalizer createCompressingOutputStream() throws IOException {
             return failingOutputStream.get();
           }
         };
@@ -795,42 +794,15 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
         .inOrder();
   }
 
-  enum LocalLockFreeOutput {
-    LOCAL_LOCK_FREE_OUTPUT_ENABLED(/* optionValue= */ true) {
-      @Override
-      void assertBugReport(BugReporter bugReporter) {
-        verify(bugReporter, never()).sendNonFatalBugReport(any());
-      }
-    },
-    LOCAL_LOCK_FREE_OUTPUT_DISABLED(/* optionValue= */ false) {
-      @Override
-      void assertBugReport(BugReporter bugReporter) {
-        var captor = ArgumentCaptor.forClass(Exception.class);
-        verify(bugReporter).sendNonFatalBugReport(captor.capture());
-        assertThat(captor.getValue())
-            .hasMessageThat()
-            .contains("Multiple spawns produced 'output/foo/out' with overlapping execution time.");
-      }
-    };
-
-    LocalLockFreeOutput(boolean optionValue) {
-      this.optionValue = optionValue;
-    }
-
-    private final boolean optionValue;
-
-    abstract void assertBugReport(BugReporter bugReporter);
-  }
-
   @Test
   public void multipleSpawnsWithSameOutput_overlapping_recordsBothSpawnsWithoutRetry(
-      @TestParameter LocalLockFreeOutput localLockFreeOutput) throws Exception {
+      @TestParameter boolean localLockFreeOutputEnabled) throws Exception {
     var buffer = new ByteArrayOutputStream();
     BugReporter bugReporter = mock(BugReporter.class);
     startLogging(
         eventBus,
         bugReporter,
-        localLockFreeOutput.optionValue,
+        localLockFreeOutputEnabled,
         /* logFileWriteEdges= */ false,
         buffer,
         DependencyInfo.ALL);
@@ -883,7 +855,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
                 .setIdentifier("foo2")
                 .build())
         .inOrder();
-    localLockFreeOutput.assertBugReport(bugReporter);
+    verify(bugReporter, never()).sendNonFatalBugReport(any());
   }
 
   @Test

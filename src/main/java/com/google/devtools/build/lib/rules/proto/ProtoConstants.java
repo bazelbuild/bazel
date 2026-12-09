@@ -43,6 +43,10 @@ public final class ProtoConstants {
   /** Default label for proto compiler.*/
   public static final String DEFAULT_PROTOC_LABEL =  "@bazel_tools//tools/proto:protoc";
 
+  /** Default label for proto compiler in third_party. */
+  public static final String DEFAULT_PROTOC_LABEL_THIRD_PARTY =
+      "external/com_google_protobuf+/protoc";
+
   /** Default label for java proto toolchains. */
   static final String DEFAULT_JAVA_PROTO_LABEL = "@bazel_tools//tools/proto:java_toolchain";
 
@@ -52,22 +56,6 @@ public final class ProtoConstants {
 
   /** Default label for cc proto toolchains. */
   static final String DEFAULT_CC_PROTO_LABEL = "@bazel_tools//tools/proto:cc_toolchain";
-
-  /** Default label for j2objc proto toolchains. */
-  static final String DEFAULT_J2OBJC_PROTO_LABEL =
-      "@bazel_tools//tools/j2objc:j2objc_proto_toolchain";
-
-  /**
-   * This constant is used in ProtoCompileActionBuilder to generate an error message that's
-   * displayed when a strict proto deps violation occurs.
-   *
-   * <p>%1$s is replaced with the label of the proto_library rule that's currently being built.
-   *
-   * <p>%%s is replaced with the literal "%s", which is passed to the proto-compiler, which replaces
-   * it with the .proto file that violates strict proto deps.
-   */
-  static final String STRICT_PROTO_DEPS_VIOLATION_MESSAGE =
-      "--direct_dependencies_violation_msg=%%s is imported, but %1$s doesn't directly depend on a proto_library that 'srcs' it.";
 
   private ProtoConstants() {}
 }

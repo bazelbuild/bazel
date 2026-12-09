@@ -258,6 +258,11 @@ cc_binary(
   srcs = ["foo.cc"],
   deps = [":bar"],
 )
+cc_binary(
+  name = "foo_pruned",
+  srcs = ["foo_pruned.cc"],
+  deps = [":bar"],
+)
 cc_library(
   name = "bar",
   hdrs = ["used.h", "useless.h"],
@@ -267,6 +272,7 @@ EOF
 #include "used.h"
 int main() { used(); return 0; }
 EOF
+  cp "$pkg/foo.cc" "$pkg/foo_pruned.cc"
   cat > "$pkg/used.h" <<'EOF'
 inline void used() {}
 EOF
@@ -319,13 +325,11 @@ EOF
     return 0
   fi
 
-  bazel clean
-
   # Test --noinclude_pruned_inputs before build.
   # Expect used.h and useless.h to be considered inputs.
 
   bazel aquery --noinclude_pruned_inputs \
-    "mnemonic(CppCompile,//$pkg:foo)" > output 2> "$TEST_log" \
+    "mnemonic(CppCompile,//$pkg:foo_pruned)" > output 2> "$TEST_log" \
     || fail "Expected success"
   cat output >> "$TEST_log"
 
@@ -333,13 +337,13 @@ EOF
   assert_contains "Inputs:.*useless.h" output
 
   bazel aquery --noinclude_pruned_inputs \
-    "inputs(.*used.h, //$pkg:foo)" > output 2> "$TEST_log" \
+    "inputs(.*used.h, //$pkg:foo_pruned)" > output 2> "$TEST_log" \
     || fail "Expected success"
 
   assert_nonempty_file output
 
   bazel aquery --noinclude_pruned_inputs \
-    "inputs(.*useless.h, //$pkg:foo)" > output 2> "$TEST_log" \
+    "inputs(.*useless.h, //$pkg:foo_pruned)" > output 2> "$TEST_log" \
     || fail "Expected success"
 
   assert_nonempty_file output
@@ -347,10 +351,10 @@ EOF
   # Test --noinclude_pruned_inputs after build.
   # Expect used.h to be considered an input, but not useless.h.
 
-  bazel build "//$pkg:foo" || fail "Expected success"
+  bazel build "//$pkg:foo_pruned" || fail "Expected success"
 
   bazel aquery --noinclude_pruned_inputs \
-    "mnemonic(CppCompile,//$pkg:foo)" > output 2> "$TEST_log" \
+    "mnemonic(CppCompile,//$pkg:foo_pruned)" > output 2> "$TEST_log" \
     || fail "Expected success"
   cat output >> "$TEST_log"
 
@@ -358,13 +362,13 @@ EOF
   assert_not_contains "Inputs:.*useless.h" output
 
   bazel aquery --noinclude_pruned_inputs \
-    "inputs(.*used.h, //$pkg:foo)" > output 2> "$TEST_log" \
+    "inputs(.*used.h, //$pkg:foo_pruned)" > output 2> "$TEST_log" \
     || fail "Expected success"
 
   assert_nonempty_file output
 
   bazel aquery --noinclude_pruned_inputs \
-    "inputs(.*useless.h, //$pkg:foo)" > output 2> "$TEST_log" \
+    "inputs(.*useless.h, //$pkg:foo_pruned)" > output 2> "$TEST_log" \
     || fail "Expected success"
 
   assert_empty_file output
@@ -1152,6 +1156,9 @@ EOF
   expect_log_n "CppCompileActionTemplate compiling.*.cc" 1 \
     "Expected exactly 1 CppCompileActionTemplates."
   assert_contains "Outputs:.*tree_artifact_artifact (TreeArtifact)\]$" output
+  # The tree artifact is also an input of the CppCompileActionTemplate, and must
+  # be labeled there too so it is distinguishable from a regular file input.
+  assert_contains "Inputs:.*tree_artifact_artifact.cc (TreeArtifact)" output
 
   # Darwin and Windows only produce 1 CppCompileActionTemplate with PIC,
   # while Linux has both PIC and non-PIC CppCompileActionTemplates
@@ -2041,14 +2048,17 @@ EOF
 
   if is_windows; then
     assert_contains '  key: "INCLUDE"' output
+  elif is_darwin; then
+    # CppCompileAction only injects PWD=/proc/self/cwd for actions that aren't
+    # tagged with `requires-darwin`, which the Xcode toolchain provided by
+    # apple_support does tag them with.
+    assert_contains '  key: "XCODE_VERSION_OVERRIDE"' output
   else
     assert_contains '  key: "PWD"' output
   fi
 }
 
-# TODO(bazel-team): The non-text aquery output formats don't correctly handle
-# non-ASCII fields (input/output paths, environment variables, etc).
-function DISABLED_test_unicode_textproto() {
+function test_unicode_textproto() {
   # Bazel relies on the JVM for filename encoding, and can only support
   # UTF-8 if either a UTF-8 or ISO-8859-1 locale is available.
   if ! is_windows; then
@@ -2083,6 +2093,83 @@ EOF
   assert_contains 'label: "output-\\303\\274n\\303\\257c\\303\\266d\\303\\253.txt"' output
 }
 
+function test_unicode_jsonproto() {
+  # Bazel relies on the JVM for filename encoding, and can only support
+  # UTF-8 if either a UTF-8 or ISO-8859-1 locale is available.
+  if ! is_windows; then
+    if ! has_iso_8859_1_locale && ! has_utf8_locale; then
+      echo "Skipping test (no ISO-8859-1 or UTF-8 locale)."
+      echo "Available locales (need ISO-8859-1 or UTF-8):"
+      locale -a
+      return
+    fi
+  fi
+
+  local pkg="${FUNCNAME[0]}"
+  mkdir -p "${pkg}" || fail "mkdir -p ${pkg}"
+  cat > "${pkg}/BUILD" <<'EOF'
+genrule(
+    name = "bar",
+    srcs = glob(["input-*.txt"]),
+    outs = ["output-ünïcödë.txt"],
+    cmd = "echo unused > $(OUTS)",
+)
+EOF
+
+  # ${pkg}/input-ünïcödë.txt
+  unicode=$'\xc3\xbcn\xc3\xafc\xc3\xb6d\xc3\xab'
+  touch "${pkg}/input-${unicode}.txt"
+
+  bazel aquery --output=jsonproto "//$pkg:bar" > output 2> "$TEST_log" \
+    || fail "Expected success"
+  cat output >> "$TEST_log"
+
+  assert_contains "\"label\": \"input-${unicode}.txt\"" output
+  assert_contains "\"label\": \"output-${unicode}.txt\"" output
+}
+
+function test_unicode_summary_and_text() {
+  # Bazel relies on the JVM for filename encoding, and can only support
+  # UTF-8 if either a UTF-8 or ISO-8859-1 locale is available.
+  if ! is_windows; then
+    if ! has_iso_8859_1_locale && ! has_utf8_locale; then
+      echo "Skipping test (no ISO-8859-1 or UTF-8 locale)."
+      echo "Available locales (need ISO-8859-1 or UTF-8):"
+      locale -a
+      return
+    fi
+  fi
+
+  local pkg="${FUNCNAME[0]}"
+  mkdir -p "${pkg}" || fail "mkdir -p ${pkg}"
+  cat > "${pkg}/BUILD" <<'EOF'
+genrule(
+    name = "bar",
+    srcs = glob(["input-*.txt"]),
+    outs = ["output-ünïcödë.txt"],
+    cmd = "echo unused > $(OUTS)",
+)
+EOF
+
+  # ${pkg}/input-ünïcödë.txt
+  unicode=$'\xc3\xbcn\xc3\xafc\xc3\xb6d\xc3\xab'
+  touch "${pkg}/input-${unicode}.txt"
+
+  # Each . in the filter matches a single non-ASCII character.
+  bazel aquery --output=summary --platform_suffix="${unicode}" \
+    "inputs('.*/input-.n.c.d.\.txt', //$pkg:bar)" > output 2> "$TEST_log" \
+    || fail "Expected success"
+  cat output >> "$TEST_log"
+
+  assert_contains "-${unicode}: 1$" output
+
+  bazel aquery --output=text --platform_suffix="${unicode}" "//$pkg:bar" \
+    > output 2> "$TEST_log" || fail "Expected success"
+  cat output >> "$TEST_log"
+
+  assert_contains "Configuration: .*-${unicode}$" output
+}
+
 function test_aquery_test_suite() {
   add_rules_shell "MODULE.bazel"
   local pkg="${FUNCNAME[0]}"
@@ -2115,4 +2202,72 @@ function assert_matches() {
   [[ "$2" =~ $1 ]] || fail "Expected to match '$1', was: $2"
 }
 
+function test_config_function() {
+  local pkg="${FUNCNAME[0]}"
+  mkdir -p "$pkg" || fail "mkdir -p $pkg"
+  cat > "$pkg/BUILD" <<'EOF'
+genrule(
+    name = "dep",
+    srcs = ["dep.in"],
+    outs = ["dep.out"],
+    cmd = "cat $(SRCS) > $(OUTS)",
+)
+
+genrule(
+    name = "foo",
+    srcs = ["foo.in", ":dep"],
+    outs = ["foo.out"],
+    cmd = "cat $(SRCS) > $(OUTS)",
+)
+EOF
+  touch "$pkg/foo.in" "$pkg/dep.in"
+
+  bazel aquery "config(deps(//$pkg:foo), target)" > output 2> "$TEST_log" || fail "Expected success"
+  assert_contains "//$pkg:foo" output
+  assert_contains "//$pkg:dep" output
+
+  bazel aquery "config(//$pkg:foo, null)" > output 2> "$TEST_log" && fail "Expected failure"
+  assert_contains "No target (in) //$pkg:foo could be found in the 'null' configuration" "$TEST_log"
+
+  bazel aquery "config(//$pkg:foo, unknown_config)" > output 2> "$TEST_log" && fail "Expected failure"
+  assert_contains "Unknown configuration ID 'unknown_config'" "$TEST_log"
+}
+
+function test_prune_unused_actions() {
+  local pkg="${FUNCNAME[0]}"
+  mkdir -p "$pkg"
+  cat > "$pkg/defs.bzl" <<'EOF'
+def _impl(ctx):
+    out1 = ctx.actions.declare_file(ctx.label.name + ".out1")
+    out2 = ctx.actions.declare_file(ctx.label.name + ".out2")
+    ctx.actions.run_shell(
+        outputs = [out1],
+        command = "touch " + out1.path,
+        mnemonic = "ActionOne",
+    )
+    ctx.actions.run_shell(
+        outputs = [out2],
+        command = "touch " + out2.path,
+        mnemonic = "ActionTwo",
+    )
+    return [DefaultInfo(files = depset([out1]))]
+
+two_outputs = rule(implementation = _impl)
+EOF
+
+  cat > "$pkg/BUILD" <<'EOF'
+load(":defs.bzl", "two_outputs")
+two_outputs(name = "my_target")
+EOF
+
+  bazel aquery "//$pkg:my_target" > output 2> "$TEST_log" || fail "Expected success"
+  assert_contains "Mnemonic: ActionOne" output
+  assert_contains "Mnemonic: ActionTwo" output
+
+  bazel aquery --prune_unused_actions "//$pkg:my_target" > output 2> "$TEST_log" || fail "Expected success"
+  assert_contains "Mnemonic: ActionOne" output
+  assert_not_contains "Mnemonic: ActionTwo" output
+}
+
 run_suite "${PRODUCT_NAME} action graph query tests"
+

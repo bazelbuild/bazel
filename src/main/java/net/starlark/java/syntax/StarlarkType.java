@@ -21,20 +21,30 @@ import javax.annotation.Nullable;
 /**
  * Base class for all Starlark types.
  *
+ * <p>For compatibility with {@link Types#intern interning}, subclasses of {@link StarlarkType} must
+ * ensure that their {@link Object#equals} implementation only returns true for instances of the
+ * same Java class and (if the subclass is generic) a compatible Java type.
+ *
  * <p>Starlark typing is an experimental feature under development. See the tracking issue:
  * https://github.com/bazelbuild/bazel/issues/27370
  */
 public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
 
+  @Override
+  public String toString() {
+    return typeRepr();
+  }
+
   /**
-   * Returns the list of supertypes of this type.
+   * Returns the list of direct supertypes of this type (the resulting supertype graph must be
+   * acyclic).
    *
    * <p>Preferred order is from the most specific to the least specific supertype. But if that is
    * not possible, the order can be arbitrary.
    *
-   * <p>This method is intended to return only supertypes of other {@link StarlarkType} subclasses.
-   * To express subtype/supertype relation with other instances of the same {@link StarlarkType}
-   * subclass, use {@link #assignableFromHook}.
+   * <p>This method is intended to return only direct supertypes of other {@link StarlarkType}
+   * subclasses. To express subtype/supertype relation with other instances of the same {@link
+   * StarlarkType} subclass, use {@link #assignableFromHook}.
    */
   // TODO: #27370 - Add getSubtypes(), with the semantics that the actual subtype relation is the
   // union of these two methods.
@@ -200,7 +210,8 @@ public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
    *     operators on certain built-in types (e.g. tuple multiplication).
    */
   @Nullable
-  public StarlarkType inferBinaryOperator(TokenKind operator, StarlarkType that, boolean thisLeft) {
+  public StarlarkType inferBinaryOperator(
+      TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
     return null;
   }
 
@@ -216,12 +227,36 @@ public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
    */
   @Nullable
   public static StarlarkType inferBinaryOperator(
-      StarlarkType lhs, TokenKind operator, StarlarkType rhs) {
-    StarlarkType result = lhs.inferBinaryOperator(operator, rhs, true);
+      StarlarkType lhs, TokenKind operator, StarlarkType rhs, TypeContext context) {
+    StarlarkType result = lhs.inferBinaryOperator(operator, rhs, true, context);
     if (result == null) {
-      result = rhs.inferBinaryOperator(operator, lhs, false);
+      result = rhs.inferBinaryOperator(operator, lhs, false, context);
     }
     return result;
+  }
+
+  /**
+   * Infers the return type of an index expression in which this type is the object and a given type
+   * is the key; or null if this type cannot be indexed.
+   *
+   * @throws IndexException if values of this type can be indexed, but not with the given index
+   *     type.
+   */
+  @Nullable
+  public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) throws IndexException {
+    return null;
+  }
+
+  /**
+   * Infers the return type of an index expression in which this type is the object and a given
+   * integer value is the key; or null if this type cannot be indexed.
+   *
+   * @throws IndexException if values of this type can be indexed, but not with the given index
+   *     value.
+   */
+  @Nullable
+  public StarlarkType inferIndex(int key, TypeContext context) throws IndexException {
+    return inferIndex(Types.INT, context);
   }
 
   /**
@@ -262,5 +297,33 @@ public abstract non-sealed class StarlarkType implements TypeConstructor.Term {
   @Override
   public boolean isOrEvaluatesToStarlarkType() {
     return true;
+  }
+
+  /**
+   * An exception indicating that a type does not support indexing with a given index type.
+   *
+   * <p>Should be transformed into a {@link SyntaxError} before reporting to the user.
+   */
+  public static sealed class IndexException extends Exception
+      permits IndexException.ForSequenceOrString {
+    private final StarlarkType supportedKeyType;
+
+    public IndexException(StarlarkType supportedKeyType) {
+      this.supportedKeyType = supportedKeyType;
+    }
+
+    public StarlarkType getSupportedKeyType() {
+      return supportedKeyType;
+    }
+
+    /**
+     * A variant of {@link IndexException} for sequence-like or string-like types which admit only
+     * integer keys for indexing.
+     */
+    public static final class ForSequenceOrString extends IndexException {
+      public ForSequenceOrString() {
+        super(Types.INT);
+      }
+    }
   }
 }

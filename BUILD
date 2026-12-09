@@ -1,11 +1,13 @@
 # Bazel - Google's Build System
 
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_java//java:defs.bzl", "java_package_configuration")
 load("@rules_java//toolchains:default_java_toolchain.bzl", "DEFAULT_TOOLCHAIN_CONFIGURATION", "default_java_toolchain")
 load("@rules_license//rules:license.bzl", "license")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//src:release_archive.bzl", "MINIMUM_JAVA_COMPILATION_RUNTIME_VERSION", "MINIMUM_JAVA_RUNTIME_VERSION")
 load("//src/tools/bzlmod:utils.bzl", "get_canonical_repo_name")
 load("//tools/distributions:distribution_rules.bzl", "distrib_jar_filegroup")
@@ -42,9 +44,7 @@ filegroup(
         "//docs:srcs",
         "//examples:srcs",
         "//scripts:srcs",
-        "//site:srcs",
         "//src:srcs",
-        "//src/main/java/com/google/devtools/build/docgen/release:srcs",
         "//third_party:srcs",
         "//tools:srcs",
     ] + glob(
@@ -79,6 +79,7 @@ genrule(
     name = "generate_dist_lockfile",
     srcs = [
         "MODULE.bazel",
+        "MODULE.bazel.lock",
         "//third_party:remoteapis/MODULE.bazel",
         "//third_party:BUILD",
         "//third_party:patches",
@@ -90,16 +91,41 @@ genrule(
         "trap 'rm -rf $$TMPDIR' EXIT",
         "mkdir -p $$TMPDIR/workspace",
         "touch $$TMPDIR/workspace/BUILD.bazel",
-        "for i in $(SRCS); do dir=$$TMPDIR/workspace/$$(dirname $$i); mkdir -p $$dir; cp $$i $$dir; done",
-        "cd $$TMPDIR/workspace",
+        "for i in $(SRCS); do if [ \"$$(basename \"$$i\")\" = \"MODULE.bazel.lock\" ]; then continue; fi; dir=$$TMPDIR/workspace/$$(dirname $$i); mkdir -p $$dir; cp $$i $$dir; done",
         # Instead of `bazel mod deps`, we run a simpler command like `bazel query :all` here
         # so that we only trigger module resolution, not extension eval.
         # Also use `--batch` so that Bazel doesn't keep a server process alive.
-        "$$ROOT/$(location //src:bazel) --batch --output_user_root=$$TMPDIR/output_user_root query --check_direct_dependencies=error --lockfile_mode=update :all",
-        "mv MODULE.bazel.lock $$ROOT/$@",
+        "(cd $$TMPDIR/workspace && $$ROOT/$(execpath //src:bazel) --batch --output_user_root=$$TMPDIR/output_user_root query --check_direct_dependencies=error --lockfile_mode=update :all)",
+        # Carry over platform-independent reproducible extension facts from the
+        # checked-in lockfile so extensions (such as rules_rs) do not attempt
+        # network downloads during offline bootstrap.
+        "$(execpath //scripts:merge_dist_lockfile) $$TMPDIR/workspace/MODULE.bazel.lock $(execpath MODULE.bazel.lock) $@",
     ]),
     tags = ["requires-network"],
-    tools = ["//src:bazel"],
+    tools = [
+        "//scripts:merge_dist_lockfile",
+        "//src:bazel",
+    ],
+)
+
+sh_test(
+    name = "verify_module_bazel_lock",
+    timeout = "long",
+    srcs = ["verify_module_bazel_lock.sh"],
+    data = [
+        ".bazelversion",
+        "MODULE.bazel",
+        "MODULE.bazel.lock",
+        "//third_party:patches",
+        "//third_party:remoteapis/MODULE.bazel",
+    ],
+    env_inherit = [
+        "BUILDKITE_PIPELINE_SLUG",
+        "UPDATE_BAZEL_LOCK_FILE",
+    ],
+    tags = ["requires-network"],
+    visibility = ["//visibility:private"],
+    deps = ["@bazel_tools//tools/bash/runfiles"],
 )
 
 pkg_tar(
@@ -161,7 +187,6 @@ pkg_files(
     excludes = [
         "MODULE.bazel.lock",  # Use MODULE.bazel.lock.dist instead
         "//examples:srcs",
-        "//site:srcs",
         "//docs:srcs",
         "//src:srcs-to-exclude-in-distfile",
     ] + glob(
@@ -220,11 +245,6 @@ pkg_tar(
     visibility = ["//:__subpackages__"],
 )
 
-exports_files(
-    ["maven_install.json"],
-    visibility = ["//tools/compliance:__pkg__"],
-)
-
 py_binary(
     name = "combine_distfiles",
     srcs = ["combine_distfiles.py"],
@@ -238,6 +258,7 @@ genrule(
         ":bazel-srcs",
         ":bootstrap-jars",
         ":maven-srcs",
+        "//src:bootstrap-rust",
         "//src:derived_java_srcs",
         "@bootstrap_repo_cache//:archives.tar",
     ],
@@ -255,6 +276,7 @@ genrule(
         ":bootstrap-jars",
         ":platforms-srcs",
         ":maven-srcs",
+        "//src:bootstrap-rust",
         "//src:derived_java_srcs",
         "@bootstrap_repo_cache//:archives.tar",
     ],
@@ -274,12 +296,58 @@ constraint_value(
     visibility = ["//visibility:public"],
 )
 
+constraint_setting(name = "mount_support")
+
+# A machine that permits privileged mount operations.
+constraint_value(
+    name = "mount_capable",
+    constraint_setting = ":mount_support",
+    visibility = ["//visibility:public"],
+)
+
 platform(
     name = "default_host_platform",
     constraint_values = [
         ":highcpu_machine",
+        ":mount_capable",
     ],
     parents = ["@platforms//host"],
+)
+
+# The host platform, but with the oldest glibc that the hermetic LLVM toolchains
+# support. Binaries built for this platform run with glibc 2.17 or newer, like
+# the embedded JDK for Linux arm64 (the one for x86_64 needs glibc 2.9).
+# This is also an execution platform: tests need an execution platform that has
+# all constraints of the target platform.
+platform(
+    name = "linux_host_platform",
+    constraint_values = ["@llvm//constraints/libc:gnu.2.17"],
+    parents = [":default_host_platform"],
+)
+
+# Default Windows host/execution platform: pairs the hermetic MSVC LLVM
+# toolchain (Microsoft STL) with the matching `windows-msvc` Rust toolchain
+# while inheriting host capabilities from `:default_host_platform`.
+platform(
+    name = "windows_host_platform",
+    constraint_values = [
+        "@llvm//constraints/windows/abi:msvc",
+        "@llvm//constraints/cxxstdlib:msvcstl",
+    ],
+    parents = [":default_host_platform"],
+)
+
+# Standalone Windows x86_64 target platform (MSVC ABI + Microsoft STL) for
+# cross-compiling //src:bazel_windows_llvm from any host OS.
+platform(
+    name = "windows_x86_64",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+        "@llvm//constraints/windows/abi:msvc",
+        "@llvm//constraints/cxxstdlib:msvcstl",
+    ],
+    visibility = ["//visibility:public"],
 )
 
 platform(
@@ -287,6 +355,8 @@ platform(
     constraint_values = [
         "@platforms//os:windows",
         "@platforms//cpu:arm64",
+        "@llvm//constraints/windows/abi:msvc",
+        "@llvm//constraints/cxxstdlib:msvcstl",
     ],
 )
 
@@ -295,6 +365,10 @@ REMOTE_PLATFORMS = ("rbe_ubuntu2404",)
 [
     platform(
         name = platform_name + "_platform",
+        constraint_values = [
+            "//:mount_capable",
+            "@llvm//constraints/libc:gnu.2.17",
+        ],
         exec_properties = {
             "dockerNetwork": "standard",
             "dockerPrivileged": "true",
@@ -321,6 +395,33 @@ REMOTE_PLATFORMS = ("rbe_ubuntu2404",)
     for platform_name in REMOTE_PLATFORMS
 ]
 
+# Bazel's own Java sources. External modules built as dependencies are
+# deliberately not covered, since we do not control their code.
+package_group(
+    name = "bazel_java_packages",
+    packages = ["//src/..."],
+)
+
+# Error Prone checks that are already enforced when Bazel is built inside
+# Google. Enabling them here surfaces the errors on pull requests instead of
+# after a change has been imported.
+#
+# These are attached to the Java toolchain rather than passed with --javacopt
+# because --javacopt also reaches rules that invoke javac directly, such as the
+# bootstrap Java rules in //tools/build_rules:java_rules_skylark.bzl, and plain
+# javac rejects -Xep: flags outright.
+java_package_configuration(
+    name = "bazel_error_prone_checks",
+    javacopts = [
+        "-Xep:ClassName:ERROR",
+        "-Xep:EqualsIncompatibleType:ERROR",
+        "-Xep:FutureReturnValueIgnored:ERROR",
+        "-Xep:TruthIncompatibleType:ERROR",
+        "-Xep:UnnecessaryBreakInSwitch:ERROR",
+    ],
+    packages = [":bazel_java_packages"],
+)
+
 # LINT.IfChange
 [
     default_java_toolchain(
@@ -328,6 +429,7 @@ REMOTE_PLATFORMS = ("rbe_ubuntu2404",)
         java_runtime = "@rules_java//toolchains:remotejdk_25",
         oneversion_allowlist = ":oneversion_allowlist.csv",
         oneversion_allowlist_for_tests = ":oneversion_allowlist_for_tests.csv",
+        package_configuration = [":bazel_error_prone_checks"],
         source_version = str(language_version),
         target_version = str(language_version),
         turbine_jvm_opts = DEFAULT_TOOLCHAIN_CONFIGURATION["jvm_opts"] + [
@@ -344,7 +446,7 @@ REMOTE_PLATFORMS = ("rbe_ubuntu2404",)
     for language_version in set([
         MINIMUM_JAVA_COMPILATION_RUNTIME_VERSION,
         MINIMUM_JAVA_RUNTIME_VERSION,
-        21,
+        25,
     ])
 ]
 # LINT.ThenChange(//.bazelrc)

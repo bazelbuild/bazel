@@ -21,6 +21,8 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Throwables;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import com.google.devtools.build.lib.util.DecimalBucketer;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.protobuf.ByteString;
@@ -40,9 +42,26 @@ public final class FingerprintValueService implements KeyValueWriter {
 
   /** A {@link Fingerprinter} implementation for non-production use. */
   public static final Fingerprinter NONPROD_FINGERPRINTER =
-      input -> PackedFingerprint.fromBytes(murmur3_128().hashBytes(input).asBytes());
+      new Fingerprinter() {
+        @Override
+        public PackedFingerprint fingerprint(byte[] input) {
+          return PackedFingerprint.fromBytes(murmur3_128().hashBytes(input).asBytes());
+        }
 
-  private final Executor executor;
+        @Override
+        public PackedFingerprint fingerprint(byte[] input, String salt) {
+          return PackedFingerprint.fromBytes(
+              murmur3_128()
+                  .newHasher()
+                  .putInt(salt.length())
+                  .putUnencodedChars(salt)
+                  .putBytes(input)
+                  .hash()
+                  .asBytes());
+        }
+      };
+
+  private final SafeExecutor executor;
   private final FingerprintValueStore store;
   private final FingerprintValueCache cache;
 
@@ -84,14 +103,27 @@ public final class FingerprintValueService implements KeyValueWriter {
     return createForTesting(new InMemoryFingerprintValueStore(), mode);
   }
 
+  @VisibleForTesting
+  public static FingerprintValueService createForTesting(
+      FingerprintValueCache.SyncMode mode, int maxSerializationCacheSize) {
+    return new FingerprintValueService(
+        new SafeExecutorOwner(newSingleThreadExecutor()),
+        new InMemoryFingerprintValueStore(),
+        new FingerprintValueCache(mode, maxSerializationCacheSize),
+        NONPROD_FINGERPRINTER);
+  }
+
   private static FingerprintValueService createForTesting(
       FingerprintValueStore store, FingerprintValueCache.SyncMode mode) {
     return new FingerprintValueService(
-        newSingleThreadExecutor(), store, new FingerprintValueCache(mode), NONPROD_FINGERPRINTER);
+        new SafeExecutorOwner(newSingleThreadExecutor()),
+        store,
+        new FingerprintValueCache(mode),
+        NONPROD_FINGERPRINTER);
   }
 
   public FingerprintValueService(
-      Executor executor,
+      SafeExecutor executor,
       FingerprintValueStore store,
       FingerprintValueCache cache,
       Fingerprinter fingerprinter) {
@@ -187,24 +219,27 @@ public final class FingerprintValueService implements KeyValueWriter {
 
   /** Delegates to {@link FingerprintValueCache#getOrClaimPutOperation}. */
   @Nullable
-  Object getOrClaimPutOperation(
-      Object obj, @Nullable Object distinguisher, ListenableFuture<PutOperation> putOperation) {
-    return cache.getOrClaimPutOperation(obj, distinguisher, putOperation);
+  Object getOrClaimPutOperation(Object obj, ListenableFuture<PutOperation> putOperation) {
+    return cache.getOrClaimPutOperation(obj, putOperation);
   }
 
   /** Delegates to {@link FingerprintValueCache#getOrClaimGetOperation}. */
   @Nullable
   Object getOrClaimGetOperation(
-      PackedFingerprint fingerprint,
-      @Nullable Object distinguisher,
-      ListenableFuture<Object> getOperation) {
-    return cache.getOrClaimGetOperation(fingerprint, distinguisher, getOperation);
+      PackedFingerprint fingerprint, ListenableFuture<Object> getOperation) {
+    return cache.getOrClaimGetOperation(fingerprint, getOperation);
   }
 
   /** Computes the fingerprint of {@code bytes}. */
   @Override
   public PackedFingerprint fingerprint(byte[] bytes) {
     return fingerprinter.fingerprint(bytes);
+  }
+
+  /** Computes the fingerprint of {@code bytes} with a salt. */
+  @Override
+  public PackedFingerprint fingerprint(byte[] bytes, String salt) {
+    return fingerprinter.fingerprint(bytes, salt);
   }
 
   /** Convenience overload of {@link #fingerprint(byte[])}. */
@@ -235,7 +270,7 @@ public final class FingerprintValueService implements KeyValueWriter {
    * <p>Technically, this should be plumbed separately but for the time being, {@link
    * FingerprintValueService} is a convenient container for the {@link Executor}.
    */
-  public Executor getExecutor() {
+  public SafeExecutor getExecutor() {
     return executor;
   }
 
@@ -247,6 +282,11 @@ public final class FingerprintValueService implements KeyValueWriter {
   @VisibleForTesting
   public PackedFingerprint getCachedFingerprintForTesting(Object object) {
     return (PackedFingerprint) cache.getSerializationCache().getIfPresent(object);
+  }
+
+  @VisibleForTesting
+  public long getSerializationCacheSizeForTesting() {
+    return cache.getSerializationCache().estimatedSize();
   }
 
   @VisibleForTesting

@@ -27,7 +27,6 @@
 
 #include <assert.h>
 #include <fcntl.h>
-#include <grpc/grpc.h>
 #include <grpc/support/time.h>
 #include <grpcpp/channel.h>
 #include <grpcpp/client_context.h>
@@ -54,8 +53,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/main/cpp/startup_interceptor.h"
 #include "src/main/cpp/command_extension_adder.h"
+#include "src/main/cpp/startup_interceptor.h"
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
@@ -66,6 +65,7 @@
 #include "src/main/cpp/blaze_util.h"
 #include "src/main/cpp/blaze_util_platform.h"
 #include "src/main/cpp/option_processor.h"
+#include "src/main/cpp/server_launcher.h"
 #include "src/main/cpp/server_process_info.h"
 #include "src/main/cpp/startup_options.h"
 #include "src/main/cpp/util/bazel_log_handler.h"
@@ -74,13 +74,17 @@
 #include "src/main/cpp/util/file.h"
 #include "src/main/cpp/util/file_platform.h"
 #include "src/main/cpp/util/logging.h"
-#include "src/main/cpp/util/numbers.h"
 #include "src/main/cpp/util/path.h"
 #include "src/main/cpp/util/path_platform.h"
 #include "src/main/cpp/util/port.h"
-#include "src/main/cpp/util/strings.h"
 #include "src/main/cpp/workspace_layout.h"
 #include "src/main/protobuf/command_server.grpc.pb.h"
+#include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
+#include "absl/strings/str_split.h"
+#include "absl/time/time.h"
+#include "grpc/grpc.h"
 
 using blaze_util::GetLastErrorString;
 
@@ -198,21 +202,21 @@ static const char *ReasonString(RestartReason reason) {
   return "unknown";
 }
 
-// Determines the maximum import depth for rc files based on the environment.
-static int SelectMaxImportDepth() {
-  return ExistsEnv("BAZEL_UNLIMITED_IMPORT_DEPTH")
-             ? INT_MAX
-             : OptionProcessor::MaxImportDepth;
-}
+enum class KillReason {
+  // Server is being killed to start a replacement server or batch process.
+  // Preserves the output base and keeps client locks held.
+  kRestart,
+  // Server is being killed for an explicit `shutdown` command. Allows output
+  // base deletion and releases client locks; the caller must exit without
+  // calling Communicate().
+  kShutdown,
+};
 
 class BlazeServer final {
  public:
-  explicit BlazeServer(const StartupOptions &startup_options,
-                       CommandExtensionAdder* command_extension_adder);
-
-  // Acquires locks for the install and output bases this server is running in.
-  // Returns the time spent waiting for locks.
-  DurationMillis AcquireLocks();
+  BlazeServer(const StartupOptions &startup_options,
+              CommandExtensionAdder *command_extension_adder,
+              ClientLocks locks);
 
   // Whether there is an active connection to a server.
   bool Connected() const { return client_.get(); }
@@ -234,8 +238,14 @@ class BlazeServer final {
       std::optional<DurationMillis> command_wait_duration);
 
   // Disconnects and kills an existing server. Only call this when this object
-  // is in connected state.
-  void KillRunningServer();
+  // is in connected state. If `reason` is `kRestart`, instructs the server to
+  // skip deleting the output base even if it was started with
+  // --delete_output_base_on_shutdown, and keeps client locks held so the client
+  // can launch a replacement server or batch process. If `reason` is
+  // `kShutdown`, releases client locks after sending the shutdown RPC so the
+  // server can delete the output base on Windows; the caller must return/exit
+  // without calling Communicate().
+  void KillRunningServer(KillReason reason);
 
   // Cancel the currently running command. If there is no command currently
   // running, the result is unspecified. When called, this object must be in
@@ -249,8 +259,7 @@ class BlazeServer final {
   const ServerProcessInfo &ProcessInfo() const { return process_info_; }
 
  private:
-  std::optional<LockHandle> install_base_lock_;
-  std::optional<LockHandle> output_base_lock_;
+  ClientLocks locks_;
 
   enum CancelThreadAction {
     NOTHING,
@@ -283,12 +292,10 @@ class BlazeServer final {
 
   ServerProcessInfo process_info_;
   const int connect_timeout_secs_;
-  const bool batch_;
-  const bool block_for_lock_;
+  const absl::Duration block_for_lock_timeout_;
   const bool quiet_;
   const bool preemptible_;
   const bool lock_install_base_;
-  const blaze_util::Path install_base_;
   const blaze_util::Path output_base_;
   CommandExtensionAdder* command_extension_adder_;
 };
@@ -302,351 +309,12 @@ static BlazeServer *blaze_server;
 // _exit(2) (attributed with ATTRIBUTE_NORETURN) meaning we have to delete the
 // objects before those.
 
-DurationMillis BlazeServer::AcquireLocks() {
-  DurationMillis wait_time;
-
-  if (lock_install_base_) {
-    // Take a shared lock on the install base, because two simultaneous commands
-    // may run against the same install base. The lock file is a sibling of the
-    // install base directory to make it possible to synchronize concurrent
-    // creation through an atomic rename. An exclusive lock is only required to
-    // run automatic garbage collection of stale install bases.
-    // Always block waiting for the lock: in the event that the install base is
-    // currently being garbage collected, we want to recreate it.
-    if (install_base_lock_.has_value()) {
-      BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
-          << "AcquireLocks() called but the install base lock is already held.";
-    }
-    blaze_util::Path install_base_parent = install_base_.GetParent();
-    blaze_util::MakeDirectories(install_base_parent, 0777);
-    auto install_base_result = blaze::AcquireLock(
-        "install base",
-        install_base_parent.GetRelative(install_base_.GetBaseName() + ".lock"),
-        LockMode::kShared, batch_, /* block= */ true);
-    install_base_lock_ = install_base_result.first;
-    wait_time += install_base_result.second;
-  }
-
-  // Take an exclusive lock on the output base, because two simultaneous
-  // commands may not run against the same output base.
-  if (output_base_lock_.has_value()) {
-    BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
-        << "AcquireLocks() called but the output base lock is already held.";
-  }
-  auto output_base_result =
-      blaze::AcquireLock("output base", output_base_.GetRelative("lock"),
-                         LockMode::kExclusive, batch_, block_for_lock_);
-  output_base_lock_ = output_base_result.first;
-  wait_time += output_base_result.second;
-
-  return wait_time;
-}
-
 void BlazeServer::ReleaseLocks() {
-  if (!output_base_lock_.has_value()) {
-    BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
-        << "ReleaseLocks() called but the output base lock has already been "
-           "released.";
-  }
-  blaze::ReleaseLock(*output_base_lock_);
-  output_base_lock_ = std::nullopt;
-
-  if (lock_install_base_) {
-    if (!install_base_lock_.has_value()) {
-      BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
-          << "ReleaseLocks() called but the install base lock has already been "
-             "released.";
-    }
-    blaze::ReleaseLock(*install_base_lock_);
-    install_base_lock_ = std::nullopt;
-  }
+  ReleaseClientLocks(lock_install_base_, &locks_);
 }
 
 ////////////////////////////////////////////////////////////////////////
 // Logic
-
-static map<string, EnvVarValue> PrepareEnvironmentForJvm();
-
-// Escapes colons by replacing them with '_C' and underscores by replacing
-// them with '_U'. E.g. "name:foo_bar" becomes "name_Cfoo_Ubar"
-static string EscapeForOptionSource(const string &input) {
-  string result = input;
-  blaze_util::Replace("_", "_U", &result);
-  blaze_util::Replace(":", "_C", &result);
-  return result;
-}
-
-// Returns the JVM command argument array.
-static vector<string> GetServerExeArgs(const blaze_util::Path &jvm_path,
-                                       const string &server_jar_path,
-                                       const vector<string> &archive_contents,
-                                       const string &install_md5,
-                                       const WorkspaceLayout &workspace_layout,
-                                       const string &workspace,
-                                       const StartupOptions &startup_options) {
-  vector<string> result;
-
-  // e.g. A Blaze server process running in ~/src/build_root (where there's a
-  // ~/src/build_root/WORKSPACE file) will appear in ps(1) as "blaze(src)".
-  result.push_back(startup_options.GetLowercaseProductName() + "(" +
-                   workspace_layout.GetPrettyWorkspaceName(workspace) + ")");
-  startup_options.AddJVMArgumentPrefix(jvm_path.GetParent().GetParent(),
-                                       &result);
-
-  // com.google.devtools.build.lib.unsafe.StringUnsafe uses reflection to
-  // access private fields in java.lang.String. The Bazel server requires Java
-  // 11, so this option is known to be supported.
-  result.push_back("--add-opens=java.base/java.lang=ALL-UNNAMED");
-
-  result.push_back("-XX:+UnlockDiagnosticVMOptions");
-  result.push_back("-XX:-BytecodeVerificationLocal");
-  result.push_back("-XX:-BytecodeVerificationRemote");
-
-  vector<string> user_options = startup_options.host_jvm_args;
-
-  // Add JVM arguments particular to building blaze64 and particular JVM
-  // versions.
-  string error;
-  blaze_exit_code::ExitCode jvm_args_exit_code =
-      startup_options.AddJVMArguments(startup_options.GetServerJavabase(),
-                                      &result, user_options, &error);
-  if (jvm_args_exit_code != blaze_exit_code::SUCCESS) {
-    BAZEL_DIE(jvm_args_exit_code) << error;
-  }
-
-  // We put all directories on java.library.path that contain .so/.dll files.
-  set<string> java_library_paths;
-  std::stringstream java_library_path;
-  java_library_path << "-Djava.library.path=";
-  blaze_util::Path real_install_dir =
-      blaze_util::Path(startup_options.install_base);
-
-  for (const auto &it : archive_contents) {
-    if (IsSharedLibrary(it)) {
-      string libpath(real_install_dir.GetRelative(blaze_util::Dirname(it))
-                         .AsJvmArgument());
-      // Only add the library path if it's not added yet.
-      if (java_library_paths.insert(libpath).second) {
-        if (java_library_paths.size() > 1) {
-          java_library_path << kListSeparator;
-        }
-        java_library_path << libpath;
-      }
-    }
-  }
-  result.push_back(java_library_path.str());
-
-  // TODO: Investigate whether this still has any effect. File name encoding
-  // is governed by sun.jnu.encoding in JDKs with JEP 400, which can't be
-  // influenced by setting a property.
-  result.push_back("-Dfile.encoding=ISO-8859-1");
-  // Force into the root locale to ensure consistent behavior of string
-  // operations across machines (e.g. in the tr_TR locale, capital ASCII 'I'
-  // turns into a special Unicode 'i' when converted to lower case).
-  // https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Locale.html#ROOT
-  result.push_back("-Duser.country=");
-  result.push_back("-Duser.language=");
-  result.push_back("-Duser.variant=");
-
-  // Allow more files to be watched per directory than the default limit of 500.
-  // The limit of 10,000 is arbitrary, but should be sufficient for most cases
-  // and can always be increased by the user if necessary.
-  // https://github.com/openjdk/jdk/blob/2faf8b8d582183275b1fdc92313a1c63c1753e80/src/java.base/share/classes/sun/nio/fs/AbstractWatchKey.java#L40
-  result.push_back("-Djdk.nio.file.WatchService.maxEventsPerPoll=10000");
-
-  // Disable warnings about unsafe memory access, which still occurs in
-  // protobuf.
-  // TODO: Drop this when protobuf uses VarHandle.
-  result.push_back("-Dsun.misc.unsafe.memory.access=allow");
-
-  // Let the system decide whether to prefer IPv6
-  result.push_back("-Djava.net.preferIPv6Addresses=system");
-
-#if defined(_WIN32)
-  // See and use more than 64 CPUs on Windows.
-  // https://bugs.openjdk.org/browse/JDK-6942632
-  result.push_back("-XX:+IgnoreUnrecognizedVMOptions");
-  result.push_back("-XX:+UseAllWindowsProcessorGroups");
-#endif
-
-  if (startup_options.host_jvm_debug) {
-    BAZEL_LOG(USER)
-        << "Running host JVM under debugger (listening on TCP port 5005).";
-    // Start JVM so that it listens for a connection from a
-    // JDWP-compliant debugger:
-    result.push_back(
-        "-agentlib:jdwp=transport=dt_socket,server=y,address=5005");
-  }
-  result.insert(result.end(), user_options.begin(), user_options.end());
-
-  startup_options.AddJVMArgumentSuffix(real_install_dir, server_jar_path,
-                                       &result);
-
-  // JVM arguments are complete. Now pass in Blaze startup options.
-  // Note that we always use the --flag=ARG form (instead of the --flag ARG
-  // one) so that BlazeRuntime#splitStartupOptions has an easy job.
-
-  // TODO(b/152047869): Test that whatever the list constructed after this
-  // line is actually a list of parseable startup options.
-  if (!startup_options.batch) {
-    result.push_back("--max_idle_secs=" +
-                     blaze_util::ToString(startup_options.max_idle_secs));
-    if (startup_options.shutdown_on_low_sys_mem) {
-      result.push_back("--shutdown_on_low_sys_mem");
-    } else {
-      result.push_back("--noshutdown_on_low_sys_mem");
-    }
-  } else {
-    // --batch must come first in the arguments to Java main() because
-    // the code expects it to be at args[0] if it's been set.
-    result.push_back("--batch");
-  }
-
-  if (startup_options.command_port != 0) {
-    result.push_back("--command_port=" +
-                     blaze_util::ToString(startup_options.command_port));
-  }
-
-  result.push_back("--connect_timeout_secs=" +
-                   blaze_util::ToString(startup_options.connect_timeout_secs));
-
-  result.push_back("--output_user_root=" +
-                   startup_options.output_user_root.AsCommandLineArgument());
-  result.push_back("--install_base=" +
-                   startup_options.install_base.AsCommandLineArgument());
-  result.push_back("--install_md5=" + install_md5);
-  if (startup_options.lock_install_base) {
-    // This flag is not user-settable. Its sole purpose is to alter the behavior
-    // for Blaze and Bazel. Do *not* explicitly set it to disabled, because at
-    // Google we rely on the ability to run the client code against a server
-    // built before the flag was added.
-    result.push_back("--lock_install_base");
-  }
-  result.push_back("--output_base=" +
-                   startup_options.output_base.AsCommandLineArgument());
-  result.push_back("--workspace_directory=" +
-                   blaze_util::ConvertPath(workspace));
-  if (startup_options.autodetect_server_javabase) {
-    result.push_back("--default_system_javabase=" + GetSystemJavabase());
-  }
-
-  if (!startup_options.server_jvm_out.IsEmpty()) {
-    result.push_back("--server_jvm_out=" +
-                     startup_options.server_jvm_out.AsCommandLineArgument());
-  }
-
-  if (!startup_options.failure_detail_out.IsEmpty()) {
-    result.push_back(
-        "--failure_detail_out=" +
-        startup_options.failure_detail_out.AsCommandLineArgument());
-  }
-
-  if (!startup_options.digest_function.empty()) {
-    // Only include this if a value is requested - we rely on the empty case
-    // being "null" to set the programmatic default in the server.
-    result.push_back("--digest_function=" + startup_options.digest_function);
-  }
-  if (!startup_options.unix_digest_hash_attribute_name.empty()) {
-    result.push_back("--unix_digest_hash_attribute_name=" +
-                     startup_options.unix_digest_hash_attribute_name);
-  }
-  if (startup_options.idle_server_tasks) {
-    result.push_back("--idle_server_tasks");
-  } else {
-    result.push_back("--noidle_server_tasks");
-  }
-
-  if (startup_options.write_command_log) {
-    result.push_back("--write_command_log");
-  } else {
-    result.push_back("--nowrite_command_log");
-  }
-
-  if (startup_options.fatal_event_bus_exceptions) {
-    result.push_back("--fatal_event_bus_exceptions");
-  } else {
-    result.push_back("--nofatal_event_bus_exceptions");
-  }
-  if (startup_options.windows_enable_symlinks) {
-    result.push_back("--windows_enable_symlinks");
-  } else {
-    result.push_back("--nowindows_enable_symlinks");
-  }
-  if (startup_options.remote_repo_contents_cache) {
-    result.push_back("--experimental_remote_repo_contents_cache");
-    // Don't set the flag to false if it's not set - non-OSS Blaze does not know
-    // about this flag.
-  }
-  // We use this syntax so that the logic in AreStartupOptionsDifferent() that
-  // decides whether the server needs killing is simpler. This is parsed by
-  // the Java code where --noclient_debug and --client_debug=false are
-  // equivalent. Note that --client_debug false (separated by space) won't
-  // work either, because the logic in AreStartupOptionsDifferent() assumes
-  // that every argument is in the --arg=value form.
-  if (startup_options.client_debug) {
-    result.push_back("--client_debug=true");
-  } else {
-    result.push_back("--client_debug=false");
-  }
-
-  // These flags are passed to the java process only for Blaze reporting
-  // purposes; the real interpretation of the jvm flags occurs when we set up
-  // the java command line.
-  if (!startup_options.GetExplicitServerJavabase().IsEmpty()) {
-    result.push_back(
-        "--server_javabase=" +
-        startup_options.GetExplicitServerJavabase().AsCommandLineArgument());
-  }
-  if (startup_options.host_jvm_debug) {
-    result.push_back("--host_jvm_debug");
-  }
-  if (!startup_options.host_jvm_args.empty()) {
-    for (const auto &arg : startup_options.host_jvm_args) {
-      result.push_back("--host_jvm_args=" + arg);
-    }
-  }
-  if (!startup_options.extra_classpath.empty()) {
-    result.push_back("--extra_classpath=" + startup_options.extra_classpath);
-  }
-
-  // Pass in invocation policy as a startup argument for batch mode only.
-  if (startup_options.batch && !startup_options.invocation_policy.empty()) {
-    result.push_back("--invocation_policy=" +
-                     startup_options.invocation_policy);
-  }
-
-  result.push_back("--product_name=" + startup_options.product_name);
-
-#ifdef __linux__
-  if (!startup_options.cgroup_parent.empty()) {
-    result.push_back("--experimental_cgroup_parent=" +
-                     startup_options.cgroup_parent);
-  }
-
-  if (startup_options.run_in_user_cgroup) {
-    result.push_back("--experimental_run_in_user_cgroup");
-  }
-#endif
-
-  startup_options.AddExtraOptions(&result);
-
-  // The option sources are transmitted in the following format:
-  // --option_sources=option1:source1:option2:source2:...
-  string option_sources = "--option_sources=";
-  bool first = true;
-  for (const auto &it : startup_options.option_sources) {
-    if (!first) {
-      option_sources += ":";
-    }
-
-    first = false;
-    option_sources += EscapeForOptionSource(it.first) + ":" +
-                      EscapeForOptionSource(it.second);
-  }
-
-  result.push_back(option_sources);
-  return result;
-}
 
 // Add common command options for logging to the given argument array.
 static void AddLoggingArgs(
@@ -657,21 +325,21 @@ static void AddLoggingArgs(
     vector<string> *args) {
   // The time in ms the launcher spends before sending the request to the blaze
   // server.
-  args->push_back("--startup_time=" +
-                  blaze_util::ToString(client_startup_duration.millis));
+  args->push_back(
+      absl::StrCat("--startup_time=", client_startup_duration.millis));
 
   // The time in ms a command had to wait on a busy Blaze server process.
   // This is part of startup_time.
   if (command_wait_duration.has_value()) {
-    args->push_back("--command_wait_time=" +
-                    blaze_util::ToString(command_wait_duration->millis));
+    args->push_back(
+        absl::StrCat("--command_wait_time=", command_wait_duration->millis));
   }
 
   // The time in ms spent on extracting the new blaze version.
   // This is part of startup_time.
   if (extract_data_duration.has_value()) {
-    args->push_back("--extract_data_time=" +
-                    blaze_util::ToString(extract_data_duration->millis));
+    args->push_back(
+        absl::StrCat("--extract_data_time=", extract_data_duration->millis));
   }
 
   if (logging_info.restart_reason != NO_RESTART) {
@@ -679,88 +347,6 @@ static void AddLoggingArgs(
                     ReasonString(logging_info.restart_reason));
   }
   args->push_back(string("--binary_path=") + logging_info.binary_path);
-}
-
-// Join the elements of the specified array with NUL's (\0's), akin to the
-// format of /proc/$PID/cmdline.
-static string GetArgumentString(const vector<string> &argument_array) {
-  string result;
-  blaze_util::JoinStrings(argument_array, '\0', &result);
-  return result;
-}
-
-static void EnsureServerDir(const blaze_util::Path &server_dir) {
-  // The server dir has the connection info - don't allow access by other users.
-  if (!blaze_util::MakeDirectories(server_dir, 0700)) {
-    BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-        << "server directory '" << server_dir.AsPrintablePath()
-        << "' could not be created: " << GetLastErrorString();
-  }
-}
-
-// Do a chdir into the workspace, and die if it fails.
-static void GoToWorkspace(const WorkspaceLayout &workspace_layout,
-                          const string &workspace) {
-  if (workspace_layout.InWorkspace(workspace) &&
-      !blaze_util::ChangeDirectory(workspace)) {
-    BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
-        << "changing directory into " << workspace
-        << " failed: " << GetLastErrorString();
-  }
-}
-
-static bool IsServerMode(const string &command) {
-  return "exec-server" == command;
-}
-
-// Keep this in sync with built-in commands annotated with
-// @Command(mustRunInWorkspace = false).
-static bool CanRunOutsideWorkspace(const string& command) {
-  return command == "canonicalize-flags" || command == "dump" ||
-         command == "help" || command == "license" || command == "shutdown" ||
-         command == "version";
-}
-
-// Replace this process with the blaze server. Does not exit.
-static void RunServerMode(
-    const blaze_util::Path &server_exe, const vector<string> &server_exe_args,
-    const blaze_util::Path &server_dir, const WorkspaceLayout &workspace_layout,
-    const string &workspace, const OptionProcessor &option_processor,
-    const StartupOptions &startup_options, BlazeServer *server) {
-  if (startup_options.batch) {
-    BAZEL_DIE(blaze_exit_code::BAD_ARGV)
-        << "exec-server command is not compatible with --batch";
-  }
-
-  BAZEL_LOG(INFO) << "Running in server mode.";
-
-  if (server->Connected()) {
-    BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-        << "exec-server failed, please shut down existing server pid="
-        << server->ProcessInfo().server_pid_ << " and retry.";
-  }
-
-  EnsureServerDir(server_dir);
-
-  blaze_util::WriteFile(blaze::GetProcessIdAsString(),
-                        server_dir.GetRelative("server.pid.txt"));
-  blaze_util::WriteFile(GetArgumentString(server_exe_args),
-                        server_dir.GetRelative("cmdline"));
-
-  GoToWorkspace(workspace_layout, workspace);
-
-  SetScheduling(startup_options.batch_cpu_scheduling,
-                startup_options.io_nice_level);
-
-  {
-    WithEnvVars env_obj(PrepareEnvironmentForJvm());
-#ifdef __linux__
-    bool run_in_user_cgroup = startup_options.run_in_user_cgroup;
-#else
-    bool run_in_user_cgroup = false;
-#endif
-    ExecuteServerJvm(server_exe, server_exe_args, run_in_user_cgroup);
-  }
 }
 
 // Replace this process with blaze in standalone/batch mode.
@@ -773,8 +359,14 @@ static void RunBatchMode(
     const std::optional<DurationMillis> extract_data_duration,
     const std::optional<DurationMillis> command_wait_duration,
     BlazeServer *server) {
+  const string command = option_processor.GetCommand();
   if (server->Connected()) {
-    server->KillRunningServer();
+    const bool is_shutdown = (command == "shutdown");
+    server->KillRunningServer(is_shutdown ? KillReason::kShutdown
+                                          : KillReason::kRestart);
+    if (is_shutdown) {
+      return;
+    }
   }
 
   const DurationMillis client_startup_duration(logging_info->start_time_ms,
@@ -783,7 +375,6 @@ static void RunBatchMode(
   BAZEL_LOG(INFO) << "Starting " << startup_options.product_name
                   << " in batch mode.";
 
-  const string command = option_processor.GetCommand();
   const vector<string> command_arguments =
       option_processor.GetCommandArguments();
 
@@ -822,7 +413,10 @@ static void RunBatchMode(
 #else
     bool run_in_user_cgroup = false;
 #endif
-    ExecuteServerJvm(server_exe, jvm_args_vector, run_in_user_cgroup);
+    ExecuteServerJvm(server_exe, jvm_args_vector, startup_options.install_base,
+                     GetServerJvmArgFilePath(startup_options.output_base),
+                     run_in_user_cgroup,
+                     startup_options.allow_server_subprocesses);
   }
 }
 
@@ -849,22 +443,6 @@ static void WriteFileToStderrOrDie(const blaze_util::Path &path) {
     fwrite(buffer, 1, num_read, stderr);
   }
   fclose(fp);
-}
-
-// After connecting to the Blaze server, return its PID, or -1 if there was an
-// error.
-static int GetServerPid(const blaze_util::Path &server_dir) {
-  // Note: there is no race here on startup since the server creates
-  // the pid file strictly before it binds the socket.
-  blaze_util::Path pid_file = server_dir.GetRelative(kServerPidFile);
-  string bufstr;
-  int result;
-  if (!blaze_util::ReadFile(pid_file, &bufstr, 32) ||
-      !blaze_util::safe_strto32(bufstr, &result)) {
-    return -1;
-  }
-
-  return result;
 }
 
 // Connect to the server process or exit if it doesn't work out.
@@ -1008,10 +586,6 @@ static void StartServerAndConnect(
 }
 
 static bool IsVolatileArg(const string &arg) {
-  // TODO(ccalvarin) when --batch is gone and the startup_options field in the
-  // gRPC message is always set, there is no reason for client options that are
-  // not used at server startup to be part of the startup command line. The
-  // server command line difference logic can be simplified then.
   static const std::set<string> volatile_startup_options = {
       "--option_sources=", "--max_idle_secs=", "--connect_timeout_secs=",
       "--local_startup_timeout_secs=", "--client_debug=", "--preemptible=",
@@ -1102,9 +676,9 @@ static bool AreStartupOptionsDifferent(
 // Kills the running Blaze server, if any, if the startup options do not match.
 // Returns true if the server has been killed.
 static bool KillRunningServerIfDifferentStartupOptions(
-    const StartupOptions &startup_options,
-    const vector<string> &server_exe_args, LoggingInfo *logging_info,
-    BlazeServer *server) {
+    const StartupOptions& startup_options,
+    const vector<string>& server_exe_args, KillReason kill_reason,
+    LoggingInfo* logging_info, BlazeServer* server) {
   if (!server->Connected()) {
     return false;
   }
@@ -1118,7 +692,8 @@ static bool KillRunningServerIfDifferentStartupOptions(
   // command lines are truncated, the last 4 bytes are replaced with
   // "..." + NUL.
   blaze_util::ReadFile(cmdline_path, &old_joined_arguments);
-  vector<string> old_arguments = blaze_util::Split(old_joined_arguments, '\0');
+  vector<string> old_arguments =
+      absl::StrSplit(old_joined_arguments, '\0', absl::SkipEmpty());
 
   // These strings contain null-separated command line arguments. If they are
   // the same, the server can stay alive, otherwise, it needs shuffle off this
@@ -1131,16 +706,10 @@ static bool KillRunningServerIfDifferentStartupOptions(
     logging_info->restart_reason = NEW_OPTIONS;
 
     string different_startup_options_message;
-
-    string old_options_str;
-    blaze_util::JoinStrings(old_server_options, ' ', &old_options_str);
-    different_startup_options_message +=
-        "\n  - Only in old server: " + old_options_str;
-
-    string new_options_str;
-    blaze_util::JoinStrings(new_server_options, ' ', &new_options_str);
-    different_startup_options_message +=
-        "\n  - Only in new server: " + new_options_str;
+    absl::StrAppend(
+        &different_startup_options_message,
+        "\n  - Only in old server: ", absl::StrJoin(old_server_options, " "),
+        "\n  - Only in new server: ", absl::StrJoin(new_server_options, " "));
 
     BAZEL_LOG(WARNING)
         << "Running " << startup_options.product_name
@@ -1148,7 +717,7 @@ static bool KillRunningServerIfDifferentStartupOptions(
            "options are different:"
         << different_startup_options_message;
 
-    server->KillRunningServer();
+    server->KillRunningServer(kill_reason);
     return true;
   }
   return false;
@@ -1159,48 +728,31 @@ static bool KillRunningServerIfDifferentStartupOptions(
 // (installation symlink and older MD5_MANIFEST contents).
 // This function requires that the installation be complete, and the
 // server lock acquired.
-static void EnsureCorrectRunningVersion(const StartupOptions &startup_options,
-                                        LoggingInfo *logging_info,
-                                        BlazeServer *server) {
+// Returns true if a running server was killed.
+static bool EnsureCorrectRunningVersion(const StartupOptions& startup_options,
+                                        LoggingInfo* logging_info,
+                                        BlazeServer* server, bool is_shutdown) {
   // Read the previous installation's semaphore symlink in output_base. If the
   // target dirs don't match, or if the symlink was not present, then kill any
   // running servers. Lastly, symlink to our installation so others know which
   // installation is running.
-  const blaze_util::Path install_base_symlink =
-      startup_options.output_base.GetRelative("install");
-  blaze_util::Path prev_install_base;
-  if (!blaze_util::ReadDirectorySymlink(install_base_symlink,
-                                        &prev_install_base) ||
-      !blaze_util::ArePathsEquivalent(prev_install_base,
-                                      startup_options.install_base)) {
-    if (server->Connected()) {
-      BAZEL_LOG(INFO)
-          << "Killing running server because it is using another version of "
-          << startup_options.product_name;
-      server->KillRunningServer();
-      logging_info->restart_reason = NEW_VERSION;
-    }
-
-    blaze_util::UnlinkPath(install_base_symlink);
-    if (!SymlinkDirectories(startup_options.install_base,
-                            install_base_symlink)) {
-      BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-          << "failed to create installation symlink '"
-          << install_base_symlink.AsPrintablePath()
-          << "': " << GetLastErrorString();
-    }
-
-    // Update the mtime of the install base so that cleanup tools can
-    // find install bases that haven't been used for a long time.
-    // Ignore permissions errors (i.e. if the install base is not writable).
-    if (!SetMtimeToNowIfPossible(
-            blaze_util::Path(startup_options.install_base))) {
-      BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-          << "failed to set timestamp on '"
-          << startup_options.install_base.AsPrintablePath()
-          << "': " << GetLastErrorString();
+  if (!NeedsNewInstallationSymlink(startup_options)) {
+    return false;
+  }
+  const bool connected = server->Connected();
+  if (connected) {
+    BAZEL_LOG(INFO)
+        << "Killing running server because it is using another version of "
+        << startup_options.product_name;
+    server->KillRunningServer(is_shutdown ? KillReason::kShutdown
+                                          : KillReason::kRestart);
+    logging_info->restart_reason = NEW_VERSION;
+    if (is_shutdown) {
+      return true;
     }
   }
+  UpdateInstallationSymlink(startup_options);
+  return connected;
 }
 
 static void CancelServer() { blaze_server->Cancel(); }
@@ -1252,7 +804,12 @@ static ATTRIBUTE_NORETURN void RunClientServerMode(
       // tables.
       BAZEL_LOG(INFO) << "Server's cwd moved or deleted ("
                       << server_cwd->AsPrintablePath() << ").";
-      server->KillRunningServer();
+      const bool is_shutdown = ("shutdown" == option_processor.GetCommand());
+      server->KillRunningServer(is_shutdown ? KillReason::kShutdown
+                                            : KillReason::kRestart);
+      if (is_shutdown) {
+        exit(blaze_exit_code::SUCCESS);
+      }
     } else {
       break;
     }
@@ -1273,148 +830,6 @@ static ATTRIBUTE_NORETURN void RunClientServerMode(
       startup_options.invocation_policy,
       startup_options.original_startup_options_, *logging_info,
       client_startup_duration, extract_data_duration, command_wait_duration));
-}
-
-// Parse the options.
-static void ParseOptionsOrDie(const string& cwd, const string& workspace,
-                              OptionProcessor& option_processor, int argc,
-                              const char* const* argv, int max_import_depth) {
-  std::string error;
-  std::vector<std::string> args(argv, argv + argc);
-  const blaze_exit_code::ExitCode parse_exit_code =
-      option_processor.ParseOptions(args, workspace, cwd, &error,
-                                    max_import_depth);
-
-  if (parse_exit_code != blaze_exit_code::SUCCESS) {
-    option_processor.PrintStartupOptionsProvenanceMessage();
-    BAZEL_DIE(parse_exit_code) << error;
-  }
-}
-
-static string GetCanonicalCwd() {
-  string result = blaze_util::MakeCanonical(blaze_util::GetCwd().c_str());
-  if (result.empty()) {
-    BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-        << "blaze_util::MakeCanonical('" << blaze_util::GetCwd()
-        << "') failed: " << GetLastErrorString();
-  }
-  return result;
-}
-
-static void PrepareDirectories(StartupOptions *startup_options) {
-  blaze::CreateSecureDirectory(
-      blaze_util::Path(startup_options->output_user_root));
-
-  if (!blaze_util::PathExists(startup_options->output_base)) {
-    if (!blaze_util::MakeDirectories(startup_options->output_base, 0777)) {
-      BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-          << "Output base directory '"
-          << startup_options->output_base.AsPrintablePath()
-          << "' could not be created: " << GetLastErrorString();
-    }
-  } else {
-    if (!blaze_util::IsDirectory(startup_options->output_base)) {
-      BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-          << "Output base directory '"
-          << startup_options->output_base.AsPrintablePath()
-          << "' could not be created. It exists but is not a directory.";
-    }
-  }
-  if (!blaze_util::CanAccessDirectory(startup_options->output_base)) {
-    BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-        << "Output base directory '"
-        << startup_options->output_base.AsPrintablePath()
-        << "' must be readable and writable.";
-  }
-
-  ExcludePathFromBackup(startup_options->output_base);
-
-  startup_options->output_base = startup_options->output_base.Canonicalize();
-  if (startup_options->output_base.IsEmpty()) {
-    BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-        << "Output base directory could not be canonicalized: "
-        << GetLastErrorString();
-  }
-}
-
-// Prepares the environment to be suitable to start a JVM.
-// Changes made to the environment in this function *will not* be part
-// of '--client_env'.
-static map<string, EnvVarValue> PrepareEnvironmentForJvm() {
-  map<string, EnvVarValue> result;
-
-  // Make sure all existing environment variables appear as part of the
-  // resulting map unless they are overridden below by UNSET values.
-  //
-  // Even though the map we return is intended to represent a "delta" of
-  // environment variables to modify the current process, we may actually use
-  // such map to configure a process from scratch (via interfaces like execvpe
-  // or posix_spawn), so we need to inherit any untouched variables.
-  for (const auto& var_value : blaze::GetProcessedEnv()) {
-    std::string::size_type equals = var_value.find('=');
-    if (equals == std::string::npos) {
-      // Ignore possibly-bad environment. We don't control what we see in this
-      // global variable, so it could be invalid.
-      continue;
-    }
-    const std::string var = var_value.substr(0, equals);
-    const std::string value = var_value.substr(equals + 1);
-    result[var] = EnvVarValue(EnvVarAction::SET, value);
-  }
-
-  if (blaze::ExistsEnv("LD_ASSUME_KERNEL")) {
-    // Fix for bug: if ulimit -s and LD_ASSUME_KERNEL are both
-    // specified, the JVM fails to create threads.  See thread_stack_regtest.
-    // This is also provoked by LD_LIBRARY_PATH=/usr/lib/debug,
-    // or anything else that causes the JVM to use LinuxThreads.
-    BAZEL_LOG(WARNING) << "ignoring LD_ASSUME_KERNEL in environment.";
-    result["LD_ASSUME_KERNEL"] = EnvVarValue(EnvVarAction::UNSET, "");
-  }
-
-  if (blaze::ExistsEnv("LD_PRELOAD")) {
-    BAZEL_LOG(WARNING) << "ignoring LD_PRELOAD in environment.";
-    result["LD_PRELOAD"] = EnvVarValue(EnvVarAction::UNSET, "");
-  }
-
-  // These would override --host_jvm_args
-  for (const auto &var :
-       {"_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS"}) {
-    if (blaze::ExistsEnv(var)) {
-      BAZEL_LOG(WARNING) << "ignoring " << var << " in environment.";
-      result[var] = EnvVarValue(EnvVarAction::UNSET, "");
-    }
-  }
-
-  // TODO(bazel-team):  We've also seen a failure during loading (creating
-  // threads?) when ulimit -Hs 8192.  Characterize that and check for it here.
-
-  // Ensure that the JVM runs with a locale that supports Unicode characters in
-  // filenames, environment variables, etc. The approach differs by OS:
-  // - On macOS, the JVM always uses UTF-8, so we don't need to do anything.
-  // - On Windows, the JVM uses the system code page to determine the encoding.
-  //   For the embedded JDK, we force this to UTF-8 in minimize_jdk.sh.
-  // - On Linux, the JVM goes through the regular locale mechanism. In
-  //   particular, we can only force UTF-8 if we can find a locale that supports
-  //   it. Furthermore, for backwards compatibility with setups using other
-  //   encodings, we pick a Latin-1 locale if possible to support arbitrary byte
-  //   sequences, not just valid UTF-8.
-#ifdef __linux__
-  const char *want_locale = nullptr;
-  for (auto candidate_locale : {"en_US.ISO-8859-1", "C.UTF-8", "en_US.UTF-8"}) {
-    locale_t locale = newlocale(LC_CTYPE_MASK, candidate_locale, nullptr);
-    if (locale != nullptr) {
-      freelocale(locale);
-      want_locale = candidate_locale;
-      break;
-    }
-  }
-
-  if (want_locale != nullptr) {
-    result["LC_ALL"] = EnvVarValue(EnvVarAction::SET, want_locale);
-  }
-#endif
-
-  return result;
 }
 
 static string CheckAndGetBinaryPath(const string &cwd, const string &argv0) {
@@ -1444,7 +859,7 @@ static int GetExitCodeForAbruptExit(const blaze_util::Path &output_base) {
       return blaze_exit_code::INTERNAL_ERROR;
     }
     int custom_exit_code;
-    if (!blaze_util::safe_strto32(content, &custom_exit_code)) {
+    if (!absl::SimpleAtoi(content, &custom_exit_code)) {
       BAZEL_LOG(INFO) << "Content of custom exit-code file not an int: "
                       << content << "Exiting with an INTERNAL_ERROR.";
       return blaze_exit_code::INTERNAL_ERROR;
@@ -1538,72 +953,62 @@ static void RunLauncher(const string& self_path,
                         LoggingInfo* logging_info,
                         StartupInterceptor* interceptor,
                         CommandExtensionAdder* command_extension_adder) {
-  blaze_server = new BlazeServer(startup_options, command_extension_adder);
-
-  const std::optional<DurationMillis> command_wait_duration =
-      blaze_server->AcquireLocks();
-  const uint64_t wait_ms =
-      command_wait_duration.has_value() ? command_wait_duration->millis : 0;
-  BAZEL_LOG(INFO) << "Acquired the client lock, waited " << wait_ms
-                  << " milliseconds";
+  auto [client_locks, command_wait_duration] =
+      AcquireClientLocks(startup_options);
+  BAZEL_LOG(INFO) << "Acquired the client lock, waited "
+                  << command_wait_duration.millis << " milliseconds";
 
   WarnFilesystemType(startup_options.output_base);
 
   const std::optional<DurationMillis> extract_data_duration = ExtractData(
       self_path, archive_contents, install_md5, startup_options, logging_info);
 
+  if (IsServerMode(option_processor.GetCommand())) {
+    RunServerMode(install_md5, workspace_layout, workspace, startup_options);
+    return;
+  }
+
+  const blaze_util::Path server_dir =
+      blaze_util::Path(startup_options.output_base).GetRelative("server");
+
+  blaze_server = new BlazeServer(startup_options, command_extension_adder,
+                                 std::move(client_locks));
+
   blaze_server->Connect();
 
-  if (!startup_options.batch && "shutdown" == option_processor.GetCommand() &&
-      !blaze_server->Connected()) {
+  const bool is_shutdown = ("shutdown" == option_processor.GetCommand());
+  if (!startup_options.batch && is_shutdown && !blaze_server->Connected()) {
     // TODO(b/134525510): Connected() can return false when the server process
     // is alive but unresponsive, so bailing early here might not always be the
     // right thing to do.
     return;
   }
 
-  EnsureCorrectRunningVersion(startup_options, logging_info, blaze_server);
+  if (EnsureCorrectRunningVersion(startup_options, logging_info, blaze_server,
+                                  is_shutdown) &&
+      is_shutdown) {
+    return;
+  }
 
   const blaze_util::Path jvm_path = startup_options.GetJvm();
-  const string server_jar_path = GetServerJarPath(archive_contents);
+  const string server_jar_path = startup_options.GetServerJarFilename();
 
   const blaze_util::Path server_exe =
       startup_options.GetExe(jvm_path, server_jar_path);
 
   vector<string> server_exe_args =
-      GetServerExeArgs(jvm_path, server_jar_path, archive_contents, install_md5,
-                       workspace_layout, workspace, startup_options);
-#if defined(__OpenBSD__)
-  // When spawning the server's JVM process, we normally set argv[0] to
-  // "bazel(workspace)". On OpenBSD, doing so causes the JVM process to fail
-  // during startup; ld.so fails to find a shared library that exists in
-  // /usr/local/jdk-1.8.0/jre/lib/amd64. Setting LD_LIBRARY_PATH does not help,
-  // but setting argv[0] to the JVM binary's path
-  // (/usr/local/jdk-1.8.0/bin/java) allows the JVM process to run. The JVM
-  // process apparently tries to compute a path to where the shared libraries
-  // should be, via a relative path from the JVM executable's path -- but
-  // OpenBSD does not provide a way for a process to determine a path to its
-  // own executable, and so the JVM falls back to searching the PATH for
-  // argv[0], which of course fails when argv[0] looks like "bazel(workspace)".
-  //
-  // TODO(aldersondrive): This hack is unnecessary on FreeBSD, but the relevant
-  // OpenJDK code doesn't seem to include anything FreeBSD-specific.
-  // Investigate why and possibly remove this.
-  server_exe_args[0] = server_exe.AsNativePath();
-#endif
+      GetServerExeArgs(jvm_path, server_jar_path, install_md5, workspace_layout,
+                       workspace, startup_options);
 
   if (KillRunningServerIfDifferentStartupOptions(
-          startup_options, server_exe_args, logging_info, blaze_server) &&
-      "shutdown" == option_processor.GetCommand()) {
+          startup_options, server_exe_args,
+          is_shutdown ? KillReason::kShutdown : KillReason::kRestart,
+          logging_info, blaze_server) &&
+      is_shutdown) {
     return;
   }
 
-  const blaze_util::Path server_dir =
-      blaze_util::Path(startup_options.output_base).GetRelative("server");
-  if (IsServerMode(option_processor.GetCommand())) {
-    RunServerMode(server_exe, server_exe_args, server_dir, workspace_layout,
-                  workspace, option_processor, startup_options, blaze_server);
-  } else if (startup_options.batch) {
+  if (startup_options.batch) {
     RunBatchMode(server_exe, server_exe_args, workspace_layout, workspace,
                  option_processor, startup_options, logging_info,
                  extract_data_duration, command_wait_duration, blaze_server);
@@ -1658,60 +1063,9 @@ int Main(int argc, const char *const *argv, WorkspaceLayout *workspace_layout,
     return blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR;
   }
 
-  // Best-effort operation to raise the resource limits from soft to hard.  We
-  // do this early during the main program instead of just before execing the
-  // Blaze server binary, because it's easier (for testing purposes) and because
-  // the Blaze client also benefits from this (e.g. during installation).
-  UnlimitResources();
-
-#if defined(_WIN32) || defined(__CYGWIN__)
-  // Must be done before command line parsing.
-  // ParseOptionsOrDie already populate --client_env, so detect bash before it
-  // happens.
-  (void)DetectBashAndExportBazelSh();
-#endif  // if defined(_WIN32) || defined(__CYGWIN__)
-
-  if (blaze::IsRunningWithinTest()) {
-    BAZEL_LOG(USER) << "$TEST_TMPDIR defined, some defaults will be overridden";
-  }
-  int max_import_depth = blaze::SelectMaxImportDepth();
   const string workspace = workspace_layout->GetWorkspace(cwd);
-  ParseOptionsOrDie(cwd, workspace, *option_processor, argc, argv,
-                    max_import_depth);
-  StartupOptions *startup_options = option_processor->GetParsedStartupOptions();
-  startup_options->MaybeLogStartupOptionWarnings();
-
-  if (startup_options->client_debug) {
-    SetDebugLog(blaze_util::LOGGINGDETAIL_DEBUG);
-  } else if (startup_options->quiet) {
-    SetDebugLog(blaze_util::LOGGINGDETAIL_QUIET);
-  } else {
-    SetDebugLog(blaze_util::LOGGINGDETAIL_USER);
-  }
-
-  // If client_debug was false, this is ignored, so it's accurate.
-  BAZEL_LOG(INFO) << "Debug logging requested, sending all client log "
-                     "statements to stderr";
-
-  BAZEL_LOG(INFO) << "Running (pid=" << GetProcessIdAsString() << ")";
-
-  if (startup_options->unlimit_coredumps) {
-    UnlimitCoredumps();
-  }
-
-  if (!workspace_layout->InWorkspace(workspace)) {
-    const string command = option_processor->GetCommand();
-    if (!CanRunOutsideWorkspace(command)) {
-      BAZEL_LOG(ERROR) << startup_options->product_name
-                       << (command.empty() ? "" : " '" + command + "'")
-                       << " must be invoked from within a workspace (below a"
-                       << " directory having a MODULE.bazel file).\n"
-                       << "See documentation at"
-                       << " https://bazel.build/concepts/build-ref#workspace";
-      return blaze_exit_code::BAD_ARGV;
-    }
-    startup_options->batch = true;
-  }
+  StartupOptions* startup_options = SetupAndParseOptions(
+      argc, argv, cwd, workspace, workspace_layout, option_processor);
 
   vector<string> archive_contents;
   string install_md5;
@@ -1719,6 +1073,12 @@ int Main(int argc, const char *const *argv, WorkspaceLayout *workspace_layout,
 
   startup_options->UpdateConfiguration(
       install_md5, workspace, IsServerMode(option_processor->GetCommand()));
+
+  if (startup_options->delete_output_base_on_shutdown &&
+      "shutdown" == option_processor->GetCommand() &&
+      !blaze_util::PathExists(startup_options->output_base)) {
+    return blaze_exit_code::SUCCESS;
+  }
 
   PrepareDirectories(startup_options);
 
@@ -1728,17 +1088,17 @@ int Main(int argc, const char *const *argv, WorkspaceLayout *workspace_layout,
   return 0;
 }
 
-BlazeServer::BlazeServer(const StartupOptions &startup_options,
-                         CommandExtensionAdder *command_extension_adder)
-    : process_info_(startup_options.output_base,
+BlazeServer::BlazeServer(const StartupOptions& startup_options,
+                         CommandExtensionAdder* command_extension_adder,
+                         ClientLocks locks)
+    : locks_(std::move(locks)),
+      process_info_(startup_options.output_base,
                     startup_options.server_jvm_out),
       connect_timeout_secs_(startup_options.connect_timeout_secs),
-      batch_(startup_options.batch),
-      block_for_lock_(startup_options.block_for_lock),
+      block_for_lock_timeout_(startup_options.block_for_lock_timeout),
       quiet_(startup_options.quiet),
       preemptible_(startup_options.preemptible),
       lock_install_base_(startup_options.lock_install_base),
-      install_base_(startup_options.install_base),
       output_base_(startup_options.output_base),
       command_extension_adder_(command_extension_adder) {
   pipe_.reset(blaze_util::CreatePipe());
@@ -1820,6 +1180,9 @@ bool BlazeServer::Connect() {
   // locally over gRPC; so we want to ignore any configured proxies when setting
   // up a gRPC channel to the server.
   channel_args.SetInt(GRPC_ARG_ENABLE_HTTP_PROXY, 0);
+  // Use a fixed 1MiB flow control window. Good enough for a loopback interface.
+  channel_args.SetInt(GRPC_ARG_HTTP2_BDP_PROBE, 0);
+  channel_args.SetInt(GRPC_ARG_HTTP2_STREAM_LOOKAHEAD_BYTES, 1024 * 1024);
   std::shared_ptr<grpc::Channel> channel(grpc::CreateCustomChannel(
       port, grpc::InsecureChannelCredentials(), channel_args));
   std::unique_ptr<CommandServer::Stub> client(CommandServer::NewStub(channel));
@@ -1966,23 +1329,35 @@ void BlazeServer::SendTerminalSizeMessage(int columns) {
 }
 
 // This will wait indefinitely until the server shuts down
-void BlazeServer::KillRunningServer() {
+void BlazeServer::KillRunningServer(KillReason reason) {
   assert(Connected());
 
   std::unique_ptr<grpc::ClientContext> context(new grpc::ClientContext);
   command_server::RunRequest request;
   command_server::RunResponse response;
   request.set_cookie(request_cookie_);
-  request.set_block_for_lock(block_for_lock_);
+  request.set_block_for_lock(block_for_lock_timeout_ > absl::ZeroDuration());
+  if (block_for_lock_timeout_ != absl::InfiniteDuration()) {
+    request.set_block_for_lock_timeout_ms(
+        absl::ToInt64Milliseconds(block_for_lock_timeout_));
+  }
   request.set_client_description("pid=" + blaze::GetProcessIdAsString() +
                                  " (for shutdown)");
   request.add_arg("shutdown");
+  request.set_preserve_output_base(reason == KillReason::kRestart);
   if (command_extension_adder_ != nullptr) {
     command_extension_adder_->MaybeAddCommandExtensions(request);
   }
   BAZEL_LOG(INFO) << "Shutting running server with RPC request";
   std::unique_ptr<grpc::ClientReader<command_server::RunResponse>> reader(
       client_->Run(context.get(), request));
+  if (reason == KillReason::kShutdown) {
+    // Release locks before the server shuts down so that open lock handles do
+    // not prevent the server from renaming or deleting the output base on
+    // Windows. The caller is executing 'shutdown' and will exit once the server
+    // terminates without starting a replacement server.
+    ReleaseLocks();
+  }
 
   // TODO(b/111179585): Swallowing these responses loses potential messages from
   // the server, which may be useful in understanding why a shutdown failed.
@@ -2003,10 +1378,17 @@ void BlazeServer::KillRunningServer() {
     // another command holds the client lock.
     if (response.finished()) {
       if (response.exit_code() == blaze_exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK) {
-        assert(!block_for_lock_);
-        BAZEL_DIE(blaze_exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK)
-            << "Exiting because the lock is held and --noblock_for_lock was "
-               "given.";
+        assert(block_for_lock_timeout_ != absl::InfiniteDuration());
+        if (block_for_lock_timeout_ <= absl::ZeroDuration()) {
+          BAZEL_DIE(blaze_exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK)
+              << "Exiting because the lock is held and --noblock_for_lock was "
+                 "given.";
+        } else {
+          BAZEL_DIE(blaze_exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK)
+              << "Exiting because the lock is held and --block_for_lock="
+              << absl::ToInt64Milliseconds(block_for_lock_timeout_)
+              << "ms timeout expired.";
+        }
       }
     }
 
@@ -2025,7 +1407,8 @@ void BlazeServer::KillRunningServer() {
   // If it does not terminate itself gracefully within 1m, terminate it.
   if (process_info_.server_pid_ > 0 &&
       !AwaitServerProcessTermination(process_info_.server_pid_, output_base_,
-                                     kPostShutdownGracePeriodSeconds)) {
+                                     kPostShutdownGracePeriodSeconds,
+                                     TerminationReason::kShutdownRequest)) {
     if (!status.ok()) {
       BAZEL_LOG(WARNING)
           << "Shutdown request failed, server still alive: (error code: "
@@ -2059,7 +1442,11 @@ unsigned int BlazeServer::Communicate(
 
   command_server::RunRequest request;
   request.set_cookie(request_cookie_);
-  request.set_block_for_lock(block_for_lock_);
+  request.set_block_for_lock(block_for_lock_timeout_ > absl::ZeroDuration());
+  if (block_for_lock_timeout_ != absl::InfiniteDuration()) {
+    request.set_block_for_lock_timeout_ms(
+        absl::ToInt64Milliseconds(block_for_lock_timeout_));
+  }
   request.set_quiet(quiet_);
   request.set_preemptible(preemptible_);
   request.set_client_description("pid=" + blaze::GetProcessIdAsString());
@@ -2076,7 +1463,6 @@ unsigned int BlazeServer::Communicate(
   for (const auto &startup_option : original_startup_options) {
     command_server::StartupOption *proto_option_field =
         request.add_startup_options();
-    request.add_startup_options();
     proto_option_field->set_source(startup_option.source);
     proto_option_field->set_option(startup_option.value);
   }
@@ -2166,7 +1552,8 @@ unsigned int BlazeServer::Communicate(
     // See http://b/143860035.
     client_.reset();
     if (!AwaitServerProcessTermination(process_info_.server_pid_, output_base_,
-                                       kPostShutdownGracePeriodSeconds)) {
+                                       kPostShutdownGracePeriodSeconds,
+                                       TerminationReason::kShutdownRequest)) {
       KillServerProcess(process_info_.server_pid_, output_base_);
     }
   }

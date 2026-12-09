@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.bazel.repository.starlark;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -31,6 +32,7 @@ import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import java.io.IOException;
@@ -53,6 +55,7 @@ import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.StarlarkValue;
 import net.starlark.java.eval.SymbolGenerator;
+import net.starlark.java.syntax.Location;
 import org.apache.commons.lang3.text.WordUtils;
 import org.junit.Rule;
 import org.junit.Test;
@@ -214,7 +217,6 @@ public class StarlarkBaseExternalContextTest {
               /* output= */ any(),
               /* clientEnv= */ any(),
               /* context= */ any(),
-              /* downloadPhaser= */ any(),
               /* mayHardlink= */ anyBoolean()))
           .thenReturn(testFuture);
 
@@ -258,7 +260,6 @@ public class StarlarkBaseExternalContextTest {
               /* output= */ any(),
               /* clientEnv= */ any(),
               /* context= */ any(),
-              /* downloadPhaser= */ any(),
               /* mayHardlink= */ anyBoolean()))
           .thenReturn(failingFuture);
       Object failingDownload =
@@ -314,7 +315,6 @@ public class StarlarkBaseExternalContextTest {
             /* output= */ any(),
             /* clientEnv= */ any(),
             /* context= */ any(),
-            /* downloadPhaser= */ any(),
             /* mayHardlink= */ anyBoolean()))
         .thenReturn(new CompletableFuture<>());
 
@@ -380,7 +380,6 @@ public class StarlarkBaseExternalContextTest {
             /* output= */ any(),
             /* clientEnv= */ any(),
             /* context= */ any(),
-            /* downloadPhaser= */ any(),
             /* mayHardlink= */ anyBoolean()))
         .thenReturn(new CompletableFuture<>());
     try (StarlarkBaseExternalContext sbec = setupStarlarkContext(testPath)) {
@@ -438,7 +437,6 @@ public class StarlarkBaseExternalContextTest {
             /* output= */ any(),
             /* clientEnv= */ any(),
             /* context= */ any(),
-            /* downloadPhaser= */ any(),
             /* mayHardlink= */ anyBoolean()))
         .thenReturn(new CompletableFuture<>());
     try (StarlarkBaseExternalContext sbec = setupStarlarkContext(testPath)) {
@@ -463,6 +461,66 @@ public class StarlarkBaseExternalContextTest {
       assertThat(struct.getValue("success", Boolean.class)).isEqualTo(false);
       assertThat(struct.getValue("error", String.class))
           .isEqualTo("java.io.IOException: test exception");
+    }
+  }
+
+  @Test
+  public void download_localhostHttpWithoutChecksum_isAllowed() throws Exception {
+    FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    Path testPath = fs.getPath("/test");
+    testPath.createDirectory();
+    testPath.getRelative("output").createDirectory();
+
+    Path testFile = fs.getPath("/test/output/file.txt");
+    OutputStream o = testFile.getOutputStream();
+    o.write(getEmptyTarGzBytes());
+    o.close();
+
+    when(environment.getListener()).thenReturn(extendedEventHandler);
+    when(downloadManager.startDownload(
+            /* executorService= */ any(),
+            /* originalUrls= */ any(),
+            /* headers= */ any(),
+            /* authHeaders= */ any(),
+            /* checksum= */ any(),
+            /* canonicalId= */ any(),
+            /* type= */ any(),
+            /* output= */ any(),
+            /* clientEnv= */ any(),
+            /* context= */ any(),
+            /* mayHardlink= */ anyBoolean()))
+        .thenReturn(new CompletableFuture<>());
+
+    // All loopback variants should be allowed without checksum.
+    String[] localhostUrls = {
+      "http://localhost:8080/registry/scope/name/1.0.0",
+      "http://127.0.0.1:9090/packages/test/1.0.0",
+      "http://[::1]:8080/registry/scope/name/1.0.0",
+    };
+
+    try (StarlarkBaseExternalContext sbec = setupStarlarkContext(testPath)) {
+      for (String localhostUrl : localhostUrls) {
+        Object result =
+            sbec.download(
+                /* url= */ localhostUrl,
+                /* output= */ "/test/output",
+                /* sha256= */ "",
+                /* executable= */ false,
+                /* allowFail= */ true,
+                /* canonicalId= */ "",
+                /* authUnchecked= */ Dict.<String, Dict<String, Object>>builder().buildImmutable(),
+                /* headersUnchecked= */ Dict.<String, Dict<String, Object>>builder()
+                    .buildImmutable(),
+                /* integrity= */ "",
+                /* block= */ false,
+                /* thread= */ starlarkThread);
+        // If the localhost URL was incorrectly filtered, download() would return a
+        // StructImpl with success=false. A non-struct result (PendingDownload) means
+        // the URL passed filtering and reached the download manager.
+        assertWithMessage("Expected localhost URL to pass filtering: " + localhostUrl)
+            .that(result)
+            .isNotInstanceOf(StructImpl.class);
+      }
     }
   }
 
@@ -497,5 +555,34 @@ public class StarlarkBaseExternalContextTest {
               """,
               expected, observed, copyPasteCode));
     }
+  }
+
+  @Test
+  public void shortenLocation_relativizesAgainstWorkspaceOrOutputBase() {
+    var workspace = PathFragment.create("/workspace");
+    var outputBase = PathFragment.create("/output_base");
+
+    assertThat(
+            StarlarkBaseExternalContext.shortenLocation(
+                Location.fromFileLineColumn("/workspace/pkg/defs.bzl", 2, 41),
+                workspace,
+                outputBase))
+        .isEqualTo("pkg/defs.bzl:2:41");
+    assertThat(
+            StarlarkBaseExternalContext.shortenLocation(
+                Location.fromFileLineColumn("/output_base/external/+ext+foo/repo.bzl", 12, 34),
+                workspace,
+                outputBase))
+        .isEqualTo("external/+ext+foo/repo.bzl:12:34");
+    assertThat(
+            StarlarkBaseExternalContext.shortenLocation(
+                Location.fromFileLineColumn("/elsewhere/defs.bzl", 1, 2), workspace, outputBase))
+        .isEqualTo("/elsewhere/defs.bzl:1:2");
+    assertThat(
+            StarlarkBaseExternalContext.shortenLocation(
+                Location.fromFileLineColumn("/workspace/defs.bzl", 1, 2),
+                /* workspace= */ null,
+                outputBase))
+        .isEqualTo("/workspace/defs.bzl:1:2");
   }
 }

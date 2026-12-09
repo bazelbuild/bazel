@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.skyframe;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Interner;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
 import com.google.common.flogger.GoogleLogger;
@@ -22,6 +23,7 @@ import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider.Bundle
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.concurrent.BlazeInterners;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadCompatible;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.events.Event;
@@ -31,6 +33,7 @@ import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue;
 import com.google.devtools.build.lib.util.TestType;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
@@ -54,6 +57,8 @@ public class ExternalFilesHelper {
   private final Supplier<Path> repoContentsCachePathSupplier;
   private final AtomicInteger numExternalFilesLogged = new AtomicInteger(0);
   private static final int MAX_EXTERNAL_FILES_TO_TRACK = 2500;
+  private static final Interner<Root> repoContentsCacheEntryRoots =
+      BlazeInterners.newWeakInterner();
 
   // These variables are set to true from multiple threads, but only read in the main thread.
   // So volatility or an AtomicBoolean is not needed.
@@ -128,6 +133,29 @@ public class ExternalFilesHelper {
   }
 
   /**
+   * Returns the root of the repo contents cache entry that contains {@code path}, or {@code null}
+   * if there is no such entry.
+   */
+  @Nullable
+  Root getRepoContentsCacheEntryRoot(Path path) {
+    Path repoContentsCachePath = repoContentsCachePathSupplier.get();
+    if (repoContentsCachePath == null || !path.startsWith(repoContentsCachePath)) {
+      return null;
+    }
+    // Entries are the <predeclared inputs hash>/<uuid> directories of the cache.
+    int entrySegmentCount = repoContentsCachePath.asFragment().segmentCount() + 2;
+    int segmentCount = path.asFragment().segmentCount();
+    if (segmentCount < entrySegmentCount) {
+      return null;
+    }
+    Path entry =
+        segmentCount == entrySegmentCount
+            ? path
+            : path.getFileSystem().getPath(path.asFragment().subFragment(0, entrySegmentCount));
+    return repoContentsCacheEntryRoots.intern(Root.fromPath(entry));
+  }
+
+  /**
    * The action to take when an external path is encountered. See {@link FileType} for the
    * definition of "external".
    */
@@ -170,7 +198,7 @@ public class ExternalFilesHelper {
      * and also note that output files do not normally have corresponding {@link
      * com.google.devtools.build.lib.actions.FileValue} instances (and thus also {@link
      * com.google.devtools.build.lib.actions.FileStateValue} instances) in the Skyframe graph
-     * ({@link ArtifactFunction} only uses {@link com.google.devtools.build.lib.actions.FileValue}s
+     * ({@code ArtifactFunction} only uses {@link com.google.devtools.build.lib.actions.FileValue}s
      * for source files). But {@link com.google.devtools.build.lib.actions.FileStateValue}s for
      * output files can still make their way into the Skyframe graph if e.g. a source file is a
      * symlink to an output file.
@@ -195,7 +223,7 @@ public class ExternalFilesHelper {
      * immutably present from the perspective of Skyframe and don't require invalidation.
      *
      * <p>Note: If these directories ever need to be checked for dirtiness during diffing, they have
-     * to be made non-cacheable according to {@link
+     * to be made non-cacheable according to {@code
      * DirtinessCheckerUtils.ExternalDirtinessChecker#isCacheableType} so that they are not locked
      * in as non-existent if they have been removed. This would result in FileValues for files below
      * them (the actual repo contents, of type EXTERNAL_OTHER) being locked in as non-existent too,
@@ -308,9 +336,12 @@ public class ExternalFilesHelper {
       Path externalRepoDir = outputBase.getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
       if (rootedPath.asPath().startsWith(externalRepoDir)) {
         return FileType.EXTERNAL_REPO;
-      } else {
-        return FileType.OUTPUT;
       }
+      if (rootedPath.asPath().equals(outputBase.getRelative(LabelConstants.MODULE_LOCKFILE_NAME))) {
+        // The hidden lockfile must reflect writes even when output-file checking is disabled.
+        return FileType.EXTERNAL_OTHER;
+      }
+      return FileType.OUTPUT;
     }
     return FileType.EXTERNAL_OTHER;
   }

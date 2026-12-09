@@ -20,6 +20,7 @@ import com.google.devtools.build.docgen.annot.GlobalMethodDocs;
 import com.google.devtools.build.docgen.annot.GlobalMethodDocs.Environment;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
+import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.starlark.java.annot.Param;
@@ -112,12 +113,14 @@ the other's order.
 semantics.
 """)
 @Immutable
+@AutoCodec
 public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttributes {
   // The value of elemClass is set to getTypeClass(actualElemClass)
   // null is used for empty Depset-s
   @Nullable private final Class<?> elemClass;
   private final NestedSet<?> set;
 
+  @AutoCodec.Instantiator
   Depset(@Nullable Class<?> elemClass, NestedSet<?> set) {
     this.elemClass = elemClass;
     this.set = set;
@@ -179,13 +182,12 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
     if (set.isEmpty()) {
       return set.getOrder().emptyDepset();
     }
-    return new Depset(
-        ElementType.getTypeClass(elemClass), NestedSetInterner.internDepset(set, elemClass));
+    return new Depset(ElementType.getTypeClass(elemClass), set);
   }
 
   /**
    * Returns a {@link Depset} that wraps the specified {@link NestedSet}, skipping type
-   * normalization and interning.
+   * normalization.
    *
    * <p>Safe to use only for arguments that previously came from a {@link Depset} (they were
    * unwrapped and are now being rewrapped).
@@ -237,12 +239,11 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
    * @throws TypeException if the type does not accurately describe all elements
    */
   public <T> NestedSet<T> getSet(Class<T> type) throws TypeException {
-    ElementType elemType = getElementType();
-    if (!set.isEmpty() && !elemType.canBeCastTo(type)) {
+    if (!set.isEmpty() && !ElementType.canBeCastTo(elemClass, type)) {
       throw new TypeException(
           String.format(
               "got a depset of '%s', expected a depset of '%s'",
-              elemType, Starlark.classType(type)));
+              getElementType(), Starlark.classType(type)));
     }
     @SuppressWarnings("unchecked")
     NestedSet<T> res = (NestedSet<T>) set;
@@ -439,7 +440,7 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
       }
     }
 
-    return new Depset(type, NestedSetInterner.internDepset(set, type));
+    return new Depset(type, set);
   }
 
   /** An exception thrown when validation fails on the type of elements of a nested set. */
@@ -540,10 +541,11 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
     // getTypeClass calls here and in ElementType.of, and remove the special
     // case for Object.class since isAssignableFrom will allow any supertype
     // of the element type, whether or not it is a Starlark value class.
-    private boolean canBeCastTo(Class<?> cls) {
-      return this.cls == null
+    private static boolean canBeCastTo(@Nullable Class<?> elemClass, Class<?> cls) {
+      return elemClass == null
+          || elemClass == cls
           || cls == Object.class // historical exception
-          || getTypeClass(cls).isAssignableFrom(this.cls);
+          || getTypeClass(cls).isAssignableFrom(elemClass);
     }
 
     @Override
@@ -585,8 +587,9 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
     return result;
   }
 
-  // Delegate equality to the underlying NestedSet. Otherwise, it's possible to create multiple
-  // Depset instances wrapping the same NestedSet that aren't equal to each other.
+  // Delegate equality to the underlying NestedSet. There are several places in Java code where we
+  // store NestedSets without the Depset wrapper to save memory. This strategy ensures that when we
+  // re-wrap these NestedSets as Depsets on demand, their Starlark equality behavior is as expected.
 
   @Override
   public int hashCode() {
@@ -595,7 +598,7 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
 
   @Override
   public boolean equals(Object other) {
-    return other instanceof Depset && set.equals(((Depset) other).set);
+    return this == other || (other instanceof Depset d && set.equals(d.set));
   }
 
   /** The user-facing API to the {@code depset} callable. */
@@ -662,7 +665,8 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
               doc = "A list of depsets whose elements will become indirect elements of the depset.",
               defaultValue = "None"),
         },
-        useStarlarkThread = true)
+        useStarlarkThread = true,
+        isTypeConstructor = true)
     public Depset depset(
         Object direct, String orderString, Object transitive, StarlarkThread thread)
         throws EvalException {

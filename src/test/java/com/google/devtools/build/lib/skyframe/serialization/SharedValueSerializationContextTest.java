@@ -45,6 +45,7 @@ public final class SharedValueSerializationContextTest {
   private final ForkJoinPool executor = new ForkJoinPool(CONCURRENCY);
   private final Random rng = new Random(0);
 
+
   private static final class PutRecordingStore implements FingerprintValueStore {
     private final ArrayList<SettableWriteStatus> putResponses = new ArrayList<>();
 
@@ -175,7 +176,9 @@ public final class SharedValueSerializationContextTest {
 
     ListenableFuture<SerializationResult<ByteString>> second =
         serializeWithExecutor(
-            codecs, fingerprintValueService, new NotNestedSet(new Object[] {sharedArray, myArray}));
+            codecs,
+            fingerprintValueService,
+            new NotNestedSet(new Object[] {sharedArray, myArray}));
 
     // Completing the line below means that the serialization of `myArray` can start even though
     // serialization of `sharedArray` is blocked.
@@ -312,7 +315,7 @@ public final class SharedValueSerializationContextTest {
     var codecs =
         new ObjectCodecs(
             ObjectCodecRegistry.newBuilder().add(new FaultySharedValueExampleCodec()).build());
-    var subject1 = new SharedValueExample(10);
+    var subject1 = new SharedValueExample(new Object());
     var thrown1 =
         assertThrows(
             SerializationException.class,
@@ -340,11 +343,12 @@ public final class SharedValueSerializationContextTest {
     ImmutableList<ByteString> storeValues =
         ImmutableList.copyOf(store.fingerprintToContents.values());
     assertThat(storeValues).hasSize(1);
-    assertThat(storeValues.get(0).toByteArray()).hasLength(compress ? 24 : 1007);
+    // One-shot zstd frames record the content size, so the compressed value is 25 bytes.
+    assertThat(storeValues.get(0).toByteArray()).hasLength(compress ? 25 : 1007);
   }
 
   /** Test data for {@link #errorInSharedPut}. */
-  private record SharedValueExample(Integer sharedData) {}
+  private record SharedValueExample(Object sharedData) {}
 
   private static class FaultySharedValueExampleCodec
       extends DeferredObjectCodec<SharedValueExample> {
@@ -362,8 +366,7 @@ public final class SharedValueSerializationContextTest {
     public void serialize(
         SerializationContext context, SharedValueExample obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.sharedData(), /* distinguisher= */ null, FaultySerializationCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.sharedData(), FaultySerializationCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -373,12 +376,12 @@ public final class SharedValueSerializationContextTest {
     }
   }
 
-  private static class FaultySerializationCodec extends DeferredObjectCodec<Integer> {
+  private static class FaultySerializationCodec extends DeferredObjectCodec<Object> {
     private static final FaultySerializationCodec INSTANCE = new FaultySerializationCodec();
 
     @Override
-    public Class<Integer> getEncodedClass() {
-      return Integer.class;
+    public Class<Object> getEncodedClass() {
+      return Object.class;
     }
 
     @Override
@@ -387,20 +390,22 @@ public final class SharedValueSerializationContextTest {
     }
 
     @Override
-    public void serialize(SerializationContext context, Integer obj, CodedOutputStream codedOut)
+    public void serialize(SerializationContext context, Object obj, CodedOutputStream codedOut)
         throws SerializationException {
       throw new SerializationException("injected error");
     }
 
     @Override
-    public DeferredValue<Integer> deserializeDeferred(
+    public DeferredValue<Object> deserializeDeferred(
         AsyncDeserializationContext context, CodedInputStream codedIn) {
       throw new AssertionError("not reachable");
     }
   }
 
   private ListenableFuture<SerializationResult<ByteString>> serializeWithExecutor(
-      ObjectCodecs codecs, FingerprintValueService fingerprintValueService, Object subject) {
+      ObjectCodecs codecs,
+      FingerprintValueService fingerprintValueService,
+      Object subject) {
     var task =
         ListenableFutureTask.create(
             () -> codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject));

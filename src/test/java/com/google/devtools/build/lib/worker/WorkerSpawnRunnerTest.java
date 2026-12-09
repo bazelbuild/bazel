@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -35,6 +36,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
+import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
@@ -46,6 +48,7 @@ import com.google.devtools.build.lib.actions.ResourceSet;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnInputs;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
+import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
 import com.google.devtools.build.lib.clock.JavaClock;
@@ -56,8 +59,10 @@ import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.exec.SpawnExecutingEvent;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
+import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
+import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -66,8 +71,10 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
+import com.google.devtools.common.options.Converters.RegexPatternConverter;
 import com.google.devtools.common.options.Options;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import org.junit.Before;
@@ -142,6 +149,27 @@ public class WorkerSpawnRunnerTest {
   }
 
   @Test
+  public void testExec_deniesActionsNotAllowedLocally() throws Exception {
+    LocalExecutionOptions localExecutionOptions = Options.getDefaults(LocalExecutionOptions.class);
+    localExecutionOptions.setAllowedLocalAction(new RegexPatternConverter().convert("none"));
+    WorkerSpawnRunner runner =
+        createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class), localExecutionOptions);
+    ActionExecutionMetadata owner = mock(ActionExecutionMetadata.class);
+    when(owner.getMnemonic()).thenReturn("Javac");
+    when(spawn.getResourceOwner()).thenReturn(owner);
+    FileOutErr fileOutErr = new FileOutErr(fs.getPath("/stdout"), fs.getPath("/stderr"));
+    when(context.getFileOutErr()).thenReturn(fileOutErr);
+
+    SpawnResult result = runner.exec(spawn, context);
+
+    assertThat(result.status()).isEqualTo(SpawnResult.Status.EXECUTION_DENIED);
+    assertThat(fileOutErr.errAsLatin1())
+        .isEqualTo("Action type Javac is not allowed to run locally due to regex filter: none\n");
+    verify(context, never()).prefetchInputsAndWait();
+    verify(resourceManager, never()).acquireResources(any(), any(), any());
+  }
+
+  @Test
   public void testExecInWorker_virtualInputs_doesntQueryInputFileCache() throws Exception {
     Path execRoot = fs.getPath("/execRoot");
     Path workDir = execRoot.getRelative("workdir");
@@ -156,6 +184,7 @@ public class WorkerSpawnRunnerTest {
             resourceManager,
             /* runfilesTreeUpdater= */ null,
             Options.getDefaults(WorkerOptions.class),
+            Options.getDefaults(LocalExecutionOptions.class),
             metricsCollector,
             new JavaClock());
     WorkerKey key = createWorkerKey(fs, "mnem", false);
@@ -276,6 +305,90 @@ public class WorkerSpawnRunnerTest {
     Thread.sleep(50);
     verify(resourceHandle).close();
     verify(resourceHandle, times(0)).invalidateAndClose(any());
+  }
+
+  @Test
+  public void testCreateCancelRequest_default() throws Exception {
+    WorkerOptions workerOptions = Options.getDefaults(WorkerOptions.class);
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(workerOptions);
+    WorkRequest request = runner.createCancelRequest(1);
+    assertThat(request).isEqualTo(WorkRequest.newBuilder().setRequestId(1).setCancel(true).build());
+  }
+
+  @Test
+  public void testCreateCancelRequest_verbose() throws Exception {
+    WorkerOptions workerOptions = Options.getDefaults(WorkerOptions.class);
+    workerOptions.setWorkerVerbose(true);
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(workerOptions);
+    WorkRequest request = runner.createCancelRequest(1);
+    assertThat(request)
+        .isEqualTo(
+            WorkRequest.newBuilder()
+                .setRequestId(1)
+                .setCancel(true)
+                .setVerbosity(WorkerSpawnRunner.VERBOSE_LEVEL)
+                .build());
+  }
+
+  @Test
+  public void testExecInWorker_sendsCancelMessageOnInterrupt_verbose() throws Exception {
+    WorkerOptions workerOptions = Options.getDefaults(WorkerOptions.class);
+    workerOptions.setWorkerCancellation(true);
+    workerOptions.setWorkerVerbose(true);
+    workerOptions.setWorkerSandboxing(ImmutableList.of(Maps.immutableEntry("", true)));
+    when(spawn.getExecutionInfo())
+        .thenReturn(ImmutableMap.of(ExecutionRequirements.SUPPORTS_WORKER_CANCELLATION, "1"));
+    when(worker.isSandboxed()).thenReturn(true);
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(workerOptions);
+    WorkerKey key = createWorkerKey(fs, "mnem", false);
+    Path logFile = fs.getPath("/worker.log");
+    Semaphore secondResponseRequested = new Semaphore(0);
+    // Fake that the getting the regular response gets interrupted and we then answer the cancel.
+    when(worker.getResponse(anyInt()))
+        .thenThrow(new InterruptedException())
+        .thenAnswer(
+            invocation -> {
+              secondResponseRequested.release();
+              return WorkResponse.newBuilder()
+                  .setRequestId(invocation.getArgument(0))
+                  .setWasCancelled(true)
+                  .build();
+            });
+    assertThrows(
+        InterruptedException.class,
+        () ->
+            runner.execInWorker(
+                spawn,
+                key,
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableList.of(),
+                inputFileCache,
+                spawnMetrics));
+    secondResponseRequested.acquire();
+    assertThat(logFile.exists()).isFalse();
+    verify(context).report(SpawnExecutingEvent.create("worker"));
+    ArgumentCaptor<WorkRequest> argumentCaptor = ArgumentCaptor.forClass(WorkRequest.class);
+    verify(worker, times(2)).putRequest(argumentCaptor.capture());
+    assertThat(argumentCaptor.getAllValues().get(0))
+        .isEqualTo(
+            WorkRequest.newBuilder()
+                .setRequestId(0)
+                .setVerbosity(WorkerSpawnRunner.VERBOSE_LEVEL)
+                .build());
+    assertThat(argumentCaptor.getAllValues().get(1))
+        .isEqualTo(
+            WorkRequest.newBuilder()
+                .setRequestId(0)
+                .setCancel(true)
+                .setVerbosity(WorkerSpawnRunner.VERBOSE_LEVEL)
+                .build());
+    // Wait until thread produced by WorkerSpawnRunner.finishWorkAsync is finshed and returned
+    // resources via resourceHandle.
+    Thread.sleep(Duration.ofMillis(50));
+    verify(resourceHandle).close();
+    verify(resourceHandle, never()).invalidateAndClose(any());
   }
 
   @Test
@@ -536,9 +649,24 @@ public class WorkerSpawnRunnerTest {
                 ExecutionRequirements.WORKER_KEY_MNEMONIC,
                 "WKM1"));
     assertThat(runner.canExec(spawn)).isTrue();
+
+    // Invalid mnemonic rejected cleanly instead of throwing
+    when(spawn.getExecutionInfo())
+        .thenReturn(
+            ImmutableMap.of(
+                ExecutionRequirements.SUPPORTS_WORKERS,
+                "1",
+                ExecutionRequirements.WORKER_KEY_MNEMONIC,
+                "../InvalidMnemonic"));
+    assertThat(runner.canExec(spawn)).isFalse();
   }
 
   private WorkerSpawnRunner createWorkerSpawnRunner(WorkerOptions workerOptions) {
+    return createWorkerSpawnRunner(workerOptions, Options.getDefaults(LocalExecutionOptions.class));
+  }
+
+  private WorkerSpawnRunner createWorkerSpawnRunner(
+      WorkerOptions workerOptions, LocalExecutionOptions localExecutionOptions) {
     return new WorkerSpawnRunner(
         fs.getPath("/execRoot"),
         WorkerTestUtils.createTestWorkerPool(worker),
@@ -548,6 +676,7 @@ public class WorkerSpawnRunnerTest {
         resourceManager,
         /* runfilesTreeUpdater= */ null,
         workerOptions,
+        localExecutionOptions,
         metricsCollector,
         new JavaClock());
   }

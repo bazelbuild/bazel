@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.skyframe.serialization;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.util.concurrent.Futures.getDone;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.devtools.build.lib.skyframe.serialization.DependOnFutureShim.ObservedFutureStatus.DONE;
 import static com.google.devtools.build.lib.skyframe.serialization.DependOnFutureShim.ObservedFutureStatus.NOT_DONE;
@@ -24,6 +25,7 @@ import static com.google.devtools.build.lib.skyframe.serialization.testutils.Fak
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
@@ -33,16 +35,21 @@ import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec.DeferredValue;
 import com.google.devtools.build.lib.skyframe.serialization.DependOnFutureShim.ObservedFutureStatus;
 import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.PeerFailedException;
+import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.SkyframeLookup;
+import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.StateEvictedException;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.NoCachedData;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalResult;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievedValue;
+import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForCacheServiceResponse;
+import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForFutureLookupContinuation;
+import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForFutureResult;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForLookupContinuation;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.SnapshotClientId;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.LookupResult;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.LookupResultImpl;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheChannelStateAdvisor;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import com.google.devtools.build.skyframe.IntVersion;
@@ -59,11 +66,18 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import org.junit.Test;
@@ -71,6 +85,8 @@ import org.junit.runner.RunWith;
 
 @RunWith(TestParameterInjector.class)
 public final class SkyValueRetrieverTest {
+
+
   /** Default implementation that errors if any keys are requested. */
   private static final EnvironmentForUtilities NO_LOOKUP_ENVIRONMENT =
       new EnvironmentForUtilities(
@@ -84,7 +100,193 @@ public final class SkyValueRetrieverTest {
       FingerprintValueService fingerprintValueService,
       ObjectCodecs codecs,
       FrontierNodeVersion frontierNodeVersion) {
-    return new SkyValueRetriever(fingerprintValueService, codecs, frontierNodeVersion);
+    return createSkyValueRetriever(
+        fingerprintValueService, codecs, frontierNodeVersion, SkycacheChannelStateAdvisor.DISABLED);
+  }
+
+  private static SkyValueRetriever createSkyValueRetriever(
+      FingerprintValueService fingerprintValueService,
+      ObjectCodecs codecs,
+      FrontierNodeVersion frontierNodeVersion,
+      SkycacheChannelStateAdvisor channelStateAdvisor) {
+    return new SkyValueRetriever(
+        fingerprintValueService,
+        codecs,
+        frontierNodeVersion,
+        /* fileOpNodes= */ null,
+        channelStateAdvisor);
+  }
+
+  @Test
+  public void
+      initialQueryState_whenChannelStateAdvisorIsSaturated_immediatelyEmitsMissReasonCacheSaturated()
+          throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    RemoteAnalysisCacheClient analysisCacheClient = mock(RemoteAnalysisCacheClient.class);
+    SkycacheChannelStateAdvisor channelStateAdvisor = new SkycacheChannelStateAdvisor(5);
+    for (int i = 0; i < 5; i++) {
+      channelStateAdvisor.incrementInFlightRequests(); // Reach capacity threshold
+    }
+
+    var key = new TrivialKey("a");
+    RetrievalContext state = new RetrievalContext();
+
+    RetrievalResult result =
+        createSkyValueRetriever(
+                fingerprintValueService, codecs, CONSTANT_FOR_TESTING, channelStateAdvisor)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::dependOnFutureImpl,
+                analysisCacheClient,
+                key,
+                state);
+
+    // Client should never be called when saturated
+    verifyNoInteractions(analysisCacheClient);
+
+    assertThat(result).isInstanceOf(NoCachedData.class);
+    assertThat(((NoCachedData) result).reason()).isEqualTo(MissReason.MISS_REASON_CACHE_SATURATED);
+    assertThat(state.getState()).isEqualTo(result);
+
+    // Subsequent call on restart with the committed state immediately returns NoCachedData
+    RetrievalResult restartResult =
+        createSkyValueRetriever(
+                fingerprintValueService, codecs, CONSTANT_FOR_TESTING, channelStateAdvisor)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::dependOnFutureImpl,
+                analysisCacheClient,
+                key,
+                state);
+    assertThat(restartResult).isEqualTo(result);
+    verifyNoInteractions(analysisCacheClient);
+  }
+
+  @Test
+  public void initialQueryState_recoversWhenSaturationClears() throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var data = new HashMap<ByteString, ByteString>();
+    RemoteAnalysisCacheClient analysisCacheClient = createFakeAnalysisCacheClient(data);
+    SkycacheChannelStateAdvisor channelStateAdvisor = new SkycacheChannelStateAdvisor(5);
+    for (int i = 0; i < 10; i++) {
+      channelStateAdvisor.incrementInFlightRequests(); // Saturated
+    }
+
+    var key = new TrivialKey("a");
+
+    // First attempt when saturated -> shed to local evaluation
+    RetrievalContext saturatedState = new RetrievalContext();
+    RetrievalResult saturatedResult =
+        createSkyValueRetriever(
+                fingerprintValueService, codecs, CONSTANT_FOR_TESTING, channelStateAdvisor)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::dependOnFutureImpl,
+                analysisCacheClient,
+                key,
+                saturatedState);
+    assertThat(saturatedResult).isInstanceOf(NoCachedData.class);
+    assertThat(((NoCachedData) saturatedResult).reason())
+        .isEqualTo(MissReason.MISS_REASON_CACHE_SATURATED);
+
+    // Capacity clears up
+    channelStateAdvisor.decrementInFlightRequests(10);
+
+    // New retrieval attempt now proceeds to query the cache client normally
+    RetrievalContext clearedState = new RetrievalContext();
+    RetrievalResult clearedResult =
+        createSkyValueRetriever(
+                fingerprintValueService, codecs, CONSTANT_FOR_TESTING, channelStateAdvisor)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::dependOnFutureImpl,
+                analysisCacheClient,
+                key,
+                clearedState);
+    clearedResult =
+        maybeWaitForAnalysisCacheService(
+            fingerprintValueService, analysisCacheClient, clearedState, key, clearedResult);
+    assertThat(clearedResult).isInstanceOf(NoCachedData.class);
+    assertThat(((NoCachedData) clearedResult).reason())
+        .isEqualTo(MissReason.MISS_REASON_SKYVALUE_MISS);
+  }
+
+  @Test
+  public void initialQueryState_fastFailsWhenSchedulingHashesExhausted() throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var data = new HashMap<ByteString, ByteString>();
+    RemoteAnalysisCacheClient analysisCacheClient = createFakeAnalysisCacheClient(data);
+    SkycacheChannelStateAdvisor channelStateAdvisor = new SkycacheChannelStateAdvisor(5);
+    channelStateAdvisor.markSchedulingHashesExhausted();
+
+    var key = new TrivialKey("a");
+
+    RetrievalContext state = new RetrievalContext();
+    RetrievalResult result =
+        createSkyValueRetriever(
+                fingerprintValueService, codecs, CONSTANT_FOR_TESTING, channelStateAdvisor)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::dependOnFutureImpl,
+                analysisCacheClient,
+                key,
+                state);
+
+    assertThat(result).isInstanceOf(NoCachedData.class);
+    assertThat(((NoCachedData) result).reason())
+        .isEqualTo(MissReason.MISS_REASON_SCHEDULING_HASHES_EXHAUSTED);
+    assertThat(state.getState()).isInstanceOf(NoCachedData.class);
+    assertThat(((NoCachedData) state.getState()).reason())
+        .isEqualTo(MissReason.MISS_REASON_SCHEDULING_HASHES_EXHAUSTED);
+    // Verifies that no lookup was dispatched to the cache client
+    assertThat(data).isEmpty();
+  }
+
+  @Test
+  public void initialQueryState_schedulingHashesExhaustedDoesNotPersistAcrossInvocations()
+      throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createFakeAnalysisCacheClient(analysisCacheServiceData);
+    codecs = codecs.withCodecOverridesForTesting(ImmutableList.of(new TrivialValueSharingCodec()));
+
+    var key = new TrivialKey("a");
+    var value = new TrivialValue("abc");
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
+
+    // Build invocation 1: scheduling hashes are exhausted due to a transient backend issue.
+    SkycacheChannelStateAdvisor firstInvocationAdvisor = new SkycacheChannelStateAdvisor(5);
+    firstInvocationAdvisor.markSchedulingHashesExhausted();
+    RetrievalContext firstInvocationState = new RetrievalContext();
+    RetrievalResult firstInvocationResult =
+        createSkyValueRetriever(
+                fingerprintValueService, codecs, CONSTANT_FOR_TESTING, firstInvocationAdvisor)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                analysisCacheClient,
+                key,
+                firstInvocationState);
+    assertThat(firstInvocationResult).isInstanceOf(NoCachedData.class);
+    assertThat(((NoCachedData) firstInvocationResult).reason())
+        .isEqualTo(MissReason.MISS_REASON_SCHEDULING_HASHES_EXHAUSTED);
+
+    // Build invocation 2: a fresh SkycacheChannelStateAdvisor and SkyValueRetriever are created for
+    // the next build invocation, so lookups succeed once the transient issue clears.
+    SkycacheChannelStateAdvisor secondInvocationAdvisor = new SkycacheChannelStateAdvisor(5);
+    assertThat(secondInvocationAdvisor.isSchedulingHashesExhausted()).isFalse();
+    RetrievalContext secondInvocationState = new RetrievalContext();
+    RetrievalResult secondInvocationResult =
+        createSkyValueRetriever(
+                fingerprintValueService, codecs, CONSTANT_FOR_TESTING, secondInvocationAdvisor)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                analysisCacheClient,
+                key,
+                secondInvocationState);
+    assertThat(((RetrievedValue) secondInvocationResult).value()).isEqualTo(value);
   }
 
   private enum InitialQueryCases {
@@ -92,7 +294,6 @@ public final class SkyValueRetrieverTest {
     IMMEDIATE_MISSING_VALUE,
     FUTURE_VALUE
   }
-
 
   @Test
   public void initialQueryState_withAnalysisCacheService_progressesToWaiting(
@@ -144,7 +345,6 @@ public final class SkyValueRetrieverTest {
       assertThat(((NoCachedData) result).reason()).isEqualTo(MissReason.MISS_REASON_SKYVALUE_MISS);
     }
   }
-
 
   @Test
   public void waitingForCacheServiceResponse_returnsValue() throws Exception {
@@ -202,7 +402,6 @@ public final class SkyValueRetrieverTest {
     return previousResult;
   }
 
-
   private PackedFingerprint fingerprintObject(
       FingerprintValueService fingerprintValueService, Object o) throws Exception {
     @SuppressWarnings("unchecked") // codec() returns ObjectCodec<?>
@@ -213,7 +412,8 @@ public final class SkyValueRetrieverTest {
     CodedOutputStream cos = CodedOutputStream.newInstance(outputStream);
     codec.serialize(codecs.getSerializationContextForTesting(), o, cos);
     cos.flush();
-    return fingerprintValueService.fingerprint(outputStream.toByteArray());
+    return fingerprintValueService.fingerprint(
+        outputStream.toByteArray(), codec.getClass().getName());
   }
 
   @Test
@@ -291,36 +491,6 @@ public final class SkyValueRetrieverTest {
                 state);
 
     assertThat(((RetrievedValue) result).value()).isEqualTo(value);
-  }
-
-  @Test
-  public void tryRetrieve_withInvalidMissReason_defaultsToUnspecified() throws Exception {
-    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
-    RetrievalContext state = new RetrievalContext();
-    var key = new TrivialKey("a");
-
-    RemoteAnalysisCacheClient analysisCacheClient = mock(RemoteAnalysisCacheClient.class);
-    when(analysisCacheClient.lookup(any()))
-        .thenReturn(
-            immediateFuture(
-                new LookupResultImpl(
-                    /* value= */ new byte[0], /* missReason= */ 999))); // invalid miss reason
-
-    RetrievalResult result =
-        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
-            .tryRetrieve(
-                NO_LOOKUP_ENVIRONMENT,
-                SkyValueRetrieverTest::dependOnFutureImpl,
-                analysisCacheClient,
-                key,
-                state);
-
-    result =
-        maybeWaitForAnalysisCacheService(
-            fingerprintValueService, analysisCacheClient, state, key, result);
-
-    assertThat(state.getState()).isInstanceOf(NoCachedData.class);
-    assertThat(((NoCachedData) result).reason()).isEqualTo(MissReason.MISS_REASON_UNSPECIFIED);
   }
 
   @Test
@@ -523,7 +693,11 @@ public final class SkyValueRetrieverTest {
     var lookupKey1 = new ExampleKey("b");
     var multiLookupValue =
         new MultiLookupValue(new ExampleValue(lookupKey0, 3), new ExampleValue(lookupKey1, 5));
-    uploadKeyValuePair(key, multiLookupValue, fingerprintValueService, analysisCacheServiceData);
+    uploadKeyValuePair(
+        key,
+        multiLookupValue,
+        fingerprintValueService,
+        analysisCacheServiceData);
 
     var capturedKeys = new ArrayList<SkyKey>();
 
@@ -583,6 +757,480 @@ public final class SkyValueRetrieverTest {
   }
 
   @Test
+  public void skyframeLookupError_withPriorSuccessfulLookup_preservesSuccessfulLookup()
+      throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    var state = new RetrievalContext();
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createFakeAnalysisCacheClient(analysisCacheServiceData);
+
+    var key = new TrivialKey("a");
+
+    var lookupKey0 = new ExampleKey("a");
+    var lookupKey1 = new ExampleKey("b");
+    var multiLookupValue =
+        new MultiLookupValue(new ExampleValue(lookupKey0, 3), new ExampleValue(lookupKey1, 5));
+    uploadKeyValuePair(
+        key,
+        multiLookupValue,
+        fingerprintValueService,
+        analysisCacheServiceData);
+
+    RetrievalResult result =
+        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+            .tryRetrieve(
+                new EnvironmentForUtilities(k -> null),
+                SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                analysisCacheClient,
+                key,
+                state);
+
+    assertThat(result).isEqualTo(RESTART);
+    assertThat(state.getState()).isInstanceOf(WaitingForLookupContinuation.class);
+
+    var lookups =
+        ImmutableList.copyOf(
+            ((WaitingForLookupContinuation) state.getState())
+                .continuation()
+                .getSkyframeLookupsForTesting());
+    assertThat(lookups).hasSize(2);
+
+    var error = new Exception();
+    var thrown =
+        assertThrows(
+            SerializationException.class,
+            () ->
+                createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+                    .tryRetrieve(
+                        new EnvironmentForUtilities(
+                            k -> {
+                              if (k.equals(lookupKey0)) {
+                                return new ExampleValue(lookupKey0, 3);
+                              }
+                              if (k.equals(lookupKey1)) {
+                                return error;
+                              }
+                              return null;
+                            }),
+                        SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                        analysisCacheClient,
+                        key,
+                        state));
+    assertThat(thrown)
+        .hasMessageThat()
+        .contains("skyframe dependency error during deserialization for " + key);
+    assertThat(thrown).hasCauseThat().isInstanceOf(SkyframeDependencyException.class);
+    assertThat(thrown).hasCauseThat().hasCauseThat().isSameInstanceAs(error);
+
+    // Verifies that the successful lookup is NOT marked failed.
+    assertThat(lookups.get(0).isDone()).isTrue();
+    assertThat(getDone(lookups.get(0))).isNull();
+
+    // Verifies that the failed lookup has the expected error.
+    assertThat(lookups.get(1).isDone()).isTrue();
+    var thrownByLookup1 = assertThrows(ExecutionException.class, lookups.get(1)::get).getCause();
+    assertThat(thrownByLookup1).isInstanceOf(SkyframeDependencyException.class);
+    assertThat(thrownByLookup1).hasCauseThat().isSameInstanceAs(error);
+  }
+
+  @Test
+  public void skyframeLookupStateEvicted_handlesEvictionGracefully() throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    var state = new RetrievalContext();
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createFakeAnalysisCacheClient(analysisCacheServiceData);
+
+    var key = new TrivialKey("a");
+
+    var lookupKey0 = new ExampleKey("a");
+    var lookupKey1 = new ExampleKey("b");
+    var multiLookupValue =
+        new MultiLookupValue(new ExampleValue(lookupKey0, 3), new ExampleValue(lookupKey1, 5));
+    uploadKeyValuePair(
+        key,
+        multiLookupValue,
+        fingerprintValueService,
+        analysisCacheServiceData);
+
+    RetrievalResult result =
+        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+            .tryRetrieve(
+                new EnvironmentForUtilities(k -> null),
+                SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                analysisCacheClient,
+                key,
+                state);
+
+    assertThat(result).isEqualTo(RESTART);
+    assertThat(state.getState()).isInstanceOf(WaitingForLookupContinuation.class);
+
+    var lookups =
+        ImmutableList.copyOf(
+            ((WaitingForLookupContinuation) state.getState())
+                .continuation()
+                .getSkyframeLookupsForTesting());
+    assertThat(lookups).hasSize(2);
+
+    // Simulates an in-flight lookup being abandoned due to state eviction (e.g. from memory
+    // pressure).
+    lookups.get(0).abandon(new StateEvictedException());
+
+    var thrown =
+        assertThrows(
+            SerializationException.class,
+            () ->
+                createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+                    .tryRetrieve(
+                        new EnvironmentForUtilities(
+                            k -> {
+                              if (k.equals(lookupKey0)) {
+                                return new ExampleValue(lookupKey0, 10);
+                              }
+                              return null;
+                            }),
+                        SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                        analysisCacheClient,
+                        key,
+                        state));
+    assertThat(thrown)
+        .hasMessageThat()
+        .contains("lookup abandoned during deserialization for " + key);
+    assertThat(thrown).hasCauseThat().isInstanceOf(StateEvictedException.class);
+
+    var thrownByLookup0 = assertThrows(ExecutionException.class, lookups.get(0)::get).getCause();
+    assertThat(thrownByLookup0).isInstanceOf(StateEvictedException.class);
+
+    var thrownByLookup1 = assertThrows(ExecutionException.class, lookups.get(1)::get).getCause();
+    assertThat(thrownByLookup1).isInstanceOf(StateEvictedException.class);
+  }
+
+  @Test
+  public void cleanupSerializationState_handlesEvictionGracefully() throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    var computeState = new SerializableSkyKeyComputeState();
+    var state = computeState.getRetrievalContext();
+    assertThat(computeState.getRetrievalContext()).isSameInstanceAs(state);
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createFakeAnalysisCacheClient(analysisCacheServiceData);
+
+    var key = new TrivialKey("a");
+
+    var lookupKey0 = new ExampleKey("a");
+    var lookupKey1 = new ExampleKey("b");
+    var multiLookupValue =
+        new MultiLookupValue(new ExampleValue(lookupKey0, 3), new ExampleValue(lookupKey1, 5));
+    uploadKeyValuePair(
+        key,
+        multiLookupValue,
+        fingerprintValueService,
+        analysisCacheServiceData);
+
+    RetrievalResult result =
+        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+            .tryRetrieve(
+                new EnvironmentForUtilities(k -> null),
+                SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                analysisCacheClient,
+                key,
+                state);
+
+    assertThat(result).isEqualTo(RESTART);
+    assertThat(state.getState()).isInstanceOf(WaitingForLookupContinuation.class);
+
+    // Simulates compute state eviction before the next tryRetrieve call.
+    computeState.close();
+
+    var thrown =
+        assertThrows(
+            SerializationException.class,
+            () ->
+                createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+                    .tryRetrieve(
+                        new EnvironmentForUtilities(k -> new ExampleValue(lookupKey0, 10)),
+                        SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                        analysisCacheClient,
+                        key,
+                        state));
+    assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
+    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+  }
+
+  @Test
+  public void
+      cleanupSerializationState_inWaitingForFutureLookupContinuation_abandonsLookupsAndSharedValue()
+          throws Exception {
+    var heldGet = SettableFuture.<byte[]>create();
+    var heldBytes = new AtomicReference<byte[]>();
+    var getCount = new AtomicInteger();
+    var store =
+        new InMemoryFingerprintValueStore(/* useNullForMissingValues= */ true) {
+          @Override
+          public ListenableFuture<byte[]> get(KeyBytesProvider fingerprint) {
+            ListenableFuture<byte[]> inner = super.get(fingerprint);
+            if (getCount.incrementAndGet() == 2) {
+              try {
+                heldBytes.set(getDone(inner));
+              } catch (ExecutionException e) {
+                throw new AssertionError(e);
+              }
+              return heldGet;
+            }
+            return inner;
+          }
+        };
+    var fingerprintValueService = FingerprintValueService.createForTesting(store);
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createFakeAnalysisCacheClient(analysisCacheServiceData);
+
+    var key1 = new TrivialKey("a");
+    var key2 = new TrivialKey("b");
+
+    var lookupKey0 = new ExampleKey("a");
+    var lookupKey1 = new ExampleKey("b");
+    var sharedExample0 = new ExampleValue(lookupKey0, 3);
+    var multiLookupValue1 = new MultiLookupValue(sharedExample0, new ExampleValue(lookupKey1, 5));
+    var multiLookupValue2 = new MultiLookupValue(sharedExample0, sharedExample0);
+    uploadKeyValuePair(
+        key1,
+        multiLookupValue1,
+        fingerprintValueService,
+        analysisCacheServiceData);
+    uploadKeyValuePair(
+        key2,
+        multiLookupValue2,
+        fingerprintValueService,
+        analysisCacheServiceData);
+
+    var state1 = new RetrievalContext();
+    RetrievalResult result1 =
+        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::dependOnFutureImpl,
+                analysisCacheClient,
+                key1,
+                state1);
+    assertThat(result1).isEqualTo(RESTART);
+    assertThat(state1.getState()).isInstanceOf(WaitingForFutureLookupContinuation.class);
+
+    // A second key sharing sharedExample0 hits FingerprintValueCache and waits in
+    // WaitingForFutureResult for key1's lookup of lookupKey0 to complete.
+    var state2 = new RetrievalContext();
+    RetrievalResult result2 =
+        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::dependOnFutureImpl,
+                analysisCacheClient,
+                key2,
+                state2);
+    assertThat(result2).isEqualTo(RESTART);
+    assertThat(state2.getState()).isInstanceOf(WaitingForFutureResult.class);
+
+    // Evicts state1 while it is still in WaitingForFutureLookupContinuation, before the second
+    // shared value's bytes arrive.
+    state1.getState().cleanupSerializationState();
+    heldGet.set(heldBytes.get());
+    var unused =
+        alwaysDoneDependOnFuture(((WaitingForFutureResult) state2.getState()).futureResult());
+
+    // Both state2 (waiting on the shared value in FingerprintValueCache) and state1 must fail with
+    // StateEvictedException rather than hanging forever.
+    var thrown2 =
+        assertThrows(
+            SerializationException.class,
+            () ->
+                createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+                    .tryRetrieve(
+                        NO_LOOKUP_ENVIRONMENT,
+                        SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                        analysisCacheClient,
+                        key2,
+                        state2));
+    assertThat(thrown2).hasMessageThat().contains("waiting for deserialization result for " + key2);
+    assertThat(thrown2).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+
+    var thrown1 =
+        assertThrows(
+            SerializationException.class,
+            () ->
+                createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+                    .tryRetrieve(
+                        new EnvironmentForUtilities(k -> sharedExample0),
+                        SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                        analysisCacheClient,
+                        key1,
+                        state1));
+    assertThat(thrown1).hasMessageThat().contains("waiting for deserialization result for " + key1);
+    assertThat(thrown1).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+  }
+
+  @Test
+  public void
+      cleanupSerializationState_inWaitingForCacheServiceResponse_evictsSubsequentContinuation()
+          throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    var captured = new ArrayList<SettableFuture<LookupResult>>();
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createCapturingAnalysisCacheClient(captured::add);
+
+    var key = new TrivialKey("a");
+    var lookupKey0 = new ExampleKey("a");
+    var lookupKey1 = new ExampleKey("b");
+    var multiLookupValue =
+        new MultiLookupValue(new ExampleValue(lookupKey0, 3), new ExampleValue(lookupKey1, 5));
+    PackedFingerprint cacheKey =
+        uploadKeyValuePair(
+            key,
+            multiLookupValue,
+            fingerprintValueService,
+            analysisCacheServiceData);
+
+    var computeState = new SerializableSkyKeyComputeState();
+    var state = computeState.getRetrievalContext();
+    RetrievalResult result =
+        createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+            .tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::dependOnFutureImpl,
+                analysisCacheClient,
+                key,
+                state);
+    assertThat(result).isEqualTo(RESTART);
+    assertThat(state.getState()).isInstanceOf(WaitingForCacheServiceResponse.class);
+
+    // Simulates concurrent compute state eviction before the transition to
+    // WaitingForFutureLookupContinuation / WaitingForLookupContinuation.
+    computeState.close();
+    captured
+        .get(0)
+        .set(
+            LookupResult.forHit(
+                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes()))));
+
+    var thrown =
+        assertThrows(
+            SerializationException.class,
+            () ->
+                createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+                    .tryRetrieve(
+                        NO_LOOKUP_ENVIRONMENT,
+                        SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                        analysisCacheClient,
+                        key,
+                        state));
+    assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
+    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+  }
+
+  @Test
+  public void serializableSkyKeyComputeState_closeBeforeGetRetrievalContext_handlesLateAccess()
+      throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createFakeAnalysisCacheClient(analysisCacheServiceData);
+
+    var key = new TrivialKey("a");
+    var lookupKey0 = new ExampleKey("a");
+    var lookupKey1 = new ExampleKey("b");
+    var multiLookupValue =
+        new MultiLookupValue(new ExampleValue(lookupKey0, 3), new ExampleValue(lookupKey1, 5));
+    uploadKeyValuePair(
+        key,
+        multiLookupValue,
+        fingerprintValueService,
+        analysisCacheServiceData);
+
+    var computeState = new SerializableSkyKeyComputeState();
+    computeState.close();
+
+    RetrievalContext context = computeState.getRetrievalContext();
+    assertThat(context).isNotNull();
+    assertThat(computeState.getRetrievalContext()).isSameInstanceAs(context);
+
+    var thrown =
+        assertThrows(
+            SerializationException.class,
+            () ->
+                createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+                    .tryRetrieve(
+                        new EnvironmentForUtilities(k -> null),
+                        SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                        analysisCacheClient,
+                        key,
+                        context));
+    assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
+    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+  }
+
+  @Test
+  public void abandon_concurrentWithDoLookup_synchronizesSafely() throws Exception {
+    var parent1 = new AtomicReference<Object>();
+    var lookup1 =
+        new SkyframeLookup<AtomicReference<Object>>(
+            new ExampleKey("a"), parent1, AtomicReference::set);
+    var parent2 = new AtomicReference<Object>();
+    var lookup2 =
+        new SkyframeLookup<AtomicReference<Object>>(
+            new ExampleKey("b"), parent2, AtomicReference::set);
+
+    var lookups = new ArrayDeque<SkyframeLookup<?>>();
+    lookups.add(lookup1);
+    lookups.add(lookup2);
+    var resultFuture = SettableFuture.create();
+    var continuation = new SkyframeLookupContinuation(lookups, resultFuture);
+
+    var doLookupEntered = new CountDownLatch(1);
+    var abandonStarted = new CountDownLatch(1);
+    var executor = Executors.newSingleThreadExecutor();
+    Future<?> abandonFuture;
+    try {
+      abandonFuture =
+          executor.submit(
+              () -> {
+                try {
+                  doLookupEntered.await();
+                  abandonStarted.countDown();
+                  continuation.abandon(new StateEvictedException());
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                }
+              });
+
+      ListenableFuture<?> processResult =
+          continuation.process(
+              new EnvironmentForUtilities(
+                  k -> {
+                    doLookupEntered.countDown();
+                    try {
+                      abandonStarted.await();
+                      // Brief pause to allow the background thread to attempt abandon(),
+                      // verifying that it blocks on continuation's monitor until doLookup finishes.
+                      Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    }
+                    return null; // Returns null to trigger a restart.
+                  }));
+      abandonFuture.get();
+      assertThat(processResult).isNull();
+
+      // Subsequent process() call after restart: lookups were abandoned, so it returns resultFuture
+      // cleanly.
+      assertThat(continuation.process(new EnvironmentForUtilities(k -> null)))
+          .isSameInstanceAs(resultFuture);
+    } finally {
+      executor.shutdown();
+    }
+  }
+
+  @Test
   public void exceptionWhileWaitingForResult_throwsException() throws Exception {
     var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
     var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
@@ -610,6 +1258,130 @@ public final class SkyValueRetrieverTest {
 
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
     assertThat(thrown).hasCauseThat().hasMessageThat().contains("error setting value");
+    assertThat(state.getState())
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
+  }
+
+  private enum FailureLocation {
+    TOP_LEVEL,
+    SHARED_VALUE,
+    SHARED_VALUE_SETTER
+  }
+
+  @Test
+  public void runtimeException_throwsSerializationExceptionAndTransitionsToNoCachedData(
+      @TestParameter FailureLocation location) throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    var state = new RetrievalContext();
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createFakeAnalysisCacheClient(analysisCacheServiceData);
+
+    var failure = new IllegalStateException("codec failure");
+    Runnable thrower =
+        () -> {
+          throw failure;
+        };
+    codecs =
+        codecs.withCodecOverridesForTesting(
+            ImmutableList.of(
+                switch (location) {
+                  case TOP_LEVEL -> new ThrowingTrivialValueCodec(thrower);
+                  case SHARED_VALUE ->
+                      new SharedThrowingTrivialValueCodec(/* throwInSetter= */ false, thrower);
+                  case SHARED_VALUE_SETTER ->
+                      new SharedThrowingTrivialValueCodec(/* throwInSetter= */ true, thrower);
+                }));
+
+    var key = new TrivialKey("k");
+    var value = new TrivialValue("v");
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
+
+    var retriever = createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING);
+    var thrown =
+        assertThrows(
+            SerializationException.class,
+            () ->
+                retriever.tryRetrieve(
+                    NO_LOOKUP_ENVIRONMENT,
+                    SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                    analysisCacheClient,
+                    key,
+                    state));
+
+    switch (location) {
+      case TOP_LEVEL -> {
+        assertThat(thrown).hasMessageThat().contains("deserializing value for " + key);
+        assertThat(thrown).hasCauseThat().isSameInstanceAs(failure);
+      }
+      case SHARED_VALUE -> {
+        assertThat(thrown)
+            .hasMessageThat()
+            .contains("waiting for all owned shared values for " + key);
+        assertThat(thrown).hasCauseThat().hasCauseThat().isSameInstanceAs(failure);
+      }
+      case SHARED_VALUE_SETTER -> {
+        assertThat(thrown)
+            .hasMessageThat()
+            .contains("waiting for deserialization result for " + key);
+        assertThat(thrown).hasCauseThat().hasCauseThat().isSameInstanceAs(failure);
+      }
+    }
+    assertThat(state.getState())
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
+
+    // A subsequent Skyframe restart during local fallback immediately sees NoCachedData.
+    assertThat(
+            retriever.tryRetrieve(
+                NO_LOOKUP_ENVIRONMENT,
+                SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                analysisCacheClient,
+                key,
+                state))
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
+  }
+
+  @Test
+  public void error_propagatesError(@TestParameter FailureLocation location) throws Exception {
+    var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
+    var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
+    var state = new RetrievalContext();
+    RemoteAnalysisCacheClient analysisCacheClient =
+        createFakeAnalysisCacheClient(analysisCacheServiceData);
+
+    var error = new AssertionError("codec error");
+    Runnable thrower =
+        () -> {
+          throw error;
+        };
+    codecs =
+        codecs.withCodecOverridesForTesting(
+            ImmutableList.of(
+                switch (location) {
+                  case TOP_LEVEL -> new ThrowingTrivialValueCodec(thrower);
+                  case SHARED_VALUE ->
+                      new SharedThrowingTrivialValueCodec(/* throwInSetter= */ false, thrower);
+                  case SHARED_VALUE_SETTER ->
+                      new SharedThrowingTrivialValueCodec(/* throwInSetter= */ true, thrower);
+                }));
+
+    var key = new TrivialKey("k");
+    var value = new TrivialValue("v");
+    uploadKeyValuePair(key, value, fingerprintValueService, analysisCacheServiceData);
+
+    var thrown =
+        assertThrows(
+            AssertionError.class,
+            () ->
+                createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
+                    .tryRetrieve(
+                        NO_LOOKUP_ENVIRONMENT,
+                        SkyValueRetrieverTest::alwaysDoneDependOnFuture,
+                        analysisCacheClient,
+                        key,
+                        state));
+
+    assertThat(thrown).isSameInstanceAs(error);
   }
 
   @Test
@@ -810,6 +1582,16 @@ public final class SkyValueRetrieverTest {
     assertThat(first).isEqualTo(second);
   }
 
+  @Test
+  public void noCachedData_returnsCanonicalInstancePerReason() {
+    for (MissReason reason : EnumSet.allOf(MissReason.class)) {
+      NoCachedData first = NoCachedData.of(reason);
+      assertThat(first.reason()).isEqualTo(reason);
+      assertThat(NoCachedData.of(reason)).isSameInstanceAs(first);
+    }
+    assertThrows(NullPointerException.class, () -> NoCachedData.of(null));
+  }
+
   @CanIgnoreReturnValue
   private PackedFingerprint uploadKeyValuePair(
       SkyKey key,
@@ -818,7 +1600,11 @@ public final class SkyValueRetrieverTest {
       @Nullable Map<ByteString, ByteString> analysisCacheServiceData)
       throws SerializationException, InterruptedException, ExecutionException {
     return uploadKeyValuePair(
-        key, CONSTANT_FOR_TESTING, value, fingerprintValueService, analysisCacheServiceData);
+        key,
+        CONSTANT_FOR_TESTING,
+        value,
+        fingerprintValueService,
+        analysisCacheServiceData);
   }
 
   @CanIgnoreReturnValue
@@ -864,17 +1650,14 @@ public final class SkyValueRetrieverTest {
       Map<ByteString, ByteString> data) {
     RemoteAnalysisCacheClient result = mock(RemoteAnalysisCacheClient.class);
     when(result.lookup(any()))
-        .thenAnswer(
-            invocation -> {
-              ByteString key = ByteString.copyFrom((byte[]) invocation.getArgument(0));
-              ByteString value = data.getOrDefault(key, ByteString.empty());
-              return immediateFuture(
-                  new LookupResultImpl(
-                      value.toByteArray(),
-                      value.isEmpty()
-                          ? MissReason.MISS_REASON_SKYVALUE_MISS.getNumber()
-                          : MissReason.MISS_REASON_UNSPECIFIED.getNumber()));
-            });
+        .thenAnswer(invocation -> {
+          ByteString key = invocation.getArgument(0);
+          ByteString value = data.get(key);
+          return immediateFuture(
+              value == null
+                  ? LookupResult.forMiss(MissReason.MISS_REASON_SKYVALUE_MISS)
+                  : LookupResult.forHit(value));
+        });
 
     return result;
   }
@@ -974,7 +1757,7 @@ public final class SkyValueRetrieverTest {
         codedOut.writeBoolNoTag(false);
       } else {
         codedOut.writeBoolNoTag(true);
-        context.putSharedValue(obj.ref, null, this, codedOut);
+        context.putSharedValue(obj.ref, this, codedOut);
       }
     }
 
@@ -990,7 +1773,7 @@ public final class SkyValueRetrieverTest {
       }
 
       ValueWithReferenceBuilder sharedResult = new ValueWithReferenceBuilder(id);
-      context.getSharedValue(codedIn, null, this, sharedResult, ValueWithReferenceBuilder::setRef);
+      context.getSharedValue(codedIn, this, sharedResult, ValueWithReferenceBuilder::setRef);
       return sharedResult;
     }
   }
@@ -1017,7 +1800,7 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, TrivialValue value, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(value, /* distinguisher= */ null, TRIVIAL_SKY_VALUE_CODEC, codedOut);
+      context.putSharedValue(value, TRIVIAL_SKY_VALUE_CODEC, codedOut);
     }
 
     @Override
@@ -1025,12 +1808,7 @@ public final class SkyValueRetrieverTest {
         AsyncDeserializationContext context, CodedInputStream codedIn)
         throws SerializationException, IOException {
       var builder = SimpleDeferredValue.<TrivialValue>create();
-      context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          TRIVIAL_SKY_VALUE_CODEC,
-          builder,
-          SimpleDeferredValue::set);
+      context.getSharedValue(codedIn, TRIVIAL_SKY_VALUE_CODEC, builder, SimpleDeferredValue::set);
       return builder;
     }
   }
@@ -1050,7 +1828,7 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, TrivialValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(obj, /* distinguisher= */ null, TRIVIAL_SKY_VALUE_CODEC, codedOut);
+      context.putSharedValue(obj, TRIVIAL_SKY_VALUE_CODEC, codedOut);
     }
 
     @Override
@@ -1060,11 +1838,91 @@ public final class SkyValueRetrieverTest {
       var builder = SimpleDeferredValue.<TrivialValue>create();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           TRIVIAL_SKY_VALUE_CODEC,
           builder,
           (b, v) -> {
             throw new SerializationException("error setting value");
+          });
+      return builder;
+    }
+  }
+
+  private static final class ThrowingTrivialValueCodec extends DeferredObjectCodec<TrivialValue> {
+    private final Runnable thrower;
+
+    private ThrowingTrivialValueCodec(Runnable thrower) {
+      this.thrower = thrower;
+    }
+
+    @Override
+    public Class<TrivialValue> getEncodedClass() {
+      return TrivialValue.class;
+    }
+
+    @Override
+    public boolean autoRegister() {
+      return false;
+    }
+
+    @Override
+    public void serialize(
+        SerializationContext context, TrivialValue obj, CodedOutputStream codedOut)
+        throws SerializationException, IOException {
+      TRIVIAL_SKY_VALUE_CODEC.serialize(context, obj, codedOut);
+    }
+
+    @Override
+    public DeferredValue<TrivialValue> deserializeDeferred(
+        AsyncDeserializationContext context, CodedInputStream codedIn) {
+      thrower.run();
+      throw new AssertionError("unreachable");
+    }
+  }
+
+  private static final class SharedThrowingTrivialValueCodec
+      extends DeferredObjectCodec<TrivialValue> {
+    private final boolean throwInSetter;
+    private final Runnable thrower;
+    private final DeferredObjectCodec<TrivialValue> innerCodec;
+
+    private SharedThrowingTrivialValueCodec(boolean throwInSetter, Runnable thrower) {
+      this.throwInSetter = throwInSetter;
+      this.thrower = thrower;
+      this.innerCodec =
+          throwInSetter ? TRIVIAL_SKY_VALUE_CODEC : new ThrowingTrivialValueCodec(thrower);
+    }
+
+    @Override
+    public Class<TrivialValue> getEncodedClass() {
+      return TrivialValue.class;
+    }
+
+    @Override
+    public boolean autoRegister() {
+      return false;
+    }
+
+    @Override
+    public void serialize(
+        SerializationContext context, TrivialValue obj, CodedOutputStream codedOut)
+        throws SerializationException, IOException {
+      context.putSharedValue(obj, innerCodec, codedOut);
+    }
+
+    @Override
+    public DeferredValue<TrivialValue> deserializeDeferred(
+        AsyncDeserializationContext context, CodedInputStream codedIn)
+        throws SerializationException, IOException {
+      var builder = SimpleDeferredValue.<TrivialValue>create();
+      context.getSharedValue(
+          codedIn,
+          innerCodec,
+          builder,
+          (b, v) -> {
+            if (throwInSetter) {
+              thrower.run();
+            }
+            SimpleDeferredValue.set(b, v);
           });
       return builder;
     }
@@ -1084,10 +1942,8 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, MultiLookupValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.value1(), /* distinguisher= */ null, exampleValueCodec(), codedOut);
-      context.putSharedValue(
-          obj.value2(), /* distinguisher= */ null, exampleValueCodec(), codedOut);
+      context.putSharedValue(obj.value1(), exampleValueCodec(), codedOut);
+      context.putSharedValue(obj.value2(), exampleValueCodec(), codedOut);
     }
 
     @Override
@@ -1096,17 +1952,9 @@ public final class SkyValueRetrieverTest {
         throws SerializationException, IOException {
       var builder = new MultiLookupValueBuilder();
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          exampleValueCodec(),
-          builder,
-          MultiLookupValueBuilder::setValue1);
+          codedIn, exampleValueCodec(), builder, MultiLookupValueBuilder::setValue1);
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          exampleValueCodec(),
-          builder,
-          MultiLookupValueBuilder::setValue2);
+          codedIn, exampleValueCodec(), builder, MultiLookupValueBuilder::setValue2);
       return builder;
     }
 

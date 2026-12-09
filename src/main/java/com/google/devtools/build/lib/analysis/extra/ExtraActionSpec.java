@@ -150,7 +150,7 @@ public final class ExtraActionSpec implements TransitiveInfoProvider {
             actionToShadow,
             createDummyOutput,
             CommandLine.of(argv),
-            owningRule.getConfiguration().getActionEnvironment(),
+            owningRule.getConfiguration().getActionEnvironment(owningRule.getExecutionPlatform()),
             owningRule.getConfiguration().modifiedExecutionInfo(executionInfo, label.getName()),
             commandMessage,
             label.getName()));
@@ -217,11 +217,7 @@ public final class ExtraActionSpec implements TransitiveInfoProvider {
     // <EXTRA ACTION LABEL> / <RULE LABEL> instead of <RULE LABEL> / <EXTRA ACTION LABEL>. Bummer.
     return ruleContext
         .getAnalysisEnvironment()
-        .getDerivedArtifact(
-            rootRelativePath,
-            ruleContext
-                .getConfiguration()
-                .getOutputDirectory(ruleContext.getRule().getRepository()));
+        .getDerivedArtifact(rootRelativePath, ruleContext.getConfiguration().getOutputDirectory());
   }
 
   /**

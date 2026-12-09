@@ -13,7 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.pkgcache;
 
-import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.base.Predicates;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -21,14 +20,13 @@ import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.ResolvedTargets;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.cmdline.TargetPattern;
-import com.google.devtools.build.lib.events.DelegatingEventHandler;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.RuleVisibility;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.util.PackageLoadingTestCase;
+import com.google.devtools.build.lib.skyframe.SkyframeTargetPatternEvaluator;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.vfs.PathFragment;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
@@ -46,7 +44,7 @@ import org.junit.Before;
  */
 public abstract class AbstractTargetPatternEvaluatorTest extends PackageLoadingTestCase {
   protected TargetPatternPreloader parser;
-  protected RecordingParsingListener parsingListener;
+  protected ExtendedEventHandler parsingListener;
 
   protected static ResolvedTargets<Target> parseTargetPatternList(
       TargetPatternPreloader parser,
@@ -104,8 +102,8 @@ public abstract class AbstractTargetPatternEvaluatorTest extends PackageLoadingT
   @Before
   public final void initializeParser() throws Exception {
     setUpSkyframe(RuleVisibility.PRIVATE);
-    parser = skyframeExecutor.newTargetPatternPreloader();
-    parsingListener = new RecordingParsingListener(reporter);
+    parser = new SkyframeTargetPatternEvaluator(skyframeExecutor);
+    parsingListener = reporter;
   }
 
   protected static Set<Label> labels(String... labelStrings) throws LabelSyntaxException {
@@ -121,26 +119,5 @@ public abstract class AbstractTargetPatternEvaluatorTest extends PackageLoadingT
     ResolvedTargets<Target> result =
         parseTargetPatternList(parser, parsingListener, Arrays.asList(patterns), true);
     return Pair.of(targetsToLabels(result.getTargets()), result.hasError());
-  }
-
-  /** Event handler that records all parsing errors. */
-  protected static final class RecordingParsingListener extends DelegatingEventHandler {
-    protected final List<Pair<String, String>> events = new ArrayList<>();
-
-    private RecordingParsingListener(ExtendedEventHandler delegate) {
-      super(delegate);
-    }
-
-    @Override
-    public void post(Postable post) {
-      super.post(post);
-      if (post instanceof ParsingFailedEvent e) {
-        events.add(Pair.of(e.getPattern(), e.getMessage()));
-      }
-    }
-
-    protected void assertEmpty() {
-      assertThat(events).isEmpty();
-    }
   }
 }

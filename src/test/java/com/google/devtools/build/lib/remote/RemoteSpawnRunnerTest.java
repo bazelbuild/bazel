@@ -53,6 +53,7 @@ import com.google.common.io.ByteStreams;
 import com.google.common.util.concurrent.ListeningScheduledExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionContext;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
@@ -98,12 +99,10 @@ import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteExecutionCapabilitiesException;
 import com.google.devtools.build.lib.remote.common.RemoteExecutionClient;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver;
-import com.google.devtools.build.lib.remote.common.RemotePathResolver.SiblingRepositoryLayoutResolver;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.remote.options.RemoteOutputsMode;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.FakeSpawnExecutionContext;
-import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.TempPathGenerator;
@@ -123,6 +122,8 @@ import com.google.protobuf.Timestamp;
 import com.google.protobuf.util.Durations;
 import com.google.protobuf.util.Timestamps;
 import com.google.rpc.Code;
+import com.google.rpc.PreconditionFailure;
+import com.google.rpc.PreconditionFailure.Violation;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -131,6 +132,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.junit.After;
 import org.junit.Before;
@@ -157,6 +159,8 @@ public class RemoteSpawnRunnerTest {
   private static final ImmutableMap<String, String> NO_CACHE =
       ImmutableMap.of(ExecutionRequirements.NO_CACHE, "");
   private ListeningScheduledExecutorService retryService;
+
+  @Mock private Predicate<ActionAnalysisMetadata> wasRewound;
 
   private FileSystem fs;
   private Path execRoot;
@@ -218,6 +222,24 @@ public class RemoteSpawnRunnerTest {
   public void afterEverything() throws InterruptedException {
     retryService.shutdownNow();
     retryService.awaitTermination(TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+  }
+
+  @Test
+  public void rewoundActionSkipsCacheLookup() throws Exception {
+    Spawn spawn = newSimpleSpawn();
+    when(wasRewound.test(spawn.getResourceOwner())).thenReturn(true);
+    when(executor.executeRemotely(any(), any(), any()))
+        .thenReturn(
+            ExecuteResponse.newBuilder().setResult(ActionResult.getDefaultInstance()).build());
+
+    SpawnResult result = newSpawnRunner().exec(spawn, getSpawnContext(spawn));
+
+    assertThat(result.status()).isEqualTo(Status.SUCCESS);
+    assertThat(result.isCacheHit()).isFalse();
+    verify(cache, never()).downloadActionResult(any(), any(), anyBoolean(), any());
+    ArgumentCaptor<ExecuteRequest> requestCaptor = ArgumentCaptor.forClass(ExecuteRequest.class);
+    verify(executor).executeRemotely(any(), requestCaptor.capture(), any());
+    assertThat(requestCaptor.getValue().getSkipCacheLookup()).isTrue();
   }
 
   @Test
@@ -322,7 +344,7 @@ public class RemoteSpawnRunnerTest {
 
     verify(localRunner).exec(spawn, policy);
     verify(cache).getRemoteServerCapabilities();
-    verify(cache).ensureInputsPresent(any(), any(), any(), anyBoolean(), any());
+    verify(cache).ensureInputsPresent(any(), any(), any(), anyBoolean());
     verify(cache, atLeastOnce()).hasRemoteCache();
     verify(cache, atLeastOnce()).hasDiskCache();
     verifyNoMoreInteractions(cache);
@@ -493,6 +515,46 @@ public class RemoteSpawnRunnerTest {
   }
 
   @Test
+  public void bustCaches_skipsCacheLookupAndRemoteExecutorCache() throws Exception {
+    remoteOptions.setRemoteAcceptCached(true);
+    remoteOptions.setRemoteLocalFallback(false);
+
+    RemoteSpawnRunner runner = newSpawnRunner();
+    RemoteExecutionService service = runner.getRemoteExecutionService();
+
+    ExecuteResponse succeeded =
+        ExecuteResponse.newBuilder()
+            .setResult(ActionResult.newBuilder().setExitCode(0).build())
+            .build();
+    when(executor.executeRemotely(
+            any(RemoteActionExecutionContext.class),
+            any(ExecuteRequest.class),
+            any(OperationObserver.class)))
+        .thenReturn(succeeded);
+
+    Spawn spawn = newSimpleSpawn();
+    FakeSpawnExecutionContext policy = getSpawnContext(spawn);
+    policy.setBustCaches(true);
+
+    SpawnResult result = runner.exec(spawn, policy);
+
+    assertThat(result.status()).isEqualTo(Status.SUCCESS);
+    assertThat(result.isCacheHit()).isFalse();
+    verify(service, never()).lookupCache(any());
+    verify(cache, never())
+        .downloadActionResult(
+            any(RemoteActionExecutionContext.class), any(ActionKey.class), anyBoolean(), any());
+    ArgumentCaptor<ExecuteRequest> requestCaptor = ArgumentCaptor.forClass(ExecuteRequest.class);
+    verify(executor)
+        .executeRemotely(
+            any(RemoteActionExecutionContext.class),
+            requestCaptor.capture(),
+            any(OperationObserver.class));
+    assertThat(requestCaptor.getValue().getSkipCacheLookup()).isTrue();
+    verifyNoMoreInteractions(localRunner);
+  }
+
+  @Test
   public void treatFailedCachedActionAsCacheMiss_remote() throws Exception {
     // Test that bazel treats failed cache action as a cache miss and attempts to execute action
     // remotely
@@ -625,6 +687,8 @@ public class RemoteSpawnRunnerTest {
     // second attempt forcibly re-executes the action.
     verify(service).executeRemotely(any(), eq(true), any());
     verify(service).executeRemotely(any(), eq(false), any());
+    // The inputs haven't been lost, so the second attempt doesn't force their upload.
+    verify(service, times(2)).uploadInputsIfNotPresent(any(), eq(false));
   }
 
   @Test
@@ -763,15 +827,10 @@ public class RemoteSpawnRunnerTest {
   }
 
   @Test
-  public void testHumanReadableServerLogsSavedForFailingActionWithSiblingRepositoryLayout()
-      throws Exception {
-    RemoteSpawnRunner runner = newSpawnRunner(new SiblingRepositoryLayoutResolver(execRoot));
+  public void testHumanReadableServerLogsSavedForFailingNoCacheAction() throws Exception {
+    RemoteSpawnRunner runner = newSpawnRunner();
     RemoteExecutionService service = runner.getRemoteExecutionService();
     Digest logDigest = digestUtil.computeAsUtf8("bla");
-    Path logPath =
-        logDir
-            .getRelative("e0a5a3561464123504c1240b3587779cdfd6adee20f72aa136e388ecfd570c12")
-            .getRelative("logname");
     ExecuteResponse resp =
         ExecuteResponse.newBuilder()
             .putServerLogs(
@@ -785,22 +844,23 @@ public class RemoteSpawnRunnerTest {
         .thenReturn(resp);
     SettableFuture<Void> completed = SettableFuture.create();
     completed.set(null);
-    when(cache.downloadFile(any(RemoteActionExecutionContext.class), eq(logPath), eq(logDigest)))
+    when(cache.downloadFile(
+            any(RemoteActionExecutionContext.class), any(Path.class), eq(logDigest)))
         .thenReturn(completed);
 
-    Spawn spawn = newSimpleSpawn();
+    Spawn spawn = simpleSpawnWithExecutionInfo(NO_CACHE);
     SpawnExecutionContext policy = getSpawnContext(spawn);
 
     SpawnResult res = runner.exec(spawn, policy);
     assertThat(res.status()).isEqualTo(Status.NON_ZERO_EXIT);
 
-    verify(executor)
-        .executeRemotely(
-            any(RemoteActionExecutionContext.class),
-            any(ExecuteRequest.class),
-            any(OperationObserver.class));
     verify(service).maybeDownloadServerLogs(any(), eq(resp), eq(logDir));
-    verify(cache).downloadFile(any(RemoteActionExecutionContext.class), eq(logPath), eq(logDigest));
+    ArgumentCaptor<RemoteActionExecutionContext> contextCaptor =
+        ArgumentCaptor.forClass(RemoteActionExecutionContext.class);
+    verify(cache).downloadFile(contextCaptor.capture(), any(Path.class), eq(logDigest));
+    // The spawn doesn't accept cached results, but its server logs must still be read from the
+    // remote cache.
+    assertThat(contextCaptor.getValue().getReadCachePolicy().allowRemoteCache()).isTrue();
   }
 
   @Test
@@ -1023,6 +1083,9 @@ public class RemoteSpawnRunnerTest {
     assertThat(requests.get(0).getSkipCacheLookup()).isFalse();
     // second should have been executed with skip cache lookup
     assertThat(requests.get(1).getSkipCacheLookup()).isTrue();
+    // The remote cache lost blobs, so the second attempt forces the upload of the inputs.
+    verify(service).uploadInputsIfNotPresent(any(), eq(false));
+    verify(service).uploadInputsIfNotPresent(any(), eq(true));
   }
 
   @Test
@@ -1108,12 +1171,53 @@ public class RemoteSpawnRunnerTest {
 
     // assert
     assertThat(res.status()).isEqualTo(Status.REMOTE_CACHE_FAILED);
-    verify(service, times(2)).uploadInputsIfNotPresent(any(), anyBoolean());
+    verify(service).uploadInputsIfNotPresent(any(), eq(false));
+    verify(service).uploadInputsIfNotPresent(any(), eq(true));
     verify(executor, never())
         .executeRemotely(
             any(RemoteActionExecutionContext.class),
             any(ExecuteRequest.class),
             any(OperationObserver.class));
+  }
+
+  @Test
+  public void missingInputsReportedByRemoteExecutorForceUploadOnRetry() throws Exception {
+    remoteOptions.setRemoteLocalFallback(false);
+
+    RemoteSpawnRunner runner = newSpawnRunner();
+    RemoteExecutionService service = runner.getRemoteExecutionService();
+
+    when(cache.downloadActionResult(
+            any(RemoteActionExecutionContext.class),
+            any(ActionKey.class),
+            /* inlineOutErr= */ eq(false),
+            /* inlineOutputFiles= */ eq(ImmutableSet.of())))
+        .thenReturn(null);
+    var missingInputs =
+        com.google.rpc.Status.newBuilder()
+            .setCode(Code.FAILED_PRECONDITION.getNumber())
+            .addDetails(
+                Any.pack(
+                    PreconditionFailure.newBuilder()
+                        .addViolations(Violation.newBuilder().setType("MISSING"))
+                        .build()))
+            .build();
+    when(executor.executeRemotely(
+            any(RemoteActionExecutionContext.class),
+            any(ExecuteRequest.class),
+            any(OperationObserver.class)))
+        .thenThrow(new IOException(new ExecutionStatusException(missingInputs, null)))
+        .thenReturn(
+            ExecuteResponse.newBuilder()
+                .setResult(ActionResult.newBuilder().setExitCode(0))
+                .build());
+
+    Spawn spawn = newSimpleSpawn();
+    SpawnResult res = runner.exec(spawn, getSpawnContext(spawn));
+
+    assertThat(res.status()).isEqualTo(Status.SUCCESS);
+    verify(service).uploadInputsIfNotPresent(any(), eq(false));
+    verify(service).uploadInputsIfNotPresent(any(), eq(true));
   }
 
   @Test
@@ -1178,6 +1282,7 @@ public class RemoteSpawnRunnerTest {
         ExecutedActionMetadata.newBuilder()
             .setExecutionStartTimestamp(executionStart)
             .setExecutionCompletedTimestamp(executionCompleted)
+            .setWorker("worker-1")
             .build();
 
     ActionResult cachedResult =
@@ -1211,6 +1316,7 @@ public class RemoteSpawnRunnerTest {
     assertThat(res.getWallTimeInMs()).isEqualTo(1000);
     assertThat(res.getStartTime())
         .isEqualTo(Instant.ofEpochSecond(executionStart.getSeconds(), executionStart.getNanos()));
+    assertThat(res.getExecutorHostName()).isEqualTo("worker-1");
 
     verify(executor)
         .executeRemotely(
@@ -1412,7 +1518,6 @@ public class RemoteSpawnRunnerTest {
             RemotePathResolver.createDefault(execRoot),
             "build-req-id",
             "command-id",
-            TestConstants.WORKSPACE_NAME,
             digestUtil,
             remoteOptions,
             executionOptions,
@@ -1422,7 +1527,8 @@ public class RemoteSpawnRunnerTest {
             /* captureCorruptedOutputsDir= */ null,
             remoteOutputChecker,
             mock(OutputService.class),
-            Sets.newConcurrentHashSet());
+            Sets.newConcurrentHashSet(),
+            wasRewound);
     RemoteSpawnRunner runner =
         new RemoteSpawnRunner(
             remoteOptions,
@@ -1587,6 +1693,32 @@ public class RemoteSpawnRunnerTest {
 
     assertThat(res.getDigest())
         .isEqualTo(digestUtil.asSpawnLogProto(requestCaptor.getValue().getActionKey()));
+  }
+
+  @Test
+  public void testExecutorHostname() throws Exception {
+    RemoteSpawnRunner runner = newSpawnRunner();
+
+    ExecuteResponse resp =
+        ExecuteResponse.newBuilder()
+            .setResult(
+                ActionResult.newBuilder()
+                    .setExitCode(0)
+                    .setExecutionMetadata(
+                        ExecutedActionMetadata.newBuilder().setWorker("worker-1")))
+            .build();
+    when(executor.executeRemotely(
+            any(RemoteActionExecutionContext.class),
+            any(ExecuteRequest.class),
+            any(OperationObserver.class)))
+        .thenReturn(resp);
+
+    Spawn spawn = newSimpleSpawn();
+    FakeSpawnExecutionContext policy = getSpawnContext(spawn);
+
+    SpawnResult res = runner.exec(spawn, policy);
+    assertThat(res.status()).isEqualTo(Status.SUCCESS);
+    assertThat(res.getExecutorHostName()).isEqualTo("worker-1");
   }
 
   @Test
@@ -1934,10 +2066,6 @@ public class RemoteSpawnRunnerTest {
     return newSpawnRunner(executor, RemotePathResolver.createDefault(execRoot));
   }
 
-  private RemoteSpawnRunner newSpawnRunner(RemotePathResolver remotePathResolver) {
-    return newSpawnRunner(executor, remotePathResolver);
-  }
-
   private RemoteSpawnRunner newSpawnRunner(
       @Nullable RemoteExecutionClient executor, RemotePathResolver remotePathResolver) {
     RemoteExecutionService service =
@@ -1949,7 +2077,6 @@ public class RemoteSpawnRunnerTest {
                 remotePathResolver,
                 "build-req-id",
                 "command-id",
-                TestConstants.WORKSPACE_NAME,
                 digestUtil,
                 remoteOptions,
                 Options.getDefaults(ExecutionOptions.class),
@@ -1959,7 +2086,8 @@ public class RemoteSpawnRunnerTest {
                 /* captureCorruptedOutputsDir= */ null,
                 remoteOutputChecker,
                 mock(OutputService.class),
-                Sets.newConcurrentHashSet()));
+                Sets.newConcurrentHashSet(),
+                wasRewound));
 
     return new RemoteSpawnRunner(
         remoteOptions,

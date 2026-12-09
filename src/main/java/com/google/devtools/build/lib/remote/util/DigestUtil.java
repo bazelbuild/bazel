@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.XattrProvider;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
@@ -41,13 +42,16 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 
 /** Utility methods to work with {@link Digest}. */
 public class DigestUtil {
+  private static final HexFormat HEX_FORMAT = HexFormat.of();
+
   public static final Comparator<Digest> DIGEST_COMPARATOR =
       comparing(Digest::getHashBytes, ByteString.unsignedLexicographicalComparator())
-          .thenComparing(Digest::getSizeBytes);
+          .thenComparingLong(Digest::getSizeBytes);
 
   private final XattrProvider xattrProvider;
   private final DigestHashFunction hashFn;
@@ -77,7 +81,7 @@ public class DigestUtil {
   }
 
   public Digest compute(byte[] blob) {
-    return buildDigest(hashFn.getHashFunction().hashBytes(blob).toString(), blob.length);
+    return buildDigest(hashFn.getHashFunction().hashBytes(blob).asBytes(), blob.length);
   }
 
   /**
@@ -89,7 +93,7 @@ public class DigestUtil {
    * @param length the number of bytes to hash
    */
   public Digest compute(byte[] data, int offset, int length) {
-    return buildDigest(hashFn.getHashFunction().hashBytes(data, offset, length).toString(), length);
+    return buildDigest(hashFn.getHashFunction().hashBytes(data, offset, length).asBytes(), length);
   }
 
   /** Computes a digest of the given {@link ByteString} without copying its contents. */
@@ -98,30 +102,34 @@ public class DigestUtil {
     for (ByteBuffer buffer : blob.asReadOnlyByteBufferList()) {
       hasher.putBytes(buffer);
     }
-    return buildDigest(hasher.hash().toString(), blob.size());
+    return buildDigest(hasher.hash().asBytes(), blob.size());
   }
 
   /**
    * Computes a digest for a file.
    *
-   * <p>Prefer calling {@link #compute(Path, FileStatus)} when a recently obtained {@link
-   * FileStatus} is available.
+   * <p>Prefer {@link #compute(PathFragment, Path, FileStatus)} for the file of an action input.
    *
    * @param path the file path
+   * @param status a recently obtained file status
    */
-  public Digest compute(Path path) throws IOException {
-    return compute(path, path.stat());
+  public Digest compute(Path path, FileStatus status) throws IOException {
+    return compute(path.asFragment(), path, status);
   }
 
   /**
    * Computes a digest for a file.
    *
+   * @param digestCacheKey the key under which {@link DigestUtils} caches the file's digest, which
+   *     is the exec path of an action input or the absolute path of any other file
    * @param path the file path
    * @param status a recently obtained file status, if available
    */
-  public Digest compute(Path path, FileStatus status) throws IOException {
+  public Digest compute(PathFragment digestCacheKey, Path path, FileStatus status)
+      throws IOException {
     return buildDigest(
-        DigestUtils.getDigestWithManualFallback(path, xattrProvider, status), status.getSize());
+        DigestUtils.getDigestWithManualFallback(digestCacheKey, path, xattrProvider, status),
+        status.getSize());
   }
 
   public static Digest compute(DeterministicWriter input, HashFunction hashFunction)
@@ -177,8 +185,13 @@ public class DigestUtil {
     return hashFn.getHashFunction().hashBytes(data).asBytes();
   }
 
+  /** Builds a {@link Digest} from a binary hash. */
   public static Digest buildDigest(byte[] hash, long size) {
-    return buildDigest(HashCode.fromBytes(hash).toString(), size);
+    Preconditions.checkArgument(hash.length > 0, "A hash must contain at least 1 byte.");
+    return Digest.newBuilder()
+        .setHashBytes(DigestUtils.toHexByteString(hash))
+        .setSizeBytes(size)
+        .build();
   }
 
   public static Digest buildDigest(String hexHash, long size) {
@@ -204,7 +217,9 @@ public class DigestUtil {
   }
 
   public static byte[] toBinaryDigest(Digest digest) {
-    return HashCode.fromString(digest.getHash()).asBytes();
+    String hash = digest.getHash();
+    Preconditions.checkArgument(!hash.isEmpty(), "Digest hash must not be empty");
+    return HEX_FORMAT.parseHex(hash);
   }
 
   public static boolean isOldStyleDigestFunction(DigestFunction.Value digestFunction) {

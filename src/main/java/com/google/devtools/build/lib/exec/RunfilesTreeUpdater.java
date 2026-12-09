@@ -104,13 +104,15 @@ public class RunfilesTreeUpdater {
 
   private void updateRunfilesTree(RunfilesTree tree) throws IOException, ExecException {
     Path runfilesDir = execRoot.getRelative(tree.getExecPath());
-    Path inputManifest =
-        execRoot.getRelative(RunfilesSupport.inputManifestExecPath(tree.getExecPath()));
-    if (!inputManifest.exists()) {
+    PathFragment inputManifestExecPath = RunfilesSupport.inputManifestExecPath(tree.getExecPath());
+    Path inputManifest = execRoot.getRelative(inputManifestExecPath);
+    var inputManifestStat = inputManifest.statIfFound();
+    if (inputManifestStat == null) {
       return;
     }
-    Path outputManifest =
-        execRoot.getRelative(RunfilesSupport.outputManifestExecPath(tree.getExecPath()));
+    PathFragment outputManifestExecPath =
+        RunfilesSupport.outputManifestExecPath(tree.getExecPath());
+    Path outputManifest = execRoot.getRelative(outputManifestExecPath);
     try {
       // Avoid rebuilding the runfiles directory if the manifest in it matches the input manifest,
       // implying the symlinks exist and are already up to date. If the output manifest is a
@@ -121,14 +123,23 @@ public class RunfilesTreeUpdater {
       // which we must not treat as up to date, but we also don't want to unnecessarily rebuild the
       // runfiles directory all the time. Instead, check for the presence of the first runfile in
       // the manifest. If it is present, we can be certain that the previous mode wasn't SKIP.
-      if (tree.getSymlinksMode() == RunfileSymlinksMode.CREATE
-          && !outputManifest.isSymbolicLink()
-          && Arrays.equals(
-              DigestUtils.getDigestWithManualFallback(outputManifest, xattrProvider),
-              DigestUtils.getDigestWithManualFallback(inputManifest, xattrProvider))
-          && (OS.getCurrent() != OS.WINDOWS
-              || isRunfilesDirectoryPopulated(runfilesDir, outputManifest))) {
-        return;
+      if (tree.getSymlinksMode() == RunfileSymlinksMode.CREATE) {
+        // Not following symlinks means that the stat describes the output manifest itself, which is
+        // only the file we digest below if it isn't a symbolic link - which is checked first.
+        var outputManifestStat = outputManifest.statIfFound(Symlinks.NOFOLLOW);
+        if (outputManifestStat != null
+            && !outputManifestStat.isSymbolicLink()
+            && Arrays.equals(
+                DigestUtils.getDigestWithManualFallback(
+                    outputManifestExecPath, outputManifest, xattrProvider, outputManifestStat),
+                // The input manifest is an action output, so looking it up by its exec path hits
+                // the entry made when it was produced.
+                DigestUtils.getDigestWithManualFallback(
+                    inputManifestExecPath, inputManifest, xattrProvider, inputManifestStat))
+            && (OS.getCurrent() != OS.WINDOWS
+                || isRunfilesDirectoryPopulated(runfilesDir, outputManifest))) {
+          return;
+        }
       }
     } catch (IOException e) {
       // Ignore it - we will just try to create runfiles directory.
@@ -138,8 +149,7 @@ public class RunfilesTreeUpdater {
       runfilesDir.createDirectoryAndParents();
     }
 
-    SymlinkTreeHelper helper =
-        new SymlinkTreeHelper(inputManifest, outputManifest, runfilesDir, tree.getWorkspaceName());
+    SymlinkTreeHelper helper = new SymlinkTreeHelper(inputManifest, outputManifest, runfilesDir);
 
     switch (tree.getSymlinksMode()) {
       case CREATE -> {
@@ -156,11 +166,11 @@ public class RunfilesTreeUpdater {
         new BufferedReader(new InputStreamReader(outputManifest.getInputStream(), ISO_8859_1))) {
       // If it is created at all, the manifest always contains at least one line.
       relativeRunfilePath = Splitter.on(' ').splitToList(reader.readLine()).get(0);
+      // The runfile could be a dangling symlink.
+      return runfilesDir.getRelative(relativeRunfilePath).exists(Symlinks.NOFOLLOW);
     } catch (IOException e) {
       // Instead of failing outright, just assume the runfiles directory is not populated.
       return false;
     }
-    // The runfile could be a dangling symlink.
-    return runfilesDir.getRelative(relativeRunfilePath).exists(Symlinks.NOFOLLOW);
   }
 }

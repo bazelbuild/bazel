@@ -13,6 +13,9 @@
 // limitations under the License.
 package com.google.devtools.build.lib.buildtool;
 
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
+
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.actions.CommandLineExpansionException;
@@ -77,6 +80,12 @@ public final class AqueryProcessor extends PostAnalysisQueryProcessor<Configured
   /** Outputs the current action graph from Skyframe. */
   public BlazeCommandResult dumpActionGraphFromSkyframe(CommandEnvironment env) {
     AqueryOptions aqueryOptions = getQueryOptions(env);
+    if (aqueryOptions.getPruneUnusedActions()) {
+      String message = "--prune_unused_actions is currently not supported with --skyframe_state.";
+      env.getReporter().handle(Event.error(message));
+      return getFailureResult(message, Code.SKYFRAME_STATE_PREREQ_UNMET);
+    }
+
     try (QueryRuntimeHelper queryRuntimeHelper =
         env.getRuntime().getQueryRuntimeHelperFactory().create(env, aqueryOptions)) {
 
@@ -175,7 +184,8 @@ public final class AqueryProcessor extends PostAnalysisQueryProcessor<Configured
             aqueryOptions,
             request
                 .getOptions(AqueryOptions.class)
-                .getLabelPrinter(starlarkSemantics, mainRepoTargetParser.getRepoMapping()));
+                .getLabelPrinter(starlarkSemantics, mainRepoTargetParser.getRepoMapping()),
+            request.getTopLevelArtifactContext());
     queryEnvironment.setActionFilters(actionFilters);
 
     return queryEnvironment;
@@ -218,9 +228,11 @@ public final class AqueryProcessor extends PostAnalysisQueryProcessor<Configured
 
         String patternString = functionExpression.getArgs().get(0).getWord();
         try {
-          actionFiltersBuilder.put(actionFilterFunction.getName(), Pattern.compile(patternString));
+          actionFiltersBuilder.put(
+              actionFilterFunction.getName(), Pattern.compile(internalToUnicode(patternString)));
         } catch (PatternSyntaxException e) {
-          throw new AqueryActionFilterException("Wrong query syntax: " + e.getMessage());
+          throw new AqueryActionFilterException(
+              "Wrong query syntax: " + unicodeToInternal(e.getMessage()));
         }
       } else {
         nonAqueryFilterFunctionExpression = functionExpression;

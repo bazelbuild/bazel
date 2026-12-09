@@ -138,11 +138,12 @@ public final class PathPackageLocator {
   public static String maybeReplaceWorkspaceInString(String pathElement, PathFragment workspace) {
     return pathElement.replace(WORKSPACE_WILDCARD, workspace.getPathString());
   }
+
   /**
    * A factory of PathPackageLocators from a list of path elements. Elements may contain
    * "%workspace%", indicating the workspace.
    *
-   * <p>If any of the paths given do not exist, an exception will be thrown.
+   * <p>If none of the paths given exist, an exception will be thrown.
    *
    * @param outputBase the output base. Can be null if remote repositories are not in use.
    * @param pathElements Each element must be an absolute path, relative path, or some string
@@ -164,7 +165,8 @@ public final class PathPackageLocator {
       EventHandler eventHandler,
       PathFragment workspace,
       Path clientWorkingDirectory,
-      List<BuildFileName> buildFilesByPriority) {
+      List<BuildFileName> buildFilesByPriority)
+      throws AbruptExitException {
     return createInternal(
         outputBase,
         pathElements,
@@ -197,7 +199,8 @@ public final class PathPackageLocator {
       EventHandler eventHandler,
       PathFragment workspace,
       Path clientWorkingDirectory,
-      List<BuildFileName> buildFilesByPriority) {
+      List<BuildFileName> buildFilesByPriority)
+      throws AbruptExitException {
     List<Root> resolvedPaths = new ArrayList<>();
 
     for (String pathElement : pathElements) {
@@ -223,9 +226,40 @@ public final class PathPackageLocator {
                     + "' wildcard."));
       }
 
-      if (rootPath.exists()) {
+      boolean rootPathExists;
+      try {
+        rootPathExists = rootPath.exists();
+      } catch (IOException e) {
+        throw new AbruptExitException(
+            DetailedExitCode.of(
+                FailureDetail.newBuilder()
+                    .setMessage(
+                        String.format(
+                            "Failed to check whether directory '%s' specified in --package_path"
+                                + " exists: %s",
+                            pathElement, e.getMessage()))
+                    .setPackageOptions(
+                        FailureDetails.PackageOptions.newBuilder()
+                            .setCode(Code.PACKAGE_PATH_IO_EXCEPTION))
+                    .build()));
+      }
+
+      if (rootPathExists) {
         resolvedPaths.add(Root.fromPath(rootPath));
       }
+    }
+
+    if (resolvedPaths.isEmpty()) {
+      throw new AbruptExitException(
+          DetailedExitCode.of(
+              FailureDetail.newBuilder()
+                  .setMessage(
+                      String.format(
+                          "None of the directories specified in --package_path '%s' exist",
+                          String.join(":", pathElements)))
+                  .setPackageOptions(
+                      FailureDetails.PackageOptions.newBuilder().setCode(Code.PACKAGE_PATH_INVALID))
+                  .build()));
     }
 
     return new PathPackageLocator(outputBase, resolvedPaths, buildFilesByPriority);
@@ -255,22 +289,6 @@ public final class PathPackageLocator {
     }
     return maybeReplaceWorkspaceInString(
         packagePaths.getFirst(), directories.getWorkspace().asFragment());
-  }
-
-  /**
-   * Returns the path to the WORKSPACE file for this build.
-   *
-   * <p>If there are WORKSPACE files beneath multiple package path entries, the first one always
-   * wins.
-   */
-  public Path getWorkspaceFile(SyscallCache syscallCache) {
-    // TODO(bazel-team): correctness in the presence of changes to the location of the WORKSPACE
-    //  file.
-    Path workspaceFile = getFilePath(LabelConstants.WORKSPACE_DOT_BAZEL_FILE_NAME, syscallCache);
-    if (workspaceFile != null) {
-      return workspaceFile;
-    }
-    return getFilePath(LabelConstants.WORKSPACE_FILE_NAME, syscallCache);
   }
 
   @Nullable

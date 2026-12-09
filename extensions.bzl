@@ -18,9 +18,34 @@
 
 load("@rules_graalvm//graalvm:repositories.bzl", "graalvm_repository")
 load("//:distdir.bzl", "repo_cache_tar")
-load("//:repositories.bzl", "DIST_ARCHIVE_REPOS", "embedded_jdk_repositories")
+load("//:repositories.bzl", "DIST_ARCHIVE_ARTIFACTS", "DIST_ARCHIVE_REPOS", "embedded_jdk_repositories")
 load("//src/tools/bzlmod:utils.bzl", "parse_bazel_module_repos")
 load("//tools/distributions/debian:deps.bzl", "debian_deps")
+
+# Rust crates and helper binaries cached for offline bootstrap. Kept here
+# rather than in `repositories.bzl` because `bazel_build_deps` is reproducible,
+# whereas `repositories.bzl` also defines the non-reproducible
+# `async_profiler_repos` extension recorded in `MODULE.bazel.lock`.
+_RUST_BOOTSTRAP_ARTIFACTS = {
+    # Prebuilt `toml2json` binaries executed by `@rules_rs`'s `crate` extension
+    # and crate repository rules to parse `Cargo.toml` files into JSON.
+    "https://github.com/hermeticbuild/toml2json/releases/download/v0.0.26/toml2json_darwin_amd64": "sha256-Yy2klzMdeqXy3Ta3w8QzljniA7uvpW23fwu0bPRgiaY=",
+    "https://github.com/hermeticbuild/toml2json/releases/download/v0.0.26/toml2json_darwin_arm64": "sha256-E+AAuxD2b9PrfnLB+7OCpyhZ/vuadbmRc3KLATa9ky8=",
+    "https://github.com/hermeticbuild/toml2json/releases/download/v0.0.26/toml2json_linux_amd64": "sha256-h5IbNs6zQ68VL8mIvlnuxJrJhl8uSZpIFSvtA+Zvgig=",
+    "https://github.com/hermeticbuild/toml2json/releases/download/v0.0.26/toml2json_linux_arm64": "sha256-snHgQ+WIFDU6Pyift854GY10LnMBSTJdBiLXHz2FlbU=",
+    "https://github.com/hermeticbuild/toml2json/releases/download/v0.0.26/toml2json_windows_amd64.exe": "sha256-P7A3Ryx+wkhbHJZSU0BIQb+jLVcUibdt+7wcetaEiIQ=",
+    "https://github.com/hermeticbuild/toml2json/releases/download/v0.0.26/toml2json_windows_arm64.exe": "sha256-+CX3tq6hgbsFDUES0yNOxO8N5F+tyeb5nArcsI25z2Q=",
+    # Crates.io archives required by `@com_google_protobuf//rust:protobuf` and
+    # `rust_upb_proto_library`. Must be kept in sync with
+    # `rust/bazel/Cargo.lock` in `third_party/protobuf.patch`.
+    "https://static.crates.io/crates/linkme/linkme-0.3.36.crate": "sha256-6DJy1GNz+43symhFeaw+fI89cdTMOqaT34dZ4mCuQc8=",
+    "https://static.crates.io/crates/linkme-impl/linkme-impl-0.3.36.crate": "sha256-MtWeIEA8fQj+YrQ3bt/lx/su8eaxRlN5aG0PIcjfREs=",
+    "https://static.crates.io/crates/paste/paste-1.0.15.crate": "sha256-V8DXt0tWO0nTja4AoMN9TW3ptDI4KyiS8FdN3K5z/Qo=",
+    "https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate": "sha256-mF5+ybt0XmzmU1tUTYTWzW962L1xHDmJOK6YO5GnZtk=",
+    "https://static.crates.io/crates/quote/quote-1.0.47.crate": "sha256-H79NsUKkc6jYDCa78YRU7UWL+NJsghnDMdrs/b0HkAE=",
+    "https://static.crates.io/crates/syn/syn-2.0.119.crate": "sha256-hygxtkLRoHmZqWKjUe01uVXqLPyPOGIJHiokCoTxcpc=",
+    "https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate": "sha256-osdU1sM3laHDJHJ0KOWn3ttbBhlfmJC9vLp2DT4kZWM=",
+}
 
 ### Dependencies for building Bazel
 def _bazel_build_deps(ctx):
@@ -30,17 +55,22 @@ def _bazel_build_deps(ctx):
     repo_cache_tar(
         name = "bootstrap_repo_cache",
         repos = DIST_ARCHIVE_REPOS,
+        artifacts = DIST_ARCHIVE_ARTIFACTS | _RUST_BOOTSTRAP_ARTIFACTS,
         dirname = "derived/repository_cache",
         lockfiles = [
             "//:MODULE.bazel.lock",
             "//src/test/tools/bzlmod:MODULE.bazel.lock",
         ],
+        reproducible = True,
     )
     BAZEL_TOOLS_DEPS_REPOS = parse_bazel_module_repos(ctx, ctx.path(Label("//src/test/tools/bzlmod:MODULE.bazel.lock")))
     repo_cache_tar(
         name = "bazel_tools_repo_cache",
         repos = BAZEL_TOOLS_DEPS_REPOS,
         lockfiles = ["//src/test/tools/bzlmod:MODULE.bazel.lock"],
+        # Integration tests rely on this repo's fetch populating the repository cache, which
+        # wouldn't happen if it were served from a cache.
+        reproducible = False,
     )
     graalvm_repository(
         name = "graalvm_ce",

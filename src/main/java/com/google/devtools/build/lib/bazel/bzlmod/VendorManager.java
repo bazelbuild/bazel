@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.bazel.bzlmod;
 
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableList;
@@ -29,9 +30,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
-import java.io.UnsupportedEncodingException;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -65,6 +64,9 @@ public class VendorManager {
     if (!vendorDirectory.exists()) {
       vendorDirectory.createDirectoryAndParents();
     }
+    // The external directory may be on a file system that wraps the one the vendor directory is
+    // on, but files can only be moved within a file system.
+    externalRepoRoot = externalRepoRoot.forHostFileSystem();
 
     for (RepositoryName repo : reposToVendor) {
       try (SilentCloseable c =
@@ -148,9 +150,9 @@ public class VendorManager {
    *
    * @param url The URL to check.
    * @return true if the URL is vendored, false otherwise.
-   * @throws UnsupportedEncodingException if the URL decoding fails.
+   * @throws IOException if an I/O error occurs.
    */
-  public boolean isUrlVendored(URI url) throws UnsupportedEncodingException {
+  public boolean isUrlVendored(URI url) throws IOException {
     return getVendorPathForUrl(url).isFile();
   }
 
@@ -223,15 +225,16 @@ public class VendorManager {
    *
    * @param url The URL to get the vendor path for.
    * @return The vendor path.
-   * @throws UnsupportedEncodingException if the URL decoding fails.
    */
-  public Path getVendorPathForUrl(URI url) throws UnsupportedEncodingException {
+  public Path getVendorPathForUrl(URI url) {
     String host = url.getHost().toLowerCase(Locale.ROOT); // Host names are case-insensitive
     String path = url.getPath();
-    path = URLDecoder.decode(path, "UTF-8");
     if (path.startsWith("/")) {
       path = path.substring(1);
     }
-    return vendorDirectory.getRelative(REGISTRIES_DIR).getRelative(host).getRelative(path);
+    return vendorDirectory
+        .getRelative(REGISTRIES_DIR)
+        .getRelative(host)
+        .getRelative(unicodeToInternal(path));
   }
 }

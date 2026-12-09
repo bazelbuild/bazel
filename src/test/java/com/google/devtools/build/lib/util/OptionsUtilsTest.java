@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.util;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.TruthJUnit.assume;
 import static org.junit.Assert.assertThrows;
 
 import com.google.devtools.build.lib.util.OptionsUtils.PathFragmentConverter;
@@ -196,6 +197,37 @@ public class OptionsUtilsTest {
   }
 
   @Test
+  public void tildeOnlyExpandedAtStart() throws Exception {
+    assertThat(convertOne("~/foo/~bar"))
+        .isEqualTo(fragment(System.getProperty("user.home") + "/foo/~bar"));
+    assertThat(convertOne("~/foo/~/bar"))
+        .isEqualTo(fragment(System.getProperty("user.home") + "/foo/~/bar"));
+    assertThat(convertOne("foo/~/bar")).isEqualTo(fragment("foo/~/bar"));
+    assertThat(convertOne("~foo")).isEqualTo(fragment("~foo"));
+    assertThat(convertOne("~")).isEqualTo(fragment("~"));
+  }
+
+  @Test
+  public void tildeBackslashNotExpandedOnUnix() throws Exception {
+    assume().that(OS.getCurrent()).isNotEqualTo(OS.WINDOWS);
+    assertThat(convertOne("~\\foo")).isEqualTo(fragment("~\\foo"));
+  }
+
+  @Test
+  public void nonAsciiHome() throws Exception {
+    String oldHome = System.getProperty("user.home");
+    System.setProperty(
+        "user.home",
+        StringEncoding.internalToPlatform(StringEncoding.unicodeToInternal("/home/jörg 🌱")));
+    try {
+      assertThat(convertOne("~/foo"))
+          .isEqualTo(fragment(StringEncoding.unicodeToInternal("/home/jörg 🌱/foo")));
+    } finally {
+      System.setProperty("user.home", oldHome);
+    }
+  }
+
+  @Test
   public void absolutePathFragmentConverter_convertsAbsolutePath(
       @TestParameter({"/", "/dir/file"}) String path) throws Exception {
     OptionsUtils.AbsolutePathFragmentConverter converter =
@@ -212,5 +244,25 @@ public class OptionsUtilsTest {
         assertThrows(OptionsParsingException.class, () -> converter.convert("relative/path"));
 
     assertThat(e).hasMessageThat().isEqualTo("Not an absolute path: 'relative/path'");
+  }
+
+  @Test
+  public void workspacePathFragmentConverter() throws Exception {
+    OptionsUtils.WorkspacePathFragmentConverter converter =
+        new OptionsUtils.WorkspacePathFragmentConverter();
+
+    assertThat(converter.convert("relative/path")).isEqualTo(PathFragment.create("relative/path"));
+
+    OptionsParsingException absoluteException =
+        assertThrows(OptionsParsingException.class, () -> converter.convert("/absolute/path"));
+    assertThat(absoluteException)
+        .hasMessageThat()
+        .isEqualTo("Expected relative path but got '/absolute/path'.");
+
+    OptionsParsingException uplevelException =
+        assertThrows(OptionsParsingException.class, () -> converter.convert("../uplevel/path"));
+    assertThat(uplevelException)
+        .hasMessageThat()
+        .isEqualTo("Expected path without uplevel references ('..') but got '../uplevel/path'.");
   }
 }

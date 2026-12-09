@@ -150,6 +150,7 @@ public abstract class BuildEventServiceOptions extends OptionsBase {
           Specifies the maximal size of stdout or stderr to be buffered in BEP, before it is
           reported as a progress event. Individual writes are still reported in a single
           event, even if larger than the specified value up to `--bes_outerr_chunk_size`.
+          Buffered output is reported at least once per second regardless of this value.
           """)
   public abstract int getBesOuterrBufferSize();
 
@@ -249,6 +250,19 @@ public abstract class BuildEventServiceOptions extends OptionsBase {
   public abstract Duration getBesOomFinishUploadTimeout();
 
   public abstract void setBesOomFinishUploadTimeout(Duration value);
+
+  @Option(
+      name = "experimental_memory_profile_await_bes_quiescence",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.LOGGING,
+      effectTags = {OptionEffectTag.BAZEL_MONITORING},
+      help =
+          "If set, wait for the Build Event Service event queue to quiesce before taking memory"
+              + " profile measurements at the end of the build. Ignored if --memory_profile is not"
+              + " set.")
+  public abstract boolean getExperimentalMemoryProfileAwaitBesQuiescence();
+
+  public abstract void setExperimentalMemoryProfileAwaitBesQuiescence(boolean value);
 
   /** Determines the mode that will be used to upload data to the Build Event Service. */
   public enum BesUploadMode {

@@ -19,6 +19,7 @@ import com.google.common.base.Strings;
 import com.google.common.hash.HashCode;
 import com.google.common.hash.Hashing;
 import com.google.devtools.common.options.Converter;
+import com.google.devtools.common.options.Converters.RangeConverter;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
@@ -163,4 +164,54 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
       effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
       help = "If true, Blaze will emit debug events for remote analysis caching.")
   public abstract boolean getEmitBepUploadEvents();
+
+  // This option has no consumers in Bazel; it is read by Google-internal code. Do not remove.
+  @Option(
+      name = "skycache_interactive_messages",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "If true, Skycache console messages may include developer-focused guidance. If false,"
+              + " they are written for an automated environment.")
+  public abstract boolean getInteractiveMessages();
+
+  @Option(
+      name = "skycache_in_snapshot_workspaces",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "If false, Skycache is disabled for builds in workspaces that report a snapshot of their"
+              + " state, as opposed to workspaces identified only by the version they are synced"
+              + " to. Has no effect in workspaces without snapshots.")
+  public abstract boolean getSkycacheInSnapshotWorkspaces();
+
+  /**
+   * A converter for cache size limits allowing {@code -1} (unbounded) or any non-negative integer.
+   */
+  public static final class UnboundedOrNonNegativeIntegerConverter extends RangeConverter {
+    public UnboundedOrNonNegativeIntegerConverter() {
+      super(-1, Integer.MAX_VALUE);
+    }
+  }
+
+  @Option(
+      name = "experimental_skycache_check_nested_set_owner",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "If true, Skycache serialization fails when encountering a non-empty NestedSet without"
+              + " an owner.")
+  public abstract boolean getCheckNestedSetOwner();
+
+  @Option(
+      name = "skycache_serialization_cache_max_size",
+      defaultValue = "-1",
+      converter = UnboundedOrNonNegativeIntegerConverter.class,
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help = "Maximum number of entries in the Skycache serialization cache. -1 means unbounded.")
+  public abstract int getSerializationCacheMaxSize();
 }

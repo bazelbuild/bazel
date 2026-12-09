@@ -33,6 +33,7 @@
 #include <mutex>  // NOLINT
 #include <set>
 #include <sstream>
+#include <string>
 #include <thread>       // NOLINT (to silence Google-internal linter)
 #include <type_traits>  // static_assert
 #include <utility>
@@ -47,13 +48,17 @@
 #include "src/main/cpp/util/file_platform.h"
 #include "src/main/cpp/util/logging.h"
 #include "src/main/cpp/util/md5.h"
-#include "src/main/cpp/util/numbers.h"
 #include "src/main/cpp/util/path.h"
 #include "src/main/cpp/util/path_platform.h"
 #include "src/main/cpp/util/strings.h"
 #include "src/main/native/windows/file.h"
 #include "src/main/native/windows/process.h"
 #include "src/main/native/windows/util.h"
+#include "absl/strings/match.h"
+#include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_split.h"
+#include "absl/time/time.h"
 
 namespace blaze {
 
@@ -111,7 +116,8 @@ class DumpContext {
  public:
   DumpContext(unique_ptr<uint8_t[]> data, const size_t size,
               const blaze_util::Path& path, std::mutex* dir_cache_lock,
-              std::set<blaze_util::Path>* dir_cache, std::mutex* error_lock_,
+              std::set<blaze_util::Path>* dir_cache,
+              std::mutex* error_lock,  // NOLINT(build/c++11)
               string* error_msg);
   void Run();
 
@@ -122,11 +128,11 @@ class DumpContext {
   const size_t size_;
   const blaze_util::Path path_;
 
-  std::mutex* dir_cache_lock_;
-  std::set<blaze_util::Path>* dir_cache_;
+  std::mutex* const dir_cache_lock_;  // NOLINT(build/c++11)
+  std::set<blaze_util::Path>* const dir_cache_;
 
-  std::mutex* error_lock_;
-  string* error_msg_;
+  std::mutex* const error_lock_;  // NOLINT(build/c++11)
+  string* const error_msg_;
 };
 
 VOID CALLBACK WorkCallback(_Inout_ PTP_CALLBACK_INSTANCE Instance,
@@ -223,12 +229,14 @@ DumpContext::DumpContext(unique_ptr<uint8_t[]> data, const size_t size,
                          const blaze_util::Path& path,
                          std::mutex* dir_cache_lock,
                          std::set<blaze_util::Path>* dir_cache,
-                         std::mutex* error_lock_, string* error_msg)
+                         std::mutex* error_lock,  // NOLINT(build/c++11)
+                         string* error_msg)
     : data_(std::move(data)),
       size_(size),
       path_(path),
       dir_cache_lock_(dir_cache_lock),
       dir_cache_(dir_cache),
+      error_lock_(error_lock),
       error_msg_(error_msg) {}
 
 void DumpContext::Run() {
@@ -306,7 +314,8 @@ BOOL WINAPI ConsoleCtrlHandler(_In_ DWORD ctrlType) {
         if (SignalHandler::Get().GetServerProcessInfo()->server_pid_ != -1) {
           KillServerProcess(
               SignalHandler::Get().GetServerProcessInfo()->server_pid_,
-              SignalHandler::Get().GetOutputBase());
+              SignalHandler::Get().GetOutputBase(),
+              /*from_signal_handler=*/true);
         }
         _exit(1);
       }
@@ -365,9 +374,7 @@ void SigPrintf(const char* format, ...) {
 
 void WarnFilesystemType(const blaze_util::Path& output_base) {}
 
-string GetProcessIdAsString() {
-  return blaze_util::ToString(GetCurrentProcessId());
-}
+string GetProcessIdAsString() { return absl::StrCat(GetCurrentProcessId()); }
 
 string GetSelfPath(const char* argv0) {
   WCHAR buffer[kWindowsPathBufferSize] = {0};
@@ -456,19 +463,19 @@ std::unique_ptr<blaze_util::Path> GetProcessCWD(int pid) {
 }
 
 bool IsSharedLibrary(const string& filename) {
-  return (blaze_util::ends_with(filename, ".dll") ||
-          blaze_util::ends_with(filename, ".pyd"));
+  return (absl::EndsWith(filename, ".dll") || absl::EndsWith(filename, ".pyd"));
 }
 
 string GetSystemJavabase() {
   string javahome(GetPathEnv("JAVA_HOME"));
   if (!javahome.empty()) {
-    string javac = blaze_util::JoinPath(javahome, "bin/javac.exe");
-    if (blaze_util::PathExists(javac.c_str())) {
+    string java = blaze_util::JoinPath(javahome, "bin/java.exe");
+    if (blaze_util::PathExists(java.c_str())) {
       return javahome;
     }
     BAZEL_LOG(WARNING)
-        << "Ignoring JAVA_HOME, because it must point to a JDK, not a JRE.";
+        << "Ignoring JAVA_HOME, because it does not contain a bin/java.exe "
+           "executable.";
   }
 
   return "";
@@ -550,8 +557,7 @@ static void WriteProcessStartupTime(const blaze_util::Path& server_dir,
   }
 
   blaze_util::Path start_time_file = server_dir.GetRelative("server.starttime");
-  if (!blaze_util::WriteFile(blaze_util::ToString(start_time),
-                             start_time_file)) {
+  if (!blaze_util::WriteFile(absl::StrCat(start_time), start_time_file)) {
     BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
         << "WriteProcessStartupTime(" << server_dir.AsPrintablePath()
         << "): WriteFile(" << start_time_file.AsPrintablePath()
@@ -626,6 +632,11 @@ int ExecuteDaemon(
     const blaze_util::Path& daemon_output, const bool daemon_out_append,
     const blaze_util::Path& binaries_dir, const blaze_util::Path& server_dir,
     const StartupOptions& options, BlazeServerStartup** server_startup) {
+  if (!options.allow_server_subprocesses) {
+    BAZEL_DIE(blaze_exit_code::BAD_ARGV)
+        << "--noallow_server_subprocesses is not supported on Windows.";
+  }
+
   SECURITY_ATTRIBUTES inheritable_handle_sa = {sizeof(SECURITY_ATTRIBUTES),
                                                nullptr, TRUE};
 
@@ -724,7 +735,7 @@ int ExecuteDaemon(
   // Pass ownership of processInfo.hProcess
   *server_startup = new ProcessHandleBlazeServerStartup(processInfo.hProcess);
 
-  string pid_string = blaze_util::ToString(processInfo.dwProcessId);
+  string pid_string = absl::StrCat(processInfo.dwProcessId);
   blaze_util::Path pid_file = server_dir.GetRelative(kServerPidFile);
   if (!blaze_util::WriteFile(pid_string, pid_file)) {
     // Not a lot we can do if this fails
@@ -740,11 +751,9 @@ int ExecuteDaemon(
 }
 
 // Run the given program in the current working directory, using the given
-// argument vector, wait for it to finish, then exit ourselves with the exitcode
-// of that program.
-ATTRIBUTE_NORETURN static void ExecuteProgram(
-    const blaze_util::Path& exe,
-    const std::vector<std::wstring>& wargs_vector) {
+// argument vector, wait for it to finish, then return its exit code.
+static int RunProgram(const blaze_util::Path& exe,
+                      const std::vector<std::wstring>& wargs_vector) {
   CmdLine cmdline;
   CreateCommandLine(&cmdline, blaze_util::Path(), wargs_vector);
 
@@ -766,21 +775,82 @@ ATTRIBUTE_NORETURN static void ExecuteProgram(
         << "ExecuteProgram(" << exe.AsPrintablePath()
         << ") failed: " << blaze_util::WstringToCstring(werror);
   }
-  exit(x);
+  return x;
+}
+
+// Run the given program in the current working directory, using the given
+// argument vector, wait for it to finish, then exit ourselves with the exitcode
+// of that program.
+ATTRIBUTE_NORETURN static void ExecuteProgram(
+    const blaze_util::Path& exe,
+    const std::vector<std::wstring>& wargs_vector) {
+  exit(RunProgram(exe, wargs_vector));
+}
+
+// Appends an argument quoted for a Java launcher argument file to *out.
+// Within quotes, a backslash starts an escape sequence and a line break ends
+// the argument.
+static void AppendQuotedForJavaArgFile(const string& arg, string* out) {
+  *out += '"';
+  for (char c : arg) {
+    switch (c) {
+      case '\\':
+      case '"':
+        *out += '\\';
+        *out += c;
+        break;
+      case '\n':
+        *out += "\\n";
+        break;
+      case '\r':
+        *out += "\\r";
+        break;
+      default:
+        *out += c;
+    }
+  }
+  *out += '"';
 }
 
 void ExecuteServerJvm(const blaze_util::Path& exe,
                       const std::vector<string>& server_jvm_args,
-                      bool run_in_user_cgroup) {
-  std::vector<std::wstring> wargs;
-  wargs.reserve(server_jvm_args.size());
-  for (const string& a : server_jvm_args) {
-    std::wstring wa = blaze_util::CstringToWstring(a);
-    std::wstring wesc = bazel::windows::WindowsEscapeArg(wa);
-    wargs.push_back(wesc);
+                      const blaze_util::Path& binaries_dir,
+                      const blaze_util::Path& argfile, bool run_in_user_cgroup,
+                      bool allow_server_subprocesses) {
+  if (!allow_server_subprocesses) {
+    BAZEL_DIE(blaze_exit_code::BAD_ARGV)
+        << "--noallow_server_subprocesses is not supported on Windows.";
   }
 
-  ExecuteProgram(exe, wargs);
+  // The arguments can exceed the command line length limit of CreateProcessW,
+  // for example in batch mode with a large client environment passed via
+  // --client_env. Let the Java launcher read them from a file instead. The
+  // embedded JDK's java.exe uses UTF-8 as its active code page and thus reads
+  // the file as UTF-8.
+  string content;
+  // Skip the first argument, it is equal to 'exe'.
+  for (size_t i = 1; i < server_jvm_args.size(); ++i) {
+    AppendQuotedForJavaArgFile(server_jvm_args[i], &content);
+    content += '\n';
+  }
+  if (!blaze_util::WriteFile(content, argfile, 0600)) {
+    BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
+        << "ExecuteServerJvm: failed to write " << argfile.AsPrintablePath()
+        << ": " << GetLastErrorString();
+  }
+  wstring wshort_argfile;
+  string error;
+  if (!blaze_util::AsShortWindowsPath(argfile.AsNativePath(), &wshort_argfile,
+                                      &error)) {
+    BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
+        << "ExecuteServerJvm: AsShortWindowsPath(" << argfile.AsPrintablePath()
+        << "): " << error;
+  }
+  int exit_code = RunProgram(
+      exe, {exe.AsNativePath(),
+            bazel::windows::WindowsEscapeArg(L"@" + wshort_argfile)});
+  blaze_util::UnlinkPath(argfile);
+  exit(exit_code);
 }
 
 void ExecuteRunRequest(const blaze_util::Path& exe,
@@ -841,11 +911,18 @@ bool VerifyServerProcess(int pid, const blaze_util::Path& output_base) {
 
   // If start time file got deleted, but PID file didn't, assume that this is an
   // old Bazel process that doesn't know how to write start time files yet.
-  return !file_present ||
-         recorded_start_time == blaze_util::ToString(start_time);
+  return !file_present || recorded_start_time == absl::StrCat(start_time);
 }
 
-bool KillServerProcess(int pid, const blaze_util::Path& output_base) {
+std::string ParseProcStatDiagnosis(absl::string_view /*statline*/,
+                                   int /*pid*/) {
+  return "";
+}
+
+std::string GetProcessTerminationDiagnosis(int /*pid*/) { return ""; }
+
+bool KillServerProcess(int pid, const blaze_util::Path& output_base,
+                       bool from_signal_handler) {
   AutoHandle process(::OpenProcess(
       PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
   DWORD exitcode = 0;
@@ -857,12 +934,21 @@ bool KillServerProcess(int pid, const blaze_util::Path& output_base) {
   }
 
   BOOL result = TerminateProcess(process, /*uExitCode*/ 0);
-  if (!result || !AwaitServerProcessTermination(pid, output_base,
-                                                kPostKillGracePeriodSeconds)) {
+  if (!result || !AwaitServerProcessTermination(
+                     pid, output_base, kPostKillGracePeriodSeconds,
+                     TerminationReason::kKillSignal)) {
     string err = GetLastErrorString();
+    string diagnosis;
+    if (!from_signal_handler) {
+      diagnosis = GetProcessTerminationDiagnosis(pid);
+      if (!diagnosis.empty()) {
+        diagnosis = " Diagnosis: " + diagnosis;
+      }
+    }
     BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
         << "Cannot terminate server process with PID " << pid
-        << ", output_base=(" << output_base.AsPrintablePath() << "): " << err;
+        << ", output_base=(" << output_base.AsPrintablePath() << "): " << err
+        << diagnosis;
   }
   return result;
 }
@@ -1116,7 +1202,8 @@ static bool StillExists(HANDLE handle, const string& name) {
 std::pair<LockHandle, DurationMillis> AcquireLock(const std::string& name,
                                                   const blaze_util::Path& path,
                                                   LockMode mode,
-                                                  bool batch_mode, bool block) {
+                                                  bool batch_mode,
+                                                  absl::Duration timeout) {
   const uint64_t start_time = GetMillisecondsMonotonic();
   bool multiple_attempts = false;
 
@@ -1167,22 +1254,36 @@ std::pair<LockHandle, DurationMillis> AcquireLock(const std::string& name,
 
     if (!multiple_attempts) {
       BAZEL_LOG(USER) << "Another command holds the " << name << " lock.";
-      if (block) {
-        BAZEL_LOG(USER) << "Waiting for it to complete...";
-      }
-      fflush(stderr);
     }
 
-    if (!block) {
+    if (timeout <= absl::ZeroDuration()) {
       BAZEL_DIE(blaze_exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK)
           << "Exiting because the " << name
           << " lock is held and --noblock_for_lock was given.";
     }
 
-    multiple_attempts = true;
+    DWORD sleep_ms = 500;
+    if (timeout != absl::InfiniteDuration()) {
+      const uint64_t elapsed = GetMillisecondsMonotonic() - start_time;
+      const uint64_t timeout_ms = absl::ToInt64Milliseconds(timeout);
+      if (elapsed >= timeout_ms) {
+        BAZEL_DIE(blaze_exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK)
+            << "Exiting because the " << name
+            << " lock is held and --block_for_lock=" << timeout_ms
+            << "ms timeout expired.";
+      }
+      sleep_ms =
+          static_cast<DWORD>(std::min<uint64_t>(500ULL, timeout_ms - elapsed));
+    }
 
+    if (!multiple_attempts) {
+      BAZEL_LOG(USER) << "Waiting for it to complete...";
+      fflush(stderr);
+    }
+
+    multiple_attempts = true;
     CloseHandle(handle);
-    Sleep(/* dwMilliseconds */ 500);
+    Sleep(/* dwMilliseconds */ sleep_ms);
   }
 }
 
@@ -1258,21 +1359,22 @@ bool IsStandardTerminal() {
 int GetTerminalColumns() {
   string columns_env = GetEnv("COLUMNS");
   if (!columns_env.empty()) {
-    char* endptr;
-    int columns = blaze_util::strto32(columns_env.c_str(), &endptr, 10);
-    if (*endptr == '\0') {  // $COLUMNS is a valid number
+    int columns;
+    if (absl::SimpleAtoi(columns_env, &columns)) {
       return columns;
     }
   }
 
-  HANDLE stdout_handle = ::GetStdHandle(STD_OUTPUT_HANDLE);
-  if (stdout_handle != INVALID_HANDLE_VALUE) {
-    // stdout_handle may be invalid when stdout is redirected.
-    CONSOLE_SCREEN_BUFFER_INFO screen_info;
-    if (GetConsoleScreenBufferInfo(stdout_handle, &screen_info)) {
-      int width = 1 + screen_info.srWindow.Right - screen_info.srWindow.Left;
-      if (width > 1) {
-        return width;
+  for (DWORD std_handle : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE}) {
+    HANDLE handle = ::GetStdHandle(std_handle);
+    if (handle != INVALID_HANDLE_VALUE) {
+      // handle may be invalid when the stream is redirected.
+      CONSOLE_SCREEN_BUFFER_INFO screen_info;
+      if (GetConsoleScreenBufferInfo(handle, &screen_info)) {
+        int width = 1 + screen_info.srWindow.Right - screen_info.srWindow.Left;
+        if (width > 1) {
+          return width;
+        }
       }
     }
   }
@@ -1424,45 +1526,98 @@ static string GetMsysBash() {
   return string();
 }
 
-static string GetBinaryFromPath(const string& binary_name) {
-  char found[MAX_PATH];
-  string path_list = blaze::GetPathEnv("PATH");
+// Returns whether `path` is under `dir`, ignoring case.
+static bool IsUnderDirectory(const blaze_util::Path& path,
+                             const blaze_util::Path& dir) {
+  if (dir.IsEmpty()) {
+    return false;
+  }
+  const std::wstring prefix = dir.AsNativePath() + L"\\";
+  const std::wstring file = path.AsNativePath();
+  int prefix_size = static_cast<int>(prefix.size());
+  return file.size() >= prefix.size() &&
+         CompareStringOrdinal(file.c_str(), prefix_size, prefix.c_str(),
+                              prefix_size, TRUE) == CSTR_EQUAL;
+}
+
+string FindBashInPath(const string& path_list, const string& windir,
+                      const string& local_app_data) {
+  // Skip the WSL launcher in %WINDIR% and its Microsoft Store alias, they
+  // cannot run Bazel's commands.
+  string error;
+  std::vector<blaze_util::Path> skip_dirs = {blaze_util::Path(windir, &error)};
+  if (!local_app_data.empty()) {
+    skip_dirs.emplace_back(local_app_data + "\\Microsoft\\WindowsApps", &error);
+  }
 
   // We do not fully replicate all the quirks of search in PATH.
   // There is no system function to do so, and that way lies madness.
-  size_t start = 0;
-  do {
-    // This ignores possibly quoted semicolons in PATH etc.
-    size_t end = path_list.find_first_of(";", start);
-    string path = path_list.substr(
-        start, end != string::npos ? end - start : string::npos);
+  // This ignores possibly quoted semicolons in PATH etc.
+  const std::vector<string> dirs =
+      absl::StrSplit(path_list, ';', absl::SkipEmpty());
+  for (string dir : dirs) {
     // Handle one typical way of quoting (where.exe does not handle this, but
     // CreateProcess does).
-    if (path.size() > 1 && path[0] == '"' && path[path.size() - 1] == '"') {
-      path = path.substr(1, path.size() - 2);
+    if (dir.size() > 1 && dir.front() == '"' && dir.back() == '"') {
+      dir = dir.substr(1, dir.size() - 2);
     }
-    if (SearchPathA(path.c_str(),         // _In_opt_  LPCTSTR lpPath,
-                    binary_name.c_str(),  // _In_      LPCTSTR lpFileName,
-                    0,                    // LPCTSTR lpExtension,
-                    sizeof(found),        // DWORD   nBufferLength,
-                    found,                // _Out_     LPTSTR  lpBuffer,
-                    0                     // _Out_opt_ LPTSTR  *lpFilePart
-                    )) {
-      BAZEL_LOG(INFO) << binary_name.c_str() << " found on PATH: " << found;
-      return string(found);
+    if (dir.empty()) {
+      continue;
     }
-    if (end == string::npos) {
-      break;
+    blaze_util::Path bash(blaze_util::JoinPath(dir, "bash.exe"), &error);
+    if (!blaze_util::PathExists(bash)) {
+      continue;
     }
-    start = end + 1;
-  } while (true);
-
+    if (std::any_of(skip_dirs.begin(), skip_dirs.end(),
+                    [&bash](const blaze_util::Path& skip_dir) {
+                      return IsUnderDirectory(bash, skip_dir);
+                    })) {
+      BAZEL_LOG(INFO) << "Ignoring " << bash.AsPrintablePath();
+      continue;
+    }
+    BAZEL_LOG(INFO) << "bash.exe found on PATH: " << bash.AsPrintablePath();
+    return bash.AsCommandLineArgument();
+  }
   return string();
 }
 
+// Returns Git for Windows' bash.exe from the install path in `root`, or an
+// empty string.
+static string GetGitForWindowsBash(HKEY root) {
+  WCHAR install_path[MAX_PATH];
+  DWORD size = sizeof(install_path);
+  if (RegGetValueW(root, L"Software\\GitForWindows", L"InstallPath",
+                   RRF_RT_REG_SZ, nullptr, install_path,
+                   &size) != ERROR_SUCCESS ||
+      install_path[0] == L'\0') {
+    return string();
+  }
+  string error;
+  blaze_util::Path bash(
+      blaze_util::JoinPath(blaze_util::WstringToCstring(install_path),
+                           "usr\\bin\\bash.exe"),
+      &error);
+  if (!blaze_util::PathExists(bash)) {
+    return string();
+  }
+  BAZEL_LOG(INFO) << "Detected Git for Windows Bash at "
+                  << bash.AsPrintablePath();
+  return bash.AsCommandLineArgument();
+}
+
 static string LocateBashMaybe() {
-  string msys_bash = GetMsysBash();
-  return msys_bash.empty() ? GetBinaryFromPath("bash.exe") : msys_bash;
+  string bash = GetMsysBash();
+  if (bash.empty()) {
+    bash = FindBashInPath(blaze::GetPathEnv("PATH"), blaze::GetEnv("WINDIR"),
+                          blaze::GetEnv("LOCALAPPDATA"));
+  }
+  if (bash.empty()) {
+    bash = GetGitForWindowsBash(HKEY_LOCAL_MACHINE);
+  }
+  if (bash.empty()) {
+    bash = GetGitForWindowsBash(HKEY_CURRENT_USER);
+  }
+  return bash;
 }
 
 string DetectBashAndExportBazelSh() {

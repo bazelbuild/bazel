@@ -14,53 +14,60 @@
 
 package com.google.devtools.build.lib.buildeventservice.client;
 
-import com.google.devtools.build.lib.skybridge.SkybridgeInterface;
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import java.time.Instant;
 
 /** A lifecycle event. */
-@SkybridgeInterface
-public interface LifecycleEvent {
+public sealed interface LifecycleEvent {
   /** The time at which the event occurred. */
   Instant eventTime();
 
   /** The status of an invocation. */
-  public final class InvocationStatus {
-    private final String name;
-
-    private InvocationStatus(String name) {
-      this.name = name;
-    }
-
+  enum InvocationStatus {
     /** No information is available about the invocation status. */
-    public static final InvocationStatus UNKNOWN = new InvocationStatus("UNKNOWN");
-
+    UNKNOWN,
     /** The invocation succeeded. */
-    public static final InvocationStatus SUCCEEDED = new InvocationStatus("SUCCEEDED");
-
+    SUCCEEDED,
     /** The invocation failed. */
-    public static final InvocationStatus FAILED = new InvocationStatus("FAILED");
-
-    @Override
-    public String toString() {
-      return name;
-    }
+    FAILED,
   }
 
   /** The lifecycle event signalling that the build was enqueued. */
-  interface BuildEnqueued extends LifecycleEvent {}
-
-  /** The lifecycle event signalling that the invocation was started. */
-  interface InvocationStarted extends LifecycleEvent {}
-
-  /** The lifecycle event signalling that the invocation was finished. */
-  interface InvocationFinished extends LifecycleEvent {
-    /** The invocation status. */
-    InvocationStatus status();
+  record BuildEnqueued(Instant eventTime) implements LifecycleEvent {
+    public BuildEnqueued {
+      checkNotNull(eventTime, "eventTime");
+    }
   }
 
-  /** The lifecycle event signalling that the build was finished. */
-  interface BuildFinished extends LifecycleEvent {
-    /** The invocation status. */
-    InvocationStatus status();
+  /** The lifecycle event signalling that the invocation was started. */
+  record InvocationStarted(Instant eventTime) implements LifecycleEvent {
+    public InvocationStarted {
+      checkNotNull(eventTime, "eventTime");
+    }
+  }
+
+  /**
+   * The lifecycle event signalling that the invocation was finished.
+   *
+   * @param status the invocation status
+   */
+  record InvocationFinished(Instant eventTime, InvocationStatus status) implements LifecycleEvent {
+    public InvocationFinished {
+      checkNotNull(eventTime, "eventTime");
+      checkNotNull(status, "status");
+    }
+  }
+
+  /**
+   * The lifecycle event signalling that the build was finished.
+   *
+   * @param status the invocation status
+   */
+  record BuildFinished(Instant eventTime, InvocationStatus status) implements LifecycleEvent {
+    public BuildFinished {
+      checkNotNull(eventTime, "eventTime");
+      checkNotNull(status, "status");
+    }
   }
 }

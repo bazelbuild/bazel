@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.actions.RichDataProducingAction;
 import com.google.devtools.build.lib.analysis.Runfiles;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.RunfileSymlinksMode;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
@@ -55,9 +56,9 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
   private final RunfileSymlinksMode runfileSymlinksMode;
   private final Artifact repoMappingManifest;
 
-  // Exactly one of these two fields is non-null.
+  // Null if and only if this is a fileset tree.
   @Nullable private final Runfiles runfiles;
-  @Nullable private final String workspaceNameForFileset;
+  private final boolean preferTargetConfigurationRunfiles;
 
   /**
    * Creates SymlinkTreeAction instance.
@@ -83,9 +84,9 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
         runfiles,
         outputManifest,
         repoMappingManifest,
-        config.getActionEnvironment(),
+        config.getHostActionEnvironment(),
         config.getRunfileSymlinksMode(),
-        config.getWorkspaceName());
+        config.getOptions().get(CoreOptions.class).getPreferDependingConfigurationRunfiles());
   }
 
   /**
@@ -99,7 +100,6 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
    * @param outputManifest the generated symlink tree manifest (must have "MANIFEST" base name).
    *     Symlink tree root will be set to the artifact's parent directory.
    * @param repoMappingManifest the repository mapping manifest
-   * @param workspaceName name of the workspace
    */
   @VisibleForTesting
   public SymlinkTreeAction(
@@ -109,8 +109,27 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
       Artifact outputManifest,
       @Nullable Artifact repoMappingManifest,
       ActionEnvironment env,
+      RunfileSymlinksMode runfileSymlinksMode) {
+    this(
+        owner,
+        inputManifest,
+        runfiles,
+        outputManifest,
+        repoMappingManifest,
+        env,
+        runfileSymlinksMode,
+        /* preferTargetConfigurationRunfiles= */ false);
+  }
+
+  public SymlinkTreeAction(
+      ActionOwner owner,
+      Artifact inputManifest,
+      @Nullable Runfiles runfiles,
+      Artifact outputManifest,
+      @Nullable Artifact repoMappingManifest,
+      ActionEnvironment env,
       RunfileSymlinksMode runfileSymlinksMode,
-      String workspaceName) {
+      boolean preferTargetConfigurationRunfiles) {
     super(
         owner,
         computeInputs(runfileSymlinksMode, runfiles, inputManifest, repoMappingManifest),
@@ -121,13 +140,12 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
     this.runfileSymlinksMode = runfileSymlinksMode;
     this.inputManifest = inputManifest;
     this.repoMappingManifest = repoMappingManifest;
+    this.preferTargetConfigurationRunfiles = preferTargetConfigurationRunfiles;
     if (inputManifest.isFileset()) {
       checkArgument(runfiles == null, "Runfiles present for fileset %s", inputManifest);
       this.runfiles = null;
-      this.workspaceNameForFileset = checkNotNull(workspaceName);
     } else {
       this.runfiles = checkNotNull(runfiles);
-      this.workspaceNameForFileset = null;
     }
   }
 
@@ -139,7 +157,9 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
     NestedSetBuilder<Artifact> inputs = NestedSetBuilder.stableOrder();
     inputs.add(inputManifest);
     // On Windows, we need to know whether the target artifact is a file or a directory in order to
-    // correctly create a symlink or junction to it.
+    // correctly create a symlink or junction to it. Furthermore, if symlinks to files are emulated
+    // by copies (i.e. without --windows_enable_symlinks), the files need to be present on disk,
+    // which requires them to be inputs so that they can be prefetched if they are remote.
     if (runfileSymlinksMode == RunfileSymlinksMode.CREATE
         && runfiles != null
         && OS.getCurrent() == OS.WINDOWS) {
@@ -175,11 +195,7 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
   }
 
   public boolean isFilesetTree() {
-    return workspaceNameForFileset != null;
-  }
-
-  public String getWorkspaceNameForFileset() {
-    return checkNotNull(workspaceNameForFileset, "Not a fileset tree: %s", outputManifest);
+    return runfiles == null;
   }
 
   public RunfileSymlinksMode getRunfileSymlinksMode() {
@@ -203,8 +219,9 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
       @Nullable InputMetadataProvider inputMetadataProvider,
       Fingerprint fp) {
     fp.addString(GUID);
-    fp.addNullableString(workspaceNameForFileset);
+    fp.addBoolean(isFilesetTree());
     fp.addInt(runfileSymlinksMode.ordinal());
+    fp.addBoolean(preferTargetConfigurationRunfiles);
     env.addTo(fp);
     // We need to ensure that the fingerprints for two different instances of this action are
     // different. Consider the hypothetical scenario where we add a second runfiles object to this
@@ -216,7 +233,11 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
     // safe to add more fields in the future.
     fp.addBoolean(runfiles != null);
     if (runfiles != null) {
-      runfiles.fingerprint(actionKeyContext, fp, /* digestAbsolutePaths= */ true);
+      runfiles.fingerprint(
+          actionKeyContext,
+          fp,
+          /* digestAbsolutePaths= */ true,
+          preferTargetConfigurationRunfiles ? outputManifest.getRoot() : null);
     }
     fp.addBoolean(repoMappingManifest != null);
     if (repoMappingManifest != null) {
@@ -250,5 +271,9 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
   @Override
   public boolean mayInsensitivelyPropagateInputs() {
     return true;
+  }
+
+  public boolean isPreferTargetConfigurationRunfiles() {
+    return preferTargetConfigurationRunfiles;
   }
 }

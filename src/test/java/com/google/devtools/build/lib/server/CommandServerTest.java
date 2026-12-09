@@ -83,13 +83,18 @@ public final class CommandServerTest {
   record ServerAndStub(CommandServer server, CommandServerStub stub) {}
 
   private ServerAndStub createServerAndStub(CommandDispatcher dispatcher) throws Exception {
+    return createServerAndStub(dispatcher, ShutdownHooks.createUnregistered());
+  }
+
+  private ServerAndStub createServerAndStub(
+      CommandDispatcher dispatcher, ShutdownHooks shutdownHooks) throws Exception {
     Path serverDirectory = fileSystem.getPath("/bazel_server_directory");
     serverDirectory.createDirectoryAndParents();
 
     String name = InProcessServerBuilder.generateName();
 
     GrpcCommandServer grpcCommandServer =
-        new GrpcCommandServerImpl() {
+        new GrpcCommandServer() {
           @Override
           protected Server bind(int port) throws IOException {
             return InProcessServerBuilder.forName(name)
@@ -104,7 +109,7 @@ public final class CommandServerTest {
         new CommandServer(
             grpcCommandServer,
             dispatcher,
-            ShutdownHooks.createUnregistered(),
+            shutdownHooks,
             new PidFileWatcher(fileSystem.getPath("/thread-not-running-dont-need"), SERVER_PID),
             new JavaClock(),
             /* port= */ 0,
@@ -154,7 +159,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -277,7 +282,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -321,6 +326,75 @@ public final class CommandServerTest {
   }
 
   @Test
+  public void testCommandCanFinishAfterClosingClient() throws Exception {
+    // A command whose client went away retries interruptible steps as it terminates, reporting
+    // progress as it goes. Interrupting it again on every report keeps such a retry from ever
+    // converging, holding the command lock: https://github.com/bazelbuild/bazel/issues/30435
+    int maxAttempts = 100;
+    CountDownLatch done = new CountDownLatch(1);
+    AtomicInteger attempts = new AtomicInteger();
+    CommandDispatcher dispatcher =
+        new CommandDispatcher() {
+          @Override
+          public BlazeCommandResult exec(
+              InvocationPolicy invocationPolicy,
+              List<String> args,
+              OutErr outErr,
+              Duration blockForLockTimeout,
+              UiVerbosity uiVerbosity,
+              String clientDescription,
+              long firstContactTimeMillis,
+              Optional<List<Pair<String, String>>> startupOptionsTaggedWithBazelRc,
+              Supplier<ImmutableList<IdleTask.Result>> idleTaskResultsSupplier,
+              List<Any> commandExtensions,
+              CommandExtensionReporter commandExtensionReporter) {
+            synchronized (this) {
+              // The client is gone, hence the interrupt telling this command to terminate.
+              assertThrows(InterruptedException.class, this::wait);
+            }
+            OutputStream out = outErr.getOutputStream();
+            try {
+              while (attempts.incrementAndGet() < maxAttempts) {
+                out.write(new byte[1024]);
+                if (!Thread.interrupted()) {
+                  break; // the step went through, this command can return
+                }
+              }
+            } catch (IOException e) {
+              throw new IllegalStateException(e);
+            }
+            done.countDown();
+            return BlazeCommandResult.failureDetail(
+                FailureDetail.newBuilder()
+                    .setInterrupted(Interrupted.newBuilder().setCode(Code.INTERRUPTED_UNKNOWN))
+                    .build());
+          }
+        };
+
+    ServerAndStub serverAndStub = createServerAndStub(dispatcher);
+    CommandServer server = serverAndStub.server();
+    CommandServerStub stub = serverAndStub.stub();
+
+    stub.run(
+        createRequest("Foo"),
+        new StreamObserver<RunResponse>() {
+          @Override
+          public void onNext(RunResponse value) {
+            server.shutdownNow();
+          }
+
+          @Override
+          public void onError(Throwable t) {}
+
+          @Override
+          public void onCompleted() {}
+        });
+    server.awaitTermination();
+    done.await();
+    assertThat(attempts.get()).isLessThan(maxAttempts);
+  }
+
+  @Test
   public void testStream() throws Exception {
     CommandDispatcher dispatcher =
         new CommandDispatcher() {
@@ -329,7 +403,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -480,7 +554,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -545,7 +619,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -639,7 +713,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -655,7 +729,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -765,7 +839,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -864,7 +938,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -969,7 +1043,7 @@ public final class CommandServerTest {
               InvocationPolicy invocationPolicy,
               List<String> args,
               OutErr outErr,
-              LockingMode lockingMode,
+              Duration blockForLockTimeout,
               UiVerbosity uiVerbosity,
               String clientDescription,
               long firstContactTimeMillis,
@@ -1063,7 +1137,7 @@ public final class CommandServerTest {
         (invocationPolicy,
             args,
             outErr,
-            lockingMode,
+            blockForLockTimeout,
             uiVerbosity,
             clientDescription,
             firstContactTimeMillis,
@@ -1106,6 +1180,67 @@ public final class CommandServerTest {
         .containsExactly(new IdleTask.Result("task", IdleTask.Status.SUCCESS, Duration.ZERO));
   }
 
+  private List<String> runCommandWithOutputBaseCleanup(
+      BlazeCommandResult commandResult, boolean preserveOutputBase, Path... filesToDeleteAtExit)
+      throws Exception {
+    ShutdownHooks shutdownHooks = ShutdownHooks.createUnregistered();
+    for (Path file : filesToDeleteAtExit) {
+      shutdownHooks.deleteAtExit(file);
+    }
+    List<String> cleanupsRan = new ArrayList<>();
+    shutdownHooks.deleteOutputBaseAtExit(() -> cleanupsRan.add("deleteOutputBase"));
+
+    CommandDispatcher dispatcher =
+        (policy, args, outErr, timeout, verbosity, desc, startMs, opts, idle, exts, reporter) ->
+            commandResult;
+    ServerAndStub serverAndStub = createServerAndStub(dispatcher, shutdownHooks);
+
+    CountDownLatch done = new CountDownLatch(1);
+    serverAndStub
+        .stub()
+        .run(
+            createRequest("shutdown").toBuilder().setPreserveOutputBase(preserveOutputBase).build(),
+            createResponseObserver(new ArrayList<>(), done));
+    done.await();
+    if (!commandResult.shutdown()) {
+      serverAndStub.server().shutdown();
+    }
+    serverAndStub.server().awaitTermination();
+    shutdownHooks.runHooks();
+    return cleanupsRan;
+  }
+
+  @Test
+  public void testPreserveOutputBaseCancelsDeletionOnShutdown() throws Exception {
+    Path registeredFile = fileSystem.getPath("/server_status_file");
+    registeredFile.createDirectoryAndParents();
+
+    assertThat(
+            runCommandWithOutputBaseCleanup(
+                BlazeCommandResult.shutdownOnSuccess(),
+                /* preserveOutputBase= */ true,
+                registeredFile))
+        .isEmpty();
+    assertThat(registeredFile.exists()).isFalse();
+  }
+
+  @Test
+  public void testShutdownWithoutPreserveOutputBaseRunsDeletion() throws Exception {
+    assertThat(
+            runCommandWithOutputBaseCleanup(
+                BlazeCommandResult.shutdownOnSuccess(), /* preserveOutputBase= */ false))
+        .containsExactly("deleteOutputBase");
+  }
+
+  @Test
+  public void testPreserveOutputBaseDoesNotCancelDeletionWhenCommandDoesNotShutDown()
+      throws Exception {
+    assertThat(
+            runCommandWithOutputBaseCleanup(
+                BlazeCommandResult.success(), /* preserveOutputBase= */ true))
+        .containsExactly("deleteOutputBase");
+  }
+
   private static StreamObserver<RunResponse> createResponseObserver(
       List<RunResponse> responses, CountDownLatch done) {
     return new StreamObserver<RunResponse>() {
@@ -1130,7 +1265,7 @@ public final class CommandServerTest {
     return (invocationPolicy,
         args,
         outErr,
-        lockingMode,
+        blockForLockTimeout,
         uiVerbosity,
         clientDescription,
         firstContactTimeMillis,

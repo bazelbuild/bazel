@@ -15,15 +15,22 @@ package com.google.devtools.build.lib.remote;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
-import static com.google.devtools.build.lib.remote.util.Utils.getFromFuture;
-import static com.google.devtools.build.lib.remote.util.Utils.waitForBulkTransfer;
+import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static com.google.devtools.build.lib.remote.util.BulkTransfers.waitForBulkTransfer;
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import build.bazel.remote.execution.v2.ActionResult;
 import build.bazel.remote.execution.v2.CacheCapabilities;
@@ -31,6 +38,7 @@ import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.FastCdc2020Params;
 import build.bazel.remote.execution.v2.RequestMetadata;
 import build.bazel.remote.execution.v2.ServerCapabilities;
+import build.bazel.remote.execution.v2.SplitBlobResponse;
 import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -53,15 +61,20 @@ import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
 import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
+import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.exec.SpawnCheckingCacheEvent;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.util.FakeOwner;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
+import com.google.devtools.build.lib.remote.chunking.ChunkingConfig;
+import com.google.devtools.build.lib.remote.common.BlobNotSplittableException;
 import com.google.devtools.build.lib.remote.common.BulkTransferException;
+import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient.Blob;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver;
+import com.google.devtools.build.lib.remote.disk.DiskCacheClient;
 import com.google.devtools.build.lib.remote.merkletree.MerkleTree;
 import com.google.devtools.build.lib.remote.merkletree.MerkleTreeComputer;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
@@ -70,7 +83,6 @@ import com.google.devtools.build.lib.remote.util.FakeSpawnExecutionContext;
 import com.google.devtools.build.lib.remote.util.InMemoryCacheClient;
 import com.google.devtools.build.lib.remote.util.RxNoGlobalErrorsRule;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
-import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -83,12 +95,17 @@ import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.Options;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.Map;
+import java.util.Random;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentMap;
@@ -105,6 +122,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 /** Tests for {@link CombinedCache}. */
@@ -121,14 +139,11 @@ public class CombinedCacheTest {
       new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
   private final MerkleTreeComputer merkleTreeComputer =
       new MerkleTreeComputer(
-          digestUtil,
-          /* remoteExecutionCache= */ null,
-          "buildRequestId",
-          "commandId",
-          TestConstants.WORKSPACE_NAME);
+          digestUtil, /* remoteExecutionCache= */ null, "buildRequestId", "commandId");
   private FakeActionInputFileCache fakeFileCache;
 
   private ListeningScheduledExecutorService retryService;
+  @Mock private ByteStreamUploader uploader;
 
   @Before
   public void setUp() throws Exception {
@@ -266,6 +281,24 @@ public class CombinedCacheTest {
   }
 
   @Test
+  public void testDownloadFileWithSymlinkTemplate_invalidDigestHash_rejected() throws Exception {
+    Path file = fs.getPath("/execroot/symlink-to-file");
+    InMemoryCombinedCache combinedCache =
+        newCombinedCache(
+            new ConcurrentHashMap<>(), digestUtil, "/home/alice/cas/{hash}-{size_bytes}");
+    Digest maliciousDigest =
+        Digest.newBuilder().setHash("../../../outside").setSizeBytes(1).build();
+
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () -> combinedCache.downloadFile(remoteActionExecutionContext, file, maliciousDigest));
+
+    assertThat(e).hasMessageThat().contains("Invalid digest hash");
+    assertThat(file.isSymbolicLink()).isFalse();
+  }
+
+  @Test
   public void upload_emptyBlobAndFile_doNotPerformUpload() throws Exception {
     // Test that uploading an empty BLOB/file does not try to perform an upload.
     InMemoryCombinedCache combinedCache = newCombinedCache();
@@ -273,7 +306,11 @@ public class CombinedCacheTest {
     Path file = execRoot.getRelative("file");
 
     getFromFuture(
-        combinedCache.uploadBlob(remoteActionExecutionContext, emptyDigest, ByteString.EMPTY));
+        combinedCache.uploadBlob(
+            remoteActionExecutionContext,
+            emptyDigest,
+            (Blob) ByteString.EMPTY::newInput,
+            /* force= */ false));
     assertThat(
             getFromFuture(
                 combinedCache.findMissingDigests(
@@ -370,15 +407,38 @@ public class CombinedCacheTest {
             BulkTransferException.class,
             () ->
                 remoteCache.ensureInputsPresent(
-                    remoteActionExecutionContext,
-                    merkleTree,
-                    ImmutableMap.of(),
-                    false,
-                    new RemotePathResolver.DefaultRemotePathResolver(execRoot)));
+                    remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false));
     assertThat(e.getLostArtifacts(ActionInputHelper::fromPath).byDigest())
         .containsExactly(
             DigestUtil.toString(digestUtil.computeAsUtf8("bar")),
             ActionInputHelper.fromPath("foo"));
+  }
+
+  @Test
+  public void ensureInputsPresent_missingInputOutsideExecRoot_exceptionHasLostInputs()
+      throws Exception {
+    RemoteExecutionCache remoteCache = newRemoteExecutionCache(new InMemoryCacheClient());
+    remoteActionExecutionContext = RemoteActionExecutionContext.create(metadata);
+    remoteCache.setRemotePathChecker((context, path) -> immediateFuture(false));
+
+    // Source files in external repositories are located outside the exec root.
+    Path path = fs.getPath("/outputbase/external/repo/foo");
+    path.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(path, "bar");
+    SortedMap<PathFragment, Path> inputs = new TreeMap<>();
+    inputs.put(PathFragment.create("external/repo/foo"), path);
+    var merkleTree = merkleTreeComputer.buildForFiles(inputs);
+
+    var e =
+        assertThrows(
+            BulkTransferException.class,
+            () ->
+                remoteCache.ensureInputsPresent(
+                    remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false));
+    assertThat(e.getLostArtifacts(ActionInputHelper::fromPath).byDigest())
+        .containsExactly(
+            DigestUtil.toString(digestUtil.computeAsUtf8("bar")),
+            ActionInputHelper.fromPath("external/repo/foo"));
   }
 
   @Test
@@ -401,14 +461,9 @@ public class CombinedCacheTest {
     var additionalInputs = ImmutableMap.of(messageDigest, message);
     var allDigests =
         ImmutableSet.<Digest>builder().addAll(merkleTree.allDigests()).add(messageDigest).build();
-    var remotePathResolver = new RemotePathResolver.DefaultRemotePathResolver(execRoot);
 
     remoteCache.ensureInputsPresent(
-        remoteActionExecutionContext,
-        merkleTree,
-        additionalInputs,
-        /* force= */ false,
-        remotePathResolver);
+        remoteActionExecutionContext, merkleTree, additionalInputs, /* force= */ false);
     assertThat(
             getFromFuture(remoteCache.findMissingDigests(remoteActionExecutionContext, allDigests)))
         .isEmpty();
@@ -419,11 +474,7 @@ public class CombinedCacheTest {
     }
 
     remoteCache.ensureInputsPresent(
-        remoteActionExecutionContext,
-        merkleTree,
-        additionalInputs,
-        /* force= */ true,
-        remotePathResolver);
+        remoteActionExecutionContext, merkleTree, additionalInputs, /* force= */ true);
     assertThat(
             getFromFuture(remoteCache.findMissingDigests(remoteActionExecutionContext, allDigests)))
         .isEmpty();
@@ -479,7 +530,6 @@ public class CombinedCacheTest {
                 ImmutableSet.of(),
                 /* scrubber= */ null,
                 fooContext,
-                RemotePathResolver.createDefault(execRoot),
                 MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD);
 
     Spawn barSpawn = new SpawnBuilder().withInput(bar).build();
@@ -499,7 +549,6 @@ public class CombinedCacheTest {
                 ImmutableSet.of(),
                 /* scrubber= */ null,
                 barContext,
-                RemotePathResolver.createDefault(execRoot),
                 MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD);
 
     var fooFailure = new AtomicReference<Throwable>();
@@ -508,11 +557,7 @@ public class CombinedCacheTest {
             () -> {
               try {
                 remoteCache.ensureInputsPresent(
-                    fooRemoteContext,
-                    fooTree,
-                    ImmutableMap.of(),
-                    /* force= */ false,
-                    RemotePathResolver.createDefault(execRoot));
+                    fooRemoteContext, fooTree, ImmutableMap.of(), /* force= */ false);
               } catch (Throwable t) {
                 if (t instanceof InterruptedException) {
                   Thread.currentThread().interrupt();
@@ -529,11 +574,7 @@ public class CombinedCacheTest {
             () -> {
               try {
                 remoteCache.ensureInputsPresent(
-                    barRemoteContext,
-                    barTree,
-                    ImmutableMap.of(),
-                    /* force= */ false,
-                    RemotePathResolver.createDefault(execRoot));
+                    barRemoteContext, barTree, ImmutableMap.of(), /* force= */ false);
               } catch (Throwable t) {
                 if (t instanceof InterruptedException) {
                   Thread.currentThread().interrupt();
@@ -605,11 +646,7 @@ public class CombinedCacheTest {
             () -> {
               try {
                 remoteCache.ensureInputsPresent(
-                    remoteActionExecutionContext,
-                    merkleTree,
-                    ImmutableMap.of(),
-                    false,
-                    /* remotePathResolver= */ null);
+                    remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false);
               } catch (IOException | InterruptedException ignored) {
                 // ignored
               } finally {
@@ -623,8 +660,14 @@ public class CombinedCacheTest {
     assertThat(futures).hasSize(2);
     assertThat(cacheProtocol.getInProgressUploads()).isNotEmpty();
 
+    CountDownLatch allFuturesCancelled = new CountDownLatch(2);
+    for (SettableFuture<Void> future : futures) {
+      future.addListener(allFuturesCancelled::countDown, directExecutor());
+    }
+
     thread.interrupt();
     ensureInputsPresentReturned.await();
+    assertThat(allFuturesCancelled.await(TestUtils.WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
 
     // assert
     assertThat(cacheProtocol.getInProgressUploads()).isEmpty();
@@ -632,6 +675,117 @@ public class CombinedCacheTest {
     for (SettableFuture<Void> future : futures) {
       assertThat(future.isCancelled()).isTrue();
     }
+  }
+
+  @Test
+  public void
+      ensureInputsPresent_findMissingDigestsFailed_notifiesPendingContinuationsAndDoesNotHangSubsequentCalls()
+          throws Exception {
+    RemoteCacheClient cacheProtocol = spy(new InMemoryCacheClient());
+    RemoteExecutionCache remoteCache = newRemoteExecutionCache(cacheProtocol);
+    remoteActionExecutionContext = RemoteActionExecutionContext.create(metadata);
+
+    AtomicBoolean failFindMissingDigests = new AtomicBoolean(true);
+    doAnswer(
+            invocationOnMock -> {
+              if (failFindMissingDigests.get()) {
+                return Futures.immediateFailedFuture(new IOException("simulated network failure"));
+              }
+              return invocationOnMock.callRealMethod();
+            })
+        .when(cacheProtocol)
+        .findMissingDigests(any(), any());
+
+    Path path = execRoot.getRelative("foo");
+    FileSystemUtils.writeContentAsLatin1(path, "bar");
+    SortedMap<PathFragment, Path> inputs = new TreeMap<>();
+    inputs.put(PathFragment.create("foo"), path);
+    var merkleTree = merkleTreeComputer.buildForFiles(inputs);
+
+    // First call fails due to findMissingDigests network failure.
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () ->
+                remoteCache.ensureInputsPresent(
+                    remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false));
+    assertThat(e).hasMessageThat().contains("simulated network failure");
+
+    // Allow subsequent findMissingDigests call to succeed.
+    failFindMissingDigests.set(false);
+
+    // Second call for the same digest must not hang waiting on leaked continuations from the
+    // failed first call.
+    remoteCache.ensureInputsPresent(
+        remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false);
+
+    assertThat(cacheProtocol.getFinishedUploads()).isNotEmpty();
+  }
+
+  @Test
+  public void ensureInputsPresent_multipleConsumers_findMissingDigestsFailed_allConsumersNotified()
+      throws Exception {
+    RemoteCacheClient cacheProtocol = spy(new InMemoryCacheClient());
+    RemoteExecutionCache remoteCache = newRemoteExecutionCache(cacheProtocol);
+    remoteActionExecutionContext = RemoteActionExecutionContext.create(metadata);
+
+    SettableFuture<ImmutableSet<Digest>> findMissingDigestsFuture = SettableFuture.create();
+    CountDownLatch findMissingDigestsCalled = new CountDownLatch(1);
+    doAnswer(
+            invocationOnMock -> {
+              findMissingDigestsCalled.countDown();
+              return findMissingDigestsFuture;
+            })
+        .when(cacheProtocol)
+        .findMissingDigests(any(), any());
+
+    Path path = execRoot.getRelative("foo");
+    FileSystemUtils.writeContentAsLatin1(path, "bar");
+    SortedMap<PathFragment, Path> inputs = new TreeMap<>();
+    inputs.put(PathFragment.create("foo"), path);
+    var merkleTree = merkleTreeComputer.buildForFiles(inputs);
+
+    CountDownLatch done = new CountDownLatch(2);
+    AtomicReference<Throwable> error1 = new AtomicReference<>();
+    AtomicReference<Throwable> error2 = new AtomicReference<>();
+
+    Runnable work1 =
+        () -> {
+          try {
+            remoteCache.ensureInputsPresent(
+                remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false);
+          } catch (Throwable t) {
+            error1.set(t);
+          } finally {
+            done.countDown();
+          }
+        };
+    Runnable work2 =
+        () -> {
+          try {
+            remoteCache.ensureInputsPresent(
+                remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false);
+          } catch (Throwable t) {
+            error2.set(t);
+          } finally {
+            done.countDown();
+          }
+        };
+
+    new Thread(work1).start();
+    new Thread(work2).start();
+
+    findMissingDigestsCalled.await();
+
+    // Fail findMissingDigests
+    findMissingDigestsFuture.setException(new IOException("rpc failed"));
+
+    // Both threads must finish without hanging.
+    assertThat(done.await(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(error1.get()).isInstanceOf(IOException.class);
+    assertThat(error1.get()).hasMessageThat().contains("rpc failed");
+    assertThat(error2.get()).isInstanceOf(IOException.class);
+    assertThat(error2.get()).hasMessageThat().contains("rpc failed");
   }
 
   @Test
@@ -685,11 +839,7 @@ public class CombinedCacheTest {
         () -> {
           try {
             remoteCache.ensureInputsPresent(
-                remoteActionExecutionContext,
-                merkleTree,
-                ImmutableMap.of(),
-                false,
-                /* remotePathResolver= */ null);
+                remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false);
           } catch (IOException ignored) {
             // ignored
           } catch (InterruptedException e) {
@@ -737,18 +887,25 @@ public class CombinedCacheTest {
     remoteActionExecutionContext = RemoteActionExecutionContext.create(metadata);
 
     Map<Digest, SettableFuture<Void>> uploadFutures = new ConcurrentHashMap<>();
-    // 3 unique file digests + 2 unique directory blob digests = 5 uploads total.
-    CountDownLatch uploadCalls = new CountDownLatch(5);
+    // Wait for all six subscriptions, including both consumers of the shared bar upload.
+    CountDownLatch uploadSubscriptions = new CountDownLatch(6);
     doAnswer(
             invocationOnMock -> {
               Digest digest = invocationOnMock.getArgument(1, Digest.class);
               SettableFuture<Void> future = SettableFuture.create();
               uploadFutures.put(digest, future);
-              uploadCalls.countDown();
               return future;
             })
         .when(cacheProtocol)
         .uploadBlobImpl(any(), any(), (Blob) any());
+    doAnswer(
+            invocationOnMock -> {
+              var future = invocationOnMock.callRealMethod();
+              uploadSubscriptions.countDown();
+              return future;
+            })
+        .when(cacheProtocol)
+        .uploadBlob(any(), any(), (Blob) any(), eq(false));
 
     Path foo = execRoot.getRelative("foo");
     FileSystemUtils.writeContentAsLatin1(foo, "foo");
@@ -777,11 +934,7 @@ public class CombinedCacheTest {
             () -> {
               try {
                 remoteCache.ensureInputsPresent(
-                    remoteActionExecutionContext,
-                    merkleTree1,
-                    ImmutableMap.of(),
-                    false,
-                    /* remotePathResolver= */ null);
+                    remoteActionExecutionContext, merkleTree1, ImmutableMap.of(), false);
               } catch (IOException ignored) {
                 // ignored
               } catch (InterruptedException e) {
@@ -795,11 +948,7 @@ public class CombinedCacheTest {
             () -> {
               try {
                 remoteCache.ensureInputsPresent(
-                    remoteActionExecutionContext,
-                    merkleTree2,
-                    ImmutableMap.of(),
-                    false,
-                    /* remotePathResolver= */ null);
+                    remoteActionExecutionContext, merkleTree2, ImmutableMap.of(), false);
               } catch (InterruptedException | IOException ignored) {
                 // ignored
               } finally {
@@ -810,12 +959,21 @@ public class CombinedCacheTest {
     // act
     thread1.start();
     thread2.start();
-    uploadCalls.await();
+    assertThat(uploadSubscriptions.await(TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        .isTrue();
     assertThat(uploadFutures).hasSize(5);
     assertThat(cacheProtocol.getInProgressUploads()).hasSize(5);
 
     thread1.interrupt();
     ensureInterrupted.await();
+
+    // Cancellation can race with an upload supplier returning on another thread. Wait until
+    // cancellation reaches both uploads that are exclusive to the interrupted consumer.
+    for (Digest digest : ImmutableList.of(fooDigest, merkleTree1.digest())) {
+      assertThrows(
+          CancellationException.class,
+          () -> uploadFutures.get(digest).get(TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    }
 
     // assert
     assertThat(cacheProtocol.getInProgressUploads()).hasSize(3);
@@ -832,6 +990,9 @@ public class CombinedCacheTest {
     ensureInputsPresentReturned.await();
     assertThat(cacheProtocol.getInProgressUploads()).isEmpty();
     assertThat(cacheProtocol.getFinishedUploads()).hasSize(3);
+    // The shared bar upload has two subscriptions but only one underlying request.
+    verify(cacheProtocol, times(5)).uploadBlobImpl(any(), any(), (Blob) any());
+    verify(cacheProtocol, times(6)).uploadBlob(any(), any(), (Blob) any(), eq(false));
   }
 
   @Test
@@ -855,13 +1016,50 @@ public class CombinedCacheTest {
             IOException.class,
             () ->
                 remoteCache.ensureInputsPresent(
-                    remoteActionExecutionContext,
-                    merkleTree,
-                    ImmutableMap.of(),
-                    false,
-                    /* remotePathResolver= */ null));
+                    remoteActionExecutionContext, merkleTree, ImmutableMap.of(), false));
 
     assertThat(e).hasMessageThat().contains("upload failed");
+  }
+
+  @Test
+  public void ensureInputsPresent_chunksInputsOverThreshold() throws Exception {
+    when(uploader.uploadBlobAsync(any(), any(), any())).thenReturn(immediateFuture(null));
+    GrpcCacheClient grpcCacheClient = newChunkingGrpcCacheClient();
+    CombinedCache.Chunking chunking = mock(CombinedCache.Chunking.class);
+    when(chunking.supported()).thenReturn(true);
+    ChunkingConfig config =
+        ChunkingConfig.fromServerCapabilities(grpcCacheClient.serverCapabilities().get());
+    when(chunking.config()).thenReturn(config);
+    ChunkedBlobUploader uploader = mock(ChunkedBlobUploader.class);
+    when(chunking.uploader()).thenReturn(uploader);
+    RemoteExecutionCache remoteCache =
+        spy(
+            new RemoteExecutionCache(
+                grpcCacheClient,
+                /* diskCacheClient= */ null,
+                /* symlinkTemplate= */ null,
+                digestUtil,
+                immediateFuture(chunking)));
+    remoteActionExecutionContext = RemoteActionExecutionContext.create(metadata);
+
+    Path path = execRoot.getRelative("foo");
+    // exceed chunking threshold
+    byte[] blob = new byte[2 * (int) config.chunkingThreshold()];
+    new Random().nextBytes(blob);
+    FileSystemUtils.writeContent(path, blob);
+    SortedMap<PathFragment, Path> inputs = new TreeMap<>();
+    inputs.put(PathFragment.create("foo"), path);
+    doAnswer(unused -> immediateFuture(ImmutableSet.of(digestUtil.compute(path, path.stat()))))
+        .when(grpcCacheClient)
+        .findMissingDigests(any(), any());
+    var merkleTree = merkleTreeComputer.buildForFiles(inputs);
+
+    remoteCache.ensureInputsPresent(
+        remoteActionExecutionContext, merkleTree, ImmutableMap.of(), /* force= */ false);
+
+    // could verify individual chunks, or the call itself
+    verify(uploader, times(1))
+        .uploadChunked(eq(remoteActionExecutionContext), any(), any(), any(Boolean.class));
   }
 
   @Test
@@ -885,17 +1083,7 @@ public class CombinedCacheTest {
 
   @Test
   public void uploadFile_chunkedUpload_deduplicatesRemoteUpload() throws Exception {
-    // Spy on a real GrpcCacheClient so that final methods on the RemoteCacheClient base class
-    // (e.g. dedupUpload, uploadFile) execute their real implementations against a properly
-    // initialized casUploadCache.
-    GrpcCacheClient grpcCacheClient =
-        spy(
-            new GrpcCacheClient(
-                mock(ReferenceCountedChannel.class),
-                mock(CallCredentialsProvider.class),
-                Options.getDefaults(RemoteOptions.class),
-                mock(RemoteRetrier.class),
-                digestUtil));
+    GrpcCacheClient grpcCacheClient = newChunkingGrpcCacheClient();
     doAnswer(unused -> chunkingCapabilities()).when(grpcCacheClient).getServerCapabilities();
     doAnswer(unused -> immediateFuture(ImmutableSet.of()))
         .when(grpcCacheClient)
@@ -917,7 +1105,8 @@ public class CombinedCacheTest {
             /* diskCacheClient= */ null,
             /* symlinkTemplate= */ null,
             digestUtil,
-            /* chunkingFunction= */ RemoteOptions.ChunkingFunctionValue.FAST_CDC_2020);
+            /* chunkingFunction= */ RemoteOptions.ChunkingFunctionValue.FAST_CDC_2020,
+            new ChunkLocationMap());
     byte[] data = new byte[8192];
     Path file = execRoot.getRelative("chunked-output");
     try (var out = file.getOutputStream()) {
@@ -945,6 +1134,276 @@ public class CombinedCacheTest {
     }
   }
 
+  @Test
+  public void downloadBlob_chunkMissingAfterPartialWrite_doesNotRestartIntoSameStream()
+      throws Exception {
+    // Larger than the chunking threshold (4 * 1024, derived from the advertised average chunk size
+    // of 1024) so that the download is chunked, with chunks small enough not to be chunked again.
+    byte[] chunk1Data = new byte[4096];
+    Arrays.fill(chunk1Data, (byte) 1);
+    byte[] chunk2Data = new byte[4096];
+    Arrays.fill(chunk2Data, (byte) 2);
+    byte[] blobData = new byte[8192];
+    System.arraycopy(chunk1Data, 0, blobData, 0, chunk1Data.length);
+    System.arraycopy(chunk2Data, 0, blobData, chunk1Data.length, chunk2Data.length);
+    Digest blobDigest = digestUtil.compute(blobData);
+    Digest chunk1Digest = digestUtil.compute(chunk1Data);
+    Digest chunk2Digest = digestUtil.compute(chunk2Data);
+
+    GrpcCacheClient grpcCacheClient = newChunkingGrpcCacheClient();
+    doAnswer(
+            unused ->
+                immediateFuture(
+                    SplitBlobResponse.newBuilder()
+                        .addChunkDigests(chunk1Digest)
+                        .addChunkDigests(chunk2Digest)
+                        .build()))
+        .when(grpcCacheClient)
+        .splitBlob(any(), eq(blobDigest), any());
+    doAnswer(
+            invocation -> {
+              OutputStream chunkOut = invocation.getArgument(2);
+              chunkOut.write(chunk1Data);
+              return Futures.immediateVoidFuture();
+            })
+        .when(grpcCacheClient)
+        .downloadBlob(any(), eq(chunk1Digest), any());
+    // The second chunk was evicted between SplitBlob and the read of the chunk itself.
+    doAnswer(unused -> Futures.immediateFailedFuture(new CacheNotFoundException(chunk2Digest)))
+        .when(grpcCacheClient)
+        .downloadBlob(any(), eq(chunk2Digest), any());
+    // Only reached if the whole-blob fallback is (incorrectly) attempted, in which case `out` ends
+    // up holding the first chunk followed by the entire blob.
+    doAnswer(
+            invocation -> {
+              OutputStream blobOut = invocation.getArgument(2);
+              blobOut.write(blobData);
+              return Futures.immediateVoidFuture();
+            })
+        .when(grpcCacheClient)
+        .downloadBlob(any(), eq(blobDigest), any());
+
+    CombinedCache combinedCache = newChunkingCombinedCache(grpcCacheClient);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try {
+      assertThrows(
+          CacheNotFoundException.class,
+          () ->
+              getFromFuture(
+                  combinedCache.downloadBlob(remoteActionExecutionContext, blobDigest, out)));
+
+      // Falling back to a whole-blob download here would append the blob to the chunks already
+      // written, silently producing a blob longer than its digest claims.
+      verify(grpcCacheClient, never()).downloadBlob(any(), eq(blobDigest), any());
+      assertThat(out.toByteArray()).isEqualTo(chunk1Data);
+    } finally {
+      combinedCache.release();
+    }
+  }
+
+  @Test
+  public void downloadBlob_firstChunkMissing_doesNotFallBackToWholeBlobDownload() throws Exception {
+    byte[] chunk1Data = new byte[4096];
+    Arrays.fill(chunk1Data, (byte) 1);
+    byte[] chunk2Data = new byte[4096];
+    Arrays.fill(chunk2Data, (byte) 2);
+    byte[] blobData = new byte[8192];
+    System.arraycopy(chunk1Data, 0, blobData, 0, chunk1Data.length);
+    System.arraycopy(chunk2Data, 0, blobData, chunk1Data.length, chunk2Data.length);
+    Digest blobDigest = digestUtil.compute(blobData);
+    Digest chunk1Digest = digestUtil.compute(chunk1Data);
+    Digest chunk2Digest = digestUtil.compute(chunk2Data);
+
+    GrpcCacheClient grpcCacheClient = newChunkingGrpcCacheClient();
+    doAnswer(
+            unused ->
+                immediateFuture(
+                    SplitBlobResponse.newBuilder()
+                        .addChunkDigests(chunk1Digest)
+                        .addChunkDigests(chunk2Digest)
+                        .build()))
+        .when(grpcCacheClient)
+        .splitBlob(any(), eq(blobDigest), any());
+    doAnswer(unused -> Futures.immediateFailedFuture(new CacheNotFoundException(chunk1Digest)))
+        .when(grpcCacheClient)
+        .downloadBlob(any(), eq(chunk1Digest), any());
+    doAnswer(
+            invocation -> {
+              OutputStream blobOut = invocation.getArgument(2);
+              blobOut.write(blobData);
+              return Futures.immediateVoidFuture();
+            })
+        .when(grpcCacheClient)
+        .downloadBlob(any(), eq(blobDigest), any());
+
+    CombinedCache combinedCache = newChunkingCombinedCache(grpcCacheClient);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try {
+      // Nothing has been written yet, so restarting would be safe, but the blob is genuinely
+      // incomplete in the CAS. Report it as missing and let lost input handling regenerate it
+      // rather than papering over it, which also keeps the behavior independent of which chunk
+      // happens to be missing.
+      assertThrows(
+          CacheNotFoundException.class,
+          () ->
+              getFromFuture(
+                  combinedCache.downloadBlob(remoteActionExecutionContext, blobDigest, out)));
+
+      verify(grpcCacheClient, never()).downloadBlob(any(), eq(blobDigest), any());
+    } finally {
+      combinedCache.release();
+    }
+  }
+
+  @Test
+  public void downloadBlob_blobNotSplittable_fallsBackToWholeBlobDownload() throws Exception {
+    byte[] blobData = new byte[8192];
+    Arrays.fill(blobData, (byte) 1);
+    Digest blobDigest = digestUtil.compute(blobData);
+
+    GrpcCacheClient grpcCacheClient = newChunkingGrpcCacheClient();
+    // What GrpcCacheClient#splitBlob reports when the server answers NOT_FOUND or UNIMPLEMENTED.
+    doAnswer(unused -> Futures.immediateFailedFuture(new BlobNotSplittableException(blobDigest)))
+        .when(grpcCacheClient)
+        .splitBlob(any(), eq(blobDigest), any());
+    doAnswer(
+            invocation -> {
+              OutputStream blobOut = invocation.getArgument(2);
+              blobOut.write(blobData);
+              return Futures.immediateVoidFuture();
+            })
+        .when(grpcCacheClient)
+        .downloadBlob(any(), eq(blobDigest), any());
+
+    CombinedCache combinedCache = newChunkingCombinedCache(grpcCacheClient);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try {
+      getFromFuture(combinedCache.downloadBlob(remoteActionExecutionContext, blobDigest, out));
+
+      assertThat(out.toByteArray()).isEqualTo(blobData);
+    } finally {
+      combinedCache.release();
+    }
+  }
+
+  private GrpcCacheClient newChunkingGrpcCacheClient() throws IOException {
+    ReferenceCountedChannel channel = mock(ReferenceCountedChannel.class);
+    when(channel.serverCapabilities()).thenReturn(Futures.immediateFuture(chunkingCapabilities()));
+    return spy(
+        new GrpcCacheClient(
+            channel,
+            mock(CallCredentialsProvider.class),
+            Options.getDefaults(RemoteOptions.class),
+            mock(RemoteRetrier.class),
+            digestUtil,
+            uploader));
+  }
+
+  private CombinedCache newChunkingCombinedCache(GrpcCacheClient grpcCacheClient) {
+    return new CombinedCache(
+        grpcCacheClient,
+        /* diskCacheClient= */ null,
+        /* symlinkTemplate= */ null,
+        digestUtil,
+        RemoteOptions.ChunkingFunctionValue.FAST_CDC_2020,
+        new ChunkLocationMap());
+  }
+
+  @Test
+  public void findMissingDigests_onlyQueriesRemoteCache() throws Exception {
+    Path diskRoot = fs.getPath("/diskroot");
+    diskRoot.createDirectoryAndParents();
+    DiskCacheClient diskCacheClient =
+        new DiskCacheClient(diskRoot, digestUtil, /* checkActionResultIntegrity= */ true);
+
+    RemoteCacheClient remoteCacheClient = spy(new InMemoryCacheClient());
+    CombinedCache combinedCache = newCombinedCache(remoteCacheClient, diskCacheClient);
+
+    Digest digestInDisk =
+        fakeFileCache.createScratchInput(ActionInputHelper.fromPath("file1"), "disk");
+    Digest digestInRemote =
+        fakeFileCache.createScratchInput(ActionInputHelper.fromPath("file2"), "remote");
+    Digest digestMissingFromBoth =
+        fakeFileCache.createScratchInput(ActionInputHelper.fromPath("file3"), "missing");
+
+    // Populate disk cache with digestInDisk
+    diskCacheClient.saveFile(
+        digestInDisk, Store.CAS, new ByteArrayInputStream("disk".getBytes(UTF_8)));
+
+    // Populate remote cache with digestInRemote
+    getFromFuture(
+        remoteCacheClient.uploadBlob(
+            remoteActionExecutionContext,
+            digestInRemote,
+            ByteString.copyFromUtf8("remote"),
+            /* force= */ true));
+
+    ImmutableList<Digest> allDigests =
+        ImmutableList.of(digestInDisk, digestInRemote, digestMissingFromBoth);
+
+    // findMissingDigests should only query remoteCacheClient and ignore local disk presence
+    ImmutableSet<Digest> missing =
+        getFromFuture(combinedCache.findMissingDigests(remoteActionExecutionContext, allDigests));
+
+    assertThat(missing).containsExactly(digestInDisk, digestMissingFromBoth);
+    verify(remoteCacheClient).findMissingDigests(any(), any());
+  }
+
+  @Test
+  public void uploadManifest_decoupledDiskAndRemote_uploadsToDiskAndRemoteIndependently()
+      throws Exception {
+    Path diskRoot = fs.getPath("/diskroot2");
+    diskRoot.createDirectoryAndParents();
+    DiskCacheClient diskCacheClient =
+        new DiskCacheClient(diskRoot, digestUtil, /* checkActionResultIntegrity= */ true);
+
+    RemoteCacheClient remoteCacheClient = spy(new InMemoryCacheClient());
+    CombinedCache combinedCache = newCombinedCache(remoteCacheClient, diskCacheClient);
+
+    Path file1 = execRoot.getRelative("file1");
+    FileSystemUtils.writeContent(file1, "hot-remote-cold-disk".getBytes(UTF_8));
+    Digest digest1 = digestUtil.compute(file1, file1.stat());
+
+    Path file2 = execRoot.getRelative("file2");
+    FileSystemUtils.writeContent(file2, "cold-remote-cold-disk".getBytes(UTF_8));
+    Digest digest2 = digestUtil.compute(file2, file2.stat());
+
+    // Pre-populate remote cache with digest1
+    getFromFuture(
+        remoteCacheClient.uploadBlob(
+            remoteActionExecutionContext,
+            digest1,
+            ByteString.copyFromUtf8("hot-remote-cold-disk"),
+            /* force= */ true));
+
+    ActionResult.Builder result = ActionResult.newBuilder();
+    RemotePathResolver remotePathResolver =
+        new RemotePathResolver.DefaultRemotePathResolver(execRoot);
+    UploadManifest um =
+        new UploadManifest(
+            digestUtil, remotePathResolver, result, /* allowAbsoluteSymlinks= */ false);
+    um.addFiles(ImmutableList.of(file1, file2));
+
+    clearInvocations(remoteCacheClient);
+
+    ActionResult actionResult =
+        um.upload(
+            remoteActionExecutionContext,
+            combinedCache,
+            mock(ExtendedEventHandler.class),
+            /* force= */ false);
+    assertThat(actionResult).isNotNull();
+
+    // Verify remote upload was only called for digest2 (not digest1, which was already in remote
+    // cache)
+    verify(remoteCacheClient, never()).uploadBlobImpl(any(), eq(digest1), any());
+    verify(remoteCacheClient).uploadBlobImpl(any(), eq(digest2), any());
+
+    // Verify disk cache has BOTH files saved
+    assertThat(diskCacheClient.toPath(digest1, Store.CAS).exists()).isTrue();
+    assertThat(diskCacheClient.toPath(digest2, Store.CAS).exists()).isTrue();
+  }
+
   private InMemoryCombinedCache newCombinedCache() {
     return new InMemoryCombinedCache(digestUtil);
   }
@@ -954,13 +1413,25 @@ public class CombinedCacheTest {
     return new InMemoryCombinedCache(casEntries, digestUtil, symlinkTemplate);
   }
 
+  private CombinedCache newCombinedCache(
+      RemoteCacheClient remoteCacheClient, DiskCacheClient diskCacheClient) {
+    return new CombinedCache(
+        remoteCacheClient,
+        diskCacheClient,
+        /* symlinkTemplate= */ null,
+        digestUtil,
+        /* chunkingFunction= */ null,
+        new ChunkLocationMap());
+  }
+
   private CombinedCache newCombinedCache(RemoteCacheClient remoteCacheClient) {
     return new CombinedCache(
         remoteCacheClient,
         /* diskCacheClient= */ null,
         /* symlinkTemplate= */ null,
         digestUtil,
-        /* chunkingFunction= */ null);
+        /* chunkingFunction= */ null,
+        new ChunkLocationMap());
   }
 
   private RemoteExecutionCache newRemoteExecutionCache(RemoteCacheClient remoteCacheClient) {
@@ -969,7 +1440,8 @@ public class CombinedCacheTest {
         /* diskCacheClient= */ null,
         /* symlinkTemplate= */ null,
         digestUtil,
-        /* chunkingFunction= */ null);
+        /* chunkingFunction= */ null,
+        new ChunkLocationMap());
   }
 
   private static ServerCapabilities chunkingCapabilities() {

@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
 import static com.google.common.base.Strings.nullToEmpty;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.util.concurrent.Futures.getDone;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static java.util.Objects.requireNonNull;
 
@@ -29,15 +30,14 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.Artifact.ArtifactSerializationContext;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.BlazeVersionInfo;
+import com.google.devtools.build.lib.analysis.BuildView;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.FragmentOptions;
-import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.cmdline.PackageIdentifier;
-import com.google.devtools.build.lib.collect.PathFragmentPrefixTrie;
-import com.google.devtools.build.lib.collect.PathFragmentPrefixTrie.PathFragmentPrefixTrieException;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeFutures;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.RuleClassProvider;
@@ -46,32 +46,29 @@ import com.google.devtools.build.lib.pkgcache.PackagePathCodecDependencies;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
-import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration.Code;
+import com.google.devtools.build.lib.runtime.KeepGoingOption;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteAnalysisCaching;
 import com.google.devtools.build.lib.skyframe.PrerequisitePackageFunction;
-import com.google.devtools.build.lib.skyframe.SkyfocusOptions;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.WorkspaceInfoFromDiff;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
 import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
+import com.google.devtools.build.lib.skyframe.serialization.PlatformConfigurationProvider;
 import com.google.devtools.build.lib.skyframe.serialization.SkycacheMetadataParams;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.LongVersionClientId;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.SnapshotClientId;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheManager.AnalysisDeps;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Root.RootCodecDependencies;
+import com.google.devtools.common.options.OptionDefinition;
 import java.util.Collection;
-import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 /** Factory for {@link RemoteAnalysisCacheManager}. */
@@ -82,27 +79,30 @@ public final class RemoteAnalysisCacheFactory {
 
   public static AnalysisDeps create(
       CommandEnvironment env,
-      Optional<PathFragmentPrefixTrie> maybeActiveDirectoriesMatcher,
       Collection<Label> topLevelTargets,
       BuildOptions topLevelOptions,
       Map<String, String> userOptions,
       Set<String> projectSclOptions)
-      throws InterruptedException, AbruptExitException, InvalidConfigurationException {
+      throws InterruptedException, AbruptExitException {
     // Bail out early if needed
     var options = env.getOptions().getOptions(RemoteAnalysisCachingOptions.class);
     if (options == null
         || !env.getCommand().buildPhase().executes()
-        || options.getMode() == RemoteAnalysisCacheMode.OFF) {
-      RemoteAnalysisCacheDeps disabledDeps = RemoteAnalysisCacheDeps.createDisabled();
+        || options.getMode() == RemoteAnalysisCacheMode.OFF
+        || isDisabledForSnapshotWorkspace(env, options)) {
+      SkycacheDeps disabledDeps = SkycacheDeps.createDisabled();
       return new AnalysisDeps(
           RemoteAnalysisCacheManager.createDisabled(), disabledDeps, disabledDeps);
     }
 
-    if (env.getSkyframeExecutor().getSkyfocusState().enabled()) {
+    if (options.getSkycacheAnalysisOnly()
+        && !env.getSkyframeExecutor().supportsSkycacheAnalysisOnly()) {
       throw new AbruptExitException(
           DetailedExitCode.of(
               FailureDetail.newBuilder()
-                  .setMessage("Skycache and Skyfocus cannot be enabled at the same time.")
+                  .setMessage(
+                      "Skycache analysis-only mode (--experimental_skycache_analysis_only) is not"
+                          + " supported by the current Skyframe executor.")
                   .setRemoteAnalysisCaching(
                       RemoteAnalysisCaching.newBuilder()
                           .setCode(RemoteAnalysisCaching.Code.INCOMPATIBLE_OPTIONS))
@@ -123,13 +123,6 @@ public final class RemoteAnalysisCacheFactory {
                     .build()));
       }
     }
-
-    // Set up active directory matcher
-
-    Optional<PathFragmentPrefixTrie> maybeActiveDirectoriesMatcherFromFlags =
-        finalizeActiveDirectoriesMatcher(env, maybeActiveDirectoriesMatcher, options.getMode());
-    Optional<Predicate<PackageIdentifier>> activeDirectoriesMatcher =
-        maybeActiveDirectoriesMatcherFromFlags.map(v -> pi -> v.includes(pi.getPackageFragment()));
 
     // Compute versions we are evaluating at
 
@@ -156,7 +149,10 @@ public final class RemoteAnalysisCacheFactory {
     // were true so that we can reuse entries from the cache despite the
     // different visibility settings. This is safe as long as we don't cache
     // failures.
-    BuildOptions trimmedTopLevelOptions = trimConfigurations(topLevelOptions);
+    BuildOptions testTrimmedTopLevelOptions =
+        BuildView.getTopLevelConfigurationTrimmedOfTestOptions(topLevelOptions, env.getReporter());
+    BuildOptions trimmedTopLevelOptions = trimConfigurations(testTrimmedTopLevelOptions);
+    String untrimmedConfigurationChecksum = trimConfigurations(topLevelOptions).checksum();
 
     FrontierNodeVersion frontierNodeVersion =
         new FrontierNodeVersion(
@@ -167,8 +163,6 @@ public final class RemoteAnalysisCacheFactory {
             nullToEmpty(options.getAnalysisCacheKeyDistinguisherForTesting()),
             env.getUseFakeStampData(),
             workspaceInfoFromDiff.getSnapshot());
-    env.getRemoteAnalysisCachingEventListener().recordSkyValueVersion(frontierNodeVersion);
-    env.getRemoteAnalysisCachingEventListener().setClientId(clientId);
     logger.atInfo().log(
         "Remote analysis caching SkyValue version: %s (actual evaluating version: %s)",
         frontierNodeVersion, workspaceInfoFromDiff.getEvaluatingVersion());
@@ -177,17 +171,20 @@ public final class RemoteAnalysisCacheFactory {
 
     RemoteAnalysisCachingServicesSupplier servicesSupplier =
         env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
-    try {
-      servicesSupplier.configure(
-          env.getOptions(), options.getMode(), clientId, env.getCommandId().toString());
-    } catch (SerializedAbruptExitException e) {
-      throw AbruptExitException.fromSerialized(e);
-    }
+    servicesSupplier.configure(
+        env.getOptions(),
+        options.getMode(),
+        clientId,
+        env.getCommandId().toString(),
+        env.getOriginatingUser());
 
-    ExecutorService commandExecutor = servicesSupplier.getCommandExecutor();
+    SafeExecutor commandExecutor = servicesSupplier.getCommandExecutor();
+
+    var platformConfigurationProvider = new SettablePlatformConfigurationProvider();
 
     ListenableFuture<ObjectCodecs> objectCodecs =
-        createObjectCodecs(env, topLevelOptions, commandExecutor);
+        createObjectCodecs(
+            env, testTrimmedTopLevelOptions, commandExecutor, platformConfigurationProvider);
 
     // Set up parameters for the metadata store, if needed
 
@@ -195,44 +192,47 @@ public final class RemoteAnalysisCacheFactory {
 
     if (skycacheMetadataParams != null) {
       skycacheMetadataParams.init(
-          workspaceInfoFromDiff.getEvaluatingVersion().getVal(),
-          String.format("%s-%s", BlazeVersionInfo.instance().getReleaseName(), blazeInstallMD5),
+          frontierNodeVersion.getEvaluatingVersion(),
+          frontierNodeVersion.getReleaseVersionAndInstallationHash(BlazeVersionInfo.instance()),
           topLevelTargets.stream().map(Label::toString).collect(toImmutableList()),
-          env.getUseFakeStampData(),
+          frontierNodeVersion.getUseFakeStampData(),
           userOptions,
           projectSclOptions);
-      skycacheMetadataParams.setConfigurationHash(trimmedTopLevelOptions.checksum());
+      skycacheMetadataParams.setConfigurationHash(
+          frontierNodeVersion.getConfigAndStarlarkSemanticsHash());
       skycacheMetadataParams.setOriginalConfigurationOptions(
-          getConfigurationOptionsAsStrings(topLevelOptions));
+          getConfigurationOptionsAsStrings(testTrimmedTopLevelOptions));
     }
 
     // Create the return values
 
     var deps =
-        new RemoteAnalysisCacheDeps(
+        new SkycacheDeps(
             env.getReporter(),
             options.getMode(),
             options.getAnalysisCacheBailOnMissingFingerprint(),
-            options.getSkycacheMinimizeMemory(),
             servicesSupplier,
             env.getRemoteAnalysisCachingEventListener(),
             objectCodecs,
             frontierNodeVersion,
-            activeDirectoriesMatcher,
             options.getSerializedFrontierProfile(),
             options.getSkycacheAnalysisOnly(),
             options.getEmitBepUploadEvents(),
+            options.getSerializationCacheMaxSize(),
             env.getBlazeWorkspace().getFingerprinterForAnalysisCaching(),
             env.getSkyframeExecutor().getEvaluator().getInMemoryGraph(),
             env.getEventBus(),
             env.getVersionGetter(),
             commandExecutor);
 
+    var currentInvocationState =
+        new RemoteAnalysisCachingServerState(
+            frontierNodeVersion, clientId, untrimmedConfigurationChecksum);
+
     ListenableFuture<AnalysisCacheInvalidator> analysisCacheInvalidator =
         createAnalysisCacheInvalidator(
             env.getReporter(),
-            clientId,
-            frontierNodeVersion,
+            currentInvocationState,
             objectCodecs,
             deps.getFingerprintValueServiceFuture(),
             servicesSupplier.getAnalysisCacheClient(),
@@ -247,8 +247,10 @@ public final class RemoteAnalysisCacheFactory {
             servicesSupplier.getAnalysisCacheClient(),
             analysisCacheInvalidator,
             topLevelTargets,
-            activeDirectoriesMatcher,
-            options.getSkycacheMinimizeMemory());
+            options.getSkycacheMinimizeMemory(),
+            env.getOptions().getOptions(KeepGoingOption.class).getKeepGoing(),
+            platformConfigurationProvider,
+            currentInvocationState);
 
     // Bail out if needed
 
@@ -265,53 +267,38 @@ public final class RemoteAnalysisCacheFactory {
                         + " specified). Falling back to local evaluation."));
         return new AnalysisDeps(
             RemoteAnalysisCacheManager.createDisabled(),
-            RemoteAnalysisCacheDeps.createDisabled(),
-            RemoteAnalysisCacheDeps.createDisabled());
+            SkycacheDeps.createDisabled(),
+            SkycacheDeps.createDisabled());
       }
-      return new AnalysisDeps(manager, deps, deps);
-    } else if (options.getMode().serializesValues()) {
-      return new AnalysisDeps(manager, deps, deps);
-    } else {
+    } else if (!options.getMode().serializesValues()) {
       throw new IllegalStateException("Unknown RemoteAnalysisCacheMode: " + options.getMode());
     }
+
+    env.getRemoteAnalysisCachingEventListener().recordSkyValueVersion(frontierNodeVersion);
+    return new AnalysisDeps(manager, deps, deps);
   }
 
-  private static Optional<PathFragmentPrefixTrie> finalizeActiveDirectoriesMatcher(
-      CommandEnvironment env,
-      Optional<PathFragmentPrefixTrie> maybeProjectFileMatcher,
-      RemoteAnalysisCacheMode mode)
-      throws InvalidConfigurationException {
-    if (mode.serializesValues()) {
-      // Upload or Dump mode: allow overriding the project file matcher with the active
-      // directories flag.
-      List<String> activeDirectoriesFromFlag =
-          env.getOptions().getOptions(SkyfocusOptions.class).getActiveDirectories();
-      var result = maybeProjectFileMatcher;
-      if (!activeDirectoriesFromFlag.isEmpty()) {
-        env.getReporter()
-            .handle(
-                Event.warn(
-                    "Specifying --experimental_active_directories will override the active"
-                        + " directories specified in the PROJECT.scl file"));
-        try {
-          result = Optional.of(PathFragmentPrefixTrie.of(activeDirectoriesFromFlag));
-        } catch (PathFragmentPrefixTrieException e) {
-          throw new InvalidConfigurationException(
-              "Active directories configuration error: " + e.getMessage(), Code.INVALID_PROJECT);
-        }
-      }
-
-      if (result.isEmpty() || !result.get().hasIncludedPaths()) {
-        env.getReporter()
-            .handle(
-                Event.warn(
-                    "No active directories were found. Falling back on full serialization."));
-        return Optional.empty();
-      }
-      return result;
-    } else {
-      return Optional.empty();
+  /**
+   * Returns true if the workspace is identified by a snapshot of its state and {@code
+   * --noskycache_in_snapshot_workspaces} was passed.
+   */
+  private static boolean isDisabledForSnapshotWorkspace(
+      CommandEnvironment env, RemoteAnalysisCachingOptions options) {
+    if (options.getSkycacheInSnapshotWorkspaces()) {
+      return false;
     }
+    var workspaceInfoFromDiff = env.getWorkspaceInfoFromDiff();
+    if (workspaceInfoFromDiff == null) {
+      return false;
+    }
+    if (!(workspaceInfoFromDiff.getSnapshot().orElse(null) instanceof SnapshotClientId snapshot)) {
+      return false;
+    }
+    logger.atInfo().log(
+        "Skycache is disabled by --noskycache_in_snapshot_workspaces: workspace"
+            + " snapshot is %s",
+        snapshot);
+    return true;
   }
 
   private static ObjectCodecs initAnalysisObjectCodecs(
@@ -319,7 +306,8 @@ public final class RemoteAnalysisCacheFactory {
       RuleClassProvider ruleClassProvider,
       SkyframeExecutor skyframeExecutor,
       BlazeDirectories directories,
-      BuildOptions topLevelOptions) {
+      BuildOptions topLevelOptions,
+      SettablePlatformConfigurationProvider platformConfigurationProvider) {
     var roots = ImmutableList.<Root>builder().add(Root.fromPath(directories.getWorkspace()));
     if (directories.isBlaze()) {
       roots.add(Root.fromPath(directories.getBlazeExecRoot()));
@@ -335,14 +323,18 @@ public final class RemoteAnalysisCacheFactory {
             .put(PackagePathCodecDependencies.class, skyframeExecutor::getPackagePathEntries)
             // This is needed to determine TargetData for a ConfiguredTarget during serialization.
             .put(PrerequisitePackageFunction.class, skyframeExecutor::getExistingPackage)
+            .put(PlatformConfigurationProvider.class, platformConfigurationProvider)
             .put(BuildOptions.class, topLevelOptions);
 
     return new ObjectCodecs(registry, serializationDeps.build());
   }
 
   private static ListenableFuture<ObjectCodecs> createObjectCodecs(
-      CommandEnvironment env, BuildOptions topLevelOptions, ExecutorService commandExecutor) {
-    return Futures.submit(
+      CommandEnvironment env,
+      BuildOptions topLevelOptions,
+      SafeExecutor commandExecutor,
+      SettablePlatformConfigurationProvider platformConfigurationProvider) {
+    return SafeFutures.submit(
         () ->
             initAnalysisObjectCodecs(
                 requireNonNull(env.getBlazeWorkspace().getAnalysisObjectCodecRegistrySupplier())
@@ -350,7 +342,8 @@ public final class RemoteAnalysisCacheFactory {
                 env.getRuntime().getRuleClassProvider(),
                 env.getBlazeWorkspace().getSkyframeExecutor(),
                 env.getDirectories(),
-                topLevelOptions),
+                topLevelOptions,
+                platformConfigurationProvider),
         commandExecutor);
   }
 
@@ -367,29 +360,27 @@ public final class RemoteAnalysisCacheFactory {
   @Nullable // In case we don't expect a connection to the analysis cache server
   private static ListenableFuture<AnalysisCacheInvalidator> createAnalysisCacheInvalidator(
       ExtendedEventHandler eventHandler,
-      ClientId clientId,
-      FrontierNodeVersion frontierNodeVersion,
+      RemoteAnalysisCachingServerState currentInvocationState,
       ListenableFuture<? extends ObjectCodecs> objectCodecs,
       ListenableFuture<? extends FingerprintValueService> fingerprintValueService,
       ListenableFuture<? extends RemoteAnalysisCacheClient> analysisCacheClient,
       RemoteAnalysisCachingEventListener eventListener,
-      ExecutorService commandExecutor) {
+      SafeExecutor commandExecutor) {
     if (analysisCacheClient == null || fingerprintValueService == null) {
       return immediateFuture(null);
     }
-    return Futures.whenAllSucceed(objectCodecs, fingerprintValueService, analysisCacheClient)
-        .call(
-            () ->
-                new AnalysisCacheInvalidator(
-                    analysisCacheClient.get(),
-                    objectCodecs.get(),
-                    fingerprintValueService.get(),
-                    frontierNodeVersion,
-                    clientId,
-                    eventHandler,
-                    eventListener,
-                    commandExecutor),
-            commandExecutor);
+    return SafeFutures.call(
+        Futures.whenAllSucceed(objectCodecs, fingerprintValueService, analysisCacheClient),
+        () ->
+            new AnalysisCacheInvalidator(
+                getDone(analysisCacheClient),
+                getDone(objectCodecs),
+                getDone(fingerprintValueService),
+                currentInvocationState,
+                eventHandler,
+                eventListener,
+                commandExecutor),
+        commandExecutor);
   }
 
   private static HashCode computeBlazeInstallMD5(
@@ -433,7 +424,10 @@ public final class RemoteAnalysisCacheFactory {
       if (fragmentOptions instanceof TestConfiguration.TestOptions) {
         continue;
       }
-      fragmentOptions.asMap().keySet().forEach(allOptionsAsStringsBuilder::add);
+      for (var definition :
+          OptionDefinition.getOptionDefinitions(fragmentOptions.getOptionsClass())) {
+        allOptionsAsStringsBuilder.add(definition.getOptionName());
+      }
     }
     return allOptionsAsStringsBuilder.build();
   }

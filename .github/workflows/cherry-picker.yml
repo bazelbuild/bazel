@@ -10,56 +10,74 @@ on:
 permissions:
   contents: read
 
-env:
-  GH_TOKEN: ${{ secrets.BAZEL_IO_TOKEN }}
-
 jobs:
   cherry-picker-on-closed:
     if: github.event.action == 'closed' && github.event.sender.login == 'copybara-service[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: audit
+      - name: Checkout cherry-picker action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch || 'master' }}
+          sparse-checkout: .github/actions/cherry-picker
+          persist-credentials: false
       - if: github.event.pull_request
         name: Run cherrypicker on closed PR
-        uses: bazelbuild/continuous-integration/actions/cherry_picker@8fae15fdb0532109a35cae0ca16041fc424c0a9b
+        uses: ./.github/actions/cherry-picker
         with:
           triggered-on: closed
           pr-number: ${{ github.event.number }}
-          is-prod: True
+          is-prod: true
+          cherry-picker-token: ${{ secrets.BAZEL_SKYBOT_TOKEN }}
+          labeler-token: ${{ secrets.BAZEL_IO_TOKEN }}
       - if: github.event.issue
         name: Run cherrypicker on closed issue
-        uses: bazelbuild/continuous-integration/actions/cherry_picker@8fae15fdb0532109a35cae0ca16041fc424c0a9b
+        uses: ./.github/actions/cherry-picker
         with:
           triggered-on: closed
           pr-number: ${{ github.event.issue.number }}
-          is-prod: True
+          is-prod: true
+          cherry-picker-token: ${{ secrets.BAZEL_SKYBOT_TOKEN }}
+          labeler-token: ${{ secrets.BAZEL_IO_TOKEN }}
   cherry-picker-on-milestoned:
     if: github.event.action == 'milestoned'
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: audit
+      - if: startsWith(github.event.issue.body, 'Forked from') || startsWith(github.event.issue.body, '### Commit IDs')
+        name: Checkout cherry-picker action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch || 'master' }}
+          sparse-checkout: .github/actions/cherry-picker
+          persist-credentials: false
       - if: startsWith(github.event.issue.body, 'Forked from')
         name: Run cherrypicker on comment
-        uses: bazelbuild/continuous-integration/actions/cherry_picker@8fae15fdb0532109a35cae0ca16041fc424c0a9b
+        uses: ./.github/actions/cherry-picker
         with:
           triggered-on: commented
           pr-number: ${{ github.event.issue.body }}
           milestone-title: ${{ github.event.milestone.title }}
           milestoned-issue-number: ${{ github.event.issue.number }}
-          is-prod: True
+          is-prod: true
+          cherry-picker-token: ${{ secrets.BAZEL_SKYBOT_TOKEN }}
+          labeler-token: ${{ secrets.BAZEL_IO_TOKEN }}
       - if: startsWith(github.event.issue.body, '### Commit IDs')
         name: Run cherrypicker on demand
-        uses: bazelbuild/continuous-integration/actions/cherry_picker@8fae15fdb0532109a35cae0ca16041fc424c0a9b
+        uses: ./.github/actions/cherry-picker
         with:
           triggered-on: ondemand
           milestone-title: ${{ github.event.milestone.title }}
           milestoned-issue-number: ${{ github.event.issue.number }}
           issue-title: ${{ github.event.issue.title }}
           issue-body: ${{ github.event.issue.body }}
-          is-prod: True
+          is-prod: true
+          cherry-picker-token: ${{ secrets.BAZEL_SKYBOT_TOKEN }}
+          labeler-token: ${{ secrets.BAZEL_IO_TOKEN }}

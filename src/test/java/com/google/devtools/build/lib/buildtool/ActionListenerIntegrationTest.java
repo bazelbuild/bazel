@@ -14,7 +14,6 @@
 package com.google.devtools.build.lib.buildtool;
 
 import static com.google.common.truth.Truth.assertThat;
-import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
@@ -27,36 +26,34 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.extra.ExtraActionInfo;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.ExtraActionArtifactsProvider;
-import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.extra.ExtraActionSpec;
-import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
+import com.google.devtools.build.lib.buildtool.util.BazelIntegrationTestCase;
+import com.google.devtools.build.lib.buildtool.util.BazelServer;
+import com.google.devtools.build.lib.buildtool.util.CommandResult;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.includescanning.IncludeScanningModule;
 import com.google.devtools.build.lib.rules.java.JavaInfo;
 import com.google.devtools.build.lib.rules.java.JavaRuleOutputJarsProvider;
-import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.Path;
-import com.google.devtools.common.options.OptionsParsingException;
 import java.io.InputStream;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
 /** Tests the action_listener/extra_action feature. (--experimental_action_listener blaze option) */
 @RunWith(JUnit4.class)
-public final class ActionListenerIntegrationTest extends BuildIntegrationTestCase {
+public final class ActionListenerIntegrationTest extends BazelIntegrationTestCase {
 
   private final ActionKeyContext actionKeyContext = new ActionKeyContext();
 
   @Override
-  protected BlazeRuntime.Builder getRuntimeBuilder() throws Exception {
-    return super.getRuntimeBuilder().addBlazeModule(new IncludeScanningModule());
+  protected BazelServer.Builder getServerBuilder() {
+    return super.getServerBuilder().addBlazeModule(new IncludeScanningModule());
   }
 
   private Map<ConfiguredTarget, Iterable<Artifact.DerivedArtifact>> getExtraArtifactMap() {
@@ -188,11 +185,12 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
 
   @Test
   public void testBasicActionListener() throws Exception {
+    write("nobuild/Foo.java", "package nobuild; public class Foo {}");
     write(
         "nobuild/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'javalib',",
-        "             srcs=[])",
+        "             srcs=['Foo.java'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(OWNER_LABEL_DIGEST)_$(ACTION_ID).tst'],",
         "             cmd = "
@@ -215,11 +213,12 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
 
    @Test
    public void testActionListenerThatRequiresActionOutputs() throws Exception {
+    write("nobuild/Foo.java", "package nobuild; public class Foo {}");
     write(
         "nobuild/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'javalib',",
-        "             srcs=[])",
+        "             srcs=['Foo.java'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(OWNER_LABEL_DIGEST)_$(ACTION_ID).tst'],",
         "             requires_action_output = 1,",
@@ -243,12 +242,15 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
 
   @Test
   public void testFilteredActionListener() throws Exception {
+    write("filtered/A.java", "package filtered; public class A {}");
+    write("filtered/B.java", "package filtered; public class B {}");
     write(
         "filtered/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'a',",
-        "             srcs=[])",
+        "             srcs=['A.java'])",
         "java_library(name= 'b',",
+        "             srcs=['B.java'],",
         "             exports=[':a'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(OWNER_LABEL_DIGEST)_$(ACTION_ID).tst'],",
@@ -274,12 +276,15 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
 
   @Test
   public void testTopLevelOnlyActionListener() throws Exception {
+    write("filtered/A.java", "package filtered; public class A {}");
+    write("filtered/B.java", "package filtered; public class B {}");
     write(
         "filtered/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'a',",
-        "             srcs=[])",
+        "             srcs=['A.java'])",
         "java_library(name= 'b',",
+        "             srcs=['B.java'],",
         "             exports=[':a'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(OWNER_LABEL_DIGEST)_$(ACTION_ID).tst'],",
@@ -399,11 +404,12 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
 
   @Test
   public void testActionListenerNotEnabled() throws Exception {
+    write("nobuild/Foo.java", "package nobuild; public class Foo {}");
     write(
         "nobuild/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'javalib',",
-        "             srcs=[])",
+        "             srcs=['Foo.java'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(ACTION_ID).tst'],",
         "             cmd = " + "'echo $(EXTRA_ACTION_FILE)>$(output $(ACTION_ID).tst)')",
@@ -459,15 +465,10 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
         )
         """);
     addOptions("--experimental_action_listener=//nobuild:javalib1");
-    try {
-      buildTarget("//nobuild:javalib2");
-      Assert.fail("expected failure");
-    } catch (ViewCreationFailedException expected) {
-      assertThat(expected)
-          .hasMessageThat()
-          .contains(
-              String.format("Analysis of target '%s' failed; build aborted", "//nobuild:javalib2"));
-    }
+    CommandResult result = buildTarget("//nobuild:javalib2");
+    assertThat(result.isSuccess()).isFalse();
+    assertThat(result.getStandardError())
+        .contains("Analysis of target '//nobuild:javalib2' failed; build aborted");
   }
 
   @Test
@@ -482,11 +483,10 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
         )
         """);
     addOptions("--experimental_action_listener='this is \\not\\ a valid label'");
-    OptionsParsingException expected =
-        assertThrows(OptionsParsingException.class, () -> buildTarget("//nobuild:javalib"));
-    assertThat(expected)
-        .hasMessageThat()
-        .isEqualTo(
+    CommandResult result = buildTarget("//nobuild:javalib");
+    assertThat(result.isSuccess()).isFalse();
+    assertThat(result.getStandardError())
+        .contains(
             String.format(
                 "While parsing option %s='%s': invalid package name ''%s'': "
                     + "package names may contain "
@@ -502,13 +502,14 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
    */
   @Test
   public void testNonUniqueOutputs() throws Exception {
+    write("nobuild/Foo.java", "package nobuild; public class Foo {}");
     write(
         "nobuild/BUILD",
         """
         load("@rules_java//java:defs.bzl", "java_library")
         java_library(
             name = "javalib",
-            srcs = [],
+            srcs = ["Foo.java"],
         )
 
         extra_action(
@@ -529,16 +530,12 @@ public final class ActionListenerIntegrationTest extends BuildIntegrationTestCas
 
     addOptions("--experimental_action_listener=//nobuild:bar");
 
-    try {
-      buildTarget("//nobuild:javalib");
-      Assert.fail("expected failure");
-    } catch (ViewCreationFailedException vcfe) {
-      assertThat(vcfe)
-          .hasMessageThat()
-          .contains(
-              "file 'extra_actions/nobuild/baz/nobuild/test.tst' is generated by these conflicting"
-                  + " actions:");
-    }
+    CommandResult result = buildTarget("//nobuild:javalib");
+    assertThat(result.isSuccess()).isFalse();
+    assertThat(result.getStandardError())
+        .contains(
+            "file 'extra_actions/nobuild/baz/nobuild/test.tst' is generated by these conflicting"
+                + " actions:");
   }
 
   /**

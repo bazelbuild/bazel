@@ -25,18 +25,17 @@ import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.buildtool.OutputDirectoryLinksUtils;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
+import com.google.devtools.build.lib.runtime.AsyncDirectoryCleaner;
 import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
+import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
 import com.google.devtools.build.lib.runtime.Command;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
-import com.google.devtools.build.lib.runtime.commands.events.CleanStartingEvent;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.CleanCommand.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.shell.CommandException;
-import com.google.devtools.build.lib.shell.CommandResult;
-import com.google.devtools.build.lib.util.CommandBuilder;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestUtils;
@@ -51,7 +50,6 @@ import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.List;
-import java.util.UUID;
 import java.util.logging.LogManager;
 
 /** Implements 'blaze clean'. */
@@ -132,9 +130,17 @@ public final class CleanCommand implements BlazeCommand {
 
     env.getEventBus().post(new NoBuildEvent());
     Options cleanOptions = options.getOptions(Options.class);
+    BlazeServerStartupOptions startupOptions =
+        env.getRuntime().getStartupOptionsProvider().getOptions(BlazeServerStartupOptions.class);
+    boolean allowServerSubprocesses =
+        startupOptions == null || startupOptions.getAllowServerSubprocesses();
     boolean async =
-        canUseAsync(cleanOptions.getAsync(), cleanOptions.getExpunge(), os, env.getReporter());
-    env.getEventBus().post(new CleanStartingEvent(options));
+        canUseAsync(
+            cleanOptions.getAsync(),
+            cleanOptions.getExpunge(),
+            os,
+            allowServerSubprocesses,
+            env.getReporter());
 
     try {
       String symlinkPrefix =
@@ -155,16 +161,21 @@ public final class CleanCommand implements BlazeCommand {
   }
 
   @VisibleForTesting
-  public static boolean canUseAsync(boolean async, boolean expunge, OS os, Reporter reporter) {
+  public static boolean canUseAsync(
+      boolean async, boolean expunge, OS os, boolean allowServerSubprocesses, Reporter reporter) {
     // TODO(bazel-team): Deactivate expunge_async on Windows or Unknown platforms as support for
     // daemonizing is done in daemonize.c and does not support those platforms.
-    boolean asyncSupportMissing = os == OS.WINDOWS || os == OS.UNKNOWN;
+    boolean asyncSupportMissing = os == OS.WINDOWS || os == OS.UNKNOWN || !allowServerSubprocesses;
     if (async && asyncSupportMissing) {
       String fallbackName = expunge ? "--expunge" : "synchronous clean";
+      String reason =
+          !allowServerSubprocesses
+              ? "when --noallow_server_subprocesses is set"
+              : "on non-Linux platforms";
       reporter.handle(
           Event.info(
               null /*location*/,
-              "--async cannot be used on non-Linux platforms, falling back to " + fallbackName));
+              "--async cannot be used " + reason + ", falling back to " + fallbackName));
       async = false;
     }
 
@@ -180,37 +191,17 @@ public final class CleanCommand implements BlazeCommand {
 
   private static void asyncClean(CommandEnvironment env, Path path, String pathItemName)
       throws IOException, CommandException, InterruptedException {
-    String tempBaseName =
-        path.getBaseName() + "_tmp_" + ProcessHandle.current().pid() + "_" + UUID.randomUUID();
+    if (!path.exists()) {
+      return;
+    }
 
-    // Keeping tempOutputBase in the same directory ensures it remains in the
-    // same file system, and therefore the mv will be atomic and fast.
-    Path tempPath = path.getParentDirectory().getChild(tempBaseName);
-    path.renameTo(tempPath);
+    Path tempPath = AsyncDirectoryCleaner.moveToTempDirectory(path);
     env.getReporter()
         .handle(Event.info(null, pathItemName + " moved to " + tempPath + " for deletion"));
 
-    String command =
-        String.format(
-            "/usr/bin/find %s -type d -not -perm -u=rwx -exec /bin/chmod -f u=rwx {} +; /bin/rm"
-                + " -rf %s",
-            tempBaseName, tempBaseName);
-    logger.atInfo().log("Executing daemonic shell command %s", command);
-
-    // Daemonize the shell to ensure that the shell exits even while the "rm
-    // -rf" command continues.
-    CommandResult result =
-        new CommandBuilder(env.getClientEnv())
-            .addArg(
-                env.getBlazeWorkspace().getBinTools().getEmbeddedPath("daemonize").getPathString())
-            .addArgs("-l", "/dev/null")
-            .addArgs("-p", "/dev/null")
-            .addArg("--")
-            .addArgs("/bin/sh", "/bin/sh", "-c", command)
-            .setWorkingDir(tempPath.getParentDirectory())
-            .build()
-            .execute();
-    logger.atInfo().log("Shell command status: %s", result.terminationStatus());
+    Path daemonize = env.getBlazeWorkspace().getBinTools().getEmbeddedPath("daemonize");
+    AsyncDirectoryCleaner.spawnDaemonizedDeletion(
+        daemonize, tempPath.getParentDirectory(), tempPath.getBaseName(), env.getClientEnv());
   }
 
   private static BlazeCommandResult actuallyClean(
@@ -276,31 +267,26 @@ public final class CleanCommand implements BlazeCommand {
       logger.atInfo().log("Output cleaning...");
       env.getBlazeWorkspace().resetEvaluator();
       Path execroot = outputBase.getRelative("execroot");
-      if (execroot.exists()) {
-        logger.atFinest().log("Cleaning %s%s", execroot, async ? " asynchronously..." : "");
-        if (async) {
-          try {
-            asyncClean(env, execroot, "Output tree");
-          } catch (IOException e) {
-            throw new CleanException(Code.EXECROOT_TEMP_MOVE_FAILURE, e);
-          } catch (CommandException e) {
-            throw new CleanException(Code.ASYNC_EXECROOT_DELETE_FAILURE, e);
-          }
-        } else {
-          try {
-            execroot.deleteTreesBelow();
-          } catch (IOException e) {
-            throw new CleanException(Code.EXECROOT_DELETE_FAILURE, e);
-          }
+      logger.atFinest().log("Cleaning %s%s", execroot, async ? " asynchronously..." : "");
+      if (async) {
+        try {
+          asyncClean(env, execroot, "Output tree");
+        } catch (IOException e) {
+          throw new CleanException(Code.EXECROOT_TEMP_MOVE_FAILURE, e);
+        } catch (CommandException e) {
+          throw new CleanException(Code.ASYNC_EXECROOT_DELETE_FAILURE, e);
+        }
+      } else {
+        try {
+          execroot.deleteTreesBelow();
+        } catch (IOException e) {
+          throw new CleanException(Code.EXECROOT_DELETE_FAILURE, e);
         }
       }
     }
     // remove convenience links
     OutputDirectoryLinksUtils.removeOutputDirectoryLinks(
-        runtime.getRuleClassProvider().getSymlinkDefinitions(),
-        env.getWorkspace(),
-        env.getReporter(),
-        symlinkPrefix);
+        env.getWorkspace(), env.getReporter(), symlinkPrefix);
 
     // shutdown on expunge cleans
     if (expunge) {

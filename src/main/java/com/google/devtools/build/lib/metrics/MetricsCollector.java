@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.actions.TotalAndConfiguredTargetOnlyMetric;
 import com.google.devtools.build.lib.actions.cache.PostableActionCacheStats;
 import com.google.devtools.build.lib.analysis.AnalysisPhaseCompleteEvent;
 import com.google.devtools.build.lib.analysis.AnalysisPhaseStartedEvent;
+import com.google.devtools.build.lib.analysis.BlazeVersionInfo;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.ActionSummary;
@@ -50,6 +51,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Bui
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.Entry;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.LatencyBySkyFunction;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.UploadPhaseTimings;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.TargetMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.TimingMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.WorkerMetrics;
@@ -74,16 +76,17 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.LocationPrinter;
 import com.google.devtools.build.lib.runtime.SpawnStats;
+import com.google.devtools.build.lib.skyframe.BuildResultListener;
 import com.google.devtools.build.lib.skyframe.ExecutionFinishedEvent;
 import com.google.devtools.build.lib.skyframe.SkyframeStats;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.SomeExecutionStartedEvent;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TopLevelTargetPendingExecutionEvent;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
+import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalPhase;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingEventListener;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.TopLevelTargetsMatchStatus;
 import com.google.devtools.build.lib.util.Bucket;
 import com.google.devtools.build.lib.worker.WorkerProcessMetrics;
 import com.google.devtools.build.lib.worker.WorkerProcessMetricsCollector;
@@ -332,7 +335,9 @@ class MetricsCollector {
   @SuppressWarnings("unused")
   @Subscribe
   public void onCommandPrecompleteEvent(CommandPrecompleteEvent event) {
-    env.getEventBus().post(new BuildMetricsEvent(createBuildMetrics()));
+    BuildMetrics buildMetrics = createBuildMetrics();
+    env.setBuildMetrics(buildMetrics);
+    env.getEventBus().post(new BuildMetricsEvent(buildMetrics));
   }
 
   @Subscribe
@@ -406,8 +411,8 @@ class MetricsCollector {
     RemoteAnalysisCachingEventListener listener = env.getRemoteAnalysisCachingEventListener();
     RemoteAnalysisCacheStatistics.Builder result =
         RemoteAnalysisCacheStatistics.newBuilder()
-            .setCacheHits(listener.getCacheHits().size())
-            .setCacheMisses(listener.getCacheMisses().size());
+            .setCacheHits(listener.getCacheHitsCount())
+            .setCacheMisses(listener.getCacheMissesCount());
 
     for (var entry : listener.getMissesByReason().entrySet()) {
       result.addCacheMissesByReason(
@@ -473,12 +478,6 @@ class MetricsCollector {
 
     RemoteAnalysisCacheClient.Stats raccStats =
         env.getRemoteAnalysisCachingEventListener().getRemoteAnalysisCacheStats();
-    TopLevelTargetsMatchStatus matchStatus =
-        TopLevelTargetsMatchStatus.forNumber(raccStats.matchStatus());
-    if (matchStatus == null) {
-      // Possible version skew: the old LC doesn't know about the new enum value.
-      matchStatus = TopLevelTargetsMatchStatus.MATCH_STATUS_UNSPECIFIED;
-    }
     result
         .setAnalysisCacheBytesReceived(raccStats.bytesReceived())
         .setAnalysisCacheKeyBytesSent(raccStats.bytesSent())
@@ -487,7 +486,7 @@ class MetricsCollector {
         .setAnalysisCacheReadLatencyMicros(computeDistributionProto(raccStats.latencyMicros()))
         .setAnalysisCacheReadBatchLatencyMicros(
             computeDistributionProto(raccStats.batchLatencyMicros()))
-        .setMetadataLookupResult(matchStatus);
+        .setMetadataLookupResult(raccStats.matchStatus());
 
     RemoteAnalysisCacheStatistics.InvalidationLookupMetrics invalidationMetrics =
         listener.getInvalidationLookupMetrics();
@@ -496,6 +495,23 @@ class MetricsCollector {
     }
 
     result.setSerializationExceptionCount(listener.getSerializationExceptionCounts());
+
+    UploadPhaseTimings uploadPhaseTimings = listener.getUploadPhaseTimings();
+    if (uploadPhaseTimings != null) {
+      result.setUploadPhaseTimings(uploadPhaseTimings);
+    }
+
+    FrontierNodeVersion skyValueVersion = listener.getSkyValueVersion();
+    if (skyValueVersion != null) {
+      result.setNodeVersion(
+          RemoteAnalysisCacheStatistics.NodeVersion.newBuilder()
+              .setEvaluatingVersion(skyValueVersion.getEvaluatingVersion())
+              .setConfigurationHash(skyValueVersion.getConfigAndStarlarkSemanticsHash())
+              .setBazelVersion(
+                  skyValueVersion.getReleaseVersionAndInstallationHash(BlazeVersionInfo.instance()))
+              .setUseFakeStampData(skyValueVersion.getUseFakeStampData())
+              .build());
+    }
 
     RemoteAnalysisCachingServicesSupplier supplier =
         env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
@@ -662,6 +678,10 @@ class MetricsCollector {
     if (MemoryProfiler.instance().getHeapUsedMemoryAtFinish() > 0) {
       memoryMetrics.setUsedHeapSizePostBuild(MemoryProfiler.instance().getHeapUsedMemoryAtFinish());
     }
+    if (MemoryProfiler.instance().getRustHeapUsedMemoryAtFinish() > 0) {
+      memoryMetrics.setUsedRustHeapSizePostBuild(
+          MemoryProfiler.instance().getRustHeapUsedMemoryAtFinish());
+    }
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeap(), memoryMetrics::setPeakPostGcHeapSize);
 
@@ -672,12 +692,24 @@ class MetricsCollector {
     }
 
     setPeakHeapSize(
+        PostGCMemoryUseRecorder.get().getPeakPostGcRustHeap(),
+        memoryMetrics::setPeakPostGcRustHeapSize);
+
+    if (memoryMetrics.getPeakPostGcRustHeapSize() < memoryMetrics.getUsedRustHeapSizePostBuild()) {
+      memoryMetrics.setPeakPostGcRustHeapSize(memoryMetrics.getUsedRustHeapSizePostBuild());
+    }
+
+    setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapTenuredSpace(),
         memoryMetrics::setPeakPostGcTenuredSpaceHeapSize);
 
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapDuringExecution(),
         memoryMetrics::setPeakPostGcHeapSizeDuringExecution);
+
+    setPeakHeapSize(
+        PostGCMemoryUseRecorder.get().getPeakPostGcRustHeapDuringExecution(),
+        memoryMetrics::setPeakPostGcRustHeapSizeDuringExecution);
 
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapTenuredSpaceDuringExecution(),
@@ -713,6 +745,16 @@ class MetricsCollector {
     Duration cpuTime = Profiler.instance().getServerProcessCpuTime();
     if (cpuTime != null) {
       timingMetrics.setCpuTimeInMs(cpuTime.toMillis());
+    }
+    BuildResultListener buildResultListener = env.getBuildResultListener();
+    if (buildResultListener != null) {
+      if (timingMetrics.getAnalysisPhaseTimeInMs() == 0) {
+        timingMetrics.setAnalysisPhaseTimeInMs(buildResultListener.getAnalysisPhaseTimeInMillis());
+      }
+      if (timingMetrics.getExecutionPhaseTimeInMs() == 0) {
+        timingMetrics.setExecutionPhaseTimeInMs(
+            buildResultListener.getExecutionPhaseTimeInMillis());
+      }
     }
     return timingMetrics.build();
   }

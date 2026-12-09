@@ -51,6 +51,7 @@ import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.SerializationConstant;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.StringUtil;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
@@ -58,6 +59,7 @@ import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -67,7 +69,7 @@ import javax.annotation.Nullable;
 public class RegisteredExecutionPlatformsFunction implements SkyFunction {
 
   @SerializationConstant
-  static final FilteringPolicy HAS_PLATFORM_INFO =
+  public static final FilteringPolicy HAS_PLATFORM_INFO =
       (Target target, boolean explicit) -> explicit || PlatformLookupUtil.hasPlatformInfo(target);
 
   @Nullable
@@ -171,11 +173,19 @@ public class RegisteredExecutionPlatformsFunction implements SkyFunction {
     }
     ImmutableList.Builder<TargetPattern> executionPlatforms = ImmutableList.builder();
     for (Module module : bazelDepGraphValue.getDepGraph().values()) {
+      if (module.getExecutionPlatformsToRegister().isEmpty()) {
+        continue;
+      }
+      RepositoryName repoName =
+          bazelDepGraphValue.getCanonicalRepoNameLookup().inverse().get(module.getKey());
+      RepositoryMappingValue repoMapping =
+          (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(repoName));
+      if (repoMapping == null) {
+        continue;
+      }
       TargetPattern.Parser parser =
           new TargetPattern.Parser(
-              PathFragment.EMPTY_FRAGMENT,
-              bazelDepGraphValue.getCanonicalRepoNameLookup().inverse().get(module.getKey()),
-              bazelDepGraphValue.getFullRepoMapping(module.getKey()));
+              PathFragment.EMPTY_FRAGMENT, repoName, repoMapping.repositoryMapping());
       for (String pattern : module.getExecutionPlatformsToRegister()) {
         try {
           executionPlatforms.add(parser.parse(pattern));
@@ -185,7 +195,7 @@ public class RegisteredExecutionPlatformsFunction implements SkyFunction {
         }
       }
     }
-    return executionPlatforms.build();
+    return env.valuesMissing() ? null : executionPlatforms.build();
   }
 
   @Nullable
@@ -204,8 +214,7 @@ public class RegisteredExecutionPlatformsFunction implements SkyFunction {
             .collect(toImmutableSet());
 
     SkyframeLookupResult values = env.getValuesAndExceptions(keys);
-    ImmutableMap.Builder<ConfiguredTargetKey, PlatformInfo> platforms =
-        new ImmutableMap.Builder<>();
+    Map<ConfiguredTargetKey, PlatformInfo> platforms = new LinkedHashMap<>();
     boolean valuesMissing = false;
     for (ConfiguredTargetKey platformKey : keys) {
       Label platformLabel = platformKey.getLabel();
@@ -230,7 +239,10 @@ public class RegisteredExecutionPlatformsFunction implements SkyFunction {
                 .setConfigurationKey(BuildConfigurationKey.create(CommonOptions.EMPTY_OPTIONS))
                 .build();
 
-        platforms.put(platformKey, platformInfo);
+        // Keep the first registration when aliases (or label_flag/label_setting targets) resolve
+        // to an already-registered platform, preserving both priority order and the first-seen
+        // PlatformInfo.
+        platforms.putIfAbsent(platformKey, platformInfo);
       } catch (ConfiguredValueCreationException e) {
         throw new RegisteredExecutionPlatformsFunctionException(
             new InvalidPlatformException(platformLabel, e), Transience.PERSISTENT);
@@ -240,7 +252,7 @@ public class RegisteredExecutionPlatformsFunction implements SkyFunction {
     if (valuesMissing) {
       return null;
     }
-    return platforms.buildOrThrow();
+    return ImmutableMap.copyOf(platforms);
   }
 
   /**
@@ -255,16 +267,16 @@ public class RegisteredExecutionPlatformsFunction implements SkyFunction {
     }
 
     InvalidExecutionPlatformLabelException(String invalidPattern, TargetParsingException e) {
-      super(
-          String.format(
-              "invalid registered execution platform '%s': %s", invalidPattern, e.getMessage()),
-          e);
+      super(formatMessage(invalidPattern, e.getMessage()), e);
     }
 
     public InvalidExecutionPlatformLabelException(Label platform, InvalidConfigurationException e) {
-      super(
-          String.format("invalid registered execution platform '%s': %s", platform, e.getMessage()),
-          e);
+      super(formatMessage(platform.getCanonicalForm(), e.getMessage()), e);
+    }
+
+    private static String formatMessage(String invalidPattern, String reason) {
+      return StringUtil.formatNested(
+          String.format("invalid registered execution platform '%s'", invalidPattern), reason);
     }
 
     @Override

@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.outputfilter;
 
+import com.google.common.base.CharMatcher;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.devtools.build.lib.analysis.platform.PlatformConstants;
@@ -103,29 +104,36 @@ public enum AutoOutputFilter {
   public abstract OutputFilter getFilter(Iterable<Label> targets);
 
   /**
-   * Returns the package names of a some targets as an alphabetically sorted list. If there are
-   * targets under {@code //java/...} or {@code //javatests/...}, a string starting with
-   * "java(tests)?" is added instead.
+   * Returns the package names of some targets as an alphabetically sorted list. If there are
+   * targets under {@code //java/...} or {@code //javatests/...}, both package variants are added.
    */
   protected SortedSet<String> getPackages(Iterable<Label> targets) {
     ImmutableSortedSet.Builder<String> packages = ImmutableSortedSet.naturalOrder();
     for (Label label : targets) {
       String name = label.getPackageName();
-      // Treat //java/foo and //javatests/foo as one package
-      if (name.startsWith("java/") || name.startsWith("javatests/")) {
-        name = "java(tests)?" + name.substring(name.indexOf('/'));
-      }
       packages.add(name);
+      // Treat //java/foo and //javatests/foo as one package
+      if (name.startsWith("java/")) {
+        packages.add("javatests/" + name.substring("java/".length()));
+      } else if (name.startsWith("javatests/")) {
+        packages.add("java/" + name.substring("javatests/".length()));
+      }
     }
     return packages.build();
   }
 
+  private static final CharMatcher REGEX_METACHARACTERS = CharMatcher.anyOf(".^$*+?()[]{}|\\");
+
   /**
-   * Builds a regular expression that matches one of several strings. Characters
-   * that have a special meaning in regular expressions will not be escaped.
+   * Builds a regular expression that matches one of several strings. Characters that have a special
+   * meaning in regular expressions will be escaped.
    */
   protected String getPkgRegex(Iterable<String> strings) {
-    return "(" + Joiner.on('|').join(strings) + ")";
+    List<String> escaped = new ArrayList<>();
+    for (String s : strings) {
+      escaped.add(REGEX_METACHARACTERS.matchesAnyOf(s) ? Pattern.quote(s) : s);
+    }
+    return "(" + Joiner.on('|').join(escaped) + ")";
   }
 
   /**

@@ -14,26 +14,54 @@
 
 package com.google.devtools.build.lib.buildeventservice.client;
 
-import com.google.devtools.build.lib.skybridge.SkybridgeInterface;
-import java.util.List;
-import java.util.Set;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
+
+import com.google.auto.value.AutoBuilder;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
+import com.google.protobuf.Any;
 import javax.annotation.Nullable;
 
 /** Context for a build command. */
-@SkybridgeInterface
-public interface CommandContext {
-  String buildId();
+public record CommandContext(
+    String buildId,
+    String invocationId,
+    int attemptNumber,
+    ImmutableSet<String> keywords,
+    @Nullable String projectId,
+    boolean checkPrecedingLifecycleEvents,
+    ImmutableList<Any> streamMetadata) {
 
-  String invocationId();
+  public CommandContext {
+    checkNotNull(buildId, "buildId");
+    checkNotNull(invocationId, "invocationId");
+    checkNotNull(keywords, "keywords");
+    checkArgument(attemptNumber >= 1, "attemptNumber must be >= 1");
+    checkNotNull(streamMetadata, "streamMetadata");
+  }
 
-  int attemptNumber();
+  public static Builder builder() {
+    return new AutoBuilder_CommandContext_Builder().setStreamMetadata(ImmutableList.of());
+  }
 
-  Set<String> keywords();
+  /** Builder for {@link CommandContext}. */
+  @AutoBuilder
+  public abstract static class Builder {
+    public abstract Builder setBuildId(String buildId);
 
-  @Nullable
-  String projectId();
+    public abstract Builder setInvocationId(String invocationId);
 
-  boolean checkPrecedingLifecycleEvents();
+    public abstract Builder setAttemptNumber(int attemptNumber);
 
-  List<byte[]> streamMetadata();
+    public abstract Builder setKeywords(ImmutableSet<String> keywords);
+
+    public abstract Builder setProjectId(@Nullable String projectId);
+
+    public abstract Builder setCheckPrecedingLifecycleEvents(boolean checkPrecedingLifecycleEvents);
+
+    public abstract Builder setStreamMetadata(ImmutableList<Any> streamMetadata);
+
+    public abstract CommandContext build();
+  }
 }

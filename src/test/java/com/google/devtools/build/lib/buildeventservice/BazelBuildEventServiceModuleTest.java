@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.TruthJUnit.assume;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static com.google.devtools.build.lib.buildeventservice.BuildEventServiceModule.RUNS_PER_TEST_LIMIT;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
@@ -107,6 +108,7 @@ import java.lang.Thread.UncaughtExceptionHandler;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -363,6 +365,41 @@ public final class BazelBuildEventServiceModuleTest extends BuildIntegrationTest
         "--bes_results_url=http://results-ui/");
     events.assertContainsEventsInOrder(
         "Streaming build results to: http://results-ui/", "Found 0 targets", "Found 0 targets");
+  }
+
+  @Test
+  public void testReportsBesResultsUrlWithTerminalOptions(
+      @TestParameter({"yes", "no", "auto"}) String color,
+      @TestParameter({"yes", "no", "auto"}) String terminalHyperlinks,
+      @TestParameter boolean isatty)
+      throws Exception {
+    String invocationId = "00000000-0000-0000-0000-000000000000";
+    runBuildWithOptions(
+        "--color=" + color,
+        "--terminal_hyperlinks=" + terminalHyperlinks,
+        "--isatty=" + (isatty ? "1" : "0"),
+        "--invocation_id=" + invocationId,
+        "--bes_backend=inprocess",
+        "--bes_upload_mode=FULLY_ASYNC",
+        "--bes_results_url=http://results-ui/");
+
+    boolean useColor = color.equals("yes") || (color.equals("auto") && isatty);
+    String url = "http://results-ui/" + invocationId;
+    String expectedUrl = url;
+    if (terminalHyperlinks.equals("yes")
+        || (terminalHyperlinks.equals("auto") && useColor && isatty)) {
+      expectedUrl = "\u001B]8;;" + url + "\u001B\\" + url + "\u001B]8;;\u001B\\";
+    }
+    if (useColor) {
+      expectedUrl = "\u001B[36m" + expectedUrl + "\u001B[0m";
+    }
+    String expectedMessage = "Streaming build results to: " + expectedUrl;
+    events.assertContainsEventsInOrder(expectedMessage, "Found 0 targets", "Found 0 targets");
+
+    afterBuildCommand();
+
+    events.assertContainsEventsInOrder(
+        expectedMessage, "Found 0 targets", "Found 0 targets", expectedMessage, expectedMessage);
   }
 
   @Test
@@ -1304,6 +1341,56 @@ project = project_pb2.Project.create(
     assertThat(buildFinished).isNotNull();
     assertThat(buildFinished.getFailureDetail().getSpawn().getCode())
         .isEqualTo(Code.EXECUTION_FAILED);
+  }
+
+  @Test
+  public void outErrIsFlushedPeriodicallyWhileActionIsRunning() throws Exception {
+    write(
+        "foo/defs.bzl",
+        """
+        def _impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".txt")
+            ctx.actions.run_shell(
+                outputs = [out],
+                command = "touch " + out.path,
+                mnemonic = "SlowAction",
+            )
+            return [DefaultInfo(files = depset([out]))]
+
+        slow_rule = rule(implementation = _impl)
+        """);
+    write(
+        "foo/BUILD",
+        """
+        load(":defs.bzl", "slow_rule")
+        slow_rule(name = "slow")
+        """);
+    File bepFile = tmpFolder.newFile();
+    String marker = "output written while an action is running";
+    AtomicBoolean markerReportedWhileRunning = new AtomicBoolean();
+    spawnController.addSpawnShim(
+        "SlowAction foo/slow.txt",
+        (spawn, context) -> {
+          // This is far less than --bes_outerr_buffer_size and no other build event is posted
+          // while the action is running, so only a time-based flush can report it.
+          besModule.getOutputListener().getErrorStream().write(marker.getBytes(ISO_8859_1));
+          Instant deadline = Instant.now().plus(Duration.ofSeconds(30));
+          while (Instant.now().isBefore(deadline)) {
+            if (new String(Files.readAllBytes(bepFile.toPath()), ISO_8859_1).contains(marker)) {
+              markerReportedWhileRunning.set(true);
+              break;
+            }
+            Thread.sleep(50);
+          }
+          return ExecResult.delegate();
+        });
+
+    addOptions(
+        "--spawn_strategy=standalone", "--build_event_binary_file=" + bepFile.getAbsolutePath());
+    besModule = runtimeWrapper.getRuntime().getBlazeModule(BazelBuildEventServiceModule.class);
+    buildTarget("//foo:slow");
+
+    assertThat(markerReportedWhileRunning.get()).isTrue();
   }
 
   private static BuildFinished findBuildFinishedEvent(File bep) throws IOException {

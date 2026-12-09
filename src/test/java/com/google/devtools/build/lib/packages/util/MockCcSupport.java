@@ -13,7 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.packages.util;
 
-import static java.util.stream.Collectors.joining;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
@@ -30,7 +29,6 @@ import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.util.Arrays;
 
 /**
  * Creates mock BUILD files required for the C/C++ rules.
@@ -41,12 +39,17 @@ public abstract class MockCcSupport {
   public static final Predicate<Artifact> CC_ARTIFACT_FILTER =
       artifact -> {
         String pathString = artifact.getExecPathString();
+        String toolsPathString =
+            pathString.startsWith("external/bazel_tools/")
+                ? pathString.substring("external/bazel_tools/".length())
+                : pathString;
         return !pathString.startsWith("third_party/crosstool/")
-            && !pathString.startsWith("tools/cpp/link_dynamic_library")
-            && !pathString.startsWith("tools/cpp/build_interface_so")
+            && !toolsPathString.startsWith("tools/cpp/mock_version/")
+            && !toolsPathString.startsWith("tools/cpp/link_dynamic_library")
+            && !toolsPathString.startsWith("tools/cpp/build_interface_so")
             && !pathString.startsWith("_bin/build_interface_so")
             && !pathString.endsWith(".cppmap")
-            && !pathString.startsWith("tools/cpp/grep-includes");
+            && !toolsPathString.startsWith("tools/cpp/grep-includes");
       };
 
   /** This feature will prevent bazel from patching the crosstool. */
@@ -276,6 +279,7 @@ public abstract class MockCcSupport {
             "cc/common/cc_shared_library_info.bzl",
             "cc/common/semantics.bzl",
             "cc/find_cc_toolchain.bzl",
+            "cc/private/toolchain/BUILD",
             "cc/toolchains/BUILD",
             "cc/toolchains/actions/BUILD",
             "cc/toolchains/cc_toolchain.bzl",
@@ -354,18 +358,6 @@ public abstract class MockCcSupport {
         "package_group(",
         "    name = 'disabling_parse_headers_and_layering_check_allowed',",
         "    packages = ['//...']",
-        ")");
-  }
-
-  public static void createStarlarkLooseHeadersWhitelist(MockToolsConfig config, String... packages)
-      throws IOException {
-    String joinedPackages = Arrays.stream(packages).map(s -> "'" + s + "'").collect(joining(","));
-    config.overwrite(
-        TestConstants.TOOLS_REPOSITORY_SCRATCH
-            + "tools/build_defs/cc/whitelists/starlark_hdrs_check/BUILD",
-        "package_group(",
-        "    name = 'loose_header_check_allowed_in_toolchain',",
-        "    packages = [" + joinedPackages + "]",
         ")");
   }
 
@@ -538,8 +530,9 @@ public abstract class MockCcSupport {
             name = "toolchain",
             target_settings = [":include_runtimes_config"],
             toolchain = ":runtimes_toolchain",
-            toolchain_type = "//tools/cpp:cc_runtimes_toolchain_type",
+            toolchain_type = "%s//tools/cpp:cc_runtimes_toolchain_type",
         )
-        """);
+        """
+            .formatted(TestConstants.TOOLS_REPOSITORY));
   }
 }

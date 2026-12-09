@@ -18,7 +18,12 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.collect.nestedset.Depset.ElementType;
+import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
+import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec;
+import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
+import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
 import com.google.devtools.build.lib.starlark.util.BazelEvaluationTestCase;
+import java.util.EnumSet;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.Sequence;
 import net.starlark.java.eval.StarlarkCallable;
@@ -431,5 +436,133 @@ public final class DepsetTest {
   public void testSingleNonEmptyTransitiveAndMatchingDirectUnwrapped() throws Exception {
     ev.exec("inner = depset([1])", "outer = depset([1], transitive = [depset(), inner, depset()])");
     assertThat(ev.lookup("outer")).isSameInstanceAs(ev.lookup("inner"));
+  }
+
+  @Test
+  public void testDepsetEqualityAndHashCodeDeterministicAcrossInternerState() throws Exception {
+    // b/544770151: Depset equality and hashing must be deterministic regardless of whether the
+    // backing Object[] array was an interning cache hit or miss.
+    Depset d1 = (Depset) ev.eval("depset(['a', 'b'])");
+    Depset d2 = (Depset) ev.eval("depset(['a', 'b'])");
+
+    // Both depsets share the underlying interned children Object[] array.
+    assertThat(d1.getSet().getChildren()).isSameInstanceAs(d2.getSet().getChildren());
+
+    // But they wrap distinct NestedSet instances, so they are not equal.
+    assertThat(d1).isNotEqualTo(d2);
+
+    // Clearing the interner does not affect equality/inequality.
+    NestedSetInterner.clear();
+    Depset d3 = (Depset) ev.eval("depset(['a', 'b'])");
+    assertThat(d3.getSet().getChildren()).isNotSameInstanceAs(d1.getSet().getChildren());
+    assertThat(d1).isNotEqualTo(d3);
+    assertThat(d2).isNotEqualTo(d3);
+
+    // Starlark set deduplication behavior is completely deterministic.
+    ev.exec("s = set()", "s.add(depset(['a', 'b']))", "s.add(depset(['a', 'b']))");
+    assertThat(ev.eval("len(s)")).isEqualTo(StarlarkInt.of(2));
+    NestedSetInterner.clear();
+    ev.exec("s.add(depset(['a', 'b']))");
+    assertThat(ev.eval("len(s)")).isEqualTo(StarlarkInt.of(3));
+
+    // Merging two distinct depsets that share an interned backing array must not collapse to one
+    // of the inputs, so equality stays identical across interner hits and misses.
+    ev.exec(
+        "x = depset(['a', 'b'])",
+        "y = depset(['a', 'b'])",
+        "merged_hit = depset(transitive = [x, y])");
+    Depset x = (Depset) ev.lookup("x");
+    Depset y = (Depset) ev.lookup("y");
+    assertThat(x.getSet().getChildren()).isSameInstanceAs(y.getSet().getChildren());
+    assertThat(ev.eval("merged_hit == x")).isEqualTo(false);
+    assertThat(ev.eval("merged_hit == y")).isEqualTo(false);
+    NestedSetInterner.clear();
+    ev.exec("z = depset(['a', 'b'])", "merged_miss = depset(transitive = [x, z])");
+    Depset z = (Depset) ev.lookup("z");
+    assertThat(x.getSet().getChildren()).isNotSameInstanceAs(z.getSet().getChildren());
+    assertThat(ev.eval("merged_miss == x")).isEqualTo(false);
+    assertThat(ev.eval("merged_miss == z")).isEqualTo(false);
+  }
+
+  @Test
+  public void testDepsetEqualityAcrossRuleAnalysisReplay() throws Exception {
+    Depset original;
+    try (var _ = NestedSetOwnerScope.enter("//pkg:target")) {
+      original = (Depset) ev.eval("depset(['a', 'b'])");
+    }
+
+    Depset replayed;
+    try (var _ = NestedSetOwnerScope.enter("//pkg:target")) {
+      replayed = (Depset) ev.eval("depset(['a', 'b'])");
+    }
+
+    assertThat(original).isEqualTo(replayed);
+    assertThat(original.hashCode()).isEqualTo(replayed.hashCode());
+  }
+
+  private static ObjectCodecs createSerializationCodecs() {
+    return new ObjectCodecs(
+        AutoRegistry.get()
+            .getBuilder()
+            .setAllowDefaultCodec(false)
+            .add(new DeferredNestedSetCodec())
+            .build());
+  }
+
+  @Test
+  public void testGeneratedCodecIsDeferredObjectCodec() throws Exception {
+    assertThat(Class.forName(Depset.class.getName() + "_AutoCodec"))
+        .isAssignableTo(DeferredObjectCodec.class);
+  }
+
+  @Test
+  public void testEmptyDepsetsAreSerializationConstants() throws Exception {
+    ObjectCodecs codecs = createSerializationCodecs();
+    for (Order order : EnumSet.allOf(Order.class)) {
+      Depset empty = order.emptyDepset();
+      assertThat(AutoRegistry.get().maybeGetTagForConstant(empty)).isNotNull();
+      assertThat(codecs.deserializeMemoized(codecs.serializeMemoized(empty)))
+          .isSameInstanceAs(empty);
+    }
+  }
+
+  @Test
+  public void testSerializationRoundTrip() throws Exception {
+    Depset nonEmptySingleton;
+    Depset nonEmptyArray;
+    Depset transitiveDepset;
+    try (var _ = NestedSetOwnerScope.enter("//pkg:target")) {
+      nonEmptySingleton =
+          Depset.of(String.class, NestedSetBuilder.<String>stableOrder().add("a").build());
+      nonEmptyArray =
+          Depset.of(
+              Boolean.class, NestedSetBuilder.<Boolean>compileOrder().add(true).add(false).build());
+      NestedSet<String> child = NestedSetBuilder.<String>linkOrder().add("x").add("y").build();
+      transitiveDepset =
+          Depset.of(
+              String.class,
+              NestedSetBuilder.<String>linkOrder().add("z").addTransitive(child).build());
+    }
+
+    new SerializationTester(
+            Order.STABLE_ORDER.emptyDepset(),
+            Order.COMPILE_ORDER.emptyDepset(),
+            Order.LINK_ORDER.emptyDepset(),
+            Order.NAIVE_LINK_ORDER.emptyDepset(),
+            nonEmptySingleton,
+            nonEmptyArray,
+            transitiveDepset)
+        .setObjectCodecs(createSerializationCodecs())
+        .makeMemoizingAndAllowFutureBlocking(/* allowFutureBlocking= */ true)
+        .setVerificationFunction((Depset original, Depset deserialized) -> {
+          assertThat(deserialized).isEqualTo(original);
+          assertThat(deserialized.getElementType()).isEqualTo(original.getElementType());
+          assertThat(deserialized.getOrder()).isEqualTo(original.getOrder());
+          assertThat(deserialized.toList()).containsExactlyElementsIn(original.toList()).inOrder();
+          if (original.isEmpty()) {
+            assertThat(deserialized).isSameInstanceAs(original);
+          }
+        })
+        .runTests();
   }
 }

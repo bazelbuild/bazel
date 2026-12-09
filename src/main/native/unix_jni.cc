@@ -88,20 +88,112 @@ struct DIROrError {
   int error;
 };
 
-static void PostException(JNIEnv *env, const char *exception_classname,
-                          const std::string &message) {
+namespace {
+
+JavaVM* GetJavaVM(JNIEnv* env) {
+  static JavaVM* java_vm = nullptr;
+  static std::mutex java_vm_mtx;                  // NOLINT(build/c++11)
+  std::lock_guard<std::mutex> lock(java_vm_mtx);  // NOLINT(build/c++11)
+  if (env != nullptr) {
+    JavaVM* env_java_vm;
+    if (env->GetJavaVM(&env_java_vm) != 0) {
+      return nullptr;
+    }
+    if (java_vm == nullptr) {
+      java_vm = env_java_vm;
+    } else if (java_vm != env_java_vm) {
+      return nullptr;
+    }
+  }
+  return java_vm;
+}
+
+}  // namespace
+
+void PostException(JNIEnv* env, const char* exception_classname,
+                   const std::string& message) {
   jclass exception_class = env->FindClass(exception_classname);
+  BAZEL_CHECK_NE(exception_class, nullptr) << exception_classname;
+  jmethodID constructor =
+      getConstructorID(env, exception_class, "(Ljava/lang/String;)V");
+
   bool success = false;
-  if (exception_class != nullptr) {
-    success = env->ThrowNew(exception_class, message.c_str()) == 0;
+  jstring j_message = NewStringLatin1(env, message.c_str());
+  if (j_message != nullptr) {
+    jobject exception = env->NewObject(exception_class, constructor, j_message);
+    if (exception != nullptr) {
+      success = env->Throw(reinterpret_cast<jthrowable>(exception)) == 0;
+    }
   }
   if (!success) {
-    BAZEL_LOG(FATAL) << "Failed to throw Java exception from JNI: "
-                     << message.c_str();
+    BAZEL_LOG(FATAL) << "Failed to throw " << exception_classname
+                     << " with message '" << message.c_str() << "'";
   }
 }
 
-static jobject GetPosixError(JNIEnv* env, int error_number) {
+void PostAssertionError(JNIEnv* env, const std::string& message) {
+  PostException(env, "java/lang/AssertionError", message);
+}
+
+bool RegisterIntConsumerCallback(JNIEnv* env, jobject callback,
+                                 jobject* callback_global_ref,
+                                 const char* name) {
+  if (*callback_global_ref != nullptr) {
+    PostAssertionError(
+        env, std::string("Singleton ") + name + " callback already registered");
+    return false;
+  }
+
+  JavaVM* java_vm = GetJavaVM(env);
+  if (java_vm == nullptr) {
+    PostAssertionError(env, std::string("Unable to get javaVM registering ") +
+                                name + " callback");
+    return false;
+  }
+
+  *callback_global_ref = env->NewGlobalRef(callback);
+  if (*callback_global_ref == nullptr) {
+    PostAssertionError(env, std::string("Unable to create global ref for ") +
+                                name + " callback");
+    return false;
+  }
+  return true;
+}
+
+void PerformIntegerValueCallback(jobject int_consumer_object, int value) {
+  if (int_consumer_object == nullptr) {
+    return;
+  }
+  JavaVM* java_vm = GetJavaVM(nullptr);
+  BAZEL_CHECK_NE(java_vm, nullptr);
+  JNIEnv* java_env;
+  int status =
+      java_vm->GetEnv(reinterpret_cast<void**>(&java_env), JNI_VERSION_1_8);
+  bool attach_current_thread = false;
+  if (status == JNI_EDETACHED) {
+    attach_current_thread = true;
+  } else {
+    BAZEL_CHECK_EQ(status, JNI_OK);
+  }
+  if (attach_current_thread) {
+    BAZEL_CHECK_EQ(java_vm->AttachCurrentThread(
+                       reinterpret_cast<void**>(&java_env), nullptr),
+                   0);
+  }
+  jclass clazz = java_env->GetObjectClass(int_consumer_object);
+  BAZEL_CHECK_NE(clazz, nullptr);
+  // Java: IntConsumer#accept(int)
+  jmethodID method_id = java_env->GetMethodID(clazz, "accept", "(I)V");
+  BAZEL_CHECK_NE(method_id, nullptr);
+  java_env->CallVoidMethod(int_consumer_object, method_id, value);
+  java_env->DeleteLocalRef(clazz);
+
+  if (attach_current_thread) {
+    BAZEL_CHECK_EQ(java_vm->DetachCurrentThread(), JNI_OK);
+  }
+}
+
+static jobject GetPosixError(JNIEnv* env, int saved_errno) {
   static const jclass error_class =
       getClass(env,
                "com/google/devtools/build/lib/unix/"
@@ -120,7 +212,7 @@ static jobject GetPosixError(JNIEnv* env, int error_number) {
   static const jobject error_other =
       getStaticObjectField(env, error_class, "OTHER", field_sig);
 
-  switch (error_number) {
+  switch (saved_errno) {
     case ETIMEDOUT:  // Local socket timed out
       return error_etimedout;
     case ENOENT:  // No such file or directory
@@ -129,195 +221,55 @@ static jobject GetPosixError(JNIEnv* env, int error_number) {
       return error_eacces;
     case ELOOP:  // Too many symbolic links encountered
       return error_eloop;
-    case EBADF:         // Bad file number or descriptor already closed.
-    case ENAMETOOLONG:  // File name too long
-    case ENODATA:    // No data available
-#if defined(EMULTIHOP)
-    case EMULTIHOP:  // Multihop attempted
-#endif
-    case EINVAL:     // Invalid argument
-    case EINTR:      // Interrupted system call
-    case ENOMEM:     // Out of memory
-    case EPERM:      // Operation not permitted
-    case ENOLINK:    // Link has been severed
-    case EIO:        // I/O error
-    case EAGAIN:     // Try again
-    case EFBIG:      // File too large
-    case EPIPE:      // Broken pipe
-    case ENOSPC:     // No space left on device
-    case EXDEV:      // Cross-device link
-    case EROFS:      // Read-only file system
-    case EEXIST:     // File exists
-    case EMLINK:     // Too many links
-    case EISDIR:     // Is a directory
-    case ENOTDIR:    // Not a directory
-    case ENOTEMPTY:  // Directory not empty
-    case EBUSY:      // Device or resource busy
-    case ENFILE:     // File table overflow
-    case EMFILE:     // Too many open files
     default:
       return error_other;
   }
 }
 
-static void PostNativePosixFilesException(JNIEnv* env,
-                                          const std::string& message,
-                                          jobject posix_error) {
+void PostNativePosixFilesException(JNIEnv* env, int saved_errno,
+                                   const std::string& message) {
   static const jclass exception_class = getClass(
       env, "com/google/devtools/build/lib/unix/NativePosixFilesException");
   static const jmethodID constructor =
       getConstructorID(env, exception_class,
                        "(Ljava/lang/String;Lcom/google/devtools/build/lib/unix/"
                        "NativePosixFilesException$PosixError;)V");
-  jstring j_message = env->NewStringUTF(message.c_str());
+
+  jobject posix_error = GetPosixError(env, saved_errno);
+  std::string full_message = message + " (" + ErrorMessage(saved_errno) + ")";
+
   bool success = false;
-  if (j_message != nullptr) {
-    jobject exception =
-        env->NewObject(exception_class, constructor, j_message, posix_error);
+  jstring j_full_message = NewStringLatin1(env, full_message.c_str());
+  if (j_full_message != nullptr) {
+    jobject exception = env->NewObject(exception_class, constructor,
+                                       j_full_message, posix_error);
     if (exception != nullptr) {
       success = env->Throw(reinterpret_cast<jthrowable>(exception)) == 0;
     }
   }
   if (!success) {
-    BAZEL_LOG(FATAL) << "Failed to throw NativePosixFilesException: "
-                     << message.c_str();
+    BAZEL_LOG(FATAL)
+        << "Failed to throw NativePosixFilesException with message '"
+        << message.c_str() << "'";
   }
-}
-
-// See unix_jni.h.
-void PostException(JNIEnv* env, int error_number, const std::string& message) {
-  // Select the most appropriate Java exception for a given UNIX error number.
-  const char* exception_classname = nullptr;
-  switch (error_number) {
-    case EFAULT:  // Illegal pointer (unlikely; perhaps from or via FUSE?)
-      exception_classname = "java/lang/IllegalArgumentException";
-      break;
-    case ENOSYS:   // Function not implemented
-    case ENOTSUP:  // Operation not supported on transport endpoint
-                   // (aka EOPNOTSUPP)
-      exception_classname = "java/lang/UnsupportedOperationException";
-      break;
-  }
-  std::string formatted_message =
-      message + " (" + ErrorMessage(error_number) + ")";
-  if (exception_classname != nullptr) {
-    PostException(env, exception_classname, formatted_message);
-  } else {
-    jobject posix_error = GetPosixError(env, error_number);
-    PostNativePosixFilesException(env, formatted_message, posix_error);
-  }
-}
-
-static void PostAssertionError(JNIEnv *env, const std::string& message) {
-  PostException(env, "java/lang/AssertionError", message);
 }
 
 // "TOSTRING" macro from: https://stackoverflow.com/a/240370
 #define STRINGIFY(x) #x
 #define TOSTRING(x) STRINGIFY(x)
 
-#define POST_EXCEPTION_FROM_ERRNO(env, error, message)                       \
-  PostException(env, error,                                                  \
-                std::string("[" FILE_BASENAME ":" TOSTRING(__LINE__) "] ") + \
-                    std::string(message))
-
-#define POST_ASSERTION_ERROR(env, message)                              \
-  PostAssertionError(                                                   \
-      env, std::string("[" FILE_BASENAME ":" TOSTRING(__LINE__) "] ") + \
-               std::string(message))
-
-// Throws RuntimeExceptions for IO operations which fail unexpectedly.
-// See package-info.html.
-// Returns true iff an exception was thrown.
-static bool PostRuntimeException(JNIEnv *env, int error_number,
-                                 const char *file_path) {
-  const char *exception_classname;
-  switch (error_number) {
-    case EFAULT:   // Illegal pointer--not likely
-    case EBADF:    // Bad file number
-      exception_classname = "java/lang/IllegalArgumentException";
-      break;
-    case ENOMEM:   // Out of memory
-      exception_classname = "java/lang/OutOfMemoryError";
-      break;
-    case ENOTSUP:  // Operation not supported on transport endpoint
-                   // (aka EOPNOTSUPP)
-      exception_classname = "java/lang/UnsupportedOperationException";
-      break;
-    default:
-      exception_classname = nullptr;
-  }
-
-  if (exception_classname == nullptr) {
-    return false;
-  }
-
-  jclass exception_class = env->FindClass(exception_classname);
-  if (exception_class != nullptr) {
-    std::string message(file_path);
-    message += " (";
-    message += ErrorMessage(error_number);
-    message += ")";
-    env->ThrowNew(exception_class, message.c_str());
-    return true;
-  } else {
-    BAZEL_LOG(FATAL) << "Unable to find exception_class: "
-                     << exception_classname;
-    return false;
-  }
-}
-
-static JavaVM *GetJavaVM(JNIEnv *env) {
-  static JavaVM *java_vm = nullptr;
-  static std::mutex java_vm_mtx;
-  std::lock_guard<std::mutex> lock(java_vm_mtx);
-  if (env != nullptr) {
-    JavaVM *env_java_vm;
-    jint value = env->GetJavaVM(&env_java_vm);
-    if (value != 0) {
-      return nullptr;
-    }
-    if (java_vm == nullptr) {
-      java_vm = env_java_vm;
-    } else if (java_vm != env_java_vm) {
-      return nullptr;
-    }
-  }
-  return java_vm;
-}
-
-static void PerformIntegerValueCallback(jobject intConsumerObject, int value) {
-  JavaVM *java_vm = GetJavaVM(nullptr);
-  JNIEnv *java_env;
-  int status = java_vm->GetEnv((void **)&java_env, JNI_VERSION_1_8);
-  bool attach_current_thread = false;
-  if (status == JNI_EDETACHED) {
-    attach_current_thread = true;
-  } else {
-    BAZEL_CHECK_EQ(status, JNI_OK);
-  }
-  if (attach_current_thread) {
-    BAZEL_CHECK_EQ(java_vm->AttachCurrentThread((void **)&java_env, nullptr),
-                   0);
-  }
-  jclass clazz = java_env->GetObjectClass(intConsumerObject);
-  BAZEL_CHECK_NE(clazz, nullptr);
-  // Java: IntConsumer#accept(int)
-  jmethodID method_id = java_env->GetMethodID(clazz, "accept", "(I)V");
-  BAZEL_CHECK_NE(method_id, nullptr);
-  java_env->CallVoidMethod(intConsumerObject, method_id, value);
-
-  if (attach_current_thread) {
-    BAZEL_CHECK_EQ(java_vm->DetachCurrentThread(), JNI_OK);
-  }
-}
+#define POST_EXCEPTION_FROM_ERRNO(env, error, message)             \
+  PostNativePosixFilesException(                                   \
+      env, error,                                                  \
+      std::string("[" FILE_BASENAME ":" TOSTRING(__LINE__) "] ") + \
+          std::string(message))
 
 // TODO(bazel-team): split out all the FileSystem class's native methods
 // into a separate source file, fsutils.cc.
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_readlink(
-    JNIEnv* env, jobject instance, jstring path) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_readlink(
+    JNIEnv* env, jclass clazz, jstring path) {
   JStringLatin1Holder path_chars(env, path);
   if (env->ExceptionOccurred()) {
     return nullptr;
@@ -338,8 +290,10 @@ Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_readlink(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_chmod(
-    JNIEnv* env, jobject instance, jstring path, jint mode) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_chmod(JNIEnv* env,
+                                                               jclass clazz,
+                                                               jstring path,
+                                                               jint mode) {
   JStringLatin1Holder path_chars(env, path);
   if (env->ExceptionOccurred()) {
     return;
@@ -368,14 +322,16 @@ static void link_common(JNIEnv *env,
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_link(
-    JNIEnv* env, jobject instance, jstring oldpath, jstring newpath) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_link(JNIEnv* env,
+                                                              jclass clazz,
+                                                              jstring oldpath,
+                                                              jstring newpath) {
   link_common(env, oldpath, newpath, ::link);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_symlink(
-    JNIEnv* env, jobject instance, jstring oldpath, jstring newpath) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_symlink(
+    JNIEnv* env, jclass clazz, jstring oldpath, jstring newpath) {
   link_common(env, oldpath, newpath, ::symlink);
 }
 
@@ -383,13 +339,13 @@ namespace {
 
 static jobject NewStat(JNIEnv* env, const portable_stat_struct& stat_ref) {
   static const jclass stat_class =
-      getClass(env, "com/google/devtools/build/lib/unix/NativePosixFilesServiceImpl$StatImpl");
+      getClass(env, "com/google/devtools/build/lib/unix/NativePosixFiles$Stat");
   static const jmethodID file_status_class_ctor =
       getConstructorID(env, stat_class, "(IJJJJ)V");
   return env->NewObject(
       stat_class, file_status_class_ctor, static_cast<jint>(stat_ref.st_mode),
-      static_cast<jlong>(StatEpochMilliseconds(stat_ref, STAT_MTIME)),
-      static_cast<jlong>(StatEpochMilliseconds(stat_ref, STAT_CTIME)),
+      static_cast<jlong>(StatEpochNanoseconds(stat_ref, STAT_MTIME)),
+      static_cast<jlong>(StatEpochNanoseconds(stat_ref, STAT_CTIME)),
       static_cast<jlong>(stat_ref.st_size),
       static_cast<jlong>(stat_ref.st_ino));
 }
@@ -413,11 +369,6 @@ static jobject StatCommon(JNIEnv *env, jstring path,
     // Save errno immediately, before we do any other syscalls.
     int saved_errno = errno;
 
-    // Throw a RuntimeException if errno suggests a programming error.
-    if (PostRuntimeException(env, saved_errno, path_chars)) {
-      return nullptr;
-    }
-
     // Throw an IOException if requested by the error handling mode.
     if (error_handling == 'a' ||
         (error_handling == 'f' && saved_errno != ENOENT &&
@@ -435,30 +386,30 @@ static jobject StatCommon(JNIEnv *env, jstring path,
 }  // namespace
 
 extern "C" JNIEXPORT jobject JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_stat(
-    JNIEnv* env, jobject instance, jstring path, jchar error_handling) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_stat(
+    JNIEnv* env, jclass clazz, jstring path, jchar error_handling) {
   return StatCommon(env, path, portable_stat, error_handling);
 }
 
 extern "C" JNIEXPORT jobject JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_lstat(
-    JNIEnv* env, jobject instance, jstring path, jchar error_handling) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_lstat(
+    JNIEnv* env, jclass clazz, jstring path, jchar error_handling) {
   return StatCommon(env, path, portable_lstat, error_handling);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_utimensat(
-    JNIEnv* env, jobject instance, jstring path, jboolean now, jlong millis) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_utimensat(
+    JNIEnv* env, jclass clazz, jstring path, jboolean now, jlong epoch_nanos) {
   JStringLatin1Holder path_chars(env, path);
   if (env->ExceptionOccurred()) {
     return;
   }
-  // If `now` is true use the current time, otherwise use `millis`.
+  // If `now` is true use the current time, otherwise use `epoch_nanos`.
   // On Linux, if the current user has write permission but isn't the owner of
   // the file, atime and mtime may be simultaneously set to UTIME_NOW, but any
   // other combination is forbidden. For simplicity, always set both.
-  int64_t sec = millis / 1000;
-  int32_t nsec = (millis % 1000) * 1000000;
+  int64_t sec = epoch_nanos / 1'000'000'000;
+  int32_t nsec = epoch_nanos % 1'000'000'000;
   struct timespec times[2] = {
       {sec, now ? UTIME_NOW : nsec},
       {sec, now ? UTIME_NOW : nsec},
@@ -471,8 +422,10 @@ Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_utimensat(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_mkdir(
-    JNIEnv* env, jobject instance, jstring path, jint mode) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_mkdir(JNIEnv* env,
+                                                               jclass clazz,
+                                                               jstring path,
+                                                               jint mode) {
   JStringLatin1Holder path_chars(env, path);
   if (env->ExceptionOccurred()) {
     return false;
@@ -494,18 +447,17 @@ Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_mkdir(
 namespace {
 
 jobject NewDirent(JNIEnv* env, const struct dirent* e) {
-  static const jclass dirent_class =
-      getClass(env, "com/google/devtools/build/lib/unix/NativePosixFilesServiceImpl$DirentImpl");
+  static const jclass dirent_class = getClass(
+      env, "com/google/devtools/build/lib/unix/NativePosixFiles$Dirent");
   static const jmethodID dirent_ctor =
       getConstructorID(env, dirent_class,
                        "(Ljava/lang/String;Lcom/google/devtools/build/lib/unix/"
-                       "NativePosixFilesService$Dirent$Type;)V");
+                       "NativePosixFiles$Dirent$Type;)V");
   static const jclass type_class = getClass(
-      env,
-      "com/google/devtools/build/lib/unix/NativePosixFilesService$Dirent$Type");
+      env, "com/google/devtools/build/lib/unix/NativePosixFiles$Dirent$Type");
   static const char* field_sig =
       "Lcom/google/devtools/build/lib/unix/"
-      "NativePosixFilesService$Dirent$Type;";
+      "NativePosixFiles$Dirent$Type;";
   static const jobject type_file =
       getStaticObjectField(env, type_class, "FILE", field_sig);
   static const jobject type_directory =
@@ -562,8 +514,9 @@ jobject NewDirent(JNIEnv* env, const struct dirent* e) {
 }  // namespace
 
 extern "C" JNIEXPORT jobject JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_readdir(
-    JNIEnv* env, jobject instance, jstring path) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_readdir(JNIEnv* env,
+                                                                 jclass clazz,
+                                                                 jstring path) {
   JStringLatin1Holder path_chars(env, path);
   if (env->ExceptionOccurred()) {
     return nullptr;
@@ -601,6 +554,7 @@ Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_readdir(
     }
     jobject dirent = NewDirent(env, entry);
     if (dirent == nullptr && env->ExceptionOccurred()) {
+      closedir(dirh);
       return nullptr;
     }
     dirents.push_back(dirent);
@@ -613,7 +567,7 @@ Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_readdir(
   }
 
   static const jclass dirent_class = getClass(
-      env, "com/google/devtools/build/lib/unix/NativePosixFilesService$Dirent");
+      env, "com/google/devtools/build/lib/unix/NativePosixFiles$Dirent");
   jobjectArray dirent_array =
       env->NewObjectArray(dirents.size(), dirent_class, nullptr);
   if (dirent_array == nullptr && env->ExceptionOccurred()) {
@@ -627,8 +581,8 @@ Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_readdir(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_rename(
-    JNIEnv* env, jobject instance, jstring oldpath, jstring newpath) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_rename(
+    JNIEnv* env, jclass clazz, jstring oldpath, jstring newpath) {
   JStringLatin1Holder oldpath_chars(env, oldpath);
   JStringLatin1Holder newpath_chars(env, newpath);
   if (env->ExceptionOccurred()) {
@@ -644,8 +598,9 @@ Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_rename(
 }
 
 extern "C" JNIEXPORT bool JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_remove(
-    JNIEnv* env, jobject instance, jstring path) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_remove(JNIEnv* env,
+                                                                jclass clazz,
+                                                                jstring path) {
   JStringLatin1Holder path_chars(env, path);
   if (env->ExceptionOccurred()) {
     return false;
@@ -667,8 +622,10 @@ Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_remove(
  * Throws:    java.io.IOException
  */
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_mkfifo(
-    JNIEnv* env, jobject instance, jstring path, jint mode) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_mkfifo(JNIEnv* env,
+                                                                jclass clazz,
+                                                                jstring path,
+                                                                jint mode) {
   JStringLatin1Holder path_chars(env, path);
   if (env->ExceptionOccurred()) {
     return;
@@ -693,9 +650,9 @@ namespace {
 // it. The faulty path is specified by all the components of dir_path and the
 // optional entry subcomponent, which may be NULL.
 static void PostDeleteTreesBelowException(
-    JNIEnv *env, int error, const char *function,
-    const std::vector<std::string> &dir_path, const char *entry,
-    const char *filename_and_line_prefix) {
+    JNIEnv* env, int saved_errno, const char* function,
+    const std::vector<std::string>& dir_path, const char* entry,
+    const char* filename_and_line_prefix) {
   std::vector<std::string>::const_iterator iter = dir_path.begin();
   std::string path;
   if (iter != dir_path.end()) {
@@ -714,8 +671,8 @@ static void PostDeleteTreesBelowException(
     path = entry;
   }
   BAZEL_CHECK(!env->ExceptionOccurred());
-  PostException(
-      env, error,
+  PostNativePosixFilesException(
+      env, saved_errno,
       std::string(filename_and_line_prefix) + function + " (" + path + ")");
 }
 
@@ -896,6 +853,9 @@ static int IsSubdir(JNIEnv* env, const std::vector<std::string>& dir_path,
 // Returns 0 on success. Returns -1 on error and posts an exception.
 static int DeleteTreesBelow(JNIEnv* env, std::vector<std::string>* dir_path,
                             const int dir_fd, const char* entry) {
+  if (env->ExceptionOccurred() != nullptr) {
+    return -1;
+  }
   DIROrError dir_or_error = ForceOpendir(env, *dir_path, dir_fd, entry);
   DIR *dir = dir_or_error.dir;
   if (dir == nullptr) {
@@ -952,6 +912,9 @@ static int DeleteTreesBelow(JNIEnv* env, std::vector<std::string>* dir_path,
   }
   if (env->ExceptionOccurred() == nullptr) {
     for (const auto &file : dir_files) {
+      if (env->ExceptionOccurred() != nullptr) {
+        break;
+      }
       if (ForceDelete(env, *dir_path, dirfd(dir), file.c_str(), false) == -1) {
         BAZEL_CHECK_NE(env->ExceptionOccurred(), nullptr);
         break;
@@ -962,6 +925,9 @@ static int DeleteTreesBelow(JNIEnv* env, std::vector<std::string>* dir_path,
   }
   if (env->ExceptionOccurred() == nullptr) {
     for (const auto &subdir : dir_subdirs) {
+      if (env->ExceptionOccurred() != nullptr) {
+        break;
+      }
       if (DeleteTreesBelow(env, dir_path, dirfd(dir), subdir.c_str()) == -1) {
         BAZEL_CHECK_NE(env->ExceptionOccurred(), nullptr);
         break;
@@ -993,8 +959,8 @@ static int DeleteTreesBelow(JNIEnv* env, std::vector<std::string>* dir_path,
  * Throws:    java.io.IOException
  */
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_deleteTreesBelow(
-    JNIEnv* env, jobject instance, jstring path) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_deleteTreesBelow(
+    JNIEnv* env, jclass clazz, jstring path) {
   JStringLatin1Holder path_chars(env, path);
   if (env->ExceptionOccurred()) {
     return;
@@ -1048,310 +1014,15 @@ static jbyteArray getxattr_common(JNIEnv *env,
 }  // namespace
 
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_getxattr(
-    JNIEnv* env, jobject instance, jstring path, jstring name) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_getxattr(
+    JNIEnv* env, jclass clazz, jstring path, jstring name) {
   return getxattr_common(env, path, name, portable_getxattr);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_google_devtools_build_lib_unix_NativePosixFilesServiceImpl_lgetxattr(
-    JNIEnv* env, jobject instance, jstring path, jstring name) {
+Java_com_google_devtools_build_lib_unix_NativePosixFiles_lgetxattr(
+    JNIEnv* env, jclass clazz, jstring path, jstring name) {
   return getxattr_common(env, path, name, portable_lgetxattr);
-}
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    pushDisableSleepNative
- * Signature: ()I
- */
-extern "C" JNIEXPORT jint JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_pushDisableSleepNative(
-    JNIEnv*, jclass) {
-  return portable_push_disable_sleep();
-}
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    popDisableSleepNative
- * Signature: ()I
- */
-extern "C" JNIEXPORT jint JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_popDisableSleepNative(
-    JNIEnv*, jclass) {
-  return portable_pop_disable_sleep();
-}
-
-jobject g_suspend_callback;
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    registerSuspensionNative
- * Signature: (Ljava/util/function/IntConsumer;)V
- */
-extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_registerSuspensionNative(
-    JNIEnv* env, jobject local_object, jobject callback) {
-  if (g_suspend_callback != nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Singleton system suspension callback already registered");
-    return;
-  }
-
-  JavaVM *java_vm = GetJavaVM(env);
-  if (java_vm == nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Unable to get javaVM registering system suspension callback");
-    return;
-  }
-
-  g_suspend_callback = env->NewGlobalRef(callback);
-  if (g_suspend_callback == nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Unable to create global ref for system suspension callback");
-    return;
-  }
-  portable_start_suspend_monitoring();
-}
-
-void suspend_callback(SuspensionReason value) {
-  if (g_suspend_callback != nullptr) {
-    PerformIntegerValueCallback(g_suspend_callback, value);
-  }
-}
-
-jobject g_thermal_callback;
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    registerThermalNative
- * Signature: (Ljava/util/function/IntConsumer;)V
- */
-extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_registerThermalNative(
-    JNIEnv* env, jobject local_object, jobject callback) {
-  if (g_thermal_callback != nullptr) {
-    POST_ASSERTION_ERROR(env, "Singleton thermal callback already registered");
-    return;
-  }
-
-  JavaVM *java_vm = GetJavaVM(env);
-  if (java_vm == nullptr) {
-    POST_ASSERTION_ERROR(env,
-                         "Unable to get javaVM registering thermal callback");
-    return;
-  }
-
-  g_thermal_callback = env->NewGlobalRef(callback);
-  if (g_thermal_callback == nullptr) {
-    POST_ASSERTION_ERROR(env,
-                         "Unable to create global ref for thermal callback");
-    return;
-  }
-  portable_start_thermal_monitoring();
-}
-
-void thermal_callback(int value) {
-  if (g_thermal_callback != nullptr) {
-    PerformIntegerValueCallback(g_thermal_callback, value);
-  }
-}
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    thermalLoadNative
- * Signature: ()I
- */
-extern "C" JNIEXPORT jint JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_thermalLoadNative(
-    JNIEnv* env, jclass) {
-  return portable_thermal_load();
-}
-
-jobject g_system_load_advisory_callback;
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    registerLoadAdvisoryNative
- * Signature: (Ljava/util/function/IntConsumer;)V
- */
-extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_registerLoadAdvisoryNative(
-    JNIEnv* env, jobject local_object, jobject callback) {
-  if (g_system_load_advisory_callback != nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Singleton system load advisory callback already registered");
-    return;
-  }
-
-  JavaVM *java_vm = GetJavaVM(env);
-  if (java_vm == nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Unable to get javaVM registering system load advisory callback");
-    return;
-  }
-
-  g_system_load_advisory_callback = env->NewGlobalRef(callback);
-  if (g_system_load_advisory_callback == nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Unable to create global ref for system load advisory callback");
-    return;
-  }
-  portable_start_system_load_advisory_monitoring();
-}
-
-void system_load_advisory_callback(int value) {
-  if (g_system_load_advisory_callback != nullptr) {
-    PerformIntegerValueCallback(g_system_load_advisory_callback, value);
-  }
-}
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    systemLoadAdvisoryNative
- * Signature: ()I
- */
-extern "C" JNIEXPORT jint JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_systemLoadAdvisoryNative(
-    JNIEnv* env, jclass) {
-  return portable_system_load_advisory();
-}
-
-jobject g_memory_pressure_callback;
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    registerMemoryPressureNative
- * Signature: (Ljava/util/function/IntConsumer;)V
- */
-extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_registerMemoryPressureNative(
-    JNIEnv* env, jobject local_object, jobject callback) {
-  if (g_memory_pressure_callback != nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Singleton memory pressure callback already registered");
-    return;
-  }
-
-  JavaVM *java_vm = GetJavaVM(env);
-  if (java_vm == nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Unable to get javaVM registering memory pressure callback");
-    return;
-  }
-
-  g_memory_pressure_callback = env->NewGlobalRef(callback);
-  if (g_memory_pressure_callback == nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Unable to create global ref for memory pressure callback");
-    return;
-  }
-  portable_start_memory_pressure_monitoring();
-}
-
-void memory_pressure_callback(MemoryPressureLevel level) {
-  if (g_memory_pressure_callback != nullptr) {
-    PerformIntegerValueCallback(g_memory_pressure_callback, level);
-  }
-}
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    systemMemoryPressureNative
- * Signature: ()I
- */
-extern "C" JNIEXPORT jint JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_systemMemoryPressureNative(
-    JNIEnv* env, jclass) {
-  return portable_memory_pressure();
-}
-
-jobject g_disk_space_callback;
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    registerDiskSpaceNative
- * Signature: (Ljava/util/function/IntConsumer;)V
- */
-extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_registerDiskSpaceNative(
-    JNIEnv* env, jobject local_object, jobject callback) {
-  if (g_disk_space_callback != nullptr) {
-    POST_ASSERTION_ERROR(env,
-                         "Singleton disk space callback already registered");
-    return;
-  }
-
-  JavaVM *java_vm = GetJavaVM(env);
-  if (java_vm == nullptr) {
-    POST_ASSERTION_ERROR(
-        env, "Unable to get javaVM registering disk space callback");
-    return;
-  }
-
-  g_disk_space_callback = env->NewGlobalRef(callback);
-  if (g_disk_space_callback == nullptr) {
-    POST_ASSERTION_ERROR(env,
-                         "Unable to create global ref for disk space callback");
-    return;
-  }
-  portable_start_disk_space_monitoring();
-}
-
-void disk_space_callback(DiskSpaceLevel level) {
-  if (g_disk_space_callback != nullptr) {
-    PerformIntegerValueCallback(g_disk_space_callback, level);
-  }
-}
-
-jobject g_cpu_speed_callback;
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    registerCPUSpeedNative
- * Signature: (Ljava/util/function/IntConsumer;)V
- */
-extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_registerCPUSpeedNative(
-    JNIEnv* env, jobject local_object, jobject callback) {
-  if (g_cpu_speed_callback != nullptr) {
-    POST_ASSERTION_ERROR(env,
-                         "Singleton cpu speed callback already registered");
-    return;
-  }
-
-  JavaVM *java_vm = GetJavaVM(env);
-  if (java_vm == nullptr) {
-    POST_ASSERTION_ERROR(env,
-                         "Unable to get javaVM registering cpu speed callback");
-    return;
-  }
-
-  g_cpu_speed_callback = env->NewGlobalRef(callback);
-  if (g_cpu_speed_callback == nullptr) {
-    POST_ASSERTION_ERROR(env,
-                         "Unable to create global ref for cpu speed callback");
-    return;
-  }
-  portable_start_cpu_speed_monitoring();
-}
-
-void cpu_speed_callback(int speed) {
-  if (g_cpu_speed_callback != nullptr) {
-    PerformIntegerValueCallback(g_cpu_speed_callback, speed);
-  }
-}
-
-/*
- * Class: com.google.devtools.build.lib.platform.PlatformNativeDepsServiceImpl
- * Method:    cpuSpeedNative
- * Signature: ()I
- *
- * Returns 1-100 to represent CPU speed. Returns -1 in case of error.
- */
-extern "C" JNIEXPORT jint JNICALL
-Java_com_google_devtools_build_lib_platform_PlatformNativeDepsServiceImpl_cpuSpeedNative(
-    JNIEnv* env, jclass) {
-  return portable_cpu_speed();
 }
 
 }  // namespace blaze_jni

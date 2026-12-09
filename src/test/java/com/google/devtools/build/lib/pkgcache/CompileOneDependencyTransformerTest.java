@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.cmdline.TargetPattern;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.util.MockCcSupport;
 import com.google.devtools.build.lib.packages.util.MockToolsConfig;
+import com.google.devtools.build.lib.skyframe.SkyframeTargetPatternEvaluator;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -52,7 +53,7 @@ public class CompileOneDependencyTransformerTest extends BuildViewTestCase {
 
   @Before
   public final void createTransformer() throws Exception {
-    parser = skyframeExecutor.newTargetPatternPreloader();
+    parser = new SkyframeTargetPatternEvaluator(skyframeExecutor);
     transformer = new CompileOneDependencyTransformer(getPackageManager());
   }
 
@@ -189,7 +190,12 @@ public class CompileOneDependencyTransformerTest extends BuildViewTestCase {
     assertThat(e)
         .hasMessageThat()
         .matches(
-            TestUtils.createMissingTargetAssertionString("missing.cc", "foo", "/workspace", ""));
+            TestUtils.createMissingTargetAssertionString(
+                "missing.cc",
+                "foo",
+                "/workspace",
+                " \\(available rules: \"foo1\" \\(cc_library\\), \"foo2\""
+                    + " \\(crule_without_srcs\\)\\)"));
 
     // Also, try a valid input file which has no dependent rules in its package.
     e = assertThrows(TargetParsingException.class, () -> parseCompileOneDep("//foo:baz/bang"));

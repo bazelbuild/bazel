@@ -58,10 +58,12 @@
 #include "src/main/cpp/util/file_platform.h"
 #include "src/main/cpp/util/logging.h"
 #include "src/main/cpp/util/md5.h"
-#include "src/main/cpp/util/numbers.h"
 #include "src/main/cpp/util/path.h"
 #include "src/main/cpp/util/path_platform.h"
-#include "src/main/cpp/util/strings.h"
+#include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_split.h"
+#include "absl/time/time.h"
 
 namespace blaze {
 
@@ -157,7 +159,8 @@ static void handler(int signum) {
         if (SignalHandler::Get().GetServerProcessInfo()->server_pid_ != -1) {
           KillServerProcess(
               SignalHandler::Get().GetServerProcessInfo()->server_pid_,
-              SignalHandler::Get().GetOutputBase());
+              SignalHandler::Get().GetOutputBase(),
+              /*from_signal_handler=*/true);
         }
         _exit(1);
       }
@@ -230,7 +233,7 @@ ATTRIBUTE_NORETURN void SignalHandler::PropagateSignalOrExit(int exit_code) {
   }
 }
 
-string GetProcessIdAsString() { return blaze_util::ToString(getpid()); }
+string GetProcessIdAsString() { return absl::StrCat(getpid()); }
 
 string GetHomeDir() { return GetPathEnv("HOME"); }
 
@@ -242,7 +245,7 @@ string Which(const string& executable) {
     return "";
   }
 
-  const vector<string> pieces = blaze_util::Split(path, ':');
+  const vector<string> pieces = absl::StrSplit(path, ':', absl::SkipEmpty());
   for (string piece : pieces) {
     if (piece.empty()) {
       piece = ".";
@@ -340,9 +343,31 @@ ATTRIBUTE_NORETURN static void ExecuteProgram(const blaze_util::Path& exe,
   std::abort();  // Not reachable.
 }
 
+// Executes the server JVM, replacing the current process. This is only used for
+// launching Bazel in batch mode and for "bazel exec-server". Server mode is
+// instead started using ExecuteDaemon().
 void ExecuteServerJvm(const blaze_util::Path& exe,
                       const std::vector<string>& server_jvm_args,
-                      const bool run_in_user_cgroup) {
+                      const blaze_util::Path& binaries_dir,
+                      const blaze_util::Path& argfile,
+                      const bool run_in_user_cgroup,
+                      const bool allow_server_subprocesses) {
+  if (!allow_server_subprocesses) {
+#ifdef __linux__
+    // Launch via "daemonize -E", which installs the seccomp-bpf filter right
+    // before exec()ing the server.
+    const blaze_util::Path daemonize = binaries_dir.GetRelative("daemonize");
+    std::vector<string> daemonize_args = {"daemonize", "-E", "--",
+                                          exe.AsNativePath()};
+    daemonize_args.insert(daemonize_args.end(), server_jvm_args.begin(),
+                          server_jvm_args.end());
+    ExecuteProgram(daemonize, daemonize_args, run_in_user_cgroup);
+    abort();  // Unreachable.
+#else
+    BAZEL_DIE(blaze_exit_code::BAD_ARGV)
+        << "--noallow_server_subprocesses is only supported on Linux.";
+#endif
+  }
   ExecuteProgram(exe, server_jvm_args, run_in_user_cgroup);
 }
 
@@ -421,6 +446,9 @@ int ExecuteDaemon(
     daemonize_args.push_back("-a");
   }
 #ifdef __linux__
+  if (!options.allow_server_subprocesses) {
+    daemonize_args.push_back("-F");
+  }
   if (!options.cgroup_parent.empty()) {
     daemonize_args.push_back("-c");
     daemonize_args.push_back(options.cgroup_parent);
@@ -429,6 +457,11 @@ int ExecuteDaemon(
     daemonize_args.push_back("-s");
     daemonize_args.push_back(
         server_dir.GetRelative("systemd-wrapper.sh").AsNativePath());
+  }
+#else
+  if (!options.allow_server_subprocesses) {
+    BAZEL_DIE(blaze_exit_code::BAD_ARGV)
+        << "--noallow_server_subprocesses is only supported on Linux.";
   }
 #endif
   daemonize_args.push_back("--");
@@ -692,7 +725,8 @@ static void WriteOwnerInformation(int fd) {
 std::pair<LockHandle, DurationMillis> AcquireLock(const std::string& name,
                                                   const blaze_util::Path& path,
                                                   LockMode mode,
-                                                  bool batch_mode, bool block) {
+                                                  bool batch_mode,
+                                                  absl::Duration timeout) {
   const uint64_t start_time = GetMillisecondsMonotonic();
   bool multiple_attempts = false;
   string owner;
@@ -734,26 +768,41 @@ std::pair<LockHandle, DurationMillis> AcquireLock(const std::string& name,
     // Someone else holds the lock. Obtain the identity of the current lock
     // owner and print it out.
     string new_owner = ReadOwnerInformation(fd, name);
-    if (new_owner != owner) {
+    const bool owner_changed = (new_owner != owner);
+    if (owner_changed) {
       owner = new_owner;
       BAZEL_LOG(USER) << "Another command holds the " << name << " lock: \n"
                       << owner;
-      if (block) {
-        BAZEL_LOG(USER) << "Waiting for it to complete...";
-        fflush(stderr);
-      }
     }
 
-    if (!block) {
+    if (timeout <= absl::ZeroDuration()) {
       BAZEL_DIE(blaze_exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK)
           << "Exiting because the " << name
           << " lock is held and --noblock_for_lock was given.";
     }
 
-    multiple_attempts = true;
+    int sleep_ms = 500;
+    if (timeout != absl::InfiniteDuration()) {
+      const uint64_t elapsed = GetMillisecondsMonotonic() - start_time;
+      const uint64_t timeout_ms = absl::ToInt64Milliseconds(timeout);
+      if (elapsed >= timeout_ms) {
+        BAZEL_DIE(blaze_exit_code::LOCK_HELD_NOBLOCK_FOR_LOCK)
+            << "Exiting because the " << name
+            << " lock is held and --block_for_lock=" << timeout_ms
+            << "ms timeout expired.";
+      }
+      sleep_ms =
+          static_cast<int>(std::min<uint64_t>(500ULL, timeout_ms - elapsed));
+    }
 
+    if (owner_changed) {
+      BAZEL_LOG(USER) << "Waiting for it to complete...";
+      fflush(stderr);
+    }
+
+    multiple_attempts = true;
     close(fd);
-    TrySleep(500);
+    TrySleep(sleep_ms);
   }
 }
 
@@ -761,19 +810,35 @@ void ReleaseLock(LockHandle lock_handle) {
   close(static_cast<int>(lock_handle));
 }
 
-bool KillServerProcess(int pid, const blaze_util::Path& output_base) {
+bool KillServerProcess(int pid, const blaze_util::Path& output_base,
+                       bool from_signal_handler) {
   // Kill the process and make sure it's dead before proceeding.
   errno = 0;
   if (killpg(pid, SIGKILL) == -1) {
+    if (errno == ESRCH || from_signal_handler) {
+      return false;
+    }
     BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
         << "Attempted to kill stale server process (pid=" << pid
         << ") using SIGKILL: " << GetLastErrorString();
   }
+  if (from_signal_handler) {
+    // In signal handler context, avoid non-async-signal-safe calls
+    // (AwaitServerProcessTermination, VerifyServerProcess, heap allocations,
+    // BAZEL_DIE).
+    return true;
+  }
   if (!AwaitServerProcessTermination(pid, output_base,
-                                     kPostKillGracePeriodSeconds)) {
+                                     kPostKillGracePeriodSeconds,
+                                     TerminationReason::kKillSignal)) {
+    string diagnosis = GetProcessTerminationDiagnosis(pid);
+    if (!diagnosis.empty()) {
+      diagnosis = " Diagnosis: " + diagnosis;
+    }
     BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
         << "Attempted to kill stale server process (pid=" << pid
-        << ") using SIGKILL, but it did not die in a timely fashion.";
+        << ") using SIGKILL, but it did not die in a timely fashion."
+        << diagnosis;
   }
   return true;
 }
@@ -836,14 +901,15 @@ bool IsStandardTerminal() {
 
 int GetTerminalColumns() {
   struct winsize ws;
-  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != -1) {
-    return ws.ws_col;
+  for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
+    if (ioctl(fd, TIOCGWINSZ, &ws) != -1 && ws.ws_col > 0) {
+      return ws.ws_col;
+    }
   }
   string columns_env = GetEnv("COLUMNS");
   if (!columns_env.empty()) {
-    char* endptr;
-    int columns = blaze_util::strto32(columns_env.c_str(), &endptr, 10);
-    if (*endptr == '\0') {  // $COLUMNS is a valid number
+    int columns;
+    if (absl::SimpleAtoi(columns_env, &columns)) {
       return columns;
     }
   }

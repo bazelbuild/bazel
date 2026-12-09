@@ -16,14 +16,19 @@ package com.google.devtools.build.lib.skyframe.serialization.analysis;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
-import static com.google.devtools.build.lib.skyframe.serialization.analysis.LongVersionGetterTestInjection.injectVersionGetterForTesting;
+import static java.util.concurrent.ForkJoinPool.commonPool;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.ActionLookupData;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.analysis.BlazeDirectories;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
+import com.google.devtools.build.lib.runtime.CommandEnvironment;
+import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.WorkspaceStatusValue;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
@@ -35,12 +40,9 @@ import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.versioning.LongVersionGetter;
 import java.io.IOException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -49,11 +51,6 @@ import org.junit.runners.JUnit4;
 public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestBase {
   private final LongVersionGetter versionGetter = mock(LongVersionGetter.class);
   private final FailingFingerprintValueStore failingStore = new FailingFingerprintValueStore();
-
-  @Before
-  public void injectVersionGetter() {
-    injectVersionGetterForTesting(versionGetter);
-  }
 
   private static class FailingFingerprintValueStore implements FingerprintValueStore {
     private final FingerprintValueStore delegate = new InMemoryFingerprintValueStore();
@@ -92,6 +89,18 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
 
   private class ModuleWithOverrides extends SerializationModule {
     @Override
+    public void workspaceInit(
+        BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {
+      super.workspaceInit(runtime, directories, builder);
+      builder.allowExternalRepositories(true);
+    }
+
+    @Override
+    public void commandStart(CommandEnvironment env) {
+      env.setVersionGetter(versionGetter);
+    }
+
+    @Override
     protected RemoteAnalysisCachingServicesSupplier getAnalysisCachingServicesSupplier(
         BlazeRuntime runtime) {
       return new TestServicesSupplier(failingStore);
@@ -100,6 +109,9 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
 
   private static class TestServicesSupplier implements RemoteAnalysisCachingServicesSupplier {
     private final ListenableFuture<FingerprintValueStore> fingerprintValueStore;
+
+    /** This is safe and does not leak because the underlying commonPool is never shut down. */
+    private final SafeExecutorOwner commandExecutor = new SafeExecutorOwner(commonPool());
 
     private TestServicesSupplier(FailingFingerprintValueStore failingStore) {
       this.fingerprintValueStore = immediateFuture(failingStore);
@@ -111,8 +123,8 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     }
 
     @Override
-    public ExecutorService getCommandExecutor() {
-      return ForkJoinPool.commonPool();
+    public SafeExecutor getCommandExecutor() {
+      return commandExecutor;
     }
 
     @Override
@@ -129,7 +141,7 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     setupScenarioWithAspects();
     assertUploadSuccess("//bar:one");
 
-    var listener = getCommandEnvironment().getRemoteAnalysisCachingEventListener();
+    var listener = getSkycacheListener();
     assertThat(listener.getSerializedKeysCount()).isAtLeast(9); // for Bazel
     assertThat(listener.getSkyfunctionCounts().count(SkyFunctions.CONFIGURED_TARGET))
         .isAtLeast(9); // for Bazel
@@ -173,22 +185,19 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
         load("//tree:rule.bzl", "tree_rule")
         tree_rule(name = "my_tree")
         """);
-    writeProjectSclWithActiveDirs("tree");
 
     assertUploadSuccess("//tree:my_tree");
 
-    var serializedKeys =
-        getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSerializedKeys();
+    var serializedKeys = getSkycacheListener().getSerializedKeys();
 
     // Verify that tree artifacts (which are DerivedArtifacts that do not have generating action
     // keys)
-    // are serialized as SpecialArtifact keys in the frontier.
-    var specialArtifacts = filterKeys(serializedKeys, SpecialArtifact.class);
-    assertThat(specialArtifacts).isNotEmpty();
+    // are serialized as TreeArtifact keys in the frontier.
+    var treeArtifacts = filterKeys(serializedKeys, TreeArtifact.class);
+    assertThat(treeArtifacts).isNotEmpty();
     assertThat(
-            specialArtifacts.stream()
-                .filter(SpecialArtifact::isTreeArtifact)
-                .map(SpecialArtifact::getRootRelativePathString)
+            treeArtifacts.stream()
+                .map(TreeArtifact::getRootRelativePathString)
                 .collect(toImmutableList()))
         .containsExactly("tree/my_tree_dir");
   }
@@ -196,12 +205,10 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
   @Test
   public void constantMetadataCoverage() throws Exception {
     write("bar/BUILD", "genrule(name = 'one', outs = ['one.txt'], cmd = 'touch $@')");
-    writeProjectSclWithActiveDirs("bar");
     var unused = getSkyframeExecutor().getWorkspaceStatusArtifacts(events.reporter());
     assertUploadSuccess("//bar:one");
 
-    var serializedKeys =
-        getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSerializedKeys();
+    var serializedKeys = getSkycacheListener().getSerializedKeys();
 
     // Verify that unshareable artifacts/actions (such as constant metadata artifacts or status
     // actions) are NOT serialized, but they DO exist in the graph (proving we actually filtered

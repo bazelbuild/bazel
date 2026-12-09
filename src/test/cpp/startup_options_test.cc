@@ -17,8 +17,10 @@
 #include <stdlib.h>
 
 #include <memory>
+#include <vector>
 
 #include "src/main/cpp/blaze_util_platform.h"
+#include "src/main/cpp/util/exit_code.h"
 #ifdef __linux
 #include "src/main/cpp/util/file_platform.h"
 #endif  // __linux
@@ -89,6 +91,25 @@ TEST_F(StartupOptionsTest, ProductName) {
 TEST_F(StartupOptionsTest, JavaLoggingOptions) {
   ASSERT_EQ("com.google.devtools.build.lib.util.SingleLineFormatter",
             startup_options_->java_logging_formatter);
+}
+
+TEST_F(StartupOptionsTest, WindowsDirectorySymlinksOption) {
+  std::string error;
+  EXPECT_FALSE(startup_options_->windows_enable_directory_symlinks);
+  ASSERT_EQ(
+      blaze_exit_code::SUCCESS,
+      startup_options_->ProcessArgs(
+          {RcStartupFlag("somewhere", "--windows_enable_directory_symlinks")},
+          &error))
+      << error;
+  EXPECT_TRUE(startup_options_->windows_enable_directory_symlinks);
+  ASSERT_EQ(
+      blaze_exit_code::SUCCESS,
+      startup_options_->ProcessArgs(
+          {RcStartupFlag("somewhere", "--nowindows_enable_directory_symlinks")},
+          &error))
+      << error;
+  EXPECT_FALSE(startup_options_->windows_enable_directory_symlinks);
 }
 
 TEST_F(StartupOptionsTest, OutputUserRootTildeExpansion) {

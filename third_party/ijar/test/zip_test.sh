@@ -170,6 +170,32 @@ function test_zipper_compression() {
       || fail "Unzip after zipper output differ"
 }
 
+# Regression test for inputs whose deflated size is exactly equal to their
+# original size. Such entries must be stored uncompressed: writing the deflated
+# bytes while labelling the entry as stored yields a CRC mismatch on extraction.
+function test_zipper_compression_same_size_as_input() {
+  local -r test_dir="${TEST_TMPDIR}/${FUNCNAME[0]}"
+  mkdir -p "${test_dir}/in" "${test_dir}/out"
+  # 40 bytes, deflates to 40 bytes.
+  printf '%s' "9d225e208160fc8270c9e6ecb4deeffb52a7e471" > "${test_dir}/in/a.sha1"
+
+  (cd "${test_dir}/in" && $ZIPPER cC "${test_dir}/output.zip" a.sha1)
+
+  # Do not ignore CRC32 errors here.
+  $UNZIP -t "${test_dir}/output.zip" >& "${TEST_log}" \
+      || fail "unzip -t failed on zipper output"
+  (cd "${test_dir}/out" && $UNZIP -q "${test_dir}/output.zip") \
+      || fail "unzip failed on zipper output"
+  diff -r "${test_dir}/in" "${test_dir}/out" &> $TEST_log \
+      || fail "Unzip after zipper output differ"
+
+  rm -fr "${test_dir}/out"
+  mkdir -p "${test_dir}/out"
+  (cd "${test_dir}/out" && $ZIPPER x "${test_dir}/output.zip")
+  diff -r "${test_dir}/in" "${test_dir}/out" &> $TEST_log \
+      || fail "Unzip using zipper after zipper output differ"
+}
+
 function test_zipper_specify_path() {
   mkdir -p ${TEST_TMPDIR}/files
   echo "toto" > ${TEST_TMPDIR}/files/a.txt
@@ -240,11 +266,40 @@ function test_unzipper_zip64_archive() {
   "${ZIPPER}" x zip.zip -d unzipped
 
   diff -r unzipped source
+  rm -rf "${test_dir}"
 }
 
 function test_zipper_file_large_than_2G() {
-  dd if=/dev/zero of=${TEST_TMPDIR}/file_2064M.bin bs=16M count=129
-  $ZIPPER c ${TEST_TMPDIR}/output.zip ${TEST_TMPDIR}/file_2064M.bin
+  local -r test_dir="${TEST_TMPDIR}/${FUNCNAME[0]}"
+  mkdir -p "${test_dir}"
+  (
+    cd "${test_dir}"
+    local -r mb=$((2 ** 20))
+    /bin/dd if=/dev/zero of=file_2064M.bin bs="${mb}" count=2064 conv=sparse \
+        >& "${TEST_log}"
+    "${ZIPPER}" c output.zip file_2064M.bin
+    "${ZIPPER}" x output.zip -d unzipped
+    diff -r unzipped/file_2064M.bin file_2064M.bin
+  )
+  rm -rf "${test_dir}"
+}
+
+function test_zipper_output_larger_than_4G() {
+  local -r test_dir="${TEST_TMPDIR}/${FUNCNAME[0]}"
+  mkdir -p "${test_dir}"
+  (
+    cd "${test_dir}"
+    /bin/dd if=/dev/zero of=file_4097M.bin bs=1 count=0 seek=4097M \
+        >& "${TEST_log}"
+    echo "hello zip64" > file2.txt
+    "${ZIPPER}" c output.zip file_4097M.bin file2.txt
+    "${UNZIP}" -t output.zip >& "${TEST_log}" \
+        || fail "unzip -t failed on >4GiB output.zip"
+    "${ZIPPER}" x output.zip -d unzipped
+    diff -r unzipped/file_4097M.bin file_4097M.bin
+    diff -r unzipped/file2.txt file2.txt
+  )
+  rm -rf "${test_dir}"
 }
 
 function test_no_path_traversal() {

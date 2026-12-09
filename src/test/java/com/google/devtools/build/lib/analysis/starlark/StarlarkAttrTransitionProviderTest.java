@@ -29,6 +29,7 @@ import com.google.common.collect.Maps;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.OutputGroupInfo;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
@@ -41,6 +42,7 @@ import com.google.devtools.build.lib.analysis.util.DummyTestFragment.DummyTestOp
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.packages.AttributeTransitionData;
 import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper;
+import com.google.devtools.build.lib.packages.FunctionSplitTransitionAllowlist;
 import com.google.devtools.build.lib.packages.Provider;
 import com.google.devtools.build.lib.packages.StarlarkProvider;
 import com.google.devtools.build.lib.packages.StructImpl;
@@ -277,6 +279,67 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
     assertThat(
             getConfiguration(splitAttr.get("1")).getOptions().get(DummyTestOptions.class).getFoo())
         .isEqualTo("crepe");
+  }
+
+  /**
+   * Regression test for b/168038145: rules named {@code android_binary} used to see only the first
+   * split of a split-transitioned {@code deps} attribute through {@code ctx.attr.deps} and the
+   * default transitive validation propagation.
+   */
+  @Test
+  public void testSplitDepsOnRuleNamedAndroidBinaryExposeAllSplits() throws Exception {
+    scratch.file(
+        "test/starlark/rules.bzl",
+        """
+        load("//myinfo:myinfo.bzl", "MyInfo")
+
+        def transition_func(settings, attr):
+            return {
+                "amsterdam": {"//command_line_option:foo": "stroopwafel"},
+                "paris": {"//command_line_option:foo": "crepe"},
+            }
+
+        my_transition = transition(
+            implementation = transition_func,
+            inputs = [],
+            outputs = ["//command_line_option:foo"],
+        )
+
+        def _impl(ctx):
+            return MyInfo(num_deps = len(ctx.attr.deps))
+
+        android_binary = rule(
+            implementation = _impl,
+            attrs = {
+                "deps": attr.label_list(cfg = my_transition),
+            },
+        )
+
+        def _validated_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".validation")
+            ctx.actions.write(out, "")
+            return [OutputGroupInfo(_validation = depset([out]))]
+
+        validated_rule = rule(_validated_impl)
+        """);
+
+    scratch.file(
+        "test/starlark/BUILD",
+        """
+        load("//test/starlark:rules.bzl", "android_binary", "validated_rule")
+
+        android_binary(
+            name = "test",
+            deps = [":dep"],
+        )
+
+        validated_rule(name = "dep")
+        """);
+
+    ConfiguredTarget target = getConfiguredTarget("//test/starlark:test");
+    assertThat(getMyInfoFromTarget(target).getValue("num_deps")).isEqualTo(StarlarkInt.of(2));
+    assertThat(OutputGroupInfo.get(target).getOutputGroup(OutputGroupInfo.VALIDATION).toList())
+        .hasSize(2);
   }
 
   @Test
@@ -609,7 +672,7 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
 
     reporter.removeHandler(failFastHandler);
     getConfiguredTarget("//not_allowlisted:test");
-    assertContainsEvent("Non-allowlisted use of Starlark transition");
+    assertContainsEvent(FunctionSplitTransitionAllowlist.ERROR_MESSAGE);
   }
 
   private void testSplitTransitionCheckAttrDeps(ConfiguredTarget target) throws Exception {
@@ -1848,6 +1911,109 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
 
     // test and dep2 should have identical configurations
     assertThat(getConfiguration(test)).isEqualTo(getConfiguration(dep2));
+  }
+
+  /**
+   * Regression test for https://github.com/bazelbuild/bazel/issues/31806: a flag whose rule
+   * defaults "scope" must result in the same configuration whether it's set on the command line or
+   * by a transition.
+   */
+  @Test
+  public void testRuleDefinedScopeDefault_sameForCommandLineAndTransition() throws Exception {
+    scratch.file(
+        "test/rules.bzl",
+        """
+        load("//myinfo:myinfo.bzl", "MyInfo")
+
+        def _basic_impl(ctx):
+            return []
+
+        universal_flag = rule(
+            implementation = _basic_impl,
+            build_setting = config.string(flag = True),
+            attrs = {"scope": attr.string(default = "universal")},
+        )
+
+        target_flag = rule(
+            implementation = _basic_impl,
+            build_setting = config.string(flag = True),
+            attrs = {"scope": attr.string(default = "target")},
+        )
+
+        def _off_impl(settings, attr):
+            return {"//test:universal": "disabled", "//test:target": "disabled"}
+
+        _off = transition(
+            implementation = _off_impl,
+            inputs = [],
+            outputs = ["//test:universal", "//test:target"],
+        )
+
+        def _on_impl(settings, attr):
+            return {"//test:universal": "enabled", "//test:target": "enabled"}
+
+        _on = transition(
+            implementation = _on_impl,
+            inputs = [],
+            outputs = ["//test:universal", "//test:target"],
+        )
+
+        def _impl(ctx):
+            return MyInfo(dep = ctx.attr.dep)
+
+        off_rule = rule(
+            implementation = _impl,
+            attrs = {"dep": attr.label(cfg = _off)},
+        )
+
+        on_rule = rule(
+            implementation = _impl,
+            attrs = {"dep": attr.label(cfg = _on)},
+        )
+
+        simple = rule(_basic_impl)
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:rules.bzl", "off_rule", "on_rule", "simple", "target_flag", "universal_flag")
+
+        universal_flag(
+            name = "universal",
+            build_setting_default = "disabled",
+        )
+
+        target_flag(
+            name = "target",
+            build_setting_default = "disabled",
+        )
+
+        off_rule(
+            name = "outer",
+            dep = ":inner",
+        )
+
+        on_rule(
+            name = "inner",
+            dep = ":dep",
+        )
+
+        simple(name = "dep")
+        """);
+    useConfiguration("--//test:universal=enabled", "--//test:target=enabled");
+
+    ConfiguredTarget outer = getConfiguredTarget("//test:outer");
+    @SuppressWarnings("unchecked") // ctx.attr.dep is a list for attributes with a transition.
+    ConfiguredTarget inner =
+        Iterables.getOnlyElement(
+            (List<ConfiguredTarget>) getMyInfoFromTarget(outer).getValue("dep"));
+    @SuppressWarnings("unchecked") // ctx.attr.dep is a list for attributes with a transition.
+    ConfiguredTarget dep =
+        Iterables.getOnlyElement(
+            (List<ConfiguredTarget>) getMyInfoFromTarget(inner).getValue("dep"));
+
+    // Transitioning the flags back to their command line values must not change the configuration.
+    assertThat(getConfiguration(dep)).isEqualTo(getConfiguration(outer));
   }
 
   private void writeFilesWithMultipleNativeOptionTransitions() throws Exception {

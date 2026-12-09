@@ -21,23 +21,29 @@ import static org.junit.Assert.fail;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.Tables;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.BazelModuleContext;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.collect.nestedset.Depset;
 import com.google.devtools.build.lib.packages.RuleVisibility;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.runtime.QuiescingExecutorsImpl;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
+import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.ModifiedFileSet;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
@@ -50,6 +56,9 @@ import com.google.devtools.common.options.OptionsParser;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.StarlarkInt;
 import net.starlark.java.syntax.Types;
@@ -198,21 +207,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testLoadBadExtension_sclDisabled() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=false");
-
-    scratch.file("pkg/BUILD");
-    scratch.file("pkg/ext.bzl", "load(':foo.garbage', 'a')");
-    reporter.removeHandler(failFastHandler);
-    checkFailingLookup("//pkg:ext.bzl", "has invalid load statements");
-    assertContainsEvent("The label must reference a file with extension \".bzl\"");
-    assertDoesNotContainEvent(".scl");
-  }
-
-  @Test
-  public void testLoadBadExtension_sclEnabled() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=true");
-
+  public void testLoadBadExtension() throws Exception {
     scratch.file("pkg/BUILD");
     scratch.file("pkg/ext.bzl", "load(':foo.garbage', 'a')");
     reporter.removeHandler(failFastHandler);
@@ -221,20 +216,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testLoadingSclRequiresExperimentalFlag() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=false");
-
-    scratch.file("pkg/BUILD");
-    scratch.file("pkg/ext.scl");
-    reporter.removeHandler(failFastHandler);
-    checkFailingLookup(
-        "//pkg:ext.scl", "loading .scl files requires setting --experimental_enable_scl_dialect");
-  }
-
-  @Test
   public void testCanLoadScl() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=true");
-
     scratch.file("pkg/BUILD");
     scratch.file("pkg/ext.scl");
     checkSuccessfulLookup("//pkg:ext.scl");
@@ -242,8 +224,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testCanLoadSclFromBzlAndScl() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=true");
-
     scratch.file("pkg/BUILD");
     scratch.file("pkg/ext1.scl", "a = 1");
     // Can use relative load label syntax from ext2a.bzl, but not from ext2b.scl.
@@ -256,8 +236,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testSclCannotLoadNonSclFiles() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=true");
-
     scratch.file("pkg/BUILD");
     scratch.file("pkg/ext1a.bzl", "a = 1");
     scratch.file("pkg/ext1a.garbage", "a = 1");
@@ -278,8 +256,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testSclCanOnlyLoadLabelsRelativeToDefaultRepoRoot() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=true");
-
     scratch.file("pkg/BUILD");
     scratch.file("pkg/ext1.scl", "load(':foo.scl', 'a')");
     scratch.file("pkg/ext2.scl", "load('@repo//:foo.scl', 'a')");
@@ -294,8 +270,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testSclSupportsStructAndVisibility() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=true");
-
     scratch.file("pkg/BUILD");
     scratch.file(
         "pkg/ext1.scl", //
@@ -317,8 +291,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testSclDoesNotSupportOtherBazelSymbols() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=true");
-
     scratch.file("pkg/BUILD");
     scratch.file(
         "pkg/ext.scl", //
@@ -331,8 +303,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testSclDisallowsNonAsciiStringLiterals() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect=true");
-
     scratch.file("pkg/BUILD");
     scratch.file(
         "pkg/ext1.bzl", //
@@ -345,6 +315,17 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     reporter.removeHandler(failFastHandler);
     checkFailingLookup("//pkg:ext2.scl", "compilation of module 'pkg/ext2.scl' failed");
     assertContainsEvent("string literal contains non-ASCII character");
+  }
+
+  @Test
+  public void topLevelDepset_isOwnedByTheFilesKey() throws Exception {
+    scratch.file("pkg/BUILD");
+    scratch.file("pkg/ext.bzl", "d = depset(['a'])");
+
+    SkyKey skyKey = key("//pkg:ext.bzl");
+    Depset depset = (Depset) get(skyKey).get(skyKey).getModule().getGlobals().get("d");
+
+    assertThat(depset.getSet().getOwner()).isEqualTo(skyKey);
   }
 
   private EvaluationResult<BzlLoadValue> get(SkyKey skyKey) throws Exception {
@@ -695,8 +676,30 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     reporter.removeHandler(failFastHandler);
     checkFailingLookup(
         "//a:foo.bzl",
-        "at /workspace/a/foo.bzl:1:6: module //b:bar.bzl contains .bzl load visibility violations");
+        """
+        at /workspace/a/foo.bzl:1:6:
+        module //b:bar.bzl contains .bzl load visibility violations\
+        """);
     assertContainsEvent("Starlark file //c:baz.bzl is not visible for loading from package //b.");
+  }
+
+  @Test
+  public void testTransitiveBzlLoadErrorFormatting() throws Exception {
+    scratch.file("a/BUILD");
+    scratch.file("a/a.bzl", "load('//b:b.bzl', 'b')");
+    scratch.file("b/BUILD");
+    scratch.file("b/b.bzl", "load('//c:c.bzl', 'c')");
+    scratch.file("c/BUILD");
+    scratch.file("c/c.bzl", "1 // 0");
+
+    reporter.removeHandler(failFastHandler);
+    checkFailingLookup(
+        "//a:a.bzl",
+        """
+        at /workspace/a/a.bzl:1:6:
+        at /workspace/b/b.bzl:1:6:
+        initialization of module 'c/c.bzl' failed\
+        """);
   }
 
   @Test
@@ -1045,7 +1048,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testLoadBzlFileFromBzlmod() throws Exception {
-    setBuildLanguageOptions("--experimental_enable_scl_dialect");
     scratch.overwriteFile("MODULE.bazel", "bazel_dep(name='foo',version='1.0')");
     registry
         .addModule(
@@ -1075,11 +1077,11 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     assertThatEvaluationResult(result).hasNoError();
     var bzlLoadValue = result.get(skyKey);
     assertThat(bzlLoadValue.getModule().getGlobals()).containsEntry("hoho", StarlarkInt.of(5));
-    assertThat(bzlLoadValue.getRecordedRepoMappings().cellSet())
+    assertThat(bzlLoadValue.getRecordedRepoMappings().toList())
         .containsExactly(
-            Tables.immutableCell(
+            new Label.RepoMappingEntry(
                 RepositoryName.create("foo+"), "bar_alias", RepositoryName.create("bar+")),
-            Tables.immutableCell(
+            new Label.RepoMappingEntry(
                 RepositoryName.create("foo+"), "foo", RepositoryName.create("foo+")))
         .inOrder();
     // Note that we're not testing the case of a non-registry override using @bazel_tools here, but
@@ -1132,7 +1134,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testErrorReadingOtherBzlFileIsPersistentFromPerspectiveOfParent() throws Exception {
+  public void testErrorReadingOtherBzlFileIsTransientFromPerspectiveOfParent() throws Exception {
     CustomInMemoryFs fs = (CustomInMemoryFs) fileSystem;
     scratch.file("a/BUILD");
     scratch.file("a/a1.bzl", "load('//a:a2.bzl', 'a2')");
@@ -1142,7 +1144,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     EvaluationResult<BzlLoadValue> result =
         SkyframeExecutorTestUtils.evaluate(
             getSkyframeExecutor(), key, /*keepGoing=*/ false, reporter);
-    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isNotTransient();
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isTransient();
   }
 
   @Test
@@ -1159,12 +1161,102 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testTypeTagger_notRunByDefault() throws Exception {
-    setBuildLanguageOptions("--experimental_starlark_type_syntax");
+  public void testSymlinkCycleInBzlFileHasSymlinkCycleCode() throws Exception {
+    scratch.file("a/BUILD");
+    Path bzlPath = scratch.resolve("/workspace/a/a1.bzl");
+    FileSystemUtils.ensureSymbolicLink(bzlPath, PathFragment.create("a1.bzl"));
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey key = key("//a:a1.bzl");
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    FailureDetail failureDetail =
+        ((BzlLoadFailedException) result.getError(key).getException())
+            .getDetailedExitCode()
+            .getFailureDetail();
+    assertThat(failureDetail.getMessage()).contains("Symlink cycle");
+    assertThat(failureDetail.getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.SYMLINK_CYCLE_OR_INFINITE_EXPANSION);
+  }
+
+  @Test
+  public void testPermissionDeniedReadingBzlFileIsPersistentUserError() throws Exception {
+    CustomInMemoryFs fs = (CustomInMemoryFs) fileSystem;
+    scratch.file("a/BUILD");
+    fs.unreadablePath = scratch.file("a/a1.bzl", "doesntmatter");
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey key = key("//a:a1.bzl");
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isNotTransient();
+    FailureDetail failureDetail =
+        ((BzlLoadFailedException) result.getError(key).getException())
+            .getDetailedExitCode()
+            .getFailureDetail();
+    assertThat(failureDetail.getMessage()).contains("Permission denied");
+    assertThat(failureDetail.getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR);
+  }
+
+  @Test
+  public void testPermissionDeniedReadingOtherBzlFileIsPersistentUserError() throws Exception {
+    CustomInMemoryFs fs = (CustomInMemoryFs) fileSystem;
+    scratch.file("a/BUILD");
+    scratch.file("a/a1.bzl", "load('//a:a2.bzl', 'a2')");
+    fs.unreadablePath = scratch.file("a/a2.bzl", "doesntmatter");
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey key = key("//a:a1.bzl");
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isNotTransient();
+    FailureDetail failureDetail =
+        ((BzlLoadFailedException) result.getError(key).getException())
+            .getDetailedExitCode()
+            .getFailureDetail();
+    assertThat(failureDetail.getMessage()).contains("Permission denied");
+    assertThat(failureDetail.getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR);
+  }
+
+  @Test
+  public void testTypeTagger_detectsErrors_byDefault() throws Exception {
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: NoSuchType = [1, 2, 3]");
-
     SkyKey key = key("//a:foo.bzl");
+    reporter.removeHandler(failFastHandler);
+
+    SkyframeExecutorTestUtils.evaluate(
+        getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertContainsEvent("name 'NoSuchType' is not defined");
+  }
+
+  @Test
+  public void testTypeTagger_detectsErrors_ifDynamicTypeCheckingEnabled() throws Exception {
+    setBuildLanguageOptions(
+        "--noexperimental_starlark_static_type_checking",
+        "--experimental_starlark_dynamic_type_checking");
+    scratch.file("a/BUILD");
+    scratch.file("a/foo.bzl", "x: NoSuchType = [1, 2, 3]");
+    SkyKey key = key("//a:foo.bzl");
+    reporter.removeHandler(failFastHandler);
+
+    SkyframeExecutorTestUtils.evaluate(
+        getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertContainsEvent("name 'NoSuchType' is not defined");
+  }
+
+  @Test
+  public void testTypeTagger_notRun_ifTypeCheckingDisabled() throws Exception {
+    setBuildLanguageOptions("--noexperimental_starlark_static_type_checking");
+    scratch.file("a/BUILD");
+    scratch.file("a/foo.bzl", "x: NoSuchType = [1, 2, 3]");
+    SkyKey key = key("//a:foo.bzl");
+
     EvaluationResult<BzlLoadValue> result =
         SkyframeExecutorTestUtils.evaluate(
             getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
@@ -1172,37 +1264,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testTypeTagger_detectsErrors_ifDynamicTypeCheckingEnabled() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_dynamic_type_checking");
-    scratch.file("a/BUILD");
-    scratch.file("a/foo.bzl", "x: NoSuchType = [1, 2, 3]");
-    SkyKey key = key("//a:foo.bzl");
-    reporter.removeHandler(failFastHandler);
-
-    SkyframeExecutorTestUtils.evaluate(
-        getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
-    assertContainsEvent("name 'NoSuchType' is not defined");
-  }
-
-  @Test
-  public void testTypeTagger_detectsErrors_ifStaticTypeCheckingEnabled() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
-    scratch.file("a/BUILD");
-    scratch.file("a/foo.bzl", "x: NoSuchType = [1, 2, 3]");
-    SkyKey key = key("//a:foo.bzl");
-    reporter.removeHandler(failFastHandler);
-
-    SkyframeExecutorTestUtils.evaluate(
-        getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
-    assertContainsEvent("name 'NoSuchType' is not defined");
-  }
-
-  @Test
   public void testStaticTypeChecker_basicUsage() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: list[int]|list[str] = [1, 2, 3]");
     SkyKey key = key("//a:foo.bzl");
@@ -1217,8 +1279,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testStaticTypeChecker_transitiveDeps() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: list[int] | list[str] = [1, 2, 3]");
     scratch.file(
@@ -1232,13 +1292,12 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     SkyKey key = key("//a:bar.bzl");
     SkyframeExecutorTestUtils.evaluate(
         getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
-    assertContainsEvent("cannot assign type 'list[int]|list[str]' to 'y' of type 'list[int]'");
+    assertContainsEvent("cannot assign type 'list[int] | list[str]' to 'y' of type 'list[int]'");
   }
 
   @Test
-  public void testStaticTypeChecker_notRunByDefault() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_dynamic_type_checking");
+  public void testStaticTypeChecker_notRun_ifDisabledByFlag() throws Exception {
+    setBuildLanguageOptions("--noexperimental_starlark_static_type_checking");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: list[int] = ['a', 'b', 'c']");
 
@@ -1251,8 +1310,6 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testStaticTypeChecker_detectsErrors() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: list[int] = ['a', 'b', 'c']");
     reporter.removeHandler(failFastHandler);
@@ -1266,7 +1323,8 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   @Test
   public void testDynamicTypeChecker_detectsErrors() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_dynamic_type_checking");
+        "--noexperimental_starlark_static_type_checking",
+        "--experimental_starlark_dynamic_type_checking");
     scratch.file("a/BUILD");
     scratch.file(
         "a/foo.bzl",
@@ -1288,9 +1346,87 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
         "in call to requires_int(), parameter 'x' got value of type 'str', want 'int'");
   }
 
+  @Test
+  public void bzlCompileCacheHitFromNodeWithOtherKeyKind_registersFileDep() throws Exception {
+    // Regression test for https://github.com/bazelbuild/bazel/issues/30900: the KeyForBuild and
+    // KeyForBzlmod variants of the same .bzl share a single entry in BzlLoadFunction's
+    // bzlCompileCache. A node that gets a cache hit for an entry computed on behalf of the other
+    // variant must still register a dependency on the .bzl's FileValue; otherwise it isn't
+    // invalidated when the file changes and keeps serving stale contents.
+    CustomInMemoryFs fs = (CustomInMemoryFs) fileSystem;
+    scratch.file("pkg/BUILD");
+    scratch.file(
+        "pkg/foo.bzl",
+        """
+        load(":bar.bzl", "x")
+
+        y = x
+        """);
+    Path barBzl = scratch.file("pkg/bar.bzl", "x = 1");
+
+    // Evaluate the KeyForBuild node on another thread and interrupt the evaluation while it is
+    // blocked statting bar.bzl. At that point foo.bzl has already been compiled and cached in the
+    // bzlCompileCache (a .bzl is compiled before its load() deps are requested), and the interrupt
+    // strands the entry there since it is only released when the owning BzlLoadValue node
+    // completes. This simulates a .bzl file compiled on behalf of one BzlLoadValue node while a
+    // node for the other key variant of the same file is in flight.
+    SkyKey keyForBuild = key("//pkg:foo.bzl");
+    fs.pathToBlockOnStat = barBzl;
+    AtomicBoolean evaluationInterrupted = new AtomicBoolean(false);
+    Thread evalThread =
+        new Thread(
+            () -> {
+              try {
+                SkyframeExecutorTestUtils.evaluate(
+                    getSkyframeExecutor(), keyForBuild, /* keepGoing= */ false, reporter);
+              } catch (InterruptedException e) {
+                evaluationInterrupted.set(true);
+              }
+            });
+    evalThread.start();
+    assertThat(fs.blockedStatReached.await(TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+        .isTrue();
+    evalThread.interrupt();
+    evalThread.join();
+    assertThat(evaluationInterrupted.get()).isTrue();
+    fs.pathToBlockOnStat = null;
+    fs.blockedStatMayProceed.countDown();
+
+    // The interrupted evaluation may have committed an error for bar.bzl's FileStateValue (the
+    // blocked stat throws IOException when the evaluation shuts down). Invalidate it so
+    // that the next evaluation stats the file afresh.
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("pkg/bar.bzl")).build(),
+            Root.fromPath(rootDirectory));
+
+    // The KeyForBzlmod node gets a bzlCompileCache hit for the entry compiled on behalf of the
+    // KeyForBuild node above.
+    SkyKey keyForBzlmod = BzlLoadValue.keyForBzlmod(Label.parseCanonical("//pkg:foo.bzl"));
+    EvaluationResult<BzlLoadValue> result = get(keyForBzlmod);
+    assertThat(result.get(keyForBzlmod).getModule().getGlobals())
+        .containsEntry("y", StarlarkInt.of(1));
+
+    // Change foo.bzl. The KeyForBzlmod node must pick up the new file contents.
+    scratch.overwriteFile("pkg/foo.bzl", "y = 2");
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("pkg/foo.bzl")).build(),
+            Root.fromPath(rootDirectory));
+    result = get(keyForBzlmod);
+    assertThat(result.get(keyForBzlmod).getModule().getGlobals())
+        .containsEntry("y", StarlarkInt.of(2));
+  }
+
   private static class CustomInMemoryFs extends InMemoryFileSystem {
     @Nullable private Path badPathForStat;
     @Nullable private Path badPathForRead;
+    @Nullable private Path unreadablePath;
+    @Nullable private volatile Path pathToBlockOnStat;
+    private final CountDownLatch blockedStatReached = new CountDownLatch(1);
+    private final CountDownLatch blockedStatMayProceed = new CountDownLatch(1);
 
     CustomInMemoryFs() {
       super(DigestHashFunction.SHA256);
@@ -1301,6 +1437,16 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
       if (badPathForStat != null && badPathForStat.asFragment().equals(path)) {
         throw new IOException("bad");
       }
+      Path blockedPath = pathToBlockOnStat;
+      if (blockedPath != null && blockedPath.asFragment().equals(path)) {
+        blockedStatReached.countDown();
+        try {
+          blockedStatMayProceed.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException("interrupted");
+        }
+      }
       return super.statIfFound(path, followSymlinks);
     }
 
@@ -1308,6 +1454,9 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     public synchronized InputStream getInputStream(PathFragment path) throws IOException {
       if (badPathForRead != null && badPathForRead.asFragment().equals(path)) {
         throw new IOException("bad");
+      }
+      if (unreadablePath != null && unreadablePath.asFragment().equals(path)) {
+        throw new FileAccessException(path + " (Permission denied)");
       }
       return super.getInputStream(path);
     }

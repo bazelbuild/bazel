@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.analysis;
 import static com.google.common.truth.Truth.assertThat;
 
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.vfs.ModifiedFileSet;
 import com.google.devtools.build.lib.vfs.Root;
 import org.junit.Before;
@@ -184,22 +185,23 @@ public class LocationExpanderIntegrationTest extends BuildViewTestCase {
         .matches("foo expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rootpaths :foo) bar"))
         .matches("foo expansion/foo.txt bar");
+    String workspace = LabelConstants.MAIN_REPO_DIR_NAME;
     assertThat(expander.expand("foo $(rlocationpath :foo) bar"))
-        .isEqualTo("foo " + ruleClassProvider.getRunfilesPrefix() + "/expansion/foo.txt bar");
+        .isEqualTo("foo " + workspace + "/expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rlocationpaths :foo) bar"))
-        .isEqualTo("foo " + ruleClassProvider.getRunfilesPrefix() + "/expansion/foo.txt bar");
+        .isEqualTo("foo " + workspace + "/expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rlocationpath //expansion:foo) bar"))
-        .isEqualTo("foo " + ruleClassProvider.getRunfilesPrefix() + "/expansion/foo.txt bar");
+        .isEqualTo("foo " + workspace + "/expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rlocationpaths //expansion:foo) bar"))
-        .isEqualTo("foo " + ruleClassProvider.getRunfilesPrefix() + "/expansion/foo.txt bar");
+        .isEqualTo("foo " + workspace + "/expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rlocationpath @//expansion:foo) bar"))
-        .isEqualTo("foo " + ruleClassProvider.getRunfilesPrefix() + "/expansion/foo.txt bar");
+        .isEqualTo("foo " + workspace + "/expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rlocationpaths @//expansion:foo) bar"))
-        .isEqualTo("foo " + ruleClassProvider.getRunfilesPrefix() + "/expansion/foo.txt bar");
+        .isEqualTo("foo " + workspace + "/expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rlocationpath @workspace//expansion:foo) bar"))
-        .isEqualTo("foo " + ruleClassProvider.getRunfilesPrefix() + "/expansion/foo.txt bar");
+        .isEqualTo("foo " + workspace + "/expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rlocationpaths @workspace//expansion:foo) bar"))
-        .isEqualTo("foo " + ruleClassProvider.getRunfilesPrefix() + "/expansion/foo.txt bar");
+        .isEqualTo("foo " + workspace + "/expansion/foo.txt bar");
   }
 
   @Test
@@ -235,39 +237,6 @@ public class LocationExpanderIntegrationTest extends BuildViewTestCase {
   }
 
   @Test
-  public void otherPathExternalExpansionSiblingRepositoryLayout() throws Exception {
-    scratch.file("expansion/BUILD", "filegroup(name='lib', srcs=['@r//p:foo'])");
-    scratch.appendFile(
-        "MODULE.bazel",
-        "bazel_dep(name = 'r')",
-        "local_path_override(module_name = 'r', path = '/r')");
-
-    // Invalidate WORKSPACE so @r can be resolved.
-    getSkyframeExecutor()
-        .invalidateFilesUnderPathForTesting(
-            reporter, ModifiedFileSet.EVERYTHING_MODIFIED, Root.fromPath(rootDirectory));
-
-    scratch.resolve("/foo/bar").createDirectoryAndParents();
-    scratch.file("/r/MODULE.bazel", "module(name = 'r')");
-    scratch.file("/r/p/BUILD", "genrule(name='foo', outs=['foo.txt'], cmd='never executed')");
-
-    setBuildLanguageOptions("--experimental_sibling_repository_layout");
-    LocationExpander expander = makeExpander("//expansion:lib");
-    assertThat(expander.expand("foo $(execpath @r//p:foo) bar"))
-        .matches("foo .*-out/r\\+/.*/p/foo\\.txt bar");
-    assertThat(expander.expand("foo $(execpaths @r//p:foo) bar"))
-        .matches("foo .*-out/r\\+/.*/p/foo\\.txt bar");
-    assertThat(expander.expand("foo $(rootpath @r//p:foo) bar"))
-        .matches("foo ../r\\+/p/foo.txt bar");
-    assertThat(expander.expand("foo $(rootpaths @r//p:foo) bar"))
-        .matches("foo ../r\\+/p/foo.txt bar");
-    assertThat(expander.expand("foo $(rlocationpath @r//p:foo) bar"))
-        .isEqualTo("foo r+/p/foo.txt bar");
-    assertThat(expander.expand("foo $(rlocationpaths @r//p:foo) bar"))
-        .isEqualTo("foo r+/p/foo.txt bar");
-  }
-
-  @Test
   public void otherPathMultiExpansion() throws Exception {
     scratch.file(
         "expansion/BUILD",
@@ -294,7 +263,8 @@ public class LocationExpanderIntegrationTest extends BuildViewTestCase {
         .matches("foo expansion/bar.txt expansion/foo.txt bar");
     assertThat(expander.expand("foo $(rlocationpaths :foo) bar"))
         .isEqualTo(
-            "foo __main__/expansion/bar.txt __main__/expansion/foo.txt bar"
-                .replace("__main__", ruleClassProvider.getRunfilesPrefix()));
+            String.format(
+                "foo %1$s/expansion/bar.txt %1$s/expansion/foo.txt bar",
+                LabelConstants.MAIN_REPO_DIR_NAME));
   }
 }

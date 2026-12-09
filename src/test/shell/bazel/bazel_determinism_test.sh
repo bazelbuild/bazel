@@ -71,6 +71,16 @@ function test_determinism()  {
     # Set up the maven repository properly.
     cp derived/maven/BUILD.vendor derived/maven/BUILD
 
+    # .bazelrc enables the hermetic LLVM toolchains, which are not available
+    # offline. Build with the auto-configured C++ toolchain instead.
+    sed -i.bak \
+      -e '/^common.*@llvm\/\//d' \
+      -e '/^common.*\/\/src:llvm_rc_toolchain/d' \
+      -e '/^common.*\/\/:linux_host_platform/d' \
+      -e '/^common.*\/\/:windows_host_platform/d' \
+      .bazelrc
+    rm .bazelrc.bak
+
     # Build Bazel once.
     #
     # Use an output base with spaces and non-ASCII characters to verify that
@@ -78,13 +88,10 @@ function test_determinism()  {
     # Java compilation to fail due to
     # https://bugs.openjdk.org/browse/JDK-8258246.
     output_base_1="${TEST_TMPDIR}/ouäöü€t 1"
-    # TODO: Remove once rules_python exports runtime_env_toolchain_interpreter.sh
-    # See https://github.com/bazel-contrib/rules_python/pull/3471
     bazel \
       --output_base="${output_base_1}" \
       build \
       --extra_toolchains=@rules_python//python:autodetecting_toolchain \
-      --noincompatible_no_implicit_file_export \
       --enable_bzlmod \
       --check_direct_dependencies=error \
       --lockfile_mode=update \
@@ -105,7 +112,6 @@ function test_determinism()  {
       --output_base="${output_base_2}" \
       build \
       --extra_toolchains=@rules_python//python:autodetecting_toolchain \
-      --noincompatible_no_implicit_file_export \
       --enable_bzlmod \
       --check_direct_dependencies=error \
       --lockfile_mode=update \

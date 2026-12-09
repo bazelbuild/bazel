@@ -16,8 +16,8 @@ package com.google.devtools.build.lib.remote;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
-import static com.google.devtools.build.lib.remote.util.Utils.getFromFuture;
-import static com.google.devtools.build.lib.remote.util.Utils.waitForBulkTransfer;
+import static com.google.devtools.build.lib.remote.util.BulkTransfers.waitForBulkTransfer;
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 import static java.util.Comparator.comparing;
 import static java.util.Comparator.naturalOrder;
@@ -37,6 +37,7 @@ import build.bazel.remote.execution.v2.Tree;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Throwables;
+import com.google.common.base.Utf8;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Multimaps;
 import com.google.common.collect.Sets;
@@ -57,11 +58,15 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.remote.common.ActionKey;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
+import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext.CachePolicy;
+import com.google.devtools.build.lib.remote.common.RemoteCacheClient.Blob;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteExecution;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteExecution.Code;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStatus;
@@ -194,12 +199,17 @@ public class UploadManifest {
   }
 
   private void setStdoutStderr(FileOutErr outErr) throws IOException {
-    if (outErr.getErrorPath().exists()) {
-      stderrDigest = digestUtil.compute(outErr.getErrorPath());
+    // These are per-action temporary files, so caching their digests would only evict entries
+    // that can still be reused.
+    var errorStat = outErr.getErrorPath().statIfFound();
+    if (errorStat != null) {
+      stderrDigest = DigestUtil.buildDigest(outErr.getErrorPath().getDigest(), errorStat.getSize());
       digestToFile.put(stderrDigest, outErr.getErrorPath());
     }
-    if (outErr.getOutputPath().exists()) {
-      stdoutDigest = digestUtil.compute(outErr.getOutputPath());
+    var outputStat = outErr.getOutputPath().statIfFound();
+    if (outputStat != null) {
+      stdoutDigest =
+          DigestUtil.buildDigest(outErr.getOutputPath().getDigest(), outputStat.getSize());
       digestToFile.put(stdoutDigest, outErr.getOutputPath());
     }
   }
@@ -244,7 +254,7 @@ public class UploadManifest {
         continue;
       }
       if (statNoFollow.isFile() && !statNoFollow.isSpecialFile()) {
-        Digest digest = digestUtil.compute(file, statNoFollow);
+        Digest digest = digestUtil.compute(digestCacheKey(file), file, statNoFollow);
         addFile(digest, file, statNoFollow);
         continue;
       }
@@ -272,7 +282,7 @@ public class UploadManifest {
         if (statFollow.isFile() && !statFollow.isSpecialFile()) {
           if (target.isAbsolute()) {
             // Symlink to file uploaded as a file.
-            addFile(digestUtil.compute(file, statFollow), file, statNoFollow);
+            addFile(digestUtil.compute(digestCacheKey(file), file, statFollow), file, statNoFollow);
           } else {
             // Symlink to file uploaded as a symlink.
             addFileSymbolicLink(file, target);
@@ -312,6 +322,11 @@ public class UploadManifest {
     return digestToFile;
   }
 
+  /** Returns a directory tree already serialized for this upload. */
+  Tree getDirectoryTree(Digest digest) throws IOException {
+    return Tree.parseFrom(checkNotNull(digestToBlobs.get(digest)));
+  }
+
   @Nullable
   public Digest getStdoutDigest() {
     return stdoutDigest;
@@ -340,6 +355,15 @@ public class UploadManifest {
             .build();
     result.addOutputDirectorySymlinks(outputSymlink);
     result.addOutputSymlinks(outputSymlink);
+  }
+
+  /**
+   * Returns the key under which {@code DigestUtils} caches the digest of an output file. This is
+   * its exec path, under which the file's metadata is also computed once the action completes, so
+   * that one of the two lookups hits.
+   */
+  private PathFragment digestCacheKey(Path file) {
+    return remotePathResolver.localPathToExecPath(file.asFragment());
   }
 
   private void addFile(Digest digest, Path file, FileStatus statNoFollow) {
@@ -387,15 +411,22 @@ public class UploadManifest {
         Multimaps.synchronizedSortedSetMultimap(TreeMultimap.create());
 
     // Maps each directory found during the traversal to its files.
+    // The values in this map are protos and thus retain Strings that do not use Bazel's internal
+    // encoding for Strings (see StringEncoding).
     private final SortedSetMultimap<Path, FileNode> dirToFiles =
         Multimaps.synchronizedSortedSetMultimap(
-            TreeMultimap.<Path, FileNode>create(naturalOrder(), comparing(FileNode::getName)));
+            TreeMultimap.<Path, FileNode>create(
+                naturalOrder(),
+                comparing(FileNode::getName, comparing(StringEncoding::unicodeToInternal))));
 
     // Maps each directory found during the traversal to its symlinks.
+    // The values in this map are protos and thus retain Strings that do not use Bazel's internal
+    // encoding for Strings (see StringEncoding).
     private final SortedSetMultimap<Path, SymlinkNode> dirToSymlinks =
         Multimaps.synchronizedSortedSetMultimap(
             TreeMultimap.<Path, SymlinkNode>create(
-                naturalOrder(), comparing(SymlinkNode::getName)));
+                naturalOrder(),
+                comparing(SymlinkNode::getName, comparing(StringEncoding::unicodeToInternal))));
 
     DirectoryBuilder(Path rootDir) {
       super(
@@ -464,6 +495,15 @@ public class UploadManifest {
       return out.toByteString();
     }
 
+    // REAPI strings cannot represent arbitrary POSIX bytes. A replacement character would
+    // change a symlink target or collapse distinct directory entries into one name.
+    private static void checkPathEncoding(String path) throws IOException {
+      if (!Utf8.isWellFormed(StringUnsafe.getInternalStringBytes(path))) {
+        throw new IOException(
+            "Remote cache directory entries and symlink targets must be valid UTF-8");
+      }
+    }
+
     private void visit(Path path, Dirent.Type type) {
       try {
         if (type == Dirent.Type.FILE) {
@@ -473,6 +513,7 @@ public class UploadManifest {
         if (type == Dirent.Type.DIRECTORY) {
           visitAsDirectory(path);
           for (Dirent dirent : path.readdir(Symlinks.NOFOLLOW)) {
+            checkPathEncoding(dirent.getName());
             Path childPath = path.getChild(dirent.getName());
             Dirent.Type childType = dirent.getType();
             execute(() -> visit(childPath, childType));
@@ -489,6 +530,7 @@ public class UploadManifest {
           }
           if (statFollow == null || !target.isAbsolute()) {
             // Symlink uploaded as a symlink.
+            checkPathEncoding(target.getPathString());
             if (target.isAbsolute()) {
               checkAbsoluteSymlinkAllowed(path, target);
             }
@@ -522,8 +564,9 @@ public class UploadManifest {
 
     private void visitAsFile(Path path) throws IOException {
       Path parentPath = path.getParentDirectory();
-      FileStatus stat = path.statIfFound(Symlinks.NOFOLLOW);
-      Digest digest = digestUtil.compute(path);
+      // When called, the file is known to exist and is not a symlink.
+      FileStatus stat = path.stat();
+      Digest digest = digestUtil.compute(digestCacheKey(path), path, stat);
       FileNode node =
           FileNode.newBuilder()
               .setName(internalToUnicode(path.getBaseName()))
@@ -597,36 +640,63 @@ public class UploadManifest {
     return result.build();
   }
 
-  /** Uploads outputs and action result (if exit code is 0) to the remote and/or disk cache. */
+  /**
+   * Uploads outputs and action result (if exit code is 0) to the remote and/or disk cache.
+   *
+   * @param force whether to upload blobs to the remote cache even if {@code combinedCache} has
+   *     already completed uploads of them, e.g. because they may have been evicted since
+   */
   public ActionResult upload(
       RemoteActionExecutionContext context,
       CombinedCache combinedCache,
-      ExtendedEventHandler reporter)
+      ExtendedEventHandler reporter,
+      boolean force)
       throws IOException, InterruptedException, ExecException {
     ActionExecutionMetadata action = context.getSpawnOwner();
     var allDigests = Sets.union(digestToBlobs.keySet(), digestToFile.keySet()).immutableCopy();
-    ImmutableSet<Digest> missingDigests;
-    try (var s = Profiler.instance().profile(ProfilerTask.INFO, "findMissingDigests")) {
-      missingDigests = getFromFuture(combinedCache.findMissingDigests(context, allDigests));
-    }
 
-    try (var s =
-        Profiler.instance()
-            .profile(
-                ProfilerTask.UPLOAD_TIME,
-                () -> "upload %d missing blobs".formatted(missingDigests.size()))) {
-      var uploadFutures = new ArrayList<ListenableFuture<Void>>(missingDigests.size());
-      for (var digest : missingDigests) {
+    var uploadFutures = new ArrayList<ListenableFuture<Void>>();
+
+    if (combinedCache.hasDiskCache() && context.getWriteCachePolicy().allowDiskCache()) {
+      RemoteActionExecutionContext diskContext =
+          context.withWriteCachePolicy(CachePolicy.DISK_CACHE_ONLY);
+      for (var digest : allDigests) {
         uploadFutures.add(
             decorateUploadFuture(
-                uploadSingleDigest(context, combinedCache, digest),
+                uploadSingleDigest(diskContext, combinedCache, digest, force),
                 reporter,
                 action,
                 Store.CAS,
                 digest));
       }
-      waitForBulkTransfer(uploadFutures);
     }
+
+    if (combinedCache.hasRemoteCache() && context.getWriteCachePolicy().allowRemoteCache()) {
+      ImmutableSet<Digest> missingDigests;
+      try (var s = Profiler.instance().profile(ProfilerTask.INFO, "findMissingDigests")) {
+        missingDigests = getFromFuture(combinedCache.findMissingDigests(context, allDigests));
+      }
+
+      RemoteActionExecutionContext remoteContext =
+          context.withWriteCachePolicy(CachePolicy.REMOTE_CACHE_ONLY);
+      try (var s =
+          Profiler.instance()
+              .profile(
+                  ProfilerTask.UPLOAD_TIME,
+                  () -> "upload %d missing blobs".formatted(missingDigests.size()))) {
+        for (var digest : missingDigests) {
+          uploadFutures.add(
+              decorateUploadFuture(
+                  uploadSingleDigest(remoteContext, combinedCache, digest, force),
+                  reporter,
+                  action,
+                  Store.CAS,
+                  digest));
+        }
+      }
+    }
+
+    waitForBulkTransfer(uploadFutures);
 
     // The action result must be uploaded after the Action and Command protos per the REAPI
     // protocol. We choose to upload it after all other blobs since this has historically been the
@@ -648,19 +718,22 @@ public class UploadManifest {
   }
 
   private ListenableFuture<Void> uploadSingleDigest(
-      RemoteActionExecutionContext context, CombinedCache combinedCache, Digest digest) {
+      RemoteActionExecutionContext context,
+      CombinedCache combinedCache,
+      Digest digest,
+      boolean force) {
     Path file = digestToFile.get(digest);
     if (file != null) {
-      return combinedCache.uploadFile(context, digest, file);
+      return combinedCache.uploadFile(context, digest, file, force);
     }
 
     ByteString blob = digestToBlobs.get(digest);
     if (blob == null) {
       return Futures.immediateFailedFuture(
-          new IOException("FindMissingBlobs call returned an unknown digest: " + digest));
+          new IOException("Upload requested for unknown digest: " + digest));
     }
 
-    return combinedCache.uploadBlob(context, digest, blob);
+    return combinedCache.uploadBlob(context, digest, (Blob) blob::newInput, force);
   }
 
   @CanIgnoreReturnValue

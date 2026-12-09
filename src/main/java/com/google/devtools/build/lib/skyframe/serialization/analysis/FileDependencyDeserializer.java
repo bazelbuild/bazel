@@ -16,7 +16,7 @@ package com.google.devtools.build.lib.skyframe.serialization.analysis;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
-import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor.safeDirectExecutor;
 import static com.google.devtools.build.lib.skyframe.serialization.analysis.FileDependencyKeySupport.DIRECTORY_KEY_DELIMITER;
 import static com.google.devtools.build.lib.skyframe.serialization.analysis.FileDependencyKeySupport.FILE_KEY_DELIMITER;
 import static com.google.devtools.build.lib.skyframe.serialization.analysis.FileDependencyKeySupport.MAX_KEY_LENGTH;
@@ -27,15 +27,16 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.luben.zstd.RecyclingBufferPool;
-import com.github.luben.zstd.ZstdInputStream;
+import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import com.google.common.base.Function;
 import com.google.common.base.Functions;
 import com.google.common.util.concurrent.AsyncFunction;
 import com.google.common.util.concurrent.FutureCallback;
-import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.concurrent.QuiescingFuture;
 import com.google.devtools.build.lib.concurrent.SettableFutureKeyedValue;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
+import com.google.devtools.build.lib.concurrent.safeexecutor.SafeFutures;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.Fingerprinter;
 import com.google.devtools.build.lib.skyframe.serialization.KeyBytesProvider;
@@ -55,7 +56,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import javax.annotation.Nullable;
@@ -93,7 +93,7 @@ final class FileDependencyDeserializer {
   /** Singleton representing the root file. */
   static final FileDependencies ROOT_FILE = FileDependencies.builder("").build();
 
-  private final Executor executor;
+  private final SafeExecutor executor;
   private final Fingerprinter fingerprinter;
 
   /**
@@ -151,7 +151,7 @@ final class FileDependencyDeserializer {
               FutureNestedDependencies.class,
               FileDependencyDeserializer.this::populateFutureNestedDependencies);
 
-  FileDependencyDeserializer(Executor executor, Fingerprinter fingerprinter) {
+  FileDependencyDeserializer(SafeExecutor executor, Fingerprinter fingerprinter) {
     this.executor = executor;
     this.fingerprinter = fingerprinter;
   }
@@ -334,7 +334,8 @@ final class FileDependencyDeserializer {
 
     return switch (getFileDependencies(parentKey, store)) {
       case FileDependencies parent -> waitForParent.apply(parent);
-      case FutureFileDependencies future -> Futures.transformAsync(future, waitForParent, executor);
+      case FutureFileDependencies future ->
+          SafeFutures.transformAsync(future, waitForParent, executor);
     };
   }
 
@@ -433,7 +434,7 @@ final class FileDependencyDeserializer {
     return switch (getFileDependencies(newParentKey, store)) {
       case FileDependencies resolvedParent -> waitForSymlinkParent.apply(resolvedParent);
       case FutureFileDependencies future ->
-          Futures.transformAsync(future, waitForSymlinkParent, executor);
+          SafeFutures.transformAsync(future, waitForSymlinkParent, executor);
     };
   }
 
@@ -518,8 +519,12 @@ final class FileDependencyDeserializer {
       return true; // No previousParent so resolution is needed.
     }
     // `newParent` is already a resolved path if it is the same as or an ancestor of the already
-    // resolved `previousParent`.
-    return !previousParent.startsWith(newParent);
+    // resolved `previousParent`. Require a path segment boundary so sibling directories with a
+    // shared prefix still get resolved. For example, for `ab/c/link -> ../../a/target`,
+    // `previousParent` is "ab/c" and `newParent` is "a": "ab/c" starts with "a", but "a" is not
+    // an ancestor of "ab/c".
+    return !previousParent.equals(newParent)
+        && !previousParent.startsWith(newParent + SEPARATOR_CHAR);
   }
 
   // ---------- Begin ListingDependencies deserialization implementation ----------
@@ -567,7 +572,7 @@ final class FileDependencyDeserializer {
         case FileDependencies dependencies ->
             immediateFuture(ListingDependencies.from(dependencies));
         case FutureFileDependencies future ->
-            Futures.transform(future, ListingDependencies::from, directExecutor());
+            SafeFutures.transform(future, ListingDependencies::from, safeDirectExecutor());
       };
     }
   }
@@ -596,81 +601,80 @@ final class FileDependencyDeserializer {
       }
 
       try {
-        boolean usesZstdCompression = MagicBytes.hasMagicBytes(bytes);
-        InputStream inputStream;
-        if (usesZstdCompression) {
+        if (MagicBytes.hasMagicBytes(bytes)) {
           ByteArrayInputStream byteArrayInputStream =
               new ByteArrayInputStream(bytes, 2, bytes.length - 2);
-          inputStream = new ZstdInputStream(byteArrayInputStream, RecyclingBufferPool.INSTANCE);
-        } else {
-          inputStream = new ByteArrayInputStream(bytes);
+          try (InputStream zstdStream =
+              new ZstdInputStreamNoFinalizer(byteArrayInputStream, RecyclingBufferPool.INSTANCE)) {
+            return parseNestedNode(CodedInputStream.newInstance(zstdStream));
+          }
         }
-        try (inputStream) {
-          CodedInputStream codedIn = CodedInputStream.newInstance(inputStream);
-          int nestedCount = codedIn.readInt32();
-          int fileCount = codedIn.readInt32();
-          int listingCount = codedIn.readInt32();
-          int sourceCount = codedIn.readInt32();
-
-          var elements = new FileSystemDependencies[nestedCount + fileCount + listingCount];
-          var sources =
-              sourceCount > 0
-                  ? new FileDependencies[sourceCount]
-                  : NestedDependencies.EMPTY_SOURCES;
-          var countdown = new PendingElementCountdown(this.key, elements, sources);
-
-          for (int i = 0; i < nestedCount; i++) {
-            var key = PackedFingerprint.readFrom(codedIn);
-            switch (getNestedDependencies(key, store)) {
-              case NestedDependencies dependencies -> elements[i] = dependencies;
-              case FutureNestedDependencies future -> {
-                countdown.registerPendingElement();
-                Futures.addCallback(future, new WaitingForElement(i, countdown), executor);
-              }
-            }
-          }
-
-          int nestedAndFileCount = nestedCount + fileCount;
-          for (int i = nestedCount; i < nestedAndFileCount; i++) {
-            String key = codedIn.readString();
-            switch (getFileDependencies(key, store)) {
-              case FileDependencies dependencies -> elements[i] = dependencies;
-              case FutureFileDependencies future -> {
-                countdown.registerPendingElement();
-                Futures.addCallback(future, new WaitingForElement(i, countdown), executor);
-              }
-            }
-          }
-
-          int total = nestedAndFileCount + listingCount;
-          for (int i = nestedAndFileCount; i < total; i++) {
-            String key = codedIn.readString();
-            switch (getListingDependencies(key, store)) {
-              case ListingDependencies dependencies -> elements[i] = dependencies;
-              case FutureListingDependencies future -> {
-                countdown.registerPendingElement();
-                Futures.addCallback(future, new WaitingForElement(i, countdown), executor);
-              }
-            }
-          }
-
-          for (int i = 0; i < sourceCount; i++) {
-            String key = codedIn.readString();
-            switch (getFileDependencies(key, store)) {
-              case FileDependencies dependencies -> sources[i] = dependencies;
-              case FutureFileDependencies future -> {
-                countdown.registerPendingElement();
-                Futures.addCallback(future, new WaitingForSource(i, countdown), executor);
-              }
-            }
-          }
-          countdown.notifyInitializationDone();
-          return countdown;
-        }
+        return parseNestedNode(CodedInputStream.newInstance(bytes));
       } catch (IOException e) {
         return immediateFailedFuture(
             new SerializationException("Error deserializing nested node", e));
       }
+    }
+
+    private ListenableFuture<NestedDependencies> parseNestedNode(CodedInputStream codedIn)
+        throws IOException {
+      int nestedCount = codedIn.readInt32();
+      int fileCount = codedIn.readInt32();
+      int listingCount = codedIn.readInt32();
+      int sourceCount = codedIn.readInt32();
+
+      var elements = new FileSystemDependencies[nestedCount + fileCount + listingCount];
+      var sources =
+          sourceCount > 0 ? new FileDependencies[sourceCount] : NestedDependencies.EMPTY_SOURCES;
+      var countdown = new PendingElementCountdown(this.key, elements, sources);
+
+      for (int i = 0; i < nestedCount; i++) {
+        var key = PackedFingerprint.readFrom(codedIn);
+        switch (getNestedDependencies(key, store)) {
+          case NestedDependencies dependencies -> elements[i] = dependencies;
+          case FutureNestedDependencies future -> {
+            countdown.registerPendingElement();
+            executor.addCallback(future, new WaitingForElement(i, countdown));
+          }
+        }
+      }
+
+      int nestedAndFileCount = nestedCount + fileCount;
+      for (int i = nestedCount; i < nestedAndFileCount; i++) {
+        String key = codedIn.readString();
+        switch (getFileDependencies(key, store)) {
+          case FileDependencies dependencies -> elements[i] = dependencies;
+          case FutureFileDependencies future -> {
+            countdown.registerPendingElement();
+            executor.addCallback(future, new WaitingForElement(i, countdown));
+          }
+        }
+      }
+
+      int total = nestedAndFileCount + listingCount;
+      for (int i = nestedAndFileCount; i < total; i++) {
+        String key = codedIn.readString();
+        switch (getListingDependencies(key, store)) {
+          case ListingDependencies dependencies -> elements[i] = dependencies;
+          case FutureListingDependencies future -> {
+            countdown.registerPendingElement();
+            executor.addCallback(future, new WaitingForElement(i, countdown));
+          }
+        }
+      }
+
+      for (int i = 0; i < sourceCount; i++) {
+        String key = codedIn.readString();
+        switch (getFileDependencies(key, store)) {
+          case FileDependencies dependencies -> sources[i] = dependencies;
+          case FutureFileDependencies future -> {
+            countdown.registerPendingElement();
+            executor.addCallback(future, new WaitingForSource(i, countdown));
+          }
+        }
+      }
+      countdown.finishRegistration();
+      return countdown;
     }
   }
 
@@ -686,7 +690,7 @@ final class FileDependencyDeserializer {
 
     private PendingElementCountdown(
         PackedFingerprint key, FileSystemDependencies[] elements, FileDependencies[] sources) {
-      super(directExecutor());
+      super(safeDirectExecutor());
       this.key = key;
       this.elements = elements;
       this.sources = sources;
@@ -694,10 +698,6 @@ final class FileDependencyDeserializer {
 
     private void registerPendingElement() {
       increment();
-    }
-
-    private void notifyInitializationDone() {
-      decrement();
     }
 
     private void setPendingElement(int index, FileSystemDependencies value) {
@@ -782,7 +782,7 @@ final class FileDependencyDeserializer {
     }
 
     return ownedFuture.completeWith(
-        Futures.transformAsync(futureBytes, waitFactory.apply(key, store), executor));
+        SafeFutures.transformAsync(futureBytes, waitFactory.apply(key, store), executor));
   }
 
   private KeyBytesProvider getKeyBytes(String cacheKey) {

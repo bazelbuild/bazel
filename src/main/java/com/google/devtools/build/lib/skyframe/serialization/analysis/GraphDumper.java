@@ -14,7 +14,7 @@
 
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
-import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor.safeDirectExecutor;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs.DebugContext;
 import com.google.devtools.build.lib.skyframe.serialization.PackedFingerprint;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
+import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.LookupAbandonedException;
 import com.google.devtools.build.lib.skyframe.serialization.SkyframeDependencyException;
 import com.google.devtools.build.lib.skyframe.serialization.SkyframeLookupContinuation;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.FileDependencies.AvailableFileDependencies;
@@ -149,7 +150,7 @@ public final class GraphDumper {
 
     var fingerprintValueService =
         new FingerprintValueService(
-            directExecutor(),
+            safeDirectExecutor(),
             fingerprintValueStore,
             new FingerprintValueCache(FingerprintValueCache.SyncMode.NOT_LINKED),
             FingerprintValueService.NONPROD_FINGERPRINTER);
@@ -193,7 +194,7 @@ public final class GraphDumper {
             "Read-only Skyframe lookup failed to resolve dependencies synchronously.");
       }
       resultFuture.get();
-    } catch (SkyframeDependencyException e) {
+    } catch (SkyframeDependencyException | LookupAbandonedException e) {
       throw new SerializationException("Cannot find node in Skyframe: " + e.getMessage(), e);
     } catch (ExecutionException e) {
       throw new SerializationException(e);
@@ -201,11 +202,13 @@ public final class GraphDumper {
   }
 
   public static InvalidationGraph collectInvalidationGraph(
-      PackedFingerprint rootFingerprint, FingerprintValueStore store, Fingerprinter fingerprinter)
+      PackedFingerprint rootFingerprint,
+      FingerprintValueStore store,
+      Fingerprinter fingerprinter)
       throws InterruptedException {
 
     FileDependencyDeserializer deserializer =
-        new FileDependencyDeserializer(directExecutor(), fingerprinter);
+        new FileDependencyDeserializer(safeDirectExecutor(), fingerprinter);
 
     GraphDumper dumper = new GraphDumper(store, deserializer);
     dumper.collectRecursive(rootFingerprint);

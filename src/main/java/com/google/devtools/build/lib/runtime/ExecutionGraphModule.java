@@ -17,7 +17,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
-import com.github.luben.zstd.ZstdOutputStream;
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.ImmutableList;
@@ -65,13 +66,13 @@ import com.google.devtools.build.lib.runtime.BuildEventArtifactUploaderFactory.I
 import com.google.devtools.build.lib.server.FailureDetails.BuildReport;
 import com.google.devtools.build.lib.server.FailureDetails.BuildReport.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
-import com.google.devtools.build.lib.skyframe.SkyframeExecutorWrappingWalkableGraph;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.SomeExecutionStartedEvent;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
@@ -102,6 +103,7 @@ import javax.annotation.Nullable;
 public class ExecutionGraphModule extends BlazeModule {
 
   private static final String ACTION_DUMP_NAME = "execution_graph_dump.proto.zst";
+  private static final PathFragment WORKSPACE_PREFIX = PathFragment.create("%workspace%");
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
@@ -131,7 +133,8 @@ public class ExecutionGraphModule extends BlazeModule {
                 + " experimental_enable_execution_graph_log is disabled, there will be an error. If"
                 + " this is unset while BEP uploads are disabled and"
                 + " experimental_enable_execution_graph_log is enabled, the log will be written to"
-                + " a local default.")
+                + " a local default. The path can be absolute, relative to the current working"
+                + " directory, or prefixed with %workspace% to be relative to the workspace root.")
     public abstract String getExecutionGraphLogPath();
 
     @Option(
@@ -268,7 +271,7 @@ public class ExecutionGraphModule extends BlazeModule {
 
   private void handleExecutionBegin() {
     if (graph == null) {
-      graph = SkyframeExecutorWrappingWalkableGraph.of(env.getSkyframeExecutor());
+      graph = env.getSkyframeExecutor().getWalkableGraph();
     }
     try {
       // Defer creation of writer until the start of the execution phase. This is done for two
@@ -603,6 +606,10 @@ public class ExecutionGraphModule extends BlazeModule {
           //   - Dynamic execution with `--experimental_local_lockfree_output`--with that setting,
           //     it is possible for both local and remote spawns to finish and send a corresponding
           //     event.
+          //   - Dynamic execution when the build is aborted: the interrupted action thread posts
+          //     ActionCompletionEvent while a branch thread, which is not awaited on interrupt,
+          //     finishes and posts SpawnExecutedEvent for the same action. See
+          //     b/227635546#comment39.
           if (previousAttempt.finishMs <= startMillis) {
             nodeBuilder.setRetryOf(previousAttempt.index);
           } else if (localLockFreeOutputEnabled) {
@@ -610,15 +617,6 @@ public class ExecutionGraphModule extends BlazeModule {
             // `--experimental_local_lockfree_output`, skip adding the dependencies for the second
             // spawn, but report both spawns.
             return;
-          } else {
-            // TODO(b/227635546): Remove the bug report once we capture all cases when it can
-            //  fire.
-            bugReporter.sendNonFatalBugReport(
-                new IllegalStateException(
-                    String.format(
-                        "See b/227635546. Multiple spawns produced '%s' with overlapping execution"
-                            + " time. Previous index: %s. Current index: %s",
-                        primaryOutput.getExecPathString(), previousAttempt.index, index)));
           }
         }
 
@@ -890,14 +888,14 @@ public class ExecutionGraphModule extends BlazeModule {
 
     /** Test hook to allow injecting failures in tests. */
     @VisibleForTesting
-    ZstdOutputStream createCompressingOutputStream() throws IOException {
+    ZstdOutputStreamNoFinalizer createCompressingOutputStream() throws IOException {
       // zstd compression at the default level produces 20% smaller outputs than gzip, while being
       // faster to compress and decompress. Higher levels get slower quickly, without much benefit
       // in size. For example, level 4 produces 1% smaller outputs, but takes twice as long to
       // compress in standalone benchmarks. Lower levels quickly increase size, without much benefit
       // in speed. For example, level -3 produces 60% bigger outputs, but only runs 10% faster in
       // standalone benchmarks.
-      return new ZstdOutputStream(outStream);
+      return new ZstdOutputStreamNoFinalizer(outStream, RecyclingBufferPool.INSTANCE);
     }
 
     /**
@@ -966,10 +964,12 @@ public class ExecutionGraphModule extends BlazeModule {
     }
 
     String path = executionGraphOptions.getExecutionGraphLogPath();
+    Path actionGraphFile;
     if (path.isBlank()) {
-      path = ACTION_DUMP_NAME;
+      actionGraphFile = env.getOutputBase().getRelative(ACTION_DUMP_NAME);
+    } else {
+      actionGraphFile = getAbsolutePath(PathFragment.create(path), env);
     }
-    Path actionGraphFile = env.getOutputBase().getRelative(path);
     try {
       return new FilesystemActionDumpWriter(
           env.getRuntime().getBugReporter(),
@@ -983,6 +983,22 @@ public class ExecutionGraphModule extends BlazeModule {
     } catch (IOException e) {
       throw new ActionDumpFileCreationException(actionGraphFile, e);
     }
+  }
+
+  /**
+   * If the given path is an absolute path, leave it as it is. If the given path is a relative path,
+   * it is relative to the current working directory. If the given path starts with '%workspace%',
+   * it is relative to the workspace root, which is the output of `bazel info workspace`.
+   */
+  private static Path getAbsolutePath(PathFragment path, CommandEnvironment env) {
+    if (env.getWorkspace() != null && path.startsWith(WORKSPACE_PREFIX)) {
+      return env.getWorkspace().getRelative(path.relativeTo(WORKSPACE_PREFIX));
+    }
+    if (!path.isAbsolute()) {
+      return env.getWorkingDirectory().getRelative(path);
+    }
+
+    return env.getRuntime().getFileSystem().getPath(path);
   }
 
   private static final class FilesystemActionDumpWriter extends ActionDumpWriter {

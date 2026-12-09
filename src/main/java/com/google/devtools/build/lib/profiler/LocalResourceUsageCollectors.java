@@ -50,19 +50,15 @@ public class LocalResourceUsageCollectors {
 
   private final ResourceEstimator resourceEstimator;
 
-  private final SystemNetworkStatsService systemNetworkStatsService;
-
   public LocalResourceUsageCollectors(
       BugReporter bugReporter,
       InMemoryGraph graph,
       WorkerProcessMetricsCollector workerProcessMetricsCollector,
-      ResourceEstimator resourceEstimator,
-      SystemNetworkStatsService systemNetworkStatsService) {
+      ResourceEstimator resourceEstimator) {
     this.bugReporter = bugReporter;
     this.graph = graph;
     this.workerProcessMetricsCollector = workerProcessMetricsCollector;
     this.resourceEstimator = resourceEstimator;
-    this.systemNetworkStatsService = systemNetworkStatsService;
   }
 
   public void addCollectors(
@@ -100,9 +96,7 @@ public class LocalResourceUsageCollectors {
       Profiler.instance().registerCounterSeriesCollector(new SystemLoadAverageCollector(osBean));
     }
     if (collectSystemNetworkUsage) {
-      Profiler.instance()
-          .registerCounterSeriesCollector(
-              new SystemNetworkUsageCollector(systemNetworkStatsService));
+      Profiler.instance().registerCounterSeriesCollector(new SystemNetworkUsageCollector());
     }
     if (collectResourceManagerEstimation) {
       Profiler.instance()
@@ -121,7 +115,7 @@ public class LocalResourceUsageCollectors {
 
   static class LocalCpuUsageCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask LOCAL_CPU_USAGE =
-        new CounterSeriesTaskImpl("CPU usage (Bazel)", "cpu", CounterSeriesTask.Color.GOOD);
+        new CounterSeriesTask("CPU usage (Bazel)", "cpu", CounterSeriesTask.Color.GOOD);
 
     private final OperatingSystemMXBean osBean;
     private long previousCpuTimeNanos;
@@ -142,7 +136,7 @@ public class LocalResourceUsageCollectors {
 
   static class LocalMemoryUsageCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask LOCAL_MEMORY_USAGE =
-        new CounterSeriesTaskImpl("Memory usage (Bazel)", "memory", CounterSeriesTask.Color.OLIVE);
+        new CounterSeriesTask("Memory usage (Bazel)", "memory", CounterSeriesTask.Color.OLIVE);
     private final MemoryMXBean memoryBean;
     private final BugReporter bugReporter;
 
@@ -172,8 +166,7 @@ public class LocalResourceUsageCollectors {
 
   static class SystemCpuUsageCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask SYSTEM_CPU_USAGE =
-        new CounterSeriesTaskImpl(
-            "CPU usage (total)", "system cpu", CounterSeriesTask.Color.RAIL_LOAD);
+        new CounterSeriesTask("CPU usage (total)", "system cpu", CounterSeriesTask.Color.RAIL_LOAD);
     private final OperatingSystemMXBean osBean;
     private final int numProcessors;
 
@@ -206,8 +199,7 @@ public class LocalResourceUsageCollectors {
 
   static class SystemMemoryUsageCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask SYSTEM_MEMORY_USAGE =
-        new CounterSeriesTaskImpl(
-            "Memory usage (total)", "system memory", CounterSeriesTask.Color.BAD);
+        new CounterSeriesTask("Memory usage (total)", "system memory", CounterSeriesTask.Color.BAD);
     private final OperatingSystemMXBean osBean;
 
     private SystemMemoryUsageCollector(OperatingSystemMXBean osBean) {
@@ -241,7 +233,7 @@ public class LocalResourceUsageCollectors {
 
   static class TotalWorkerMemoryUsageCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask WORKERS_MEMORY_USAGE =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Total worker memory usage", "workers memory", CounterSeriesTask.Color.RAIL_ANIMATION);
     private final WorkerProcessMetricsCollector workerProcessMetricsCollector;
 
@@ -279,7 +271,7 @@ public class LocalResourceUsageCollectors {
       return workerMemoryUsageSeries.computeIfAbsent(
           mnemonic,
           key ->
-              new CounterSeriesTaskImpl(
+              new CounterSeriesTask(
                   SERIES_LANE_NAME, mnemonic, CounterSeriesTask.Color.RAIL_ANIMATION));
     }
 
@@ -301,8 +293,7 @@ public class LocalResourceUsageCollectors {
 
   static class SystemLoadAverageCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask SYSTEM_LOAD_AVERAGE =
-        new CounterSeriesTaskImpl(
-            "System load average", "load", CounterSeriesTask.Color.GENERIC_WORK);
+        new CounterSeriesTask("System load average", "load", CounterSeriesTask.Color.GENERIC_WORK);
     private final OperatingSystemMXBean osBean;
 
     private SystemLoadAverageCollector(OperatingSystemMXBean osBean) {
@@ -320,26 +311,20 @@ public class LocalResourceUsageCollectors {
 
   static class SystemNetworkUsageCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask SYSTEM_NETWORK_UP_USAGE =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Network Up usage (total)",
             "system network up (Mbps)",
             CounterSeriesTask.Color.RAIL_RESPONSE);
     private static final CounterSeriesTask SYSTEM_NETWORK_DOWN_USAGE =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Network Down usage (total)",
             "system network down (Mbps)",
             CounterSeriesTask.Color.RAIL_RESPONSE);
-    private final SystemNetworkStatsService systemNetworkStatsService;
-
-    private SystemNetworkUsageCollector(SystemNetworkStatsService systemNetworkStatsService) {
-      this.systemNetworkStatsService = systemNetworkStatsService;
-    }
 
     @Override
     public void collect(double deltaNanos, BiConsumer<CounterSeriesTask, Double> consumer) {
       var systemNetworkUsages =
-          NetworkMetricsCollector.instance()
-              .collectSystemNetworkUsages(deltaNanos, systemNetworkStatsService);
+          NetworkMetricsCollector.instance().collectSystemNetworkUsages(deltaNanos);
       if (systemNetworkUsages != null) {
         consumer.accept(SYSTEM_NETWORK_UP_USAGE, systemNetworkUsages.megabitsSentPerSec());
         consumer.accept(SYSTEM_NETWORK_DOWN_USAGE, systemNetworkUsages.megabitsRecvPerSec());
@@ -349,10 +334,10 @@ public class LocalResourceUsageCollectors {
 
   static class ResourceManagerEstimationCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask MEMORY_USAGE_ESTIMATION =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Memory usage estimation", "estimated memory", CounterSeriesTask.Color.RAIL_IDLE);
     private static final CounterSeriesTask CPU_USAGE_ESTIMATION =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "CPU usage estimation",
             "estimated cpu",
             CounterSeriesTask.Color.CQ_BUILD_ATTEMPT_PASSED);
@@ -374,27 +359,27 @@ public class LocalResourceUsageCollectors {
 
   static class PressureStallIndicatorCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask PRESSURE_STALL_FULL_IO =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "I/O pressure stall level",
             "i/o pressure (full)",
             CounterSeriesTask.Color.RAIL_ANIMATION);
     private static final CounterSeriesTask PRESSURE_STALL_SOME_IO =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "I/O pressure stall level",
             "i/o pressure (some)",
             CounterSeriesTask.Color.CQ_BUILD_ATTEMPT_FAILED);
     private static final CounterSeriesTask PRESSURE_STALL_FULL_MEMORY =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Memory pressure stall level",
             "memory pressure (full)",
             CounterSeriesTask.Color.THREAD_STATE_UNKNOWN);
     private static final CounterSeriesTask PRESSURE_STALL_SOME_MEMORY =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Memory pressure stall level",
             "memory pressure (some)",
             CounterSeriesTask.Color.RAIL_IDLE);
     private static final CounterSeriesTask PRESSURE_STALL_SOME_CPU =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "CPU pressure stall level",
             "cpu pressure (some)",
             CounterSeriesTask.Color.THREAD_STATE_RUNNING);
@@ -425,51 +410,49 @@ public class LocalResourceUsageCollectors {
             ImmutableMap.of(
                 SkyFunctions.PACKAGE,
                 new SkyFunctionProfilerTasks(
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (PACKAGE)", "package (total)", /* color= */ null),
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (PACKAGE)", "package (done)", /* color= */ null)),
                 SkyFunctions.BZL_LOAD,
                 new SkyFunctionProfilerTasks(
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (BZL_LOAD)", "bzl_load (total)", /* color= */ null),
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (BZL_LOAD)", "bzl_load (done)", /* color= */ null)),
                 SkyFunctions.GLOB,
                 new SkyFunctionProfilerTasks(
-                    new CounterSeriesTaskImpl(
-                        "SkyFunction (GLOB)", "glob (total)", /* color= */ null),
-                    new CounterSeriesTaskImpl(
-                        "SkyFunction (GLOB)", "glob (done)", /* color= */ null)),
+                    new CounterSeriesTask("SkyFunction (GLOB)", "glob (total)", /* color= */ null),
+                    new CounterSeriesTask("SkyFunction (GLOB)", "glob (done)", /* color= */ null)),
                 SkyFunctions.GLOBS,
                 new SkyFunctionProfilerTasks(
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (GLOBS)", "globs (total)", /* color= */ null),
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (GLOBS)", "globs (done)", /* color= */ null)),
                 SkyFunctions.CONFIGURED_TARGET,
                 new SkyFunctionProfilerTasks(
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (CONFIGURED_TARGET)",
                         "configured target (total)",
                         /* color= */ null),
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (CONFIGURED_TARGET)",
                         "configured target (done)",
                         /* color= */ null)),
                 SkyFunctions.ASPECT,
                 new SkyFunctionProfilerTasks(
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (ASPECT)", "aspect (total)", /* color= */ null),
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (ASPECT)", "aspect (done)", /* color= */ null)),
                 SkyFunctions.ACTION_EXECUTION,
                 new SkyFunctionProfilerTasks(
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (ACTION_EXECUTION)",
                         "action execution (total)",
                         /* color= */ null),
-                    new CounterSeriesTaskImpl(
+                    new CounterSeriesTask(
                         "SkyFunction (ACTION_EXECUTION)",
                         "action execution (done)",
                         /* color= */ null)));

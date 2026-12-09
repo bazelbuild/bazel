@@ -21,6 +21,7 @@
 
 #include <windows.h>
 
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -81,8 +82,6 @@ class AutoAttributeList {
 
   void InitStartupInfoExW(STARTUPINFOEXW* startup_info) const;
 
-  bool HasConsoleHandle() const { return handles_.HasConsoleHandle(); }
-
  private:
   class StdHandles {
    public:
@@ -93,15 +92,6 @@ class AutoAttributeList {
     HANDLE StdIn() const { return stdin_h_; }
     HANDLE StdOut() const { return stdout_h_; }
     HANDLE StdErr() const { return stderr_h_; }
-
-    bool HasConsoleHandle() const {
-      for (size_t i = 0; i < valid_handles_; ++i) {
-        if (GetFileType(valid_handle_array_[i]) == FILE_TYPE_CHAR) {
-          return true;
-        }
-      }
-      return false;
-    }
 
    private:
     size_t valid_handles_;
@@ -133,6 +123,10 @@ wstring MakeErrorMessage(const wchar_t* file, int line,
                          DWORD error_code);
 wstring GetLastErrorString(DWORD error_code);
 
+// Returns true if `path` refers to a Windows batch file (.bat, .cmd, .btm),
+// ignoring trailing spaces and dots stripped by Win32 path normalization.
+bool IsBatchFile(const wstring& path);
+
 // Same as `AsExecutablePathForCreateProcess` except it won't quote the result.
 wstring AsShortPath(wstring path, wstring* result);
 
@@ -162,10 +156,13 @@ wstring AsShortPath(wstring path, wstring* result);
 // Otherwise this method attempts to compute an 8dot3 style short name for
 // `path`, and if that succeeds and the result is at most MAX_PATH - 1 long (not
 // including null terminator), then that will be the result (plus quotes).
-// Otherwise, if `path` is an absolute, normalized path to a plain executable
-// (not a batch file), `extended_path` is set to its extended-length form (the
-// "\\?\" prefix plus `path`) for use as CreateProcessW's lpApplicationName, and
-// `quoted_path` to the quoted `path`.
+// Otherwise, if `path` is an absolute, normalized path, `extended_path` is set
+// for use as CreateProcessW's lpApplicationName:
+//   - For plain executables: the extended-length form ("\\?\" prefix plus
+//     `path`), which lifts the MAX_PATH limit from lpApplicationName.
+//   - For batch files (.bat, .cmd): the native path without the "\\?\" prefix,
+//     because cmd.exe cannot handle extended-length paths.
+// In both cases, `quoted_path` is set to the quoted `path`.
 // Otherwise this function fails and returns an error message.
 wstring AsExecutablePathForCreateProcess(wstring path, wstring* quoted_path,
                                          wstring* extended_path);

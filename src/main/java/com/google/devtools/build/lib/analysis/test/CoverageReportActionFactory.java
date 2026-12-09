@@ -62,7 +62,9 @@ public interface CoverageReportActionFactory {
       try {
         Actions.assignOwnersAndThrowIfConflict(
             actionKeyContext, actions, CoverageReportValue.COVERAGE_REPORT_KEY);
-      } catch (ActionConflictException | Actions.ArtifactGeneratedByOtherRuleException e) {
+      } catch (ActionConflictException
+          | Actions.ArtifactGeneratedByOtherRuleException
+          | Actions.SourceArtifactUsedAsOutputException e) {
         throw new IllegalStateException(e);
       }
     }
@@ -98,7 +100,6 @@ public interface CoverageReportActionFactory {
       Collection<ConfiguredTarget> targetsToTest,
       ArtifactFactory artifactFactory,
       ActionKeyContext actionKeyContext,
-      ActionLookupKey actionLookupKey,
-      String workspaceName)
+      ActionLookupKey actionLookupKey)
       throws InterruptedException;
 }

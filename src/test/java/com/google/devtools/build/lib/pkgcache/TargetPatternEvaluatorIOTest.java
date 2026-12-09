@@ -72,14 +72,8 @@ public class TargetPatternEvaluatorIOTest extends AbstractTargetPatternEvaluator
 
       @Nullable
       @Override
-      public FileStatus statIfFound(PathFragment path, boolean followSymlinks) {
-        return statNullable(path, followSymlinks);
-      }
-
-      @Nullable
-      @Override
-      public FileStatus statNullable(PathFragment path, boolean followSymlinks) {
-        FileStatus defaultResult = super.statNullable(path, followSymlinks);
+      public FileStatus statIfFound(PathFragment path, boolean followSymlinks) throws IOException {
+        FileStatus defaultResult = super.statIfFound(path, followSymlinks);
         try {
           return transformer.stat(defaultResult, path, followSymlinks);
         } catch (IOException e) {
@@ -209,18 +203,18 @@ public class TargetPatternEvaluatorIOTest extends AbstractTargetPatternEvaluator
             }
 
             @Override
-            public synchronized long getLastModifiedTime() {
+            public synchronized long getLastModifiedTimeNanos() {
               try {
-                return stat.getLastModifiedTime();
+                return stat.getLastModifiedTimeNanos();
               } catch (IOException e) {
                 throw new IllegalStateException(e);
               }
             }
 
             @Override
-            public synchronized long getLastChangeTime() {
+            public synchronized long getLastChangeTimeNanos() {
               try {
-                return stat.getLastChangeTime();
+                return stat.getLastChangeTimeNanos();
               } catch (IOException e) {
                 throw new IllegalStateException(e);
               }

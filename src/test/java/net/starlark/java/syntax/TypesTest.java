@@ -16,10 +16,12 @@ package net.starlark.java.syntax;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import java.util.BitSet;
 import java.util.function.Function;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -29,50 +31,17 @@ import org.junit.runners.JUnit4;
 // TODO: #27370 - Move this to match whichever package Types.java is going to live in.
 @RunWith(JUnit4.class)
 public class TypesTest {
-  private static final TypeContext DUMMY_CONTEXT =
-      new TypeContext() {
-        @Override
-        public StarlarkType getStrFieldType(String name) {
-          return null;
-        }
-
-        @Override
-        public StarlarkType getListFieldType(String name) {
-          return null;
-        }
-
-        @Override
-        public StarlarkType getDictFieldType(String name) {
-          return null;
-        }
-
-        @Override
-        public StarlarkType getSetFieldType(String name) {
-          return null;
-        }
-
-        @Override
-        public StarlarkType getPredeclaredSymbolType(String name) {
-          return null;
-        }
-
-        @Override
-        public StarlarkType getUniversalSymbolType(String name) {
-          return null;
-        }
-      };
-
   /** Asserts {@code t1} is assignable to {@code t2}. */
   private static void assertLt(StarlarkType t1, StarlarkType t2) {
     assertWithMessage("%s is expected to be assignable to %s", t1, t2)
-        .that(StarlarkType.assignableFrom(t2, t1, DUMMY_CONTEXT))
+        .that(StarlarkType.assignableFrom(t2, t1, TestUtils.TYPE_CONTEXT))
         .isTrue();
   }
 
   /** Asserts {@code t1} is *not* assignable to {@code t2}. */
   private static void assertNotLt(StarlarkType t1, StarlarkType t2) {
     assertWithMessage("%s is expected to be *not* assignable to %s", t1, t2)
-        .that(StarlarkType.assignableFrom(t2, t1, DUMMY_CONTEXT))
+        .that(StarlarkType.assignableFrom(t2, t1, TestUtils.TYPE_CONTEXT))
         .isFalse();
   }
 
@@ -173,6 +142,11 @@ public class TypesTest {
     public StarlarkType getElementType() {
       return Types.ANY;
     }
+
+    @Override
+    public String typeRepr() {
+      return "CustomSequence";
+    }
   }
 
   // Application-defined Mapping subtype.
@@ -186,24 +160,31 @@ public class TypesTest {
     public StarlarkType getValueType() {
       return Types.ANY;
     }
+
+    @Override
+    public String typeRepr() {
+      return "CustomMapping";
+    }
   }
 
   @Test
-  public void assignability_collection_subtypes() {
+  public void assignability_iterable_subtypes() {
     StarlarkType intOrStr = Types.union(Types.INT, Types.STR);
 
     assertStrictLtChain(
         Types.listRvalue(Types.NEVER), // empty list literal
         Types.list(Types.INT),
         Types.sequence(Types.INT),
-        Types.collection(Types.INT));
+        Types.collection(Types.INT),
+        Types.iterable(Types.INT));
 
     // List rvalues are assignable to any compatible list (and supertypes)
     assertStrictLtChain(
         Types.listRvalue(Types.INT),
         Types.list(intOrStr),
         Types.sequence(intOrStr),
-        Types.collection(intOrStr));
+        Types.collection(intOrStr),
+        Types.iterable(intOrStr));
     // ... but not to incompatible collection types (e.g. mappings, dicts, sets, or
     // application-defined collection types).
     assertIncomparable(Types.listRvalue(Types.ANY), Types.mapping(Types.ANY, Types.ANY));
@@ -262,7 +243,11 @@ public class TypesTest {
     // Immutable and rvalue collections: covariant in element type
     ImmutableList<Function<StarlarkType, StarlarkType>> immutableCollectionConstructors =
         ImmutableList.of(
-            Types::collection, Types::sequence, Types::homogeneousTuple, Types::listRvalue);
+            Types::iterable,
+            Types::collection,
+            Types::sequence,
+            Types::homogeneousTuple,
+            Types::listRvalue);
     for (var ctor : immutableCollectionConstructors) {
       assertLtAndGt(ctor.apply(Types.INT), ctor.apply(Types.ANY));
       assertIncomparable(ctor.apply(Types.INT), ctor.apply(Types.FLOAT));
@@ -400,6 +385,9 @@ public class TypesTest {
     // ANY_CALLABLE is assignable to and from any other callable type.
     assertLtAndGt(
         Types.ANY_CALLABLE,
+        Types.simpleCallable(ImmutableList.of(Types.INT, Types.STR), false, Types.BOOL));
+    assertLtAndGt(
+        Types.ANY_CALLABLE,
         Types.generalCallable(
             ImmutableList.of("x", "y"),
             ImmutableList.of(Types.INT, Types.STR),
@@ -409,6 +397,271 @@ public class TypesTest {
             Types.INT,
             Types.STR,
             Types.BOOL));
+
+    // Covariant in the return type
+    assertStrictLtChain(
+        Types.simpleCallable(ImmutableList.of(), false, Types.INT),
+        Types.generalCallable(
+            ImmutableList.of(),
+            ImmutableList.of(),
+            0,
+            0,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.NUMERIC),
+        Types.simpleCallable(ImmutableList.of(), false, Types.OBJECT));
+
+    // Contravariant in positional parameter types
+    assertStrictLtChain(
+        Types.simpleCallable(ImmutableList.of(Types.OBJECT, Types.OBJECT), false, Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("x", "y"),
+            ImmutableList.of(Types.NUMERIC, Types.NUMERIC),
+            2,
+            2,
+            ImmutableSet.of("x", "y"),
+            null,
+            null,
+            Types.ANY),
+        Types.simpleCallable(ImmutableList.of(Types.FLOAT, Types.INT), false, Types.ANY));
+    assertStrictLt(
+        Types.generalCallable(
+            ImmutableList.of("x", "y"),
+            ImmutableList.of(Types.NUMERIC, Types.NUMERIC),
+            2,
+            2,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("x", "y"),
+            ImmutableList.of(Types.INT, Types.FLOAT),
+            2,
+            2,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY));
+
+    // Contravariant in keyword parameter types
+    assertStrictLt(
+        Types.generalCallable(
+            ImmutableList.of("kw"),
+            ImmutableList.of(Types.NUMERIC),
+            0,
+            0,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("kw"),
+            ImmutableList.of(Types.INT),
+            0,
+            0,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY));
+
+    // Contravariant in varargs and kwargs; and a callable which has varargs/kwargs is assignable to
+    // one that doesn't, but not vice versa.
+    assertStrictLtChain(
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.STR),
+            0,
+            0,
+            ImmutableSet.of(),
+            Types.NUMERIC,
+            null,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.STR),
+            0,
+            0,
+            ImmutableSet.of(),
+            Types.FLOAT,
+            null,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.STR),
+            0,
+            0,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY));
+    assertStrictLtChain(
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.STR),
+            0,
+            0,
+            ImmutableSet.of(),
+            null,
+            Types.NUMERIC,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.STR),
+            0,
+            0,
+            ImmutableSet.of(),
+            null,
+            Types.FLOAT,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.STR),
+            0,
+            0,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY));
+
+    // Residue positional parameters fall through to varargs (which must be contravariant).
+    assertStrictLt(
+        Types.simpleCallable(ImmutableList.of(), true, Types.ANY),
+        Types.simpleCallable(ImmutableList.of(Types.STR), false, Types.ANY));
+    assertStrictLt(
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.STR),
+            1,
+            1,
+            ImmutableSet.of(),
+            Types.NUMERIC,
+            null,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("x", "y"),
+            ImmutableList.of(Types.STR, Types.INT),
+            2,
+            2,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY));
+
+    // Residue keyword parameters fall through to kwargs (which must be contravariant).
+    assertStrictLt(
+        Types.generalCallable(
+            ImmutableList.of("kw"),
+            ImmutableList.of(Types.STR),
+            1,
+            1,
+            ImmutableSet.of(),
+            null,
+            Types.NUMERIC,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("kw", "kww"),
+            ImmutableList.of(Types.STR, Types.INT),
+            1,
+            1,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY));
+
+    // Incompatible mandatory positionals.
+    assertIncomparable(
+        Types.simpleCallable(ImmutableList.of(Types.INT), false, Types.ANY),
+        Types.simpleCallable(ImmutableList.of(Types.INT, Types.INT), false, Types.ANY));
+    // A callable with an optional positional is assignable to one with a mandatory positional in
+    // the same place, but not vice versa.
+    assertStrictLt(
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.INT),
+            1,
+            1,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY),
+        Types.simpleCallable(ImmutableList.of(Types.INT), false, Types.ANY));
+    // A callable with an optional keyword is assignable to one with a mandatory keyword of the same
+    // name, but not vice versa.
+    assertStrictLt(
+        Types.generalCallable(
+            ImmutableList.of("kw"),
+            ImmutableList.of(Types.INT),
+            0,
+            0,
+            ImmutableSet.of(),
+            null,
+            Types.INT,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("kw"),
+            ImmutableList.of(Types.INT),
+            0,
+            0,
+            ImmutableSet.of("kw"),
+            null,
+            null,
+            Types.ANY));
+
+    // Names of positional-only parameters don't matter
+    assertLtAndGt(
+        Types.simpleCallable(ImmutableList.of(Types.INT), false, Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.INT),
+            1,
+            1,
+            ImmutableSet.of("x"),
+            null,
+            null,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("y"),
+            ImmutableList.of(Types.INT),
+            1,
+            1,
+            ImmutableSet.of("y"),
+            null,
+            null,
+            Types.ANY));
+
+    // But names of ordinary positional parameters do matter, since they may be used by keyword.
+    assertStrictLt(
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.INT),
+            0,
+            1,
+            ImmutableSet.of("x"),
+            null,
+            null,
+            Types.ANY),
+        Types.simpleCallable(ImmutableList.of(Types.INT), false, Types.ANY));
+    assertIncomparable(
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.INT),
+            0,
+            1,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY),
+        Types.generalCallable(
+            ImmutableList.of("y"),
+            ImmutableList.of(Types.INT),
+            0,
+            1,
+            ImmutableSet.of(),
+            null,
+            null,
+            Types.ANY));
   }
 
   @Test
@@ -445,7 +698,7 @@ public class TypesTest {
                     /* parameterNames= */ ImmutableList.of("x"),
                     /* parameterTypes= */ ImmutableList.of(Types.INT),
                     /* numPositionalOnlyParameters= */ 1,
-                    /* numPositionalParameters= */ 0,
+                    /* numPositionalParameters= */ 1,
                     /* mandatoryParams= */ ImmutableSet.of(),
                     /* varargsType= */ null,
                     /* kwargsType= */ null,
@@ -480,5 +733,180 @@ public class TypesTest {
                 .toSignatureString())
         .isEqualTo(
             "(bool, /, a: int, b: [float], *args: int, c: None, d: [Any], **kwargs: int) -> bool");
+  }
+
+  @Test
+  public void factories_internTypes() {
+    assertThat(Types.union(Types.INT, Types.FLOAT)).isSameInstanceAs(Types.NUMERIC);
+    assertThat(Types.union(Types.INT, Types.STR))
+        .isSameInstanceAs(Types.union(Types.STR, Types.INT));
+    assertThat(Types.list(Types.INT)).isSameInstanceAs(Types.list(Types.INT));
+    assertThat(Types.listRvalue(Types.INT)).isSameInstanceAs(Types.listRvalue(Types.INT));
+    assertThat(Types.dict(Types.STR, Types.INT)).isSameInstanceAs(Types.dict(Types.STR, Types.INT));
+    assertThat(Types.dictRvalue(Types.STR, Types.INT))
+        .isSameInstanceAs(Types.dictRvalue(Types.STR, Types.INT));
+    assertThat(Types.set(Types.STR)).isSameInstanceAs(Types.set(Types.STR));
+    assertThat(Types.tuple(ImmutableList.of())).isSameInstanceAs(Types.EMPTY_TUPLE);
+    assertThat(Types.tuple(Types.INT, Types.STR))
+        .isSameInstanceAs(Types.tuple(Types.INT, Types.STR));
+    assertThat(Types.homogeneousTuple(Types.ANY)).isSameInstanceAs(Types.HOMOGENEOUS_TUPLE_OF_ANY);
+    assertThat(Types.homogeneousTuple(Types.INT))
+        .isSameInstanceAs(Types.homogeneousTuple(Types.INT));
+    assertThat(Types.collection(Types.ANY)).isSameInstanceAs(Types.COLLECTION_OF_ANY);
+    assertThat(Types.collection(Types.INT)).isSameInstanceAs(Types.collection(Types.INT));
+    assertThat(Types.sequence(Types.INT)).isSameInstanceAs(Types.sequence(Types.INT));
+    assertThat(Types.mapping(Types.STR, Types.INT))
+        .isSameInstanceAs(Types.mapping(Types.STR, Types.INT));
+    assertThat(Types.partialStruct(ImmutableMap.of())).isSameInstanceAs(Types.ANY_STRUCT);
+    assertThat(Types.partialStruct(ImmutableMap.of("b", Types.INT, "a", Types.STR)))
+        .isSameInstanceAs(Types.partialStruct(ImmutableMap.of("a", Types.STR, "b", Types.INT)));
+    assertThat(Types.struct(ImmutableMap.of())).isSameInstanceAs(Types.EMPTY_STRUCT);
+    assertThat(Types.struct(ImmutableMap.of("b", Types.INT, "a", Types.STR)))
+        .isSameInstanceAs(Types.struct(ImmutableMap.of("a", Types.STR, "b", Types.INT)));
+    assertThat(
+            Types.generalCallable(
+                ImmutableList.of(),
+                ImmutableList.of(),
+                0,
+                0,
+                ImmutableSet.of(),
+                null,
+                null,
+                Types.ANY))
+        .isSameInstanceAs(Types.NO_PARAMS_CALLABLE);
+    assertThat(Types.simpleCallable(ImmutableList.of(Types.INT), false, Types.STR))
+        .isSameInstanceAs(Types.simpleCallable(ImmutableList.of(Types.INT), false, Types.STR));
+  }
+
+  @Test
+  public void union_typeRepr_canonicalOrder() {
+    assertThat(Types.union(Types.STR, Types.INT).typeRepr()).isEqualTo("int | str");
+    assertThat(Types.union(Types.list(Types.STR), Types.list(Types.INT)).typeRepr())
+        .isEqualTo("list[int] | list[str]");
+    assertThat(Types.union(Types.NONE, Types.STR, Types.set(Types.INT)).typeRepr())
+        .isEqualTo("set[int] | str | None");
+  }
+
+  @Test
+  public void struct_typeRepr_canonicalOrder() {
+    assertThat(Types.struct(ImmutableMap.of("b", Types.INT, "a", Types.STR)).typeRepr())
+        .isEqualTo("struct[{\"a\": str, \"b\": int}]");
+    assertThat(Types.partialStruct(ImmutableMap.of("b", Types.INT, "a", Types.STR)).typeRepr())
+        .isEqualTo("struct[{\"a\": str, \"b\": int}, ...]");
+  }
+
+  @Test
+  public void generalCallable_nullParameterTypesIfAllAnyAndSharesMandatoryParams() {
+    Types.GeneralCallableType c1 =
+        Types.generalCallable(
+            ImmutableList.of("a", "b"),
+            ImmutableList.of(Types.ANY, Types.ANY),
+            0,
+            2,
+            ImmutableSet.of("a"),
+            null,
+            null,
+            Types.ANY);
+    Types.GeneralCallableType c2 =
+        Types.generalCallable(
+            ImmutableList.of("x", "y"),
+            ImmutableList.of(Types.ANY, Types.ANY),
+            0,
+            2,
+            ImmutableSet.of("x"),
+            null,
+            null,
+            Types.ANY);
+    assertThat(c1.getParameterTypesIfNonAny()).isNull();
+    assertThat(c2.getParameterTypesIfNonAny()).isNull();
+    assertThat(c1.getParameterType(0)).isEqualTo(Types.ANY);
+    assertThat(c1.getParameterType(1)).isEqualTo(Types.ANY);
+    assertThat(c1.getMandatoryParamIndices()).isSameInstanceAs(c2.getMandatoryParamIndices());
+  }
+
+  @Test
+  public void generalCallable_manyMandatoryParameters() {
+    ImmutableList.Builder<String> names = ImmutableList.builder();
+    ImmutableList.Builder<StarlarkType> types = ImmutableList.builder();
+    for (int i = 0; i < 70; i++) {
+      names.add("p" + i);
+      types.add(Types.INT);
+    }
+    Types.GeneralCallableType callable =
+        Types.generalCallable(
+            names.build(),
+            types.build(),
+            0,
+            70,
+            ImmutableSet.of("p0", "p63", "p64", "p69"),
+            null,
+            null,
+            Types.NONE);
+    assertThat(callable.getNumMandatoryParameters()).isEqualTo(4);
+    assertThat(callable.isMandatory(0)).isTrue();
+    assertThat(callable.isMandatory(1)).isFalse();
+    assertThat(callable.isMandatory(63)).isTrue();
+    assertThat(callable.isMandatory(64)).isTrue();
+    assertThat(callable.isMandatory(65)).isFalse();
+    assertThat(callable.isMandatory(69)).isTrue();
+    assertThat(getMandatoryParameters(callable))
+        .containsExactly("p0", "p63", "p64", "p69")
+        .inOrder();
+  }
+
+  @Test
+  public void mandatoryParamIndices_compact() {
+    BitSet bitSet = new BitSet(64);
+    bitSet.set(0);
+    bitSet.set(63);
+    Types.MandatoryParamIndices indices = Types.MandatoryParamIndices.of(bitSet);
+    assertThat(indices.getNumMandatoryParameters()).isEqualTo(2);
+    assertThat(indices.isMandatory(0)).isTrue();
+    assertThat(indices.isMandatory(1)).isFalse();
+    assertThat(indices.isMandatory(63)).isTrue();
+    assertThat(indices.isMandatory(64)).isFalse();
+    assertThat(indices.isMandatory(100)).isFalse();
+    assertThrows(IndexOutOfBoundsException.class, () -> indices.isMandatory(-1));
+
+    // Mutating the caller's BitSet after of() must not affect the instance.
+    bitSet.set(1);
+    assertThat(indices.isMandatory(1)).isFalse();
+    assertThat(indices.getNumMandatoryParameters()).isEqualTo(2);
+  }
+
+  @Test
+  public void mandatoryParamIndices_greaterThan64() {
+    BitSet bitSet = new BitSet(128);
+    bitSet.set(0);
+    bitSet.set(63);
+    bitSet.set(100);
+    Types.MandatoryParamIndices indices = Types.MandatoryParamIndices.of(bitSet);
+    assertThat(indices.getNumMandatoryParameters()).isEqualTo(3);
+    assertThat(indices.isMandatory(0)).isTrue();
+    assertThat(indices.isMandatory(1)).isFalse();
+    assertThat(indices.isMandatory(63)).isTrue();
+    assertThat(indices.isMandatory(64)).isFalse();
+    assertThat(indices.isMandatory(100)).isTrue();
+    assertThat(indices.isMandatory(101)).isFalse();
+    assertThat(indices.isMandatory(256)).isFalse();
+    assertThrows(IndexOutOfBoundsException.class, () -> indices.isMandatory(-1));
+
+    // Mutating the caller's BitSet after of() must not affect the instance.
+    bitSet.set(1);
+    bitSet.set(111);
+    assertThat(indices.isMandatory(1)).isFalse();
+    assertThat(indices.isMandatory(111)).isFalse();
+    assertThat(indices.getNumMandatoryParameters()).isEqualTo(3);
+  }
+
+  private static ImmutableList<String> getMandatoryParameters(Types.CallableType type) {
+    ImmutableList.Builder<String> builder = ImmutableList.builder();
+    ImmutableList<String> names = type.getParameterNames();
+    for (int i = 0; i < names.size(); i++) {
+      if (type.isMandatory(i)) {
+        builder.add(names.get(i));
+      }
+    }
+    return builder.build();
   }
 }

@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote;
 
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import build.bazel.remote.execution.v2.Digest;
@@ -20,7 +21,6 @@ import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.InMemoryCacheClient;
-import com.google.devtools.build.lib.remote.util.Utils;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
 import java.io.IOException;
@@ -35,7 +35,8 @@ class InMemoryCombinedCache extends RemoteExecutionCache {
         /* diskCacheClient= */ null,
         /* symlinkTemplate= */ null,
         digestUtil,
-        /* chunkingFunction= */ null);
+        /* chunkingFunction= */ null,
+        new ChunkLocationMap());
   }
 
   InMemoryCombinedCache(
@@ -45,16 +46,22 @@ class InMemoryCombinedCache extends RemoteExecutionCache {
         /* diskCacheClient= */ null,
         symlinkTemplate,
         digestUtil,
-        /* chunkingFunction= */ null);
+        /* chunkingFunction= */ null,
+        new ChunkLocationMap());
   }
 
   InMemoryCombinedCache(DigestUtil digestUtil) {
+    this(new InMemoryCacheClient(), digestUtil);
+  }
+
+  InMemoryCombinedCache(InMemoryCacheClient cacheClient, DigestUtil digestUtil) {
     super(
-        new InMemoryCacheClient(),
+        cacheClient,
         /* diskCacheClient= */ null,
         /* symlinkTemplate= */ null,
         digestUtil,
-        /* chunkingFunction= */ null);
+        /* chunkingFunction= */ null,
+        new ChunkLocationMap());
   }
 
   InMemoryCombinedCache(RemoteCacheClient remoteCacheClient, DigestUtil digestUtil) {
@@ -63,7 +70,8 @@ class InMemoryCombinedCache extends RemoteExecutionCache {
         /* diskCacheClient= */ null,
         /* symlinkTemplate= */ null,
         digestUtil,
-        /* chunkingFunction= */ null);
+        /* chunkingFunction= */ null,
+        new ChunkLocationMap());
   }
 
   Digest addContents(RemoteActionExecutionContext context, String txt)
@@ -73,8 +81,8 @@ class InMemoryCombinedCache extends RemoteExecutionCache {
 
   Digest addContents(RemoteActionExecutionContext context, byte[] bytes)
       throws IOException, InterruptedException {
-    Digest digest = digestUtil.compute(bytes);
-    Utils.getFromFuture(
+    Digest digest = digestUtil().compute(bytes);
+    getFromFuture(
         remoteCacheClient.uploadBlob(
             context, digest, ByteString.copyFrom(bytes), /* force= */ false));
     return digest;
@@ -86,13 +94,13 @@ class InMemoryCombinedCache extends RemoteExecutionCache {
   }
 
   Digest addException(String txt, Exception e) {
-    Digest digest = digestUtil.compute(txt.getBytes(UTF_8));
+    Digest digest = digestUtil().compute(txt.getBytes(UTF_8));
     ((InMemoryCacheClient) remoteCacheClient).addDownloadFailure(digest, e);
     return digest;
   }
 
   Digest addException(Message m, Exception e) {
-    Digest digest = digestUtil.compute(m);
+    Digest digest = digestUtil().compute(m);
     ((InMemoryCacheClient) remoteCacheClient).addDownloadFailure(digest, e);
     return digest;
   }

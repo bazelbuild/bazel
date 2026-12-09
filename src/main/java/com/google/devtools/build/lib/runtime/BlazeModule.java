@@ -13,7 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.runtime;
 
-import com.google.auto.value.AutoValue;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.eventbus.SubscriberExceptionHandler;
@@ -66,9 +65,13 @@ import javax.annotation.Nullable;
  * <p>The constructors of individual Bazel modules must take no arguments and be empty. All work
  * should be done in the methods (e.g. {@link #blazeStartup}).
  */
-public abstract class BlazeModule implements OptionsSupplier {
+public abstract class BlazeModule {
 
-  @Override
+  /**
+   * Returns the startup options this module contributes.
+   *
+   * <p>This method will be called extremely early during server startup.
+   */
   public Iterable<Class<? extends OptionsBase>> getStartupOptions() {
     return ImmutableList.of();
   }
@@ -78,11 +81,9 @@ public abstract class BlazeModule implements OptionsSupplier {
    * #blazeStartup}.
    *
    * @param startupOptions the server's startup options
-   * @param blazeServices the available services
    * @throws AbruptExitException to shut down the server immediately
    */
-  public void globalInit(OptionsParsingResult startupOptions, Iterable<BlazeService> blazeServices)
-      throws AbruptExitException {}
+  public void globalInit(OptionsParsingResult startupOptions) throws AbruptExitException {}
 
   /**
    * Returns the file system implementation used by Bazel.
@@ -118,26 +119,22 @@ public abstract class BlazeModule implements OptionsSupplier {
     return null;
   }
 
-  /** Tuple returned by {@link #getFileSystem}. */
-  @AutoValue
-  public abstract static class ModuleFileSystem {
-    public abstract FileSystem fileSystem();
-
-    /**
-     * Present if this filesystem virtualizes the source root. See {@link
-     * ServerDirectories#getVirtualSourceRoot}.
-     */
-    abstract Optional<Root> virtualSourceRoot();
-
+  /**
+   * Tuple returned by {@link #getFileSystem}.
+   *
+   * @param fileSystem the {@link FileSystem} implementation
+   * @param virtualSourceRoot present if this filesystem virtualizes the source root (see {@link
+   *     ServerDirectories#getVirtualSourceRoot})
+   */
+  public record ModuleFileSystem(FileSystem fileSystem, Optional<Root> virtualSourceRoot) {
     public static ModuleFileSystem createWithVirtualization(
         FileSystem fileSystem, PathFragment virtualSourceRoot) {
-      return new AutoValue_BlazeModule_ModuleFileSystem(
+      return new ModuleFileSystem(
           fileSystem, Optional.of(Root.fromPath(fileSystem.getPath(virtualSourceRoot))));
     }
 
     public static ModuleFileSystem create(FileSystem fileSystem) {
-      return new AutoValue_BlazeModule_ModuleFileSystem(
-          fileSystem, /* virtualSourceRoot= */ Optional.empty());
+      return new ModuleFileSystem(fileSystem, Optional.empty());
     }
   }
 
@@ -241,12 +238,46 @@ public abstract class BlazeModule implements OptionsSupplier {
     return null;
   }
 
-  @Override
+  /**
+   * Called at the beginning of each command after {@link #beforeCommand}, {@link
+   * #getOutputService}, and runtime setup for the command have completed.
+   *
+   * @param env the command environment
+   * @throws AbruptExitException modules can throw this exception to abort the command
+   */
+  public void commandStart(CommandEnvironment env) throws AbruptExitException {}
+
+  /**
+   * Returns extra options this module contributes to a specific command. Note that option
+   * inheritance applies: if this method returns a non-empty list, then the returned options are
+   * added to every command that depends on this command.
+   *
+   * <p>This method may be called at any time, and the returned value may be cached. Implementations
+   * must be thread-safe and never return different lists for the same command name. Typical
+   * implementations look like this:
+   *
+   * <pre>
+   * return commandName.equals("build")
+   *     ? ImmutableList.of(MyOptions.class)
+   *     : ImmutableList.of();
+   * </pre>
+   *
+   * <p>Note that this example adds options to all commands that inherit from the build command.
+   *
+   * <p>This method is also used to generate command-line documentation; in order to avoid
+   * duplicated options descriptions, this method should never return the same options class for two
+   * different commands if one of them inherits the other.
+   *
+   * <p>If you want to add options to all commands, override {@link #getCommonCommandOptions}
+   * instead.
+   *
+   * @param commandName the command name, e.g. "build" or "test".
+   */
   public Iterable<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
     return ImmutableList.of();
   }
 
-  @Override
+  /** Returns extra options this module contributes to all commands. */
   public Iterable<Class<? extends OptionsBase>> getCommonCommandOptions() {
     return ImmutableList.of();
   }
@@ -289,6 +320,26 @@ public abstract class BlazeModule implements OptionsSupplier {
   public void coverageArtifactsKnown(ImmutableSet<Artifact> coverageArtifacts) {}
 
   /**
+   * Returns an opaque action execution salt (typically a digest) for the current build, or {@code
+   * null} if this module does not contribute one.
+   *
+   * <p>The salt communicates information about the action execution environment that is not already
+   * incorporated into the action key, so Skyframe and action caches can invalidate or partition
+   * cached action results when it changes.
+   *
+   * <p>Called once per build before analysis starts. At most one module may return a non-null
+   * value; if multiple modules do, an {@link IllegalStateException} is thrown.
+   *
+   * @throws AbruptExitException if computing the salt encounters a fatal error
+   * @throws InterruptedException if interrupted while computing the salt
+   */
+  @Nullable
+  public String getActionExecutionSalt(CommandEnvironment env, BuildRequest request)
+      throws AbruptExitException, InterruptedException {
+    return null;
+  }
+
+  /**
    * Called when Bazel initializes the action execution subsystem. This is called once per build if
    * action execution is enabled. Modules can override this method to affect how execution is
    * performed.
@@ -296,9 +347,11 @@ public abstract class BlazeModule implements OptionsSupplier {
    * @param env the command environment
    * @param request the build request
    * @param builder the builder to add action context providers and consumers to
+   * @throws AbruptExitException if there are fatal issues initializing the executor
+   * @throws InterruptedException if interrupted while initializing the executor
    */
   public void executorInit(CommandEnvironment env, BuildRequest request, ExecutorBuilder builder)
-      throws AbruptExitException {}
+      throws AbruptExitException, InterruptedException {}
 
   /**
    * Registers any action contexts this module provides with the execution phase. They will be

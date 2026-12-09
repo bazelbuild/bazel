@@ -26,7 +26,7 @@ import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import java.util.Collection;
 import javax.annotation.Nullable;
 
-/** Return value for {@link com.google.devtools.build.lib.buildtool.AnalysisPhaseRunner}. */
+/** Return value for {@code com.google.devtools.build.lib.buildtool.AnalysisPhaseRunner}. */
 public class AnalysisResult {
   private final BuildConfigurationValue configuration;
   private final ImmutableSet<ConfiguredTarget> targetsToBuild;
@@ -153,6 +153,32 @@ public class AnalysisResult {
 
   public Collection<TargetAndConfiguration> getTopLevelTargetsWithConfigs() {
     return topLevelTargetsWithConfigs;
+  }
+
+  /**
+   * Returns an equivalent {@link AnalysisResult}, except with {@code failureDetail} as its failure
+   * detail if it has none yet; otherwise, returns this. With {@code --keep_going}, the failure
+   * detail is only thrown when the build is over, and the first failure is kept.
+   */
+  AnalysisResult withFailureDetailIfAbsent(FailureDetail failureDetail) {
+    if (this.failureDetail != null) {
+      return this;
+    }
+    return new AnalysisResult(
+        configuration,
+        targetsToBuild,
+        aspects,
+        targetsToTest,
+        targetsToSkip,
+        failureDetail,
+        actionGraph,
+        artifactsToBuild,
+        parallelTests,
+        exclusiveTests,
+        exclusiveIfLocalTests,
+        topLevelContext,
+        packageRoots,
+        topLevelTargetsWithConfigs);
   }
 
   /**

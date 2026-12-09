@@ -20,17 +20,25 @@ import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.actions.ExecutionRequirements.REMOTE_EXECUTION_INLINE_OUTPUTS;
 import static com.google.devtools.build.lib.remote.util.DigestUtil.toBinaryDigest;
-import static com.google.devtools.build.lib.remote.util.Utils.getFromFuture;
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
+import static com.google.devtools.build.lib.testutil.TestUtils.WAIT_TIMEOUT_MILLISECONDS;
+import static com.google.devtools.build.lib.testutil.TestUtils.WAIT_TIMEOUT_SECONDS;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.readContent;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Comparator.naturalOrder;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static java.util.function.Function.identity;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -43,8 +51,10 @@ import build.bazel.remote.execution.v2.Command;
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.Directory;
 import build.bazel.remote.execution.v2.DirectoryNode;
+import build.bazel.remote.execution.v2.ExecuteOperationMetadata;
 import build.bazel.remote.execution.v2.ExecuteResponse;
 import build.bazel.remote.execution.v2.ExecutionCapabilities;
+import build.bazel.remote.execution.v2.ExecutionStage;
 import build.bazel.remote.execution.v2.FileNode;
 import build.bazel.remote.execution.v2.LogFile;
 import build.bazel.remote.execution.v2.NodeProperties;
@@ -73,6 +83,8 @@ import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper;
 import com.google.devtools.build.lib.actions.ActionUploadFinishedEvent;
 import com.google.devtools.build.lib.actions.ActionUploadStartedEvent;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
@@ -92,6 +104,7 @@ import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.Run
 import com.google.devtools.build.lib.analysis.constraints.ConstraintConstants;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.clock.JavaClock;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
@@ -101,17 +114,19 @@ import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
+import com.google.devtools.build.lib.exec.ExecutionOptions.TestOutputFormat;
+import com.google.devtools.build.lib.exec.SpawnProgressEvent;
 import com.google.devtools.build.lib.exec.util.FakeOwner;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
 import com.google.devtools.build.lib.remote.CombinedCache.CachedActionResult;
 import com.google.devtools.build.lib.remote.RemoteExecutionService.RemoteActionResult;
 import com.google.devtools.build.lib.remote.RemoteScrubbing.Config;
 import com.google.devtools.build.lib.remote.common.BulkTransferException;
+import com.google.devtools.build.lib.remote.common.OperationObserver;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteExecutionClient;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver.DefaultRemotePathResolver;
-import com.google.devtools.build.lib.remote.common.RemotePathResolver.SiblingRepositoryLayoutResolver;
 import com.google.devtools.build.lib.remote.merkletree.MerkleTree;
 import com.google.devtools.build.lib.remote.merkletree.MerkleTreeComputer;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
@@ -125,6 +140,7 @@ import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.remote.util.Utils.InMemoryOutput;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.TempPathGenerator;
@@ -139,13 +155,19 @@ import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.devtools.common.options.Options;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import com.google.longrunning.Operation;
+import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.ExtensionRegistry;
 import com.google.protobuf.Message;
+import com.google.rpc.Code;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -157,7 +179,9 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.random.RandomGeneratorFactory;
 import javax.annotation.Nullable;
@@ -214,6 +238,7 @@ public class RemoteExecutionServiceTest {
           .build();
 
   RemoteOptions remoteOptions;
+  private ExecutionOptions executionOptions;
   private FileSystem fs;
   private Path execRoot;
   private ArtifactRoot sourceRoot;
@@ -231,6 +256,7 @@ public class RemoteExecutionServiceTest {
     reporter.addHandler(eventHandler);
 
     remoteOptions = Options.getDefaults(RemoteOptions.class);
+    executionOptions = Options.getDefaults(ExecutionOptions.class);
 
     fs = new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256);
 
@@ -257,10 +283,27 @@ public class RemoteExecutionServiceTest {
     cache = spy(new InMemoryCombinedCache(spy(new InMemoryCacheClient()), digestUtil));
     doReturn(remoteExecutorCapabilities).when(cache).getRemoteServerCapabilities();
     executor = mock(RemoteExecutionClient.class);
+    // Live output streams that a test doesn't care about are read without ever producing output.
+    when(executor.readOutputStream(any(), any(), any())).thenAnswer(i -> SettableFuture.create());
     when(executor.getServerCapabilities()).thenReturn(remoteExecutorCapabilities);
 
     RequestMetadata metadata = TracingMetadataUtils.buildMetadata("none", "none", "action-id");
     remoteActionExecutionContext = RemoteActionExecutionContext.create(metadata);
+  }
+
+  @Test
+  public void forceExclusiveIfLocalTestsInParallel_withRemoteExecutor_returnsTrue() {
+    RemoteExecutionService service = newRemoteExecutionService();
+
+    assertThat(service.forceExclusiveIfLocalTestsInParallel()).isTrue();
+  }
+
+  @Test
+  public void forceExclusiveIfLocalTestsInParallel_withoutRemoteExecutor_returnsFalse() {
+    executor = null;
+    RemoteExecutionService service = newRemoteExecutionService();
+
+    assertThat(service.forceExclusiveIfLocalTestsInParallel()).isFalse();
   }
 
   @Test
@@ -513,11 +556,8 @@ public class RemoteExecutionServiceTest {
     // duplicated in the Merkle tree.
     PathFragment execPath = artifactRoot.getExecPath().getRelative("empty_dir");
     var emptyDirWithDifferentOwner =
-        Artifact.SpecialArtifact.create(
-            artifactRoot,
-            execPath,
-            ActionsTestUtil.YET_ANOTHER_NULL_ARTIFACT_OWNER,
-            Artifact.SpecialArtifactType.TREE);
+        TreeArtifact.create(
+            artifactRoot, execPath, ActionsTestUtil.YET_ANOTHER_NULL_ARTIFACT_OWNER);
     emptyDirWithDifferentOwner.setGeneratingActionKey(
         ActionsTestUtil.YET_ANOTHER_NULL_ACTION_LOOKUP_DATA);
     fakeFileCache.addTreeArtifact(
@@ -639,7 +679,7 @@ public class RemoteExecutionServiceTest {
         dir(
             ImmutableList.of(),
             ImmutableMap.of(
-                TestConstants.WORKSPACE_NAME,
+                LabelConstants.MAIN_REPO_DIR_NAME,
                 dir(
                     ImmutableList.of(
                         file("root_file1", "content of root_file1"),
@@ -848,12 +888,12 @@ public class RemoteExecutionServiceTest {
       //         9        32       288   b.b.r.e.v2.Digest
       //         2       112       224   [Ljava.lang.Object;
       //         9        16       144   c.g.p.ByteString$LiteralByteString
-      //         1        40        40   c.g.c.c.ImmutableSortedMap
+      //         1        24        24   c.g.c.c.ImmutableSortedMap
       //         2        16        32   c.g.c.c.RegularImmutableList
       //         1        32        32   c.g.d.b.l.r.m.MerkleTree$RootOnly$BlobsUploaded
       //         1        24        24   c.g.c.c.RegularImmutableSortedSet
       //         1        16        16   c.g.d.b.l.r.m.MerkleTree$Uploadable
-      //        44                4064   (total)
+      //        44                4048   (total)
       //
       // Ignoring objects with constant count, the footprint is made up of:
       // * the two Object arrays backing the ImmutableSortedMap that tracks a map from digest-like
@@ -874,8 +914,7 @@ public class RemoteExecutionServiceTest {
       // TODO: Get this number down.
       // NOTE: Don't just increase this number if the test fails, it directly corresponds to the
       // memory usage of Bazel's (but not Blaze's) remote execution implementation.
-      // TODO: b/280079296 - Change this to 4048 after pulling in Guava 33.7.0:
-      assertThat(stableRetainedSize).isEqualTo(4064);
+      assertThat(stableRetainedSize).isEqualTo(4048);
     }
   }
 
@@ -947,35 +986,6 @@ public class RemoteExecutionServiceTest {
     // assert
     assertThat(execRoot.getRelative("outputs/foo").isExecutable()).isFalse();
     assertThat(execRoot.getRelative("outputs/dir/bar").isExecutable()).isFalse();
-    assertThat(context.isLockOutputFilesCalled()).isTrue();
-  }
-
-  @Test
-  public void downloadOutputs_siblingLayout() throws Exception {
-    // arrange
-    remotePathResolver = new SiblingRepositoryLayoutResolver(execRoot);
-
-    Digest fooDigest = cache.addContents(remoteActionExecutionContext, "foo-contents");
-    Digest barDigest = cache.addContents(remoteActionExecutionContext, "bar-contents");
-    ActionResult.Builder builder = ActionResult.newBuilder();
-    builder.addOutputFilesBuilder().setPath("outputs/foo").setDigest(fooDigest);
-    builder.addOutputFilesBuilder().setPath("outputs/bar").setDigest(barDigest);
-    RemoteActionResult result =
-        RemoteActionResult.createFromCache(CachedActionResult.remote(builder.build()));
-    Spawn spawn = newSpawnFromResult(result);
-    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
-    RemoteExecutionService service = newRemoteExecutionService();
-    RemoteAction action = service.buildRemoteAction(spawn, context);
-    createOutputDirectories(spawn);
-    when(remoteOutputChecker.shouldDownloadOutput(ArgumentMatchers.<PathFragment>any(), any()))
-        .thenReturn(true);
-
-    // act
-    service.downloadOutputs(action, result);
-
-    // assert
-    assertThat(readContent(execRoot.getRelative("outputs/foo"), UTF_8)).isEqualTo("foo-contents");
-    assertThat(readContent(execRoot.getRelative("outputs/bar"), UTF_8)).isEqualTo("bar-contents");
     assertThat(context.isLockOutputFilesCalled()).isTrue();
   }
 
@@ -1249,6 +1259,8 @@ public class RemoteExecutionServiceTest {
   @Test
   public void downloadOutputs_outputDirectoriesWithUnicodeFilenames_works() throws Exception {
     // arrange
+    String unicodeFilename = "Iñtërnâtiônàlizætiøn＊";
+    String internalPath = unicodeToInternal("outputs/dir/" + unicodeFilename);
     Digest internationalizationDigest = cache.addContents(remoteActionExecutionContext, "hello");
     Tree tree =
         Tree.newBuilder()
@@ -1256,7 +1268,7 @@ public class RemoteExecutionServiceTest {
                 Directory.newBuilder()
                     .addFiles(
                         FileNode.newBuilder()
-                            .setName("Iñtërnâtiônàlizætiøn")
+                            .setName(unicodeFilename)
                             .setDigest(internationalizationDigest))
                     .addSymlinks(SymlinkNode.newBuilder().setName("東京都").setTarget("京都市")))
             .build();
@@ -1266,7 +1278,7 @@ public class RemoteExecutionServiceTest {
     RemoteActionResult result =
         RemoteActionResult.createFromCache(CachedActionResult.remote(builder.build()));
     Spawn spawn = newSpawnFromResult(result);
-    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    FakeSpawnExecutionContext context = spy(newSpawnExecutionContext(spawn));
     RemoteExecutionService service = newRemoteExecutionService();
     RemoteAction action = service.buildRemoteAction(spawn, context);
     createOutputDirectories(spawn);
@@ -1277,10 +1289,9 @@ public class RemoteExecutionServiceTest {
     service.downloadOutputs(action, result);
 
     // assert
-    assertThat(
-            readContent(
-                execRoot.getRelative(unicodeToInternal("outputs/dir/Iñtërnâtiônàlizætiøn")), UTF_8))
-        .isEqualTo("hello");
+    assertThat(readContent(execRoot.getRelative(internalPath), UTF_8)).isEqualTo("hello");
+    verify(context)
+        .report(SpawnProgressEvent.create(internalPath, "Downloading " + internalPath, false));
     assertThat(execRoot.getRelative(unicodeToInternal("outputs/dir/東京都")).readSymbolicLink())
         .isEqualTo(PathFragment.create(unicodeToInternal("京都市")));
     assertThat(context.isLockOutputFilesCalled()).isTrue();
@@ -1815,6 +1826,32 @@ public class RemoteExecutionServiceTest {
       throw new AssertionError("outErr should still be writable after download failed.", err);
     }
     assertThat(context.isLockOutputFilesCalled()).isFalse();
+  }
+
+  @Test
+  public void downloadOutputs_stdoutOutput_downloadedAsOutputFile() throws Exception {
+    // arrange
+    Digest dOut = cache.addContents(remoteActionExecutionContext, "hello stdout");
+    ActionResult r = ActionResult.newBuilder().setExitCode(0).setStdoutDigest(dOut).build();
+    RemoteActionResult result = RemoteActionResult.createFromCache(CachedActionResult.remote(r));
+    Path path = execRoot.getRelative("outputs/stdout.txt");
+    Artifact stdoutArtifact = ActionsTestUtil.createArtifact(artifactRoot, path);
+    Spawn spawn =
+        withStdout(newSpawn(ImmutableMap.of(), ImmutableSet.of(stdoutArtifact)), stdoutArtifact);
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    when(remoteOutputChecker.shouldDownloadOutput(ArgumentMatchers.<PathFragment>any(), any()))
+        .thenReturn(true);
+
+    // act
+    service.downloadOutputs(action, result);
+
+    // assert: the captured stdout is materialized as the output file instead of being reported
+    // as regular action stdout.
+    assertThat(readContent(path, UTF_8)).isEqualTo("hello stdout");
+    assertThat(outErr.getOutputPath().exists()).isFalse();
+    assertThat(context.isLockOutputFilesCalled()).isTrue();
   }
 
   @Test
@@ -2549,6 +2586,168 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
+  public void uploadOutputs_backgroundExecutorRejects_runsCompletionCallback() throws Exception {
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of());
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    SpawnResult spawnResult =
+        new SpawnResult.Builder()
+            .setExitCode(0)
+            .setStatus(Status.SUCCESS)
+            .setRunnerName("test")
+            .build();
+    service.shutdownBackgroundTaskExecutorForTesting();
+    AtomicInteger completionCalls = new AtomicInteger();
+
+    assertThrows(
+        RejectedExecutionException.class,
+        () ->
+            service.uploadOutputs(
+                action,
+                spawnResult,
+                completionCalls::incrementAndGet,
+                ConcurrentChangesCheckLevel.OFF));
+
+    assertThat(completionCalls.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void outputUploadTask_backgroundExecutorRejects_awaitsConcurrentCompletion()
+      throws Exception {
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of());
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    SpawnResult spawnResult =
+        new SpawnResult.Builder()
+            .setExitCode(0)
+            .setStatus(Status.SUCCESS)
+            .setRunnerName("test")
+            .build();
+    var completionStarted = new Semaphore(0);
+    var completionMayFinish = new Semaphore(0);
+    var task =
+        service
+        .new OutputUploadTask(
+            action,
+            spawnResult,
+            /* force= */ false,
+            () -> {
+              completionStarted.release();
+              completionMayFinish.acquireUninterruptibly();
+            });
+    var canceller = new TestThread(task::requestCancellation);
+    canceller.start();
+    assertThat(completionStarted.tryAcquire(WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
+    service.shutdownBackgroundTaskExecutorForTesting();
+
+    var startAttempted = new Semaphore(0);
+    var starter =
+        new TestThread(
+            () -> {
+              startAttempted.release();
+              assertThrows(RejectedExecutionException.class, task::start);
+            });
+    starter.start();
+    assertThat(startAttempted.tryAcquire(WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
+    try {
+      assertThat(starter.isAlive()).isTrue();
+    } finally {
+      completionMayFinish.release();
+    }
+
+    canceller.joinAndAssertState(WAIT_TIMEOUT_MILLISECONDS);
+    starter.joinAndAssertState(WAIT_TIMEOUT_MILLISECONDS);
+  }
+
+  @Test
+  public void outputUploadTask_completes_unregistersItself() throws Exception {
+    var synchronizer =
+        new RemoteRewoundActionSynchronizer(
+            mock(RemoteActionInputFetcher.class), mock(WalkableGraph.class));
+    RemoteOutputService remoteOutputService = mock(RemoteOutputService.class);
+    when(remoteOutputService.getRewoundActionSynchronizer()).thenReturn(synchronizer);
+    outputService = remoteOutputService;
+    RemoteExecutionService service = newRemoteExecutionService();
+    // The synchronizer keys registrations by the generating action key of the owner's primary
+    // output, which the FakeOwner used by newSpawn does not have.
+    DerivedArtifact primaryOutput =
+        (DerivedArtifact) ActionsTestUtil.createArtifact(artifactRoot, "primary_output");
+    primaryOutput.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
+    Spawn spawn =
+        new SimpleSpawn(
+            new FakeOwner("foo", "bar", "//dummy:label") {
+              @Override
+              public Artifact getPrimaryOutput() {
+                return primaryOutput;
+              }
+            },
+            /* arguments= */ ImmutableList.of(),
+            /* environment= */ ImmutableMap.of(),
+            /* executionInfo= */ ImmutableMap.of(),
+            /* inputs= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            /* outputs= */ ImmutableSet.of(),
+            ResourceSet.ZERO);
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    SpawnResult spawnResult =
+        new SpawnResult.Builder()
+            .setExitCode(0)
+            .setStatus(Status.SUCCESS)
+            .setRunnerName("test")
+            .build();
+    var uploadComplete = new CountDownLatch(1);
+    var task =
+        service
+        .new OutputUploadTask(action, spawnResult, /* force= */ false, uploadComplete::countDown);
+    var spawnOwner = action.getRemoteActionExecutionContext().getSpawnOwner();
+
+    task.start();
+
+    assertThat(uploadComplete.await(WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
+    // The completion callback runs from within the upload, which only unregisters itself once its
+    // body has returned, so poll rather than assert immediately.
+    long startNanos = System.nanoTime();
+    while (synchronizer.hasRegisteredOutputUploadTasks(spawnOwner)
+        && System.nanoTime() - startNanos < SECONDS.toNanos(WAIT_TIMEOUT_SECONDS)) {
+      Thread.sleep(1);
+    }
+    // The upload no longer needs to be cancelled on rewinding, so it must not stay registered (and
+    // thus retained) for the rest of the build.
+    assertThat(synchronizer.hasRegisteredOutputUploadTasks(spawnOwner)).isFalse();
+  }
+
+  @Test
+  public void outputUploadTask_cancelBeforeStart_runsCompletionCallbackOnce() throws Exception {
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of());
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    SpawnResult spawnResult =
+        new SpawnResult.Builder()
+            .setExitCode(0)
+            .setStatus(Status.SUCCESS)
+            .setRunnerName("test")
+            .build();
+    AtomicInteger completionCalls = new AtomicInteger();
+    var task =
+        service
+        .new OutputUploadTask(
+            action, spawnResult, /* force= */ false, completionCalls::incrementAndGet);
+
+    task.requestCancellation();
+    task.awaitCompletion();
+    task.requestCancellation();
+    task.awaitCompletion();
+    service.shutdownBackgroundTaskExecutorForTesting();
+
+    assertThrows(RejectedExecutionException.class, task::start);
+
+    assertThat(completionCalls.get()).isEqualTo(1);
+  }
+
+  @Test
   public void uploadOutputs_uploadFails_printWarning() throws Exception {
     RemoteExecutionService service = newRemoteExecutionService();
     Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of());
@@ -2645,6 +2844,42 @@ public class RemoteExecutionServiceTest {
 
     // assert
     assertThat(cache.getNumFindMissingDigests()).isEmpty();
+  }
+
+  @Test
+  public void uploadOutputs_stdoutOutput_uploadedAsStdoutDigest() throws Exception {
+    // arrange
+    Digest stdoutDigest =
+        fakeFileCache.createScratchInput(
+            ActionInputHelper.fromPath("outputs/stdout.txt"), "hello stdout");
+    Path path = execRoot.getRelative("outputs/stdout.txt");
+    Artifact stdoutArtifact = ActionsTestUtil.createArtifact(artifactRoot, path);
+    Spawn spawn =
+        withStdout(newSpawn(ImmutableMap.of(), ImmutableSet.of(stdoutArtifact)), stdoutArtifact);
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    SpawnResult spawnResult =
+        new SpawnResult.Builder()
+            .setExitCode(0)
+            .setStatus(SpawnResult.Status.SUCCESS)
+            .setRunnerName("test")
+            .build();
+
+    // act
+    UploadManifest manifest = service.buildUploadManifest(action, spawnResult);
+    uploadOutputsAndWait(service, action, spawnResult);
+
+    // assert: the captured stdout is stored as the action result's stdout digest rather than as
+    // an output file, consistent with the result of a remotely executed action.
+    ActionResult.Builder expectedResult = ActionResult.newBuilder();
+    expectedResult.setStdoutDigest(stdoutDigest);
+    assertThat(manifest.getActionResult()).isEqualTo(expectedResult.build());
+    assertThat(
+            getFromFuture(
+                cache.findMissingDigests(
+                    remoteActionExecutionContext, ImmutableList.of(stdoutDigest))))
+        .isEmpty();
   }
 
   @Test
@@ -2775,8 +3010,53 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
-  public void buildRemoteActionForRemotePersistentWorkers(
-      @TestParameter boolean enablePathMapping, @TestParameter boolean siblingRepositoryLayout)
+  public void buildRemoteAction_duringInputUploads_doesNotWait() throws Exception {
+    int uploadCount = Runtime.getRuntime().availableProcessors();
+    CountDownLatch uploadsStarted = new CountDownLatch(uploadCount);
+    CountDownLatch uploadsMayFinish = new CountDownLatch(1);
+    doAnswer(invocationOnMock -> {
+          uploadsStarted.countDown();
+          uploadsMayFinish.await();
+          return null;
+        })
+        .when(cache)
+        .ensureInputsPresent(any(), any(), any(), anyBoolean());
+    ActionInput input = ActionInputHelper.fromPath("inputs/foo");
+    fakeFileCache.createScratchInput(input, "input-foo");
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn =
+        newSpawn(
+            ImmutableMap.of(),
+            ImmutableSet.of(),
+            NestedSetBuilder.create(Order.STABLE_ORDER, input));
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    AtomicReference<Throwable> error = new AtomicReference<>(null);
+
+    try (ExecutorService executorService = Executors.newFixedThreadPool(uploadCount)) {
+      for (int i = 0; i < uploadCount; ++i) {
+        executorService.execute(() -> {
+          try {
+            service.uploadInputsIfNotPresent(action, /* force= */ false);
+          } catch (Throwable e) {
+            error.set(e);
+          }
+        });
+      }
+      uploadsStarted.await();
+      try {
+        // Hangs if the ongoing uploads hold all permits needed to build a remote action.
+        var _ = service.buildRemoteAction(spawn, context);
+      } finally {
+        uploadsMayFinish.countDown();
+      }
+    }
+
+    assertThat(error.get()).isNull();
+  }
+
+  @Test
+  public void buildRemoteActionForRemotePersistentWorkers(@TestParameter boolean enablePathMapping)
       throws Exception {
     var input = ActionsTestUtil.createArtifact(artifactRoot, "input");
     fakeFileCache.createScratchInput(input, "value");
@@ -2803,10 +3083,7 @@ public class RemoteExecutionServiceTest {
     FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
     remoteOptions.setMarkToolInputs(true);
     remoteOptions.setRemoteDiscardMerkleTrees(false);
-    remotePathResolver =
-        siblingRepositoryLayout
-            ? new SiblingRepositoryLayoutResolver(execRoot)
-            : new DefaultRemotePathResolver(execRoot);
+    remotePathResolver = new DefaultRemotePathResolver(execRoot);
     RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
 
     // Check that worker files are properly marked in the merkle tree.
@@ -2827,7 +3104,7 @@ public class RemoteExecutionServiceTest {
         Directory.newBuilder()
             .addDirectories(
                 DirectoryNode.newBuilder()
-                    .setName(TestConstants.WORKSPACE_NAME)
+                    .setName(LabelConstants.MAIN_REPO_DIR_NAME)
                     .setDigest(digestUtil.compute(runfilesSubDirectory))
                     .build())
             .build();
@@ -2866,17 +3143,6 @@ public class RemoteExecutionServiceTest {
                     .setDigest(digestUtil.compute(outputsDirectory))
                     .build())
             .build();
-
-    if (siblingRepositoryLayout) {
-      rootDirectory =
-          Directory.newBuilder()
-              .addDirectories(
-                  DirectoryNode.newBuilder()
-                      .setName("_main")
-                      .setDigest(digestUtil.compute(rootDirectory))
-                      .build())
-              .build();
-    }
 
     var remoteAction1 = service.buildRemoteAction(spawn, context);
     var merkleTree = (MerkleTree.Uploadable) remoteAction1.getMerkleTree();
@@ -3185,6 +3451,218 @@ public class RemoteExecutionServiceTest {
         ResourceSet.ZERO);
   }
 
+  /** Returns a spawn that redirects its stdout into the given output. */
+  private static Spawn withStdout(Spawn spawn, Artifact stdout) {
+    Spawn spawnWithStdout = mock(Spawn.class, delegatesTo(spawn));
+    doReturn(stdout).when(spawnWithStdout).getStdout();
+    return spawnWithStdout;
+  }
+
+  private static final String STDOUT_STREAM = "operation/streams/stdout";
+  private static final String STDERR_STREAM = "operation/streams/stderr";
+
+  private static Operation executingOperationWithLiveOutput() {
+    return Operation.newBuilder()
+        .setName("operation")
+        .setMetadata(
+            Any.pack(
+                ExecuteOperationMetadata.newBuilder()
+                    .setStage(ExecutionStage.Value.EXECUTING)
+                    .setStdoutStreamName(STDOUT_STREAM)
+                    .setStderrStreamName(STDERR_STREAM)
+                    .build()))
+        .build();
+  }
+
+  /** Makes reads of the given live output stream write the given output and then stay open. */
+  private void whenLiveOutputStreamIsRead(String streamName, String output) {
+    when(executor.readOutputStream(any(), eq(streamName), any()))
+        .thenAnswer(invocation -> {
+          OutputStream out = invocation.getArgument(2);
+          out.write(output.getBytes(UTF_8));
+          // The stream is still open when the execution completes.
+          return SettableFuture.create();
+        });
+  }
+
+  /**
+   * Executes the spawn with an executor that advertises live output streams and returns the given
+   * stdout, then downloads its outputs.
+   *
+   * @return the content of the stdout file while the spawn was executing
+   */
+  @CanIgnoreReturnValue
+  private String executeWithLiveOutput(
+      RemoteExecutionService service, Spawn spawn, String finalStdout) throws Exception {
+    StringBuilder stdoutDuringExecution = new StringBuilder();
+    when(executor.executeRemotely(any(), any(), notNull()))
+        .thenAnswer(invocation -> {
+          OperationObserver observer = invocation.getArgument(2);
+          observer.onNext(executingOperationWithLiveOutput());
+          if (outErr.getOutputPath().exists()) {
+            stdoutDuringExecution.append(readContent(outErr.getOutputPath(), UTF_8));
+          }
+          return ExecuteResponse.newBuilder()
+              .setResult(
+                  ActionResult.newBuilder().setStdoutRaw(ByteString.copyFromUtf8(finalStdout)))
+              .build();
+        });
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    RemoteActionResult result =
+        service.executeRemotely(action, /* acceptCachedResult= */ false, OperationObserver.NO_OP);
+    service.downloadOutputs(action, result);
+
+    return stdoutDuringExecution.toString();
+  }
+
+  @Test
+  public void executeRemotely_streamedTestOutput_writesLiveOutputUntilFinalOutputIsDownloaded()
+      throws Exception {
+    executionOptions.setTestOutput(TestOutputFormat.STREAMED);
+    whenLiveOutputStreamIsRead(STDOUT_STREAM, "live output\n");
+    whenLiveOutputStreamIsRead(STDERR_STREAM, "live error\n");
+    Spawn spawn = new SpawnBuilder("dummy").withMnemonic("TestRunner").build();
+
+    String stdoutDuringExecution =
+        executeWithLiveOutput(newRemoteExecutionService(), spawn, "live output\nfinal output\n");
+
+    assertThat(stdoutDuringExecution).isEqualTo("live output\n");
+    assertThat(readContent(outErr.getOutputPath(), UTF_8)).isEqualTo("live output\nfinal output\n");
+    // The final result has no stderr, so the live stderr was discarded.
+    assertThat(readContent(outErr.getErrorPath(), UTF_8)).isEmpty();
+  }
+
+  @Test
+  public void executeRemotely_streamedTestOutput_doesNotStreamOtherSpawns() throws Exception {
+    executionOptions.setTestOutput(TestOutputFormat.STREAMED);
+    Spawn spawn = new SpawnBuilder("dummy").build();
+
+    executeWithLiveOutput(newRemoteExecutionService(), spawn, "final output\n");
+
+    verify(executor, never()).readOutputStream(any(), any(), any());
+  }
+
+  @Test
+  public void executeRemotely_testOutputNotStreamed_doesNotStreamTests() throws Exception {
+    executionOptions.setTestOutput(TestOutputFormat.ALL);
+    Spawn spawn = new SpawnBuilder("dummy").withMnemonic("TestRunner").build();
+
+    executeWithLiveOutput(newRemoteExecutionService(), spawn, "final output\n");
+
+    verify(executor, never()).readOutputStream(any(), any(), any());
+  }
+
+  @Test
+  public void executeRemotely_unreadableStdoutStream_warnsOncePerBuild() throws Exception {
+    executionOptions.setTestOutput(TestOutputFormat.STREAMED);
+    when(executor.readOutputStream(any(), eq(STDOUT_STREAM), any()))
+        .thenReturn(
+            Futures.immediateFailedFuture(
+                io.grpc.Status.INVALID_ARGUMENT
+                    .withDescription("Url path not recognized")
+                    .asException()),
+            Futures.immediateFailedFuture(io.grpc.Status.NOT_FOUND.asException()));
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn = new SpawnBuilder("dummy").withMnemonic("TestRunner").build();
+
+    executeWithLiveOutput(service, spawn, "final output\n");
+    outErr.clearOut();
+    executeWithLiveOutput(service, spawn, "final output\n");
+
+    assertThat(readContent(outErr.getOutputPath(), UTF_8)).isEqualTo("final output\n");
+    assertThat(eventHandler.getEvents()).hasSize(1);
+    assertThat(eventHandler.getEvents().get(0).getKind()).isEqualTo(EventKind.WARNING);
+    assertThat(eventHandler.getEvents().get(0).getMessage()).contains("Url path not recognized");
+  }
+
+  @Test
+  public void executeRemotely_executionFailsWithoutResult_keepsLiveOutput() throws Exception {
+    executionOptions.setTestOutput(TestOutputFormat.STREAMED);
+    whenLiveOutputStreamIsRead(STDOUT_STREAM, "partial output\n");
+    whenLiveOutputStreamIsRead(STDERR_STREAM, "partial error\n");
+    when(executor.executeRemotely(any(), any(), notNull()))
+        .thenAnswer(invocation -> {
+          OperationObserver observer = invocation.getArgument(2);
+          observer.onNext(executingOperationWithLiveOutput());
+          throw new IOException("connection lost");
+        });
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn = new SpawnBuilder("dummy").withMnemonic("TestRunner").build();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () ->
+                service.executeRemotely(
+                    action, /* acceptCachedResult= */ false, OperationObserver.NO_OP));
+
+    assertThat(e).hasMessageThat().isEqualTo("connection lost");
+    // There is no final output to download, so the live output is all the output there is.
+    assertThat(readContent(outErr.getOutputPath(), UTF_8)).isEqualTo("partial output\n");
+    assertThat(readContent(outErr.getErrorPath(), UTF_8)).isEqualTo("partial error\n");
+  }
+
+  @Test
+  public void executeRemotely_retryAfterFailureWithoutResult_keepsStreaming() throws Exception {
+    executionOptions.setTestOutput(TestOutputFormat.STREAMED);
+    whenLiveOutputStreamIsRead(STDOUT_STREAM, "live output\n");
+    when(executor.executeRemotely(any(), any(), notNull()))
+        .thenAnswer(invocation -> {
+          OperationObserver observer = invocation.getArgument(2);
+          observer.onNext(executingOperationWithLiveOutput());
+          throw new IOException("connection lost");
+        });
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn = new SpawnBuilder("dummy").withMnemonic("TestRunner").build();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    assertThrows(
+        IOException.class,
+        () ->
+            service.executeRemotely(
+                action, /* acceptCachedResult= */ false, OperationObserver.NO_OP));
+
+    // Like RemoteSpawnRunner retrying the execution.
+    String stdoutDuringRetry = executeWithLiveOutput(service, spawn, "live output\nfinal output\n");
+
+    assertThat(stdoutDuringRetry).isEqualTo("live output\nlive output\n");
+    assertThat(readContent(outErr.getOutputPath(), UTF_8)).isEqualTo("live output\nfinal output\n");
+    verify(executor, times(2)).readOutputStream(any(), eq(STDOUT_STREAM), any());
+  }
+
+  @Test
+  public void executeRemotely_executionFailsWithResult_discardsLiveOutput() throws Exception {
+    executionOptions.setTestOutput(TestOutputFormat.STREAMED);
+    whenLiveOutputStreamIsRead(STDOUT_STREAM, "partial output\n");
+    ExecuteResponse timedOutResponse =
+        ExecuteResponse.newBuilder()
+            .setStatus(
+                com.google.rpc.Status.newBuilder().setCode(Code.DEADLINE_EXCEEDED.getNumber()))
+            .setResult(
+                ActionResult.newBuilder().setStdoutRaw(ByteString.copyFromUtf8("partial output\n")))
+            .build();
+    when(executor.executeRemotely(any(), any(), notNull()))
+        .thenAnswer(invocation -> {
+          OperationObserver observer = invocation.getArgument(2);
+          observer.onNext(executingOperationWithLiveOutput());
+          throw new IOException(
+              new ExecutionStatusException(timedOutResponse.getStatus(), timedOutResponse));
+        });
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn = new SpawnBuilder("dummy").withMnemonic("TestRunner").build();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    assertThrows(
+        IOException.class,
+        () ->
+            service.executeRemotely(
+                action, /* acceptCachedResult= */ false, OperationObserver.NO_OP));
+
+    // The outputs of the result are downloaded by the caller, replacing the live output.
+    assertThat(readContent(outErr.getOutputPath(), UTF_8)).isEmpty();
+  }
+
   private FakeSpawnExecutionContext newSpawnExecutionContext(Spawn spawn) {
     return newSpawnExecutionContext(spawn, outErr);
   }
@@ -3226,17 +3704,17 @@ public class RemoteExecutionServiceTest {
         remotePathResolver,
         "none",
         "none",
-        TestConstants.WORKSPACE_NAME,
         digestUtil,
         remoteOptions,
-        Options.getDefaults(ExecutionOptions.class),
+        executionOptions,
         cache,
         executor,
         tempPathGenerator,
         null,
         remoteOutputChecker,
         outputService,
-        Sets.newConcurrentHashSet());
+        Sets.newConcurrentHashSet(),
+        /* wasRewound= */ action -> false);
   }
 
   private RunfilesTree createRunfilesTree(String root, Collection<Artifact> artifacts) {
@@ -3253,7 +3731,7 @@ public class RemoteExecutionServiceTest {
                 toImmutableSortedMap(
                     naturalOrder(),
                     artifact ->
-                        PathFragment.create(TestConstants.WORKSPACE_NAME)
+                        PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME)
                             .getRelative(artifact.getRunfilesPath()),
                     identity(),
                     (a, b) -> b));
@@ -3272,11 +3750,6 @@ public class RemoteExecutionServiceTest {
       @Override
       public boolean isBuildRunfileLinks() {
         return false;
-      }
-
-      @Override
-      public String getWorkspaceName() {
-        return TestConstants.WORKSPACE_NAME;
       }
 
       @Override
@@ -3463,7 +3936,16 @@ public class RemoteExecutionServiceTest {
   }
 
   private void assertTreeRejected(Tree tree, String expectedName) throws Exception {
-    String treeOut = "bazel-out/k8-fastbuild/bin/pkg/out.tree";
+    String treeOut = "outputs/pkg/out.tree";
+    Artifact outputDirectory =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            artifactRoot, PathFragment.create(treeOut));
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of(outputDirectory));
+    RemoteActionExecutionContext context =
+        RemoteActionExecutionContext.create(
+            spawn,
+            /* spawnExecutionContext= */ null,
+            remoteActionExecutionContext.getRequestMetadata());
     ActionResult ar =
         ActionResult.newBuilder()
             .addOutputDirectories(
@@ -3477,7 +3959,76 @@ public class RemoteExecutionServiceTest {
             IOException.class,
             () ->
                 RemoteExecutionService.parseActionResultMetadata(
-                    cache, digestUtil, remoteActionExecutionContext, ar, remotePathResolver));
+                    cache, digestUtil, context, ar, remotePathResolver));
     assertThat(e).hasMessageThat().contains("Malformed path component: " + expectedName);
+  }
+
+  @Test
+  public void downloadOutputs_undeclaredOutputs_rejected() throws Exception {
+    Spawn spawn = new SpawnBuilder("dummy").withOutput("outputs/declared.out").build();
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    ImmutableList<ActionResult> undeclaredResults =
+        ImmutableList.of(
+            ActionResult.newBuilder()
+                .addOutputFiles(OutputFile.newBuilder().setPath("outputs/undeclared"))
+                .build(),
+            ActionResult.newBuilder()
+                .addOutputDirectories(OutputDirectory.newBuilder().setPath("outputs/undeclared"))
+                .build(),
+            ActionResult.newBuilder()
+                .addOutputSymlinks(
+                    OutputSymlink.newBuilder().setPath("outputs/undeclared").setTarget("target"))
+                .build());
+
+    for (ActionResult result : undeclaredResults) {
+      RemoteActionResult remoteResult =
+          RemoteActionResult.createFromCache(CachedActionResult.remote(result));
+      IOException e =
+          assertThrows(IOException.class, () -> service.downloadOutputs(action, remoteResult));
+      assertThat(e).hasMessageThat().contains("undeclared or colliding output path");
+    }
+    assertThat(execRoot.getRelative("outputs/undeclared").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void downloadOutputs_symlinkAndDirectoryCollisions_rejected() throws Exception {
+    Path outsideDir = fs.getPath("/outside");
+    outsideDir.createDirectoryAndParents();
+    Artifact declaredDir =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            artifactRoot, PathFragment.create("outputs/dir"));
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of(declaredDir));
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    createOutputDirectories(spawn);
+
+    Directory childDir =
+        Directory.newBuilder()
+            .addSymlinks(SymlinkNode.newBuilder().setName("pwned").setTarget("/etc/passwd"))
+            .build();
+
+    // OutputDirectory and OutputSymlink with the same declared path in ActionResult.
+    RemoteActionResult topLevelCollision =
+        RemoteActionResult.createFromCache(
+            CachedActionResult.remote(
+                ActionResult.newBuilder()
+                    .addOutputDirectories(
+                        OutputDirectory.newBuilder()
+                            .setPath("outputs/dir")
+                            .setTreeDigest(
+                                cache.addContents(
+                                    remoteActionExecutionContext,
+                                    Tree.newBuilder().setRoot(childDir).build())))
+                    .addOutputSymlinks(
+                        OutputSymlink.newBuilder()
+                            .setPath("outputs/dir")
+                            .setTarget(outsideDir.getPathString()))
+                    .build()));
+    IOException e2 =
+        assertThrows(IOException.class, () -> service.downloadOutputs(action, topLevelCollision));
+    assertThat(e2).hasMessageThat().contains("undeclared or colliding output path");
+    assertThat(outsideDir.getChild("pwned").exists(Symlinks.NOFOLLOW)).isFalse();
   }
 }

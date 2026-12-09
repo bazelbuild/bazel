@@ -15,21 +15,20 @@ package com.google.devtools.build.lib.unix;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import com.google.common.util.concurrent.Uninterruptibles;
+import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
-import com.google.devtools.build.lib.profiler.TraceProfilerService;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileAccessException;
+import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -42,6 +41,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.EnumSet;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
@@ -51,8 +52,7 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
 
   @Override
   protected FileSystem getFreshFileSystem(DigestHashFunction digestHashFunction) {
-    return new UnixFileSystem(
-        digestHashFunction, /* hashAttributeName= */ "", new NativePosixFilesServiceImpl());
+    return new UnixFileSystem(digestHashFunction, /* hashAttributeName= */ "");
   }
 
   @Override
@@ -88,8 +88,8 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
     Path linkB = absolutize("link-b");
     linkA.createSymbolicLink(linkB);
     linkB.createSymbolicLink(linkA);
-    assertThat(linkA.exists(Symlinks.FOLLOW)).isFalse();
-    assertThrows(IOException.class, () -> linkA.statIfFound(Symlinks.FOLLOW));
+    assertThrows(FileSymlinkLoopException.class, () -> linkA.exists(Symlinks.FOLLOW));
+    assertThrows(FileSymlinkLoopException.class, () -> linkA.statIfFound(Symlinks.FOLLOW));
   }
 
   @Test
@@ -97,7 +97,7 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
     Path regular = absolutize("regular");
     Path fifo = absolutize("fifo");
     FileSystemUtils.createEmptyFile(regular);
-    new NativePosixFilesServiceImpl().mkfifo(fifo.toString(), 0777);
+    NativePosixFiles.mkfifo(fifo.toString(), 0777);
 
     assertThat(regular.isFile()).isTrue();
     assertThat(regular.isSpecialFile()).isFalse();
@@ -116,7 +116,7 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
     Path fifo = dir.getChild("fifo");
     dir.createDirectoryAndParents();
     symlink.createSymbolicLink(fifo.asFragment());
-    new NativePosixFilesServiceImpl().mkfifo(fifo.toString(), 0777);
+    NativePosixFiles.mkfifo(fifo.toString(), 0777);
 
     assertThat(dir.getDirectoryEntries()).containsExactly(symlink, fifo);
 
@@ -184,7 +184,7 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
   @Test
   public void testTransferToWorksWhenCallingThreadHasInterruptBitSet(
       @TestParameter boolean profiling) throws Throwable {
-    try (var m = new MaybeWithMockProfiler(profiling)) {
+    try (var m = new MaybeWithProfiler(profiling)) {
       Path src = absolutize("src");
       Path dst = absolutize("dst");
 
@@ -223,7 +223,7 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
 
   @Test
   public void testInputStreamIsFileInputStream(@TestParameter boolean profiling) throws Exception {
-    try (var m = new MaybeWithMockProfiler(profiling);
+    try (var m = new MaybeWithProfiler(profiling);
         InputStream in = xFile.getInputStream()) {
       assertThat(in).isInstanceOf(FileInputStream.class);
     }
@@ -232,31 +232,55 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
   @Test
   public void testOutputStreamIsFileOutputStream(@TestParameter boolean profiling)
       throws Exception {
-    try (var m = new MaybeWithMockProfiler(profiling);
+    try (var m = new MaybeWithProfiler(profiling);
         OutputStream out = xFile.getOutputStream()) {
       assertThat(out).isInstanceOf(FileOutputStream.class);
     }
   }
 
-  private static class MaybeWithMockProfiler implements AutoCloseable {
+  private static class MaybeWithProfiler implements AutoCloseable {
     private final boolean enabled;
 
-    MaybeWithMockProfiler(boolean enabled) {
+    MaybeWithProfiler(boolean enabled) throws IOException {
       if (enabled) {
-        TraceProfilerService mock = mock(TraceProfilerService.class);
-        when(mock.isActive()).thenReturn(true);
-        when(mock.isProfiling(any(ProfilerTask.class))).thenReturn(true);
-        Profiler.setTraceProfilerService(mock);
+        Profiler.instance()
+            .start(
+                EnumSet.allOf(ProfilerTask.class),
+                /* stream= */ null,
+                /* format= */ null,
+                /* outputBase= */ "",
+                UUID.randomUUID(),
+                /* recordAllDurations= */ false,
+                BlazeClock.instance(),
+                BlazeClock.nanoTime(),
+                /* slimProfile= */ false,
+                /* slimProfileSizeLimit= */ -1,
+                /* includePrimaryOutput= */ false,
+                /* includeTargetLabel= */ false,
+                /* includeConfiguration= */ false,
+                /* collectTaskHistograms= */ false);
       }
       this.enabled = enabled;
     }
 
     @Override
-    public void close() {
+    public void close() throws IOException {
       if (enabled) {
-        Profiler.setTraceProfilerService(null);
+        Profiler.instance().stop();
+        Profiler.instance().clear();
       }
     }
+  }
+
+  @Test
+  public void testNonAsciiFilenameInExceptionMessage() throws Exception {
+    Path file = absolutize(unicodeToInternal("nøn-ëxistent"));
+
+    IOException e = assertThrows(IOException.class, () -> file.stat());
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains(unicodeToInternal("/nøn-ëxistent (No such file or directory)"));
   }
 
   @Test

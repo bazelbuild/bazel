@@ -14,26 +14,26 @@
 package com.google.devtools.build.lib.pkgcache;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.server.FailureDetails.PackageOptions.Code;
 import com.google.devtools.build.lib.skyframe.BazelSkyframeExecutorConstants;
 import com.google.devtools.build.lib.testutil.FoundationTestCase;
+import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.List;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
-/**
- * Test package-path logic.
- */
+/** Test package-path logic. */
 @RunWith(JUnit4.class)
 public class PathPackageLocatorTest extends FoundationTestCase {
   private Path buildBazelFile1A;
@@ -46,7 +46,6 @@ public class PathPackageLocatorTest extends FoundationTestCase {
   private Path buildFile3B;
   private Path buildFile3CI;
   private Path rootDir1;
-  private Path rootDir1WorkspaceFile;
   private Path rootDir2;
   private Path rootDir3ParentParent;
   private Path rootDir3;
@@ -103,11 +102,11 @@ public class PathPackageLocatorTest extends FoundationTestCase {
     rootDir2 = scratch.resolve("/somewhere/1234567/build/workspace");
     rootDir3ParentParent = scratch.resolve("/usr/local/google/jrluser-foo");
     rootDir3 = rootDir3ParentParent.getRelative("READONLY/workspace");
-    rootDir4Parent =  scratch.resolve("/usr/local/symlinks/client_symlink_jrluser-foo");
+    rootDir4Parent = scratch.resolve("/usr/local/symlinks/client_symlink_jrluser-foo");
     rootDir4 = rootDir4Parent.getRelative("workspace");
     rootDir5 = scratch.resolve("/foo/bar");
 
-    rootDir1WorkspaceFile = scratch.file(rootDir1 + "/WORKSPACE");
+    scratch.file(rootDir1 + "/WORKSPACE");
     buildBazelFile1A = createBuildFile(rootDir1, "A", true);
     buildFile1B = createBuildFile(rootDir1, "B");
     createBuildFile(rootDir1, "C/I");
@@ -134,8 +133,7 @@ public class PathPackageLocatorTest extends FoundationTestCase {
     buildFile3CI = rootDir3.getRelative("C/I/BUILD");
 
     // Root4
-    FileSystemUtils.ensureSymbolicLink(
-        rootDir4.getRelative("A"), rootDir1.getRelative("A"));
+    FileSystemUtils.ensureSymbolicLink(rootDir4.getRelative("A"), rootDir1.getRelative("A"));
     FileSystemUtils.ensureSymbolicLink(
         rootDir4.getRelative("B/BUILD"), rootDir1.getRelative("B/BUILD"));
     FileSystemUtils.ensureSymbolicLink(
@@ -146,8 +144,7 @@ public class PathPackageLocatorTest extends FoundationTestCase {
         rootDir4.getRelative("C/E/BUILD"), rootDir1.getRelative("C/E/BUILD"));
     FileSystemUtils.ensureSymbolicLink(
         rootDir4.getRelative("F/G/BUILD"), rootDir1.getRelative("F/G/BUILD"));
-    FileSystemUtils.ensureSymbolicLink(
-        rootDir4.getRelative("H/I"), rootDir5.getRelative("H/I"));
+    FileSystemUtils.ensureSymbolicLink(rootDir4.getRelative("H/I"), rootDir5.getRelative("H/I"));
 
     // Root5
     createBuildFile(rootDir5, "H/I");
@@ -261,28 +258,23 @@ public class PathPackageLocatorTest extends FoundationTestCase {
     checkNoPackage(locatorWithSymlinks, "C/D");
   }
 
-  @Test
-  public void testGetWorkspaceFile() throws Exception {
-    assertThat(locator.getWorkspaceFile(SyscallCache.NO_CACHE)).isEqualTo(rootDir1WorkspaceFile);
-  }
-
-  private Path setLocator(String root) {
-    Path nonExistentRoot = scratch.resolve(root);
+  private void setLocator(String... roots) throws Exception {
     this.locator =
         PathPackageLocator.create(
-            /*outputBase=*/ null,
-            Arrays.asList(root),
+            /* outputBase= */ null,
+            Arrays.asList(roots),
             reporter,
-            /*workspace=*/ FileSystemUtils.getWorkingDirectory(),
+            /* workspace= */ FileSystemUtils.getWorkingDirectory(),
             /* clientWorkingDirectory= */ FileSystemUtils.getWorkingDirectory(
                 scratch.getFileSystem()),
             BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY);
-    return nonExistentRoot;
   }
 
   @Test
   public void nonexistentRoot() throws Exception {
-    Path nonExistentRoot1 = setLocator("/non/existent/1/workspace");
+    scratch.dir("/existing/root");
+    Path nonExistentRoot1 = scratch.resolve("/non/existent/1/workspace");
+    setLocator("/existing/root", nonExistentRoot1.getPathString());
     createBuildFile(nonExistentRoot1, "X");
     // Now let's create the root:
     // The package isn't found
@@ -297,15 +289,16 @@ public class PathPackageLocatorTest extends FoundationTestCase {
     Path belowClient = clientPath.getRelative("below/client");
     scratch.dir(belowClient.getPathString());
 
-    List<String> pathElements = ImmutableList.of(
-        "./below/client",        // Client-relative
-        ".",                     // Client-relative
-        "%workspace%/somewhere", // Workspace-relative
-        // Absolute
-        clientPath.getRelative("below").getPathString());
+    ImmutableList<String> pathElements =
+        ImmutableList.of(
+            "./below/client", // Client-relative
+            ".", // Client-relative
+            "%workspace%/somewhere", // Workspace-relative
+            // Absolute
+            clientPath.getRelative("below").getPathString());
     assertThat(
             PathPackageLocator.create(
-                    /*outputBase=*/ null,
+                    /* outputBase= */ null,
                     pathElements,
                     reporter,
                     workspace.asFragment(),
@@ -323,10 +316,12 @@ public class PathPackageLocatorTest extends FoundationTestCase {
   @Test
   public void testRelativePathWarning() throws Exception {
     Path workspace = scratch.dir("/some/path/to/workspace");
+    scratch.dir("/some/path/to/workspace/foo");
+    scratch.dir("/some/path/to/workspace/foo/foo");
 
     // No warning if workspace == cwd.
     PathPackageLocator.create(
-        /*outputBase=*/ null,
+        /* outputBase= */ null,
         ImmutableList.of("./foo"),
         reporter,
         workspace.asFragment(),
@@ -335,7 +330,7 @@ public class PathPackageLocatorTest extends FoundationTestCase {
     assertThat(eventCollector.count()).isSameInstanceAs(0);
 
     PathPackageLocator.create(
-        /*outputBase=*/ null,
+        /* outputBase= */ null,
         ImmutableList.of("./foo"),
         reporter,
         workspace.asFragment(),
@@ -349,13 +344,36 @@ public class PathPackageLocatorTest extends FoundationTestCase {
   @Test
   public void testDollarSigns() throws Exception {
     Path workspace = scratch.dir("/some/path/to/workspace$1");
+    scratch.dir("/some/path/to/workspace$1/blabla");
 
     PathPackageLocator.create(
-        /*outputBase=*/ null,
+        /* outputBase= */ null,
         ImmutableList.of("%workspace%/blabla"),
         reporter,
         workspace.asFragment(),
         workspace.getRelative("foo"),
         BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY);
+  }
+
+  @Test
+  public void testNonExistentPackagePath() throws Exception {
+    Path workspace = scratch.dir("/some/path/to/workspace");
+    AbruptExitException e =
+        assertThrows(
+            AbruptExitException.class,
+            () ->
+                PathPackageLocator.create(
+                    /* outputBase= */ null,
+                    ImmutableList.of("/nonexistent1", "/nonexistent2"),
+                    reporter,
+                    workspace.asFragment(),
+                    workspace,
+                    BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY));
+    assertThat(e.getDetailedExitCode().getFailureDetail().getMessage())
+        .contains(
+            "None of the directories specified in --package_path '/nonexistent1:/nonexistent2'"
+                + " exist");
+    assertThat(e.getDetailedExitCode().getFailureDetail().getPackageOptions().getCode())
+        .isEqualTo(Code.PACKAGE_PATH_INVALID);
   }
 }

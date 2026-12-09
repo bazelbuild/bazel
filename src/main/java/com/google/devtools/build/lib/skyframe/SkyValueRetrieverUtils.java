@@ -19,6 +19,7 @@ import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupSummaryKey;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.skyframe.serialization.DependOnFutureShim.DefaultDependOnFutureShim;
 import com.google.devtools.build.lib.skyframe.serialization.DeserializedSkyValue;
@@ -30,13 +31,15 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Re
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalResult;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievedValue;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.AnalysisValueWithMtsv;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheUploadClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import com.google.devtools.build.skyframe.Version;
 import java.util.function.Supplier;
 
 /**
@@ -48,16 +51,16 @@ public final class SkyValueRetrieverUtils {
   public static RetrievalResult retrieveRemoteSkyValue(
       SkyKey key,
       Environment env,
-      RemoteAnalysisCacheReaderDepsProvider analysisCachingDeps,
+      SkycacheReaderDepsProvider analysisCachingDeps,
       Supplier<? extends SerializableSkyKeyComputeState> stateSupplier)
       throws InterruptedException {
     if (env.inErrorBubbling()) {
       // Remote retrieval during error bubbling causes incorrect error propagation. See b/449016469.
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     if (analysisCachingDeps.shouldBailOutOnMissingFingerprint()) {
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     Label label =
@@ -71,33 +74,36 @@ public final class SkyValueRetrieverUtils {
 
     if (label == null) {
       // If there's no label, there's no cached data.
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     SkyValueRetriever retriever = analysisCachingDeps.getSkyValueRetriever();
     RemoteAnalysisCacheClient client = analysisCachingDeps.getAnalysisCacheClient();
     if (retriever == null || client == null) {
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     RetrievalResult retrievalResult = null;
     RetrievalContext state = env.getState(stateSupplier).getRetrievalContext();
     if (state.isInitialQuery()) {
-      state.setStartTimestampNanos(System.nanoTime());
+      state.setStartTimestampNanos(BlazeClock.nanoTime());
     }
     try {
       retrievalResult =
           retriever.tryRetrieve(env, new DefaultDependOnFutureShim(env), client, key, state);
-      if (retrievalResult instanceof RetrievedValue || retrievalResult instanceof NoCachedData) {
+      retrievalResult =
+          maybeUnwrapVersionedSkyValue(key, retrievalResult, env, analysisCachingDeps);
+      if ((retrievalResult instanceof RetrievedValue || retrievalResult instanceof NoCachedData)
+          && state.markResultRecorded()) {
         analysisCachingDeps.recordRetrievalResult(
             retrievalResult, key, state.getPhaseDurationMicros());
       }
     } catch (SerializationException e) {
       // Don't crash the build if deserialization failed. Gracefully fallback to local evaluation.
-      analysisCachingDeps.recordSerializationException(e, key, state.getPhaseDurationMicros());
-      retrievalResult = new NoCachedData(e.getReason());
-    } catch (RuntimeException | InterruptedException e) {
-      throw e;
+      if (state.markResultRecorded()) {
+        analysisCachingDeps.recordSerializationException(e, key, state.getPhaseDurationMicros());
+      }
+      retrievalResult = NoCachedData.of(e.getReason());
     } finally {
       if (retrievalResult == Restart.RESTART) {
         state.addRestart();
@@ -116,11 +122,31 @@ public final class SkyValueRetrieverUtils {
     return retrievalResult;
   }
 
-  public static void tryUploadAsync(
-      RemoteAnalysisCacheReaderDepsProvider cachingDeps,
+  private static RetrievalResult maybeUnwrapVersionedSkyValue(
       SkyKey key,
-      SkyValue value,
-      Environment env)
+      RetrievalResult retrievalResult,
+      Environment env,
+      SkycacheReaderDepsProvider analysisCachingDeps) {
+    if (!(key instanceof ActionLookupKey)
+        || !(retrievalResult instanceof RetrievedValue(SkyValue value))) {
+      return retrievalResult;
+    }
+
+    if (value instanceof AnalysisValueWithMtsv(SkyValue innerValue, Version mtsv)) {
+      if (analysisCachingDeps.getSkycacheAnalysisOnly()
+          && env.getMaxTransitiveSourceVersionSoFar() != null) {
+        env.injectVersion(mtsv);
+      }
+      return new RetrievedValue(innerValue);
+    }
+    if (analysisCachingDeps.getSkycacheAnalysisOnly()) {
+      return NoCachedData.of(MissReason.MISS_REASON_MISSING_MTSV);
+    }
+    return retrievalResult;
+  }
+
+  public static void tryUploadAsync(
+      SkycacheReaderDepsProvider cachingDeps, SkyKey key, SkyValue value, Environment env)
       throws InterruptedException {
     if (!cachingDeps.mode().isAsyncUpload()) {
       return;

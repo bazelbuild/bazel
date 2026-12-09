@@ -1,3 +1,804 @@
+## Release 11.0.0-pre.20261202.2 (2026-12-08)
+
+```
+Baseline: e71263d370d3c0cb35b79cb2421e62bbd32b002d
+
+Cherry picks:
+
+   + 7ed9d42cb1983555cad1bb1899341a86d0bfec2c:
+     Release 11.0.0-pre.20261202.2 (2026-12-08)
+   + dea835b4475f8fe443d50449961d29bfbb21c4f2:
+     Release 11.0.0-pre.20261202.2 (2026-12-08)
+```
+
+Incompatible changes:
+
+  - Added `--incompatible_separate_test_spawn_mnemonics`. When
+    enabled, test.xml generation and split coverage postprocessing
+    spawns use the `TestXmlGeneration` and
+    `TestCoveragePostProcessing` mnemonics instead of `TestRunner`.
+  - `--incompatible_remove_ctx_android_fragment` now defaults to
+    `true`; `ctx.fragments.android` is no longer exposed to Starlark
+    rule implementations.
+
+New features:
+
+  - Add `module_ctx.root_module` and `module_ctx.defining_module`.
+  - `module_ctx.watch()` and `repository_ctx.watch()` now accept
+    multiple paths in one call.
+
+Important changes:
+
+  - Users may specify `--max_query_expression_depth` to a positive
+    value to reject query expressions with a nesting depth exceeding
+    that value. Setting this flag ensures recurisve algorithms inside
+    that visit the expression structure will not produce a
+    `StackOverflowError`.
+  - The warning emitted when a build option change discards the
+    analysis cache now shows the old and new value of each changed
+    option.
+  - Repo rules and module extensions now rerun when the repo mapping
+    changes for a label in an `attr.label` default or in a string
+    passed to a repo rule by a module extension.
+  - Modules from a registry specified as `file://%workspace%/...` now
+    share repo contents cache entries across checkouts at different
+    paths.
+  - SkyQuery now omits inherited package default visibility edges on
+    rules when `--noimplicit_deps` is set, matching standard query.
+  - Local actions on macOS are now started concurrently, which
+    reduces the overhead of builds with many short local actions.
+  - `--memory_profile` output now includes a
+    `<phase>:rust-heap:used:<bytes>` line for each phase.
+  - Define the Bazel threat model.
+  - Fixed a race where interrupting a local command under dynamic
+    execution could return empty stdout and poison Bazel's cached
+    Xcode SDKROOT or DEVELOPER_DIR until server shutdown.
+  - Tests now support path mapping via
+    `--experimental_output_paths=strip` if they have the
+    `supports-path-mapping` execution requirement, e.g. via
+    `--modify_execution_info=TestRunner=+supports-path-mapping`.
+
+This release contains contributions from many people at Google, as well as Alex Scott, David Zbarsky, Fabian Meumertzheim, Lalita Hegade, Martin Kuntz Jacobsen, Salma Samy, Son Luong Ngoc.
+
+## Release 11.0.0-pre.20261124.2 (2026-12-07)
+
+```
+Baseline: e9ea3d5611b6897cde782ff5150a01d209e1a463
+
+Cherry picks:
+
+   + d32fc0e25b7c7e9287245a4c976df1a34361942f:
+     Automated jj rollback of commit
+     fcb52a50fdc1340b756dd9f07a1f947cdd2a1076
+```
+
+Incompatible changes:
+
+  - Args.add(), add_all(), and add_joined() now automatically convert
+    Target values into the string representations of their label.
+  - `--run_under=` now resets Bazel to its default behavior when no
+    `--run_under` has been given
+  - Enforce `--allowed_local_actions_regex` across sandboxed, worker,
+    and dynamic execution
+
+New features:
+
+  - The new `File.rlocation_path` field returns the path of a file
+    accepted by the `Rlocation` function of runfiles libraries.
+  - `--test_output=streamed` now streams the output of remotely
+    executed tests while they run, on remote executors that advertise
+    live output streams in `ExecuteOperationMetadata`.
+
+Important changes:
+
+  - With `--watchfs`, Bazel no longer keeps using the old spelling of
+    a directory on a case-insensitive file system after a rename that
+    only changed its case.
+  - `--http_max_parallel_downloads` now applies per host. Bazel
+    registry files are fetched with a separate per-host limit of at
+    least 32 parallel downloads.
+  - On Windows, when `BAZEL_SH` is unset, the client no longer picks
+    the WSL `bash.exe` from `%WINDIR%` or
+    `%LOCALAPPDATA%\Microsoft\WindowsApps`, and falls back to Git for
+    Windows (machine or per-user install) when no other Bash is found.
+  - Updated the embedded JDK to 27.0.1.1 to address CVE-2026-114938
+    (see
+    https://openjdk.org/groups/vulnerability/advisories/2026-11-17).
+  - Fixed the handling of non-ASCII characters in invocation
+    policies, regex options, globs, path options and file system
+    error messages.
+  - Fixed the handling of non-ASCII characters in remote execution
+    and caching, credential helpers and the remote downloader.
+
+This release contains contributions from many people at Google, as well as Alex Scott, David Sanderson, David Zbarsky, Fabian Meumertzheim, Fabian Meumertzheim, Faris Basha TM, Martin Kuntz Jacobsen, Philipp Stephani, UebelAndre.
+
+## Release 11.0.0-pre.20261117.1 (2026-11-30)
+
+```
+Baseline: 19a00038636e68d1cf7e5da0d09fd8a3f2bbdc35
+```
+
+Important changes:
+
+  - Document that target names allow spaces, backticks, and non-ASCII
+    characters.
+  - Workspace-independent commands such as `version` work outside a
+    workspace with `--downloader_config` set.
+  - Buffered stdout/stderr is now reported to the Build Event
+    Protocol at least once per second, so BES frontends show
+    up-to-date console output while long-running actions execute.
+  - Add the `--redact_client_env` startup flag to redact additional
+    client environment variables from the server log.
+
+This release contains contributions from many people at Google, as well as Armando Montanez, Chuck Grindel, David Zbarsky, Dmitry Spikhalsky, Fabian Meumertzheim, Fabian Meumertzheim, Tamir Duberstein.
+
+## Release 11.0.0-pre.20261114.1 (2026-11-19)
+
+```
+Baseline: 88c9fc464a967c973ae64c7cb251a4c31094e703
+
+Cherry picks:
+
+   + caddbfc7e1da6df83072c9aa5c0b44e7ad8de077:
+     Release 11.0.0-pre.20261114.1 (2026-11-19)
+   + bc2cfb77781fa1751df74d8dc07158d031ec0382:
+     Release 11.0.0-pre.20261114.1 (2026-11-19)
+```
+
+Incompatible changes:
+
+  - `kind()` and the `Kind` enum have been removed from `Expression`
+    and `Statement` types in the Starlark interpreter.
+
+Important changes:
+
+  - On Windows, the end of a test's output is no longer sometimes
+    missing from its test log and `test.xml`.
+  - Fixed exclusive-if-local tag limiting concurrency on remote exec
+  - On Windows,
+    [`--experimental_strict_repo_env`](https://bazel.build/reference/c
+    ommand-line-reference#flag--experimental_strict_repo_env) now
+    keeps `SYSTEMROOT` and `SYSTEMDRIVE` in the repository
+    environment.
+  - `bazel info` now resolves label-typed options such as
+    `--platforms` with the main repository mapping and applies
+    `flag_alias()`es and Starlark flags when it prints
+    configuration-dependent keys such as `bazel-bin`.
+  - Fixed the handling of non-ASCII characters in query, aquery and
+    cquery output, the Starlark debugger and Starlark CPU and memory
+    profiles.
+
+This release contains contributions from many people at Google, as well as Alex Scott, armandomontanez, David Zbarsky, Fabian Meumertzheim, Fabian Meumertzheim, gztong666, Ivan Verevkin, John Cater, Justin, Keith Smiley, Martin Kuntz Jacobsen, Michael Tänzer, Mikhail Filippov, Son Luong Ngoc, Tamir Duberstein, UebelAndre, Vanja Pejovic, Wade Carpenter.
+
+## Release 9.3.3 (2026-11-19)
+
+```
+
+Release Notes:
+
+General:
++ Release 9.3.2 (2026-11-04)
++ Update the embedded JDK to 25.0.5.1. (#32792)
+
+
+Acknowledgements:
+
+This release contains contributions from many people at Google, as well as Xùdōng Yáng.
+```
+
+## Release 7.7.3 (2026-11-19)
+
+```
+
+Release Notes:
+
+General:
++ Release 7.7.2 (2026-10-23)
++ Update the embedded JDK to 21.0.13.1. (#32791)
+
+
+Acknowledgements:
+
+This release contains contributions from many people at Google, as well as Xùdōng Yáng.
+```
+
+## Release 8.9.0 (2026-11-19)
+
+```
+
+Release Notes:
+
+```
+
+## Release 11.0.0-pre.20261103.3 (2026-11-17)
+
+```
+Baseline: 7f1a880ae06600dabf6b852de43a7ae6f6b68a82
+
+Cherry picks:
+
+   + b0c96ba57af49deeb04cd6756bbdd9ab3b4b1777:
+     Avoid stream and temporary allocations in Starlark type
+     construction.
+   + 7018f4a84126fe4b238fa628e82705aabbc071e7:
+     Compute StarlarkProvider types lazily.
+   + 47576679786898ffb5cf28789a1fe86b2eee24bc:
+     Handle GitHub API errors and skip rolling releases in
+     relnotes.py.
+   + 0310b164abe1f967771b77fbdf33f301b1840600:
+     Automated rollback of commit
+     3d1925ba871174d82b0a50a94c467eb0cb9b024b.
+   + 01595c124be99235c0c99ded6bafddc1ef5b0b5d:
+     Fix `.ar` extraction of BSD long names with NUL padding (#32592)
+```
+
+Incompatible changes:
+
+  - The `files` of `http_archive` and `archive_override` are now
+    copied instead of symlinked, which allows the repo contents cache
+    to store these repos. The `symlink_files` method in
+    `@bazel_tools//tools/build_defs/repo:utils.bzl` has been removed.
+  - Exec properties that are execution requirements only interpreted
+    by Bazel (keys starting with `no-`, `supports-` or `disable-` as
+    well as `local` and `worker-key-mnemonic`) are no longer sent to
+    remote executors and no longer affect remote cache keys.
+
+New features:
+
+  - [`ActionExecuted`](https://bazel.build/remote/bep-glossary#actione
+    xecuted) events now report the runner of each spawn and whether
+    it was a cache hit in `strategy_details`.
+  - `--file_write_strategy=remote` and
+    `--template_expansion_strategy=remote` keep the outputs of
+    `ctx.actions.write` and `ctx.actions.expand_template` in the
+    remote and/or disk cache instead of writing them to disk when
+    building without the bytes.
+  - add omit_macro_internals parameter to native.existing_rules()
+
+Important changes:
+
+  - Target counts of 10,000 or more in the "Found" summaries for
+    builds and tests now include comma separators, matching other CLI
+    messages.
+  - `--experimental_use_hermetic_linux_sandbox` now fails the build
+    on Linux when `linux-sandbox` is not supported, instead of
+    silently falling back to `processwrapper-sandbox`; making it
+    consistent with experimental_use_windows_sandbox.
+  - `--expand_param_files` now also expands the arguments persisted
+    in the execution log.
+  - --experimental_starlark_static_type_checking is enabled by default
+  - Tests on Windows no longer require Bash unless coverage is
+    collected.
+
+This release contains contributions from many people at Google, as well as alex-the-third, bazel.build machine account, Cy Cheng, David Zbarsky, dependabot[bot], Dmitry Spikhalsky, Fabian Meumertzheim, Fabian Meumertzheim, gztong666, iMostfa, Jordan, Joseph Gette, Lalita Hegade, Sarad Pant, Yossi Eliaz.
+
+## Release 11.0.0-pre.20261028.2 (2026-11-06)
+
+```
+Baseline: ecb89d3cf2e09bd9d04d09b280fe3d649833b12a
+
+Cherry picks:
+
+   + e7e982927047cbec547ce5d7753f2cf9c5f7f046:
+     Honor --incompatible_disable_transitions_on in PROJECT.scl files
+     and platform definitions and platform mappings. Also change the
+     behavior of this flag to allow these flags to be set in the exec
+     transition passed by --experimental_exec_config.
+   + 1585138a0cae7625b09c74c682482d737b2ef83d:
+     Handle GitHub API errors and skip rolling releases in
+     relnotes.py.
+```
+
+New features:
+
+  - The new `--inject_module={module name}={path}` flag adds a module
+    from a local path as a dependency of the root module, without
+    editing `MODULE.bazel`.
+  - The new `copy` method on `repository_ctx` and `module_ctx` copies
+    a file or directory, using OS and file system optimizations such
+    as reflinks if available.
+
+Important changes:
+
+  - Visibility of implicit dependencies of subrules are checked
+    against the subrule package instead of that of the rule.
+  - `--test_env==NAME` (and `--action_env==NAME`) now also unsets
+    variables that Bazel sets by default, e.g. `--test_env==HOME`.
+  - Fix a crash when input pruning and remote action rewinding
+    interact with runfiles trees.
+  - Reduce zstd-compressed remote upload size and encoding overhead.
+  - Bazel detects file changes using file modification and change
+    times at the full precision provided by the operating system
+    instead of at millisecond precision.
+  - Asynchronous sandbox deletion now deletes on the action thread
+    once 256 sandbox trees are waiting, bounding the disk space,
+    inodes and hardlinks held by pending deletions.
+  - Fixed the handling of non-ASCII characters in repository
+    downloads, archive extraction, registries, module extension facts
+    in the lockfile and `bazel mod` output.
+
+This release contains contributions from many people at Google, as well as Benjamin Peterson, Chris McDonald, David Zbarsky, Dmitry Spikhalsky, Fabian Meumertzheim, Fabian Meumertzheim, John Cater, Keith Smiley, Showta Ishizaki, Son Luong Ngoc, Tamir Duberstein.
+
+## Release 11.0.0-pre.20261022.3 (2026-11-05)
+
+```
+Baseline: 93e7f0afc8155d826cec60a9a76b0e070316bf84
+
+Cherry picks:
+
+   + 874721ad3517ca30c62bf9e2428dbdb29ef71082:
+     Automated rollback of commit
+     a2cbc1f4b4303e4e7df927650b46225fdedc7ff2.
+   + 4ddad2e338326232bc57ed789b6e39eb7df2a74c:
+     Handle GitHub API errors and skip rolling releases in
+     relnotes.py.
+```
+
+Incompatible changes:
+
+  - `template_ctx.run` now rejects a template's own output
+    directories passed through `tools`, as it already did for
+    `inputs`. Pass individual files produced by sibling actions
+    instead.
+  - `bazel mod tidy` now evaluates all module extensions in the
+    dependency graph to update the lockfile, including extensions
+    used only by dependencies. It can thus be used as a full
+    replacement for `bazel mod deps` when the goal is to ensure that
+    the lockfile is up-to-date. When using `bazel vendor`, this may
+    require vendoring additional dependencies.
+  - Bazel no longer trims the lines of the `unused_inputs_list` file
+    before matching them against the action's inputs as file names
+    may begin or end with whitespace.
+  - `bazel_dep()` no longer accepts dependencies on the current
+    module, which serve no purpose and were never intended to be
+    allowed. Remove self-dependencies and use the module's own
+    repository name for self-references.
+  - The root module can no longer use `use_repo()` to import an
+    extension repository that it overrides with the root module
+    itself (using `override_repo()` or `inject_repo()`). Remove the
+    self-import and use the root module's existing repository name.
+    Other modules can still import the overridden repository.
+  - The deprecated `@bazel_tools//tools/java:java_stub_template.txt`
+    alias has been removed. Rulesets should maintain their own copy
+    of the template that matches their template expansion code.
+  - `bazel run` of a test now fails with the same error as `bazel
+    test` if no test toolchain matches the test's target platform.
+  - Removed unused or broken `@bazel_tools` content:
+    `tools/build_defs/pkg` (use rules_pkg),
+    `tools/build_defs/cc:cc_import.bzl`, `tools/cpp:toolchain`,
+    `:disable_static_cc_toolchains`, `:current_libc_top`,
+    `:lib_cc_configure` and the `cc_configure` macro, the `tools/jdk`
+    targets `genclass`, `GenClass_deploy.jar`, `turbine_direct`,
+    `turbine_direct_binary_deploy.jar`, `javabuilder`,
+    `JavaBuilder_deploy.jar`, `vanillajavabuilder`, `proguard`,
+    `jre`, `jdk` and `java_runtime_alias`,
+    `tools/jdk:remote_java_repository.bzl`, the
+    `local_java_repository` macro, `android_sdk_proxy_extensions` and
+    `tools/allowlists/skip_validations_allowlist`.
+
+New features:
+
+  - Add `--target_query` / `--target_query_file` flags for
+    building the result of a bazel query in a single command
+  - Added Label.repo_root as a replacement for the deprecated
+    Label.workspace_root.
+  - `ctx.actions.run` now supports redirecting stdout to a file via
+    the new `stdout` parameter.
+  - `bazel query --output=streamed_proto` can opt into parallel
+    serialization with
+    `--experimental_parallel_streamed_proto_output`.
+  - `bazel vendor --lockfile_deps` additionally vendors the
+    repositories required to update the lockfile, e.g. with `bazel
+    mod tidy`, while fetching is disabled, which can be combined with
+    target patterns. The
+    `@bazel_tools//tools:tools_for_bazel_subcommands` filegroup is
+    deprecated.
+  - `bazel dump --skyframe=changed` lists the Skyframe values that
+    the last command created or changed, together with the changed
+    dependencies that caused each change.
+
+Important changes:
+
+  - The `--disk_cache_gc_idle_delay`, `--disk_cache_gc_max_size` and
+    `--disk_cache_gc_max_age` flags are no longer experimental.
+  - The `--install_base_gc_max_age` flag is no longer experimental.
+  - Fixed excessive native thread accumulation when running commands
+    with remote caching or execution enabled in rapid succession.
+  - Ensure test processes receive the full
+    `--local_termination_grace_seconds` period to handle `SIGTERM`
+    and perform cleanup on timeout.
+  - Windows parameter files now preserve empty arguments and
+    correctly escape backslashes before quotes and at the end of
+    quoted arguments.
+  - The self-extracting installer now correctly creates installation
+    directories when custom paths contain spaces.
+  - Add proper error ordering for bazel mobile-install command
+  - Allows Batchfiles ran by CreateProcessW in tw.exe to work under
+    longpathAware.
+  - Fix an O(N^2 log N) analysis phase performance regression when
+    parsing large numbers of Starlark flags.
+  - The `--action_cache_gc_idle_delay`, `--action_cache_gc_threshold`
+    and `--action_cache_gc_max_age` flags are no longer experimental.
+  - `read_user_netrc` in
+    `@bazel_tools//tools/build_defs/repo:utils.bzl` now honors the
+    `NETRC` environment variable, as the `http_*` repository rules
+    already do.
+  - `bazel mod show_repo` now prints the path of each repo's
+    directory as a `# Located at:` comment in text output and as the
+    new `repo_root` field in proto and JSON output.
+  - Sandboxed actions no longer fail with "File exists" when an input
+    is nested under a source directory input.
+  - Fix `bazel run --run_under=... --script_path=...` on Windows to
+    correctly escape batch script invocations and forward arguments.
+  - Bazel on Windows no longer fails with "Command line too long"
+    when running in batch mode with a large environment.
+  - Fixed a Bazel server keeping its command lock after its client
+    was killed, which stalled later invocations.
+  - Add implicit (MODULE.tools) dep on rules_android v0.8.0.
+  - The embedded JDK has been updated to JDK 27.
+  - Platforms whose names contain `/` no longer fail analysis when
+    used in output directory names.
+  - Redact options with FULLY_REDACTED_IN_LOGS in server logs.
+  - --experimental_enable_skyfocus has been fully deprecated and
+    removed.
+  - Fixed a crash with `--keep_going` when the scope of a `genquery`
+    depends on a failing module extension.
+  - Added `bazel info external_directory`, which prints the directory
+    under which external repositories are fetched.
+  - Fixed a server memory leak where a `cli-update-thread` outlived
+    its command after a repository fetch did not report completion.
+  - Removed distrusted eMudhra and Sectigo AAA root CA certificates
+    from the bundled JDK, to address the private key leakage (see
+    https://emudhra.we-have-a-problem.com/).
+  - Clarify error message when a startup option is passed after the
+    command.
+  - Crash logs now redact sensitive command arguments using the same
+    filtering as command logs.
+  - Added `--watch_registry` for local registries. If set, bazel
+    watches these registries for changes, and invalidates the bzlmod
+    local cache.
+  - Allow `label_flag` and `label_setting` dependencies to refine
+    rule environments like `select()` dependencies.
+  - Allow Label.relative() in non-.bzl contexts (for example, in a
+    cquery Starlark callback) as long as the argument doesn't have a
+    repository name component.
+
+This release contains contributions from many people at Google, as well as Albert Lloveras, Andrew Hewitson, Ankit Agarwal, armandomontanez, Benjamin Peterson, Brad Smith, Brandon Lico, Chi Wang, Christian Svensson, colbs255, Daniel Pfeifer, David Jyo, David Zbarsky, dependabot[bot], Dmitry Spikhalsky, Fabian Meumertzheim, Fabian Meumertzheim, George Gensure, gztong666, Henner Zeller, iMostfa, Jasmine Tang, Jordan, Justin, Kapunahele Wong, Kaylie, Keith Smiley, lg-stripe, Manoj Mahapatra, rdark, Régis Desgroppes, Salma Samy, Showta Ishizaki, Son Luong Ngoc, Tamir Duberstein, Ted, Ulrik Falklof, willxiao-amzn.
+
+## Release 7.7.2 (2026-10-23)
+
+```
+
+Release Notes:
+
+```
+
+## Release 7.7.2 (2026-10-22)
+
+```
+
+Release Notes:
+
+```
+
+## Release 9.3.1 (2026-10-20)
+
+```
+
+Release Notes:
+
+```
+
+## Release 8.8.2 (2026-10-20)
+
+```
+
+Release Notes:
+
+```
+
+## Release 9.3.0 (2026-10-07)
+
+```
+
+Release Notes:
+
+```
+
+## Release 10.0.0-pre.20260916.5 (2026-10-02)
+
+```
+Baseline: 6332cd97a4b72907623ae44f32fbc06a00cc9f6f
+
+Cherry picks:
+
+   + 1f39b46f4f3efb0fd4410dab7f776328c88c3753:
+     Avoid storing missing mandatory attribute state as a field on
+     Rule.
+```
+
+New features:
+
+  - `DefaultInfo.executable` exposes the executable of configured
+    targets and directly constructed providers, including providers
+    returned by `ctx.super()`.
+
+Important changes:
+
+  - Skip implicit output generation when mandatory rule attributes
+    are missing to prevent secondary error messages.
+  - Fix crash when evaluating target patterns or paths containing
+    invalid characters or wildcards on Windows.
+  - Facts of reproducible module extensions are now restored to the
+    expected state after external modifications by every Bazel
+    command that updates the lockfile.
+  - Fix for regression in #29284 that caused select builtin actions
+    to incorrectly inherit resource set overrides.
+  - `bazel fetch --force` no longer causes the fetched repos to be
+    fetched again by the next build with a spurious warning about
+    external modifications.
+
+This release contains contributions from many people at Google, as well as Benjamin Peterson, Daniel Burrell, David Zbarsky, Fabian Meumertzheim, Fabian Meumertzheim, Henner Zeller, jdymitarai, Jordan Mele, Keith Smiley, Raiyyan Ur Rahman Mohammed, Son Luong Ngoc.
+
+## Release 8.8.1 (2026-09-24)
+
+```
+
+Release Notes:
+
+```
+
+## Release 10.0.0-pre.20260911.2 (2026-09-18)
+
+```
+Baseline: d4c275b89348663ec7b84e58f75ec8ab46f62101
+
+Cherry picks:
+
+   + 27f9635b3723ff4a2e5b782c768b80b160e8722e:
+     Make the hash codes of providers and configured targets stable.
+```
+
+Incompatible changes:
+
+  - --experimental_sibling_repository_layout is now a no-op.
+
+Important changes:
+
+  - Support `dict(label, string)` aspect attributes in `query
+    --output=proto`.
+  - Transitive rule and toolchain resolution errors are now formatted
+    into a multi-line indented hierarchy.
+    Fixes https://github.com/bazelbuild/bazel/issues/15791
+  - Fix NullPointerException and improve error messages when Starlark
+    implicit output templates reference unset or unknown attributes.
+
+This release contains contributions from many people at Google, as well as Chris McDonald, David Zbarsky, Fabian Meumertzheim, James Judd, Tamir Duberstein, Vladimir Sitnikov.
+
+## Release 10.0.0-pre.20260908.2 (2026-09-15)
+
+```
+Baseline: 6a4878da6a4abeca65ceb60d5bc772123fa53c4a
+
+Cherry picks:
+
+   + 2ce8da8d5c24d7ccf2f6becdc16d7262f2f3c882:
+     Rollback of
+     https://github.com/bazelbuild/bazel/commit/f72ac81d9b589a62012f49
+     b32cf915f4a64c8cfb.
+```
+
+Important changes:
+
+  - Invalidate cached action execution results when remote
+    cache/executor endpoints or `--remote_instance_name` change
+    between invocations.
+  - Fix issue where `bazel test --nobuild` failed with
+    `TEST_WITH_NOANALYZE` instead of succeeding after analysis.
+  - With Build without the Bytes, a requested top-level output that
+    was deleted locally is now reliably redownloaded in the next
+    build that requests it, even if other invocations ran in between.
+  - Avoid redundant remote CAS uploads when using combined disk and
+    remote caching with a cold disk cache.
+  - Fix incremental remote builds failing to create output
+    directories beneath stale dangling symlinks.
+  - credential-helper: treat `null` values in response as unset.
+  - Fixed a rare crash with `NullPointerException` in
+    `ActionInputMap.getIndex` when an action discovers additional
+    inputs while executing.
+  - Add `repository_ctx.patch(directory)`
+  - Disk cache entries deleted by a concurrent garbage collection are
+    now treated as cache misses and don't result in failures.
+  - Fix an issue where Java compilation actions re-execute on every
+    build due to an Action Cache digest mismatch when
+    `--experimental_output_paths=strip` and in-memory `.jdeps` files
+    are enabled.
+  - Credential helper failures now abort HTTP downloads instead of
+    continuing without authentication.
+
+This release contains contributions from many people at Google, as well as Armando Montanez, Fabian Meumertzheim, George Gensure, Henner Zeller, James Judd, Jason Bedard, Jonathan Perry, Keith Smiley, Ming Zhao, Morax, Tamir Duberstein, Yannic Bonenberger.
+
+## Release 10.0.0-pre.20260902.1 (2026-09-10)
+
+```
+Baseline: e2e4c35d7400a1f3cdf3e337bb53e4fa0eafd001
+```
+
+Important changes:
+
+  - Starlark `fail()` calls now format error messages with `Error: `
+    instead of `Error in fail: `.
+    Resolves https://github.com/bazelbuild/bazel/issues/21523.
+  - Aquery now supports the `config(expr, word)` function.
+  - Fixed unnecessary remote-cache hits in incremental BwoB builds
+    after a previous invocation used a broader remote output download
+    policy.
+  - Fix an issue on Windows where empty environment variables (e.g.
+    `--action_env=VAR=`) caused test execution failures in the test
+    wrapper.
+  - `--experimental_override_platform_cpu_name` renamed to
+    `--override_platform_cpu_name`
+  - The macOS sandbox now allows actions to bind sockets when network
+    access is blocked, matching the behavior of the Linux sandbox.
+    Note that macOS cannot restrict inbound connections by peer, so
+    an action that listens on a non-loopback address is reachable
+    from other hosts on the network; outbound traffic remains
+    restricted to loopback.
+  - Clean up unused stashed sandbox directories when shutting down
+    the Bazel server.
+  - Downloader rewrites to endpoints that refuse connections no
+    longer repeat the connector's full retry sequence.
+  - Fix `grep: invalid option -- P` errors on macOS when running
+    release and documentation scripts.
+  - Remote execution, remote caching, and auth flags can now be reset
+    to their default unset state on the command line by passing an
+    empty value (e.g., `--remote_cache=`, `--remote_executor=`,
+    `--google_credentials=`).
+
+This release contains contributions from many people at Google, as well as Alex Eagle, Angus Lees, Armando Montanez, Fabian Meumertzheim, Fabian Meumertzheim, Henner Zeller, jjj-n, Jonathan Perry, justinswe, Keith Smiley, Kip Hamiltons, Salma Samy, Samuel Bronson, Tyler Breisacher, zozo123.
+
+## Release 10.0.0-pre.20260826.1 (2026-09-08)
+
+```
+Baseline: 609cb51089a86f7e40552a1f79c16992376f06db
+
+Cherry picks:
+
+   + bd75cfcf5c906fb6b88515c993edcd34bfadeecb:
+     Update protobuf to 36.0.bcr.1
+     (https://github.com/bazelbuild/bazel/pull/30886)
+```
+
+Incompatible changes:
+
+  - `--rewind_lost_inputs` is now enabled by default. Builds with
+    BwoB automatically recover from remote cache eviction by
+    rewinding actions that generated lost inputs.
+
+New features:
+
+  - With the new
+    `--experimental_keep_change_prunable_nodes_during_gc` flag,
+    Skyframe will keep computed nodes that aren't requested by the
+    current evaluation but whose dependencies would be verified clean
+    after change pruning.
+
+Important changes:
+
+  - `--server_javabase` and nojdk builds of Bazel can now use JREs in
+    addition to JDKs.
+  - Test targets can now be built for a target platform that no
+    execution platform is compatible with, e.g. to cross-compile
+    them. Running such a test fails with an error at execution time
+    instead of failing analysis.
+  - Disk cache action results are now always trusted with
+    `--rewind_lost_inputs`, even if Build without the Bytes makes it
+    so that the outputs are not available locally.
+  - Cycles between `MODULE.bazel` files connected via `include()` are
+    now reported as an error instead of hanging the build.
+  - Fixed a crash while evaluating `MODULE.bazel` files when Skyframe
+    dropped its temporary state in response to memory pressure.
+  - Fixed a build failure with `--execution_log_compact_file` when a
+    C++ action template has no inputs.
+  - Files uploaded to the disk cache are now copied with a
+    copy-on-write clone where the filesystem supports it, so a cache
+    entry can share its blocks with the output it was uploaded from.
+  - Module extensions are now correctly rerun when the root module
+    changes the `dev_dependency` value of a `use_extension` call,
+    which is visible to extensions as
+    `module_ctx.root_module_has_non_dev_dependency`.
+  - None
+    RELNOTES: None
+  - The C++ include scanner now properly resolves headers that are
+    generated at build time and included as part of the toolchain.
+
+This release contains contributions from many people at Google, as well as Alex Eagle, Armando Montanez, Benjamin Peterson, Chi Wang, David Ostrovsky, David Zbarsky, Fabian Meumertzheim, Fabian Meumertzheim, Fabian Meumertzheim, Fabian Meumertzheim, Garrett Holmstrom, Han-Wen Nienhuys, Herdiyan Adam Putra, Hoyt Summers Pittman, JonathanPerry651, Jordan Mele, Ladd Van Tol, Rahul Butani, Rajkaran Yadav, Tamir Duberstein, Tyler French, wade-arista.
+
+## Release 8.8.0 (2026-08-31)
+
+```
+
+Release Notes:
+
+```
+
+## Release 8.8.0 (2026-08-31)
+
+```
+
+Release Notes:
+
+```
+
+## Release 10.0.0-pre.20260818.1 (2026-08-27)
+
+```
+Baseline: cec8ee49f731e48b5bb336a27a7f2f1be770da48
+
+Cherry picks:
+
+   + 2a60c3357abd1e881088e88747ac7c7baa6f2e79:
+     Roll forward of commit 909985a3b9a1f71106e7cba31eb862078e5bdebe
+     with … (https://github.com/bazelbuild/bazel/pull/30754)
+```
+
+Important changes:
+
+  - Fix `Could not chdir` in `tw.exe` for long runfiles paths on
+    Windows.
+
+This release contains contributions from many people at Google, as well as Anton Karpov, Armando Montanez, Chi Wang, Fabian Meumertzheim, Rgis Desgroppes, Son Luong Ngoc.
+
+## Release 10.0.0-pre.20260811.3 (2026-08-20)
+
+```
+Baseline: 882d6f366dfdb92f031492755ba11185948bd987
+
+Cherry picks:
+
+   + 56cf7a548564f342b6c6f78191780b0f03401e18:
+     Disable non-deterministic interning / memory optimizations when
+     Skycache serialization is needed.
+   + 31d34c8a8cd7cc3481094dcefaa5411a804a7540:
+     Fix non-fatal error in StarlarkProvider.export()
+```
+
+Important changes:
+
+  - Fix `sh_binary` on Windows to pass user arguments as positional
+    parameters to bash instead of concatenating them.
+  - Fixes a possible crash on Windows Arm64 related to JNI strings
+  - Added urlencode($1) support to --downloader_config rewrite rules.
+
+This release contains contributions from many people at Google, as well as Andrew Hewitson, dependabot[bot], Fabian Meumertzheim, Keith Smiley.
+
+## Release 10.0.0-pre.20260806.4 (2026-08-14)
+
+```
+Baseline: 4cc61677898c457f289fa06eb528b99ffaa93ca1
+
+Cherry picks:
+
+   + 2685d96916dbc3d097290cfb240e0b4ee77a7ab0:
+     Fix NullPointerException in CriticalPathComputer.
+   + 40d145301469ebf27d679bdb670aaf3eb056f4b1:
+     Fix duplicate execution info entry crash in SpawnIncludeScanner.
+   + 7f5421b25aae980a5b22b33dbe0a0a27f20d3fda:
+     Automated rollback of commit
+     f138e4937c816d6263bf1b9bc3eb6cc89ded7871.
+   + 53428ca4a01e330c29a01e92487abe52177c583a:
+     Close the coverage post-processing `FileOutErr` before deleting
+     its files (https://github.com/bazelbuild/bazel/pull/30662)
+   + 27aaf57930ab5edf6b24101d791712a949f5617a:
+     Pass Host header to curl in remote-ip sandboxing networking test.
+```
+
+Important changes:
+
+  - Honor XDG_CACHE_HOME on Windows in Bazel.
+
+This release contains contributions from many people at Google, as well as Benedict Chacko, Benjamin Peterson, David Zbarsky, Fabian Meumertzheim, jcater, Keith Smiley, Tamir Duberstein.
+
 ## Release 10.0.0-pre.20260801.1 (2026-08-10)
 
 ```

@@ -32,6 +32,7 @@ import javax.annotation.Nullable;
 /** Creates and manages the contents of a working directory of a persistent worker. */
 final class WorkerExecRoot {
   private final Path workDir;
+  private final Path execRoot;
   private final List<PathFragment> extraDirs;
 
   private final boolean useInMemoryTracking;
@@ -42,11 +43,14 @@ final class WorkerExecRoot {
    * Creates a new WorkerExecRoot.
    *
    * @param workDir The directory (workspace dir) that the worker will be executing in.
+   * @param execRoot The exec root that the inputs are symlinks to.
    * @param extraDirs Directories that must survive sandbox cleanup, e.g. for things that are
    *     bind-mounted.
    */
-  public WorkerExecRoot(Path workDir, List<PathFragment> extraDirs, boolean useInMemoryTracking) {
+  public WorkerExecRoot(
+      Path workDir, Path execRoot, List<PathFragment> extraDirs, boolean useInMemoryTracking) {
     this.workDir = workDir;
+    this.execRoot = execRoot;
     this.extraDirs = extraDirs;
     this.useInMemoryTracking = useInMemoryTracking;
   }
@@ -81,8 +85,8 @@ final class WorkerExecRoot {
     // Then do a full traversal of the parent directory of `workDir`. This will use what we computed
     // above, delete anything unnecessary and update `inputsToCreate`/`dirsToCreate` if something is
     // can be left without changes (e.g., a symlink that already points to the right destination).
-    // We're traversing from workDir's parent directory because external repositories can now be
-    // symlinked as siblings of workDir when --experimental_sibling_repository_layout is in effect.
+    // The traversal starts at the parent directory because that is where the sandbox contents map
+    // is rooted; `workDir` is its only entry.
     SandboxHelpers.cleanExisting(
         workDir.getParentDirectory(),
         inputs,
@@ -90,6 +94,7 @@ final class WorkerExecRoot {
         dirsToCreate,
         workDir,
         treeDeleter,
+        execRoot,
         sandboxContents);
 
     // Finally, create anything that is still missing. This is non-strict only for historical
@@ -99,8 +104,9 @@ final class WorkerExecRoot {
 
     // Track the sandbox contents in memory. This makes the cleanup faster in subsequent runs.
     if (useInMemoryTracking) {
-      sandboxContents = SandboxHelpers.createContentMap(workDir, inputs, outputs);
-      sandboxContentsTimestamp = System.currentTimeMillis();
+      sandboxContents = SandboxHelpers.createContentMap(workDir, execRoot, inputs, outputs);
+      sandboxContentsTimestamp =
+          SandboxHelpers.takeContentMapTimestamp(workDir.getParentDirectory());
     }
   }
 

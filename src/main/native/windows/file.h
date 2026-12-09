@@ -24,6 +24,7 @@
 #define SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE 0x2
 #endif
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -32,15 +33,6 @@ namespace windows {
 
 using std::unique_ptr;
 using std::wstring;
-
-bool IsDeveloperModeEnabled();
-
-DWORD DetermineSymlinkPrivilegeFlag();
-
-// The flag SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE requires
-// developer mode to be enabled. If it is not enabled, do not use the
-// flag. The process will need to be run with elevated privileges.
-const DWORD symlinkPrivilegeFlag = DetermineSymlinkPrivilegeFlag();
 
 template <typename char_type>
 bool HasUncPrefix(const char_type* path) {
@@ -134,7 +126,6 @@ struct CreateSymlinkResult {
   enum {
     kSuccess = 0,
     kError = 1,
-    kTargetIsDirectory = 2,
   };
 };
 
@@ -155,10 +146,11 @@ struct ReadSymlinkOrJunctionResult {
 // prefix if it's longer than MAX_PATH.
 //
 // To read about differences between junctions and directory symlinks,
-// see http://superuser.com/a/343079. In Bazel we only ever create junctions.
+// see http://superuser.com/a/343079.
 int IsSymlinkOrJunction(const WCHAR* path, bool* result, wstring* error);
 
-// Retrieves the FILETIME at which `path` was last changed, including metadata.
+// Retrieves the time at which `path` was last changed, including metadata, in
+// nanoseconds since the Unix epoch.
 //
 // `path` should be an absolute, normalized, Windows-style path, with "\\?\"
 // prefix if it's longer than MAX_PATH.
@@ -196,12 +188,12 @@ int CreateJunction(const wstring& junction_name, const wstring& junction_target,
 
 // Creates a symlink at `symlink_name`, pointing to `symlink_target`.
 // Returns CreateSymlinkResult::kSuccess if could create the symlink.
-// If the target is a directory, this function will return
-// CreateSymlinkResult::kTargetIsDirectory since a junction is preferred
-// instead. When the function returns CreateSymlinkResult::kError and `error`
-// is non-null then `error` receives an error message.
+// The caller must set `is_directory` to the target's type, or its expected type
+// if the target does not exist yet. When the function returns
+// CreateSymlinkResult::kError and `error` is non-null then `error` receives an
+// error message.
 int CreateSymlink(const wstring& symlink_name, const wstring& symlink_target,
-                  wstring* error);
+                  bool is_directory, wstring* error);
 
 // Reads the symlink or junction into 'result'.
 // Returns a value from 'ReadSymlinkOrJunctionResult'.

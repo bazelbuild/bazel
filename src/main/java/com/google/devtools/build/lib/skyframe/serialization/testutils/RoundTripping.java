@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationContext;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationResult;
+import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.LookupAbandonedException;
 import com.google.devtools.build.lib.skyframe.serialization.SkyframeDependencyException;
 import com.google.devtools.build.lib.skyframe.serialization.SkyframeLookupContinuation;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -106,7 +107,9 @@ public class RoundTripping {
   }
 
   public static ByteString toBytesMemoizedAndBlocking(
-      ObjectCodecs codecs, FingerprintValueService fingerprintValueService, Object subject)
+      ObjectCodecs codecs,
+      FingerprintValueService fingerprintValueService,
+      Object subject)
       throws SerializationException {
     SerializationResult<ByteString> result =
         codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject);
@@ -143,6 +146,8 @@ public class RoundTripping {
         // Formally, an InterruptedException may occur when interacting with a LookupEnvironment,
         // but the EnvironmentForUtilities never throws it.
         throw new AssertionError("unexpected InterruptedException", e);
+      } catch (LookupAbandonedException e) {
+        throw new AssertionError("unexpected LookupAbandonedException", e);
       }
       if (futureValue == null) {
         throw new MissingResultException(recordingResultProvider.formatRecordedSkyKeys());
@@ -193,10 +198,14 @@ public class RoundTripping {
   }
 
   public static Object roundTripWithSkyframe(
-      EnvironmentForUtilities.ResultProvider resultProvider, Object subject)
+      EnvironmentForUtilities.ResultProvider resultProvider,
+      Object subject)
       throws SerializationException, SkyframeDependencyException, MissingResultException {
     return roundTripWithSkyframe(
-        new ObjectCodecs(), FingerprintValueService.createForTesting(), resultProvider, subject);
+        new ObjectCodecs(),
+        FingerprintValueService.createForTesting(),
+        resultProvider,
+        subject);
   }
 
   private static class KeyRecordingResultProvider

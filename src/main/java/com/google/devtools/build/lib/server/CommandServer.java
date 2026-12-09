@@ -24,7 +24,6 @@ import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.CommandDispatcher;
-import com.google.devtools.build.lib.runtime.CommandDispatcher.LockingMode;
 import com.google.devtools.build.lib.runtime.CommandDispatcher.UiVerbosity;
 import com.google.devtools.build.lib.runtime.SafeRequestLogging;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
@@ -58,8 +57,6 @@ import com.google.devtools.common.options.OptionsParsingException;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
-import com.google.protobuf.ExtensionRegistry;
-import com.google.protobuf.InvalidProtocolBufferException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Inet4Address;
@@ -69,6 +66,7 @@ import java.net.SocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.Optional;
 import javax.annotation.Nullable;
 
@@ -81,7 +79,8 @@ import javax.annotation.Nullable;
  *
  * <p>Each running RPC has a UUID associated with it that is used to identify it when a client wants
  * to cancel it. Cancellation is done by the client sending the server a Cancel RPC, which results
- * in the main thread of the command being interrupted.
+ * in the main thread of the command being interrupted. A client going away without sending one has
+ * the same effect, see {@link GrpcCommandServer.BlockingStreamObserver}.
  */
 public class CommandServer implements GrpcCommandServer.Callback {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
@@ -131,10 +130,12 @@ public class CommandServer implements GrpcCommandServer.Callback {
     private final ByteString commandIdBytes;
     private final ByteString responseCookieBytes;
 
-    private final GrpcCommandServer.Responder responder;
+    private final GrpcCommandServer.Responder<RunResponse> responder;
 
     RpcCommandExtensionReporter(
-        String commandId, String responseCookie, GrpcCommandServer.Responder responder) {
+        String commandId,
+        String responseCookie,
+        GrpcCommandServer.Responder<RunResponse> responder) {
       this.commandIdBytes = ByteString.copyFromUtf8(commandId);
       this.responseCookieBytes = ByteString.copyFromUtf8(responseCookie);
       this.responder = responder;
@@ -148,8 +149,7 @@ public class CommandServer implements GrpcCommandServer.Callback {
               .setCommandIdBytes(commandIdBytes)
               .setStandardOutput(ByteString.EMPTY)
               .addCommandExtensions(commandExtension)
-              .build()
-              .toByteArray());
+              .build());
     }
   }
 
@@ -174,13 +174,13 @@ public class CommandServer implements GrpcCommandServer.Callback {
     private final ByteString responseCookieBytes;
 
     private final StreamType type;
-    private final GrpcCommandServer.Responder responder;
+    private final GrpcCommandServer.Responder<RunResponse> responder;
 
     RpcOutputStream(
         String commandId,
         String responseCookie,
         StreamType type,
-        GrpcCommandServer.Responder responder) {
+        GrpcCommandServer.Responder<RunResponse> responder) {
       this.commandIdBytes = ByteString.copyFromUtf8(commandId);
       this.responseCookieBytes = ByteString.copyFromUtf8(responseCookie);
       this.type = type;
@@ -203,7 +203,7 @@ public class CommandServer implements GrpcCommandServer.Callback {
 
         try {
           // This can block waiting for the client to read the available data.
-          responder.onNext(response.build().toByteArray());
+          responder.onNext(response.build());
         } catch (IOException e) {
           // I am not sure whether there are any circumstances under which this call could throw an
           // exception, but I'd rather it be logged than that we crash silently. The documentation
@@ -423,14 +423,7 @@ public class CommandServer implements GrpcCommandServer.Callback {
   }
 
   @Override
-  public void run(byte[] serializedRequest, GrpcCommandServer.Responder responder) {
-    RunRequest request;
-    try {
-      request = RunRequest.parseFrom(serializedRequest, ExtensionRegistry.getEmptyRegistry());
-    } catch (InvalidProtocolBufferException e) {
-      // Programming error: the SC proto must remain backwards-compatible with the LC proto.
-      throw new IllegalStateException(e);
-    }
+  public void run(RunRequest request, GrpcCommandServer.Responder<RunResponse> responder) {
     boolean badCookie = !isValidRequestCookie(request.getCookie());
     if (badCookie || request.getClientDescription().isEmpty()) {
       try {
@@ -445,8 +438,7 @@ public class CommandServer implements GrpcCommandServer.Callback {
                 .setFinished(true)
                 .setExitCode(ExitCode.LOCAL_ENVIRONMENTAL_ERROR.getNumericExitCode())
                 .setFailureDetail(failureDetail)
-                .build()
-                .toByteArray());
+                .build());
         responder.onCompleted();
       } catch (IOException e) {
         logger.atInfo().withCause(e).log("Error while sending RunResponse");
@@ -479,13 +471,10 @@ public class CommandServer implements GrpcCommandServer.Callback {
       commandId = command.getId();
 
       try {
-        // Send the client the command id as soon as we know it.
+        // Send the client the command id as soon as we know it, letting the responder capture the
+        // current thread as the one to interrupt if the client goes away.
         responder.onNext(
-            RunResponse.newBuilder()
-                .setCookie(responseCookie)
-                .setCommandId(commandId)
-                .build()
-                .toByteArray());
+            RunResponse.newBuilder().setCookie(responseCookie).setCommandId(commandId).build());
       } catch (IOException e) {
         logger.atInfo().withCause(e).log("Error while sending initial RunResponse");
       }
@@ -504,12 +493,16 @@ public class CommandServer implements GrpcCommandServer.Callback {
 
         InvocationPolicy policy = InvocationPolicyParser.parsePolicy(request.getInvocationPolicy());
         logger.atInfo().log("Executing command %s", SafeRequestLogging.getRequestLogString(args));
+        Duration blockForLockTimeout =
+            request.hasBlockForLockTimeoutMs()
+                ? Duration.ofMillis(Math.max(0, request.getBlockForLockTimeoutMs()))
+                : (request.getBlockForLock() ? Duration.ofMillis(Long.MAX_VALUE) : Duration.ZERO);
         result =
             dispatcher.exec(
                 policy,
                 args,
                 rpcOutErr,
-                request.getBlockForLock() ? LockingMode.WAIT : LockingMode.ERROR_OUT,
+                blockForLockTimeout,
                 request.getQuiet() ? UiVerbosity.QUIET : UiVerbosity.NORMAL,
                 request.getClientDescription(),
                 clock.currentTimeMillis(),
@@ -529,6 +522,10 @@ public class CommandServer implements GrpcCommandServer.Callback {
                             Command.newBuilder()
                                 .setCode(Command.Code.INVOCATION_POLICY_PARSE_FAILURE))
                         .build()));
+      }
+
+      if (result.shutdown() && request.getPreserveOutputBase()) {
+        shutdownHooks.cancelOutputBaseDeletion();
       }
 
       // Record tasks to be run by IdleTaskManager. This is triggered in RunningCommand#close()
@@ -561,8 +558,7 @@ public class CommandServer implements GrpcCommandServer.Callback {
     }
 
     try {
-      responder.onNext(
-          response.addAllCommandExtensions(result.getResponseExtensions()).build().toByteArray());
+      responder.onNext(response.addAllCommandExtensions(result.getResponseExtensions()).build());
       responder.onCompleted();
 
     } catch (IOException e) {
@@ -574,21 +570,14 @@ public class CommandServer implements GrpcCommandServer.Callback {
   }
 
   @Override
-  public void ping(byte[] serializedRequest, GrpcCommandServer.Responder responder) {
+  public void ping(PingRequest request, GrpcCommandServer.Responder<PingResponse> responder) {
     logger.atInfo().log("Got PingRequest");
-    PingRequest request;
-    try {
-      request = PingRequest.parseFrom(serializedRequest, ExtensionRegistry.getEmptyRegistry());
-    } catch (InvalidProtocolBufferException e) {
-      // Programming error: the SC proto must remain backwards-compatible with the LC proto.
-      throw new IllegalStateException(e);
-    }
     try (RunningCommand command = commandManager.createCommand()) {
       PingResponse.Builder response = PingResponse.newBuilder();
       if (isValidRequestCookie(request.getCookie())) {
         response.setCookie(responseCookie);
       }
-      responder.onNext(response.build().toByteArray());
+      responder.onNext(response.build());
       responder.onCompleted();
     } catch (IOException e) {
       // There is no one to report the failure to.
@@ -597,20 +586,12 @@ public class CommandServer implements GrpcCommandServer.Callback {
   }
 
   @Override
-  public void cancel(byte[] serializedRequest, GrpcCommandServer.Responder responder) {
-    CancelRequest request;
-    try {
-      request = CancelRequest.parseFrom(serializedRequest, ExtensionRegistry.getEmptyRegistry());
-    } catch (InvalidProtocolBufferException e) {
-      // Programming error: the SC proto must remain backwards-compatible with the LC proto.
-      throw new IllegalStateException(e);
-    }
+  public void cancel(CancelRequest request, GrpcCommandServer.Responder<CancelResponse> responder) {
     logger.atInfo().log("Got CancelRequest for command id %s", request.getCommandId());
     try {
       if (isValidRequestCookie(request.getCookie())) {
         commandManager.doCancel(request);
-        responder.onNext(
-            CancelResponse.newBuilder().setCookie(responseCookie).build().toByteArray());
+        responder.onNext(CancelResponse.newBuilder().setCookie(responseCookie).build());
       }
       responder.onCompleted();
     } catch (IOException e) {
@@ -620,21 +601,13 @@ public class CommandServer implements GrpcCommandServer.Callback {
   }
 
   @Override
-  public void updateTerminalSize(byte[] serializedRequest, GrpcCommandServer.Responder responder) {
-    TerminalSizeRequest request;
-    try {
-      request =
-          TerminalSizeRequest.parseFrom(serializedRequest, ExtensionRegistry.getEmptyRegistry());
-    } catch (InvalidProtocolBufferException e) {
-      // Programming error: the SC proto must remain backwards-compatible with the LC proto.
-      throw new IllegalStateException(e);
-    }
+  public void updateTerminalSize(
+      TerminalSizeRequest request, GrpcCommandServer.Responder<TerminalSizeResponse> responder) {
     logger.atInfo().log("Got TerminalSizeRequest for command id %s", request.getCommandId());
     try {
       if (isValidRequestCookie(request.getCookie())) {
         commandManager.doUpdateTerminalSize(request);
-        responder.onNext(
-            TerminalSizeResponse.newBuilder().setCookie(responseCookie).build().toByteArray());
+        responder.onNext(TerminalSizeResponse.newBuilder().setCookie(responseCookie).build());
       }
       responder.onCompleted();
     } catch (IOException e) {

@@ -28,18 +28,21 @@ import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.ArtifactPathResolver;
 import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
+import com.google.devtools.build.lib.actions.PathMapper;
+import com.google.devtools.build.lib.actions.ResourceSetOrBuilder;
 import com.google.devtools.build.lib.actions.SimpleSpawn;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnInputs;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.TestExecException;
+import com.google.devtools.build.lib.analysis.actions.PathMappers;
 import com.google.devtools.build.lib.analysis.actions.SpawnAction;
 import com.google.devtools.build.lib.analysis.test.TestAttempt;
 import com.google.devtools.build.lib.analysis.test.TestResult;
@@ -78,6 +81,7 @@ import java.util.TreeMap;
 // TODO(bazel-team): add tests for this strategy.
 public class StandaloneTestStrategy extends TestStrategy {
   private static final String TEST_NAME_ENV = "TEST_NAME";
+  private static final String TEST_STATUS_ENV = "BAZEL_TEST_STATUS";
   private static final ImmutableMap<String, String> ENV_VARS =
       ImmutableMap.<String, String>builder()
           .put("TZ", "UTC")
@@ -87,6 +91,10 @@ public class StandaloneTestStrategy extends TestStrategy {
           .put("PYTHON_RUNFILES", TestPolicy.RUNFILES_DIR)
           .put("RUNFILES_DIR", TestPolicy.RUNFILES_DIR)
           .put("TEST_TMPDIR", TestPolicy.TEST_TMP_DIR)
+          // The test encyclopedia recommends setting HOME to TEST_TMPDIR. Since this is the first
+          // layer of the test environment, users can override it via --test_env=HOME=... or
+          // --test_env=HOME (inherit) and unset it via --test_env==HOME.
+          .put("HOME", TestPolicy.TEST_TMP_DIR)
           .put("RUN_UNDER_RUNFILES", "1")
           .buildOrThrow();
 
@@ -104,8 +112,14 @@ public class StandaloneTestStrategy extends TestStrategy {
   public TestRunnerSpawn createTestRunnerSpawn(
       TestRunnerAction action, ActionExecutionContext actionExecutionContext)
       throws ExecException, InterruptedException {
+    PathMapper pathMapper =
+        PathMappers.create(
+            action,
+            PathMappers.getOutputPathsMode(action.getConfiguration()),
+            /* isStarlarkAction= */ false,
+            actionExecutionContext.getInputMetadataProvider());
     Map<String, String> testEnvironment =
-        createEnvironment(actionExecutionContext, action, tmpDirRoot);
+        createEnvironment(actionExecutionContext, action, tmpDirRoot, pathMapper);
 
     if (testEnvironment.containsKey(TEST_NAME_ENV)) {
       throw createTestExecException(
@@ -125,8 +139,8 @@ public class StandaloneTestStrategy extends TestStrategy {
     executionInfo.put(
         ExecutionRequirements.TIMEOUT, Long.toString(action.getTimeout().toSeconds()));
 
-    SimpleSpawn.LocalResourcesSupplier localResourcesSupplier =
-        () ->
+    ResourceSetOrBuilder localResources =
+        (os, inputsSize) ->
             action
                 .getTestProperties()
                 .getLocalResourceUsage(
@@ -135,18 +149,26 @@ public class StandaloneTestStrategy extends TestStrategy {
     Spawn spawn =
         new SimpleSpawn(
             action,
-            getArgs(action),
+            getArgs(action, pathMapper),
             ImmutableMap.copyOf(testEnvironment),
             ImmutableMap.copyOf(executionInfo),
             SpawnInputs.of(action.getInputs()),
             NestedSetBuilder.emptySet(Order.STABLE_ORDER),
             ImmutableSet.copyOf(action.getSpawnOutputs()),
             /* mandatoryOutputs= */ ImmutableSet.of(),
-            localResourcesSupplier);
+            localResources,
+            pathMapper);
     Path execRoot = actionExecutionContext.getExecRoot();
     ArtifactPathResolver pathResolver = actionExecutionContext.getPathResolver();
-    Path tmpDir = pathResolver.convertPath(tmpDirRoot.getChild(TestStrategy.getTmpDirName(action)));
+    Path tmpDir =
+        pathResolver.convertPath(
+            tmpDirRoot.getChild(TestStrategy.getTmpDirName(action, PathMapper.NOOP)));
     return new StandaloneTestRunnerSpawn(action, actionExecutionContext, spawn, tmpDir, execRoot);
+  }
+
+  @Override
+  public boolean forceExclusiveIfLocalTestsInParallel() {
+    return true;
   }
 
   private static ImmutableMultimap<String, Path> renameOutputs(
@@ -292,22 +314,6 @@ public class StandaloneTestStrategy extends TestStrategy {
     return new StandaloneProcessedAttemptResult(data, testOutputs);
   }
 
-  private static Map<String, String> setupEnvironment(
-      TestRunnerAction action,
-      Map<String, String> clientEnv,
-      Path execRoot,
-      Path runfilesDir,
-      Path tmpDir) {
-    PathFragment relativeTmpDir;
-    if (tmpDir.startsWith(execRoot)) {
-      relativeTmpDir = tmpDir.relativeTo(execRoot);
-    } else {
-      relativeTmpDir = tmpDir.asFragment();
-    }
-    return DEFAULT_LOCAL_POLICY.computeTestEnvironment(
-        action, clientEnv, runfilesDir.relativeTo(execRoot), relativeTmpDir);
-  }
-
   private TestAttemptResult beginTestAttempt(
       TestRunnerAction testAction,
       Spawn spawn,
@@ -346,7 +352,7 @@ public class StandaloneTestStrategy extends TestStrategy {
   }
 
   private static void writeOutFile(Path inFilePath, Path outFilePath) throws IOException {
-    FileStatus stat = inFilePath.statNullable();
+    FileStatus stat = inFilePath.statIfFound();
     if (stat != null) {
       try {
         if (stat.getSize() > 0) {
@@ -449,22 +455,26 @@ public class StandaloneTestStrategy extends TestStrategy {
    * generate a test.xml file itself.
    */
   private static Spawn createXmlGeneratingSpawn(
-      TestRunnerAction action, ImmutableMap<String, String> testEnv, SpawnResult result) {
+      TestRunnerAction action, Spawn testSpawn, SpawnResult result, BlazeTestStatus testStatus) {
+    PathMapper pathMapper = testSpawn.getPathMapper();
     ImmutableList<String> args =
         ImmutableList.of(
-            action
-                .getTestXmlGeneratorScript()
-                .getExecPath()
+            pathMapper
+                .map(action.getTestXmlGeneratorScript().getExecPath())
                 .getCallablePathStringForOs(action.getExecutionSettings().getExecutionOs()),
-            action.getTestLog().getExecPathString(),
-            action.getTestXml().getExecPathString(),
+            pathMapper.getMappedExecPathString(action.getTestLog()),
+            pathMapper.getMappedExecPathString(action.getTestXml()),
             Integer.toString(result.getWallTimeInMs() / 1000),
             Integer.toString(result.exitCode()));
+    ImmutableMap<String, String> testEnv = testSpawn.getEnvironment();
     ImmutableMap.Builder<String, String> envBuilder = ImmutableMap.builder();
     // "PATH" and "TEST_BINARY" are also required, they should always be set in testEnv.
     Preconditions.checkArgument(testEnv.containsKey("PATH"));
     Preconditions.checkArgument(testEnv.containsKey("TEST_BINARY"));
-    envBuilder.putAll(testEnv).put(TEST_NAME_ENV, action.getTestName());
+    envBuilder
+        .putAll(testEnv)
+        .put(TEST_NAME_ENV, action.getTestName())
+        .put(TEST_STATUS_ENV, testStatus.name());
     // testEnv only contains TEST_SHARD_INDEX and TEST_TOTAL_SHARDS if the test action is sharded,
     // we need to set the default value when the action isn't sharded.
     if (!action.isSharded()) {
@@ -474,9 +484,9 @@ public class StandaloneTestStrategy extends TestStrategy {
     return new SimpleSpawn(
         action,
         args,
-        envBuilder.buildOrThrow(),
-        // Pass the execution info of the action which is identical to the supported tags set on the
-        // test target. In particular, this does not set the test timeout on the spawn.
+        envBuilder.buildKeepingLast(),
+        // Pass the execution info of the action which is identical to the supported tags set on
+        // the test target. In particular, this does not set the test timeout on the spawn.
         action.getExecutionInfo(),
         SpawnInputs.of(
             NestedSetBuilder.create(
@@ -484,7 +494,14 @@ public class StandaloneTestStrategy extends TestStrategy {
         /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
         /* outputs= */ ImmutableSet.of(action.getTestXml()),
         /* mandatoryOutputs= */ null,
-        SpawnAction.DEFAULT_RESOURCE_SET);
+        // The resources are fixed because the execution info above carries the test target's
+        // `resources:` tags (and, via TestTargetProperties, its exec_properties), which
+        // describe the test process, not this script. Letting them override the default would
+        // make a log-to-XML conversion book the whole test's CPU/memory/custom resources and
+        // queue behind unrelated actions.
+        ResourceSetOrBuilder.ignoringOverrides(SpawnAction.DEFAULT_RESOURCE_SET),
+        pathMapper,
+        derivedSpawnMnemonic(action, TestRunnerAction.TEST_XML_GENERATION_MNEMONIC));
   }
 
   private static Spawn createCoveragePostProcessingSpawn(
@@ -496,7 +513,7 @@ public class StandaloneTestStrategy extends TestStrategy {
         ImmutableList.of(action.getCollectCoverageScript().getExecutable().getExecPathString());
 
     Map<String, String> testEnvironment =
-        createEnvironment(actionExecutionContext, action, tmpDirRoot);
+        createEnvironment(actionExecutionContext, action, tmpDirRoot, PathMapper.NOOP);
 
     testEnvironment.put("TEST_SHARD_INDEX", Integer.toString(action.getShardNum()));
     testEnvironment.put(
@@ -523,17 +540,45 @@ public class StandaloneTestStrategy extends TestStrategy {
         /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
         /* outputs= */ ImmutableSet.of(action.getCoverageData()),
         /* mandatoryOutputs= */ null,
-        SpawnAction.DEFAULT_RESOURCE_SET);
+        // As in createXmlGeneratingSpawn: the test target's `resources:` entries describe the
+        // test process, not this post-processing step.
+        ResourceSetOrBuilder.ignoringOverrides(SpawnAction.DEFAULT_RESOURCE_SET),
+        derivedSpawnMnemonic(action, TestRunnerAction.TEST_COVERAGE_POST_PROCESSING_MNEMONIC));
+  }
+
+  private static String derivedSpawnMnemonic(TestRunnerAction action, String separateMnemonic) {
+    return action.usesSeparateSpawnMnemonics() ? separateMnemonic : action.getMnemonic();
   }
 
   private static Map<String, String> createEnvironment(
-      ActionExecutionContext actionExecutionContext, TestRunnerAction action, Path tmpDirRoot) {
+      ActionExecutionContext actionExecutionContext,
+      TestRunnerAction action,
+      Path tmpDirRoot,
+      PathMapper pathMapper) {
     Path execRoot = actionExecutionContext.getExecRoot();
     ArtifactPathResolver pathResolver = actionExecutionContext.getPathResolver();
     Path runfilesDir = pathResolver.convertPath(action.getExecutionSettings().getRunfilesDir());
-    Path tmpDir = pathResolver.convertPath(tmpDirRoot.getChild(TestStrategy.getTmpDirName(action)));
-    return setupEnvironment(
-        action, actionExecutionContext.getClientEnv(), execRoot, runfilesDir, tmpDir);
+    Path resolvedTmpDirRoot = pathResolver.convertPath(tmpDirRoot);
+    PathFragment tmpDir;
+    if (resolvedTmpDirRoot.startsWith(execRoot)) {
+      // A path-mapped spawn runs in its own exec root, so its tmp dir doesn't need a name that is
+      // unique across configurations.
+      tmpDir =
+          resolvedTmpDirRoot
+              .relativeTo(execRoot)
+              .getChild(TestStrategy.getTmpDirName(action, pathMapper));
+    } else {
+      tmpDir =
+          resolvedTmpDirRoot
+              .getChild(TestStrategy.getTmpDirName(action, PathMapper.NOOP))
+              .asFragment();
+    }
+    return DEFAULT_LOCAL_POLICY.computeTestEnvironment(
+        action,
+        actionExecutionContext.getClientEnv(),
+        runfilesDir.relativeTo(execRoot),
+        tmpDir,
+        pathMapper);
   }
 
   @Override
@@ -766,8 +811,7 @@ public class StandaloneTestStrategy extends TestStrategy {
         ImmutableSortedSet<TreeFileArtifact> expandedCoverageDir =
             actionExecutionContext
                 .getOutputMetadataStore()
-                .getTreeArtifactValue(
-                    (SpecialArtifact) testAction.getCoverageDirectoryTreeArtifact())
+                .getTreeArtifactValue((TreeArtifact) testAction.getCoverageDirectoryTreeArtifact())
                 .getChildren();
         ImmutableSet<Artifact> coverageSpawnMetadata =
             ImmutableSet.<Artifact>builder()
@@ -869,7 +913,8 @@ public class StandaloneTestStrategy extends TestStrategy {
     // to download it.
     if (fileOutErr.getOutputPath().exists() && !xmlOutputPath.exists()) {
       Spawn xmlGeneratingSpawn =
-          createXmlGeneratingSpawn(testAction, spawn.getEnvironment(), spawnResults.get(0));
+          createXmlGeneratingSpawn(
+              testAction, spawn, spawnResults.get(0), testResultDataBuilder.getStatus());
       SpawnStrategyResolver spawnStrategyResolver =
           actionExecutionContext.getContext(SpawnStrategyResolver.class);
       // We treat all failures to generate the test.xml here as catastrophic, and won't rerun

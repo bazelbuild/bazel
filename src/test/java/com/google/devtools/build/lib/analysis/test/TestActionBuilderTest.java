@@ -24,6 +24,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.actions.RunfilesTreeAction;
 import com.google.devtools.build.lib.analysis.AnalysisResult;
@@ -49,7 +50,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -190,6 +190,7 @@ public class TestActionBuilderTest extends BuildViewTestCase {
         java_test(
             name = "java",
             srcs = ["Java.java"],
+            test_class = "Java",
             shard_count = 2,
         )
         """);
@@ -758,8 +759,8 @@ public class TestActionBuilderTest extends BuildViewTestCase {
   }
 
   /**
-   * With the default test toolchain, a failure to find a suitable execution platform will result in
-   * a toolchain resolution error.
+   * With the default test toolchain, a failure to find a suitable execution platform doesn't fail
+   * analysis: the test target can still be built, but its test action fails when executed.
    */
   @Test
   public void testNoMatchingExecPlatformWithDefaultTestToolchain() throws Exception {
@@ -815,12 +816,26 @@ public class TestActionBuilderTest extends BuildViewTestCase {
         "--platforms=//:linux_x86_64_target",
         "--host_platform=//:macos_aarch64_exec",
         "--extra_execution_platforms=//:macos_aarch64_exec");
-    reporter.removeHandler(failFastHandler);
-    assertThat(getConfiguredTarget("//:some_test")).isNull();
-    assertContainsEvent(
-        Pattern.compile(
-            "While resolving toolchains for target //:some_test: No matching toolchains found for"
-                + " types:.*?//tools/test:default_test_toolchain_type"));
+    ImmutableList<Artifact.DerivedArtifact> testStatusList = getTestStatusArtifacts("//:some_test");
+    TestRunnerAction testAction = (TestRunnerAction) getGeneratingAction(testStatusList.get(0));
+    // The test action is created so that the test target can be built, but falls back to the first
+    // execution platform and fails when executed.
+    assertThat(testAction.getExecutionPlatform().label())
+        .isEqualTo(Label.parseCanonicalUnchecked("//:macos_aarch64_exec"));
+    // Labels are rendered in display form, except for the value of --toolchain_resolution_debug,
+    // which is matched against the canonical form.
+    assertThat(testAction.getUnrunnableReason())
+        .isEqualTo(
+            """
+            No matching toolchain found for type %s//tools/test:default_test_toolchain_type, which \
+            is required to run tests for target platform //:linux_x86_64_target.
+            To debug, rerun with --toolchain_resolution_debug='%s//tools/test:default_test_toolchain_type'\
+            """
+                .formatted(
+                    TestConstants.TOOLS_REPOSITORY.isMain()
+                        ? ""
+                        : "@" + TestConstants.TOOLS_REPOSITORY.getName(),
+                    TestConstants.TOOLS_REPOSITORY.getCanonicalForm()));
   }
 
   /**
@@ -870,6 +885,84 @@ public class TestActionBuilderTest extends BuildViewTestCase {
         "load('@rules_cc//cc:cc_test.bzl', 'cc_test')",
         "filegroup(name = 'bad_cov_gen')",
         "cc_test(name = 'some_test')");
+  }
+
+  @Test
+  public void testCollectCoverageScriptOnlyDependedOnWithCoverage(
+      @TestParameter boolean collectCodeCoverage) throws Exception {
+    if (collectCodeCoverage) {
+      useConfiguration("--collect_code_coverage");
+    }
+    scratch.file(
+        "some_test.bzl",
+        """
+        def _some_test_impl(ctx):
+            script = ctx.actions.declare_file(ctx.attr.name + ".sh")
+            ctx.actions.write(script, "shell script goes here", is_executable = True)
+            return [DefaultInfo(executable = script)]
+
+        some_test = rule(
+            implementation = _some_test_impl,
+            test = True,
+        )
+        """);
+    scratch.file("BUILD", "load(':some_test.bzl', 'some_test')", "some_test(name = 'some_test')");
+
+    ConfiguredTarget collectCoverageScript =
+        getDirectPrerequisite(
+            getConfiguredTarget("//:some_test"),
+            TestConstants.TOOLS_REPOSITORY.getCanonicalForm() + "//tools/test:collect_coverage");
+    if (collectCodeCoverage) {
+      assertThat(collectCoverageScript).isNotNull();
+    } else {
+      assertThat(collectCoverageScript).isNull();
+    }
+  }
+
+  @Test
+  public void testPathMappingRequirementsDroppedWithCoverage(
+      @TestParameter boolean collectCodeCoverage) throws Exception {
+    useConfiguration(
+        "--modify_execution_info=TestRunner=+supports-heuristic-path-mapping",
+        collectCodeCoverage ? "--collect_code_coverage" : "--nocollect_code_coverage");
+    scratch.file(
+        "some_test.bzl",
+        """
+        def _some_test_impl(ctx):
+            script = ctx.actions.declare_file(ctx.attr.name + ".sh")
+            ctx.actions.write(script, "shell script goes here", is_executable = True)
+            return [DefaultInfo(executable = script)]
+
+        some_test = rule(
+            implementation = _some_test_impl,
+            test = True,
+        )
+        """);
+    scratch.file(
+        "BUILD",
+        """
+        load(":some_test.bzl", "some_test")
+
+        some_test(
+            name = "some_test",
+            tags = ["supports-path-mapping"],
+        )
+        """);
+
+    TestRunnerAction testAction =
+        (TestRunnerAction) getGeneratingAction(getTestStatusArtifacts("//:some_test").get(0));
+    assertThat(testAction.isCoverageMode()).isEqualTo(collectCodeCoverage);
+    if (collectCodeCoverage) {
+      assertThat(testAction.getExecutionInfo())
+          .doesNotContainKey(ExecutionRequirements.SUPPORTS_PATH_MAPPING);
+      assertThat(testAction.getExecutionInfo())
+          .doesNotContainKey(ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING);
+    } else {
+      assertThat(testAction.getExecutionInfo())
+          .containsKey(ExecutionRequirements.SUPPORTS_PATH_MAPPING);
+      assertThat(testAction.getExecutionInfo())
+          .containsKey(ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING);
+    }
   }
 
   private ImmutableList<Artifact.DerivedArtifact> getTestStatusArtifacts(String label)

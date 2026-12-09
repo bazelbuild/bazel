@@ -36,7 +36,6 @@ import com.google.devtools.build.lib.analysis.TransitiveInfoProviderMap;
 import com.google.devtools.build.lib.analysis.TransitiveInfoProviderMapBuilder;
 import com.google.devtools.build.lib.analysis.Util;
 import com.google.devtools.build.lib.analysis.config.ConfigMatchingProvider;
-import com.google.devtools.build.lib.analysis.starlark.StarlarkApiProvider;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.concurrent.BlazeInterners;
@@ -49,6 +48,7 @@ import com.google.devtools.build.lib.packages.RuleClassId;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
+import com.google.devtools.build.lib.skyframe.serialization.autocodec.SerializationConstant;
 import com.google.devtools.build.lib.starlarkbuildapi.ActionApi;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.function.Consumer;
@@ -91,6 +91,7 @@ public final class RuleConfiguredTarget extends AbstractConfiguredTarget {
       ActionLookupKey actionLookupKey,
       NestedSet<PackageGroupContents> visibility,
       boolean isCreatedInSymbolicMacro,
+      boolean isExemptFromTrimming,
       TransitiveInfoProviderMap providers,
       ImmutableMap<Label, ConfigMatchingProvider> configConditions,
       ImmutableList<ConfiguredTargetKey> implicitDeps,
@@ -108,17 +109,12 @@ public final class RuleConfiguredTarget extends AbstractConfiguredTarget {
       // many targets are created in macros.)
       providerBuilder.add(CreatedInSymbolicMacroMarker.INSTANCE);
     }
+    if (isExemptFromTrimming) {
+      providerBuilder.add(TrimmingExemptMarker.INSTANCE);
+    }
     checkState(providerBuilder.contains(RunfilesProvider.class), actionLookupKey);
     checkState(providerBuilder.contains(FileProvider.class), actionLookupKey);
     checkState(providerBuilder.contains(FilesToRunProvider.class), actionLookupKey);
-
-    // Initialize every StarlarkApiProvider
-    for (int i = 0; i < providers.getProviderCount(); i++) {
-      Object obj = providers.getProviderInstanceAt(i);
-      if (obj instanceof StarlarkApiProvider starlarkApiProvider) {
-        starlarkApiProvider.init(this);
-      }
-    }
 
     this.providers = providerBuilder.build();
     this.configConditions = configConditions;
@@ -135,6 +131,7 @@ public final class RuleConfiguredTarget extends AbstractConfiguredTarget {
         ruleContext.getOwner(),
         ruleContext.getVisibility(),
         /* isCreatedInSymbolicMacro= */ ruleContext.getRule().isCreatedInSymbolicMacro(),
+        /* isExemptFromTrimming= */ ruleContext.isExemptFromTrimming(),
         providers,
         ruleContext.getConfigConditions(),
         Util.findImplicitDeps(ruleContext),
@@ -161,6 +158,7 @@ public final class RuleConfiguredTarget extends AbstractConfiguredTarget {
         actionLookupKey,
         visibility,
         isCreatedInSymbolicMacro,
+        /* isExemptFromTrimming= */ false,
         providers,
         configConditions,
         ImmutableList.of(),
@@ -201,9 +199,29 @@ public final class RuleConfiguredTarget extends AbstractConfiguredTarget {
     private CreatedInSymbolicMacroMarker() {}
   }
 
+  /**
+   * Marker provider indicating this pass-through wrapper target is exempted from {@code
+   * --trim_configured_targets} because it wraps an exempt prerequisite.
+   */
+  @VisibleForSerialization
+  static final class TrimmingExemptMarker implements TransitiveInfoProvider {
+    @SerializationConstant @VisibleForSerialization
+    static final TrimmingExemptMarker INSTANCE = new TrimmingExemptMarker();
+
+    private TrimmingExemptMarker() {}
+  }
+
   @Override
   public boolean isCreatedInSymbolicMacro() {
     return getProvider(CreatedInSymbolicMacroMarker.class) != null;
+  }
+
+  /**
+   * Returns whether this target was marked exempt from {@code --trim_configured_targets} as a
+   * pass-through wrapper around an exempt prerequisite.
+   */
+  public boolean isExemptFromTrimming() {
+    return getProvider(TrimmingExemptMarker.class) != null;
   }
 
   /** The configuration conditions that trigger this rule's configurable attributes. */

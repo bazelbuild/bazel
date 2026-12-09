@@ -16,16 +16,15 @@ package com.google.devtools.build.lib.remote.util;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Strings.isNullOrEmpty;
 import static com.google.common.base.Throwables.getStackTraceAsString;
-import static com.google.common.base.Throwables.throwIfInstanceOf;
-import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
-import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.util.stream.Collectors.joining;
 
 import build.bazel.remote.execution.v2.Action;
 import build.bazel.remote.execution.v2.ActionResult;
 import build.bazel.remote.execution.v2.Digest;
+import build.bazel.remote.execution.v2.ExecutedActionMetadata;
 import build.bazel.remote.execution.v2.Platform;
 import com.google.common.base.Ascii;
 import com.google.common.base.Throwables;
@@ -36,19 +35,15 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
-import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
-import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
 import com.google.devtools.build.lib.remote.ExecutionStatusException;
 import com.google.devtools.build.lib.remote.common.ActionKey;
-import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.common.OutputDigestMismatchException;
 import com.google.devtools.build.lib.remote.common.RemoteExecutionCapabilitiesException;
-import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteExecution;
@@ -74,11 +69,7 @@ import java.io.OutputStream;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
 import java.util.function.BiFunction;
 import javax.annotation.Nullable;
 
@@ -86,41 +77,6 @@ import javax.annotation.Nullable;
 public final class Utils {
 
   private Utils() {}
-
-  /**
-   * Returns the result of a {@link Future} if successful, or throws any checked {@link Exception}
-   * directly if it's an {@link IOException} or else wraps it in an {@link IOException}.
-   *
-   * <p>Cancel the future on {@link InterruptedException}
-   */
-  public static <T> T getFromFuture(Future<T> f) throws IOException, InterruptedException {
-    return getFromFuture(f, /* cancelOnInterrupt */ true);
-  }
-
-  /**
-   * Returns the result of a {@link Future} if successful, or throws any checked {@link Exception}
-   * directly if it's an {@link IOException} or else wraps it in an {@link IOException}.
-   *
-   * @param cancelOnInterrupt cancel the future on {@link InterruptedException} if {@code true}.
-   */
-  public static <T> T getFromFuture(Future<T> f, boolean cancelOnInterrupt)
-      throws IOException, InterruptedException {
-    try {
-      return f.get();
-    } catch (CancellationException e) {
-      throw new InterruptedException();
-    } catch (ExecutionException e) {
-      throwIfInstanceOf(e.getCause(), InterruptedException.class);
-      throwIfInstanceOf(e.getCause(), IOException.class);
-      throwIfUnchecked(e.getCause());
-      throw new IOException(e.getCause());
-    } catch (InterruptedException e) {
-      if (cancelOnInterrupt) {
-        f.cancel(true);
-      }
-      throw e;
-    }
-  }
 
   /** Constructs a {@link SpawnResult}. */
   public static SpawnResult createSpawnResult(
@@ -130,8 +86,7 @@ public final class Utils {
       boolean cacheHit,
       String runnerName,
       @Nullable InMemoryOutput inMemoryOutput,
-      Timestamp executionStartTimestamp,
-      Timestamp executionCompletedTimestamp,
+      ExecutedActionMetadata executionMetadata,
       SpawnMetrics spawnMetrics,
       String mnemonic) {
     SpawnResult.Builder builder =
@@ -141,16 +96,19 @@ public final class Utils {
             .setExitCode(exitCode)
             .setRunnerName(cacheHit ? runnerName + " cache hit" : runnerName)
             .setCacheHit(cacheHit)
-            .setStartTime(timestampToInstant(executionStartTimestamp))
+            .setStartTime(timestampToInstant(executionMetadata.getExecutionStartTimestamp()))
             .setWallTimeInMs(
                 (int)
                     java.time.Duration.between(
-                            timestampToInstant(executionStartTimestamp),
-                            timestampToInstant(executionCompletedTimestamp))
+                            timestampToInstant(executionMetadata.getExecutionStartTimestamp()),
+                            timestampToInstant(executionMetadata.getExecutionCompletedTimestamp()))
                         .toMillis())
             .setSpawnMetrics(spawnMetrics)
             .setRemote(true)
             .setDigest(digestUtil.asSpawnLogProto(actionKey));
+    if (!executionMetadata.getWorker().isEmpty()) {
+      builder.setExecutorHostname(unicodeToInternal(executionMetadata.getWorker()));
+    }
     if (exitCode != 0) {
       builder.setFailureDetail(
           FailureDetail.newBuilder()
@@ -339,7 +297,8 @@ public final class Utils {
       // Display error message returned by the remote service.
       try {
         return "Remote Execution Failure:\n"
-            + executionStatusExceptionErrorMessage((ExecutionStatusException) e.getCause());
+            + unicodeToInternal(
+                executionStatusExceptionErrorMessage((ExecutionStatusException) e.getCause()));
       } catch (InvalidProtocolBufferException protoEx) {
         return "Error occurred attempting to format an error message for "
             + errStatus
@@ -352,7 +311,8 @@ public final class Utils {
       StringBuilder sb = new StringBuilder();
       sb.append(errStatus.getCode().name());
       sb.append(": ");
-      sb.append(errStatus.getDescription());
+      String description = errStatus.getDescription();
+      sb.append(description != null ? unicodeToInternal(description) : null);
       // If the error originated from a credential helper, print additional debugging information.
       for (Throwable t = errStatus.getCause(); t != null; t = t.getCause()) {
         if (t instanceof CredentialHelperException) {
@@ -363,13 +323,21 @@ public final class Utils {
       }
       return sb.toString();
     }
-    return e.getMessage();
+    // The message may quote the description of a status returned by the server, which is Unicode.
+    String message = e.getMessage();
+    String description = errStatus.getDescription();
+    return message != null && description != null
+        ? message.replace(description, unicodeToInternal(description))
+        : message;
   }
 
   public static String grpcAwareErrorMessage(Throwable error, boolean verboseFailures) {
     String errorMessage;
     if (error instanceof IOException ioException) {
       errorMessage = grpcAwareErrorMessage(ioException);
+    } else if (error instanceof io.grpc.StatusRuntimeException
+        || error instanceof io.grpc.StatusException) {
+      errorMessage = unicodeToInternal(error.getMessage());
     } else {
       errorMessage = error.getMessage();
     }
@@ -522,100 +490,6 @@ public final class Utils {
       Throwables.throwIfUnchecked(e);
       throw new AssertionError(e);
     }
-  }
-
-  public static boolean shouldUploadLocalResultsToRemoteCache(
-      RemoteOptions remoteOptions, Map<String, String> executionInfo) {
-    return remoteOptions.getRemoteUploadLocalResults()
-        && Spawns.mayBeCachedRemotely(executionInfo)
-        && !executionInfo.containsKey(ExecutionRequirements.NO_REMOTE_CACHE_UPLOAD);
-  }
-
-  /**
-   * Waits for all transfers to finish.
-   *
-   * <p>If interrupted, all remaining transfers are canceled.
-   */
-  public static void waitForBulkTransfer(Iterable<? extends ListenableFuture<?>> transfers)
-      throws BulkTransferException, InterruptedException {
-    BulkTransferException bulkTransferException = null;
-    InterruptedException interruptedException = null;
-    boolean interrupted = Thread.currentThread().isInterrupted();
-    for (ListenableFuture<?> transfer : transfers) {
-      try {
-        if (interruptedException == null) {
-          // Wait for all transfers to finish.
-          var unused = getFromFuture(transfer, /* cancelOnInterrupt= */ true);
-        } else {
-          transfer.cancel(true);
-        }
-      } catch (IOException e) {
-        if (bulkTransferException == null) {
-          bulkTransferException = new BulkTransferException();
-        }
-        bulkTransferException.add(e);
-      } catch (InterruptedException e) {
-        interrupted = Thread.interrupted() || interrupted;
-        interruptedException = e;
-      }
-    }
-    if (interrupted) {
-      Thread.currentThread().interrupt();
-    }
-    if (interruptedException != null) {
-      if (bulkTransferException != null) {
-        interruptedException.addSuppressed(bulkTransferException);
-      }
-      throw interruptedException;
-    }
-    if (bulkTransferException != null) {
-      throw bulkTransferException;
-    }
-  }
-
-  public static ListenableFuture<Void> mergeBulkTransfer(
-      Iterable<ListenableFuture<Void>> transfers) {
-    return Futures.whenAllComplete(transfers)
-        .callAsync(
-            () -> {
-              BulkTransferException bulkTransferException = null;
-
-              for (var transfer : transfers) {
-                IOException error = null;
-                try {
-                  transfer.get();
-                } catch (CancellationException e) {
-                  return immediateFailedFuture(new InterruptedException());
-                } catch (InterruptedException e) {
-                  return immediateFailedFuture(e);
-                } catch (ExecutionException e) {
-                  var cause = e.getCause();
-                  if (cause instanceof InterruptedException) {
-                    return immediateFailedFuture(cause);
-                  } else if (cause instanceof IOException ioException) {
-                    error = ioException;
-                  } else {
-                    error = new IOException(cause);
-                  }
-                }
-
-                if (error == null) {
-                  continue;
-                }
-
-                if (bulkTransferException == null) {
-                  bulkTransferException = new BulkTransferException();
-                }
-                bulkTransferException.add(error);
-              }
-
-              if (bulkTransferException != null) {
-                return immediateFailedFuture(bulkTransferException);
-              }
-
-              return immediateVoidFuture();
-            },
-            directExecutor());
   }
 
   public static ExecException createExecExceptionForCredentialHelperException(

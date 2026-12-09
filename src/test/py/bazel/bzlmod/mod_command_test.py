@@ -264,7 +264,7 @@ class ModCommandTest(test_base.TestBase):
         'ERROR: Results may be incomplete as 1 extension failed.', stderr
     )
     self.assertIn('\t\tfail("ext failed")', stderr)
-    self.assertIn('Error in fail: ext failed', stderr)
+    self.assertIn('Error: ext failed', stderr)
     self.assertListEqual(
         stdout,
         [
@@ -520,6 +520,15 @@ class ModCommandTest(test_base.TestBase):
     )
     repos = [json.loads(line) for line in stdout]
 
+    _, output_base, _ = self.RunBazel(['info', 'output_base'], rstrip=True)
+    self.assertListEqual(
+        [repo.pop('repoRoot') for repo in repos],
+        [
+            output_base[0] + '/external/' + name
+            for name in ['bar+', 'ext+', 'ext++ext+repo3', 'bar+']
+        ],
+    )
+
     ignored_attrs = {
         'integrity',
         'path',
@@ -547,36 +556,7 @@ class ModCommandTest(test_base.TestBase):
                     '@@bazel_tools//tools/build_defs/repo:http.bzl'
                 ),
                 'apparentName': '@bar_from_foo2',
-                'attribute': [
-                    {
-                        'name': 'strip_prefix',
-                        'type': 'STRING',
-                        'stringValue': '',
-                        'explicitlySpecified': True,
-                        'nodep': False,
-                    },
-                    {
-                        'name': 'remote_file_urls',
-                        'type': 'STRING_LIST_DICT',
-                        'explicitlySpecified': True,
-                    },
-                    {
-                        'name': 'remote_file_integrity',
-                        'type': 'STRING_DICT',
-                        'explicitlySpecified': True,
-                    },
-                    {
-                        'name': 'remote_patches',
-                        'type': 'STRING_DICT',
-                        'explicitlySpecified': True,
-                    },
-                    {
-                        'name': 'remote_patch_strip',
-                        'type': 'INTEGER',
-                        'intValue': 0,
-                        'explicitlySpecified': True,
-                    },
-                ],
+                'attribute': [],
             },
             {
                 'canonicalName': 'ext+',
@@ -610,36 +590,7 @@ class ModCommandTest(test_base.TestBase):
                     '@@bazel_tools//tools/build_defs/repo:http.bzl'
                 ),
                 'moduleKey': 'bar@2.0',
-                'attribute': [
-                    {
-                        'name': 'strip_prefix',
-                        'type': 'STRING',
-                        'stringValue': '',
-                        'explicitlySpecified': True,
-                        'nodep': False,
-                    },
-                    {
-                        'name': 'remote_file_urls',
-                        'type': 'STRING_LIST_DICT',
-                        'explicitlySpecified': True,
-                    },
-                    {
-                        'name': 'remote_file_integrity',
-                        'type': 'STRING_DICT',
-                        'explicitlySpecified': True,
-                    },
-                    {
-                        'name': 'remote_patches',
-                        'type': 'STRING_DICT',
-                        'explicitlySpecified': True,
-                    },
-                    {
-                        'name': 'remote_patch_strip',
-                        'type': 'INTEGER',
-                        'intValue': 0,
-                        'explicitlySpecified': True,
-                    },
-                ],
+                'attribute': [],
             },
         ],
         'wrong output in the show query for module and extension-generated'
@@ -660,19 +611,34 @@ class ModCommandTest(test_base.TestBase):
         ],
         rstrip=True,
     )
+    _, output_base, _ = self.RunBazel(['info', 'output_base'], rstrip=True)
+    self.assertListEqual(
+        [line for line in stdout if line.startswith('# Located at: ')],
+        [
+            '# Located at: "' + output_base[0] + '/external/' + name + '"'
+            for name in [
+                'bar+',
+                'ext+',
+                'ext++ext+repo3',
+                'ext++ext+repo4',
+                'bar+',
+            ]
+        ],
+    )
+    stdout = [line for line in stdout if not line.startswith('# Located at: ')]
     self.assertRegex(stdout.pop(4), r'^  urls = \[".*"\],$')
     self.assertRegex(stdout.pop(4), r'^  integrity = ".*",$')
     self.assertRegex(
-        stdout.pop(8),
+        stdout.pop(4),
         r'^  remote_module_file_urls = \[".*/modules/bar/2.0/MODULE.bazel"\],$',
     )
-    self.assertRegex(stdout.pop(8), r'^  remote_module_file_integrity = ".*",$')
-    self.assertRegex(stdout.pop(15), r'^  path = ".*",$')
-    self.assertRegex(stdout.pop(37), r'^  urls = \[".*"\],$')
-    self.assertRegex(stdout.pop(37), r'^  integrity = ".*",$')
-    self.assertRegex(stdout.pop(41), r'^  remote_module_file_urls = \[".*"\],$')
+    self.assertRegex(stdout.pop(4), r'^  remote_module_file_integrity = ".*",$')
+    self.assertRegex(stdout.pop(10), r'^  path = ".*",$')
+    self.assertRegex(stdout.pop(32), r'^  urls = \[".*"\],$')
+    self.assertRegex(stdout.pop(32), r'^  integrity = ".*",$')
+    self.assertRegex(stdout.pop(32), r'^  remote_module_file_urls = \[".*"\],$')
     self.assertRegex(
-        stdout.pop(41), r'^  remote_module_file_integrity = ".*",$'
+        stdout.pop(32), r'^  remote_module_file_integrity = ".*",$'
     )
     self.assertListEqual(
         stdout,
@@ -686,13 +652,8 @@ class ModCommandTest(test_base.TestBase):
             '  name = "bar+",',
             # pop(4) -- urls=[...]
             # pop(4) -- integrity=...
-            '  strip_prefix = "",',
-            '  remote_patches = {},',
-            '  remote_file_urls = {},',
-            '  remote_file_integrity = {},',
-            # pop(8) -- remote_module_file_urls
-            # pop(8) -- remote_module_file_integrity
-            '  remote_patch_strip = 0,',
+            # pop(4) -- remote_module_file_urls
+            # pop(4) -- remote_module_file_integrity
             ')',
             '',
             '## ext@1.0:',
@@ -702,7 +663,7 @@ class ModCommandTest(test_base.TestBase):
             ),
             'local_repository(',
             '  name = "ext+",',
-            # pop(15) -- path=...
+            # pop(10) -- path=...
             ')',
             '',
             '## @my_repo3:',
@@ -728,15 +689,10 @@ class ModCommandTest(test_base.TestBase):
             ),
             'http_archive(',
             '  name = "bar+",',
-            # pop(37) -- urls=[...]
-            # pop(37) -- integrity=...
-            '  strip_prefix = "",',
-            '  remote_patches = {},',
-            '  remote_file_urls = {},',
-            '  remote_file_integrity = {},',
-            # pop(41) -- remote_module_file_urls=[...]
-            # pop(41) -- remote_module_file_integrity=...
-            '  remote_patch_strip = 0,',
+            # pop(32) -- urls=[...]
+            # pop(32) -- integrity=...
+            # pop(32) -- remote_module_file_urls=[...]
+            # pop(32) -- remote_module_file_integrity=...
             ')',
             '',
         ],
@@ -754,7 +710,7 @@ class ModCommandTest(test_base.TestBase):
         current_key = line[3:-1]  # Remove '## ' prefix and ':' suffix.
 
       elif line.startswith('  name = "') or line.startswith(
-          'Builtin or overridden repo located at:'
+          '# Builtin or overridden repo located at:'
       ):
         if current_key is None:
           self.fail(f'Found repo without key: {line}')
@@ -933,7 +889,7 @@ class ModCommandTest(test_base.TestBase):
     self.AssertExitCode(exit_code, 0, stderr)
     stdout = '\n'.join(stdout)
     self.assertIn('## @bazel_tools:', stdout)
-    self.assertIn('Builtin or overridden repo located at: ', stdout)
+    self.assertIn('# Builtin or overridden repo located at: ', stdout)
     self.assertIn('/embedded_tools', stdout)
 
   def testShowRepoBazelToolsJson(self):
@@ -945,6 +901,42 @@ class ModCommandTest(test_base.TestBase):
     self.AssertExitCode(exit_code, 0, stderr)
     stdout = '\n'.join(stdout)
     self.assertEqual('', stdout)
+
+  def testShowRepoUnicode(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'data_repo = use_repo_rule("//:repo.bzl", "data_repo")',
+            'data_repo(name = "unicode", data = "äöü€🌱")',
+        ],
+    )
+    self.ScratchFile('BUILD')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _impl(ctx):',
+            '  ctx.file("BUILD")',
+            (
+                'data_repo = repository_rule(_impl, attrs = {"data":'
+                ' attr.string()})'
+            ),
+        ],
+    )
+
+    # --charset=ascii is set in the .bazelrc and only affects the tree.
+    exit_code, stdout, stderr = self.RunBazel(
+        ['mod', 'show_repo', '@unicode'],
+        rstrip=True,
+    )
+    self.AssertExitCode(exit_code, 0, stderr)
+    self.assertIn('  data = "äöü€🌱",', stdout)
+
+    exit_code, stdout, stderr = self.RunBazel(
+        ['mod', 'show_repo', '--output=streamed_jsonproto', '@unicode'],
+        rstrip=True,
+    )
+    self.AssertExitCode(exit_code, 0, stderr)
+    self.assertIn('"äöü€🌱"', '\n'.join(stdout))
 
   def testDumpRepoMapping(self):
     _, stdout, _ = self.RunBazel(
@@ -1181,6 +1173,76 @@ class ModCommandTest(test_base.TestBase):
           ],
           module_file.read().split('\n'),
       )
+
+  def createTransitiveTidyExtension(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'bazel_dep(name = "dep", version = "1.0")',
+            'local_path_override(module_name = "dep", path = "dep")',
+        ],
+    )
+    self.ScratchFile(
+        'dep/MODULE.bazel',
+        [
+            'module(name = "dep", version = "1.0")',
+            'use_extension("//:ext.bzl", "ext")',
+        ],
+    )
+    self.ScratchFile('dep/BUILD.bazel')
+    self.ScratchFile(
+        'dep/ext.bzl',
+        [
+            'def _impl(ctx):',
+            '    return ctx.extension_metadata(facts = {"key": "value"})',
+            'ext = module_extension(implementation = _impl, facts_version = 1)',
+        ],
+    )
+    return '@@dep+//:ext.bzl%ext'
+
+  def testModTidyLocksTransitiveExtensions(self):
+    extension_id = self.createTransitiveTidyExtension()
+    self.RunBazel(['mod', 'tidy'])
+    with open('MODULE.bazel.lock', 'r') as lockfile:
+      original = json.load(lockfile)
+    self.assertIn(extension_id, original['moduleExtensions'])
+    self.assertEqual({'key': 'value'}, original['facts'][extension_id])
+    self.assertEqual(1, original['factsVersions'][extension_id])
+
+    # A dependency-only extension must also be updated when its result is stale.
+    with open('dep/ext.bzl', 'a') as extension:
+      extension.write('\n# Changed implementation digest.\n')
+    self.RunBazel(['mod', 'tidy'])
+    with open('MODULE.bazel.lock', 'r') as lockfile:
+      updated = json.load(lockfile)
+    self.assertNotEqual(
+        original['moduleExtensions'][extension_id],
+        updated['moduleExtensions'][extension_id],
+    )
+
+    # Removing the usage must prune its result, facts, and facts version.
+    self.ScratchFile(
+        'dep/MODULE.bazel', ['module(name = "dep", version = "1.0")']
+    )
+    self.RunBazel(['mod', 'tidy'])
+    with open('MODULE.bazel.lock', 'r') as lockfile:
+      updated = json.load(lockfile)
+    for field in ['moduleExtensions', 'facts', 'factsVersions']:
+      self.assertNotIn(extension_id, updated.get(field, {}))
+
+  def testModTidyFailsOnTransitiveExtensionError(self):
+    self.createTransitiveTidyExtension()
+    self.ScratchFile(
+        'dep/ext.bzl',
+        [
+            'def _impl(ctx):',
+            '    fail("dependency extension failed")',
+            'ext = module_extension(implementation = _impl)',
+        ],
+    )
+    exit_code, _, stderr = self.RunBazel(['mod', 'tidy'], allow_failure=True)
+    self.AssertExitCode(exit_code, 2, stderr)
+    self.assertIn('dependency extension failed', '\n'.join(stderr))
 
   def testModTidyAlwaysFormatsModuleFile(self):
     self.ScratchFile(
@@ -1430,7 +1492,7 @@ class ModCommandTest(test_base.TestBase):
     stderr = '\n'.join(stderr)
     self.assertIn('ext1 is being evaluated', stderr)
     self.assertIn('ext2 is being evaluated', stderr)
-    self.assertIn('Error in fail: ext2 failed', stderr)
+    self.assertIn('Error: ext2 failed', stderr)
     self.assertIn(
         'Not imported, but reported as direct dependencies by the extension'
         ' (may cause the build to fail):\nmissing_dep',
@@ -1692,6 +1754,655 @@ class ModCommandTest(test_base.TestBase):
           ],
           module_file.read().split('\n'),
       )
+
+  def setUpRegistrations(self, extra_foo_registrations=()):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'module(name = "my_project")',
+            'bazel_dep(name = "foo")',
+            'local_path_override(module_name = "foo", path = "foo")',
+            'bazel_dep(name = "bar")',
+            'local_path_override(module_name = "bar", path = "bar")',
+            'register_toolchains("//:root_tc")',
+            'register_execution_platforms("//:root_platform")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD',
+        [
+            'toolchain(',
+            '  name = "root_tc",',
+            '  toolchain_type = "@bar//:type",',
+            '  toolchain = ":impl",',
+            ')',
+            'filegroup(name = "impl")',
+            'platform(name = "root_platform")',
+        ],
+    )
+    self.ScratchFile(
+        'foo/MODULE.bazel',
+        [
+            'module(name = "foo")',
+            'bazel_dep(name = "bar")',
+            'ext = use_extension("//:ext.bzl", "ext")',
+            'use_repo(ext, "hub")',
+            'register_toolchains("//:all", "@hub//:all", "//:alias_tc")',
+            'register_toolchains("//dev:all", dev_dependency = True)',
+            'register_execution_platforms("//:platform")',
+        ]
+        + list(extra_foo_registrations),
+    )
+    self.ScratchFile(
+        'foo/BUILD',
+        [
+            'toolchain_type(name = "type")',
+            'alias(name = "type_alias", actual = ":type")',
+            'toolchain(',
+            '  name = "own",',
+            '  toolchain_type = ":type_alias",',
+            '  toolchain = ":impl",',
+            ')',
+            'toolchain(',
+            '  name = "foreign",',
+            '  toolchain_type = "@bar//:type",',
+            '  toolchain = ":impl",',
+            ')',
+            'alias(name = "alias_tc", actual = ":foreign")',
+            (
+                'config_setting(name = "opt", values = {"compilation_mode":'
+                ' "opt"})'
+            ),
+            'alias(',
+            '  name = "configurable_type",',
+            (
+                '  actual = select({":opt": ":type", "//conditions:default":'
+                ' ":type"}),'
+            ),
+            ')',
+            'filegroup(name = "impl")',
+            'platform(name = "platform")',
+        ],
+    )
+    self.ScratchFile(
+        'foo/configurable/BUILD',
+        [
+            'toolchain(',
+            '  name = "configurable",',
+            '  toolchain_type = "//:configurable_type",',
+            '  toolchain = "//:impl",',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'foo/dev/BUILD',
+        [
+            'toolchain(',
+            '  name = "dev",',
+            '  toolchain_type = "@bar//:type",',
+            '  toolchain = "//:impl",',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'foo/ext.bzl',
+        [
+            'def _hub_impl(rctx):',
+            '  rctx.file("BUILD", """',
+            (
+                'toolchain(name = "own", toolchain_type = "@foo//:type",'
+                ' toolchain = ":impl")'
+            ),
+            (
+                'toolchain(name = "foreign", toolchain_type = "@bar//:type",'
+                ' toolchain = ":impl")'
+            ),
+            'toolchain_type(name = "type")',
+            (
+                'toolchain(name = "local", toolchain_type = ":type", toolchain'
+                ' = ":impl")'
+            ),
+            'filegroup(name = "impl")',
+            '""")',
+            'hub = repository_rule(_hub_impl)',
+            'ext = module_extension(lambda mctx: hub(name = "hub"))',
+        ],
+    )
+    self.ScratchFile(
+        'bar/MODULE.bazel',
+        ['module(name = "bar")', 'register_toolchains("//:all")'],
+    )
+    self.ScratchFile(
+        'bar/BUILD',
+        [
+            'package(default_visibility = ["//visibility:public"])',
+            'toolchain_type(name = "type")',
+            (
+                'toolchain(name = "bar_tc", toolchain_type = ":type", toolchain'
+                ' = ":impl")'
+            ),
+            'filegroup(name = "impl")',
+        ],
+    )
+
+  def testShowToolchains(self):
+    self.setUpRegistrations()
+    _, stdout, _ = self.RunBazel(
+        ['mod', 'show_toolchains', 'foo', 'bar'], rstrip=True
+    )
+    self.assertListEqual(
+        [
+            '## foo@_:',
+            '//:all',
+            '  @@foo+//:foreign (type @@bar+//:type from bar@_)',
+            '  @@foo+//:own (type @@foo+//:type)',
+            '@hub//:all',
+            '  @@foo++ext+hub//:foreign (type @@bar+//:type from bar@_)',
+            '  @@foo++ext+hub//:local (type @@foo++ext+hub//:type)',
+            '  @@foo++ext+hub//:own (type @@foo+//:type)',
+            '//:alias_tc',
+            '  @@foo+//:alias_tc (type @@bar+//:type from bar@_)',
+            '',
+            '## bar@_:',
+            '//:all',
+            '  @@bar+//:bar_tc (type @@bar+//:type)',
+            '',
+        ],
+        stdout,
+    )
+
+  def testShowToolchainsJson(self):
+    self.setUpRegistrations()
+    _, stdout, _ = self.RunBazel(
+        ['mod', 'show_toolchains', 'my_project', 'foo', '--output=json']
+    )
+    self.assertListEqual(
+        [
+            {
+                'module': '<root>',
+                'registrations': [{
+                    'pattern': '//:root_tc',
+                    'targets': [{
+                        'label': '@@//:root_tc',
+                        'toolchain_type': '@@bar+//:type',
+                        'toolchain_type_owner': 'bar@_',
+                    }],
+                }],
+            },
+            {
+                'module': 'foo@_',
+                'registrations': [
+                    {
+                        'pattern': '//:all',
+                        'targets': [
+                            {
+                                'label': '@@foo+//:foreign',
+                                'toolchain_type': '@@bar+//:type',
+                                'toolchain_type_owner': 'bar@_',
+                            },
+                            {
+                                'label': '@@foo+//:own',
+                                'toolchain_type': '@@foo+//:type',
+                                'toolchain_type_owner': 'foo@_',
+                            },
+                        ],
+                    },
+                    {
+                        'pattern': '@hub//:all',
+                        'targets': [
+                            {
+                                'label': '@@foo++ext+hub//:foreign',
+                                'toolchain_type': '@@bar+//:type',
+                                'toolchain_type_owner': 'bar@_',
+                            },
+                            {
+                                'label': '@@foo++ext+hub//:local',
+                                'toolchain_type': '@@foo++ext+hub//:type',
+                                'toolchain_type_owner': 'foo@_',
+                            },
+                            {
+                                'label': '@@foo++ext+hub//:own',
+                                'toolchain_type': '@@foo+//:type',
+                                'toolchain_type_owner': 'foo@_',
+                            },
+                        ],
+                    },
+                    {
+                        'pattern': '//:alias_tc',
+                        'targets': [{
+                            'label': '@@foo+//:alias_tc',
+                            'toolchain_type': '@@bar+//:type',
+                            'toolchain_type_owner': 'bar@_',
+                        }],
+                    },
+                ],
+            },
+        ],
+        [json.loads(line) for line in stdout],
+    )
+
+  def testShowToolchainsFilteredByType(self):
+    self.setUpRegistrations()
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'show_toolchains',
+            '--toolchain_type=@foo//:type_alias',
+        ],
+        rstrip=True,
+    )
+    self.assertListEqual(
+        [
+            '## foo@_:',
+            '//:all',
+            '  @@foo+//:own (type @@foo+//:type)',
+            '@hub//:all',
+            '  @@foo++ext+hub//:own (type @@foo+//:type)',
+            '',
+        ],
+        stdout,
+    )
+
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'show_toolchains',
+            'bar',
+            '--base_module=foo',
+            '--toolchain_type=//:type',
+        ],
+        rstrip=True,
+    )
+    self.assertListEqual(['## bar@_:', ''], stdout)
+
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'show_toolchains',
+            '<root>',
+            '--base_module=my_project',
+            '--toolchain_type=@bar//:type',
+        ],
+        rstrip=True,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '//:root_tc',
+            '  @@//:root_tc (type @@bar+//:type from bar@_)',
+            '',
+        ],
+        stdout,
+    )
+
+  def testShowToolchainsInvalidType(self):
+    self.setUpRegistrations()
+    exit_code, _, stderr = self.RunBazel(
+        ['mod', 'show_toolchains', '--toolchain_type=@foo//:own'],
+        allow_failure=True,
+    )
+    self.AssertNotExitCode(exit_code, 0, stderr)
+    self.assertIn(
+        'ERROR: In --toolchain_type @foo//:own option: @@foo+//:own is a'
+        " toolchain rule, not a toolchain_type rule. Type 'bazel help mod' for"
+        ' syntax and help.',
+        stderr,
+    )
+
+  def testShowToolchainsUnicode(self):
+    self.ScratchFile('MODULE.bazel', ['register_toolchains("//:tc_äöü€🌱")'])
+    self.ScratchFile(
+        'BUILD',
+        [
+            'toolchain_type(name = "type_äöü€🌱")',
+            'toolchain(',
+            '  name = "tc_äöü€🌱",',
+            '  toolchain_type = ":type_äöü€🌱",',
+            '  toolchain = ":impl",',
+            ')',
+            'filegroup(name = "impl")',
+        ],
+    )
+
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'show_toolchains',
+            '<root>',
+            '--toolchain_type=//:type_äöü€🌱',
+        ],
+        rstrip=True,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '//:tc_äöü€🌱',
+            '  @@//:tc_äöü€🌱 (type @@//:type_äöü€🌱)',
+            '',
+        ],
+        stdout,
+    )
+
+    _, stdout, _ = self.RunBazel(
+        ['mod', 'show_toolchains', '<root>', '--output=json']
+    )
+    self.assertListEqual(
+        [{
+            'module': '<root>',
+            'registrations': [{
+                'pattern': '//:tc_äöü€🌱',
+                'targets': [{
+                    'label': '@@//:tc_äöü€🌱',
+                    'toolchain_type': '@@//:type_äöü€🌱',
+                    'toolchain_type_owner': '<root>',
+                }],
+            }],
+        }],
+        [json.loads(line) for line in stdout],
+    )
+
+  def testShowToolchainsIgnoresUnrelatedExtensions(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:ext.bzl", "ext")',
+            'use_repo(ext, "broken")',
+            'register_toolchains("//:tc")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD',
+        [
+            'toolchain_type(name = "type")',
+            (
+                'toolchain(name = "tc", toolchain_type = ":type", toolchain ='
+                ' ":impl")'
+            ),
+            'filegroup(name = "impl")',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        ['ext = module_extension(lambda mctx: fail("broken extension"))'],
+    )
+    _, stdout, _ = self.RunBazel(
+        ['mod', 'show_toolchains', '<root>'], rstrip=True
+    )
+    self.assertListEqual(
+        ['## <root>:', '//:tc', '  @@//:tc (type @@//:type)', ''],
+        stdout,
+    )
+
+  def testShowToolchainsReportsErrors(self):
+    self.setUpRegistrations(
+        extra_foo_registrations=[
+            'register_toolchains("//:missing", "//configurable:all",'
+            ' "//broken:all", "//broken_type_user:all")'
+        ]
+    )
+    self.ScratchFile('foo/broken_type/BUILD', ['alias(name = "type")'])
+    self.ScratchFile(
+        'foo/broken_type_user/BUILD',
+        [
+            'toolchain(',
+            '  name = "broken_type_user",',
+            '  toolchain_type = "//broken_type:type",',
+            '  toolchain = "//:impl",',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'foo/broken/BUILD',
+        [
+            'toolchain(',
+            '  name = "present",',
+            '  toolchain_type = "@bar//:type",',
+            '  toolchain = "//:impl",',
+            ')',
+            'fail("incomplete toolchain package")',
+        ],
+    )
+    exit_code, stdout, stderr = self.RunBazel(
+        ['mod', 'show_toolchains', 'foo', '--output=json'],
+        allow_failure=True,
+    )
+    self.AssertNotExitCode(exit_code, 0, stderr)
+    self.assertIn(
+        'ERROR: Results are incomplete as 4 registered patterns or targets'
+        " couldn't be analyzed.",
+        stderr,
+    )
+    registrations = json.loads(stdout[0])['registrations']
+    self.assertEqual('//:missing', registrations[3]['pattern'])
+    self.assertNotIn('targets', registrations[3])
+    self.assertIn(
+        "no such target '@@foo+//:missing'", registrations[3]['error']
+    )
+    self.assertEqual(
+        {
+            'pattern': '//configurable:all',
+            'targets': [{
+                'label': '@@foo+//configurable:configurable',
+                'error': (
+                    '@@foo+//:configurable_type selects its actual target'
+                    ' based on the configuration'
+                ),
+            }],
+        },
+        registrations[4],
+    )
+    self.assertEqual(
+        {
+            'pattern': '//broken:all',
+            'error': 'target pattern matched a package containing errors',
+        },
+        registrations[5],
+    )
+    self.assertEqual(
+        {
+            'pattern': '//broken_type_user:all',
+            'targets': [{
+                'label': '@@foo+//broken_type_user:broken_type_user',
+                'error': 'package @@foo+//broken_type contains errors',
+            }],
+        },
+        registrations[6],
+    )
+
+  def testShowToolchainsReportsRepoErrors(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repos = use_extension("//:ext.bzl", "repos")',
+            'use_repo(repos, "broken_repo")',
+            'broken_ext = use_extension("//:ext.bzl", "broken_ext")',
+            'use_repo(broken_ext, "broken_ext_repo")',
+            'register_toolchains(',
+            '    "@no_such_repo//:all",',
+            '    "@broken_repo//:all",',
+            '    "@broken_ext_repo//:all",',
+            '    "//:all",',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD',
+        [
+            'toolchain_type(name = "type")',
+            (
+                'toolchain(name = "tc", toolchain_type = ":type", toolchain ='
+                ' ":impl")'
+            ),
+            'toolchain(',
+            '    name = "broken_type_tc",',
+            '    toolchain_type = "@broken_ext_repo//:type",',
+            '    toolchain = ":impl",',
+            ')',
+            'filegroup(name = "impl")',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        [
+            'def _broken_repo_impl(rctx):',
+            '    fail("broken repo")',
+            'broken_repo = repository_rule(_broken_repo_impl)',
+            'repos = module_extension(',
+            '    lambda mctx: broken_repo(name = "broken_repo"),',
+            ')',
+            (
+                'broken_ext = module_extension(lambda mctx: fail("broken'
+                ' extension"))'
+            ),
+        ],
+    )
+    exit_code, stdout, stderr = self.RunBazel(
+        ['mod', 'show_toolchains', '<root>'], rstrip=True, allow_failure=True
+    )
+    self.AssertNotExitCode(exit_code, 0, stderr)
+    self.assertIn(
+        'ERROR: Results are incomplete as 4 registered patterns or targets'
+        " couldn't be analyzed.",
+        stderr,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '@no_such_repo//:all',
+            (
+                "  error: No repository visible as '@no_such_repo' from main"
+                ' repository'
+            ),
+            '@broken_repo//:all',
+            '  error: broken repo',
+            '@broken_ext_repo//:all',
+            (
+                '  error: error evaluating module extension'
+                ' @@//:ext.bzl%broken_ext'
+            ),
+            '//:all',
+            (
+                '  @@//:broken_type_tc (error: error evaluating module'
+                ' extension @@//:ext.bzl%broken_ext)'
+            ),
+            '  @@//:tc (type @@//:type)',
+            '',
+        ],
+        stdout,
+    )
+
+  def testShowExecutionPlatforms(self):
+    self.setUpRegistrations()
+    _, stdout, _ = self.RunBazel(
+        ['mod', 'show_execution_platforms'], rstrip=True
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '//:root_platform',
+            '  @@//:root_platform',
+            '',
+            '## foo@_:',
+            '//:platform',
+            '  @@foo+//:platform',
+            '',
+        ],
+        stdout,
+    )
+
+  def testShowExecutionPlatformsReportsErrors(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'register_execution_platforms("//:all", "//:impl",'
+            ' "//:platform_select")'
+        ],
+    )
+    self.ScratchFile(
+        'BUILD',
+        [
+            'platform(name = "platform")',
+            'alias(name = "platform_alias", actual = ":platform")',
+            (
+                'config_setting(name = "opt", values = {"compilation_mode":'
+                ' "opt"})'
+            ),
+            'alias(',
+            '  name = "platform_select",',
+            (
+                '  actual = select({":opt": ":platform",'
+                ' "//conditions:default": ":platform"}),'
+            ),
+            ')',
+            'alias(name = "impl_alias", actual = ":impl")',
+            'filegroup(name = "impl")',
+        ],
+    )
+    exit_code, stdout, stderr = self.RunBazel(
+        ['mod', 'show_execution_platforms'], rstrip=True, allow_failure=True
+    )
+    self.AssertNotExitCode(exit_code, 0, stderr)
+    self.assertIn(
+        'ERROR: Results are incomplete as 3 registered patterns or targets'
+        " couldn't be analyzed.",
+        stderr,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '//:all',
+            (
+                '  @@//:impl_alias (error: @@//:impl is a filegroup rule, not a'
+                ' platform)'
+            ),
+            '  @@//:platform',
+            '  @@//:platform_alias',
+            '//:impl',
+            (
+                '  @@//:impl (error: @@//:impl is a filegroup rule, not a'
+                ' platform)'
+            ),
+            '//:platform_select',
+            (
+                '  @@//:platform_select (error: @@//:platform_select selects'
+                ' its actual target based on the configuration)'
+            ),
+            '',
+        ],
+        stdout,
+    )
+
+  def testModCommandWithCycleDoesNotCrash(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'module(name = "cycle_test")',
+            'cycle_ext = use_extension("//:cycle_def.bzl", "cycle_ext")',
+            'use_repo(cycle_ext, "cycle_repo")',
+        ],
+    )
+    self.ScratchFile(
+        'cycle_def.bzl',
+        [
+            'load("@cycle_repo//:defs.bzl", "dummy")',
+            'def _cycle_impl(ctx):',
+            '    pass',
+            'cycle_ext = module_extension(implementation=_cycle_impl)',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    exit_code, _, stderr = self.RunBazel(
+        ['mod', 'graph'],
+        rstrip=True,
+        allow_failure=True,
+    )
+    self.AssertNotExitCode(exit_code, 0, stderr)
+    stderr_str = '\n'.join(stderr)
+    self.assertNotIn(
+        'FATAL: bazel crashed due to an internal error', stderr_str
+    )
+    self.assertNotIn('UnsupportedOperationException', stderr_str)
+    self.assertIn('Circular definition of repositories', stderr_str)
 
 
 if __name__ == '__main__':

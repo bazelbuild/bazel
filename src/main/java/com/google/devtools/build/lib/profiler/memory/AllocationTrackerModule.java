@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.common.options.OptionsParsingResult;
 import java.util.UUID;
+import javax.annotation.Nullable;
 import net.starlark.java.eval.Debug;
 
 /**
@@ -57,9 +58,7 @@ public class AllocationTrackerModule extends BlazeModule {
   private static final int VARIANCE = 100;
 
   private boolean enabled;
-  // Always AllocationTracker, but we don't refer to the type as it is supplied manually via a Java
-  // agent.
-  private Object tracker = null;
+  @Nullable private AllocationTracker tracker = null;
 
   @Override
   public void blazeStartup(
@@ -69,18 +68,12 @@ public class AllocationTrackerModule extends BlazeModule {
       FileSystem fileSystem,
       ServerDirectories directories,
       Clock clock) {
-    enabled = isRequested();
+    enabled = isRequested() && isSupported();
     if (enabled) {
-      try {
-        Class.forName("com.google.monitoring.runtime.instrumentation.Sampler");
-      } catch (ClassNotFoundException e) {
-        enabled = false;
-        return;
-      }
       tracker = new AllocationTracker(SAMPLE_SIZE, VARIANCE);
-      Debug.setThreadHook((AllocationTracker) tracker);
+      Debug.setThreadHook(tracker);
       CurrentRuleTracker.setEnabled(true);
-      AllocationTrackerInstaller.installAllocationTracker((AllocationTracker) tracker);
+      AllocationTrackerInstaller.installAllocationTracker(tracker);
     }
   }
 
@@ -88,7 +81,7 @@ public class AllocationTrackerModule extends BlazeModule {
   public void workspaceInit(
       BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {
     if (enabled) {
-      builder.setAllocationTracker((AllocationTracker) tracker);
+      builder.setAllocationTracker(tracker);
     }
   }
 
@@ -107,5 +100,14 @@ public class AllocationTrackerModule extends BlazeModule {
   private static boolean isRequested() {
     String memoryTrackerProperty = System.getProperty("RULE_MEMORY_TRACKER");
     return memoryTrackerProperty != null && memoryTrackerProperty.equals("1");
+  }
+
+  private static boolean isSupported() {
+    try {
+      Class.forName("com.google.monitoring.runtime.instrumentation.Sampler");
+      return true;
+    } catch (ClassNotFoundException e) {
+      return false;
+    }
   }
 }

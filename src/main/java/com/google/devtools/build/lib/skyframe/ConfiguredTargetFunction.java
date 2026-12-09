@@ -21,6 +21,7 @@ import static com.google.devtools.build.lib.skyframe.SkyValueRetrieverUtils.retr
 import com.google.common.base.Preconditions;
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.ActionConflictException;
 import com.google.devtools.build.lib.analysis.AnalysisRootCauseEvent;
@@ -34,17 +35,22 @@ import com.google.devtools.build.lib.analysis.DependencyResolutionHelpers;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection.InvalidExecGroupException;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
+import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
+import com.google.devtools.build.lib.analysis.RequiredFragmentsUtil;
 import com.google.devtools.build.lib.analysis.ResolvedToolchainContext;
 import com.google.devtools.build.lib.analysis.TargetAndConfiguration;
 import com.google.devtools.build.lib.analysis.ToolchainCollection;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.ConfigConditions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.RunUnder.LabelRunUnder;
+import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader;
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException;
 import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
 import com.google.devtools.build.lib.analysis.constraints.IncompatibleTargetChecker;
 import com.google.devtools.build.lib.analysis.producers.TargetAndConfigurationProducer;
 import com.google.devtools.build.lib.analysis.producers.TargetAndConfigurationProducer.TargetAndConfigurationError;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
 import com.google.devtools.build.lib.analysis.test.AnalysisFailurePropagationException;
 import com.google.devtools.build.lib.causes.AnalysisFailedCause;
 import com.google.devtools.build.lib.causes.Cause;
@@ -66,11 +72,11 @@ import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptio
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.ReportedException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.UnreportedException;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BuildViewProvider;
+import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheMode;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -79,6 +85,7 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.state.Driver;
+import java.io.IOException;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
@@ -128,6 +135,9 @@ public final class ConfiguredTargetFunction implements SkyFunction {
   private final AtomicReference<Semaphore> cpuBoundSemaphore;
   @Nullable private final AnalysisProgressReceiver analysisProgress;
 
+  private static final ImmutableSet<String> PASS_THROUGH_WRAPPER_RULES =
+      ImmutableSet.of("alias", "bind", "filegroup");
+
   /**
    * Indicates whether the set of packages transitively loaded for a given {@link
    * ConfiguredTargetValue} will be needed later (see {@link
@@ -138,7 +148,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
 
   private final boolean shouldUnblockCpuWorkWhenFetchingDeps;
 
-  private final Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier;
+  private final Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier;
 
   /**
    * Packages of prerequisites.
@@ -161,7 +171,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
       boolean shouldUnblockCpuWorkWhenFetchingDeps,
       @Nullable AnalysisProgressReceiver analysisProgress,
       PrerequisitePackageFunction prerequisitePackages,
-      Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier) {
+      Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier) {
     this.buildViewProvider = buildViewProvider;
     this.ruleClassProvider = ruleClassProvider;
     this.cpuBoundSemaphore = cpuBoundSemaphore;
@@ -191,8 +201,8 @@ public final class ConfiguredTargetFunction implements SkyFunction {
     }
   }
 
-  private static class State
-      implements SerializableSkyKeyComputeState, TargetAndConfigurationProducer.ResultSink {
+  private static class State extends SerializableSkyKeyComputeState
+      implements TargetAndConfigurationProducer.ResultSink {
     /**
      * Drives a {@link TargetAndConfigurationProducer} that sets the {@link
      * #targetAndConfigurationResult} when complete.
@@ -215,9 +225,6 @@ public final class ConfiguredTargetFunction implements SkyFunction {
 
     final DependencyResolver.State computeDependenciesState;
 
-    @Nullable // Initialized lazily
-    private RetrievalContext retrievalContext = null;
-
     State(boolean storeTransitivePackages, PrerequisitePackageFunction prerequisitePackages) {
       this.computeDependenciesState =
           new DependencyResolver.State(storeTransitivePackages, prerequisitePackages);
@@ -238,15 +245,6 @@ public final class ConfiguredTargetFunction implements SkyFunction {
     @Override
     public void acceptTargetAndConfigurationError(TargetAndConfigurationError error) {
       this.targetAndConfigurationResult = error;
-    }
-
-    @Override
-    public RetrievalContext getRetrievalContext() {
-      if (retrievalContext == null) {
-        retrievalContext = new RetrievalContext();
-      }
-
-      return retrievalContext;
     }
   }
 
@@ -269,8 +267,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
               /* postFetch= */ () -> maybeAcquireSemaphoreWithLogging(key));
     }
 
-    RemoteAnalysisCacheReaderDepsProvider remoteCachingDependencies =
-        cachingDependenciesSupplier.get();
+    SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()) {
       switch (retrieveRemoteSkyValue(
           configuredTargetKey, env, remoteCachingDependencies, stateSupplier)) {
@@ -314,6 +311,58 @@ public final class ConfiguredTargetFunction implements SkyFunction {
       }
       Preconditions.checkNotNull(prereqs.getDepValueMap());
 
+      CoreOptions coreOptions =
+          configuredTargetKey.getConfigurationKey() == null
+              ? null
+              : configuredTargetKey.getConfigurationKey().getOptions().get(CoreOptions.class);
+      Target target = prereqs.getTargetAndConfiguration().getTarget();
+      boolean isExemptWrapper = false;
+      boolean enableTrimming = false;
+      if (target.isRule() && coreOptions != null && coreOptions.getTrimConfiguredTargets()) {
+        ImmutableSet<String> exemptRules = coreOptions.getTrimConfiguredTargetsExemptRulesSet();
+        if (exemptRules.isEmpty()) {
+          enableTrimming = true;
+        } else if (!exemptRules.contains(target.getRuleClass())) {
+          isExemptWrapper =
+              PASS_THROUGH_WRAPPER_RULES.contains(target.getRuleClass())
+                  && hasExemptPrerequisite(exemptRules, prereqs.getDepValueMap());
+          enableTrimming = !isExemptWrapper;
+        }
+      }
+
+      RequiredConfigFragmentsProvider requiredConfigFragments = null;
+      if (enableTrimming) {
+        requiredConfigFragments =
+            getRequiredConfigFragments(
+                target,
+                prereqs.getTargetAndConfiguration().getConfiguration(),
+                env,
+                prereqs.getDepValueMap(),
+                prereqs.getConfigConditions(),
+                prereqs.getUnloadedToolchainContexts(),
+                ruleClassProvider);
+
+        if (env.valuesMissing()) {
+          return null;
+        }
+      }
+      if (enableTrimming && requiredConfigFragments != null) {
+        ConfiguredTargetKey trimmedKey = trimKey(requiredConfigFragments, configuredTargetKey);
+        ConfiguredTargetKey ownerKey =
+            view.getTrimmedCtOwners().putIfAbsent(trimmedKey, configuredTargetKey);
+        if (ownerKey != null && !ownerKey.equals(configuredTargetKey)) {
+          view.recordTrimmedDelegation(configuredTargetKey);
+          ConfiguredTargetValue delegated = (ConfiguredTargetValue) env.getValue(ownerKey);
+          if (delegated == null) {
+            return null;
+          }
+          if (analysisProgress != null) {
+            analysisProgress.doneConfigureTarget();
+          }
+          return delegated;
+        }
+      }
+
       // If one of our dependencies is platform-incompatible with this build, so are we.
       Optional<RuleConfiguredTargetValue> incompatibleTarget =
           IncompatibleTargetChecker.createIndirectlyIncompatibleTarget(
@@ -324,11 +373,14 @@ public final class ConfiguredTargetFunction implements SkyFunction {
               prereqs.getPlatformInfo(),
               computeDependenciesState.transitiveState);
       if (incompatibleTarget.isPresent()) {
+        if (analysisProgress != null) {
+          analysisProgress.doneConfigureTarget();
+        }
         return incompatibleTarget.get();
       }
 
-      // IF this build has a --run_under target, check it's an executable. We have to check this at
-      // the parent: --run_under targets are configured in the exec configuration, but the
+      // IF this build has a --run_under target, check it's an executable. We have to check this
+      // at the parent: --run_under targets are configured in the exec configuration, but the
       // --run_under build option doesn't pass to the exec config.
       BuildConfigurationValue config = prereqs.getTargetAndConfiguration().getConfiguration();
       if (config != null && config.getRunUnder() instanceof LabelRunUnder runUnder) {
@@ -379,6 +431,8 @@ public final class ConfiguredTargetFunction implements SkyFunction {
               toolchainContexts,
               computeDependenciesState.execGroupCollectionBuilder,
               state.computeDependenciesState.transitivePackages(),
+              requiredConfigFragments,
+              isExemptWrapper,
               /* crashIfExecutionPhase= */ !remoteCachingDependencies.mode().isRetrievalEnabled(),
               remoteCachingDependencies.mode());
       if (ans != null) {
@@ -409,6 +463,8 @@ public final class ConfiguredTargetFunction implements SkyFunction {
     } catch (ActionConflictException e) {
       // The reporting will be done when going through errors in the build.
       throw new UnreportedException(e);
+    } catch (IOException e) {
+      throw new UnreportedException(e);
     } finally {
       maybeReleaseSemaphore();
     }
@@ -417,6 +473,87 @@ public final class ConfiguredTargetFunction implements SkyFunction {
   @Override
   public String extractTag(SkyKey skyKey) {
     return Label.print(((ConfiguredTargetKey) skyKey.argument()).getLabel());
+  }
+
+  /**
+   * Returns whether any rule prerequisite of a pass-through wrapper ({@code alias}, {@code bind},
+   * {@code filegroup}) is exempt from {@code --trim_configured_targets}—either directly via {@code
+   * --trim_configured_targets_exempt_rules} or transitively as another exempt pass-through wrapper.
+   *
+   * <p>Wrapper rules forward their underlying targets' providers and artifacts directly; trimming a
+   * wrapper around an exempt target would share the underlying target from another configuration
+   * and defeat its exemption.
+   */
+  private static boolean hasExemptPrerequisite(
+      ImmutableSet<String> exemptRules,
+      OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> depValueMap) {
+    for (ConfiguredTargetAndData dep : depValueMap.values()) {
+      if (!dep.isTargetRule()) {
+        continue;
+      }
+      if (exemptRules.contains(dep.getRuleClass())) {
+        return true;
+      }
+      if (dep.getConfiguredTarget().getActual() instanceof RuleConfiguredTarget rct
+          && (exemptRules.contains(rct.getRuleClassString()) || rct.isExemptFromTrimming())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static ConfiguredTargetKey trimKey(
+      RequiredConfigFragmentsProvider requiredConfigFragments,
+      ConfiguredTargetKey configuredTargetKey) {
+    BuildConfigurationKey origConfigKey = configuredTargetKey.getConfigurationKey();
+    if (requiredConfigFragments == null || origConfigKey == null) {
+      return configuredTargetKey;
+    }
+    BuildConfigurationKey trimmedConfigKey =
+        RequiredFragmentsUtil.removeUnrequiredStarlarkOptions(
+            origConfigKey, requiredConfigFragments.starlarkOptions());
+    if (trimmedConfigKey.equals(origConfigKey)) {
+      return configuredTargetKey;
+    }
+    return configuredTargetKey.toBuilder().setConfigurationKey(trimmedConfigKey).build();
+  }
+
+  @Nullable
+  private static RequiredConfigFragmentsProvider getRequiredConfigFragments(
+      Target target,
+      BuildConfigurationValue configuration,
+      Environment env,
+      OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> depValueMap,
+      ConfigConditions configConditions,
+      @Nullable ToolchainCollection<UnloadedToolchainContext> toolchainContexts,
+      RuleClassProvider ruleClassProvider)
+      throws ConfiguredValueCreationException, InterruptedException {
+    if (!target.isRule() || configuration == null) {
+      return null;
+    }
+    Optional<StarlarkAttributeTransitionProvider> starlarkExecTransition;
+    try {
+      starlarkExecTransition =
+          StarlarkExecTransitionLoader.loadStarlarkExecTransition(
+              configuration.getOptions(),
+              bzlKey -> (BzlLoadValue) env.getValueOrThrow(bzlKey, BzlLoadFailedException.class),
+              configuration.starlarkFlagDetails());
+    } catch (StarlarkExecTransitionLoadingException e) {
+      throw new ConfiguredValueCreationException(target, e.getMessage());
+    }
+    if (starlarkExecTransition == null) {
+      return null;
+    }
+    return RequiredFragmentsUtil.getRuleRequiredFragmentsIfEnabled(
+        target.getAssociatedRule(),
+        configuration,
+        ((ConfiguredRuleClassProvider) ruleClassProvider)
+            .getFragmentRegistry()
+            .getUniversalFragments(),
+        configConditions,
+        Iterables.transform(depValueMap.values(), ConfiguredTargetAndData::getConfiguredTarget),
+        toolchainContexts,
+        starlarkExecTransition.orElse(null));
   }
 
   @SuppressWarnings("LenientFormatStringValidation")
@@ -432,9 +569,14 @@ public final class ConfiguredTargetFunction implements SkyFunction {
       @Nullable ToolchainCollection<ResolvedToolchainContext> toolchainContexts,
       ExecGroupCollection.Builder execGroupCollectionBuilder,
       @Nullable NestedSet<Package.Metadata> transitivePackages,
+      @Nullable RequiredConfigFragmentsProvider requiredConfigFragments,
+      boolean isExemptFromTrimming,
       boolean crashIfExecutionPhase,
       RemoteAnalysisCacheMode remoteAnalysisCacheMode)
-      throws ConfiguredValueCreationException, InterruptedException, ActionConflictException {
+      throws ConfiguredValueCreationException,
+          IOException,
+          InterruptedException,
+          ActionConflictException {
     Target target = ctgValue.getTarget();
     BuildConfigurationValue configuration = ctgValue.getConfiguration();
 
@@ -465,6 +607,8 @@ public final class ConfiguredTargetFunction implements SkyFunction {
               toolchainContexts,
               transitivePackages,
               execGroupCollectionBuilder,
+              requiredConfigFragments,
+              isExemptFromTrimming,
               crashIfExecutionPhase,
               remoteAnalysisCacheMode.isUploadEnabled());
     } catch (MissingDepException e) {
@@ -536,10 +680,9 @@ public final class ConfiguredTargetFunction implements SkyFunction {
         if (configuredTargetValue == null) {
           return null;
         }
-        if (configuredTargetValue
-            instanceof RemoteConfiguredTargetValue remoteConfiguredTargetValue) {
+        if (configuredTargetValue.getTargetData() != null) {
           return new NonRuleConfiguredTargetValue(
-              configuredTarget, transitivePackages, remoteConfiguredTargetValue.getTargetData());
+              configuredTarget, transitivePackages, configuredTargetValue.getTargetData());
         }
       }
       return new NonRuleConfiguredTargetValue(configuredTarget, transitivePackages);

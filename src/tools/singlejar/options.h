@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "src/tools/singlejar/token_stream.h"
@@ -34,11 +35,11 @@ class Options {
         normalize_timestamps(false),
         add_missing_directories(false),
         no_duplicates(false),
-        no_duplicate_classes(false),
         preserve_compression(false),
         verbose(false),
         warn_duplicate_resources(false),
         check_desugar_deps(false),
+        desugar_deps_format("proto"),
         multi_release(false),
         no_strip_module_info(false),
         exclude_pattern("") {}
@@ -74,11 +75,11 @@ class Options {
   bool normalize_timestamps;
   bool add_missing_directories;
   bool no_duplicates;
-  bool no_duplicate_classes;
   bool preserve_compression;
   bool verbose;
   bool warn_duplicate_resources;
   bool check_desugar_deps;
+  std::string desugar_deps_format;
   bool multi_release;
   bool no_strip_module_info;
   std::string hermetic_java_home;

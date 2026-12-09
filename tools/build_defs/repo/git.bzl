@@ -41,18 +41,45 @@ def _clone_or_update_repo(ctx):
         fail("At most one of commit, tag, or branch may be provided")
 
     checkout_path = _checkout_path(ctx)
-    directory = str(checkout_path)
-    if ctx.attr.strip_prefix:
-        directory = str(checkout_path.get_child(".tmp_git_root"))
-
-    git_ = git_repo(ctx, directory)
+    git_ = git_repo(ctx, str(checkout_path))
 
     if ctx.attr.strip_prefix:
-        dest_link = "{}/{}".format(directory, ctx.attr.strip_prefix)
-        if not ctx.path(dest_link).exists:
+        strip_prefix_path = checkout_path.get_child(ctx.attr.strip_prefix)
+        if not strip_prefix_path.exists:
             fail("strip_prefix at {} does not exist in repo".format(ctx.attr.strip_prefix))
-        for item in ctx.path(dest_link).readdir():
-            ctx.symlink(item, checkout_path.get_child(item.basename))
+        if not strip_prefix_path.is_dir:
+            fail("strip_prefix at {} is not a directory".format(ctx.attr.strip_prefix))
+
+        strip_prefix_path = strip_prefix_path.realpath
+        checkout_realpath = checkout_path.realpath
+        strip_prefix_realpath = str(strip_prefix_path).lower()
+        git_metadata_path = str(checkout_realpath.get_child(".git")).lower()
+        if (strip_prefix_realpath == git_metadata_path or
+            strip_prefix_realpath.startswith(git_metadata_path + "/")):
+            fail("strip_prefix at {} refers to Git metadata".format(ctx.attr.strip_prefix))
+        if strip_prefix_path != checkout_realpath:
+            if not str(strip_prefix_path).startswith(str(checkout_realpath) + "/"):
+                fail("strip_prefix at {} escaped the checkout directory".format(ctx.attr.strip_prefix))
+
+            existing_entries = {
+                entry.basename.lower(): True
+                for entry in checkout_path.readdir() + strip_prefix_path.readdir()
+            }
+            strip_prefix_tmp_name = ".bazel_git_strip_prefix"
+            for _ in existing_entries:
+                if strip_prefix_tmp_name not in existing_entries:
+                    break
+                strip_prefix_tmp_name += "_"
+            strip_prefix_tmp_path = checkout_path.get_child(strip_prefix_tmp_name)
+
+            # Keep the selected subtree while removing the rest of the checkout.
+            ctx.rename(strip_prefix_path, strip_prefix_tmp_path)
+            for entry in checkout_path.readdir():
+                if entry.basename != strip_prefix_tmp_name:
+                    ctx.delete(entry)
+            for entry in strip_prefix_tmp_path.readdir():
+                ctx.rename(entry, checkout_path.get_child(entry.basename))
+            ctx.delete(strip_prefix_tmp_path)
 
     if ctx.attr.shallow_since:
         return {"commit": git_.commit, "shallow_since": git_.shallow_since}
@@ -71,7 +98,7 @@ def _checkout_path(ctx):
     root = ctx.path(".")
     if ctx.attr.add_prefix:
         add_prefix_root = root.get_child(ctx.attr.add_prefix)
-        if not str(add_prefix_root).startswith(str(root)):
+        if add_prefix_root != root and not str(add_prefix_root).startswith(str(root) + "/"):
             fail(
                 "add_prefix '%s' escaped the base directory of '%s': '%s'" %
                 (ctx.attr.add_prefix, str(root), str(add_prefix_root)),
@@ -138,7 +165,11 @@ _common_attrs = {
     ),
     "strip_prefix": attr.string(
         default = "",
-        doc = "A directory prefix to strip from the extracted files.",
+        doc = """A directory prefix to strip from the extracted files.
+
+For large repositories, consider combining this with `sparse_checkout_patterns`
+to limit the files checked out before this prefix is stripped. Patterns match
+paths in the original Git repository.""",
     ),
     "add_prefix": attr.string(
         default = "",
@@ -254,18 +285,19 @@ def _git_repository_implementation(ctx):
     # to patch their packaged module and the patch may not apply to the file
     # checked in to the registry. This overrides the file if it exists.
     if ctx.attr.remote_module_file_urls:
+        # See _expand_workspace in utils.bzl.
+        remote_module_file_urls = [
+            url.replace("%workspace%", str(ctx.workspace_root))
+            for url in ctx.attr.remote_module_file_urls
+        ]
         ctx.download(
-            ctx.attr.remote_module_file_urls,
+            remote_module_file_urls,
             "MODULE.bazel",
-            auth = get_auth(ctx, ctx.attr.remote_module_file_urls),
+            auth = get_auth(ctx, remote_module_file_urls),
             integrity = ctx.attr.remote_module_file_integrity,
         )
 
-    checkout_path = _checkout_path(ctx)
-    dot_git_path = checkout_path.get_child(".git")
-    if ctx.attr.strip_prefix:
-        dot_git_path = checkout_path.get_child(".tmp_git_root/.git")
-    ctx.delete(dot_git_path)
+    ctx.delete(_checkout_path(ctx).get_child(".git"))
 
     if ctx.attr.commit:
         return ctx.repo_metadata(reproducible = True)
@@ -278,7 +310,7 @@ git_repository = repository_rule(
     doc = """Clone an external git repository.
 
 Clones a Git repository, checks out the specified branch, tag, or commit, and
-makes its targets available for binding. If no branch, tag or commit is
+makes its targets available to the build. If no branch, tag or commit is
 specified, check out the repository's default branch. Also determine the id
 and date of the commit that was checked out, and return a dict with
 parameters that provide a reproducible version of this rule (which a tag or
@@ -287,6 +319,11 @@ branch not necessarily is).
 Bazel will first try to perform a shallow fetch of only the specified commit.
 If that fails (usually due to missing server support), it will fall back to a
 full fetch of the repository.
+
+Repositories using either the SHA-1 or the SHA-256 object format are supported.
+If `commit` is a full 40 or 64 character hash, it determines the object format.
+Otherwise, the format is queried from the remote with `git ls-remote`.
+Repositories using the SHA-256 object format require Git 2.29 or later.
 
 Prefer [`http_archive`](/rules/lib/repo/http#http_archive) to `git_repository`.
 The reasons are:

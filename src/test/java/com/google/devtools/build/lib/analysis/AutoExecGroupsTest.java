@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.createModuleKey;
 import static com.google.devtools.build.lib.rules.cpp.CppRuleClasses.CPP_LINK_EXEC_GROUP;
 
 import com.google.common.collect.ImmutableList;
@@ -51,6 +52,12 @@ import org.junit.runner.RunWith;
 /** Test for automatic exec groups. */
 @RunWith(TestParameterInjector.class)
 public class AutoExecGroupsTest extends BuildViewTestCase {
+
+  @Override
+  protected boolean allowExternalRepositories() {
+    return true;
+  }
+
   /**
    * Sets up two toolchains types, each with a single toolchain implementation and a single
    * exec_compatible_with platform.
@@ -918,6 +925,78 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
     "{action: ctx.actions.run}",
     "{action: ctx.actions.run_shell}",
   })
+  public void toolchainParameterAsString_stringLabelResolvedRelativeToBzlFile(String action)
+      throws Exception {
+    // create a rule + a toolchain type in an external repository; use a
+    // repo-relative (`//...`) string label to refer to the toolchain type
+    //
+    // then instantiate this rule in the main repository — the toolchain type
+    // specified by the rule should be resolved to be within the external
+    // repository
+    registry.addModule(createModuleKey("ext", "1.0"), "module(name = 'ext', version = '1.0')");
+    scratch.overwriteFile(moduleRoot.getRelative("ext+1.0/REPO.bazel").getPathString());
+    scratch.overwriteFile(
+        moduleRoot.getRelative("ext+1.0/BUILD.bazel").getPathString(),
+        """
+        load(":defs.bzl", "mk_toolchain")
+        toolchain_type(name = "toolchain_type")
+        mk_toolchain(name = "toolchain_inner")
+        toolchain(
+            name = "toolchain",
+            toolchain_type = ":toolchain_type",
+            toolchain = ":toolchain_inner",
+        )
+        """);
+    scratch.overwriteFile(
+        moduleRoot.getRelative("ext+1.0/defs.bzl").getPathString(),
+        """
+        mk_toolchain = rule(lambda _: platform_common.ToolchainInfo())
+
+        def _impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name)
+        """,
+        "    " + action + "(",
+        action.equals("ctx.actions.run")
+            ? "        executable = '/...',"
+            : "        command = '...',",
+        """
+                outputs = [out],
+                toolchain = '//:toolchain_type',
+            )
+            return [DefaultInfo(files = depset([out]))]
+        custom_rule = rule(
+            implementation = _impl,
+            toolchains = ["//:toolchain_type"],
+        )
+        """);
+
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        module(name = 'top', version = '1.0')
+        bazel_dep(name = 'ext', version = '1.0')
+        """);
+    scratch.overwriteFile(
+        "BUILD.bazel",
+        """
+        load("@ext//:defs.bzl", "custom_rule")
+        custom_rule(name = "test")
+        """);
+
+    invalidatePackages();
+
+    useConfiguration("--extra_toolchains=@ext//:all", "--incompatible_auto_exec_groups");
+
+    getConfiguredTarget("//:test");
+
+    assertNoEvents();
+  }
+
+  @Test
+  @TestParameters({
+    "{action: ctx.actions.run}",
+    "{action: ctx.actions.run_shell}",
+  })
   public void independentExecPlatformForAction_toolchainType1(String action) throws Exception {
     createCustomRule(
         /* action= */ action,
@@ -1328,11 +1407,13 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         "    ctx,",
         "    output = output_jar,",
         "    java_toolchain = ctx.toolchains['" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'].java,",
+        "    source_files = ctx.files.srcs,",
         "  )",
         "  return [DefaultInfo(files = depset([output_jar]))]",
         "custom_rule = rule(",
         "  implementation = _impl,",
         "  attrs = {",
+        "    'srcs': attr.label_list(allow_files=['.java']),",
         "    '_use_auto_exec_groups': attr.bool(default = True),",
         "  },",
         "  toolchains = ['//rule:toolchain_type_2', '" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'],",
@@ -1343,7 +1424,10 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         """
         load("//test:defs.bzl", "custom_rule")
 
-        custom_rule(name = "custom_rule_name")
+        custom_rule(
+            name = "custom_rule_name",
+            srcs = ["Main.java"],
+        )
         """);
     useConfiguration(
         "--experimental_local_java_optimizations",
@@ -1383,10 +1467,14 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         "    ctx,",
         "    output = output_jar,",
         "    java_toolchain = ctx.toolchains['" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'].java,",
+        "    source_files = ctx.files.srcs,",
         "  )",
         "  return [java_info, DefaultInfo(files = depset([output_jar]))]",
         "custom_rule = rule(",
         "  implementation = _impl,",
+        "  attrs = {",
+        "    'srcs': attr.label_list(allow_files=['.java']),",
+        "  },",
         "  toolchains = ['//rule:toolchain_type_2', '" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'],",
         "  provides = [JavaInfo],",
         "  fragments = ['java']",
@@ -1396,7 +1484,10 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         """
         load("//test:defs.bzl", "custom_rule")
 
-        custom_rule(name = "custom_rule_name")
+        custom_rule(
+            name = "custom_rule_name",
+            srcs = ["Main.java"],
+        )
         """);
     useConfiguration(
         "--experimental_local_java_optimizations",
@@ -1424,10 +1515,14 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         "    ctx,",
         "    output = output_jar,",
         "    java_toolchain = ctx.toolchains['" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'].java,",
+        "    source_files = ctx.files.srcs,",
         "  )",
         "  return [DefaultInfo(files = depset([output_jar]))]",
         "custom_rule = rule(",
         "  implementation = _impl,",
+        "  attrs = {",
+        "    'srcs': attr.label_list(allow_files=['.java']),",
+        "  },",
         "  toolchains = ['//rule:toolchain_type_2', '" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'],",
         "  fragments = ['java']",
         ")");
@@ -1436,7 +1531,10 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         """
         load("//test:defs.bzl", "custom_rule")
 
-        custom_rule(name = "custom_rule_name")
+        custom_rule(
+            name = "custom_rule_name",
+            srcs = ["Main.java"],
+        )
         """);
     useConfiguration("--incompatible_auto_exec_groups");
 
@@ -1460,10 +1558,14 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         "    ctx,",
         "    output = output_jar,",
         "    java_toolchain = ctx.toolchains['" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'].java,",
+        "    source_files = ctx.files.srcs,",
         "  )",
         "  return [DefaultInfo(files = depset([output_jar]))]",
         "custom_rule = rule(",
         "  implementation = _impl,",
+        "  attrs = {",
+        "    'srcs': attr.label_list(allow_files=['.java']),",
+        "  },",
         "  toolchains = ['//rule:toolchain_type_2', '" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'],",
         "  fragments = ['java']",
         ")");
@@ -1472,7 +1574,10 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         """
         load("//test:defs.bzl", "custom_rule")
 
-        custom_rule(name = "custom_rule_name")
+        custom_rule(
+            name = "custom_rule_name",
+            srcs = ["Main.java"],
+        )
         """);
     useConfiguration("--incompatible_auto_exec_groups=False");
 
@@ -1498,11 +1603,13 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         "    output = output_jar,",
         "    java_toolchain = ctx.toolchains['" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'].java,",
         "    plugins = [ctx.attr._plugins[JavaPluginInfo]],",
+        "    source_files = ctx.files.srcs,",
         "  )",
         "  return [java_info]",
         "custom_rule = rule(",
         "  implementation = _impl,",
         "  attrs = {",
+        "    'srcs': attr.label_list(allow_files=['.java']),",
         "    '_plugins': attr.label(",
         "      default = Label('//test:test_plugin'),",
         "    ),",
@@ -1522,7 +1629,10 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
             processor_class = "GeneratedProcessor",
         )
 
-        custom_rule(name = "custom_rule_name")
+        custom_rule(
+            name = "custom_rule_name",
+            srcs = ["Main.java"],
+        )
         """);
     useConfiguration("--incompatible_auto_exec_groups");
 
@@ -1556,11 +1666,13 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         "    output = output_jar,",
         "    java_toolchain = ctx.toolchains['" + TestConstants.JAVA_TOOLCHAIN_TYPE + "'].java,",
         "    plugins = [ctx.attr._plugins[JavaPluginInfo]],",
+        "    source_files = ctx.files.srcs,",
         "  )",
         "  return [java_info]",
         "custom_rule = rule(",
         "  implementation = _impl,",
         "  attrs = {",
+        "    'srcs': attr.label_list(allow_files=['.java']),",
         "    '_plugins': attr.label(",
         "      default = Label('//test:test_plugin'),",
         "    ),",
@@ -1580,7 +1692,10 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
             processor_class = "GeneratedProcessor",
         )
 
-        custom_rule(name = "custom_rule_name")
+        custom_rule(
+            name = "custom_rule_name",
+            srcs = ["Main.java"],
+        )
         """);
     useConfiguration("--incompatible_auto_exec_groups=False");
 
@@ -2558,6 +2673,260 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
   }
 
   @Test
+  @TestParameters({
+    "{action: ctx.actions.run}",
+    "{action: ctx.actions.run_shell}",
+  })
+  public void customRule_toolchainParameterIsActualTypeOfAlias(String action) throws Exception {
+    scratch.file(
+        "test/alias/BUILD",
+        """
+        alias(
+            name = "alias_toolchain_type_2",
+            actual = "//rule:toolchain_type_2",
+        )
+        """);
+    createCustomRule(
+        /* action= */ action,
+        /* actionParameters= */ "toolchain = '//rule:toolchain_type_2',",
+        /* extraAttributes= */ "",
+        /* toolchains= */ "['//rule:toolchain_type_1', '//test/alias:alias_toolchain_type_2']",
+        /* execGroups= */ "",
+        /* execCompatibleWith= */ "");
+    useConfiguration("--incompatible_auto_exec_groups");
+
+    ConfiguredTarget target = getConfiguredTarget("//test:custom_rule_name");
+    Action ruleAction = (Action) ((RuleConfiguredTarget) target).getActions().get(0);
+
+    assertThat(ruleAction.getOwner().getExecutionPlatform().label())
+        .isEqualTo(Label.parseCanonical("//platforms:platform_2"));
+  }
+
+  @Test
+  @TestParameters({
+    "{action: ctx.actions.run}",
+    "{action: ctx.actions.run_shell}",
+  })
+  public void customRule_execGroupWithAlias_toolchainParameterIsActualType(String action)
+      throws Exception {
+    scratch.file(
+        "test/alias/BUILD",
+        """
+        alias(
+            name = "alias_toolchain_type_2",
+            actual = "//rule:toolchain_type_2",
+        )
+        """);
+    createCustomRule(
+        /* action= */ action,
+        /* actionParameters= */ "exec_group = 'custom_exec_group',"
+            + " toolchain = '//rule:toolchain_type_2',",
+        /* extraAttributes= */ "",
+        /* toolchains= */ "['//rule:toolchain_type_1']",
+        /* execGroups= */ """
+        'custom_exec_group': exec_group(
+            toolchains = ['//test/alias:alias_toolchain_type_2'],
+        ),
+        """,
+        /* execCompatibleWith= */ "");
+    useConfiguration("--incompatible_auto_exec_groups");
+
+    ConfiguredTarget target = getConfiguredTarget("//test:custom_rule_name");
+    Action ruleAction = (Action) ((RuleConfiguredTarget) target).getActions().get(0);
+
+    assertThat(ruleAction.getOwner().getExecutionPlatform().label())
+        .isEqualTo(Label.parseCanonical("//platforms:platform_2"));
+  }
+
+  @Test
+  public void ccCommonCompile_cppToolchainTypeAlias_cppCompileActionExecutesOnSecondPlatform()
+      throws Exception {
+    scratch.file(
+        "bazel_internal/test_rules/cc/defs.bzl",
+        "load('@rules_cc//cc/common:cc_common.bzl', 'cc_common')",
+        "_CPP_TOOLCHAIN_TYPE = '//bazel_internal/test_rules/cc:cpp_toolchain_type'",
+        "def _impl(ctx):",
+        "  cc_toolchain = ctx.toolchains[_CPP_TOOLCHAIN_TYPE].cc",
+        "  feature_configuration = cc_common.configure_features(",
+        "      ctx = ctx,",
+        "      cc_toolchain = cc_toolchain,",
+        "      requested_features = ctx.features,",
+        "      unsupported_features = ctx.disabled_features,",
+        "  )",
+        "  cc_common.compile(",
+        "    name = ctx.label.name,",
+        "    actions = ctx.actions,",
+        "    feature_configuration = feature_configuration,",
+        "    cc_toolchain = cc_toolchain,",
+        "    srcs = ctx.files.srcs,",
+        "  )",
+        "  return []",
+        "custom_rule = rule(",
+        "  implementation = _impl,",
+        "  attrs = {",
+        "    'srcs': attr.label_list(allow_files = ['.cc']),",
+        "  },",
+        "  toolchains = [config_common.toolchain_type(_CPP_TOOLCHAIN_TYPE, mandatory = False)],",
+        "  fragments = ['cpp']",
+        ")");
+    scratch.file(
+        "bazel_internal/test_rules/cc/BUILD",
+        """
+        load("//bazel_internal/test_rules/cc:defs.bzl", "custom_rule")
+
+        alias(
+            name = "cpp_toolchain_type",
+            actual = "%s",
+        )
+
+        custom_rule(
+            name = "custom_rule_name",
+            srcs = ["custom.cc"],
+            exec_group_compatible_with = {
+                "//bazel_internal/test_rules/cc:cpp_toolchain_type": ["//platforms:constraint_2"],
+            },
+        )
+        """
+            .formatted(TestConstants.CPP_TOOLCHAIN_TYPE));
+    useConfiguration("--incompatible_auto_exec_groups");
+
+    ImmutableList<Action> cppCompileActions =
+        getActions("//bazel_internal/test_rules/cc:custom_rule_name", CppCompileAction.class);
+
+    assertThat(cppCompileActions).hasSize(1);
+    assertThat(cppCompileActions.get(0).getOwner().getExecutionPlatform().label())
+        .isEqualTo(Label.parseCanonical("//platforms:platform_2"));
+  }
+
+  @Test
+  public void javaCommonCompile_javaToolchainTypeAlias_javacActionExecutesOnSecondPlatform()
+      throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        "load('@rules_java//java:defs.bzl', 'java_common')",
+        "def _impl(ctx):",
+        "  output_jar = ctx.actions.declare_file('lib_' + ctx.label.name + '.jar')",
+        "  java_info = java_common.compile(",
+        "    ctx,",
+        "    output = output_jar,",
+        "    java_toolchain = ctx.toolchains['//test:java_toolchain_type'].java,",
+        "    source_files = ctx.files.srcs,",
+        "  )",
+        "  return [DefaultInfo(files = depset([output_jar]))]",
+        "custom_rule = rule(",
+        "  implementation = _impl,",
+        "  attrs = {",
+        "    'srcs': attr.label_list(allow_files=['.java']),",
+        "  },",
+        "  toolchains = ['//test:java_toolchain_type'],",
+        "  fragments = ['java']",
+        ")");
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:defs.bzl", "custom_rule")
+
+        alias(
+            name = "java_toolchain_type",
+            actual = "%s",
+        )
+
+        custom_rule(
+            name = "custom_rule_name",
+            srcs = ["Main.java"],
+            exec_group_compatible_with = {
+                "//test:java_toolchain_type": ["//platforms:constraint_2"],
+            },
+        )
+        """
+            .formatted(TestConstants.JAVA_TOOLCHAIN_TYPE));
+    useConfiguration("--incompatible_auto_exec_groups");
+
+    ConfiguredTarget target = getConfiguredTarget("//test:custom_rule_name");
+    Action action = getGeneratingAction(target, "test/lib_custom_rule_name.jar");
+
+    assertThat(action.getMnemonic()).isEqualTo("Javac");
+    assertThat(action.getOwner().getExecutionPlatform().label())
+        .isEqualTo(Label.parseCanonical("//platforms:platform_2"));
+  }
+
+  @Test
+  public void createCompilationAction_rulesJavaToolchainType_javacActionExecutesOnSecondPlatform()
+      throws Exception {
+    // As with BAZEL_INCOMPATIBLE_TOOLCHAIN_TYPES_IN_RULES, rules_java defines a toolchain type that
+    // isn't an alias of the one in @bazel_tools.
+    scratch.overwriteFile(
+        "rules_java_workspace/toolchains/BUILD",
+        """
+        toolchain_type(
+            name = "toolchain_type",
+            visibility = ["//visibility:public"],
+        )
+        """);
+    scratch.file(
+        "bazel_internal/test_rules/defs.bzl",
+        """
+        load("@rules_java//java:defs.bzl", "JavaPluginInfo")
+
+        def _impl(ctx):
+            output_jar = ctx.actions.declare_file("lib_" + ctx.label.name + ".jar")
+            java_common.internal_DO_NOT_USE().create_compilation_action(
+                ctx,
+                ctx.toolchains["@rules_java//toolchains:toolchain_type"].java,
+                output_jar,
+                ctx.actions.declare_file(ctx.label.name + ".manifest"),
+                JavaPluginInfo(runtime_deps = []),
+                depset(),
+                depset(),
+                depset(),
+                depset(),
+                depset(),
+                depset(),
+                "ERROR",
+                ctx.label,
+            )
+            return [DefaultInfo(files = depset([output_jar]))]
+
+        custom_rule = rule(
+            implementation = _impl,
+            toolchains = ["@rules_java//toolchains:toolchain_type"],
+            fragments = ["java"],
+        )
+        """);
+    scratch.file(
+        "bazel_internal/test_rules/BUILD",
+        """
+        load(":defs.bzl", "custom_rule")
+
+        toolchain(
+            name = "java_toolchain",
+            toolchain = "%s//tools/jdk:toolchain",
+            toolchain_type = "@rules_java//toolchains:toolchain_type",
+        )
+
+        custom_rule(
+            name = "custom_rule_name",
+            exec_group_compatible_with = {
+                "@rules_java//toolchains:toolchain_type": ["//platforms:constraint_2"],
+            },
+        )
+        """
+            .formatted(TestConstants.TOOLS_REPOSITORY));
+    invalidatePackages();
+    useConfiguration(
+        "--incompatible_auto_exec_groups",
+        "--extra_toolchains=//bazel_internal/test_rules:java_toolchain");
+
+    ConfiguredTarget target = getConfiguredTarget("//bazel_internal/test_rules:custom_rule_name");
+    Action action =
+        getGeneratingAction(target, "bazel_internal/test_rules/lib_custom_rule_name.jar");
+
+    assertThat(action.getMnemonic()).isEqualTo("Javac");
+    assertThat(action.getOwner().getExecutionPlatform().label())
+        .isEqualTo(Label.parseCanonical("//platforms:platform_2"));
+  }
+
+  @Test
   public void testHeaderCompilationAction_automaticExecGroupsEnabled() throws Exception {
     scratch.file(TestConstants.TOOLS_REPOSITORY_SCRATCH + "tools/jdk/turbine_canary_deploy.jar");
     scratch.file(TestConstants.TOOLS_REPOSITORY_SCRATCH + "tools/jdk/tzdata.jar");
@@ -2566,7 +2935,7 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
         "load('@rules_java//java:defs.bzl', 'java_runtime',"
             + " 'java_toolchain')",
         "load(",
-        "    ':java_toolchain_alias.bzl',",
+        "    '@rules_java//toolchains:java_toolchain_alias.bzl',",
         "    'java_toolchain_alias',",
         "    'java_runtime_alias',",
         "    'java_host_runtime_alias',",

@@ -20,6 +20,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Splitter;
 import com.google.devtools.build.lib.bugreport.BugReporter;
+import com.google.devtools.build.lib.skymetal.SkymetalMemory;
 import com.google.devtools.build.lib.util.HeapOffsetHelper;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.common.options.OptionsParsingException;
@@ -61,8 +62,19 @@ public final class MemoryProfiler {
   private PrintStream memoryProfile;
   private ProfilePhase currentPhase;
   private long heapUsedMemoryAtFinish;
+  private long rustHeapUsedMemoryAtFinish;
   @Nullable private MemoryProfileStableHeapParameters memoryProfileStableHeapParameters;
   private Pattern internalJvmObjectPattern;
+
+  /** Handles waiting for quiescence before taking memory measurements. */
+  @FunctionalInterface
+  public interface QuiescenceAwaiter {
+    QuiescenceAwaiter NO_OP = () -> {};
+
+    void await() throws InterruptedException;
+  }
+
+  private QuiescenceAwaiter quiescenceAwaiter = QuiescenceAwaiter.NO_OP;
 
   public synchronized void setStableMemoryParameters(
       MemoryProfileStableHeapParameters memoryProfileStableHeapParameters,
@@ -71,10 +83,19 @@ public final class MemoryProfiler {
     this.internalJvmObjectPattern = internalJvmObjectPattern;
   }
 
+  public synchronized void setQuiescenceAwaiter(QuiescenceAwaiter quiescenceAwaiter) {
+    this.quiescenceAwaiter = requireNonNull(quiescenceAwaiter);
+  }
+
+  public synchronized void resetQuiescenceAwaiter() {
+    this.quiescenceAwaiter = QuiescenceAwaiter.NO_OP;
+  }
+
   public synchronized void start(OutputStream out) {
     this.memoryProfile = (out == null) ? null : new PrintStream(out);
     this.currentPhase = ProfilePhase.INIT;
     heapUsedMemoryAtFinish = 0;
+    rustHeapUsedMemoryAtFinish = 0;
   }
 
   public synchronized void stop() {
@@ -83,14 +104,26 @@ public final class MemoryProfiler {
       memoryProfile = null;
     }
     heapUsedMemoryAtFinish = 0;
+    rustHeapUsedMemoryAtFinish = 0;
+    quiescenceAwaiter = QuiescenceAwaiter.NO_OP;
   }
 
   public synchronized long getHeapUsedMemoryAtFinish() {
     return heapUsedMemoryAtFinish;
   }
 
+  public synchronized long getRustHeapUsedMemoryAtFinish() {
+    return rustHeapUsedMemoryAtFinish;
+  }
+
   public synchronized void markPhase(ProfilePhase nextPhase) throws InterruptedException {
     if (memoryProfile != null) {
+      if (nextPhase == ProfilePhase.FINISH) {
+        try (SilentCloseable c = Profiler.instance().profile("waitForQuiescence")) {
+          quiescenceAwaiter.await();
+        }
+        quiescenceAwaiter = QuiescenceAwaiter.NO_OP;
+      }
       MemoryMXBean bean = ManagementFactory.getMemoryMXBean();
       HeapAndNonHeap memoryUsages =
           prepareBeanAndGetLocalMinUsage(
@@ -98,12 +131,14 @@ public final class MemoryProfiler {
       String name = currentPhase.description;
       MemoryUsage memoryUsage = memoryUsages.heap();
       var usedMemory = memoryUsage.getUsed();
+      long rustUsedMemory = SkymetalMemory.getUsedBytes();
       // TODO: b/406807983 - Remove the subtraction of FillerArray once we figure out an alternative
       if (nextPhase == ProfilePhase.FINISH) {
         usedMemory -=
             HeapOffsetHelper.getSizeOfFillerArrayOnHeap(
                 internalJvmObjectPattern, BugReporter.defaultInstance());
         heapUsedMemoryAtFinish = usedMemory;
+        rustHeapUsedMemoryAtFinish = rustUsedMemory;
       }
       memoryProfile.println(name + ":heap:init:" + memoryUsage.getInit());
       memoryProfile.println(name + ":heap:used:" + usedMemory);
@@ -115,6 +150,8 @@ public final class MemoryProfiler {
       memoryProfile.println(name + ":non-heap:used:" + memoryUsage.getUsed());
       memoryProfile.println(name + ":non-heap:commited:" + memoryUsage.getCommitted());
       memoryProfile.println(name + ":non-heap:max:" + memoryUsage.getMax());
+
+      memoryProfile.println(name + ":rust-heap:used:" + rustUsedMemory);
       currentPhase = nextPhase;
     }
   }
@@ -123,6 +160,7 @@ public final class MemoryProfiler {
   synchronized HeapAndNonHeap prepareBeanAndGetLocalMinUsage(
       ProfilePhase nextPhase, MemoryMXBean bean, Sleeper sleeper) throws InterruptedException {
     bean.gc();
+    SkymetalMemory.reclaimAfterExplicitGc(bean);
     MemoryUsage minHeapUsed = bean.getHeapMemoryUsage();
     MemoryUsage minNonHeapUsed = bean.getNonHeapMemoryUsage();
 
@@ -143,6 +181,7 @@ public final class MemoryProfiler {
 
           sleeper.sleep(timeToSleepBetweenGcs);
           bean.gc();
+          SkymetalMemory.reclaimAfterExplicitGc(bean);
           MemoryUsage currentHeapUsed = bean.getHeapMemoryUsage();
           if (currentHeapUsed.getUsed() < minHeapUsed.getUsed()) {
             minHeapUsed = currentHeapUsed;

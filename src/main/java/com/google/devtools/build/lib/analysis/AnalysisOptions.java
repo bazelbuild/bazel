@@ -61,7 +61,8 @@ public abstract class AnalysisOptions extends OptionsBase {
       effectTags = {OptionEffectTag.TERMINAL_OUTPUT},
       help =
           "When discarding the analysis cache due to a change in the build options, "
-              + "displays up to the given number of changed option names. "
+              + "displays up to the given number of changed option names along with their old "
+              + "and new values. "
               + "If the number given is -1, all changed options will be displayed.")
   public abstract int getMaxConfigChangesToShow();
 
@@ -110,6 +111,19 @@ public abstract class AnalysisOptions extends OptionsBase {
   public abstract long getVersionWindowForDirtyNodeGc();
 
   @Option(
+      name = "experimental_keep_change_prunable_nodes_during_gc",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      metadataTags = OptionMetadataTag.EXPERIMENTAL,
+      effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
+      help =
+          "If enabled, the dirty node garbage collection triggered by"
+              + " --version_window_for_dirty_node_gc keeps dirty nodes that change pruning would"
+              + " mark clean when they are next requested, at the cost of a scan over all dirty"
+              + " nodes at the end of the build.")
+  public abstract boolean getKeepChangePrunableNodesDuringGc();
+
+  @Option(
       name = "experimental_skyframe_cpu_heavy_skykeys_thread_pool_size",
       defaultValue = ResourceConverter.HOST_CPUS_KEYWORD,
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
@@ -147,4 +161,26 @@ public abstract class AnalysisOptions extends OptionsBase {
               + "*0.5`.",
       converter = CpuResourceConverter.class)
   public abstract int getOomSensitiveSkyFunctionsSemaphoreSize();
+
+  @Option(
+      name = "experimental_max_transitive_target_counts_to_log",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.LOGGING,
+      effectTags = {OptionEffectTag.BAZEL_MONITORING},
+      metadataTags = OptionMetadataTag.EXPERIMENTAL,
+      help =
+          "Maximum number of top-level targets whose transitive analysis node and action counts"
+              + " are reported in telemetry.")
+  public abstract int getMaxTransitiveTargetCountsToLog();
+
+  @Option(
+      name = "experimental_max_transitive_analysis_nodes",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
+      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
+      metadataTags = OptionMetadataTag.EXPERIMENTAL,
+      help =
+          "Maximum number of transitive analysis nodes allowed for a single top-level target. If"
+              + " positive, the build fails if any top-level target exceeds this limit.")
+  public abstract long getMaxTransitiveAnalysisNodes();
 }

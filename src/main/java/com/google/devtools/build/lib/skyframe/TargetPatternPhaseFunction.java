@@ -19,11 +19,13 @@ import static java.util.Objects.requireNonNull;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Predicates;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSetMultimap;
 import com.google.common.collect.Iterables;
+import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -45,9 +47,9 @@ import com.google.devtools.build.lib.pkgcache.CompileOneDependencyTransformer;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicies;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
 import com.google.devtools.build.lib.pkgcache.LoadingPhaseCompleteEvent;
-import com.google.devtools.build.lib.pkgcache.ParsingFailedEvent;
 import com.google.devtools.build.lib.pkgcache.TargetParsingCompleteEvent;
 import com.google.devtools.build.lib.pkgcache.TestFilter;
+import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue.ParsingFailure;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue.TargetPatternPhaseKey;
 import com.google.devtools.build.lib.skyframe.TargetPatternValue.TargetPatternKey;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -82,13 +84,14 @@ final class TargetPatternPhaseFunction implements SkyFunction {
     }
 
     // Determine targets to build:
-    List<String> failedPatterns = new ArrayList<>();
+    List<ParsingFailure> parsingFailures = new ArrayList<>();
     List<ExpandedPattern> expandedPatterns =
-        getTargetsToBuild(env, options, repositoryMappingValue.repositoryMapping(), failedPatterns);
+        getTargetsToBuild(
+            env, options, repositoryMappingValue.repositoryMapping(), parsingFailures);
     ResolvedTargets<Target> targets =
         env.valuesMissing()
             ? null
-            : mergeAll(expandedPatterns, !failedPatterns.isEmpty(), env, options);
+            : mergeAll(expandedPatterns, !parsingFailures.isEmpty(), env, options);
 
     // Record labels before they're expanded. For example, if the build requests a test_suite //foo,
     // record //foo here instead of the tests the suite expands to.
@@ -185,7 +188,7 @@ final class TargetPatternPhaseFunction implements SkyFunction {
       }
     }
 
-    if (targets.hasError()) {
+    if (targets.hasError() && options.isKeepGoing()) {
       env.getListener().handle(Event.warn("Target pattern parsing failed."));
     }
 
@@ -230,7 +233,8 @@ final class TargetPatternPhaseFunction implements SkyFunction {
                 ? targetLabels.getTargets()
                 : nonExpandedLabels,
             targets.hasError(),
-            expandedTargets.hasError());
+            expandedTargets.hasError(),
+            ImmutableList.copyOf(parsingFailures));
 
     env.getListener()
         .post(
@@ -240,7 +244,8 @@ final class TargetPatternPhaseFunction implements SkyFunction {
                 testFilteredTargets,
                 options.getTargetPatterns(),
                 expandedTargets.getTargets(),
-                ImmutableList.copyOf(failedPatterns),
+                ImmutableList.copyOf(
+                    Lists.transform(parsingFailures, ParsingFailure::targetPattern)),
                 mapOriginalPatternsToLabels(expandedPatterns, targets.getTargets()),
                 testSuiteExpansions.buildOrThrow()));
     env.getListener()
@@ -275,18 +280,18 @@ final class TargetPatternPhaseFunction implements SkyFunction {
   }
 
   /**
-   * Interprets the command-line arguments by expanding each pattern to targets and populating the
-   * list of {@code failedPatterns}.
+   * Interprets the command-line arguments by expanding each pattern to targets and populating
+   * {@code parsingFailures}.
    *
    * @param env the Starlark environment
    * @param options the command-line arguments in structured form
-   * @param failedPatterns a list into which failed patterns are added
+   * @param parsingFailures a list into which failed pattern records are added
    */
   private static List<ExpandedPattern> getTargetsToBuild(
       Environment env,
       TargetPatternPhaseKey options,
       RepositoryMapping repoMapping,
-      List<String> failedPatterns)
+      List<ParsingFailure> parsingFailures)
       throws InterruptedException {
     TargetPattern.Parser parser =
         new TargetPattern.Parser(options.getOffset(), RepositoryName.MAIN, repoMapping);
@@ -300,21 +305,26 @@ final class TargetPatternPhaseFunction implements SkyFunction {
         patternSkyKeys.add(
             TargetPatternValue.key(SignedTargetPattern.parse(pattern, parser), policy));
       } catch (TargetParsingException e) {
-        failedPatterns.add(pattern);
+        String message = Strings.nullToEmpty(e.getMessage());
+        parsingFailures.add(new ParsingFailure(pattern, message));
         // We post a PatternExpandingError here - the pattern could not be parsed, so we don't even
         // get to run TargetPatternFunction.
-        env.getListener().post(PatternExpandingError.failed(pattern, e.getMessage()));
-        // We generally skip patterns that don't parse. We report a parsing failed exception to the
-        // event bus here, but not in determineTests below, which goes through the same list. Note
-        // that the TargetPatternFunction otherwise reports these events (but only if the target
-        // pattern could be parsed successfully).
-        env.getListener().post(new ParsingFailedEvent(pattern, e.getMessage()));
+        env.getListener().post(PatternExpandingError.failed(pattern, message));
+        // We generally skip patterns that don't parse. We record the failure above (and attach the
+        // pattern to the error key for --nokeep_going), but not in determineTests below, which
+        // goes through the same list. Note that TargetPatternFunction otherwise attaches the
+        // pattern to its TargetParsingException (only if the target pattern could be parsed
+        // successfully).
         try {
-          env.getValueOrThrow(TargetPatternErrorFunction.key(e), TargetParsingException.class);
+          env.getValueOrThrow(
+              TargetPatternErrorFunction.key(e.withTargetPattern(pattern)),
+              TargetParsingException.class);
         } catch (TargetParsingException ignore) {
           // We ignore this. Keep going is active.
         }
-        env.getListener().handle(Event.error("Skipping '" + pattern + "': " + e.getMessage()));
+        if (options.isKeepGoing()) {
+          env.getListener().handle(Event.error("Skipping '" + pattern + "': " + message));
+        }
       }
     }
 
@@ -328,10 +338,12 @@ final class TargetPatternPhaseFunction implements SkyFunction {
             (TargetPatternValue) resolvedPatterns.getOrThrow(pattern, TargetParsingException.class);
       } catch (TargetParsingException e) {
         String rawPattern = pattern.getPattern();
-        String errorMessage = e.getMessage();
-        failedPatterns.add(rawPattern);
+        String errorMessage = Strings.nullToEmpty(e.getMessage());
+        parsingFailures.add(new ParsingFailure(rawPattern, errorMessage));
         env.getListener().post(PatternExpandingError.failed(rawPattern, errorMessage));
-        env.getListener().handle(Event.error("Skipping '" + rawPattern + "': " + errorMessage));
+        String message =
+            options.isKeepGoing() ? "Skipping '" + rawPattern + "': " + errorMessage : errorMessage;
+        env.getListener().handle(Event.error(message));
         continue;
       }
       if (value == null) {

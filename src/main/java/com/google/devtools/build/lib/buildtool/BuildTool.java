@@ -26,9 +26,11 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Splitter;
 import com.google.common.base.Stopwatch;
+import com.google.common.base.Strings;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.BuildFailedException;
@@ -36,13 +38,14 @@ import com.google.devtools.build.lib.actions.CommandLineExpansionException;
 import com.google.devtools.build.lib.actions.TestExecException;
 import com.google.devtools.build.lib.analysis.AnalysisAndExecutionResult;
 import com.google.devtools.build.lib.analysis.AnalysisResult;
-import com.google.devtools.build.lib.analysis.BuildView;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.actions.TemplateExpansionException;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
+import com.google.devtools.build.lib.analysis.platform.PlatformValue;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileType;
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader.UploadContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
@@ -57,15 +60,13 @@ import com.google.devtools.build.lib.buildtool.buildevent.ReleaseReplaceableBuil
 import com.google.devtools.build.lib.buildtool.buildevent.StartingAqueryDumpAfterBuildEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.UpdateOptionsEvent;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
-import com.google.devtools.build.lib.collect.PathFragmentPrefixTrie;
-import com.google.devtools.build.lib.collect.PathFragmentPrefixTrie.PathFragmentPrefixTrieException;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.events.OutputFilter;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
+import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.LoadingFailedException;
 import com.google.devtools.build.lib.pkgcache.LoadingOptions;
@@ -74,21 +75,23 @@ import com.google.devtools.build.lib.profiler.ProfilePhase;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.query2.aquery.ActionGraphProtoOutputFormatterCallback;
+import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeOptionHandler.SkyframeExecutorTargetLoader;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.CommandLineEvent;
 import com.google.devtools.build.lib.runtime.CommandLineEvent.CanonicalCommandLineEvent;
 import com.google.devtools.build.lib.runtime.ExecRootEvent;
+import com.google.devtools.build.lib.runtime.KeepGoingOption;
 import com.google.devtools.build.lib.runtime.KeepStateAfterBuildOption;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser.BuildSettingLoader;
+import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.ActionQuery;
 import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteAnalysisCaching;
 import com.google.devtools.build.lib.skyframe.BuildResultListener;
-import com.google.devtools.build.lib.skyframe.ProjectValue;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
 import com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeBuildView.BuildDriverKeyTestContext;
@@ -98,17 +101,18 @@ import com.google.devtools.build.lib.skyframe.actiongraph.v2.ActionGraphDump;
 import com.google.devtools.build.lib.skyframe.actiongraph.v2.AqueryOutputHandler;
 import com.google.devtools.build.lib.skyframe.actiongraph.v2.AqueryOutputHandler.OutputType;
 import com.google.devtools.build.lib.skyframe.actiongraph.v2.InvalidAqueryOutputFormatException;
+import com.google.devtools.build.lib.skyframe.config.ParsedFlagsValue;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.SkycacheMetadataParams;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.FrontierSerializer;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheFactory;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingDependenciesProvider;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisMetadataWriter;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.SerializationDependenciesProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheCoordinator;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheWriterDepsProvider;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.CrashFailureDetails;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -117,14 +121,15 @@ import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.RegexFilter;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
-import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyFunctionName;
+import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.common.options.OptionDefinition;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
+import com.google.devtools.common.options.OptionsProvider;
 import com.google.devtools.common.options.RegexPatternOption;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -136,6 +141,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
@@ -228,11 +234,11 @@ public class BuildTool {
           AbruptExitException,
           InvalidConfigurationException,
           TestExecException,
-          LabelSyntaxException,
           ExitException,
           PostExecutionDumpException,
           RepositoryMappingResolutionException,
           OptionsParsingException {
+    maybeSetStopOnFirstFailure(request, result);
     try (SilentCloseable c = Profiler.instance().profile("validateOptions")) {
       validateOptions(request);
     }
@@ -241,9 +247,9 @@ public class BuildTool {
       buildOptions = runtime.createBuildOptions(request);
     }
 
-    RemoteAnalysisCachingDependenciesProvider analysisCachingDeps = null;
-    RemoteAnalysisCacheReaderDepsProvider analysisCacheReaderDeps = null;
-    SerializationDependenciesProvider serializationDependenciesProvider = null;
+    SkycacheCoordinator skycacheCoordinator = null;
+    SkycacheReaderDepsProvider readerDeps = null;
+    SkycacheWriterDepsProvider writerDeps = null;
     boolean catastrophe = false;
     try {
       try (SilentCloseable c = Profiler.instance().profile("BuildStartingEvent")) {
@@ -264,6 +270,7 @@ public class BuildTool {
         targetPatternPhaseValue =
             evaluateTargetPatterns(
                 env.getReporter(),
+                env.getParsingFailedListener(),
                 env.getSkyframeExecutor(),
                 env.getRelativeWorkingDirectory(),
                 request.getKeepGoing(),
@@ -283,6 +290,7 @@ public class BuildTool {
                   ExtendedEventHandler
                       .NOOP, // Don't report this because it'll throw off our tracking of the
                   // complete target set.
+                  (unusedPattern, unusedMessage) -> {},
                   env.getSkyframeExecutor(),
                   env.getRelativeWorkingDirectory(),
                   request.getKeepGoing(),
@@ -355,6 +363,7 @@ public class BuildTool {
                     // build in BlazeCommandDispatcher.
                     /* replaceable= */ false));
         env.getEventBus().post(new UpdateOptionsEvent(optionsParser));
+        maybeSetStopOnFirstFailure(optionsParser, result);
       } else {
         // No PROJECT.scl flag updates. Release the original CanonicalCommandLineEvent for posting.
         env.getEventBus()
@@ -364,59 +373,73 @@ public class BuildTool {
                         CommandLineEvent.CanonicalCommandLineEvent.LABEL)));
       }
       buildOptions = runtime.createBuildOptions(optionsParser);
+      buildOptions = addPlatformFlags(request, buildOptions);
+
       if (request.needsInstrumentationFilter()) {
         applyHeuristicInstrumentationFilter(buildOptions, targetPatternPhaseValue);
       }
       var analysisDeps =
           RemoteAnalysisCacheFactory.create(
               env,
-              projectEvaluationResult.activeDirectoriesMatcher(),
               targetPatternPhaseValue.getTargetLabels(),
-              BuildView.getTopLevelConfigurationTrimmedOfTestOptions(
-                  buildOptions, env.getReporter()),
+              buildOptions,
               request.getUserOptions(),
               projectEvaluationResult.buildOptions());
-      analysisCachingDeps = analysisDeps.deps();
-      analysisCacheReaderDeps = analysisDeps.readerDeps();
-      serializationDependenciesProvider = analysisDeps.serializationDeps();
+      skycacheCoordinator = analysisDeps.skycacheCoordinator();
+      readerDeps = analysisDeps.readerDeps();
+      writerDeps = analysisDeps.writerDeps();
 
-      if (env.withMergedAnalysisAndExecutionSourceOfTruth()) {
-        // a.k.a. Skymeld.
-        buildTargetsWithMergedAnalysisExecution(
-            request,
-            result,
-            targetPatternPhaseValue,
-            buildOptions,
-            analysisCachingDeps,
-            analysisCacheReaderDeps);
-      } else {
-        buildTargetsWithoutMergedAnalysisExecution(
-            request,
-            result,
-            targetPatternPhaseValue,
-            buildOptions,
-            analysisCachingDeps,
-            analysisCacheReaderDeps);
+      String actionExecutionSalt = computeActionExecutionSalt(request);
+      env.getSkyframeExecutor().setSaltAndDeleteActionsIfChanged(actionExecutionSalt);
+
+      BuildFailedException delayedBuildFailedException = null;
+      try {
+        if (env.withMergedAnalysisAndExecutionSourceOfTruth()) {
+          // a.k.a. Skymeld.
+          buildTargetsWithMergedAnalysisExecution(
+              request,
+              result,
+              targetPatternPhaseValue,
+              buildOptions,
+              skycacheCoordinator,
+              readerDeps,
+              actionExecutionSalt);
+        } else {
+          buildTargetsWithoutMergedAnalysisExecution(
+              request,
+              result,
+              targetPatternPhaseValue,
+              buildOptions,
+              skycacheCoordinator,
+              readerDeps,
+              actionExecutionSalt);
+        }
+      } catch (BuildFailedException e) {
+        if (!request.getKeepGoing()
+            || !request.getBuildOptions().getPerformAnalysisPhase()
+            || !readerDeps.mode().serializesValues()) {
+          throw e;
+        }
+        delayedBuildFailedException = e;
       }
 
-      if (analysisCacheReaderDeps.mode().serializesValues()) {
-        Preconditions.checkState(!analysisCachingDeps.bailedOut());
-        serializeValues(serializationDependenciesProvider);
+      if (readerDeps.mode().serializesValues()) {
+        Preconditions.checkState(!skycacheCoordinator.bailedOut());
+        try {
+          serializeValues(writerDeps);
+        } catch (Throwable t) {
+          if (delayedBuildFailedException != null) {
+            if (!delayedBuildFailedException.isErrorAlreadyShown()) {
+              reportExceptionError(delayedBuildFailedException);
+            }
+            t.addSuppressed(delayedBuildFailedException);
+          }
+          throw t;
+        }
       }
 
-      if (env.getSkyframeExecutor().getSkyfocusState().enabled()) {
-        // Skyfocus only works at the end of a successful build.
-        ImmutableSet<Label> topLevelTargets =
-            result.getActualTargets().stream()
-                .map(ConfiguredTarget::getLabel)
-                .collect(toImmutableSet());
-        env.getSkyframeExecutor()
-            .runSkyfocus(
-                topLevelTargets,
-                projectEvaluationResult.activeDirectoriesMatcher(),
-                env.getReporter(),
-                env.getBlazeWorkspace().getPersistentActionCache(),
-                env.getOptions());
+      if (delayedBuildFailedException != null) {
+        throw delayedBuildFailedException;
       }
     } catch (Error | RuntimeException e) {
       // Don't handle the error here. We will do so in stopRequest.
@@ -427,28 +450,94 @@ public class BuildTool {
         // Delete dirty nodes to ensure that they do not accumulate indefinitely.
         long versionWindow = request.getViewOptions().getVersionWindowForDirtyNodeGc();
         if (versionWindow != -1) {
-          env.getSkyframeExecutor().deleteOldNodes(versionWindow);
+          env.getSkyframeExecutor()
+              .deleteOldNodes(
+                  versionWindow, request.getViewOptions().getKeepChangePrunableNodesDuringGc());
         }
         // The workspace status actions will not run with certain flags, or if an error occurs early
         // in the build. Ensure that build info is posted on every build.
         env.ensureBuildInfoPosted();
 
-        // Log stats and sync state even on failure.
-        if (analysisCachingDeps != null) {
-          if (analysisCacheReaderDeps.mode().isRetrievalEnabled()
-              && (analysisCacheReaderDeps.shouldBailOutOnMissingFingerprint()
-                  || analysisCachingDeps.bailedOut())) {
-            reportOnlyBailOutReason(analysisCacheReaderDeps);
+        // Log stats even on failure.
+        if (skycacheCoordinator != null) {
+          if (readerDeps.mode().isRetrievalEnabled()
+              && (readerDeps.shouldBailOutOnMissingFingerprint()
+                  || skycacheCoordinator.bailedOut())) {
+            reportOnlyBailOutReason(readerDeps);
           } else {
-            logAnalysisCachingStats(analysisCacheReaderDeps);
+            logAnalysisCachingStats(readerDeps);
           }
         }
       }
     }
   }
 
+  /**
+   * Applies an input {@link BuildOptions}'s platform flags (i.e. the {@code platform} rule's {@code
+   * flags} attribute)
+   *
+   * <p>This is important to support {@code BaselineOptionsFunction}'s {@code
+   * BASELINE_CONFIGURATION} and {@code BASELINE_EXEC_CONFIGURATION}.
+   *
+   * <p>{@code BASELINE_EXEC_CONFIGURATION} is set by applying the exec transition to the top-level
+   * {@link BuildOptions}. If the top-level {@code --platforms} sets a flag that propagates to the
+   * exec configuration, we need to ensure that flag is in {@code BASELINE_EXEC_CONFIGURATION}
+   *
+   * <p>While it'd be nice to handle this in {@code BaselineOptionsFunction}, exec-configured calls
+   * to that function cannot depend on {@code BASELINE_CONFIGURATION} to support the Bazel feature
+   * that changing target-only flags doesn't invalidate exec-configured graph nodes. If we applied
+   * this logic there we'd have to do a {@code TopLevelOptions -> platformMapping -> execTransition}
+   * sequence that breaks that requirement.
+   *
+   * <p>See {@link ParsedFlagsValue#mergeWith} for mapping logic. See {@link
+   * BaselineOptionsFunction} for more details on how this mapping is consumed and further adjusted.
+   */
+  private BuildOptions addPlatformFlags(BuildRequest request, BuildOptions originalOptions)
+      throws InterruptedException, RepositoryMappingResolutionException {
+    if (originalOptions.get(PlatformOptions.class).getPlatforms().isEmpty()) {
+      return originalOptions;
+    }
+    Label targetPlatform =
+        Iterables.getOnlyElement(originalOptions.get(PlatformOptions.class).getPlatforms());
+    try {
+      Optional<ParsedFlagsValue> targetPlatformFlags =
+          PlatformValue.getFlags(
+              targetPlatform,
+              new PlatformValue.SkyframeEvaluator() {
+                @Nullable
+                @Override
+                public SkyValue evaluate(SkyKey key) throws InterruptedException {
+                  var evalResult =
+                      env.getSkyframeExecutor()
+                          .evaluate(
+                              ImmutableList.of(key),
+                              /* keepGoing= */ false,
+                              request.getLoadingPhaseThreadCount(),
+                              env.getReporter());
+                  if (evalResult.hasError()) {
+                    // Already handled by env.getReporter().
+                    return null;
+                  }
+                  return evalResult.get(key);
+                }
+              },
+              env.getSkyframeExecutor().getMainRepoMapping(env.getReporter()));
+      if (targetPlatformFlags.isPresent()) {
+        try {
+          return targetPlatformFlags.get().mergeWith(originalOptions).getOptions();
+        } catch (OptionsParsingException e) {
+          throw new IllegalStateException("Failed to merge platform flags", e);
+        }
+      }
+    } catch (NoSuchTargetException e) {
+      // Already handled by env.getReporter()).
+    }
+    return originalOptions;
+  }
+
   private static TargetPatternPhaseValue evaluateTargetPatterns(
       ExtendedEventHandler reporter,
+      BiConsumer<String, String> parsingFailedListener,
       SkyframeExecutor skyframeExecutor,
       PathFragment relativeWorkingDirectory,
       boolean keepGoing,
@@ -458,15 +547,26 @@ public class BuildTool {
       boolean shouldRunTests,
       final TargetValidator validator)
       throws LoadingFailedException, TargetParsingException, InterruptedException {
-    TargetPatternPhaseValue result =
-        skyframeExecutor.loadTargetPatternsWithFilters(
-            reporter,
-            targets,
-            relativeWorkingDirectory,
-            loadingOptions,
-            loadingPhaseThreadCount,
-            keepGoing,
-            shouldRunTests);
+    TargetPatternPhaseValue result;
+    try {
+      result =
+          skyframeExecutor.loadTargetPatternsWithFilters(
+              reporter,
+              targets,
+              relativeWorkingDirectory,
+              loadingOptions,
+              loadingPhaseThreadCount,
+              keepGoing,
+              shouldRunTests);
+    } catch (TargetParsingException e) {
+      if (e.getTargetPattern() != null) {
+        parsingFailedListener.accept(e.getTargetPattern(), Strings.nullToEmpty(e.getMessage()));
+      }
+      throw e;
+    }
+    for (TargetPatternPhaseValue.ParsingFailure failure : result.getParsingFailures()) {
+      parsingFailedListener.accept(failure.targetPattern(), failure.message());
+    }
     if (validator != null) {
       ImmutableSet<Target> targetLabels =
           result.getTargets(reporter, skyframeExecutor.getPackageManager());
@@ -501,13 +601,33 @@ public class BuildTool {
     }
   }
 
+  private String computeActionExecutionSalt(BuildRequest request)
+      throws AbruptExitException, InterruptedException {
+    String salt = null;
+    BlazeModule saltModule = null;
+    for (BlazeModule module : runtime.getBlazeModules()) {
+      String moduleSalt = module.getActionExecutionSalt(env, request);
+      if (moduleSalt != null) {
+        checkState(
+            salt == null,
+            "Action execution salt already set by %s; cannot also be set by %s",
+            saltModule,
+            module);
+        salt = moduleSalt;
+        saltModule = module;
+      }
+    }
+    return Strings.nullToEmpty(salt);
+  }
+
   private void buildTargetsWithoutMergedAnalysisExecution(
       BuildRequest request,
       BuildResult result,
       TargetPatternPhaseValue targetPatternPhaseValue,
       BuildOptions buildOptions,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDeps,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider readerDeps,
+      String actionExecutionSalt)
       throws BuildFailedException,
           ViewCreationFailedException,
           AbruptExitException,
@@ -517,21 +637,22 @@ public class BuildTool {
           TestExecException,
           ExitException,
           PostExecutionDumpException {
+    if (needsExecutionPhase(request.getBuildOptions())
+        && request.getBuildOptions().getUseActionCache()) {
+      // Load the action cache before analysis so that artifacts can share their exec paths with
+      // it. With Skymeld, ExecutionTool#prepareForExecution already does this before analysis.
+      var _ = ExecutionTool.getOrLoadActionCache(env);
+    }
     AnalysisResult analysisResult =
         AnalysisPhaseRunner.execute(
-            env,
-            request,
-            targetPatternPhaseValue,
-            buildOptions,
-            remoteAnalysisCachingDeps,
-            remoteAnalysisCacheReaderDeps);
+            env, request, targetPatternPhaseValue, buildOptions, skycacheCoordinator, readerDeps);
     ExecutionTool executionTool = null;
     try {
       // We cannot move the executionTool down to the execution phase part since it does set up the
       // symlinks for tools.
       // TODO(twerth): Extract embedded tool setup from execution tool and move object creation to
       // execution phase.
-      executionTool = new ExecutionTool(env, request);
+      executionTool = new ExecutionTool(env, request, actionExecutionSalt);
       if (request.getBuildOptions().getPerformAnalysisPhase()) {
         if (!analysisResult.getExclusiveTests().isEmpty()
             && executionTool.getTestActionContext().forceExclusiveTestsInParallel()) {
@@ -548,7 +669,8 @@ public class BuildTool {
           analysisResult = analysisResult.withExclusiveTestsAsParallelTests();
         }
         if (!analysisResult.getExclusiveIfLocalTests().isEmpty()
-            && executionTool.getTestActionContext().forceExclusiveIfLocalTestsInParallel()) {
+            && executionTool.getTestActionContext().forceExclusiveIfLocalTestsInParallel()
+            && executionTool.getSpawnStrategyRegistry().forceExclusiveIfLocalTestsInParallel()) {
           analysisResult = analysisResult.withExclusiveIfLocalTestsAsParallelTests();
         }
 
@@ -611,8 +733,9 @@ public class BuildTool {
       BuildResult result,
       TargetPatternPhaseValue targetPatternPhaseValue,
       BuildOptions buildOptions,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider readerDeps,
+      String actionExecutionSalt)
       throws InterruptedException,
           AbruptExitException,
           ViewCreationFailedException,
@@ -625,7 +748,7 @@ public class BuildTool {
 
     boolean hasCatastrophe = false;
 
-    ExecutionTool executionTool = new ExecutionTool(env, request);
+    ExecutionTool executionTool = new ExecutionTool(env, request, actionExecutionSalt);
     // This timer measures time from the first execution activity to the last.
     Stopwatch executionTimer = Stopwatch.createUnstarted();
 
@@ -654,13 +777,14 @@ public class BuildTool {
 
                 @Override
                 public boolean forceExclusiveIfLocalTestsInParallel() {
-                  return executionTool
-                      .getTestActionContext()
-                      .forceExclusiveIfLocalTestsInParallel();
+                  return executionTool.getTestActionContext().forceExclusiveIfLocalTestsInParallel()
+                      && executionTool
+                          .getSpawnStrategyRegistry()
+                          .forceExclusiveIfLocalTestsInParallel();
                 }
               },
-              remoteAnalysisCachingDependenciesProvider,
-              remoteAnalysisCacheReaderDeps);
+              skycacheCoordinator,
+              readerDeps);
       buildCompleted = true;
 
       // This value is null when there's no analysis.
@@ -916,6 +1040,51 @@ public class BuildTool {
     Throwable crash = null;
     DetailedExitCode detailedExitCode = null;
     try {
+      detailedExitCode =
+          processRequestHandleCheckedExceptions(
+              request, result, validator, options, targetsForProjectResolution, postBuildCallback);
+    } catch (Throwable throwable) {
+      crash = throwable;
+      detailedExitCode = CrashFailureDetails.detailedExitCodeForThrowable(crash);
+      Throwables.throwIfUnchecked(throwable);
+      // This point should not be reached. Unchecked exceptions have just been thrown by
+      // Throwables.throwIfUnchecked(), and all checked exceptions should be caught in
+      // processRequestHandleCheckedExceptions.
+      IllegalStateException illegalStateException =
+          new IllegalStateException(
+              "This checked exception should have been handled by"
+                  + " processRequestHandleCheckedExceptions()",
+              throwable);
+      // crash must be an unchecked exception because in the finally block it is passed to
+      // stopRequest() which accepts only Error or RuntimeException.
+      crash = illegalStateException;
+      throw illegalStateException;
+    } finally {
+      if (detailedExitCode == null) {
+        detailedExitCode =
+            CrashFailureDetails.detailedExitCodeForThrowable(
+                new IllegalStateException("Unspecified DetailedExitCode"));
+      }
+      try (SilentCloseable c = Profiler.instance().profile("stopRequest")) {
+        stopRequest(result, crash, detailedExitCode);
+      }
+    }
+
+    return result;
+  }
+
+  private DetailedExitCode processRequestHandleCheckedExceptions(
+      BuildRequest request,
+      BuildResult result,
+      TargetValidator validator,
+      OptionsParsingResult options,
+      List<String> targetsForProjectResolution,
+      PostBuildCallback postBuildCallback) {
+    // Don't add any throws here. The purpose of this method is to catch all checked exceptions
+    // so that the catch-all `catch (Throwable throwable)` in `processRequest` only gets to handle
+    // unchecked exceptions.
+    DetailedExitCode detailedExitCode;
+    try {
       try (SilentCloseable c = Profiler.instance().profile("buildTargets")) {
         // This OptionsParsingResult is essentially a wrapper around the OptionsParser in
         // https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/runtime/BlazeCommandDispatcher.java#L341. Casting it back to
@@ -963,8 +1132,8 @@ public class BuildTool {
       AbruptExitException environmentPendingAbruptExitException = env.getPendingException();
       if (detailedExitCode == null && environmentPendingAbruptExitException != null) {
         detailedExitCode = environmentPendingAbruptExitException.getDetailedExitCode();
-        // Report the exception from the environment - the exception we're handling here is just an
-        // interruption.
+        // Report the exception from the environment - the exception we're handling here is just
+        // an interruption.
         reportExceptionError(environmentPendingAbruptExitException);
       }
       if (detailedExitCode == null) {
@@ -1015,23 +1184,21 @@ public class BuildTool {
                           .build())
                   .build());
       reportExceptionError(e);
-    } catch (Throwable throwable) {
-      crash = throwable;
-      detailedExitCode = CrashFailureDetails.detailedExitCodeForThrowable(crash);
-      Throwables.throwIfUnchecked(throwable);
-      throw new IllegalStateException(throwable);
-    } finally {
-      if (detailedExitCode == null) {
-        detailedExitCode =
-            CrashFailureDetails.detailedExitCodeForThrowable(
-                new IllegalStateException("Unspecified DetailedExitCode"));
-      }
-      try (SilentCloseable c = Profiler.instance().profile("stopRequest")) {
-        stopRequest(result, crash, detailedExitCode);
-      }
+    } catch (OptionsParsingException e) {
+      detailedExitCode =
+          DetailedExitCode.of(
+              FailureDetail.newBuilder()
+                  .setMessage(Strings.nullToEmpty(e.getMessage()))
+                  .setCommand(
+                      FailureDetails.Command.newBuilder()
+                          .setCode(FailureDetails.Command.Code.OPTIONS_PARSE_FAILURE))
+                  .build());
+      reportExceptionError(e);
     }
-
-    return result;
+    // Don't add a `catch (Throwable throwable)` or similar here. The purpose of this method is to
+    // check at compile time that all checked exceptions are handled here so that the catch-all
+    // `catch (Throwable throwable)` in `processRequest` only gets to handle unchecked exceptions.
+    return detailedExitCode;
   }
 
   private void reportRemoteAnalysisServiceStats(
@@ -1055,7 +1222,7 @@ public class BuildTool {
     env.getRemoteAnalysisCachingEventListener().recordPeers(servicesSupplier.getPeers());
   }
 
-  private void reportOnlyBailOutReason(RemoteAnalysisCacheReaderDepsProvider readerDeps)
+  private void reportOnlyBailOutReason(SkycacheReaderDepsProvider readerDeps)
       throws InterruptedException {
     RemoteAnalysisCacheClient remoteAnalysisCacheClient = readerDeps.getAnalysisCacheClient();
     if (remoteAnalysisCacheClient == null) {
@@ -1077,7 +1244,7 @@ public class BuildTool {
    *       downloading the frontier Skyframe values during analysis.
    * </ol>
    */
-  private void logAnalysisCachingStats(RemoteAnalysisCacheReaderDepsProvider dependenciesProvider)
+  private void logAnalysisCachingStats(SkycacheReaderDepsProvider dependenciesProvider)
       throws InterruptedException {
     if (!(env.getSkyframeExecutor() instanceof SequencedSkyframeExecutor)) {
       return;
@@ -1093,15 +1260,10 @@ public class BuildTool {
     }
     if (dependenciesProvider.mode().isRetrievalEnabled()) {
       reportRemoteAnalysisRetrievalStats();
-      env.getSkyframeExecutor()
-          .syncRemoteAnalysisCachingState(
-              env.getRemoteAnalysisCachingEventListener().getSkyValueVersion(),
-              env.getRemoteAnalysisCachingEventListener().getClientId());
     }
   }
 
-  private void tryWriteSkycacheMetadata(
-      SerializationDependenciesProvider serializationDependenciesProvider)
+  private void tryWriteSkycacheMetadata(SkycacheWriterDepsProvider writerDeps)
       throws InterruptedException {
     String message = "No local crash but the RPC failed in the backend";
     boolean success = false;
@@ -1114,8 +1276,7 @@ public class BuildTool {
       // This is a blocking call. We cannot finish the build until the metadata has been written
       // and at this point there is nothing else to do in the build that could be done in
       // parallel.
-      RemoteAnalysisMetadataWriter metadataWriter =
-          serializationDependenciesProvider.getMetadataWriter();
+      RemoteAnalysisMetadataWriter metadataWriter = writerDeps.getMetadataWriter();
       if (metadataWriter == null) {
         message = "MetadataAnalysisCacheWriterService is unavailable";
       } else {
@@ -1146,14 +1307,14 @@ public class BuildTool {
     }
   }
 
-  private static void maybeSetStopOnFirstFailure(BuildRequest request, BuildResult result) {
-    if (shouldStopOnFailure(request)) {
-      result.setStopOnFirstFailure(true);
-    }
+  private static void maybeSetStopOnFirstFailure(
+      OptionsProvider optionsProvider, BuildResult result) {
+    result.setStopOnFirstFailure(shouldStopOnFailure(optionsProvider));
   }
 
-  private static boolean shouldStopOnFailure(BuildRequest request) {
-    return !(request.getKeepGoing() && request.getExecutionOptions().getTestKeepGoing());
+  private static boolean shouldStopOnFailure(OptionsProvider optionsProvider) {
+    return !(optionsProvider.getOptions(KeepGoingOption.class).getKeepGoing()
+        && optionsProvider.getOptions(ExecutionOptions.class).getTestKeepGoing());
   }
 
   /** Initializes the output filter to the value given with {@code --output_filter}. */
@@ -1243,32 +1404,6 @@ public class BuildTool {
     }
   }
 
-  /** Returns the project directories found in a project file. */
-  public static PathFragmentPrefixTrie getActiveDirectoriesMatcher(
-      Label projectFile, SkyframeExecutor skyframeExecutor, ExtendedEventHandler eventHandler)
-      throws InvalidConfigurationException {
-    ProjectValue.Key key = new ProjectValue.Key(projectFile);
-    EvaluationResult<SkyValue> result =
-        skyframeExecutor.evaluateSkyKeys(
-            eventHandler, ImmutableList.of(key), /* keepGoing= */ false);
-
-    if (result.hasError()) {
-      // InvalidConfigurationException is chosen for convenience, and it's distinguished from
-      // the other InvalidConfigurationException cases by Code.INVALID_PROJECT.
-      throw new InvalidConfigurationException(
-          "unexpected error reading project configuration: " + result.getError(),
-          Code.INVALID_PROJECT);
-    }
-
-    try {
-      return PathFragmentPrefixTrie.of(
-          ((ProjectValue) result.get(key)).getDefaultProjectDirectories());
-    } catch (PathFragmentPrefixTrieException e) {
-      throw new InvalidConfigurationException(
-          "Active directories configuration error: " + e.getMessage(), Code.INVALID_PROJECT);
-    }
-  }
-
   private Reporter getReporter() {
     return env.getReporter();
   }
@@ -1289,17 +1424,17 @@ public class BuildTool {
     }
   }
 
-  private void serializeValues(SerializationDependenciesProvider serializationDependenciesProvider)
+  private void serializeValues(SkycacheWriterDepsProvider writerDeps)
       throws InterruptedException, AbruptExitException {
     if (!(env.getSkyframeExecutor() instanceof SequencedSkyframeExecutor)) {
       return;
     }
 
-    checkState(serializationDependenciesProvider.mode().serializesValues());
+    checkState(writerDeps.mode().serializesValues());
 
-    if (serializationDependenciesProvider.mode().isAsyncUpload()) {
+    if (writerDeps.mode().isAsyncUpload()) {
       try {
-        serializationDependenciesProvider.waitForUploadCompletion();
+        writerDeps.waitForUploadCompletion();
       } catch (ExecutionException e) {
         Throwables.throwIfInstanceOf(e.getCause(), AbruptExitException.class);
         throw new AbruptExitException(
@@ -1311,27 +1446,27 @@ public class BuildTool {
                             .setCode(RemoteAnalysisCaching.Code.UPLOAD_FAILED))
                     .build()));
       }
+      tryWriteSkycacheMetadata(writerDeps);
       return;
     }
 
     try (SilentCloseable closeable = Profiler.instance().profile("serializeAndUploadFrontier")) {
       Optional<FailureDetail> maybeFailureDetail =
           FrontierSerializer.serializeAndUploadFrontier(
-              serializationDependenciesProvider,
+              writerDeps,
               env.getSkyframeExecutor().getEvaluator(),
               env.getVersionGetter(),
               env.getReporter(),
               env.getEventBus(),
-              env.getOptions()
-                  .getOptions(KeepStateAfterBuildOption.class)
-                  .getKeepStateAfterBuild());
+              env.getOptions().getOptions(KeepStateAfterBuildOption.class).getKeepStateAfterBuild(),
+              env.getOptions().getOptions(KeepGoingOption.class).getKeepGoing());
       if (maybeFailureDetail.isPresent()) {
         throw new AbruptExitException(DetailedExitCode.of(maybeFailureDetail.get()));
       }
     }
 
-    if (serializationDependenciesProvider.mode().isSyncUpload()) {
-      tryWriteSkycacheMetadata(serializationDependenciesProvider);
+    if (writerDeps.mode().isSyncUpload()) {
+      tryWriteSkycacheMetadata(writerDeps);
     }
   }
 

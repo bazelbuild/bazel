@@ -112,7 +112,8 @@ public abstract class CommonCommandOptions extends OptionsBase {
   public abstract boolean getAlwaysProfileSlowOperations();
 
   @Option(
-      name = "experimental_install_base_gc_max_age",
+      name = "install_base_gc_max_age",
+      oldName = "experimental_install_base_gc_max_age",
       defaultValue = "30d",
       documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
@@ -126,33 +127,36 @@ public abstract class CommonCommandOptions extends OptionsBase {
   public abstract void setInstallBaseGcMaxAge(Duration value);
 
   @Option(
-      name = "experimental_action_cache_gc_idle_delay",
+      name = "action_cache_gc_idle_delay",
+      oldName = "experimental_action_cache_gc_idle_delay",
       defaultValue = "5m",
       documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
       converter = DurationConverter.class,
       help =
           "How long the server must remain idle before a garbage collection of the action cache is"
-              + " attempted. Ineffectual unless --experimental_action_cache_gc_max_age is nonzero.")
+              + " attempted. Ineffectual unless --action_cache_gc_max_age is nonzero.")
   public abstract Duration getActionCacheGcIdleDelay();
 
   public abstract void setActionCacheGcIdleDelay(Duration value);
 
   @Option(
-      name = "experimental_action_cache_gc_threshold",
+      name = "action_cache_gc_threshold",
+      oldName = "experimental_action_cache_gc_threshold",
       defaultValue = "10",
       documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
       converter = PercentageConverter.class,
       help =
           "The percentage of stale action cache entries required for garbage collection to be"
-              + " triggered. Ineffectual unless --experimental_action_cache_gc_max_age is nonzero.")
+              + " triggered. Ineffectual unless --action_cache_gc_max_age is nonzero.")
   public abstract int getActionCacheGcThreshold();
 
   public abstract void setActionCacheGcThreshold(int value);
 
   @Option(
-      name = "experimental_action_cache_gc_max_age",
+      name = "action_cache_gc_max_age",
+      oldName = "experimental_action_cache_gc_max_age",
       defaultValue = "0",
       documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
@@ -161,8 +165,7 @@ public abstract class CommonCommandOptions extends OptionsBase {
           "If set to a nonzero value, the action cache will be periodically garbage collected to"
               + " remove entries older than this age. Garbage collection occurs in the background"
               + " once the server has become idle, as determined by the"
-              + " --experimental_action_cache_gc_idle_delay and"
-              + " --experimental_action_cache_gc_threshold flags.")
+              + " --action_cache_gc_idle_delay and --action_cache_gc_threshold flags.")
   public abstract Duration getActionCacheGcMaxAge();
 
   public abstract void setActionCacheGcMaxAge(Duration value);
@@ -180,12 +183,32 @@ public abstract class CommonCommandOptions extends OptionsBase {
               + " be written to the <output_base>/server/thread_dumps/ directory.")
   public abstract boolean getEnableThreadDump();
 
+  /**
+   * Converter for {@code --experimental_thread_dump_interval} that requires zero or at least 1s
+   * (and fitting in {@code long} milliseconds).
+   */
+  public static final class ThreadDumpIntervalConverter extends DurationConverter {
+    @Override
+    public Duration convert(String input) throws OptionsParsingException {
+      Duration duration = super.convert(input);
+      if (!duration.isZero() && duration.compareTo(Duration.ofSeconds(1)) < 0) {
+        throw new OptionsParsingException("Duration '" + input + "' must be zero or at least 1s.");
+      }
+      try {
+        var _ = duration.toMillis();
+      } catch (ArithmeticException e) {
+        throw new OptionsParsingException("Duration '" + input + "' is too large.", e);
+      }
+      return duration;
+    }
+  }
+
   @Option(
       name = "experimental_thread_dump_interval",
       defaultValue = "0",
       documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.BAZEL_MONITORING},
-      converter = DurationConverter.class,
+      converter = ThreadDumpIntervalConverter.class,
       help =
           "How often to dump the threads periodically. If zero, no thread dumps are written"
               + " periodically.")
@@ -277,10 +300,15 @@ public abstract class CommonCommandOptions extends OptionsBase {
       name = "build_request_id",
       defaultValue = "",
       converter = PrefixedUUIDConverter.class,
-      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.BAZEL_MONITORING, OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
-      metadataTags = {OptionMetadataTag.HIDDEN},
-      help = "Unique string identifier for the build being run.")
+      help =
+          """
+          Unique string identifier that groups together a set of invocations that are conceptually
+          part of the same overall build request. The value is sent over the BES transport envelope
+          (as `StreamId.build_id`) and remote execution protocol (as
+          `RequestMetadata.correlated_invocations_id`).
+          """)
   public abstract String getBuildRequestId();
 
   @Option(
@@ -344,8 +372,8 @@ public abstract class CommonCommandOptions extends OptionsBase {
       documentationCategory = OptionDocumentationCategory.LOGGING,
       effectTags = {OptionEffectTag.BAZEL_MONITORING},
       help =
-          "Includes the extra \"out\" attribute in action events that contains the exec path "
-              + "to the action's primary output.")
+          "Includes the extra \"out\" attribute in action and critical-path events that contains"
+              + " the exec path to the action's primary output.")
   public abstract boolean getIncludePrimaryOutput();
 
   @Option(
@@ -353,7 +381,7 @@ public abstract class CommonCommandOptions extends OptionsBase {
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.LOGGING,
       effectTags = {OptionEffectTag.BAZEL_MONITORING},
-      help = "Includes target label in action events' JSON profile data.")
+      help = "Includes target label in action and critical-path events' JSON profile data.")
   public abstract boolean getProfileIncludeTargetLabel();
 
   @Option(
@@ -361,7 +389,9 @@ public abstract class CommonCommandOptions extends OptionsBase {
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.LOGGING,
       effectTags = {OptionEffectTag.BAZEL_MONITORING},
-      help = "Includes target configuration hash in action events' JSON profile data.")
+      help =
+          "Includes target configuration hash in action and critical-path events' JSON profile"
+              + " data.")
   public abstract boolean getProfileIncludeTargetConfiguration();
 
   @Option(
@@ -458,6 +488,17 @@ public abstract class CommonCommandOptions extends OptionsBase {
               + " performance hit as this visits the ENTIRE Skyframe graph at every profiling time"
               + " unit. Do not use this flag with performance-critical measurements.")
   public abstract boolean getCollectSkyframeCounts();
+
+  @Option(
+      name = "experimental_forced_gc_interval",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.LOGGING,
+      effectTags = {OptionEffectTag.BAZEL_MONITORING},
+      converter = DurationConverter.class,
+      help =
+          "How often to force a garbage collection periodically during a command. If zero or"
+              + " negative, no forced garbage collections are run.")
+  public abstract Duration getForcedGcInterval();
 
   @Option(
       name = "memory_profile",
@@ -629,19 +670,6 @@ public abstract class CommonCommandOptions extends OptionsBase {
   public abstract List<EnvVar> getRepositoryEnvironment();
 
   @Option(
-      name = "incompatible_repo_env_ignores_action_env",
-      defaultValue = "true",
-      documentationCategory = OptionDocumentationCategory.OUTPUT_PARAMETERS,
-      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
-      metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},
-      help =
-          """
-          If true, `--action_env=NAME=VALUE` will no longer affect repository rule \
-          and module extension environments.
-          """)
-  public abstract boolean getRepoEnvIgnoresActionEnv();
-
-  @Option(
       name = "experimental_strict_repo_env",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.OUTPUT_PARAMETERS,
@@ -649,11 +677,9 @@ public abstract class CommonCommandOptions extends OptionsBase {
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
       help =
           """
-          If true, repository rules and module extensions will only inherit `PATH`, `PATHEXT`
-          (on Windows), and environment variables explicitly specified by `--repo_env`.
-
-          Note that unless `--incompatible_repo_env_ignores_action_env` is true,
-          `--action_env=NAME=VALUE` will also be included.
+          If true, repository rules and module extensions will only inherit `PATH`, `PATHEXT`,
+          `SYSTEMDRIVE` and `SYSTEMROOT` (the last three on Windows), and environment variables
+          explicitly specified by `--repo_env`.
           """)
   public abstract boolean getUseStrictRepoEnv();
 
@@ -702,7 +728,9 @@ public abstract class CommonCommandOptions extends OptionsBase {
       defaultValue = "8",
       documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
       effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
-      help = "The maximum number parallel http downloads.")
+      help =
+          "The maximum number of parallel HTTP downloads per host. Bazel registry files are"
+              + " fetched with a separate per-host limit of at least 32.")
   public abstract int getHttpMaxParallelDownloads();
 
   /** The option converter to check that the user can only specify legal profiler tasks. */
@@ -729,4 +757,15 @@ public abstract class CommonCommandOptions extends OptionsBase {
       effectTags = {OptionEffectTag.BAZEL_MONITORING},
       help = "Whether or not to write the command.log file")
   public abstract boolean getWriteCommandLog();
+
+  @Option(
+      name = "experimental_non_deterministic_memory_optimizations",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.BUILD_TIME_OPTIMIZATION,
+      effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
+      help =
+          "Whether to enable memory optimizations that may be non-deterministic with respect to"
+              + " their efficacy. Enable this to use less memory; disable this for more consistent"
+              + " memory measurements")
+  public abstract boolean getExperimentalNonDeterministicMemoryOptimizations();
 }

@@ -18,7 +18,6 @@ import static com.google.common.base.Preconditions.checkState;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.util.Arrays;
@@ -28,11 +27,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
-import net.starlark.java.annot.StarlarkAnnotations;
 import net.starlark.java.syntax.Resolver;
 import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.TypeConstructor;
+import net.starlark.java.syntax.TypeContext;
 import net.starlark.java.syntax.TypeTagger;
+import net.starlark.java.syntax.Types;
 
 /**
  * A {@link Module} represents a Starlark module, a container of global variables populated by
@@ -67,8 +67,8 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
   private final LinkedHashMap<String, Integer> globalIndex = new LinkedHashMap<>();
   private Object[] globals = new Object[8];
   // The module's exported global variables' types. Null if type checking is not enabled for this
-  // module. Otherwise, has the same length and same order as {@link #globals}.  Intended for use by
-  // other modules which load this.
+  // module or if the module does not use type syntax. Otherwise, has the same length and same order
+  // as {@link #globals}. Intended for use by other modules which load this.
   @Nullable private StarlarkType[] globalsTypes;
 
   // An optional piece of application-specific metadata associated with the module/file.
@@ -224,9 +224,14 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
   public StarlarkType getUniversalSymbolType(String name) {
     @Nullable StarlarkType type = Starlark.UNIVERSAL_SYMBOL_TYPES.get(name);
     if (type == null && Starlark.UNIVERSE_EXTRA_TYPE_CONSTRUCTORS.containsKey(name)) {
-      type = TypeConstructorValue.TYPE;
+      type = Types.TYPE;
     }
     return type;
+  }
+
+  @Override
+  public TypeContext getTypeContext() {
+    return CallUtils.getBuiltinManager(semantics);
   }
 
   /**
@@ -313,55 +318,6 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
     return value instanceof TypeConstructor constructorValue ? constructorValue : null;
   }
 
-  private ImmutableMap<String, MethodDescriptor> getMethods(Class<?> clazz) {
-    return CallUtils.getBuiltinManager(semantics).getAnnotatedMethods(clazz);
-  }
-
-  @Override
-  @Nullable
-  public StarlarkType getStrFieldType(String name) {
-    MethodDescriptor desc = getMethods(String.class).get(name);
-    return desc == null ? null : desc.getStarlarkType();
-  }
-
-  @Override
-  @Nullable
-  public StarlarkType getListFieldType(String name) {
-    MethodDescriptor desc = getMethods(StarlarkList.class).get(name);
-    return desc == null ? null : desc.getStarlarkType();
-  }
-
-  @Override
-  @Nullable
-  public StarlarkType getDictFieldType(String name) {
-    MethodDescriptor desc = getMethods(Dict.class).get(name);
-    return desc == null ? null : desc.getStarlarkType();
-  }
-
-  @Override
-  @Nullable
-  public StarlarkType getSetFieldType(String name) {
-    MethodDescriptor desc = getMethods(StarlarkSet.class).get(name);
-    return desc == null ? null : desc.getStarlarkType();
-  }
-
-  @Override
-  @Nullable
-  public StarlarkType getStarlarkBuiltinFieldType(Class<?> clazz, String fieldName) {
-    if (StarlarkAnnotations.getStarlarkBuiltin(clazz) == null) {
-      // Support only @StarlarkBuiltin annotated classes, not @StarlarkLibrary ones.
-      return null;
-    }
-    MethodDescriptor desc = getMethods(clazz).get(fieldName);
-    return desc == null ? null : desc.getStarlarkType();
-  }
-
-  @Override
-  @Nullable
-  public ImmutableList<StarlarkType> getStarlarkBuiltinAutoTypeSupertypes(Class<?> clazz) {
-    return CallUtils.getBuiltinManager(semantics).getStarlarkBuiltinAutoTypeSupertypes(clazz);
-  }
-
   /**
    * Returns the value of the specified global variable, or null if not bound. Does not look in the
    * predeclared environment.
@@ -386,11 +342,12 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
    * Returns the exported Starlark type of the specified global variable; intended for use by other
    * modules that load this module (not by the evaluation of this module itself).
    *
-   * <p>If type checking was enabled for this module, returns the variable's declared static type if
-   * there is one; or the variable's value's dynamic type otherwise.
+   * <p>If type checking was enabled for this module and the module uses type syntax, returns the
+   * variable's declared static type if there is one; or the variable's value's dynamic type
+   * otherwise.
    *
-   * <p>If type checking was not enabled for this module (or if the global variable does not exist),
-   * returns null.
+   * <p>If type checking was not enabled for this module, if the module does not use type syntax, or
+   * if the global variable does not exist, returns null.
    */
   @Override
   @Nullable
@@ -399,6 +356,14 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
     return i != null ? getGlobalTypeByIndex(i) : null;
   }
 
+  /**
+   * Returns the exported {@link TypeConstructor} value of the specified global variable, or null if
+   * it is not a {@link TypeConstructor} (or does not exist).
+   *
+   * <p>Unlike {@link #getExportType}, this returns non-null for {@link TypeConstructor} globals
+   * (such as Bazel providers) even if this module does not use type syntax, so that typed modules
+   * can load and use providers defined in untyped modules as types.
+   */
   @Override
   @Nullable
   public TypeConstructor getExportTypeConstructor(String name) {
@@ -426,9 +391,9 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
   }
 
   /**
-   * Returns the value of a global variable based on its index in this module (see {@link
+   * Returns the exported type of a global variable based on its index in this module (see {@link
    * #getIndexOfGlobal}.) Returns null if the variable has not been assigned an exported type (in
-   * particular, if type checking is not enabled).
+   * particular, if type checking is not enabled or if the module does not use type syntax).
    */
   @Nullable
   StarlarkType getGlobalTypeByIndex(int i) {

@@ -43,6 +43,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionId;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.RootModuleFileFixup;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionValue;
+import com.google.devtools.build.lib.bazel.bzlmod.modcommand.BazelModRegistrationsValue;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ExtensionArg;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ExtensionArg.ExtensionArgConverter;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.InvalidArgumentException;
@@ -52,7 +53,10 @@ import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions.ModSubco
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions.ModSubcommandConverter;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleArg;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleArg.ModuleArgConverter;
+import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations;
+import com.google.devtools.build.lib.bazel.bzlmod.modcommand.RegistrationOutputFormatter;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionValue;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -61,6 +65,7 @@ import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
+import com.google.devtools.build.lib.remote.LazyMaterializer;
 import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.Command;
@@ -82,6 +87,7 @@ import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.MaybeCompleteSet;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.CyclesReporter;
+import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationContext;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -155,6 +161,18 @@ public final class ModCommand implements BlazeCommand {
                   Code.INVALID_ARGUMENTS);
         }
       }
+      case SHOW_TOOLCHAINS, SHOW_EXECUTION_PLATFORMS -> {
+        switch (modOptions.getOutputFormat()) {
+          case TEXT, JSON -> {} // supported
+          default ->
+              throw new InvalidArgumentException(
+                  String.format(
+                      "Invalid --output '%s' for the '%s' subcommand. Only 'text' and 'json' are"
+                          + " supported.",
+                      modOptions.getOutputFormat(), subcommand),
+                  Code.INVALID_ARGUMENTS);
+        }
+      }
       case SHOW_EXTENSION -> {
         if (modOptions.getOutputFormat() != ModOptions.OutputFormat.TEXT) {
           throw new InvalidArgumentException(
@@ -210,6 +228,11 @@ public final class ModCommand implements BlazeCommand {
                 "the '%s' command doesn't take the --all_visible_repos option", subcommand),
             Code.INVALID_ARGUMENTS);
       }
+    }
+    if (subcommand != ModSubcommand.SHOW_TOOLCHAINS && !modOptions.getToolchainTypes().isEmpty()) {
+      throw new InvalidArgumentException(
+          String.format("the '%s' command doesn't take the --toolchain_type option", subcommand),
+          Code.INVALID_ARGUMENTS);
     }
   }
 
@@ -286,26 +309,18 @@ public final class ModCommand implements BlazeCommand {
         keys.addAll(repoMappingKeys);
       } else if (subcommand.equals(ModSubcommand.TIDY)) {
         keys.add(BazelModTidyValue.KEY);
+      } else if (subcommand == ModSubcommand.SHOW_TOOLCHAINS
+          || subcommand == ModSubcommand.SHOW_EXECUTION_PLATFORMS) {
+        keys.add(BazelDepGraphValue.KEY);
       } else {
         keys.add(BazelDepGraphValue.KEY, BazelModuleInspectorValue.KEY);
       }
       EvaluationResult<SkyValue> evaluationResult =
-          skyframeExecutor.prepareAndGet(keys.build(), evaluationContext);
+          skyframeExecutor.evaluate(
+              keys.build(), /* keepGoing= */ true, threadsOption.getThreads(), env.getReporter());
 
       if (evaluationResult.hasError()) {
-        var cycleInfo = evaluationResult.getError().getCycleInfo();
-        if (!cycleInfo.isEmpty()) {
-          // We don't expect target-level cycles here, so restrict to the subset of reporters that
-          // are relevant for the (conceptual) loading phase.
-          new CyclesReporter(new BzlmodRepoCycleReporter(), new BzlLoadCycleReporter())
-              .reportCycles(cycleInfo, cycleInfo.getFirst().getTopKey(), env.getReporter());
-        }
-        Exception e = evaluationResult.getError().getException();
-        String message = "Unexpected error during module graph evaluation.";
-        if (e != null) {
-          message = e.getMessage();
-        }
-        return reportAndCreateFailureResult(env, message, Code.MOD_COMMAND_UNKNOWN);
+        return reportEvaluationError(env, evaluationResult.getError());
       }
 
       depGraphValue = (BazelDepGraphValue) evaluationResult.get(BazelDepGraphValue.KEY);
@@ -364,6 +379,13 @@ public final class ModCommand implements BlazeCommand {
           Profiler.instance().profile(ProfilerTask.BZLMOD, "execute mod " + subcommand)) {
         return runTidy(env, modTidyValue);
       }
+    } else if (subcommand == ModSubcommand.SHOW_TOOLCHAINS
+        || subcommand == ModSubcommand.SHOW_EXECUTION_PLATFORMS) {
+      try (SilentCloseable c =
+          Profiler.instance().profile(ProfilerTask.BZLMOD, "execute mod " + subcommand)) {
+        return showRegistrations(
+            env, subcommand, modOptions, args, depGraphValue, threadsOption.getThreads());
+      }
     }
 
     // Extract and check the --base_module argument first to use it when parsing the other args.
@@ -408,7 +430,6 @@ public final class ModCommand implements BlazeCommand {
 
     AugmentedModule baseModule =
         Objects.requireNonNull(moduleInspector.depGraph().get(baseModuleKey));
-    RepositoryMapping baseModuleMapping = depGraphValue.getFullRepoMapping(baseModuleKey);
     try {
       switch (subcommand) {
         case GRAPH -> {
@@ -419,6 +440,25 @@ public final class ModCommand implements BlazeCommand {
           }
         }
         case SHOW_REPO -> {
+          var mappingKey =
+              RepositoryMappingValue.key(
+                  depGraphValue.getCanonicalRepoNameLookup().inverse().get(baseModuleKey));
+          EvaluationResult<RepositoryMappingValue> result =
+              skyframeExecutor.evaluate(
+                  ImmutableList.of(mappingKey),
+                  /* keepGoing= */ false,
+                  threadsOption.getThreads(),
+                  env.getReporter());
+          if (result.hasError()) {
+            Exception e = result.getError().getException();
+            return reportAndCreateFailureResult(
+                env,
+                e != null
+                    ? e.getMessage()
+                    : "Unexpected error during repository mapping evaluation.",
+                Code.INVALID_ARGUMENTS);
+          }
+          var baseModuleMapping = result.get(mappingKey).repositoryMapping();
           argsAsRepos =
               getReposToShow(modOptions, moduleInspector, depGraphValue, baseModuleMapping, args);
         }
@@ -471,6 +511,11 @@ public final class ModCommand implements BlazeCommand {
       }
     } catch (InvalidArgumentException e) {
       return reportAndCreateFailureResult(env, e.getMessage(), e.getCode());
+    } catch (InterruptedException e) {
+      String errorMessage = "mod command interrupted: " + e.getMessage();
+      env.getReporter().handle(Event.error(errorMessage));
+      return BlazeCommandResult.detailedExitCode(
+          InterruptedFailureDetails.detailedExitCode(errorMessage));
     }
     /* Extract and check the --from and --extension_usages argument */
     ImmutableSet<ModuleKey> fromKeys;
@@ -603,7 +648,12 @@ public final class ModCommand implements BlazeCommand {
         case DEPS -> modExecutor.graph(argsAsModules);
         case PATH -> modExecutor.path(fromKeys, argsAsModules);
         case ALL_PATHS, EXPLAIN -> modExecutor.allPaths(fromKeys, argsAsModules);
-        case SHOW_REPO -> modExecutor.showRepo(targetRepoDefinitions);
+        case SHOW_REPO ->
+            modExecutor.showRepo(
+                targetRepoDefinitions,
+                env.getDirectories()
+                    .getOutputBase()
+                    .getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION));
         case SHOW_EXTENSION -> modExecutor.showExtension(argsAsExtensions, usageKeys);
         default -> throw new IllegalStateException("Unexpected subcommand: " + subcommand);
       }
@@ -688,6 +738,103 @@ public final class ModCommand implements BlazeCommand {
     return targetToRepoName.buildKeepingLast();
   }
 
+  private static BlazeCommandResult showRegistrations(
+      CommandEnvironment env,
+      ModSubcommand subcommand,
+      ModOptions modOptions,
+      List<String> args,
+      BazelDepGraphValue depGraph,
+      int threads) {
+    ModuleKey baseModule;
+    try {
+      ImmutableSet<ModuleKey> keys =
+          modOptions.getBaseModule().resolveToUsedModuleKeys(depGraph, ModuleKey.ROOT);
+      if (keys.size() > 1) {
+        throw new InvalidArgumentException(
+            String.format(
+                "The --base_module option can only specify exactly one module version, choose one"
+                    + " of: %s.",
+                keys.stream().map(ModuleKey::toString).collect(joining(", "))),
+            Code.INVALID_ARGUMENTS);
+      }
+      baseModule = Iterables.getOnlyElement(keys);
+    } catch (InvalidArgumentException e) {
+      return reportAndCreateFailureResult(
+          env,
+          String.format(
+              "In --base_module %s option: %s", modOptions.getBaseModule(), e.getMessage()),
+          Code.INVALID_ARGUMENTS);
+    }
+
+    var modules = ImmutableSet.<ModuleKey>builder();
+    for (String arg : args) {
+      try {
+        modules.addAll(
+            ModuleArgConverter.INSTANCE.convert(arg).resolveToUsedModuleKeys(depGraph, baseModule));
+      } catch (InvalidArgumentException | OptionsParsingException e) {
+        return reportAndCreateFailureResult(
+            env,
+            String.format("In module argument %s: %s", arg, e.getMessage()),
+            Code.INVALID_ARGUMENTS);
+      }
+    }
+
+    BazelModRegistrationsValue.Key key =
+        subcommand == ModSubcommand.SHOW_TOOLCHAINS
+            ? new BazelModRegistrationsValue.Toolchains(
+                modules.build(), baseModule, ImmutableList.copyOf(modOptions.getToolchainTypes()))
+            : new BazelModRegistrationsValue.ExecutionPlatforms(modules.build());
+    EvaluationResult<BazelModRegistrationsValue> result;
+    try {
+      result =
+          env.getSkyframeExecutor()
+              .evaluate(ImmutableList.of(key), /* keepGoing= */ true, threads, env.getReporter());
+    } catch (InterruptedException e) {
+      String errorMessage = "mod command interrupted: " + e.getMessage();
+      env.getReporter().handle(Event.error(errorMessage));
+      return BlazeCommandResult.detailedExitCode(
+          InterruptedFailureDetails.detailedExitCode(errorMessage));
+    }
+    if (result.hasError()) {
+      if (result.getError().getException() instanceof InvalidArgumentException e) {
+        return reportAndCreateFailureResult(env, e.getMessage(), e.getCode());
+      }
+      return reportEvaluationError(env, result.getError());
+    }
+    var registrations = result.get(key).registrations();
+
+    new RegistrationOutputFormatter(
+            env.getReporter().getOutErr().getOutputStream(), modOptions.getOutputFormat())
+        .print(registrations);
+    int errors = registrations.stream().mapToInt(ModuleRegistrations::errorCount).sum();
+    if (errors > 0) {
+      return reportAndCreateFailureResult(
+          env,
+          String.format(
+              "Results are incomplete as %d registered pattern%s or target%s couldn't be"
+                  + " analyzed.",
+              errors, errors == 1 ? "" : "s", errors == 1 ? "" : "s"),
+          Code.ERROR_DURING_GRAPH_INSPECTION);
+    }
+    return BlazeCommandResult.success();
+  }
+
+  private static BlazeCommandResult reportEvaluationError(CommandEnvironment env, ErrorInfo error) {
+    var cycleInfo = error.getCycleInfo();
+    if (!cycleInfo.isEmpty()) {
+      // We don't expect target-level cycles here, so restrict to the subset of reporters that
+      // are relevant for the (conceptual) loading phase.
+      new CyclesReporter(new BzlmodRepoCycleReporter(), new BzlLoadCycleReporter())
+          .reportCycles(cycleInfo, cycleInfo.getFirst().getTopKey(), env.getReporter());
+    }
+    Exception e = error.getException();
+    String message = "Unexpected error during module graph evaluation.";
+    if (e != null) {
+      message = e.getMessage();
+    }
+    return reportAndCreateFailureResult(env, message, Code.MOD_COMMAND_UNKNOWN);
+  }
+
   private BlazeCommandResult runTidy(CommandEnvironment env, BazelModTidyValue modTidyValue) {
     ImmutableListMultimap<PathFragment, String> allCommandsPerFile =
         modTidyValue.fixups().stream()
@@ -700,6 +847,27 @@ public final class ModCommand implements BlazeCommand {
         buildozerInput.append(command).append('|');
       }
       buildozerInput.append("format\n");
+    }
+
+    if (modTidyValue.buildozer().getFileSystem() instanceof LazyMaterializer lazyMaterializer) {
+      // A repo retrieved from the remote repo contents cache may not be on disk yet, but buildozer
+      // is executed directly rather than read through Bazel's file system.
+      try {
+        lazyMaterializer.ensureMaterialized(modTidyValue.buildozerRepo(), "bazel mod tidy");
+      } catch (InterruptedException e) {
+        String errorMessage = "mod command interrupted: " + e.getMessage();
+        env.getReporter().handle(Event.error(errorMessage));
+        return BlazeCommandResult.detailedExitCode(
+            InterruptedFailureDetails.detailedExitCode(errorMessage));
+      } catch (IOException e) {
+        // Not the failure's own exit code: REMOTE_CACHE_EVICTED would make BlazeCommandDispatcher
+        // retry the command, which needs ExecutionOptions that this command doesn't have.
+        return reportAndCreateFailureResult(
+            env,
+            "Failed to materialize remote repo %s: %s"
+                .formatted(modTidyValue.buildozerRepo(), e.getMessage()),
+            Code.BUILDOZER_FAILED);
+      }
     }
 
     try (var stdin = CharSource.wrap(buildozerInput).asByteSource(ISO_8859_1).openStream()) {

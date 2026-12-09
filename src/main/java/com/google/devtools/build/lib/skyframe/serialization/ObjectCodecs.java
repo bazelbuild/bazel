@@ -13,7 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization;
 
-
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ClassToInstanceMap;
 import com.google.common.collect.ImmutableClassToInstanceMap;
@@ -177,10 +176,14 @@ public class ObjectCodecs {
 
   /** Serializes {@code subject} using a {@link SharedValueSerializationContext}. */
   public SerializationResult<ByteString> serializeMemoizedAndBlocking(
-      FingerprintValueService fingerprintValueService, Object subject)
+      FingerprintValueService fingerprintValueService,
+      Object subject)
       throws SerializationException {
     return SharedValueSerializationContext.serializeToResult(
-        getCodecRegistry(), getDependencies(), fingerprintValueService, subject);
+        getCodecRegistry(),
+        getDependencies(),
+        fingerprintValueService,
+        subject);
   }
 
   /**
@@ -205,7 +208,11 @@ public class ObjectCodecs {
       Object subject,
       @Nullable ProfileCollector profileCollector) {
     return SharedValueSerializationContext.serializeToResultAsync(
-        getCodecRegistry(), getDependencies(), fingerprintValueService, subject, profileCollector);
+        getCodecRegistry(),
+        getDependencies(),
+        fingerprintValueService,
+        subject,
+        profileCollector);
   }
 
   public Object deserialize(byte[] data) throws SerializationException {
@@ -231,7 +238,8 @@ public class ObjectCodecs {
   }
 
   public Object deserializeMemoizedAndBlocking(
-      FingerprintValueService fingerprintValueService, ByteString data)
+      FingerprintValueService fingerprintValueService,
+      ByteString data)
       throws SerializationException {
     return SharedValueDeserializationContext.deserializeWithSharedValues(
         getCodecRegistry(), getDependencies(), fingerprintValueService, data);
@@ -257,16 +265,21 @@ public class ObjectCodecs {
    */
   @Nullable
   public Object deserializeWithSkyframe(
-      FingerprintValueService fingerprintValueService, ByteString data)
+      FingerprintValueService fingerprintValueService,
+      ByteString data)
       throws SerializationException {
     CodedInputStream codedIn = data.newCodedInput();
     return SharedValueDeserializationContext.deserializeWithSkyframe(
-        getCodecRegistry(), getDependencies(), fingerprintValueService, codedIn);
+        getCodecRegistry(),
+        getDependencies(),
+        fingerprintValueService,
+        codedIn);
   }
 
   @Nullable
   public Object deserializeWithSkyframe(
-      FingerprintValueService fingerprintValueService, CodedInputStream codedIn)
+      FingerprintValueService fingerprintValueService,
+      CodedInputStream codedIn)
       throws SerializationException {
     return deserializeWithSkyframe(fingerprintValueService, codedIn, /* debugContext= */ null);
   }
@@ -278,7 +291,11 @@ public class ObjectCodecs {
       @Nullable DebugContext debugContext)
       throws SerializationException {
     return SharedValueDeserializationContext.deserializeWithSkyframe(
-        getCodecRegistry(), getDependencies(), fingerprintValueService, codedIn, debugContext);
+        getCodecRegistry(),
+        getDependencies(),
+        fingerprintValueService,
+        codedIn,
+        debugContext);
   }
 
   static Object deserializeStreamFully(CodedInputStream codedIn, DeserializationContext context)

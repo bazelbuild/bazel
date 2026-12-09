@@ -27,10 +27,11 @@ import java.util.Collection;
 import javax.annotation.Nullable;
 
 /**
- * FileSystem implementation which delegates all operations to a provided instance with a
- * transformed path.
+ * A {@link FileSystem} implementation that delegates all operations to a provided {@code
+ * delegateFs} instance, optionally transforming paths.
  *
- * <p>Please consider using {@link DelegateFileSystem} if you don't need to transform the paths.
+ * <p>Subclasses that do not need path transformation can inherit the default identity {@link
+ * #toDelegatePath} and {@link #fromDelegatePath} implementations.
  */
 public abstract class PathTransformingDelegateFileSystem extends FileSystem {
 
@@ -111,32 +112,33 @@ public abstract class PathTransformingDelegateFileSystem extends FileSystem {
   }
 
   @Override
-  public long getLastModifiedTime(PathFragment path, boolean followSymlinks) throws IOException {
-    return delegateFs.getLastModifiedTime(toDelegatePath(path), followSymlinks);
+  public long getLastModifiedTimeNanos(PathFragment path, boolean followSymlinks)
+      throws IOException {
+    return delegateFs.getLastModifiedTimeNanos(toDelegatePath(path), followSymlinks);
   }
 
   @Override
-  public void setLastModifiedTime(PathFragment path, long newTime) throws IOException {
-    delegateFs.setLastModifiedTime(toDelegatePath(path), newTime);
+  public void setLastModifiedTimeNanos(PathFragment path, long newTime) throws IOException {
+    delegateFs.setLastModifiedTimeNanos(toDelegatePath(path), newTime);
   }
 
   @Override
-  public boolean isSymbolicLink(PathFragment path) {
+  public boolean isSymbolicLink(PathFragment path) throws IOException {
     return delegateFs.isSymbolicLink(toDelegatePath(path));
   }
 
   @Override
-  public boolean isDirectory(PathFragment path, boolean followSymlinks) {
+  public boolean isDirectory(PathFragment path, boolean followSymlinks) throws IOException {
     return delegateFs.isDirectory(toDelegatePath(path), followSymlinks);
   }
 
   @Override
-  public boolean isFile(PathFragment path, boolean followSymlinks) {
+  public boolean isFile(PathFragment path, boolean followSymlinks) throws IOException {
     return delegateFs.isFile(toDelegatePath(path), followSymlinks);
   }
 
   @Override
-  public boolean isSpecialFile(PathFragment path, boolean followSymlinks) {
+  public boolean isSpecialFile(PathFragment path, boolean followSymlinks) throws IOException {
     return delegateFs.isSpecialFile(toDelegatePath(path), followSymlinks);
   }
 
@@ -153,12 +155,12 @@ public abstract class PathTransformingDelegateFileSystem extends FileSystem {
   }
 
   @Override
-  public boolean exists(PathFragment path, boolean followSymlinks) {
+  public boolean exists(PathFragment path, boolean followSymlinks) throws IOException {
     return delegateFs.exists(toDelegatePath(path), followSymlinks);
   }
 
   @Override
-  public boolean exists(PathFragment path) {
+  public boolean exists(PathFragment path) throws IOException {
     return delegateFs.exists(toDelegatePath(path));
   }
 
@@ -272,11 +274,6 @@ public abstract class PathTransformingDelegateFileSystem extends FileSystem {
   }
 
   @Override
-  public FileStatus statNullable(PathFragment path, boolean followSymlinks) {
-    return delegateFs.statNullable(toDelegatePath(path), followSymlinks);
-  }
-
-  @Override
   public FileStatus statIfFound(PathFragment path, boolean followSymlinks) throws IOException {
     return delegateFs.statIfFound(toDelegatePath(path), followSymlinks);
   }
@@ -284,6 +281,11 @@ public abstract class PathTransformingDelegateFileSystem extends FileSystem {
   @Override
   public PathFragment readSymbolicLinkUnchecked(PathFragment path) throws IOException {
     return delegateFs.readSymbolicLinkUnchecked(toDelegatePath(path));
+  }
+
+  @Override
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
+    return delegateFs.readSymbolicLinkRaw(toDelegatePath(path));
   }
 
   @Override
@@ -323,14 +325,22 @@ public abstract class PathTransformingDelegateFileSystem extends FileSystem {
     return delegateFs.createTempDirectory(toDelegatePath(parent), prefix);
   }
 
-  /** Transform original path to a different one to be used with the {@code delegateFs}. */
-  protected abstract PathFragment toDelegatePath(PathFragment path);
+  /**
+   * Transforms an original path to a different one to be used with the {@code delegateFs}.
+   *
+   * <p>Defaults to the identity transformation.
+   */
+  protected PathFragment toDelegatePath(PathFragment path) {
+    return path;
+  }
 
   /**
-   * Transform a path from one to be used with {@code delegateFs} to original one.
+   * Transforms a path from one to be used with {@code delegateFs} to the original one.
    *
-   * <p>We expect that for each {@code path}: {@code
+   * <p>Defaults to the identity transformation. We expect that for each {@code path}: {@code
    * fromDelegatePath(toDelegatePath(path)).equals(path)}.
    */
-  protected abstract PathFragment fromDelegatePath(PathFragment delegatePath);
+  protected PathFragment fromDelegatePath(PathFragment delegatePath) {
+    return delegatePath;
+  }
 }

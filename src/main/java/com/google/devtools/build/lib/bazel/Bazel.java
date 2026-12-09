@@ -13,8 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.bazel;
 
-import static com.google.devtools.build.lib.bazel.BazelServices.BAZEL_SERVICES;
-
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.BlazeVersionInfo;
@@ -44,7 +42,6 @@ public final class Bazel {
           BazelStartupOptionsModule.class,
           // This module is registered early so that profiles are as complete as possible.
           com.google.devtools.build.lib.profiler.CommandProfilerModule.class,
-          com.google.devtools.build.lib.starlarkprofiler.CpuProfilerModule.class,
           // This module needs to be registered before any module providing a SpawnCache
           // implementation.
           com.google.devtools.build.lib.runtime.NoSpawnCacheModule.class,
@@ -54,6 +51,7 @@ public final class Bazel {
           com.google.devtools.build.lib.runtime.MemoryPressureModule.class,
           com.google.devtools.build.lib.runtime.ThreadDumpModule.class,
           com.google.devtools.build.lib.platform.SleepPreventionModule.class,
+          com.google.devtools.build.lib.platform.SystemMemoryPressureModule.class,
           com.google.devtools.build.lib.platform.SystemSuspensionModule.class,
           BazelFileSystemModule.class,
           com.google.devtools.build.lib.runtime.mobileinstall.MobileInstallModule.class,
@@ -110,7 +108,7 @@ public final class Bazel {
     // use of SubprocessBuilder.
     WindowsSubprocessFactory.maybeInstallWindowsSubprocessFactory();
     BlazeVersionInfo.setBuildInfo(tryGetBuildInfo());
-    BlazeRuntime.main(BAZEL_MODULES, BAZEL_SERVICES, args, JniLoader.getJniLoadError());
+    BlazeRuntime.main(BAZEL_MODULES, args, JniLoader.getJniLoadError());
   }
 
   /**

@@ -14,8 +14,12 @@
 
 package net.starlark.java.syntax;
 
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkElementIndex;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
+import static com.google.common.primitives.Booleans.falseFirst;
+import static java.util.Comparator.comparing;
 import static java.util.stream.Collectors.joining;
 
 import com.google.auto.value.AutoValue;
@@ -24,13 +28,19 @@ import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Interner;
+import com.google.common.collect.Interners;
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
+import net.starlark.java.syntax.StarlarkType.IndexException;
 
 /**
  * Definitions of types.
@@ -42,8 +52,27 @@ import javax.annotation.Nullable;
  */
 public final class Types {
 
-  // TODO(ilist@): constructed types should probably be interned. In some cases it might help
-  // to precompute and memoize StarlarkTypes.getSupertypes.
+  // TODO(ilist@): In some cases it might help to precompute and memoize
+  // StarlarkType.getSupertypes.
+  private static final Interner<StarlarkType> TYPE_INTERNER = Interners.newWeakInterner();
+
+  private static final Comparator<StarlarkType> UNION_ELEMENT_COMPARATOR =
+      comparing(
+              (StarlarkType t) -> t instanceof NoneType,
+              falseFirst()) // By convention, None goes last
+          .thenComparing(t -> t.getClass().getName())
+          .thenComparing(StarlarkType::typeRepr);
+
+  /**
+   * Interns a {@link StarlarkType} instance by weak reference.
+   *
+   * <p>The given type's {@link Object#equals} implementation must only return true for instances of
+   * the same Java class and (if the implementation is generic) a compatible Java type.
+   */
+  @SuppressWarnings("unchecked") // cast is checked against type.getClass() at runtime
+  public static <T extends StarlarkType> T intern(T type) {
+    return (T) type.getClass().cast(TYPE_INTERNER.intern(type));
+  }
 
   /**
    * The Dynamic type of gradual typing; compatible with any other type, but not related by
@@ -51,10 +80,21 @@ public final class Types {
    */
   public static final StarlarkType ANY = new AnyType();
 
-  /** The top type of the type hierarchy. */
+  /**
+   * The top type of the type hierarchy.
+   *
+   * <p>Admits all values, but only supports operations that are valid on every type.
+   */
   public static final StarlarkType OBJECT = new ObjectType();
 
-  /** The bottom type of the type hierarchy. */
+  /**
+   * The bottom type of the type hierarchy.
+   *
+   * <p>Admits no values, but supports every operation.
+   *
+   * <p>In practice, an expression whose type is {@code Never} is unreachable, assuming typing is
+   * sound.
+   */
   public static final StarlarkType NEVER = new NeverType();
 
   // Primitive types
@@ -64,12 +104,17 @@ public final class Types {
   public static final StarlarkType INT = new IntType();
   public static final StarlarkType FLOAT = new FloatType();
   public static final StarlarkType STR = new StrType();
+  // The type of a reified type value; for example, the type of the symbol introduced by a type
+  // alias statement.
+  public static final StarlarkType TYPE = new TypeType();
 
   // A frequently-used union `int | float`.
   public static final UnionType NUMERIC = (UnionType) union(INT, FLOAT);
   // A frequently-used empty tuple type.
   public static final FixedLengthTupleType EMPTY_TUPLE = tuple(ImmutableList.of());
   public static final HomogeneousTupleType HOMOGENEOUS_TUPLE_OF_ANY = homogeneousTuple(ANY);
+  // A frequently-used arbitrary iterable.
+  public static final IterableType ITERABLE_OF_ANY = iterable(ANY);
   // A frequently-used arbitrary collection.
   public static final CollectionType COLLECTION_OF_ANY = collection(ANY);
   // A struct allowing arbitrary field access, and assignable to and from any struct type.
@@ -85,6 +130,7 @@ public final class Types {
 
   public static final TypeConstructor ANY_CONSTRUCTOR = wrapType("Any", ANY);
   public static final TypeConstructor OBJECT_CONSTRUCTOR = wrapType("object", OBJECT);
+  public static final TypeConstructor NEVER_CONSTRUCTOR = wrapType("Never", NEVER);
   public static final TypeConstructor NONE_CONSTRUCTOR = wrapType("None", NONE);
   public static final TypeConstructor BOOL_CONSTRUCTOR = wrapType("bool", BOOL);
   public static final TypeConstructor INT_CONSTRUCTOR = wrapType("int", INT);
@@ -94,6 +140,8 @@ public final class Types {
   public static final TypeConstructor DICT_CONSTRUCTOR = wrapTypeConstructor("dict", Types::dict);
   public static final TypeConstructor SET_CONSTRUCTOR = wrapTypeConstructor("set", Types::set);
   public static final TypeConstructor TUPLE_CONSTRUCTOR = wrapTupleConstructor();
+  public static final TypeConstructor ITERABLE_CONSTRUCTOR =
+      wrapTypeConstructor("Iterable", Types::iterable);
   public static final TypeConstructor COLLECTION_CONSTRUCTOR =
       wrapTypeConstructor("Collection", Types::collection);
   public static final TypeConstructor SEQUENCE_CONSTRUCTOR =
@@ -101,8 +149,8 @@ public final class Types {
   public static final TypeConstructor MAPPING_CONSTRUCTOR =
       wrapTypeConstructor("Mapping", Types::mapping);
   public static final TypeConstructor STRUCT_CONSTRUCTOR = wrapStructConstructor();
-  // TODO: #27370 - allow more complex callable types to be constructed.
-  public static final TypeConstructor CALLABLE_CONSTRUCTOR = wrapType("Callable", ANY_CALLABLE);
+  public static final TypeConstructor CALLABLE_CONSTRUCTOR = wrapCallableConstructor();
+  public static final TypeConstructor TYPE_CONSTRUCTOR = wrapType("Type", TYPE);
 
   private Types() {} // uninstantiable
 
@@ -115,6 +163,7 @@ public final class Types {
     env //
         .put("Any", ANY_CONSTRUCTOR)
         .put("object", OBJECT_CONSTRUCTOR)
+        .put("Never", NEVER_CONSTRUCTOR)
         .put("None", NONE_CONSTRUCTOR)
         .put("bool", BOOL_CONSTRUCTOR)
         .put("int", INT_CONSTRUCTOR)
@@ -124,10 +173,12 @@ public final class Types {
         .put("dict", DICT_CONSTRUCTOR)
         .put("set", SET_CONSTRUCTOR)
         .put("tuple", TUPLE_CONSTRUCTOR)
+        .put("Iterable", ITERABLE_CONSTRUCTOR)
         .put("Collection", COLLECTION_CONSTRUCTOR)
         .put("Sequence", SEQUENCE_CONSTRUCTOR)
         .put("Mapping", MAPPING_CONSTRUCTOR)
-        .put("Callable", CALLABLE_CONSTRUCTOR);
+        .put("Callable", CALLABLE_CONSTRUCTOR)
+        .put("Type", TYPE_CONSTRUCTOR);
     return env.buildOrThrow();
   }
 
@@ -138,7 +189,7 @@ public final class Types {
     private AnyType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "Any";
     }
 
@@ -166,7 +217,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case IN, NOT_IN ->
             // If we are the LHS, fall through to RHS's inferBinaryOperator; RHS determines whether
@@ -176,6 +227,11 @@ public final class Types {
             thisLeft ? null : Types.BOOL;
         default -> ANY;
       };
+    }
+
+    @Override
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) {
+      return ANY;
     }
 
     @Override
@@ -201,7 +257,7 @@ public final class Types {
     private ObjectType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "object";
     }
 
@@ -221,7 +277,7 @@ public final class Types {
     private NeverType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "Never";
     }
 
@@ -243,8 +299,18 @@ public final class Types {
     }
 
     @Override
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) {
+      return NEVER;
+    }
+
+    @Override
     public boolean hasSetIndex() {
       return true;
+    }
+
+    @Override
+    public StarlarkType getField(String name, TypeContext context) {
+      return NEVER;
     }
 
     @Override
@@ -258,8 +324,13 @@ public final class Types {
     private NoneType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "None";
+    }
+
+    @Override
+    public ImmutableList<StarlarkType> getSupertypes(TypeContext context) {
+      return ImmutableList.of(TYPE);
     }
 
     @Override
@@ -278,7 +349,7 @@ public final class Types {
     private BoolType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "bool";
     }
 
@@ -303,7 +374,7 @@ public final class Types {
     private IntType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "int";
     }
 
@@ -320,7 +391,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS, MINUS, PERCENT, SLASH_SLASH -> NUMERIC.getTypes().contains(that) ? that : null;
         case SLASH -> NUMERIC.getTypes().contains(that) ? Types.FLOAT : null;
@@ -345,7 +416,7 @@ public final class Types {
     private FloatType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "float";
     }
 
@@ -362,7 +433,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS, MINUS, PERCENT, SLASH, SLASH_SLASH, STAR ->
             NUMERIC.getTypes().contains(that) ? Types.FLOAT : null;
@@ -381,7 +452,7 @@ public final class Types {
     private StrType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "str";
     }
 
@@ -398,7 +469,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS -> that.equals(STR) ? STR : null;
         case PERCENT ->
@@ -414,6 +485,15 @@ public final class Types {
     }
 
     @Override
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context)
+        throws IndexException {
+      if (StarlarkType.assignableFrom(INT, keyType, context)) {
+        return STR;
+      }
+      throw new IndexException.ForSequenceOrString();
+    }
+
+    @Override
     @Nullable
     public StarlarkType getField(String name, TypeContext context) {
       return context.getStrFieldType(name);
@@ -422,6 +502,159 @@ public final class Types {
     @Override
     protected boolean isComparable(StarlarkType that, TypeContext context) {
       return that.equals(STR) || that.equals(ANY);
+    }
+  }
+
+  /**
+   * Compact representation of the set of indices of mandatory parameters in a function signature.
+   * Used by {@link GeneralCallableType}.
+   */
+  static sealed interface MandatoryParamIndices
+      permits CompactMandatoryParamIndices, BitSetMandatoryParamIndices {
+    static final Interner<MandatoryParamIndices> INTERNER = Interners.newWeakInterner();
+    static final MandatoryParamIndices EMPTY =
+        INTERNER.intern(new CompactMandatoryParamIndices(0L));
+
+    static MandatoryParamIndices of(BitSet bitSet) {
+      if (bitSet.isEmpty()) {
+        return EMPTY;
+      }
+      if (bitSet.length() <= Long.SIZE) {
+        long mask = 0L;
+        for (int i = bitSet.nextSetBit(0); i >= 0; i = bitSet.nextSetBit(i + 1)) {
+          mask |= 1L << i;
+        }
+        return ofMask(mask);
+      }
+      // Clone the bitset to prevent mutation of the interned instance.
+      return INTERNER.intern(new BitSetMandatoryParamIndices((BitSet) bitSet.clone()));
+    }
+
+    static MandatoryParamIndices ofMask(long mask) {
+      return mask == 0L ? EMPTY : INTERNER.intern(new CompactMandatoryParamIndices(mask));
+    }
+
+    static MandatoryParamIndices fromNames(
+        ImmutableList<String> parameterNames, ImmutableSet<String> mandatoryNames) {
+      if (mandatoryNames.isEmpty()) {
+        return EMPTY;
+      }
+      BitSet bitSet = new BitSet();
+      for (int i = 0; i < parameterNames.size(); i++) {
+        if (mandatoryNames.contains(parameterNames.get(i))) {
+          bitSet.set(i);
+        }
+      }
+      return of(bitSet);
+    }
+
+    static MandatoryParamIndices fromParameters(Resolver.Function rfn) {
+      int numNonResidual = rfn.getNumNonResidualParameters();
+      ImmutableList<Parameter> params = rfn.getParameters();
+      // Minimize temp allocations, since this method is called frequently.
+      if (numNonResidual <= Long.SIZE) {
+        long mandatoryMask = 0L;
+        for (int i = 0; i < numNonResidual; i++) {
+          if (params.get(i) instanceof Parameter.Mandatory) {
+            mandatoryMask |= 1L << i;
+          }
+        }
+        return MandatoryParamIndices.ofMask(mandatoryMask);
+      } else {
+        BitSet mandatoryBitSet = new BitSet();
+        for (int i = 0; i < numNonResidual; i++) {
+          if (params.get(i) instanceof Parameter.Mandatory) {
+            mandatoryBitSet.set(i);
+          }
+        }
+        return MandatoryParamIndices.of(mandatoryBitSet);
+      }
+    }
+
+    /** Returns the total number of mandatory parameters. */
+    abstract int getNumMandatoryParameters();
+
+    /** Returns whether the parameter at index {@code i} is mandatory. */
+    abstract boolean isMandatory(int i);
+  }
+
+  /**
+   * Compact implementation of {@link MandatoryParamIndices}, used when all mandatory parameter
+   * indices are {@code < 64}.
+   */
+  private static final class CompactMandatoryParamIndices implements MandatoryParamIndices {
+    private final long mask;
+
+    private CompactMandatoryParamIndices(long mask) {
+      this.mask = mask;
+    }
+
+    @Override
+    public int getNumMandatoryParameters() {
+      return Long.bitCount(mask);
+    }
+
+    @Override
+    public boolean isMandatory(int i) {
+      if (i < 0) {
+        throw new IndexOutOfBoundsException(i);
+      }
+      return i < Long.SIZE && (mask & (1L << i)) != 0;
+    }
+
+    @Override
+    public int hashCode() {
+      return Long.hashCode(mask);
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      if (this == obj) {
+        return true;
+      }
+      if (obj instanceof CompactMandatoryParamIndices other) {
+        return mask == other.mask;
+      }
+      return false;
+    }
+  }
+
+  /**
+   * A {@link BitSet}-based implementation of {@link MandatoryParamIndices}, used when any mandatory
+   * parameter index >= 64.
+   */
+  private static final class BitSetMandatoryParamIndices implements MandatoryParamIndices {
+    // Not mutated after construction; always has length() > Long.SIZE.
+    private final BitSet bitSet;
+
+    private BitSetMandatoryParamIndices(BitSet bitSet) {
+      this.bitSet = bitSet;
+    }
+
+    @Override
+    public int getNumMandatoryParameters() {
+      return bitSet.cardinality();
+    }
+
+    @Override
+    public boolean isMandatory(int i) {
+      return bitSet.get(i);
+    }
+
+    @Override
+    public int hashCode() {
+      return bitSet.hashCode();
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      if (this == obj) {
+        return true;
+      }
+      if (obj instanceof BitSetMandatoryParamIndices other) {
+        return bitSet.equals(other.bitSet);
+      }
+      return false;
     }
   }
 
@@ -440,15 +673,126 @@ public final class Types {
         "%s != %s",
         parameterNames.size(),
         parameterTypes.size());
-    return new AutoValue_Types_GeneralCallableType(
+    return generalCallable(
         parameterNames,
-        parameterTypes,
+        parameterTypes.stream().allMatch(ANY::equals) ? null : parameterTypes,
         numPositionalOnlyParameters,
         numPositionalParameters,
+        MandatoryParamIndices.fromNames(parameterNames, mandatoryParams),
         varargsType,
         kwargsType,
-        returns,
-        mandatoryParams);
+        returns);
+  }
+
+  static GeneralCallableType generalCallable(
+      ImmutableList<String> parameterNames,
+      @Nullable ImmutableList<StarlarkType> parameterTypesIfNonAny,
+      int numPositionalOnlyParameters,
+      int numPositionalParameters,
+      MandatoryParamIndices mandatoryParamIndices,
+      @Nullable StarlarkType varargsType,
+      @Nullable StarlarkType kwargsType,
+      StarlarkType returns) {
+    if (parameterTypesIfNonAny != null) {
+      Preconditions.checkArgument(
+          parameterNames.size() == parameterTypesIfNonAny.size(),
+          "%s != %s",
+          parameterNames.size(),
+          parameterTypesIfNonAny.size());
+      Preconditions.checkArgument(
+          !parameterTypesIfNonAny.stream().allMatch(ANY::equals),
+          "parameterTypesIfNonAny must be null if all parameter types are Any");
+    }
+    Preconditions.checkArgument(
+        numPositionalOnlyParameters <= numPositionalParameters,
+        "numPositionalOnlyParameters (%s) > numPositionalParameters (%s)",
+        numPositionalOnlyParameters,
+        numPositionalParameters);
+    Preconditions.checkArgument(
+        numPositionalParameters <= parameterNames.size(),
+        "numPositionalParameters (%s) > numParameters (%s)",
+        numPositionalParameters,
+        parameterNames.size());
+    return intern(
+        new AutoValue_Types_GeneralCallableType(
+            parameterNames,
+            numPositionalOnlyParameters,
+            numPositionalParameters,
+            varargsType,
+            kwargsType,
+            returns,
+            parameterTypesIfNonAny,
+            mandatoryParamIndices));
+  }
+
+  /**
+   * Returns a {@link GeneralCallableType} for a resolved Starlark function whose parameters and
+   * return value all have type {@link #ANY}. Such a type is determined purely by the names,
+   * optionality, and keyword-ness/positional-ness of the parameters.
+   */
+  public static GeneralCallableType allAnyFunction(Resolver.Function rfn) {
+    return generalCallable(
+        rfn.getParameterNames().subList(0, rfn.getNumNonResidualParameters()),
+        /* parameterTypesIfNonAny= */ null,
+        /* numPositionalOnlyParameters= */ 0,
+        rfn.getNumOrdinaryParameters(),
+        MandatoryParamIndices.fromParameters(rfn),
+        rfn.hasVarargs() ? ANY : null,
+        rfn.hasKwargs() ? ANY : null,
+        ANY);
+  }
+
+  public static SimpleCallableType simpleCallable(
+      ImmutableList<StarlarkType> parameterTypes,
+      boolean hasVarargsAndKwargs,
+      StarlarkType returns) {
+    if (hasVarargsAndKwargs) {
+      // Until we support PEP-612 forms like `Callable[Concatenate[int, ...], int]`.
+      checkArgument(
+          parameterTypes.isEmpty(), "If hasVarargsAndKwargs is true, parameterTypes must be empty");
+    }
+    return intern(
+        new AutoValue_Types_SimpleCallableType(returns, parameterTypes, hasVarargsAndKwargs));
+  }
+
+  /**
+   * Finds the first (in DFS order) supertype that is an instance of a Java subtype of {@code
+   * toClass} (or the type itself, if it already is an instance of a Java subtype of {@code
+   * toClass}). Returns {@code defaultIfAny} if the type is {@link #ANY}; returns {@code null} if
+   * the type is non-{@link ANY} and no matching supertype is found.
+   *
+   * <p>This method does not support union types.
+   */
+  @Nullable
+  public static <T extends StarlarkType> T upcast(
+      StarlarkType from, Class<T> toClass, TypeContext context, T defaultIfAny) {
+    checkArgument(!(from instanceof UnionType), "upcast() does not support union types");
+    if (from.equals(ANY)) {
+      return defaultIfAny;
+    }
+    if (toClass.isAssignableFrom(from.getClass())) {
+      return toClass.cast(from);
+    }
+    for (StarlarkType supertype : from.getSupertypes(context)) {
+      @Nullable T result = upcast(supertype, toClass, context, defaultIfAny);
+      if (result != null) {
+        return result;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Finds the first {@link CallableType} in the type's hierarchy in DFS order. Returns {@link
+   * ANY_CALLABLE} if the type is {@link ANY}; otherwise returns {@code null} if no callable type is
+   * found.
+   *
+   * <p>Intended for use with {@code BuiltinFunction.BuiltinTypeFunction} and similar callable
+   * values whose {@code getStarlarkType} method doesn't directly return a {@link CallableType}.
+   */
+  @Nullable
+  public static CallableType toCallableType(StarlarkType type, TypeContext context) {
+    return upcast(type, CallableType.class, context, ANY_CALLABLE);
   }
 
   /**
@@ -465,8 +809,9 @@ public final class Types {
    * The interface describes them as follows:
    *
    * <ul>
-   *   <li>Their types are stored consecutively in <code>parameterTypes</code>.
-   *   <li>The list <code>parameterNames</code> matches <code>parameterTypes</code>. (Even
+   *   <li>Their types are accessed by index via {@link #getParameterType(int)}, where the indices
+   *       are "run-time order" (see {@link Resolver.Function#getParameterNames()}).
+   *   <li>The list <code>parameterNames</code> has one element per non-residual parameter. (Even
    *       positional-only parameters have names.)
    *   <li><code>numPositionalOnlyParameters</code> counts positional-only arguments.
    *   <li><code>numPositionalParameters</code> counts both positional-only and ordinary arguments.
@@ -475,16 +820,14 @@ public final class Types {
    * <p>Special parameters {@code *args} and {@code **kwargs} are stored separately. If they are
    * absent, they are set to {@code null}.
    *
-   * <p>Mandatory parameters (non-special parameters without default values) are stored as an
-   * ordered set.
-   *
    * <p>The return type is marked as Any if not annotated.
    */
   public abstract static class CallableType extends StarlarkType {
 
     public abstract ImmutableList<String> getParameterNames();
 
-    public abstract ImmutableList<StarlarkType> getParameterTypes();
+    /** Returns the number of non-residual parameters (i.e. excluding * / *args / **kwargs). */
+    public abstract int getNumNonResidualParameters();
 
     public abstract int getNumPositionalOnlyParameters();
 
@@ -492,6 +835,10 @@ public final class Types {
 
     public abstract int getNumMandatoryParameters();
 
+    /** Returns the type of a non-residual parameter by index (in "run-time order"). */
+    public abstract StarlarkType getParameterType(int i);
+
+    /** Returns whether the non-residual parameter at the given index is mandatory. */
     public abstract boolean isMandatory(int i);
 
     @Nullable
@@ -502,28 +849,104 @@ public final class Types {
 
     public abstract StarlarkType getReturnType();
 
-    public StarlarkType getParameterTypeByPos(int i) {
-      return getParameterTypes().get(i);
-    }
-
     @Override
-    public boolean assignableFromHook(StarlarkType that, TypeContext context) {
-      if (that instanceof CallableType) {
-        return this.equals(Types.ANY_CALLABLE)
-            || that.equals(Types.ANY_CALLABLE)
-            || this.equals(that);
+    public boolean assignableFromHook(StarlarkType t, TypeContext context) {
+      if (t instanceof CallableType that) {
+        if (this.equals(Types.ANY_CALLABLE) || t.equals(Types.ANY_CALLABLE) || this.equals(t)) {
+          return true;
+        }
+
+        // Covariant in the return type
+        if (!StarlarkType.assignableFrom(this.getReturnType(), that.getReturnType(), context)) {
+          return false;
+        }
+
+        // Contravariant in the positional parameter types
+        for (int i = 0; i < getNumPositionalParameters(); i++) {
+          StarlarkType thisParameterType = getParameterType(i);
+          @Nullable
+          StarlarkType thatParameterType =
+              i < that.getNumPositionalParameters()
+                  ? that.getParameterType(i)
+                  : that.getVarargsType();
+          if (!nullTolerantAssignableFrom(thatParameterType, thisParameterType, context)) {
+            return false;
+          }
+        }
+
+        // Contravariant in the keyword parameter types
+        if (getNumNonResidualParameters() != getNumPositionalOnlyParameters()) {
+          for (int i = getNumPositionalOnlyParameters(); i < getNumNonResidualParameters(); i++) {
+            String name = getParameterNames().get(i);
+            StarlarkType thisParameterType = getParameterType(i);
+            int thatParameterIndex = that.getKeywordParameterIndex(name);
+            @Nullable
+            StarlarkType thatParameterType =
+                thatParameterIndex >= 0
+                    ? that.getParameterType(thatParameterIndex)
+                    : that.getKwargsType();
+            if (!nullTolerantAssignableFrom(thatParameterType, thisParameterType, context)) {
+              return false;
+            }
+          }
+        }
+
+        // Contravariant in varargs and kwargs.
+        if (this.getVarargsType() != null
+            && !nullTolerantAssignableFrom(that.getVarargsType(), this.getVarargsType(), context)) {
+          return false;
+        }
+        if (this.getKwargsType() != null
+            && !nullTolerantAssignableFrom(that.getKwargsType(), this.getKwargsType(), context)) {
+          return false;
+        }
+
+        // `that` cannot have mandatory parameters that `this` is not guaranteed to supply.
+        for (int i = 0; i < that.getNumNonResidualParameters(); i++) {
+          if (!that.isMandatory(i)) {
+            continue;
+          }
+          if (i < that.getNumPositionalParameters()) {
+            // The mandatory parameter can be satisfied as a positional.
+            if (i < getNumPositionalOnlyParameters() && isMandatory(i)) {
+              // ... and `this` is guaranteed to supply a positional.
+              continue;
+            }
+          }
+          if (i >= that.getNumPositionalOnlyParameters()) {
+            // The mandatory parameter can be satisfied as a keyword.
+            String name = that.getParameterNames().get(i);
+            if (isMandatory(getKeywordParameterIndex(name))) {
+              // ... and `this` is guaranteed to supply a keyword.
+              continue;
+            }
+          }
+          // The mandatory parameter cannot be satisfied.
+          return false;
+        }
+
+        // All checks passed.
+        return true;
       }
       return false;
     }
 
-    @Override
-    public String toString() {
-      // Approximate representation of the type - as much as Callable can do
-      return "Callable[["
-          + getParameterTypes().stream().map(StarlarkType::toString).collect(joining(", "))
-          + "], "
-          + getReturnType()
-          + "]";
+    private static boolean nullTolerantAssignableFrom(
+        @Nullable StarlarkType x, StarlarkType y, TypeContext context) {
+      if (x != null) {
+        return StarlarkType.assignableFrom(x, y, context);
+      } else {
+        return false;
+      }
+    }
+
+    protected int getKeywordParameterIndex(String name) {
+      for (int i = getNumPositionalOnlyParameters(); i < getNumNonResidualParameters(); i++) {
+        if (getParameterNames().get(i).equals(name)) {
+          return i;
+        }
+      }
+      return -1;
     }
 
     /** Returns a complete string representation of the type */
@@ -533,11 +956,11 @@ public final class Types {
       // positional parameters
       int i = 0;
       for (; i < getNumPositionalOnlyParameters(); i++) {
-        StarlarkType type = getParameterTypeByPos(i);
+        StarlarkType type = getParameterType(i);
         if (isMandatory(i)) {
-          params.add(type.toString());
+          params.add(type.typeRepr());
         } else {
-          params.add("[" + type + "]");
+          params.add("[" + type.typeRepr() + "]");
         }
       }
 
@@ -547,24 +970,24 @@ public final class Types {
 
       for (; i < getNumPositionalParameters(); i++) {
         String name = getParameterNames().get(i);
-        StarlarkType type = getParameterTypeByPos(i);
+        StarlarkType type = getParameterType(i);
         if (isMandatory(i)) {
-          params.add(name + ": " + type);
+          params.add(name + ": " + type.typeRepr());
         } else {
-          params.add(name + ": [" + type + "]");
+          params.add(name + ": [" + type.typeRepr() + "]");
         }
       }
 
       if (getVarargsType() != null) {
-        params.add("*args: " + getVarargsType());
-      } else if (i < getParameterTypes().size()) { // if there are going to be kwonly params
+        params.add("*args: " + getVarargsType().typeRepr());
+      } else if (i < getNumNonResidualParameters()) { // if there are going to be kwonly params
         params.add("*");
       }
 
       // keyword parameters
-      for (; i < getParameterTypes().size(); i++) {
+      for (; i < getNumNonResidualParameters(); i++) {
         String name = getParameterNames().get(i);
-        String type = getParameterTypeByPos(i).toString();
+        String type = getParameterType(i).typeRepr();
         if (isMandatory(i)) {
           params.add(name + ": " + type);
         } else {
@@ -573,31 +996,74 @@ public final class Types {
       }
 
       if (getKwargsType() != null) {
-        params.add("**kwargs: " + getKwargsType());
+        params.add("**kwargs: " + getKwargsType().typeRepr());
       }
 
       ImmutableList<String> paramList = params.build();
-      return "(" + String.join(", ", paramList) + ") -> " + getReturnType();
+      return "(" + String.join(", ", paramList) + ") -> " + getReturnType().typeRepr();
     }
+
+    public abstract CallableType withReturnType(StarlarkType returnType);
   }
 
   // About 0.1% memory regression may be removed by specializing GeneralCallableType for function
   // without positional-only parameter and by retrieving parameter names from StarlarkFunction
   @AutoValue
   abstract static class GeneralCallableType extends CallableType {
-    public abstract ImmutableSet<String> getMandatoryParameters();
+    /**
+     * Returns the list of non-residual parameter types, or null if all non-residual parameter types
+     * are {@link #ANY}.
+     */
+    @Nullable
+    abstract ImmutableList<StarlarkType> getParameterTypesIfNonAny();
+
+    abstract MandatoryParamIndices getMandatoryParamIndices();
+
+    @Override
+    public int getNumNonResidualParameters() {
+      return getParameterNames().size();
+    }
+
+    @Override
+    public StarlarkType getParameterType(int i) {
+      checkElementIndex(i, getNumNonResidualParameters());
+      ImmutableList<StarlarkType> types = getParameterTypesIfNonAny();
+      return types != null ? types.get(i) : ANY;
+    }
+
+    @Override
+    public final String typeRepr() {
+      // We cannot represent a general callable type as a `Callable[...]` expression, so follow
+      // mypy's example and format it as the signature string (with angle brackets to make it
+      // composable).
+      return String.format("<def %s>", toSignatureString());
+    }
 
     @Override
     public int getNumMandatoryParameters() {
-      return getMandatoryParameters().size();
+      return getMandatoryParamIndices().getNumMandatoryParameters();
     }
 
     @Override
     public boolean isMandatory(int i) {
-      if (i < 0 || i >= getParameterNames().size()) {
-        return false;
+      checkElementIndex(i, getNumNonResidualParameters());
+      return getMandatoryParamIndices().isMandatory(i);
+    }
+
+    @Override
+    public GeneralCallableType withReturnType(StarlarkType returnType) {
+      if (returnType.equals(getReturnType())) {
+        return this;
       }
-      return getMandatoryParameters().contains(getParameterNames().get(i));
+      return generalCallable(
+          getParameterNames(),
+          getParameterTypesIfNonAny(),
+          getNumPositionalOnlyParameters(),
+          getNumPositionalParameters(),
+          getMandatoryParamIndices(),
+          getVarargsType(),
+          getKwargsType(),
+          returnType);
     }
   }
 
@@ -610,7 +1076,7 @@ public final class Types {
     private AnyCallableType() {}
 
     @Override
-    public String toString() {
+    public String typeRepr() {
       return "Callable";
     }
 
@@ -620,8 +1086,13 @@ public final class Types {
     }
 
     @Override
-    public ImmutableList<StarlarkType> getParameterTypes() {
-      return ImmutableList.of();
+    public int getNumNonResidualParameters() {
+      return 0;
+    }
+
+    @Override
+    public StarlarkType getParameterType(int i) {
+      throw new IndexOutOfBoundsException(i);
     }
 
     @Override
@@ -670,6 +1141,94 @@ public final class Types {
     public boolean equals(Object obj) {
       return obj instanceof AnyCallableType;
     }
+
+    @Override
+    public CallableType withReturnType(StarlarkType returnType) {
+      return simpleCallable(ImmutableList.of(), true, returnType);
+    }
+  }
+
+  /**
+   * A callable type all of whose parameters are positional-only and mandatory; or one having no
+   * ordinary parameters, but accepting arbitrary arguments via varargs and kwargs. The type
+   * produced by a non-nullary application of the {@code Callable} type constructor.
+   */
+  @AutoValue
+  abstract static class SimpleCallableType extends CallableType {
+    abstract ImmutableList<StarlarkType> getParameterTypes();
+
+    @Override
+    public int getNumNonResidualParameters() {
+      return getParameterTypes().size();
+    }
+
+    @Override
+    public StarlarkType getParameterType(int i) {
+      return getParameterTypes().get(i);
+    }
+
+    @Override
+    public final String typeRepr() {
+      StringBuilder sb = new StringBuilder("Callable[");
+      if (getParameterTypes().isEmpty() && hasVarargsAndKwargs()) {
+        sb.append("..., ");
+      } else {
+        sb.append("[");
+        sb.append(getParameterTypes().stream().map(StarlarkType::typeRepr).collect(joining(", ")));
+        sb.append("], ");
+      }
+      sb.append(getReturnType().typeRepr()).append("]");
+      return sb.toString();
+    }
+
+    @Override
+    public ImmutableList<String> getParameterNames() {
+      ImmutableList.Builder<String> names =
+          ImmutableList.builderWithExpectedSize(getParameterTypes().size());
+      for (int i = 1; i <= getParameterTypes().size(); i++) {
+        names.add("_" + i);
+      }
+      return names.build();
+    }
+
+    @Override
+    public int getNumPositionalOnlyParameters() {
+      return getParameterTypes().size();
+    }
+
+    @Override
+    public int getNumPositionalParameters() {
+      return getParameterTypes().size();
+    }
+
+    @Override
+    public int getNumMandatoryParameters() {
+      return getParameterTypes().size();
+    }
+
+    @Override
+    public boolean isMandatory(int i) {
+      return true;
+    }
+
+    public abstract boolean hasVarargsAndKwargs();
+
+    @Nullable
+    @Override
+    public StarlarkType getVarargsType() {
+      return hasVarargsAndKwargs() ? Types.ANY : null;
+    }
+
+    @Nullable
+    @Override
+    public StarlarkType getKwargsType() {
+      return hasVarargsAndKwargs() ? Types.ANY : null;
+    }
+
+    @Override
+    public CallableType withReturnType(StarlarkType returnType) {
+      return simpleCallable(getParameterTypes(), hasVarargsAndKwargs(), returnType);
+    }
   }
 
   /**
@@ -683,40 +1242,34 @@ public final class Types {
    * is returned.
    */
   public static StarlarkType union(StarlarkType... types) {
-    return union(ImmutableSet.copyOf(types));
+    return union(ImmutableList.copyOf(types));
   }
 
   /** Constructs a union type. */
-  // TODO: #28043 - Seems more appropriate to use List<StarlarkType> for the param and let this
-  // factory method take care of deduplication. For the moment we have a convenience overload below.
-  public static StarlarkType union(ImmutableSet<StarlarkType> types) {
-    ImmutableSet.Builder<StarlarkType> subtypesBuilder = ImmutableSet.builder();
-    // Unions are flattened
+  public static StarlarkType union(Collection<StarlarkType> types) {
+    if (types.size() == 1) {
+      // Optimize the common case.
+      return types.iterator().next();
+    }
+    ArrayList<StarlarkType> flattenedSubtypeList = new ArrayList<>(types.size());
     for (StarlarkType type : types) {
-      if (type instanceof UnionType union) {
-        subtypesBuilder.addAll(union.getTypes());
+      if (type.equals(Types.OBJECT)) {
+        return Types.OBJECT;
+      } else if (type instanceof UnionType union) {
+        // Unions are flattened
+        flattenedSubtypeList.addAll(union.getTypes());
       } else if (!type.equals(Types.NEVER)) {
-        subtypesBuilder.add(type);
+        flattenedSubtypeList.add(type);
       }
     }
-    ImmutableSet<StarlarkType> subtypes = subtypesBuilder.build();
-    if (subtypes.contains(Types.OBJECT)) {
-      return Types.OBJECT;
-    }
+    flattenedSubtypeList.sort(UNION_ELEMENT_COMPARATOR);
+    ImmutableSet<StarlarkType> subtypes = ImmutableSet.copyOf(flattenedSubtypeList);
     if (subtypes.size() == 1) {
       return subtypes.iterator().next();
     } else if (subtypes.isEmpty()) {
       return Types.NEVER;
     }
-    return new AutoValue_Types_UnionType(subtypes);
-  }
-
-  public static StarlarkType union(List<StarlarkType> types) {
-    if (types.size() == 1) {
-      // Optimize the common case.
-      return types.getFirst();
-    }
-    return union(ImmutableSet.copyOf(types));
+    return intern(new AutoValue_Types_UnionType(subtypes));
   }
 
   /** Returns the list of a union's types, or a singleton list if {@code type} is not a union. */
@@ -738,8 +1291,8 @@ public final class Types {
     public abstract ImmutableSet<StarlarkType> getTypes();
 
     @Override
-    public final String toString() {
-      return getTypes().stream().map(StarlarkType::toString).collect(joining("|"));
+    public final String typeRepr() {
+      return getTypes().stream().map(StarlarkType::typeRepr).collect(joining(" | "));
     }
 
     @Override
@@ -778,7 +1331,7 @@ public final class Types {
   }
 
   public static ListType list(StarlarkType elementType) {
-    return new AutoValue_Types_ListType(elementType);
+    return intern(new AutoValue_Types_ListType(elementType));
   }
 
   /**
@@ -788,15 +1341,15 @@ public final class Types {
    * parameter; and it MUST NOT be inferred as or in a type parameter of a generic function.
    */
   public static ListRvalueType listRvalue(StarlarkType elementType) {
-    return new AutoValue_Types_ListRvalueType(elementType);
+    return intern(new AutoValue_Types_ListRvalueType(elementType));
   }
 
   /** List type */
   public abstract static sealed class BaseListType extends AbstractSequenceType
       permits ListType, ListRvalueType {
     @Override
-    public final String toString() {
-      return "list[" + getElementType() + "]";
+    public final String typeRepr() {
+      return "list[" + getElementType().typeRepr() + "]";
     }
 
     @Override
@@ -807,14 +1360,14 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS ->
             that instanceof BaseListType thatList
                 ? listRvalue(union(getElementType(), thatList.getElementType()))
                 : null;
         case STAR -> that.equals(Types.INT) ? this.toRvalue() : null;
-        default -> super.inferBinaryOperator(operator, that, thisLeft);
+        default -> super.inferBinaryOperator(operator, that, thisLeft, context);
       };
     }
 
@@ -848,8 +1401,7 @@ public final class Types {
   public abstract static non-sealed class ListRvalueType extends BaseListType {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(
-          list(getElementType()), sequence(getElementType()), collection(getElementType()));
+      return ImmutableList.of(list(getElementType()));
     }
 
     @Override
@@ -858,7 +1410,7 @@ public final class Types {
     }
 
     @Override
-    protected boolean isRvalueAssignableTo(AbstractCollectionType that, TypeContext context) {
+    protected boolean isRvalueAssignableTo(AbstractIterableType that, TypeContext context) {
       // Covariant in element type. Assignable only to types having a constructor which is a
       // constructor of one of this type's supertypes (in particular: not assignable to dicts,
       // sets, or application-defined types).
@@ -866,7 +1418,8 @@ public final class Types {
       // deconstruction of getSupertypes().
       return (that instanceof BaseListType
               || that instanceof SequenceType
-              || that instanceof CollectionType)
+              || that instanceof CollectionType
+              || that instanceof IterableType)
           && StarlarkType.assignableFrom(that.getElementType(), this.getElementType(), context);
     }
   }
@@ -879,7 +1432,7 @@ public final class Types {
   public abstract static non-sealed class ListType extends BaseListType {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(sequence(getElementType()), collection(getElementType()));
+      return ImmutableList.of(sequence(getElementType()));
     }
 
     @Override
@@ -889,7 +1442,7 @@ public final class Types {
   }
 
   public static DictType dict(StarlarkType keyType, StarlarkType valueType) {
-    return new AutoValue_Types_DictType(keyType, valueType);
+    return intern(new AutoValue_Types_DictType(keyType, valueType));
   }
 
   /**
@@ -899,7 +1452,7 @@ public final class Types {
    * parameter; and it MUST NOT be inferred as or in a type parameter of a generic function.
    */
   public static DictRvalueType dictRvalue(StarlarkType keyType, StarlarkType valueType) {
-    return new AutoValue_Types_DictRvalueType(keyType, valueType);
+    return intern(new AutoValue_Types_DictRvalueType(keyType, valueType));
   }
 
   /** Dict type */
@@ -912,8 +1465,8 @@ public final class Types {
     public abstract StarlarkType getValueType();
 
     @Override
-    public final String toString() {
-      return "dict[" + getKeyType() + ", " + getValueType() + "]";
+    public final String typeRepr() {
+      return "dict[" + getKeyType().typeRepr() + ", " + getValueType().typeRepr() + "]";
     }
 
     @Override
@@ -941,10 +1494,7 @@ public final class Types {
   public abstract static non-sealed class DictRvalueType extends BaseDictType {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(
-          dict(getKeyType(), getValueType()),
-          mapping(getKeyType(), getValueType()),
-          collection(getKeyType()));
+      return ImmutableList.of(dict(getKeyType(), getValueType()));
     }
 
     @Override
@@ -978,7 +1528,7 @@ public final class Types {
   public abstract static non-sealed class DictType extends BaseDictType {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(mapping(getKeyType(), getValueType()), collection(getKeyType()));
+      return ImmutableList.of(mapping(getKeyType(), getValueType()));
     }
 
     @Override
@@ -988,7 +1538,7 @@ public final class Types {
   }
 
   public static SetType set(StarlarkType elementType) {
-    return new AutoValue_Types_SetType(elementType);
+    return intern(new AutoValue_Types_SetType(elementType));
   }
 
   /** Set type */
@@ -1006,8 +1556,8 @@ public final class Types {
     }
 
     @Override
-    public final String toString() {
-      return "set[" + getElementType() + "]";
+    public final String typeRepr() {
+      return "set[" + getElementType().typeRepr() + "]";
     }
 
     @Override
@@ -1019,7 +1569,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case AMPERSAND, MINUS ->
             // TODO: #27370 - we may want to tighten the type of a set intersection, but it's
@@ -1029,7 +1579,7 @@ public final class Types {
             that instanceof SetType thatSet
                 ? set(union(getElementType(), thatSet.getElementType()))
                 : null;
-        default -> super.inferBinaryOperator(operator, that, thisLeft);
+        default -> super.inferBinaryOperator(operator, that, thisLeft, context);
       };
     }
 
@@ -1040,7 +1590,7 @@ public final class Types {
   }
 
   public static FixedLengthTupleType tuple(ImmutableList<StarlarkType> elementTypes) {
-    return new AutoValue_Types_FixedLengthTupleType(elementTypes);
+    return intern(new AutoValue_Types_FixedLengthTupleType(elementTypes));
   }
 
   public static FixedLengthTupleType tuple(StarlarkType first, StarlarkType... rest) {
@@ -1048,7 +1598,7 @@ public final class Types {
   }
 
   public static HomogeneousTupleType homogeneousTuple(StarlarkType elementType) {
-    return new AutoValue_Types_HomogeneousTupleType(elementType);
+    return intern(new AutoValue_Types_HomogeneousTupleType(elementType));
   }
 
   /** Tuple type. */
@@ -1066,12 +1616,12 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PLUS -> that instanceof TupleType rhsTuple ? concatenate(rhsTuple) : null;
         // Special case handled by TypeChecker.inferTupleRepetition.
         case STAR -> null;
-        default -> super.inferBinaryOperator(operator, that, thisLeft);
+        default -> super.inferBinaryOperator(operator, that, thisLeft, context);
       };
     }
   }
@@ -1106,20 +1656,16 @@ public final class Types {
 
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      HomogeneousTupleType homogeneous = toHomogeneous();
-      return ImmutableList.of(
-          homogeneous,
-          sequence(homogeneous.getElementType()),
-          collection(homogeneous.getElementType()));
+      return ImmutableList.of(toHomogeneous());
     }
 
     @Override
-    public final String toString() {
+    public final String typeRepr() {
       return String.format(
           "tuple[%s]",
           getElementTypes().isEmpty()
               ? "()"
-              : getElementTypes().stream().map(StarlarkType::toString).collect(joining(", ")));
+              : getElementTypes().stream().map(StarlarkType::typeRepr).collect(joining(", ")));
     }
 
     @Override
@@ -1147,6 +1693,17 @@ public final class Types {
     @Override
     public HomogeneousTupleType toHomogeneous() {
       return homogeneousTuple(union(getElementTypes()));
+    }
+
+    @Override
+    public StarlarkType inferIndex(int key, TypeContext context) throws IndexException {
+      if (key < 0) {
+        key += getElementTypes().size();
+      }
+      if (0 <= key && key < getElementTypes().size()) {
+        return getElementTypes().get(key);
+      }
+      throw new IndexException.ForSequenceOrString();
     }
 
     @Override
@@ -1181,7 +1738,7 @@ public final class Types {
 
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
-      return ImmutableList.of(sequence(getElementType()), collection(getElementType()));
+      return ImmutableList.of(sequence(getElementType()));
     }
 
     @Override
@@ -1194,8 +1751,8 @@ public final class Types {
     }
 
     @Override
-    public final String toString() {
-      return "tuple[" + getElementType() + ", ...]";
+    public final String typeRepr() {
+      return "tuple[" + getElementType().typeRepr() + ", ...]";
     }
 
     @Override
@@ -1231,30 +1788,30 @@ public final class Types {
     }
   }
 
-  /** Collection type */
-  public static CollectionType collection(StarlarkType elementType) {
-    return new AutoValue_Types_CollectionType(elementType);
+  /** Iterable type */
+  public static IterableType iterable(StarlarkType elementType) {
+    return intern(new AutoValue_Types_IterableType(elementType));
   }
 
-  /** Returns true if {@code type} may be used as a collection. */
-  public static boolean isCollection(StarlarkType type, TypeContext context) {
-    return StarlarkType.assignableFrom(COLLECTION_OF_ANY, type, context);
+  /** Returns true if {@code type} may be used as an iterable. */
+  public static boolean isIterable(StarlarkType type, TypeContext context) {
+    return StarlarkType.assignableFrom(ITERABLE_OF_ANY, type, context);
   }
 
   /**
-   * Abstract collection type implementing common functionality. Exists to be subclassed.
+   * Abstract iterable type implementing common functionality. Exists to be subclassed.
    *
    * <p>{@code AbstractCollectionType}'s default {@link #assignableFromHook} always returns false if
    * {@code t} is not an rvalue-subtype of this and not of the same Java class as this. Therefore,
    * subclasses having multiple Java classes corresponding to the same Starlark type family may need
    * to override {@link #assignableFromHook}.
    */
-  public abstract static class AbstractCollectionType extends StarlarkType {
+  public abstract static class AbstractIterableType extends StarlarkType {
     public abstract StarlarkType getElementType();
 
     @Override
     public boolean assignableFromHook(StarlarkType t, TypeContext context) {
-      if (t instanceof AbstractCollectionType that) {
+      if (t instanceof AbstractIterableType that) {
         if (that.isRvalueAssignableTo(this, context)) {
           return true;
         }
@@ -1276,14 +1833,66 @@ public final class Types {
      * <p>Intended to be invoked by {@link #assignableFromHook} implementations.
      */
     // TODO: #27370 - Consider elevating to StarlarkType level if useful for non-collection types.
-    protected boolean isRvalueAssignableTo(AbstractCollectionType that, TypeContext context) {
+    protected boolean isRvalueAssignableTo(AbstractIterableType that, TypeContext context) {
+      return false;
+    }
+  }
+
+  /** Iterable type. */
+  // We need IterableType to be a separate class from AbstractIterableType for 2 reasons.
+  // First, IterableType is an immutable view (and so can be covariant in element type), while
+  // AbstractIterableType has mutable subtypes (which are invariant in element type).
+  // Second, an @AutoValue class may not extend another - so we cannot have SequenceType or SetType
+  // be subclasses of IterableType (they are subclasses of AbstractIterableType instead).
+  @AutoValue
+  public abstract static class IterableType extends AbstractIterableType {
+    @Override
+    public boolean assignableFromHook(StarlarkType t, TypeContext context) {
+      if (t instanceof AbstractIterableType that) {
+        if (that.isRvalueAssignableTo(this, context)) {
+          return true;
+        }
+        // Covariant in element type when assigning from an Iterable (which is immutable)
+        return that instanceof IterableType
+            && StarlarkType.assignableFrom(this.getElementType(), that.getElementType(), context);
+      }
       return false;
     }
 
     @Override
+    public final String typeRepr() {
+      return "Iterable[" + getElementType().typeRepr() + "]";
+    }
+
+    @Override
+    public IterableType toLvalue() {
+      return iterable(getElementType().toLvalue());
+    }
+  }
+
+  /** Collection type */
+  public static CollectionType collection(StarlarkType elementType) {
+    return intern(new AutoValue_Types_CollectionType(elementType));
+  }
+
+  /** Returns true if {@code type} may be used as a collection. */
+  public static boolean isCollection(StarlarkType type, TypeContext context) {
+    return StarlarkType.assignableFrom(COLLECTION_OF_ANY, type, context);
+  }
+
+  /**
+   * Abstract collection type implementing common functionality. Exists to be subclassed.
+   *
+   * <p>{@code AbstractCollectionType}'s default {@link #assignableFromHook} always returns false if
+   * {@code t} is not an rvalue-subtype of this and not of the same Java class as this. Therefore,
+   * subclasses having multiple Java classes corresponding to the same Starlark type family may need
+   * to override {@link #assignableFromHook}.
+   */
+  public abstract static class AbstractCollectionType extends AbstractIterableType {
+    @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         // `in` and `not in` are always valid for collections on the RHS.
         case IN, NOT_IN -> thisLeft ? null : BOOL;
@@ -1301,6 +1910,11 @@ public final class Types {
   @AutoValue
   public abstract static class CollectionType extends AbstractCollectionType {
     @Override
+    public List<StarlarkType> getSupertypes(TypeContext context) {
+      return ImmutableList.of(iterable(getElementType()));
+    }
+
+    @Override
     public boolean assignableFromHook(StarlarkType t, TypeContext context) {
       if (t instanceof AbstractCollectionType that) {
         if (that.isRvalueAssignableTo(this, context)) {
@@ -1314,8 +1928,8 @@ public final class Types {
     }
 
     @Override
-    public final String toString() {
-      return "Collection[" + getElementType() + "]";
+    public final String typeRepr() {
+      return "Collection[" + getElementType().typeRepr() + "]";
     }
 
     @Override
@@ -1326,7 +1940,7 @@ public final class Types {
 
   /** Sequence type */
   public static SequenceType sequence(StarlarkType elementType) {
-    return new AutoValue_Types_SequenceType(elementType);
+    return intern(new AutoValue_Types_SequenceType(elementType));
   }
 
   /** Abstract sequence type for common sequence functionality. Exists to be subclassed. */
@@ -1337,6 +1951,15 @@ public final class Types {
     @Override
     public List<StarlarkType> getSupertypes(TypeContext context) {
       return ImmutableList.of(collection(getElementType()));
+    }
+
+    @Override
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context)
+        throws IndexException {
+      if (StarlarkType.assignableFrom(INT, keyType, context)) {
+        return getElementType();
+      }
+      throw new IndexException.ForSequenceOrString();
     }
   }
 
@@ -1365,8 +1988,8 @@ public final class Types {
     }
 
     @Override
-    public final String toString() {
-      return "Sequence[" + getElementType() + "]";
+    public final String typeRepr() {
+      return "Sequence[" + getElementType().typeRepr() + "]";
     }
 
     @Override
@@ -1375,14 +1998,14 @@ public final class Types {
     }
 
     @Override
-    protected boolean isRvalueAssignableTo(AbstractCollectionType t, TypeContext context) {
+    protected boolean isRvalueAssignableTo(AbstractIterableType t, TypeContext context) {
       return false;
     }
   }
 
   /** Mapping type */
   public static MappingType mapping(StarlarkType keyType, StarlarkType valueType) {
-    return new AutoValue_Types_MappingType(keyType, valueType);
+    return intern(new AutoValue_Types_MappingType(keyType, valueType));
   }
 
   /**
@@ -1425,7 +2048,7 @@ public final class Types {
     }
 
     @Override
-    protected boolean isRvalueAssignableTo(AbstractCollectionType t, TypeContext context) {
+    protected boolean isRvalueAssignableTo(AbstractIterableType t, TypeContext context) {
       return t instanceof AbstractMappingType that
           && this.isMappingRvalueAssignableTo(that, context);
     }
@@ -1444,7 +2067,7 @@ public final class Types {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType rhs, boolean thisLeft) {
+        TokenKind operator, StarlarkType rhs, boolean thisLeft, TypeContext context) {
       return switch (operator) {
         case PIPE ->
             // TODO: #27370 - mypy supports dict | dict, but doesn't support the | operator for
@@ -1456,8 +2079,17 @@ public final class Types {
                     union(getKeyType(), rhsMapping.getKeyType()),
                     union(getValueType(), rhsMapping.getValueType()))
                 : null;
-        default -> super.inferBinaryOperator(operator, rhs, thisLeft);
+        default -> super.inferBinaryOperator(operator, rhs, thisLeft, context);
       };
+    }
+
+    @Override
+    public StarlarkType inferIndex(StarlarkType indexExprKeyType, TypeContext context)
+        throws IndexException {
+      if (StarlarkType.assignableFrom(getKeyType(), indexExprKeyType, context)) {
+        return getValueType();
+      }
+      throw new IndexException(getKeyType());
     }
   }
 
@@ -1492,8 +2124,8 @@ public final class Types {
     }
 
     @Override
-    public final String toString() {
-      return "Mapping[" + getKeyType() + ", " + getValueType() + "]";
+    public final String typeRepr() {
+      return "Mapping[" + getKeyType().typeRepr() + ", " + getValueType().typeRepr() + "]";
     }
 
     @Override
@@ -1502,14 +2134,35 @@ public final class Types {
     }
   }
 
+  private static ImmutableMap<String, StarlarkType> sortFieldsByName(
+      Map<String, StarlarkType> fields) {
+    if (fields.size() <= 1 || isSortedByKey(fields)) {
+      return ImmutableMap.copyOf(fields);
+    }
+    ArrayList<Map.Entry<String, StarlarkType>> entries = new ArrayList<>(fields.entrySet());
+    entries.sort(Map.Entry.comparingByKey());
+    return ImmutableMap.copyOf(entries);
+  }
+
+  private static boolean isSortedByKey(Map<String, StarlarkType> fields) {
+    String prev = null;
+    for (String key : fields.keySet()) {
+      if (prev != null && prev.compareTo(key) > 0) {
+        return false;
+      }
+      prev = key;
+    }
+    return true;
+  }
+
   /** Immutable partial struct type */
-  public static StructType partialStruct(ImmutableMap<String, StarlarkType> fields) {
-    return new AutoValue_Types_StructType(fields, /* partial= */ true);
+  public static StructType partialStruct(Map<String, StarlarkType> fields) {
+    return intern(new AutoValue_Types_StructType(sortFieldsByName(fields), /* partial= */ true));
   }
 
   /** Immutable total struct type */
-  public static StructType struct(ImmutableMap<String, StarlarkType> fields) {
-    return new AutoValue_Types_StructType(fields, /* partial= */ false);
+  public static StructType struct(Map<String, StarlarkType> fields) {
+    return intern(new AutoValue_Types_StructType(sortFieldsByName(fields), /* partial= */ false));
   }
 
   /**
@@ -1596,7 +2249,7 @@ public final class Types {
     }
 
     @Override
-    public final String toString() {
+    public final String typeRepr() {
       if (this.equals(ANY_STRUCT)) {
         return "struct";
       }
@@ -1623,21 +2276,52 @@ public final class Types {
     }
   }
 
-  static TypeConstructor wrapType(String name, StarlarkType type) {
-    return argsTuple -> {
-      if (!argsTuple.isEmpty()) {
-        throw new TypeConstructor.Failure(String.format("'%s' does not accept arguments", name));
+  /**
+   * The type of a reified type value. For example, {@code Type} is the type of the symbol
+   * introduced by a type alias statement, and a supertype of builtin type constructor symbols like
+   * {@code list} and {@code dict}.
+   */
+  private static final class TypeType extends StarlarkType {
+    // Singleton.
+    private TypeType() {}
+
+    @Override
+    public String typeRepr() {
+      return "Type";
+    }
+
+    @Override
+    public int hashCode() {
+      return TypeType.class.hashCode();
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      return obj instanceof TypeType;
+    }
+  }
+
+  public static TypeConstructor wrapType(String name, StarlarkType type) {
+    return new TypeConstructor() {
+      @Override
+      public StarlarkType createStarlarkType(ImmutableList<Term> argsTuple) throws Failure {
+        if (!argsTuple.isEmpty()) {
+          throw new Failure(String.format("'%s' does not accept arguments", name));
+        }
+        return type;
       }
-      return type;
     };
   }
 
   public static TypeConstructor wrapType(String name, Supplier<StarlarkType> typeSupplier) {
-    return argsTuple -> {
-      if (!argsTuple.isEmpty()) {
-        throw new TypeConstructor.Failure(String.format("'%s' does not accept arguments", name));
+    return new TypeConstructor() {
+      @Override
+      public StarlarkType createStarlarkType(ImmutableList<Term> argsTuple) throws Failure {
+        if (!argsTuple.isEmpty()) {
+          throw new TypeConstructor.Failure(String.format("'%s' does not accept arguments", name));
+        }
+        return typeSupplier.get();
       }
-      return typeSupplier.get();
     };
   }
 
@@ -1664,16 +2348,19 @@ public final class Types {
   public static TypeConstructor wrapTypeConstructor(
       String name, Function<StarlarkType, StarlarkType> factory) {
     final StarlarkType nullaryType = factory.apply(ANY);
-    return args -> {
-      var types = toStarlarkTypes(name, args);
-      return switch (types.size()) {
-        case 0 -> nullaryType;
-        case 1 -> factory.apply(types.get(0));
-        default -> {
-          throw new TypeConstructor.Failure(
-              String.format("%s[] accepts exactly 1 argument but got %d", name, types.size()));
-        }
-      };
+    return new TypeConstructor() {
+      @Override
+      public StarlarkType createStarlarkType(ImmutableList<Term> args) throws Failure {
+        var types = toStarlarkTypes(name, args);
+        return switch (types.size()) {
+          case 0 -> nullaryType;
+          case 1 -> factory.apply(types.get(0));
+          default -> {
+            throw new TypeConstructor.Failure(
+                String.format("%s[] accepts exactly 1 argument but got %d", name, types.size()));
+          }
+        };
+      }
     };
   }
 
@@ -1688,85 +2375,129 @@ public final class Types {
   public static TypeConstructor wrapTypeConstructor(
       String name, BiFunction<StarlarkType, StarlarkType, StarlarkType> factory) {
     final StarlarkType nullaryType = factory.apply(ANY, ANY);
-    return args -> {
-      var types = toStarlarkTypes(name, args);
-      return switch (types.size()) {
-        case 0 -> nullaryType;
-        case 2 -> factory.apply(types.get(0), types.get(1));
-        default ->
-            throw new TypeConstructor.Failure(
-                String.format("%s[] accepts exactly 2 arguments but got %d", name, types.size()));
-      };
+    return new TypeConstructor() {
+      @Override
+      public StarlarkType createStarlarkType(ImmutableList<Term> args) throws Failure {
+        var types = toStarlarkTypes(name, args);
+        return switch (types.size()) {
+          case 0 -> nullaryType;
+          case 2 -> factory.apply(types.get(0), types.get(1));
+          default ->
+              throw new TypeConstructor.Failure(
+                  String.format("%s[] accepts exactly 2 arguments but got %d", name, types.size()));
+        };
+      }
     };
   }
 
   private static TypeConstructor wrapTupleConstructor() {
     // This is a function instead of a constant, so that the order of evaluation doesn't depend on
     // the position in the class.
-    return args -> {
-      if (args.isEmpty()) {
-        // `tuple` is equivalent to `tuple[Any, ...]`
-        return HOMOGENEOUS_TUPLE_OF_ANY;
-      }
-      for (int i = 0; i < args.size(); i++) {
-        TypeConstructor.Term arg = args.get(i);
-        if (arg.equals(TypeConstructor.Term.ELLIPSIS)) {
-          if (i == 1 && args.size() == 2) {
-            return homogeneousTuple((StarlarkType) args.getFirst());
-          }
-          throw new TypeConstructor.Failure(
-              "in application to tuple, '...' can only appear as the second of exactly 2 arguments,"
-                  + " where the first argument is a type");
-        } else if (arg.equals(TypeConstructor.Term.EMPTY_TUPLE)) {
-          if (args.size() == 1) {
-            return Types.EMPTY_TUPLE;
-          }
-          throw new TypeConstructor.Failure(
-              "in application to tuple, '()' can only appear if it is the only argument");
-        } else if (!(arg instanceof StarlarkType)) {
-          throw new TypeConstructor.Failure(
-              String.format("in application to tuple, got '%s', expected a type", arg));
+    return new TypeConstructor() {
+      @Override
+      public StarlarkType createStarlarkType(ImmutableList<Term> args) throws Failure {
+        if (args.isEmpty()) {
+          // `tuple` is equivalent to `tuple[Any, ...]`
+          return HOMOGENEOUS_TUPLE_OF_ANY;
         }
+        for (int i = 0; i < args.size(); i++) {
+          TypeConstructor.Term arg = args.get(i);
+          if (arg.equals(TypeConstructor.Term.ELLIPSIS)) {
+            if (i == 1 && args.size() == 2) {
+              return homogeneousTuple((StarlarkType) args.getFirst());
+            }
+            throw new TypeConstructor.Failure(
+                "in application to tuple, '...' can only appear as the second of exactly 2"
+                    + " arguments, where the first argument is a type");
+          } else if (arg.equals(TypeConstructor.Term.EMPTY_TUPLE)) {
+            if (args.size() == 1) {
+              return Types.EMPTY_TUPLE;
+            }
+            throw new TypeConstructor.Failure(
+                "in application to tuple, '()' can only appear if it is the only argument");
+          } else if (!(arg instanceof StarlarkType)) {
+            throw new TypeConstructor.Failure(
+                String.format("in application to tuple, got '%s', expected a type", arg));
+          }
+        }
+        @SuppressWarnings("unchecked") // list is immutable and all elements verified above
+        var result = (ImmutableList<StarlarkType>) (ImmutableList<?>) args;
+        return tuple(result);
       }
-      @SuppressWarnings("unchecked") // list is immutable and all elements verified above
-      var result = (ImmutableList<StarlarkType>) (ImmutableList<?>) args;
-      return tuple(result);
     };
   }
 
   private static final TypeConstructor wrapStructConstructor() {
-    return args -> {
-      if (args.isEmpty()) {
-        // `struct` is equivalent to `struct[{}, ...]`
-        return ANY_STRUCT;
-      } else if (args.size() <= 2) {
-        TypeConstructor.Term arg = args.getFirst();
-        ImmutableMap<String, StarlarkType> fields;
-        if (arg instanceof TypeConstructor.Term.TypeDict dict) {
-          try {
-            fields = dict.getTypes();
-          } catch (TypeConstructor.Failure e) {
+    return new TypeConstructor() {
+      @Override
+      public StarlarkType createStarlarkType(ImmutableList<Term> args) throws Failure {
+        if (args.isEmpty()) {
+          // `struct` is equivalent to `struct[{}, ...]`
+          return ANY_STRUCT;
+        } else if (args.size() <= 2) {
+          TypeConstructor.Term arg = args.getFirst();
+          ImmutableMap<String, StarlarkType> fields;
+          if (arg instanceof TypeConstructor.Term.TypeDict dict) {
+            try {
+              fields = dict.getTypes();
+            } catch (TypeConstructor.Failure e) {
+              throw new TypeConstructor.Failure(
+                  String.format("in application to struct, %s", e.getMessage()));
+            }
+          } else {
             throw new TypeConstructor.Failure(
-                String.format("in application to struct, %s", e.getMessage()));
+                String.format("in application to struct, got '%s', expected a dict", arg));
+          }
+          if (args.size() == 1) {
+            return struct(fields);
+          } else {
+            if (!(args.get(1) instanceof TypeConstructor.Term.Ellipsis)) {
+              throw new TypeConstructor.Failure(
+                  String.format(
+                      "in application to struct, got '%s' for optional argument #2, expected '...'",
+                      args.get(1)));
+            }
+            return partialStruct(fields);
           }
         } else {
           throw new TypeConstructor.Failure(
-              String.format("in application to struct, got '%s', expected a dict", arg));
+              String.format("struct[] accepts at most 2 arguments but got %d", args.size()));
         }
-        if (args.size() == 1) {
-          return struct(fields);
+      }
+    };
+  }
+
+  private static final TypeConstructor wrapCallableConstructor() {
+    return new TypeConstructor() {
+      @Override
+      public StarlarkType createStarlarkType(ImmutableList<Term> args) throws Failure {
+        if (args.isEmpty()) {
+          return ANY_CALLABLE;
+        } else if (args.size() != 2) {
+          throw new TypeConstructor.Failure(
+              String.format("Callable[] accepts exactly 2 arguments but got %d", args.size()));
+        }
+        TypeConstructor.Term arg1 = args.get(0);
+        TypeConstructor.Term arg2 = args.get(1);
+        if (!(arg2 instanceof StarlarkType returnType)) {
+          throw new TypeConstructor.Failure(
+              String.format(
+                  "in application to Callable, got '%s' for argument #2, expected a type", arg2));
+        }
+        boolean hasVarargsAndKwargs = false;
+        ImmutableList<StarlarkType> paramTypes;
+        if (arg1 instanceof TypeConstructor.Term.Ellipsis) {
+          hasVarargsAndKwargs = true;
+          paramTypes = ImmutableList.of();
+        } else if (arg1 instanceof TypeConstructor.Term.TypeList typeList) {
+          paramTypes = toStarlarkTypes("Callable", typeList.getTerms());
         } else {
-          if (!(args.get(1) instanceof TypeConstructor.Term.Ellipsis)) {
-            throw new TypeConstructor.Failure(
-                String.format(
-                    "in application to struct, got '%s' for optional argument #2, expected '...'",
-                    args.get(1)));
-          }
-          return partialStruct(fields);
+          throw new TypeConstructor.Failure(
+              String.format(
+                  "in application to Callable, got '%s' for argument #1, expected a list or '...'",
+                  arg1));
         }
-      } else {
-        throw new TypeConstructor.Failure(
-            String.format("struct[] accepts at most 2 arguments but got %d", args.size()));
+        return simpleCallable(paramTypes, hasVarargsAndKwargs, returnType);
       }
     };
   }

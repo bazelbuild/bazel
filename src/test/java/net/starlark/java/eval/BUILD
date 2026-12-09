@@ -41,6 +41,7 @@ java_test(
         # StarlarkListTest.concat_failsCleanlyOnOverflow() needs at least 4GB of max heap
         "-Xmx4096m",
     ],
+    test_class = "net.starlark.java.eval.EvalTests",
     deps = [
         "//src/main/java/net/starlark/java/annot",
         "//src/main/java/net/starlark/java/eval",
@@ -52,6 +53,7 @@ java_test(
         "//third_party:jsr305",
         "//third_party:junit4",
         "//third_party:truth",
+        "//third_party/java/testparameterinjector",
     ],
 )
 
@@ -83,6 +85,22 @@ java_test(
     main_class = "net.starlark.java.eval.ScriptTest",
     use_testrunner = False,
     runtime_deps = [":ScriptTest_lib"],
+)
+
+# Integration test of the Starlark CPU profiler, which requires its own process.
+java_test(
+    name = "CpuProfilerTest",
+    srcs = ["CpuProfilerTest.java"],
+    data = ["//src/main/java/net/starlark/java/eval:cpu_profiler_jni"],
+    jvm_flags = ["-Djava.library.path=src/main/java/net/starlark/java/eval"],
+    main_class = "net.starlark.java.eval.CpuProfilerTest",
+    tags = ["no_windows"],
+    use_testrunner = False,
+    deps = [
+        "//src/main/java/net/starlark/java/eval",
+        "//src/main/java/net/starlark/java/syntax",
+        "//third_party/pprof:profile_java_proto",
+    ],
 )
 
 # Script-based benchmarks of the Starlark interpreter.

@@ -18,7 +18,9 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.devtools.build.lib.vfs.Dirent.Type.DIRECTORY;
+import static com.google.devtools.build.lib.vfs.Dirent.Type.FILE;
 import static com.google.devtools.build.lib.vfs.Dirent.Type.SYMLINK;
+import static com.google.devtools.build.lib.vfs.PathFragment.HIERARCHICAL_COMPARATOR;
 import static java.util.Objects.requireNonNull;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -36,7 +38,6 @@ import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
 import com.google.devtools.build.lib.actions.VirtualActionInput.EmptyActionInput;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration;
-import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.compacthashmap.CompactHashMap;
 import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor;
 import com.google.devtools.build.lib.concurrent.ErrorClassifier;
@@ -58,10 +59,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
@@ -275,9 +278,15 @@ public final class SandboxHelpers {
         dirsToCreate,
         workDir,
         treeDeleter,
+        /* execRoot= */ null,
         /* sandboxContents= */ null);
   }
 
+  /**
+   * Like {@link #cleanExisting(Path, SandboxInputs, Set, Set, Path, TreeDeleter)}, but uses {@code
+   * sandboxContents} instead of reading the sandbox if it is non-null. It must have been created by
+   * {@link #createContentMap} for {@code execRoot}.
+   */
   public static void cleanExisting(
       Path root,
       SandboxInputs inputs,
@@ -285,6 +294,7 @@ public final class SandboxHelpers {
       Set<PathFragment> dirsToCreate,
       Path workDir,
       TreeDeleter treeDeleter,
+      @Nullable Path execRoot,
       @Nullable SandboxContents sandboxContents)
       throws IOException, InterruptedException {
     Path inaccessibleHelperDir = workDir.getRelative(INACCESSIBLE_HELPER_DIR);
@@ -320,6 +330,7 @@ public final class SandboxHelpers {
           inputsToCreate,
           dirsToCreate,
           workDir,
+          checkNotNull(execRoot),
           prefixDirs,
           treeDeleter,
           sandboxContents);
@@ -336,21 +347,48 @@ public final class SandboxHelpers {
       Set<PathFragment> inputsToCreate,
       Set<PathFragment> dirsToCreate,
       Path workDir,
+      Path execRoot,
       Set<PathFragment> prefixDirs,
       TreeDeleter treeDeleter,
       SandboxContents stashContents)
       throws IOException, InterruptedException {
-    Path execroot = workDir.getParentDirectory();
     Preconditions.checkNotNull(stashContents);
+    for (var dirent : stashContents.fileMap().entrySet()) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      Path absPath = root.getChild(dirent.getKey());
+      if (!absPath.startsWith(workDir)) {
+        // Nothing outside of workDir can be an input, so leave it alone.
+        continue;
+      }
+      PathFragment pathRelativeToWorkDir = absPath.relativeTo(workDir);
+      Path expectedTarget = inputs.getFiles().get(pathRelativeToWorkDir);
+      PathFragment stashedTarget = dirent.getValue();
+      boolean shouldKeep =
+          stashedTarget == null
+              ? expectedTarget == null && inputs.getFiles().containsKey(pathRelativeToWorkDir)
+              : expectedTarget != null
+                  && (stashedTarget.isAbsolute()
+                      ? stashedTarget.equals(expectedTarget.asFragment())
+                      : isRelativeTo(expectedTarget, execRoot, stashedTarget));
+      if (shouldKeep) {
+        Preconditions.checkState(inputsToCreate.remove(pathRelativeToWorkDir));
+      } else {
+        absPath.delete();
+      }
+    }
     for (var dirent : stashContents.symlinkMap().entrySet()) {
       if (Thread.interrupted()) {
         throw new InterruptedException();
       }
       Path absPath = root.getChild(dirent.getKey());
-      PathFragment pathRelativeToWorkDir = getPathRelativeToWorkDir(absPath, workDir, execroot);
-      Optional<PathFragment> targetPath =
-          getExpectedSymlinkTargetPath(pathRelativeToWorkDir, inputs);
-      if (targetPath.isPresent() && dirent.getValue().equals(targetPath.get())) {
+      if (!absPath.startsWith(workDir)) {
+        // Nothing outside of workDir can be an input, so leave it alone.
+        continue;
+      }
+      PathFragment pathRelativeToWorkDir = absPath.relativeTo(workDir);
+      if (dirent.getValue().equals(inputs.getSymlinks().get(pathRelativeToWorkDir))) {
         Preconditions.checkState(inputsToCreate.remove(pathRelativeToWorkDir));
       } else {
         absPath.delete();
@@ -361,7 +399,11 @@ public final class SandboxHelpers {
         throw new InterruptedException();
       }
       Path absPath = root.getChild(dirent.getKey());
-      PathFragment pathRelativeToWorkDir = getPathRelativeToWorkDir(absPath, workDir, execroot);
+      if (!absPath.startsWith(workDir)) {
+        // Nothing outside of workDir can be an input, so leave it alone.
+        continue;
+      }
+      PathFragment pathRelativeToWorkDir = absPath.relativeTo(workDir);
       if (dirsToCreate.contains(pathRelativeToWorkDir)
           || prefixDirs.contains(pathRelativeToWorkDir)) {
         cleanRecursivelyWithInMemoryContents(
@@ -370,6 +412,7 @@ public final class SandboxHelpers {
             inputsToCreate,
             dirsToCreate,
             workDir,
+            execRoot,
             prefixDirs,
             treeDeleter,
             dirent.getValue());
@@ -378,6 +421,16 @@ public final class SandboxHelpers {
         treeDeleter.deleteTree(absPath);
       }
     }
+  }
+
+  /** Returns whether {@code path} is {@code root.getRelative(relativePath)}. */
+  private static boolean isRelativeTo(Path path, Path root, PathFragment relativePath) {
+    // This runs for every input, so it avoids allocating the joined path.
+    String pathString = path.getPathString();
+    return pathString.length()
+            == root.getPathString().length() + 1 + relativePath.getPathString().length()
+        && path.startsWith(root)
+        && path.asFragment().endsWith(relativePath);
   }
 
   /**
@@ -393,24 +446,16 @@ public final class SandboxHelpers {
       Set<PathFragment> prefixDirs,
       @Nullable TreeDeleter treeDeleter)
       throws IOException, InterruptedException {
-    Path execroot = workDir.getParentDirectory();
     for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
       if (Thread.interrupted()) {
         throw new InterruptedException();
       }
       Path absPath = root.getChild(dirent.getName());
-      PathFragment pathRelativeToWorkDir;
-      if (absPath.startsWith(workDir)) {
-        // path is under workDir, i.e. execroot/<workspace name>. Simply get the relative path.
-        pathRelativeToWorkDir = absPath.relativeTo(workDir);
-      } else {
-        // path is not under workDir, which means it belongs to one of external repositories
-        // symlinked directly under execroot. Get the relative path based on there and prepend it
-        // with the designated prefix, '../', so that it's still a valid relative path to workDir.
-        pathRelativeToWorkDir =
-            LabelConstants.EXPERIMENTAL_EXTERNAL_PATH_PREFIX.getRelative(
-                absPath.relativeTo(execroot));
+      if (!absPath.startsWith(workDir)) {
+        // Nothing outside of workDir can be an input, so leave it alone.
+        continue;
       }
+      PathFragment pathRelativeToWorkDir = absPath.relativeTo(workDir);
       Optional<PathFragment> targetPath =
           getExpectedSymlinkTargetPath(pathRelativeToWorkDir, inputs);
       if (targetPath.isPresent()) {
@@ -444,19 +489,6 @@ public final class SandboxHelpers {
       } else if (!inputsToCreate.contains(pathRelativeToWorkDir)) {
         absPath.delete();
       }
-    }
-  }
-
-  private static PathFragment getPathRelativeToWorkDir(Path absPath, Path workDir, Path execroot) {
-    if (absPath.startsWith(workDir)) {
-      // path is under workDir, i.e. execroot/<workspace name>. Simply get the relative path.
-      return absPath.relativeTo(workDir);
-    } else {
-      // path is not under workDir, which means it belongs to one of external repositories
-      // symlinked directly under execroot. Get the relative path based on there and prepend it
-      // with the designated prefix, '../', so that it's still a valid relative path to workDir.
-      return LabelConstants.EXPERIMENTAL_EXTERNAL_PATH_PREFIX.getRelative(
-          absPath.relativeTo(execroot));
     }
   }
 
@@ -515,7 +547,7 @@ public final class SandboxHelpers {
     createDirectoryAndParentsInSandboxRoot(
         checkNotNull(
             path.getParentDirectory(),
-            "Path %s is not under/siblings of sandboxExecRoot: %s",
+            "Path %s is not under sandboxExecRoot: %s",
             path,
             sandboxExecRoot),
         knownDirectories,
@@ -545,11 +577,9 @@ public final class SandboxHelpers {
       Iterable<PathFragment> dirsToCreate, Path dir, boolean strict)
       throws IOException, InterruptedException {
     Set<Path> knownDirectories = new HashSet<>();
-    // Add sandboxExecRoot and it's parent -- all paths must fall under the parent of
-    // sandboxExecRoot and we know that sandboxExecRoot exists. This stops the recursion in
-    // createDirectoryAndParentsInSandboxRoot.
+    // Add sandboxExecRoot -- all paths fall under it and we know that it exists. This stops the
+    // recursion in createDirectoryAndParentsInSandboxRoot.
     knownDirectories.add(dir);
-    knownDirectories.add(dir.getParentDirectory());
     knownDirectories.add(getTmpDirPath(dir));
 
     for (PathFragment path : dirsToCreate) {
@@ -558,16 +588,8 @@ public final class SandboxHelpers {
       }
       if (strict) {
         Preconditions.checkArgument(!path.isAbsolute(), path);
-        if (path.containsUplevelReferences() && path.isMultiSegment()) {
-          // Allow a single up-level reference to allow inputs from the siblings of the main
-          // repository in the sandbox execution root, but forbid multiple up-level references.
-          // PathFragment is normalized, so up-level references are guaranteed to be at the
-          // beginning.
-          Preconditions.checkArgument(
-              !PathFragment.containsUplevelReferences(path.getSegment(1)),
-              "%s escapes the sandbox exec root.",
-              path);
-        }
+        Preconditions.checkArgument(
+            !path.containsUplevelReferences(), "%s escapes the sandbox exec root.", path);
       }
 
       createDirectoryAndParentsInSandboxRoot(dir.getRelative(path), knownDirectories, dir);
@@ -657,23 +679,39 @@ public final class SandboxHelpers {
    * Returns the inputs of a Spawn as a map of PathFragments relative to an execRoot to paths in the
    * host filesystem where the input files can be found.
    *
-   * @param inputMap the map of action inputs and where they should be visible in the action
+   * <p>Inputs nested under an input that isn't a symlink are omitted: a file can't contain other
+   * paths, so such an input is a directory (e.g. a source directory artifact) that already provides
+   * the nested paths. Creating them separately would require creating the directory input as a real
+   * directory in the sandbox, which clashes with creating it as a symlink or copy. This matches how
+   * {@code MerkleTreeComputer} stages such inputs for remote execution. Inputs nested under an
+   * input symlink are retained and fail when the sandbox is created.
+   *
+   * @param inputMap the map of action inputs and where they should be visible in the action, sorted
+   *     by {@link PathFragment#HIERARCHICAL_COMPARATOR}
    * @param execRoot the exec root
    * @throws IOException if processing symlinks fails
    */
   @CanIgnoreReturnValue
   public static SandboxInputs processInputFiles(
-      Map<PathFragment, ActionInput> inputMap, Path execRoot)
+      SortedMap<PathFragment, ActionInput> inputMap, Path execRoot)
       throws IOException, InterruptedException {
+    Preconditions.checkArgument(
+        Objects.equals(inputMap.comparator(), HIERARCHICAL_COMPARATOR),
+        "inputMap must be sorted by PathFragment.HIERARCHICAL_COMPARATOR");
     Map<PathFragment, Path> inputFiles = new TreeMap<>();
     Map<PathFragment, PathFragment> inputSymlinks = new TreeMap<>();
     Map<VirtualActionInput, byte[]> virtualInputs = new HashMap<>();
 
+    // The last input that isn't a symlink. Any inputs nested under it directly follow it.
+    PathFragment lastFile = null;
     for (Map.Entry<PathFragment, ActionInput> e : inputMap.entrySet()) {
       if (Thread.interrupted()) {
         throw new InterruptedException();
       }
       PathFragment pathFragment = e.getKey();
+      if (lastFile != null && pathFragment.startsWith(lastFile)) {
+        continue;
+      }
       ActionInput actionInput = e.getValue();
       if (actionInput instanceof VirtualActionInput input) {
         byte[] digest = input.atomicallyWriteRelativeTo(execRoot);
@@ -681,9 +719,11 @@ public final class SandboxHelpers {
       }
 
       if (actionInput.isSymlink()) {
+        lastFile = null;
         Path inputPath = execRoot.getRelative(actionInput.getExecPath());
         inputSymlinks.put(pathFragment, inputPath.readSymbolicLink());
       } else {
+        lastFile = pathFragment;
         Path inputPath =
             actionInput instanceof EmptyActionInput
                 ? null
@@ -779,37 +819,59 @@ public final class SandboxHelpers {
    * <p>Used to minimize the amount of I/O required to prepare a sandbox for reuse.
    *
    * <p>The map keys are individual path segments.
-   *
-   * @param symlinkMap maps names of known symlinks to their target path
-   * @param dirMap maps names of known subdirectories to their contents
    */
-  public record SandboxContents(
-      Map<String, PathFragment> symlinkMap, Map<String, SandboxContents> dirMap) {
-    public SandboxContents() {
-      this(CompactHashMap.create(), CompactHashMap.create());
+  public static final class SandboxContents {
+    private final Map<String, PathFragment> fileMap = CompactHashMap.create();
+    // Created on first use since most directories don't contain input symlinks.
+    @Nullable private Map<String, PathFragment> symlinkMap;
+    private final Map<String, SandboxContents> dirMap = CompactHashMap.create();
+
+    /**
+     * Maps names of known symlinks to input files to their target paths, relative to the exec root
+     * if they are below it, and names of empty files to null.
+     */
+    public Map<String, PathFragment> fileMap() {
+      return fileMap;
+    }
+
+    /** Maps names of known input symlinks to their target paths. */
+    public Map<String, PathFragment> symlinkMap() {
+      return symlinkMap != null ? symlinkMap : Collections.emptyMap();
+    }
+
+    /** Maps names of known subdirectories to their contents. */
+    public Map<String, SandboxContents> dirMap() {
+      return dirMap;
     }
   }
 
   /**
    * Computes a {@link SandboxContents} for the filesystem hierarchy rooted at {@code workDir}'s
-   * parent directory, reflecting the expected inputs and outputs for a spawn.
+   * parent directory, reflecting the expected inputs and outputs for a spawn whose inputs are below
+   * {@code execRoot}.
    *
    * <p>This may be used in conjunction with {@link #updateContentMap} to speed up the sandbox setup
    * for a subsequent execution.
    */
   public static SandboxContents createContentMap(
-      Path workDir, SandboxInputs inputs, SandboxOutputs outputs) {
+      Path workDir, Path execRoot, SandboxInputs inputs, SandboxOutputs outputs) {
     Map<PathFragment, SandboxContents> contentsMap = CompactHashMap.create();
     for (Map.Entry<PathFragment, Path> entry : inputs.getFiles().entrySet()) {
-      if (entry.getValue() == null) {
-        continue;
-      }
       PathFragment parent = entry.getKey().getParentDirectory();
       boolean parentWasPresent = !addParent(contentsMap, parent);
-      contentsMap
-          .get(parent)
-          .symlinkMap()
-          .put(entry.getKey().getBaseName(), entry.getValue().asFragment());
+      Path target = entry.getValue();
+      PathFragment stashedTarget;
+      if (target == null) {
+        stashedTarget = null;
+      } else if (isRelativeTo(target, execRoot, entry.getKey())) {
+        // The input's path is usually its exec path, which its artifact retains anyway.
+        stashedTarget = entry.getKey();
+      } else if (target.startsWith(execRoot)) {
+        stashedTarget = target.relativeTo(execRoot);
+      } else {
+        stashedTarget = target.asFragment();
+      }
+      contentsMap.get(parent).fileMap().put(entry.getKey().getBaseName(), stashedTarget);
       addAllParents(contentsMap, parentWasPresent, parent);
     }
     for (Map.Entry<PathFragment, PathFragment> entry : inputs.getSymlinks().entrySet()) {
@@ -818,7 +880,11 @@ public final class SandboxHelpers {
       }
       PathFragment parent = entry.getKey().getParentDirectory();
       boolean parentWasPresent = !addParent(contentsMap, parent);
-      contentsMap.get(parent).symlinkMap().put(entry.getKey().getBaseName(), entry.getValue());
+      SandboxContents parentContents = contentsMap.get(parent);
+      if (parentContents.symlinkMap == null) {
+        parentContents.symlinkMap = CompactHashMap.create();
+      }
+      parentContents.symlinkMap.put(entry.getKey().getBaseName(), entry.getValue());
       addAllParents(contentsMap, parentWasPresent, parent);
     }
 
@@ -832,16 +898,33 @@ public final class SandboxHelpers {
       boolean parentWasPresent = !addParent(contentsMap, parent);
       addAllParents(contentsMap, parentWasPresent, parent);
     }
-    // TODO: Handle the sibling repository layout correctly. Currently, the code below assumes that
-    // all paths descend from the main repository.
     SandboxContents root = new SandboxContents();
     root.dirMap().put(workDir.getBaseName(), contentsMap.get(PathFragment.EMPTY_FRAGMENT));
     return root;
   }
 
   /**
+   * Returns a timestamp for {@link #updateContentMap}. Every modification below {@code root} after
+   * this call results in a change time at or after the timestamp.
+   */
+  public static long takeContentMapTimestamp(Path root) throws IOException {
+    // The file system may stamp files from a clock that is coarser than or lags behind the system
+    // clock, so the timestamp is read back from the file system itself.
+    root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+    // Files modified in the same tick of a coarse clock as the root share its change time and are
+    // thus considered modified. Linux file systems with multigrain timestamps give a change made
+    // after reading the previous change time within the same tick a fine-grained timestamp, which
+    // is later than all timestamps handed out before and no later than any handed out after it.
+    // Touching the root again after reading its change time thus avoids these false positives.
+    var unused = root.stat();
+    root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+    return root.stat().getLastChangeTimeNanos();
+  }
+
+  /**
    * Updates a {@link SandboxContents} previously created by {@link #createContentMap} to reflect
-   * any filesystem modifications that occurred after the given timestamp.
+   * any filesystem modifications that occurred after the given timestamp, which must have been
+   * returned by {@link #takeContentMapTimestamp}.
    *
    * <p>This is necessary because an action may delete some of its inputs or create additional
    * declared outputs. We assume that a ctime check on directories is sufficient to detect such
@@ -849,7 +932,7 @@ public final class SandboxHelpers {
    */
   public static void updateContentMap(Path root, long timestamp, SandboxContents stashContents)
       throws IOException, InterruptedException {
-    if (root.stat().getLastChangeTime() > timestamp) {
+    if (root.stat().getLastChangeTimeNanos() >= timestamp) {
       Set<String> dirsToKeep = new HashSet<>();
       Set<String> filesAndSymlinksToKeep = new HashSet<>();
       for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
@@ -858,8 +941,8 @@ public final class SandboxHelpers {
         }
         Path absPath = root.getChild(dirent.getName());
         if (dirent.getType().equals(SYMLINK)) {
-          if (stashContents.symlinkMap().containsKey(dirent.getName())
-              && absPath.stat().getLastChangeTime() <= timestamp) {
+          if (stashContents.fileMap().get(dirent.getName()) != null
+              || stashContents.symlinkMap().containsKey(dirent.getName())) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
             absPath.delete();
@@ -872,11 +955,20 @@ public final class SandboxHelpers {
             absPath.deleteTree();
             stashContents.dirMap().remove(dirent.getName());
           }
+        } else if (dirent.getType().equals(FILE)) {
+          if (stashContents.fileMap().containsKey(dirent.getName())
+              && stashContents.fileMap().get(dirent.getName()) == null
+              && absPath.stat().getLastChangeTimeNanos() < timestamp) {
+            filesAndSymlinksToKeep.add(dirent.getName());
+          } else {
+            absPath.delete();
+          }
         } else {
           absPath.delete();
         }
       }
       stashContents.dirMap().keySet().retainAll(dirsToKeep);
+      stashContents.fileMap().keySet().retainAll(filesAndSymlinksToKeep);
       stashContents.symlinkMap().keySet().retainAll(filesAndSymlinksToKeep);
     } else {
       for (var entry : stashContents.dirMap().entrySet()) {

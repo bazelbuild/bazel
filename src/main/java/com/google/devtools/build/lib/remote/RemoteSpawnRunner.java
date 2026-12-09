@@ -25,6 +25,7 @@ import static com.google.devtools.build.lib.profiler.ProfilerTask.UPLOAD_TIME;
 import static com.google.devtools.build.lib.remote.util.Utils.createExecExceptionForCredentialHelperException;
 import static com.google.devtools.build.lib.remote.util.Utils.createExecExceptionFromRemoteExecutionCapabilitiesException;
 import static com.google.devtools.build.lib.remote.util.Utils.createSpawnResult;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.lang.Math.max;
 
 import build.bazel.remote.execution.v2.ExecuteOperationMetadata;
@@ -186,7 +187,8 @@ public class RemoteSpawnRunner implements SpawnRunner {
         "Spawn can't be executed remotely. This is a bug.");
 
     Stopwatch totalTime = Stopwatch.createStarted();
-    boolean acceptCachedResult = remoteExecutionService.getReadCachePolicy(spawn).allowAnyCache();
+    boolean acceptCachedResult =
+        !context.bustCaches() && remoteExecutionService.getReadCachePolicy(spawn).allowAnyCache();
     boolean uploadLocalResults = remoteExecutionService.getWriteCachePolicy(spawn).allowAnyCache();
 
     RemoteAction action;
@@ -274,92 +276,98 @@ public class RemoteSpawnRunner implements SpawnRunner {
     }
 
     AtomicBoolean useCachedResult = new AtomicBoolean(acceptCachedResult);
+    // Set when an attempt fails because the remote cache lost blobs.
     AtomicBoolean forceUploadInput = new AtomicBoolean(false);
     try {
-      return retrier.execute(
-          () -> {
-            // Upload the command and all the inputs into the remote cache.
-            try (SilentCloseable c = prof.profile(UPLOAD_TIME, "upload missing inputs")) {
-              Duration networkTimeStart = action.getNetworkTime().getDuration();
-              Stopwatch uploadTime = Stopwatch.createStarted();
-              try {
-                context.report(SPAWN_UPLOADING_EVENT);
-                // Upon retry, we force upload inputs
-                remoteExecutionService.uploadInputsIfNotPresent(
-                    action, forceUploadInput.getAndSet(true));
-              } catch (BulkTransferException e) {
-                // An input that is missing from the remote cache and not available locally can
-                // only be regenerated reliably by action rewinding or an invocation retry. Unwrap
-                // the LostInputsExecException, which is not classified as retryable.
-                e.getLostArtifacts(context.getInputMetadataProvider()::getInput).throwIfNotEmpty();
-                throw e;
-              }
-
-              // subtract network time consumed here to ensure wall clock during upload is not
-              // double
-              // counted, and metrics time computation does not exceed total time
-              spawnMetrics.setUploadTime(
-                  uploadTime
-                      .elapsed()
-                      .minus(action.getNetworkTime().getDuration().minus(networkTimeStart)));
+      return retrier.execute(() -> {
+        // Upload the command and all the inputs into the remote cache.
+        try (SilentCloseable c = prof.profile(UPLOAD_TIME, "upload missing inputs")) {
+          Duration networkTimeStart = action.getNetworkTime().getDuration();
+          Stopwatch uploadTime = Stopwatch.createStarted();
+          try {
+            context.report(SPAWN_UPLOADING_EVENT);
+            remoteExecutionService.uploadInputsIfNotPresent(action, forceUploadInput.get());
+            forceUploadInput.set(false);
+          } catch (BulkTransferException e) {
+            // An input that is missing from the remote cache and not available locally can
+            // only be regenerated reliably by action rewinding or an invocation retry. Unwrap
+            // the LostInputsExecException, which is not classified as retryable.
+            e.getLostArtifacts(context.getInputMetadataProvider()::getInput).throwIfNotEmpty();
+            if (e.allCausedByCacheNotFoundException()) {
+              forceUploadInput.set(true);
             }
+            throw e;
+          }
 
-            context.report(SPAWN_SCHEDULING_EVENT);
+          // subtract network time consumed here to ensure wall clock during upload is not
+          // double
+          // counted, and metrics time computation does not exceed total time
+          spawnMetrics.setUploadTime(
+              uploadTime
+                  .elapsed()
+                  .minus(action.getNetworkTime().getDuration().minus(networkTimeStart)));
+        }
 
-            ExecutingStatusReporter reporter = new ExecutingStatusReporter(context);
-            long clampTimeNanos; // See comment in logProfileTask.
-            RemoteActionResult result;
-            try (SilentCloseable c = prof.profile(REMOTE_EXECUTION, "execute remotely")) {
-              clampTimeNanos = Profiler.instance().nanoTimeMaybe();
-              result =
-                  remoteExecutionService.executeRemotely(action, useCachedResult.get(), reporter);
-            }
-            // In case of replies from server contains metadata, but none of them has EXECUTING
-            // status.
-            // It's already late at this stage, but we should at least report once.
-            reporter.reportExecutingIfNot();
+        context.report(SPAWN_SCHEDULING_EVENT);
 
-            if (result.cacheHit()
-                && (!result.success()
-                    || result.maybeGetMissingMandatoryOutput(action).isPresent())) {
-              // Instead of failing in downloadAndFinalizeSpawnResult, retry with forced execution.
-              useCachedResult.set(false);
-              var status =
-                  com.google.rpc.Status.newBuilder()
-                      .setCode(com.google.rpc.Code.NOT_FOUND_VALUE)
-                      .addDetails(Any.pack(RetryInfo.getDefaultInstance()))
-                      .build();
-              throw StatusProto.toStatusRuntimeException(status);
-            }
+        ExecutingStatusReporter reporter = new ExecutingStatusReporter(context);
+        long clampTimeNanos; // See comment in logProfileTask.
+        RemoteActionResult result;
+        try (SilentCloseable c = prof.profile(REMOTE_EXECUTION, "execute remotely")) {
+          clampTimeNanos = Profiler.instance().nanoTimeMaybe();
+          result = remoteExecutionService.executeRemotely(action, useCachedResult.get(), reporter);
+        } catch (IOException | RuntimeException e) {
+          if (ExecuteRetrier.reportsMissingInputs(e)) {
+            forceUploadInput.set(true);
+          }
+          throw e;
+        }
+        // In case of replies from server contains metadata, but none of them has EXECUTING
+        // status.
+        // It's already late at this stage, but we should at least report once.
+        reporter.reportExecutingIfNot();
 
-            maybePrintExecutionMessages(context, result.getMessage(), result.success());
+        if (result.cacheHit()
+            && (!result.success() || result.maybeGetMissingMandatoryOutput(action).isPresent())) {
+          // Instead of failing in downloadAndFinalizeSpawnResult, retry with forced execution.
+          useCachedResult.set(false);
+          var status =
+              com.google.rpc.Status.newBuilder()
+                  .setCode(com.google.rpc.Code.NOT_FOUND_VALUE)
+                  .addDetails(Any.pack(RetryInfo.getDefaultInstance()))
+                  .build();
+          throw StatusProto.toStatusRuntimeException(status);
+        }
 
-            profileAccounting(clampTimeNanos, result.getExecutionMetadata());
-            spawnMetricsAccounting(spawnMetrics, result.getExecutionMetadata());
+        maybePrintExecutionMessages(context, result.getMessage(), result.success());
 
-            try (SilentCloseable c = prof.profile(REMOTE_DOWNLOAD, "download server logs")) {
-              maybeDownloadServerLogs(action, result.getResponse());
-            }
+        profileAccounting(clampTimeNanos, result.getExecutionMetadata());
+        spawnMetricsAccounting(spawnMetrics, result.getExecutionMetadata());
 
-            try {
-              return downloadAndFinalizeSpawnResult(
-                  action,
-                  result,
-                  result.cacheHit(),
-                  getName(),
-                  spawn,
-                  totalTime,
-                  () -> action.getNetworkTime().getDuration(),
-                  spawnMetrics);
-            } catch (BulkTransferException e) {
-              if (e.allCausedByCacheNotFoundException()) {
-                // No cache hit, so if we retry this execution, we must no longer accept
-                // cached results, it must be reexecuted
-                useCachedResult.set(false);
-              }
-              throw e;
-            }
-          });
+        try (SilentCloseable c = prof.profile(REMOTE_DOWNLOAD, "download server logs")) {
+          maybeDownloadServerLogs(action, result.getResponse());
+        }
+
+        try {
+          return downloadAndFinalizeSpawnResult(
+              action,
+              result,
+              result.cacheHit(),
+              getName(),
+              spawn,
+              totalTime,
+              () -> action.getNetworkTime().getDuration(),
+              spawnMetrics);
+        } catch (BulkTransferException e) {
+          if (e.allCausedByCacheNotFoundException()) {
+            // No cache hit, so if we retry this execution, we must no longer accept
+            // cached results, it must be reexecuted
+            useCachedResult.set(false);
+            forceUploadInput.set(true);
+          }
+          throw e;
+        }
+      });
     } catch (CredentialHelperException e) {
       throw createExecExceptionForCredentialHelperException(e);
     } catch (IOException e) {
@@ -513,8 +521,7 @@ public class RemoteSpawnRunner implements SpawnRunner {
         cacheHit,
         cacheName,
         inMemoryOutput,
-        result.getExecutionMetadata().getExecutionStartTimestamp(),
-        result.getExecutionMetadata().getExecutionCompletedTimestamp(),
+        result.getExecutionMetadata(),
         spawnMetrics
             .setFetchTimeInMs(
                 (int) fetchTime.elapsed().minus(networkTimeEnd.minus(networkTimeStart)).toMillis())
@@ -617,7 +624,8 @@ public class RemoteSpawnRunner implements SpawnRunner {
         }
       }
       if (e.isExecutionTimeout()) {
-        maybePrintExecutionMessages(context, e.getResponse().getMessage(), /* success= */ false);
+        maybePrintExecutionMessages(
+            context, unicodeToInternal(e.getResponse().getMessage()), /* success= */ false);
         SpawnResult.Builder resultBuilder =
             new SpawnResult.Builder()
                 .setRunnerName(getName())
@@ -643,6 +651,10 @@ public class RemoteSpawnRunner implements SpawnRunner {
               .setStartTime(
                   Utils.timestampToInstant(
                       result.getExecutionMetadata().getExecutionStartTimestamp()));
+          if (!result.getExecutionMetadata().getWorker().isEmpty()) {
+            resultBuilder.setExecutorHostname(
+                unicodeToInternal(result.getExecutionMetadata().getWorker()));
+          }
         }
         return resultBuilder.build();
       }
@@ -673,7 +685,7 @@ public class RemoteSpawnRunner implements SpawnRunner {
     if (exception.getCause() instanceof ExecutionStatusException e) {
       if (e.getResponse() != null) {
         if (!e.getResponse().getMessage().isEmpty()) {
-          errorMessage += "\n" + e.getResponse().getMessage();
+          errorMessage += "\n" + unicodeToInternal(e.getResponse().getMessage());
         }
       }
     }

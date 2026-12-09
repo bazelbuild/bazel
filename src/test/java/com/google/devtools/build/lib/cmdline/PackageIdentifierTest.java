@@ -31,26 +31,22 @@ public class PackageIdentifierTest {
     PackageIdentifier fooA = PackageIdentifier.parse("@foo//a");
     assertThat(fooA.getRepository().getName()).isEqualTo("foo");
     assertThat(fooA.getPackageFragment().getPathString()).isEqualTo("a");
-    assertThat(fooA.getPackagePath(false)).isEqualTo(PathFragment.create("external/foo/a"));
-    assertThat(fooA.getPackagePath(true)).isEqualTo(PathFragment.create("a"));
+    assertThat(fooA.getPackagePath()).isEqualTo(PathFragment.create("external/foo/a"));
 
     PackageIdentifier absoluteA = PackageIdentifier.parse("//a");
     assertThat(absoluteA.getRepository().getName()).isEmpty();
     assertThat(absoluteA.getPackageFragment().getPathString()).isEqualTo("a");
-    assertThat(absoluteA.getPackagePath(false)).isEqualTo(PathFragment.create("a"));
-    assertThat(absoluteA.getPackagePath(true)).isEqualTo(PathFragment.create("a"));
+    assertThat(absoluteA.getPackagePath()).isEqualTo(PathFragment.create("a"));
 
     PackageIdentifier plainA = PackageIdentifier.parse("a");
     assertThat(plainA.getRepository().getName()).isEmpty();
     assertThat(plainA.getPackageFragment().getPathString()).isEqualTo("a");
-    assertThat(plainA.getPackagePath(false)).isEqualTo(PathFragment.create("a"));
-    assertThat(plainA.getPackagePath(true)).isEqualTo(PathFragment.create("a"));
+    assertThat(plainA.getPackagePath()).isEqualTo(PathFragment.create("a"));
 
     PackageIdentifier mainA = PackageIdentifier.parse("@//a");
     assertThat(mainA.getRepository()).isEqualTo(RepositoryName.MAIN);
     assertThat(mainA.getPackageFragment().getPathString()).isEqualTo("a");
-    assertThat(mainA.getPackagePath(false)).isEqualTo(PathFragment.create("a"));
-    assertThat(mainA.getPackagePath(true)).isEqualTo(PathFragment.create("a"));
+    assertThat(mainA.getPackagePath()).isEqualTo(PathFragment.create("a"));
   }
 
   @Test
@@ -139,6 +135,28 @@ public class PackageIdentifierTest {
                     RepositoryName.MAIN)))
         .isEqualTo("@@canonical//some/pkg");
     assertThat(pkg.getDisplayForm(null)).isEqualTo("@@canonical//some/pkg");
+  }
+
+  @Test
+  public void discoverRepositoryFromExecPath() throws Exception {
+    assertThat(PackageIdentifier.discoverRepositoryFromExecPath(PathFragment.create("a/b/c.h")))
+        .hasValue(RepositoryName.MAIN);
+    assertThat(PackageIdentifier.discoverRepositoryFromExecPath(PathFragment.create("c.h")))
+        .hasValue(RepositoryName.MAIN);
+    assertThat(
+            PackageIdentifier.discoverRepositoryFromExecPath(
+                PathFragment.create("external/foo+/a/b/c.h")))
+        .hasValue(RepositoryName.create("foo+"));
+    assertThat(
+            PackageIdentifier.discoverRepositoryFromExecPath(
+                PathFragment.create("external/foo+/c.h")))
+        .hasValue(RepositoryName.create("foo+"));
+    assertThat(
+            PackageIdentifier.discoverRepositoryFromExecPath(
+                PathFragment.create("external/f$oo/c.h")))
+        .isEmpty();
+    assertThat(PackageIdentifier.discoverRepositoryFromExecPath(PathFragment.create("external")))
+        .isEmpty();
   }
 
   @Test

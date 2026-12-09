@@ -48,6 +48,7 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class ProfileCollectorTest {
 
+
   @Test
   public void toProto_hasExpectedMetadata() {
     var collector = new ProfileCollector();
@@ -173,7 +174,7 @@ public final class ProfileCollectorTest {
     // Anonymous classes have no canonical name.
     assertThat(anon.getClass().getCanonicalName()).isNull();
 
-    var codec = new DynamicCodec(anon.getClass());
+    var codec = DynamicCodec.create(anon.getClass());
     String text = codec.getLocationText();
     assertThat(text)
         .isEqualTo(anon.getClass().getName() + "(" + DynamicCodec.class.getCanonicalName() + ")");
@@ -291,7 +292,9 @@ public final class ProfileCollectorTest {
                   try {
                     AsyncSerializationTask asyncTask =
                         codecs.serializeMemoizedAsync(
-                            fingerprintValueService, subject, profileCollector);
+                            fingerprintValueService,
+                            subject,
+                            profileCollector);
                     asyncTask.run();
                     asyncTask.registerWriteStatus(WriteStatuses.immediateWriteStatus());
                     result = waitForSerializationFuture(asyncTask);
@@ -363,8 +366,7 @@ public final class ProfileCollectorTest {
     public void serialize(
         SerializationContext context, ExampleLeafSharer obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.leaf, /* distinguisher= */ null, DeferredExampleLeafCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.leaf, DeferredExampleLeafCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -374,11 +376,7 @@ public final class ProfileCollectorTest {
       ExampleLeafSharer result = new ExampleLeafSharer();
       context.registerInitialValue(result);
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          DeferredExampleLeafCodec.INSTANCE,
-          result,
-          ExampleLeafSharer::setLeaf);
+          codedIn, DeferredExampleLeafCodec.INSTANCE, result, ExampleLeafSharer::setLeaf);
       return result;
     }
   }

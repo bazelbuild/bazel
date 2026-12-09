@@ -15,6 +15,8 @@ package com.google.devtools.build.lib.query2.cquery;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
+import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.IncompatiblePlatformProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.query2.NamedThreadSafeOutputFormatterCallback;
@@ -116,5 +118,14 @@ public abstract class CqueryThreadsafeCallback
    */
   protected static String shortId(@Nullable BuildConfigurationValue config) {
     return config == null ? "null" : config.shortId();
+  }
+
+  /**
+   * Returns whether the target is incompatible with its target platform. Such targets skip
+   * analysis, so a select() in their attributes may have no branch matching their configuration.
+   */
+  protected static boolean isIncompatible(CqueryNode target) {
+    return target instanceof ConfiguredTarget configuredTarget
+        && configuredTarget.get(IncompatiblePlatformProvider.PROVIDER) != null;
   }
 }

@@ -42,6 +42,7 @@ import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.ProviderCollection;
 import com.google.devtools.build.lib.analysis.RuleDefinition;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
+import com.google.devtools.build.lib.analysis.TopLevelArtifactContext;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.configuredtargets.InputFileConfiguredTarget;
@@ -72,6 +73,7 @@ import com.google.devtools.build.lib.skyframe.BazelSkyframeExecutorConstants;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
+import com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
@@ -197,7 +199,7 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
   }
 
   private SkyframeExecutor createSkyframeExecutor(PackageFactory pkgFactory) {
-    return BazelSkyframeExecutorConstants.newBazelSkyframeExecutorBuilder()
+    return SequencedSkyframeExecutor.newBazelSkyframeExecutorBuilder()
         .setPkgFactory(pkgFactory)
         .setFileSystem(fileSystem)
         .setDirectories(directories)
@@ -226,7 +228,7 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
                     .addAll(analysisMock.getPrecomputedValues())
                     .add(
                         PrecomputedValue.injected(
-                            ModuleFileFunction.REGISTRIES, ImmutableSet.of(registry.getUrl())))
+                            ModuleFileFunction.REGISTRIES, ImmutableList.of(registry.getUrl())))
                     .build())
             .build(ruleClassProvider, fileSystem);
     useConfiguration();
@@ -257,7 +259,7 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
     skyframeExecutor.injectExtraPrecomputedValues(
         ImmutableList.of(
             PrecomputedValue.injected(
-                ModuleFileFunction.REGISTRIES, ImmutableSet.of(registry.getUrl()))));
+                ModuleFileFunction.REGISTRIES, ImmutableList.of(registry.getUrl()))));
   }
 
   /** Resets the SkyframeExecutor, as if a clean had been executed. */
@@ -368,6 +370,25 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
       ImmutableMap<String, String> aspectsParameters,
       String... labels)
       throws Exception {
+    return update(
+        eventBus,
+        config,
+        AnalysisTestUtil.TOP_LEVEL_ARTIFACT_CONTEXT,
+        explicitTargetPatterns,
+        aspects,
+        aspectsParameters,
+        labels);
+  }
+
+  protected AnalysisResult update(
+      EventBus eventBus,
+      FlagBuilder config,
+      TopLevelArtifactContext topLevelArtifactContext,
+      ImmutableSet<Label> explicitTargetPatterns,
+      ImmutableList<String> aspects,
+      ImmutableMap<String, String> aspectsParameters,
+      String... labels)
+      throws Exception {
     Set<Flag> flags = config.flags;
 
     LoadingOptions loadingOptions = optionsParser.getOptions(LoadingOptions.class);
@@ -425,7 +446,7 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
             viewOptions,
             keepGoing,
             LOADING_PHASE_THREADS,
-            AnalysisTestUtil.TOP_LEVEL_ARTIFACT_CONTEXT,
+            topLevelArtifactContext,
             reporter,
             eventBus);
     if (discardAnalysisCache) {
@@ -487,6 +508,28 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
         aspects,
         aspectsParameters,
         labels);
+  }
+
+  @CanIgnoreReturnValue
+  protected AnalysisResult update(
+      TopLevelArtifactContext topLevelArtifactContext,
+      ImmutableList<String> aspects,
+      String... labels)
+      throws Exception {
+    return update(
+        new EventBus(),
+        defaultFlags(),
+        topLevelArtifactContext,
+        /* explicitTargetPatterns= */ ImmutableSet.of(),
+        aspects,
+        /* aspectsParameters= */ ImmutableMap.of(),
+        labels);
+  }
+
+  @CanIgnoreReturnValue
+  protected AnalysisResult update(TopLevelArtifactContext topLevelArtifactContext, String... labels)
+      throws Exception {
+    return update(topLevelArtifactContext, /* aspects= */ ImmutableList.of(), labels);
   }
 
   protected ConfiguredTargetAndData getConfiguredTargetAndTarget(String label)
@@ -605,7 +648,7 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
         .getArtifactFactory()
         .getDerivedArtifact(
             label.getPackageFragment().getRelative(packageRelativePath),
-            getTargetConfiguration().getBinDirectory(label.getRepository()),
+            getTargetConfiguration().getBinDirectory(),
             ConfiguredTargetKey.fromConfiguredTarget(owner));
   }
 

@@ -112,6 +112,25 @@ public final class PathTransformingDelegateFileSystemTest {
     verifyNoMoreInteractions(delegateFileSystem);
   }
 
+  @Test
+  public void defaultIdentityTransformation_forwardsPathsUnchanged() throws Exception {
+    FileSystem identityDelegate = createMockFileSystem();
+    PathTransformingDelegateFileSystem identityFs =
+        new PathTransformingDelegateFileSystem(identityDelegate) {};
+    PathFragment path = PathFragment.create("/dir/file");
+    PathFragment resolvedFragment = PathFragment.create("/dir/resolved");
+    when(identityDelegate.readSymbolicLink(path)).thenReturn(resolvedFragment);
+    when(identityDelegate.resolveSymbolicLinks(path))
+        .thenReturn(Path.create("/dir/resolved", identityDelegate));
+
+    assertThat(identityFs.exists(path)).isFalse();
+    verify(identityDelegate).exists(path);
+    assertThat(identityFs.readSymbolicLink(path)).isEqualTo(resolvedFragment);
+    Path resolvedPath = identityFs.resolveSymbolicLinks(path);
+    assertThat(resolvedPath.asFragment()).isEqualTo(resolvedFragment);
+    assertThat(resolvedPath.getFileSystem()).isSameInstanceAs(identityFs);
+  }
+
   private static final ImmutableClassToInstanceMap<?> DEFAULT_VALUES =
       ImmutableClassToInstanceMap.builder()
           .put(boolean.class, false)

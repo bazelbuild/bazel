@@ -51,6 +51,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.SortedMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 
 /**
@@ -257,18 +258,14 @@ public interface SpawnRunner {
     FileOutErr getFileOutErr();
 
     /**
-     * Returns a sorted map from input paths to action inputs.
+     * Returns a map from execroot-relative input paths to action inputs, sorted by {@link
+     * PathFragment#HIERARCHICAL_COMPARATOR}.
      *
      * <p>Resolves cases where a single input of the {@link Spawn} gives rise to multiple files in
      * the input tree, for example, tree artifacts, runfiles trees and {@code Fileset} input
      * manifests.
-     *
-     * <p>{@code baseDirectory} is prepended to every path in the input key. This is useful if the
-     * mapping is used in a context where the directory relative to which the keys are interpreted
-     * is not the same as the execroot.
      */
-    SortedMap<PathFragment, ActionInput> getInputMapping(
-        PathFragment baseDirectory, boolean willAccessRepeatedly);
+    SortedMap<PathFragment, ActionInput> getInputMapping(boolean willAccessRepeatedly);
 
     /** Reports a progress update to the Spawn strategy. */
     void report(ProgressStatus progress);
@@ -292,10 +289,25 @@ public interface SpawnRunner {
 
     /** Returns the environment of the Bazel client. */
     ImmutableMap<String, String> getClientEnv();
+
+    /** Returns whether caches for this spawn should be busted. */
+    default boolean bustCaches() {
+      return false;
+    }
   }
 
   /** Partial implementation of {@link SpawnExecutionContext}. */
   abstract class AbstractSpawnExecutionContext implements SpawnExecutionContext {
+    /**
+     * Last unique identifier assigned to a spawn across this server instance.
+     *
+     * <p>These identifiers must be unique within the context of a server instance to avoid
+     * cross-contamination across actions (such as sandbox directories and cgroups) even when
+     * multiple strategies share a {@link SpawnRunner} or perform asynchronous deletions.
+     */
+    private static final AtomicInteger execCount = new AtomicInteger();
+
+    private final int id = execCount.incrementAndGet();
     protected final Spawn spawn;
     protected final ActionExecutionContext actionExecutionContext;
 
@@ -306,6 +318,16 @@ public interface SpawnRunner {
     }
 
     @Override
+    public final int getId() {
+      return id;
+    }
+
+    @Override
+    public boolean bustCaches() {
+      return actionExecutionContext.bustCaches();
+    }
+
+    @Override
     public final ListenableFuture<Void> prefetchInputs() {
       if (Spawns.shouldPrefetchInputsForLocalExecution(spawn)) {
         return actionExecutionContext
@@ -313,9 +335,7 @@ public interface SpawnRunner {
             .prefetchFiles(
                 spawn.getResourceOwner(),
                 spawn,
-                () ->
-                    getInputMapping(PathFragment.EMPTY_FRAGMENT, /* willAccessRepeatedly= */ true)
-                        .values(),
+                () -> getInputMapping(/* willAccessRepeatedly= */ true).values(),
                 getInputMetadataProvider(),
                 Priority.MEDIUM,
                 Reason.INPUTS);
@@ -399,8 +419,10 @@ public interface SpawnRunner {
    *     entries
    * @param treeDeleter scheduler for tree deletions
    * @throws IOException if there are problems deleting the entries
+   * @throws InterruptedException if the cleanup is interrupted
    */
-  default void cleanupSandboxBase(Path sandboxBase, TreeDeleter treeDeleter) throws IOException {}
+  default void cleanupSandboxBase(Path sandboxBase, TreeDeleter treeDeleter)
+      throws IOException, InterruptedException {}
 
   /**
    * Returns a {@link SpawnResult.Builder} prepopulated with the runner name and the spawn digest.

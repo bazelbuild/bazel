@@ -16,8 +16,9 @@ package com.google.devtools.build.lib.remote;
 
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
-import static com.google.devtools.build.lib.remote.util.Utils.getFromFuture;
-import static com.google.devtools.build.lib.remote.util.Utils.waitForBulkTransfer;
+import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
+import static com.google.devtools.build.lib.remote.util.BulkTransfers.waitForBulkTransfer;
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static com.google.devtools.build.lib.util.StringUtilities.bytesCountToDisplayString;
 
@@ -35,7 +36,6 @@ import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.concurrent.TaskDeduplicator;
-import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.remote.common.BulkTransferException;
@@ -77,6 +77,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 /**
@@ -86,13 +87,12 @@ import javax.annotation.Nullable;
  * <p>Each external repository can either be materialized to the native file system or kept in
  * memory in the {@link RemoteExternalFileSystem}.
  */
-public final class RemoteExternalOverlayFileSystem extends FileSystem
-    implements SubtreeMaterializer {
+public final class RemoteExternalOverlayFileSystem extends FileSystem implements LazyMaterializer {
   private final PathFragment externalDirectory;
   private final int externalDirectorySegmentCount;
   private final FileSystem nativeFs;
   private final RemoteExternalFileSystem externalFs;
-  private final TaskDeduplicator<String, Void> materializations = new TaskDeduplicator<>();
+  private final TaskDeduplicator<String, Void, Void> materializations = new TaskDeduplicator<>();
   // The names of the repos whose contents have been fully materialized to nativeFs.
   private final Set<String> materializedRepos = ConcurrentHashMap.newKeySet();
   // As long as a repo name appears as a key in this map, the repo contents are available in
@@ -106,7 +106,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   @Nullable private Reporter reporter;
   @Nullable private String buildRequestId;
   @Nullable private String commandId;
-  @Nullable private MemoizingEvaluator evaluator;
+  @Nullable private Supplier<MemoizingEvaluator> evaluator;
   @Nullable private Duration remoteCacheTtl;
   @Nullable private ListeningExecutorService materializationExecutor;
 
@@ -124,7 +124,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
       Reporter reporter,
       String buildRequestId,
       String commandId,
-      MemoizingEvaluator evaluator,
+      Supplier<MemoizingEvaluator> evaluator,
       Duration remoteCacheTtl) {
     checkState(
         this.cache == null
@@ -154,25 +154,43 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
       // unconditionally.
       return;
     }
+
+    // Uninterruptibly await the termination of all ongoing materializations to prevent cleanup
+    // below from interfering with a user's interrupt of the build.
+    materializationExecutor.shutdownNow();
+    materializationExecutor.close();
+
     this.cache = null;
     this.inputPrefetcher = null;
     this.reporter = null;
     this.buildRequestId = null;
     this.commandId = null;
     this.remoteCacheTtl = null;
-    // Materializations happen synchronously and upon request by other repo rules, so there is no
-    // reason to await their orderly completion in afterCommand.
-    materializationExecutor.shutdownNow();
-    materializationExecutor = null;
+    this.materializationExecutor = null;
     // Clean up the in-memory contents of materialized repos to save memory, or those that need to
     // be refetched to recover files that the remote cache has lost. This wouldn't be safe to do
     // eagerly as ongoing repo rule evaluations may still refer to the in-memory content and
     // refetching is not atomic.
     materializedRepos.forEach(this::evictInMemoryRepo);
     reposWithLostFiles.forEach(this::evictInMemoryRepo);
-    invalidateRepoDirectories(evaluator, reposWithLostFiles);
+    // The evaluator may have been replaced during the command.
+    invalidateRepoDirectories(evaluator.get(), reposWithLostFiles);
     reposWithLostFiles.clear();
     this.evaluator = null;
+  }
+
+  /** Uses the uploaded digests while retaining the repository's files on disk. */
+  void injectUploadedRepo(RepositoryName repo, Tree contents, String markerFile)
+      throws IOException {
+    evictInMemoryRepo(repo.getName());
+    try {
+      // Match cache-hit metadata so unchanged files can prune invalidation after a fresh fetch.
+      injectRepoContents(repo, contents, unused -> {}, unused -> {});
+      markerFileContents.put(repo.getName(), markerFile);
+    } catch (IOException e) {
+      evictInMemoryRepo(repo.getName());
+      throw e;
+    }
   }
 
   /** Removes the contents of the given repo from the in-memory overlay file system. */
@@ -208,22 +226,9 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     deleteTree(repoDir);
     materializedRepos.remove(repo.getName());
     var unused = delete(externalDirectory.getChild(repo.getMarkerFileName()));
-    var childMap =
-        remoteContents.getChildrenList().stream()
-            .collect(
-                toImmutableMap(cache.digestUtil::compute, directory -> directory, (a, b) -> a));
     var filesToPrefetch = new LinkedHashSet<PathFragment>();
     var symlinksToPrefetch = new ArrayList<PathFragment>();
-    externalFs.createDirectoryAndParents(repoDir.getParentDirectory());
-    injectRecursively(
-        externalFs,
-        repoDir,
-        repoDir,
-        remoteContents.getRoot(),
-        childMap,
-        filesToPrefetch::add,
-        symlinksToPrefetch::add,
-        Instant.now().plus(remoteCacheTtl));
+    injectRepoContents(repo, remoteContents, filesToPrefetch::add, symlinksToPrefetch::add);
     addSymlinkTargetsToPrefetch(symlinksToPrefetch, filesToPrefetch);
     try {
       // TODO: This prefetches a large number of small files. Investigate whether BatchReadBlobs
@@ -246,6 +251,29 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     return true;
   }
 
+  private void injectRepoContents(
+      RepositoryName repo,
+      Tree remoteContents,
+      Consumer<PathFragment> filesToPrefetch,
+      Consumer<PathFragment> symlinksToPrefetch)
+      throws IOException {
+    var repoDir = externalDirectory.getChild(repo.getName());
+    var childMap =
+        remoteContents.getChildrenList().stream()
+            .collect(
+                toImmutableMap(cache.digestUtil()::compute, directory -> directory, (a, b) -> a));
+    externalFs.createDirectoryAndParents(repoDir.getParentDirectory());
+    injectRecursively(
+        externalFs,
+        repoDir,
+        repoDir,
+        remoteContents.getRoot(),
+        childMap,
+        filesToPrefetch,
+        symlinksToPrefetch,
+        Instant.now().plus(remoteCacheTtl));
+  }
+
   /**
    * Collects the targets of the given symlinks into {@code filesToPrefetch}.
    *
@@ -258,7 +286,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
    * this doesn't happen in {@link #injectRecursively}.
    */
   private void addSymlinkTargetsToPrefetch(
-      List<PathFragment> symlinks, Set<PathFragment> filesToPrefetch) {
+      List<PathFragment> symlinks, Set<PathFragment> filesToPrefetch) throws IOException {
     for (var symlink : symlinks) {
       Path target;
       try {
@@ -274,10 +302,12 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   }
 
   private static boolean isValidName(String name) {
-    return !name.isEmpty()
-        && !PathFragment.containsSeparator(name)
-        && !PathFragment.containsUplevelReferences(name)
-        && PathFragment.isNormalizedRelativePath(name);
+    try {
+      PathFragment.checkSeparators(name);
+    } catch (PathFragment.InvalidBaseNameException e) {
+      return false;
+    }
+    return !name.isEmpty() && PathFragment.isNormalized(name);
   }
 
   private static void injectRecursively(
@@ -290,8 +320,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
       Consumer<PathFragment> symlinksToPrefetch,
       Instant expirationTime)
       throws IOException {
-    // The parent directory always exists at this point: the repo's parent is created by
-    // injectRemoteRepo and subdirectories are only visited after their parent has been created.
+    // The repo's parent exists before recursion, and children are visited after their parent.
     var unused =
         fs.createDirectory(
             path, dir.getFilesCount() + dir.getSymlinksCount() + dir.getDirectoriesCount());
@@ -319,11 +348,10 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
               /* locationIndex= */ 1,
               expirationTime,
               /* inMemoryOutput= */ false));
-      fs.setExecutable(filePath, file.getIsExecutable());
       // The RE API does not track whether a file is readable or writable. We choose to make all
       // files readable and not writable to ensure that other repo rules can't accidentally modify
       // the cached repo.
-      fs.setWritable(filePath, false);
+      fs.chmod(filePath, file.getIsExecutable() ? 0555 : 0444);
     }
     for (var symlink : dir.getSymlinksList()) {
       String name = unicodeToInternal(symlink.getName());
@@ -387,28 +415,103 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
    * Bazel or local actions are handled automatically by the file system or {@link
    * AbstractActionInputPrefetcher}.
    */
-  public void ensureMaterialized(RepositoryName repo, ExtendedEventHandler reporter)
+  @Override
+  public void ensureMaterialized(RepositoryName repo, @Nullable String requester)
       throws IOException, InterruptedException {
     if (!markerFileContents.containsKey(repo.getName())) {
-      // The repo has not been injected into the in-memory file system.
+      // The repo has not been injected into the in-memory file system, or has already been
+      // materialized. If it is a native repo, it may still contain symlinks into repos that are
+      // served from memory, which must be materialized before the native repo is accessed
+      // non-hermetically.
+      String repoName = repo.getName();
+      if (!materializedRepos.contains(repoName)) {
+        materializeSymlinkTargetReposBelow(
+            nativeFs.getPath(externalDirectory.getChild(repoName)), requester);
+      }
       return;
     }
     var unused =
         getFromFuture(
-            materializations.executeIfNew(
+            materializations.execute(
                 repo.getName(),
-                () ->
-                    materializationExecutor.submit(
-                        () -> {
-                          doMaterialize(repo, reporter);
-                          return null;
-                        })));
+                /* attributes= */ null,
+                /* canJoin= */ unusedAttributes -> true,
+                () -> {
+                  // Another caller may have finished since the presence check above.
+                  if (!markerFileContents.containsKey(repo.getName())) {
+                    return immediateVoidFuture();
+                  }
+                  return materializationExecutor.submit(() -> {
+                    doMaterialize(repo, requester);
+                    return null;
+                  });
+                }));
   }
 
-  private void doMaterialize(RepositoryName repo, ExtendedEventHandler reporter)
+  /**
+   * Materializes the repos served from memory that symlinks below the given native directory point
+   * to, following chains of native symlinks on the way.
+   */
+  private void materializeSymlinkTargetReposBelow(Path nativeDir, @Nullable String requester)
       throws IOException, InterruptedException {
-    reporter.handle(Event.debug("Materializing remote repo %s".formatted(repo)));
-    materializeSubtree(externalDirectory.getChild(repo.getName()));
+    if (markerFileContents.isEmpty() || !nativeDir.isDirectory(Symlinks.NOFOLLOW)) {
+      return;
+    }
+    for (Dirent dirent : nativeDir.readdir(Symlinks.NOFOLLOW)) {
+      if (markerFileContents.isEmpty()) {
+        return;
+      }
+      Path child = nativeDir.getChild(dirent.getName());
+      switch (dirent.getType()) {
+        case DIRECTORY -> materializeSymlinkTargetReposBelow(child, requester);
+        case SYMLINK -> {
+          PathFragment target = resolveNativeSymlinkIntoMemory(child);
+          if (target != null) {
+            ensureMaterialized(
+                RepositoryName.createUnvalidated(target.getSegment(externalDirectorySegmentCount)),
+                requester);
+          }
+        }
+        default -> {}
+      }
+    }
+  }
+
+  /**
+   * Returns the path served from memory that the given native symlink points to, possibly through
+   * further native symlinks, or null if it doesn't point into memory.
+   */
+  @Nullable
+  private PathFragment resolveNativeSymlinkIntoMemory(Path nativeSymlink) throws IOException {
+    PathFragment current = nativeSymlink.asFragment();
+    Set<PathFragment> visited = new HashSet<>();
+    while (visited.add(current)) {
+      if (fsForPath(current) == externalFs) {
+        return current;
+      }
+      Path path = nativeFs.getPath(current);
+      FileStatus status = path.statIfFound(Symlinks.NOFOLLOW);
+      if (status == null || !status.isSymbolicLink()) {
+        return null;
+      }
+      PathFragment target = path.readSymbolicLink();
+      current = target.isAbsolute() ? target : current.getParentDirectory().getRelative(target);
+    }
+    return null;
+  }
+
+  private void doMaterialize(RepositoryName repo, @Nullable String requester)
+      throws IOException, InterruptedException {
+    // Show the materialization in the progress bar only while it is ongoing. This uses the reporter
+    // of the command rather than a Skyframe listener of the requester, as the requesting
+    // SkyFunction may no longer be running by the time the materialization finishes (e.g. after an
+    // interrupt).
+    reporter.post(new MaterializationProgress(repo, requester, /* finished= */ false));
+    try {
+      materializeSubtree(externalDirectory.getChild(repo.getName()));
+    } finally {
+      reporter.post(new MaterializationProgress(repo, requester, /* finished= */ true));
+    }
     materializedRepos.add(repo.getName());
 
     // After the repo has been copied, atomically materialize the marker file. This ensures that the
@@ -421,7 +524,32 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     markerFileSibling.renameTo(markerFile);
   }
 
+  /** Shows the ongoing materialization of a repo served from memory in the progress bar. */
+  private record MaterializationProgress(
+      RepositoryName repo, @Nullable String requester, boolean finished)
+      implements ExtendedEventHandler.FetchProgress {
+    @Override
+    public String getResourceIdentifier() {
+      return "remote repo " + repo;
+    }
+
+    @Override
+    public String getProgress() {
+      return requester == null ? "materializing" : "materializing for " + requester;
+    }
+
+    @Override
+    public boolean isFinished() {
+      return finished;
+    }
+  }
+
   private void prefetch(Iterable<PathFragment> paths) throws IOException, InterruptedException {
+    // These paths may have been prefetched and then deleted again earlier in this invocation, e.g.
+    // by an injection whose fetch was subsequently restarted due to memory pressure. The
+    // prefetcher's download cache would otherwise consider them downloaded already and not even
+    // verify they exist on the local file system.
+    inputPrefetcher.invalidateDownloads(paths);
     var unused =
         getFromFuture(
             inputPrefetcher.prefetchFilesInterruptibly(
@@ -444,6 +572,20 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     invalidateRepoDirectories(evaluator, reposToDiscard);
   }
 
+  @Override
+  public int getMaterializationPermissions(PathFragment path, int defaultPermissions)
+      throws IOException {
+    if (path.startsWith(externalDirectory)) {
+      // injectRemoteRepo prefetches before setting markerFileContents, so fsForPath would select
+      // nativeFs. Read externalFs directly so prefetched files preserve the cached executable bit.
+      var stat = externalFs.statIfFound(path, /* followSymlinks= */ true);
+      if (stat != null && stat.isFile()) {
+        return (stat.getPermissions() & 0100) != 0 ? 0555 : 0444;
+      }
+    }
+    return defaultPermissions;
+  }
+
   /**
    * Materializes the subtree rooted at the given path to the native file system if it lies in a
    * repo whose contents are currently only available in memory.
@@ -463,10 +605,16 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   private void materializeSubtree(PathFragment path) throws IOException, InterruptedException {
     var files = new LinkedHashSet<PathFragment>();
     var symlinks = new LinkedHashSet<PathFragment>();
-    var root = externalFs.getPath(path);
-    if (root.isSymbolicLink()) {
-      symlinks.add(path);
-      root = root.resolveSymbolicLinks();
+    // The path or any of the directories above it may be a symlink. Reproduce these symlinks on the
+    // native file system and materialize the subtree at the path they resolve to, as creating the
+    // directories along the given path instead would turn the symlinks into regular directories.
+    var root = externalFs.getPath(path.subFragment(0, externalDirectorySegmentCount + 1));
+    for (String segment : path.subFragment(externalDirectorySegmentCount + 1).segments()) {
+      root = root.getChild(segment);
+      if (root.isSymbolicLink()) {
+        symlinks.add(root.asFragment());
+        root = root.resolveSymbolicLinks();
+      }
     }
     collectAndCreateDirectories(root, files, symlinks, new HashSet<>());
     prefetch(files);
@@ -524,9 +672,12 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     // .bzl files are typically small and the loads between them can form complex DAGs that can only
     // be discovered layer by layer, so prefetching is worthwhile to reduce the number of sequential
     // cache requests.
-    // The REPO.bazel file, if present, is a dependency of any package and will thus have to be
-    // fetched anyway.
-    return path.getFileExtension().equals("bzl") || path.getBaseName().equals("REPO.bazel");
+    // The REPO.bazel and .bazelignore files, if present, are dependencies of any package and will
+    // thus have to be fetched anyway. Prefetching them also ensures that their loss from the remote
+    // cache results in a cache miss rather than a build failure.
+    return path.getFileExtension().equals("bzl")
+        || path.getBaseName().equals("REPO.bazel")
+        || path.getBaseName().equals(".bazelignore");
   }
 
   @Override
@@ -560,7 +711,14 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
       if (hasBeenInjected && !hasBeenMaterialized) {
         // The repo may have been deleted due to refetching. Clean up in-memory state if that is the
         // case.
-        if (externalFs.getPath(externalDirectory.getChild(repoName)).exists()) {
+        boolean exists;
+        try {
+          exists = externalFs.getPath(externalDirectory.getChild(repoName)).exists();
+        } catch (IOException e) {
+          // Ignore and treat as if the repo does not exist.
+          exists = false;
+        }
+        if (exists) {
           return externalFs;
         }
         materializedRepos.remove(repoName);
@@ -624,13 +782,14 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   }
 
   @Override
-  public long getLastModifiedTime(PathFragment path, boolean followSymlinks) throws IOException {
-    return fsForPath(path).getLastModifiedTime(path, followSymlinks);
+  public long getLastModifiedTimeNanos(PathFragment path, boolean followSymlinks)
+      throws IOException {
+    return fsForPath(path).getLastModifiedTimeNanos(path, followSymlinks);
   }
 
   @Override
-  public void setLastModifiedTime(PathFragment path, long newTime) throws IOException {
-    fsForPath(path).setLastModifiedTime(path, newTime);
+  public void setLastModifiedTimeNanos(PathFragment path, long newTime) throws IOException {
+    fsForPath(path).setLastModifiedTimeNanos(path, newTime);
   }
 
   @Override
@@ -651,12 +810,17 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   }
 
   @Override
-  public boolean exists(PathFragment path, boolean followSymlinks) {
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
+    return fsForPath(path).readSymbolicLinkRaw(path);
+  }
+
+  @Override
+  public boolean exists(PathFragment path, boolean followSymlinks) throws IOException {
     return fsForPath(path).exists(path, followSymlinks);
   }
 
   @Override
-  public boolean exists(PathFragment path) {
+  public boolean exists(PathFragment path) throws IOException {
     return fsForPath(path).exists(path);
   }
 
@@ -757,33 +921,27 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
 
   @Nullable
   @Override
-  public FileStatus statNullable(PathFragment path, boolean followSymlinks) {
-    return fsForPath(path).statNullable(path, followSymlinks);
-  }
-
-  @Nullable
-  @Override
   public FileStatus statIfFound(PathFragment path, boolean followSymlinks) throws IOException {
     return fsForPath(path).statIfFound(path, followSymlinks);
   }
 
   @Override
-  public boolean isFile(PathFragment path, boolean followSymlinks) {
+  public boolean isFile(PathFragment path, boolean followSymlinks) throws IOException {
     return fsForPath(path).isFile(path, followSymlinks);
   }
 
   @Override
-  public boolean isSpecialFile(PathFragment path, boolean followSymlinks) {
+  public boolean isSpecialFile(PathFragment path, boolean followSymlinks) throws IOException {
     return fsForPath(path).isSpecialFile(path, followSymlinks);
   }
 
   @Override
-  public boolean isSymbolicLink(PathFragment path) {
+  public boolean isSymbolicLink(PathFragment path) throws IOException {
     return fsForPath(path).isSymbolicLink(path);
   }
 
   @Override
-  public boolean isDirectory(PathFragment path, boolean followSymlinks) {
+  public boolean isDirectory(PathFragment path, boolean followSymlinks) throws IOException {
     return fsForPath(path).isDirectory(path, followSymlinks);
   }
 
@@ -843,7 +1001,8 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
     }
 
     @Override
-    public synchronized InputStream getInputStream(PathFragment path) throws IOException {
+    @SuppressWarnings("UnsynchronizedOverridesSynchronized")
+    public InputStream getInputStream(PathFragment path) throws IOException {
       // Symlinks are never prefetched to the native file system themselves, only the regular file
       // they resolve to, so follow them before reading a prefetched file. Either end of the chain
       // can be what makes the read eligible: a symlink named `helper.bzl` pointing at `helper.txt`
@@ -857,6 +1016,10 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
       if (!(stat(path, /* followSymlinks= */ true)
           instanceof RemoteActionFileSystem.RemoteInMemoryFileInfo info)) {
         throw Errno.EISDIR.exception(path);
+      }
+      if (inputPrefetcher.isAvailable(nativeFs.getPath(path), info.getMetadata())) {
+        // The file has been downloaded before, e.g. as an input of an action.
+        return nativeFs.getInputStream(path);
       }
       reporter.post(
           new ExtendedEventHandler.FetchProgress() {

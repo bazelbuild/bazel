@@ -585,8 +585,22 @@ bool MakeDirectoriesW(const wstring& path, unsigned int mode) {
         << "MakeDirectoriesW(" << blaze_util::WstringToCstring(abs_path)
         << ") could not find dirname: " << GetLastErrorString();
   }
-  return MakeDirectoriesW(parent, mode) &&
-         ::CreateDirectoryW(abs_path.c_str(), nullptr) == TRUE;
+  if (!MakeDirectoriesW(parent, mode)) {
+    return false;
+  }
+  if (::CreateDirectoryW(abs_path.c_str(), nullptr) == TRUE) {
+    return true;
+  }
+  // Another client may have created the directory since the check above, as
+  // the POSIX implementation also allows.
+  DWORD err = GetLastError();
+  if (err == ERROR_ALREADY_EXISTS && IsDirectoryW(abs_path)) {
+    return true;
+  }
+  // Keep the error of CreateDirectoryW for the caller, e.g. if a file is in
+  // the way.
+  SetLastError(err);
+  return false;
 }
 
 bool MakeDirectories(const string& path, unsigned int mode) {
@@ -613,9 +627,9 @@ bool MakeDirectories(const Path& path, unsigned int mode) {
 }
 
 Path CreateSiblingTempDir(const Path& other_path) {
-  Path path = other_path.GetParent().GetRelative(
-      other_path.GetBaseName() + ".tmp." +
-      blaze_util::ToString(GetCurrentProcessId()));
+  Path path =
+      other_path.GetParent().GetRelative(other_path.GetBaseName() + ".tmp." +
+                                         std::to_string(GetCurrentProcessId()));
   if (!blaze_util::MakeDirectories(path, 0777)) {
     BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
         << "couldn't create '" << path.AsPrintablePath()

@@ -65,27 +65,60 @@ public final class WindowsPathOperations {
   public static String getLongPath(String path) throws IOException {
     String[] result = new String[] {null};
     String[] error = new String[] {null};
-    if (nativeGetLongPath(asLongPath(path), result, error)) {
+    if (nativeGetLongPath(addUncPrefixAndUseBackslashes(path), result, error)) {
       return removeUncPrefixAndUseSlashes(result[0]);
     } else {
       throw new IOException(error[0]);
     }
   }
 
-  /** Returns a Windows-style path suitable to pass to unicode WinAPI functions. */
-  static String asLongPath(String path) {
+  /** Adds a UNC prefix (if not present) and converts slashes to backslashes. */
+  static String addUncPrefixAndUseBackslashes(String path) {
     return !path.startsWith("\\\\?\\")
         ? ("\\\\?\\" + path.replace('/', '\\'))
         : path.replace('/', '\\');
   }
 
-  static String removeUncPrefixAndUseSlashes(String p) {
-    if (p.length() >= 4
+  private static boolean hasUncPrefix(String p) {
+    return p.length() >= 4
         && p.charAt(0) == '\\'
         && (p.charAt(1) == '\\' || p.charAt(1) == '?')
         && p.charAt(2) == '?'
-        && p.charAt(3) == '\\') {
+        && p.charAt(3) == '\\';
+  }
+
+  private static boolean isDrivePrefix(String p, int offset) {
+    if (p.length() < offset + 3) {
+      return false;
+    }
+    char c = p.charAt(offset);
+    return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+        && p.charAt(offset + 1) == ':'
+        && (p.charAt(offset + 2) == '\\' || p.charAt(offset + 2) == '/');
+  }
+
+  /** Removes a UNC prefix (if present) and converts backslashes to slashes. */
+  static String removeUncPrefixAndUseSlashes(String p) {
+    if (hasUncPrefix(p)) {
       p = p.substring(4);
+    }
+    return p.replace('\\', '/');
+  }
+
+  /**
+   * Formats a raw Windows reparse target ({@code SubstituteName}) for symlink traversal: strips
+   * {@code \??\} / {@code \\?\} only before drive letters ({@code C:\...}), rewrites {@code
+   * \??\UNC\} / {@code \\?\UNC\} to {@code //}, preserves other rooted NT targets (such as {@code
+   * \??\Volume{...}\...}) with a leading slash, and converts backslashes to slashes.
+   */
+  public static String formatSymlinkTarget(String p) {
+    if (hasUncPrefix(p)) {
+      if (isDrivePrefix(p, 4)) {
+        p = p.substring(4);
+      } else if (p.regionMatches(true, 4, "UNC\\", 0, 4)
+          || p.regionMatches(true, 4, "UNC/", 0, 4)) {
+        p = "//" + p.substring(8);
+      }
     }
     return p.replace('\\', '/');
   }
