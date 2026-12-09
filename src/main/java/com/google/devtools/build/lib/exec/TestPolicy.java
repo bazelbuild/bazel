@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.exec;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.analysis.test.TestRunnerAction;
 import com.google.devtools.build.lib.util.UserUtils;
@@ -104,7 +105,8 @@ public class TestPolicy {
     testAction.getEnvironment().resolve(env, clientEnv);
 
     // Overwrite with the environment common to all tests, see --test_env.
-    testAction.getConfiguration().getTestActionEnvironment().resolve(env, clientEnv);
+    var testEnv = testAction.getConfiguration().getTestActionEnvironment();
+    testEnv.resolve(env, clientEnv);
 
     // Rule-specified test env.
     testAction.getExtraTestEnv().resolve(env, clientEnv);
@@ -112,6 +114,19 @@ public class TestPolicy {
     // Setup bazel test-specific env variables; note that this does not overwrite
     // some values if they're already set.
     testAction.setupEnvVariables(env, pathMapper);
+
+    // Local spawn runners can supply their own temp variables after this policy is applied.
+    // Tell the test wrapper which variables to leave alone, without sending any client paths.
+    ImmutableSet<String> unsetTestEnv = testEnv.getUnsetEnv();
+    StringBuilder excludedTempVars = new StringBuilder(":");
+    for (String var : ImmutableSet.of("TMPDIR", "TEMP", "TMP")) {
+      if (unsetTestEnv.contains(var)) {
+        excludedTempVars.append(var).append(':');
+      }
+    }
+    if (excludedTempVars.length() > 1) {
+      env.put("BAZEL_TEST_TMPDIR_EXCLUDED_VARS", excludedTempVars.toString());
+    }
 
     return env;
   }

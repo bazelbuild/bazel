@@ -561,17 +561,18 @@ bool ExportTmpPath(const Path& cwd, Path* result) {
     LogError(__LINE__, "Failed to export TEST_TMPDIR");
     return false;
   }
-  if (!SetPathEnv(L"TMPDIR", *result)) {
-    LogError(__LINE__, "Failed to set TMPDIR");
+  std::wstring excluded_vars;
+  if (!GetEnv(L"BAZEL_TEST_TMPDIR_EXCLUDED_VARS", &excluded_vars) ||
+      (!excluded_vars.empty() &&
+       !UnsetEnv(L"BAZEL_TEST_TMPDIR_EXCLUDED_VARS"))) {
     return false;
   }
-  if (!SetPathEnv(L"TEMP", *result)) {
-    LogError(__LINE__, "Failed to set TEMP");
-    return false;
-  }
-  if (!SetPathEnv(L"TMP", *result)) {
-    LogError(__LINE__, "Failed to set TMP");
-    return false;
+  for (const wchar_t* name : {L"TMPDIR", L"TEMP", L"TMP"}) {
+    if (excluded_vars.find(std::wstring(L":") + name + L":") ==
+            std::wstring::npos &&
+        !SetPathEnv(name, *result)) {
+      return false;
+    }
   }
   // Create the test temp directory, which may not exist on the remote host when
   // doing a remote build.
