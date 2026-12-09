@@ -377,10 +377,17 @@ TEST(WindowsUtilTest, TestAsExecutablePathForCreateProcessConversions) {
   // batch files still succeed via the fallback (native path, no "\\?\" prefix).
   ASSERT_BATCH_FALLBACK_SUCCEEDS(wshortenable);
 
-  // Create the file so shortening will succeed.
+  // Create the file so shortening will succeed on volumes with 8.3 short names
+  // enabled, or take the batch fallback on volumes without 8.3 short names
+  // (such as ReFS Dev Drives and Windows containers).
   CREATE_FILE(wshortenable);
-  ASSERT_SHORTENING_SUCCEEDS(
-      wshortenable, wstring(L"\"") + wshortenable_root + L"\\AAAAAA~1.BAT\"");
+  wstring wshort_probe;
+  if (AsShortPath(wshortenable, &wshort_probe).empty()) {
+    ASSERT_SHORTENING_SUCCEEDS(
+        wshortenable, wstring(L"\"") + wshortenable_root + L"\\AAAAAA~1.BAT\"");
+  } else {
+    ASSERT_BATCH_FALLBACK_SUCCEEDS(wshortenable);
+  }
   DELETE_FILE(wshortenable);
 
   DeleteDirsUnder(tmpdir, short_root);

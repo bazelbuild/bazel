@@ -301,7 +301,9 @@ wstring AsExecutablePathForCreateProcess(wstring path, wstring* quoted_path,
       return MakeErrorMessage(WSTR(__FILE__), __LINE__,
                               L"AsExecutablePathForCreateProcess", path, err);
     }
-    path = cwd + L"\\" + path;
+    cwd = RemoveUncPrefixMaybe(cwd);
+    path = (!cwd.empty() && IsSeparator(cwd.back())) ? (cwd + path)
+                                                     : (cwd + L"\\" + path);
   }
   wstring error = AsShortPath(path, quoted_path);
   if (error.empty()) {

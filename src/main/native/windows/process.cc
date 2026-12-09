@@ -26,6 +26,8 @@
 #include <sstream>
 #include <string>
 
+#include "src/main/native/windows/file.h"
+
 namespace bazel {
 namespace windows {
 
@@ -78,16 +80,34 @@ bool WaitableProcess::Create(const std::wstring& argv0,
     return false;
   }
   std::wstring cwd;
-  std::wstring error_msg(AsShortPath(wcwd, &cwd));
-  if (!error_msg.empty()) {
-    *error = MakeErrorMessage(WSTR(__FILE__), __LINE__,
-                              L"WaitableProcess::Create", argv0, error_msg);
-    return false;
+  if (wcwd.empty() || wcwd == L".") {
+    cwd = wcwd;
+    // CreateProcessW's implicit cwd inheritance (lpCurrentDirectory = nullptr
+    // or ".") fails when the parent process's working directory exceeds
+    // MAX_PATH - 2, even in a longPathAware process. Shorten via 8.3 when
+    // available.
+    std::wstring inherited_cwd;
+    DWORD cwd_err = 0;
+    if (GetCwd(&inherited_cwd, &cwd_err)) {
+      inherited_cwd = RemoveUncPrefixMaybe(inherited_cwd);
+      std::wstring short_cwd;
+      if (inherited_cwd.size() >= MAX_PATH - 4 &&
+          AsShortPath(inherited_cwd, &short_cwd).empty()) {
+        cwd = std::move(short_cwd);
+      }
+    }
+  } else {
+    std::wstring error_msg(AsShortPath(wcwd, &cwd));
+    if (!error_msg.empty()) {
+      *error = MakeErrorMessage(WSTR(__FILE__), __LINE__,
+                                L"WaitableProcess::Create", argv0, error_msg);
+      return false;
+    }
   }
 
   std::wstring argv0short;
   std::wstring extended_path;
-  error_msg =
+  std::wstring error_msg =
       AsExecutablePathForCreateProcess(argv0, &argv0short, &extended_path);
   if (!error_msg.empty()) {
     *error = MakeErrorMessage(WSTR(__FILE__), __LINE__,

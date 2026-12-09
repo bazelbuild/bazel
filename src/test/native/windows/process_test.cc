@@ -405,4 +405,45 @@ TEST(ProcessTest, BatchFileRejectsDangerousArgs) {
   }
 }
 
+TEST(ProcessTest, InheritedLongCwdShortenedVia8dot3WhenAvailable) {
+  std::string tmpdir_str;
+  std::string short_error;
+  ASSERT_TRUE(blaze_util::AsShortWindowsPath(blaze::GetPathEnv("TEST_TMPDIR"),
+                                             &tmpdir_str, &short_error))
+      << short_error;
+  const std::wstring test_root =
+      blaze_util::CstringToWstring(tmpdir_str) + L"\\icwd";
+  std::wstring long_cwd = test_root;
+  while (long_cwd.size() < MAX_PATH + 20) {
+    long_cwd += L"\\longdirectorysegment";
+  }
+  ASSERT_TRUE(blaze_util::MakeDirectoriesW(L"\\\\?\\" + long_cwd, 0755));
+
+  DWORD orig_len = ::GetCurrentDirectoryW(0, nullptr);
+  ASSERT_GT(orig_len, 0u);
+  std::vector<wchar_t> orig_buf(orig_len);
+  ASSERT_GT(::GetCurrentDirectoryW(orig_len, orig_buf.data()), 0u);
+  const std::wstring orig_cwd = orig_buf.data();
+
+  // Only exercise SetCurrentDirectoryW + 8.3 fallback when both long process
+  // cwds and 8.3 short names are enabled on this host/volume.
+  std::wstring short_probe;
+  if (bazel::windows::AsShortPath(long_cwd, &short_probe).empty() &&
+      ::SetCurrentDirectoryW(long_cwd.c_str())) {
+    bazel::windows::WaitableProcess proc;
+    std::wstring proc_error;
+    EXPECT_TRUE(proc.Create(L"cmd.exe", L"/c exit /b 0", nullptr, L"",
+                            &proc_error))
+        << blaze_util::WstringToCstring(proc_error);
+    EXPECT_EQ(proc.WaitFor(5000, nullptr, &proc_error),
+              bazel::windows::WaitableProcess::kWaitSuccess)
+        << blaze_util::WstringToCstring(proc_error);
+    EXPECT_EQ(proc.GetExitCode(&proc_error), 0);
+    (void)::SetCurrentDirectoryW(orig_cwd.c_str());
+  }
+
+  EXPECT_TRUE(
+      blaze_util::RemoveRecursively(blaze_util::WstringToCstring(test_root)));
+}
+
 }  // namespace
