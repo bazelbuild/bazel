@@ -153,6 +153,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:location_printer",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure_listener",
+        "//src/main/java/com/google/devtools/build/lib/runtime:named_artifact_group",
         "//src/main/java/com/google/devtools/build/lib/runtime:original_unstructured_command_line_event",
         "//src/main/java/com/google/devtools/build/lib/runtime:process_wrapper",
         "//src/main/java/com/google/devtools/build/lib/runtime:project_file",
