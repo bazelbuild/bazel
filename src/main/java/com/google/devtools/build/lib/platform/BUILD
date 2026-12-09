@@ -116,6 +116,15 @@ java_library(
 )
 
 java_library(
+    name = "system_memory_usage",
+    srcs = ["SystemMemoryUsage.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/jni",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+    ],
+)
+
+java_library(
     name = "system_cpu_speed_module",
     srcs = [
         "SystemCPUSpeedEvent.java",

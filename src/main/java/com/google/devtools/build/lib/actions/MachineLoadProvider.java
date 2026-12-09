@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.actions;
 
+import com.google.devtools.build.lib.platform.SystemMemoryUsage;
 import com.google.devtools.build.lib.unix.ProcMeminfoParser;
 import com.google.devtools.build.lib.util.OS;
 import com.sun.management.OperatingSystemMXBean;
@@ -57,10 +58,16 @@ public class MachineLoadProvider {
       } catch (IOException e) {
         // Silently ignore and fallback.
       }
+    } else if (OS.getCurrent() == OS.DARWIN) {
+      // macOS keeps cached files and purgeable memory in inactive and speculative pages, so its
+      // free page count, which the OS bean reports, stays near zero on a busy machine.
+      long usedBytes = SystemMemoryUsage.usedMemoryBytes();
+      if (usedBytes >= 0) {
+        systemMemoryUsageMb = usedBytes / (1024 * 1024);
+      }
     }
     if (systemMemoryUsageMb < 0) {
-      // In case we aren't running on Linux or reading /proc/meminfo failed, fall back to
-      // the OS bean.
+      // In case there is no OS-specific estimate or it failed, fall back to the OS bean.
       systemMemoryUsageMb =
           (osBean.getTotalMemorySize() - osBean.getFreeMemorySize()) / (1024 * 1024);
     }

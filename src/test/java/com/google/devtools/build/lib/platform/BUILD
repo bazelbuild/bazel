@@ -85,6 +85,18 @@ java_test(
 )
 
 java_test(
+    name = "SystemMemoryUsageTest",
+    timeout = "short",
+    srcs = ["SystemMemoryUsageTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/platform:system_memory_usage",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "SystemThermalEventTest",
     timeout = "short",
     srcs = ["SystemThermalEventTest.java"],
