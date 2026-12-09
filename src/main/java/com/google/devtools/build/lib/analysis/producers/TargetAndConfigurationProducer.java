@@ -299,6 +299,8 @@ public final class TargetAndConfigurationProducer
   public void acceptValueOrException(
       @Nullable SkyValue value, @Nullable InvalidConfigurationException error) {
     if (value != null) {
+      transitiveState.recordRequestedConfiguration(
+          preRuleTransitionKey.getConfigurationKey(), (BuildConfigurationValue) value);
       sink.acceptTargetAndConfiguration(
           new TargetAndConfiguration(target, (BuildConfigurationValue) value),
           preRuleTransitionKey);

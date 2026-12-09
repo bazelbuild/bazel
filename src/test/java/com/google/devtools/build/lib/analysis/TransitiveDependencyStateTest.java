@@ -112,6 +112,34 @@ public final class TransitiveDependencyStateTest {
   }
 
   @Test
+  public void sourcePackages_keepEarliestKeyAcrossRestarts() {
+    var id = PackageIdentifier.createInMainRepo("files");
+    var local = createFakePackageMetadata(id);
+    var other = createFakePackageMetadata(PackageIdentifier.createInMainRepo("other"));
+    var source = NestedSetBuilder.<Package.Metadata>stableOrder().add(local).build();
+    var dep = NestedSetBuilder.<Package.Metadata>stableOrder().add(other).build();
+    var state = newTransitiveState();
+    var reference = newTransitiveState();
+    for (String name : ImmutableList.of("r", "z", "m", "x", "a", "k", "a")) {
+      var key =
+          ConfiguredTargetKey.builder()
+              .setLabel(Label.parseCanonicalUnchecked("//files:" + name))
+              .build();
+      if (name.equals("m")) {
+        state.updateTransitivePackages(key, dep);
+        reference.updateTransitivePackages(key, dep);
+      } else {
+        state.recordSourcePackages(key, source);
+        reference.updateTransitivePackages(key, source);
+      }
+      assertThat(state.transitivePackages().shallowEquals(reference.transitivePackages())).isTrue();
+      assertThat(state.transitivePackages().toList())
+          .containsExactlyElementsIn(reference.transitivePackages().toList())
+          .inOrder();
+    }
+  }
+
+  @Test
   public void aspectPackages_areSorted() {
     ImmutableList<AspectKey> orderedKeys = getOrderedAspectKeys();
 
