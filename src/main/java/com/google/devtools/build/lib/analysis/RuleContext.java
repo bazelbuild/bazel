@@ -205,12 +205,14 @@ public class RuleContext extends TargetContext
   /* lazily computed cache for Make variables, computed from the above. See get... method */
   private transient ConfigurationMakeVariableContext configurationMakeVariableContext = null;
 
+  private final Mutability analysisMutability;
+
   /**
    * Thread used for any Starlark evaluation during analysis, e.g. rule implementation function for
    * a Starlark-defined rule, or Starlarkified helper logic for native rules that have been
    * partially migrated to {@code @_builtins}.
    */
-  private final StarlarkThread starlarkThread;
+  @Nullable private volatile StarlarkThread starlarkThread;
 
   /**
    * The {@code ctx} object passed to a Starlark-defined rule's or aspect's implementation function.
@@ -252,7 +254,12 @@ public class RuleContext extends TargetContext
     this.exemptFromTrimming = builder.exemptFromTrimming;
     this.transitivePackagesForRunfileRepoMappingManifest =
         builder.transitivePackagesForRunfileRepoMappingManifest;
-    this.starlarkThread = createStarlarkThread(builder.mutability); // uses above state
+    this.analysisMutability = builder.mutability;
+    // Native rules often have no Starlark at all. Keep the eager path for rules and
+    // aspects which are about to evaluate Starlark anyway.
+    if (rule.getRuleClassObject().isStarlark() || !builder.aspects.isEmpty()) {
+      this.starlarkThread = createStarlarkThread(analysisMutability);
+    }
     this.prerequisitesCollection = prerequisitesCollection;
     this.conflictFinder = builder.conflictFinder;
   }
@@ -962,6 +969,14 @@ public class RuleContext extends TargetContext
   }
 
   public StarlarkThread getStarlarkThread() {
+    StarlarkThread thread = starlarkThread;
+    return thread != null ? thread : initializeStarlarkThread();
+  }
+
+  private synchronized StarlarkThread initializeStarlarkThread() {
+    if (starlarkThread == null) {
+      starlarkThread = createStarlarkThread(analysisMutability);
+    }
     return starlarkThread;
   }
 
@@ -1014,7 +1029,7 @@ public class RuleContext extends TargetContext
       Object func, List<Object> args, Map<String, Object> kwargs)
       throws RuleErrorException, InterruptedException {
     try {
-      return Starlark.call(starlarkThread, func, args, kwargs);
+      return Starlark.call(getStarlarkThread(), func, args, kwargs);
     } catch (EvalException e) {
       throw throwWithRuleError(e.getMessageWithStack());
     }
@@ -1036,7 +1051,7 @@ public class RuleContext extends TargetContext
    */
   @Override
   public void close() {
-    starlarkThread.mutability().freeze();
+    analysisMutability.freeze();
     if (starlarkRuleContext != null) {
       starlarkRuleContext.close();
       starlarkRuleContext = null;
