@@ -19,6 +19,7 @@ import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ActionConflictException;
@@ -527,6 +528,136 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
   }
 
   @Test
+  public void starlarkAttrTransitionOnlyRequiredIfAttributeHasDeps() throws Exception {
+    writeStarlarkTransitionsAndAllowList();
+    scratch.file(
+        "a/defs.bzl",
+        """
+        string_flag = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = True),
+        )
+
+        def _noop_transition_impl(settings, attr):
+            return {}
+
+        read_label_dep_flag = transition(
+            implementation = _noop_transition_impl,
+            inputs = ["//a:label_dep_flag"],
+            outputs = [],
+        )
+
+        read_list_deps_flag = transition(
+            implementation = _noop_transition_impl,
+            inputs = ["//a:list_deps_flag"],
+            outputs = [],
+        )
+
+        read_dict_deps_flag = transition(
+            implementation = _noop_transition_impl,
+            inputs = ["//a:dict_deps_flag"],
+            outputs = [],
+        )
+
+        simple_rule = rule(implementation = lambda ctx: [])
+
+        attr_transitions_rule = rule(
+            implementation = lambda ctx: [],
+            attrs = {
+                "label_dep": attr.label(cfg = read_label_dep_flag),
+                "list_deps": attr.label_list(cfg = read_list_deps_flag),
+                "dict_deps": attr.label_keyed_string_dict(cfg = read_dict_deps_flag),
+            },
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(":defs.bzl", "attr_transitions_rule", "simple_rule", "string_flag")
+
+        string_flag(
+            name = "label_dep_flag",
+            build_setting_default = "",
+        )
+
+        string_flag(
+            name = "list_deps_flag",
+            build_setting_default = "",
+        )
+
+        string_flag(
+            name = "dict_deps_flag",
+            build_setting_default = "",
+        )
+
+        string_flag(
+            name = "select_flag",
+            build_setting_default = "off",
+        )
+
+        config_setting(
+            name = "select_flag_on",
+            flag_values = {":select_flag": "on"},
+        )
+
+        simple_rule(name = "dep")
+
+        attr_transitions_rule(name = "unset")
+
+        attr_transitions_rule(
+            name = "explicitly_empty",
+            dict_deps = {},
+            label_dep = None,
+            list_deps = [],
+        )
+
+        attr_transitions_rule(
+            name = "all_set",
+            dict_deps = {":dep": "value"},
+            label_dep = ":dep",
+            list_deps = [":dep"],
+        )
+
+        attr_transitions_rule(
+            name = "list_set",
+            list_deps = [":dep"],
+        )
+
+        attr_transitions_rule(
+            name = "list_select",
+            list_deps = select({
+                ":select_flag_on": [":dep"],
+                "//conditions:default": [],
+            }),
+        )
+        """);
+    Label labelDepFlag = Label.parseCanonicalUnchecked("//a:label_dep_flag");
+    Label listDepsFlag = Label.parseCanonicalUnchecked("//a:list_deps_flag");
+    Label dictDepsFlag = Label.parseCanonicalUnchecked("//a:dict_deps_flag");
+    Label selectFlag = Label.parseCanonicalUnchecked("//a:select_flag");
+
+    useConfiguration("--include_config_fragments_provider=transitive_starlark_only");
+    assertThat(getRequiredStarlarkOptions("//a:unset")).isEmpty();
+    assertThat(getRequiredStarlarkOptions("//a:explicitly_empty")).isEmpty();
+    assertThat(getRequiredStarlarkOptions("//a:all_set"))
+        .containsExactly(labelDepFlag, listDepsFlag, dictDepsFlag);
+    assertThat(getRequiredStarlarkOptions("//a:list_set")).containsExactly(listDepsFlag);
+    // The select() resolves to an empty list, so only the flag read by the select() is required.
+    assertThat(getRequiredStarlarkOptions("//a:list_select")).containsExactly(selectFlag);
+
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only", "--//a:select_flag=on");
+    assertThat(getRequiredStarlarkOptions("//a:list_select"))
+        .containsExactly(selectFlag, listDepsFlag);
+  }
+
+  private ImmutableSet<Label> getRequiredStarlarkOptions(String label) throws Exception {
+    return getConfiguredTarget(label)
+        .getProvider(RequiredConfigFragmentsProvider.class)
+        .starlarkOptions();
+  }
+
+  @Test
   public void aspectInheritsTransitiveFragmentsFromBaseCT(
       @TestParameter({"DIRECT", "TRANSITIVE"}) IncludeConfigFragmentsEnum setting)
       throws Exception {
@@ -996,6 +1127,74 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
         .isSameInstanceAs(getDirectPrerequisite(cfgTwo, "//a:unrequired"));
     assertThat(getDirectPrerequisite(cfgOne, "//a:required"))
         .isNotSameInstanceAs(getDirectPrerequisite(cfgTwo, "//a:required"));
+  }
+
+  @Test
+  public void trimConfiguredTargets_attrTransitionOnEmptyAttribute() throws Exception {
+    writeTrimmingRules();
+    scratch.file(
+        "a/attr_transition_defs.bzl",
+        """
+        read_flag = transition(
+            implementation = lambda settings, attr: {},
+            inputs = ["//a:flag"],
+            outputs = [],
+        )
+
+        reads_flag_on_attr = rule(
+            implementation = lambda ctx: [],
+            attrs = {"deps": attr.label_list(cfg = read_flag)},
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(":attr_transition_defs.bzl", "reads_flag_on_attr")
+        load(":defs.bzl", "simple_rule", "string_flag", "with_flag")
+
+        string_flag(
+            name = "flag",
+            build_setting_default = "default",
+        )
+
+        simple_rule(name = "leaf")
+
+        reads_flag_on_attr(name = "empty_attr")
+
+        reads_flag_on_attr(
+            name = "nonempty_attr",
+            deps = [":leaf"],
+        )
+
+        with_flag(
+            name = "cfg_one",
+            deps = [":empty_attr", ":nonempty_attr"],
+            flag_val = "one",
+        )
+
+        with_flag(
+            name = "cfg_two",
+            deps = [":empty_attr", ":nonempty_attr"],
+            flag_val = "two",
+        )
+
+        simple_rule(
+            name = "top",
+            deps = [":cfg_one", ":cfg_two"],
+        )
+        """);
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets");
+
+    ConfiguredTarget top = getConfiguredTarget("//a:top");
+    ConfiguredTarget cfgOne = getDirectPrerequisite(top, "//a:cfg_one");
+    ConfiguredTarget cfgTwo = getDirectPrerequisite(top, "//a:cfg_two");
+
+    assertThat(getDirectPrerequisite(cfgOne, "//a:empty_attr"))
+        .isSameInstanceAs(getDirectPrerequisite(cfgTwo, "//a:empty_attr"));
+    assertThat(getDirectPrerequisite(cfgOne, "//a:nonempty_attr"))
+        .isNotSameInstanceAs(getDirectPrerequisite(cfgTwo, "//a:nonempty_attr"));
   }
 
   @Test

@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions.IncludeConfigFr
 import com.google.devtools.build.lib.analysis.config.Fragment;
 import com.google.devtools.build.lib.analysis.config.FragmentClassSet;
 import com.google.devtools.build.lib.analysis.config.Scope;
+import com.google.devtools.build.lib.analysis.config.transitions.NoTransition;
 import com.google.devtools.build.lib.analysis.config.transitions.TransitionFactory;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -328,6 +329,8 @@ public final class RequiredFragmentsUtil {
    * transitions attached to the target are evaluated during its parent's analysis, which is where
    * the configuration for the child is determined. We still consider these the child's requirements
    * because the child's properties determine that dependency.
+   *
+   * <p>Transitions on attributes without dependencies are skipped since they are never applied.
    */
   private static void addRequiredFragmentsFromRuleTransitions(
       ConfigConditions configConditions,
@@ -351,13 +354,33 @@ public final class RequiredFragmentsUtil {
             .analysisData(starlarkExecTransition)
             .build();
     for (Attribute attribute : target.getRuleClassObject().getAttributeProvider().getAttributes()) {
-      if (attribute.getTransitionFactory() != null) {
-        attribute
-            .getTransitionFactory()
-            .create(attributeTransitionData)
-            .addRequiredFragments(requiredFragments, optionDetails);
+      TransitionFactory<AttributeTransitionData> transitionFactory =
+          attribute.getTransitionFactory();
+      if (NoTransition.isInstance(transitionFactory)
+          || !mayHaveDependencies(attributeMap, attribute)) {
+        continue;
       }
+      transitionFactory
+          .create(attributeTransitionData)
+          .addRequiredFragments(requiredFragments, optionDetails);
     }
+  }
+
+  /**
+   * Returns whether {@code attribute} may give rise to dependencies of the target described by
+   * {@code attributeMap}.
+   *
+   * <p>The values of late-bound and materializing attributes are only known during dependency
+   * resolution, so these attributes are conservatively assumed to have dependencies.
+   */
+  private static boolean mayHaveDependencies(
+      ConfiguredAttributeMapper attributeMap, Attribute attribute) {
+    if (attribute.isLateBound() || attribute.isMaterializing()) {
+      return true;
+    }
+    boolean[] hasLabels = {false};
+    attributeMap.visitLabels(attribute.getName(), label -> hasLabels[0] = true);
+    return hasLabels[0];
   }
 
   /**
