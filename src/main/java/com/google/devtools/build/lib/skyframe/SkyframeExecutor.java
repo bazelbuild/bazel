@@ -3418,10 +3418,15 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // Following SkyframeTargetPatternEvaluator, we create with a new TargetParsingException either
     // with an existing DetailedExitCode, or with a FailureDetail Code.
     Throwable cause = e instanceof TargetParsingException ? e.getCause() : e;
-    return detailedExitCode != null
-        ? new TargetParsingException(e.getMessage(), cause, detailedExitCode)
-        : new TargetParsingException(
-            e.getMessage(), cause, TargetPatterns.Code.TARGET_PATTERN_PARSE_FAILURE);
+    TargetParsingException result =
+        detailedExitCode != null
+            ? new TargetParsingException(e.getMessage(), cause, detailedExitCode)
+            : new TargetParsingException(
+                e.getMessage(), cause, TargetPatterns.Code.TARGET_PATTERN_PARSE_FAILURE);
+    if (e instanceof TargetParsingException tpe && tpe.getTargetPattern() != null) {
+      result = result.withTargetPattern(tpe.getTargetPattern());
+    }
+    return result;
   }
 
   @Nullable

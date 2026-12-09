@@ -141,6 +141,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
@@ -269,6 +270,7 @@ public class BuildTool {
         targetPatternPhaseValue =
             evaluateTargetPatterns(
                 env.getReporter(),
+                env.getParsingFailedListener(),
                 env.getSkyframeExecutor(),
                 env.getRelativeWorkingDirectory(),
                 request.getKeepGoing(),
@@ -288,6 +290,7 @@ public class BuildTool {
                   ExtendedEventHandler
                       .NOOP, // Don't report this because it'll throw off our tracking of the
                   // complete target set.
+                  (unusedPattern, unusedMessage) -> {},
                   env.getSkyframeExecutor(),
                   env.getRelativeWorkingDirectory(),
                   request.getKeepGoing(),
@@ -534,6 +537,7 @@ public class BuildTool {
 
   private static TargetPatternPhaseValue evaluateTargetPatterns(
       ExtendedEventHandler reporter,
+      BiConsumer<String, String> parsingFailedListener,
       SkyframeExecutor skyframeExecutor,
       PathFragment relativeWorkingDirectory,
       boolean keepGoing,
@@ -543,15 +547,26 @@ public class BuildTool {
       boolean shouldRunTests,
       final TargetValidator validator)
       throws LoadingFailedException, TargetParsingException, InterruptedException {
-    TargetPatternPhaseValue result =
-        skyframeExecutor.loadTargetPatternsWithFilters(
-            reporter,
-            targets,
-            relativeWorkingDirectory,
-            loadingOptions,
-            loadingPhaseThreadCount,
-            keepGoing,
-            shouldRunTests);
+    TargetPatternPhaseValue result;
+    try {
+      result =
+          skyframeExecutor.loadTargetPatternsWithFilters(
+              reporter,
+              targets,
+              relativeWorkingDirectory,
+              loadingOptions,
+              loadingPhaseThreadCount,
+              keepGoing,
+              shouldRunTests);
+    } catch (TargetParsingException e) {
+      if (e.getTargetPattern() != null) {
+        parsingFailedListener.accept(e.getTargetPattern(), Strings.nullToEmpty(e.getMessage()));
+      }
+      throw e;
+    }
+    for (TargetPatternPhaseValue.ParsingFailure failure : result.getParsingFailures()) {
+      parsingFailedListener.accept(failure.targetPattern(), failure.message());
+    }
     if (validator != null) {
       ImmutableSet<Target> targetLabels =
           result.getTargets(reporter, skyframeExecutor.getPackageManager());

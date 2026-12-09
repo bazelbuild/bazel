@@ -684,6 +684,16 @@ public class BlazeRuntimeTest {
     assertThrows(IllegalStateException.class, () -> env.setMakeEnvironmentListener(unused -> {}));
   }
 
+  @Test
+  public void setParsingFailedListener_throwsIfAlreadySet() throws Exception {
+    BlazeRuntime runtime = createRuntime();
+    CommandEnvironment env = createCommandEnvironment(runtime);
+    env.setParsingFailedListener((unusedPattern, unusedMessage) -> {});
+    assertThrows(
+        IllegalStateException.class,
+        () -> env.setParsingFailedListener((unusedPattern, unusedMessage) -> {}));
+  }
+
   private BlazeRuntime createRuntime() throws Exception {
     return createRuntime(ImmutableList.of(), ImmutableList.of());
   }

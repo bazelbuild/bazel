@@ -258,8 +258,7 @@ public final class LoadingPhaseRunnerTest {
         .hasMessageThat()
         .contains(
             "invalid package name 'foo//bar': package names may not contain '//' path separators");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("foo//bar:missing");
+    assertThat(e.getTargetPattern()).isEqualTo("foo//bar:missing");
   }
 
   @Test
@@ -282,8 +281,7 @@ public final class LoadingPhaseRunnerTest {
     assertThat(result.hasError()).isTrue();
     tester.assertContainsError(
         "invalid package name 'foo//bar': package names may not contain '//' path separators");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("foo//bar:missing");
+    assertParsingFailure(result, "foo//bar:missing", "invalid package name 'foo//bar'");
   }
 
   @Test
@@ -411,8 +409,7 @@ public final class LoadingPhaseRunnerTest {
     assertThat(result.hasError()).isTrue();
     tester.assertContainsError(
         "no such package 'base': Package is considered deleted due to --deleted_packages");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("//base");
+    assertParsingFailure(result, "//base", "no such package 'base'");
   }
 
   private void writeBuildFilesForTestFiltering() throws Exception {
@@ -1155,9 +1152,31 @@ public final class LoadingPhaseRunnerTest {
   public void testParsingFailureReported() throws Exception {
     TargetPatternPhaseValue loadingResult = tester.loadKeepGoing("//does_not_exist");
     assertThat(loadingResult.hasError()).isTrue();
-    ParsingFailedEvent event = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(event.getPattern()).isEqualTo("//does_not_exist");
-    assertThat(event.getMessage()).contains("BUILD file not found");
+    assertParsingFailure(loadingResult, "//does_not_exist", "BUILD file not found");
+  }
+
+  @Test
+  public void testParsingFailureReportedOnCacheHit() throws Exception {
+    for (int i = 0; i < 2; i++) {
+      TargetPatternPhaseValue result = tester.loadKeepGoing("//does_not_exist");
+      assertThat(result.hasError()).isTrue();
+      assertParsingFailure(result, "//does_not_exist", "BUILD file not found");
+    }
+
+    // Same for --nokeep_going cold and cached ErrorInfo.
+    for (int i = 0; i < 2; i++) {
+      TargetParsingException e =
+          assertThrows(TargetParsingException.class, () -> tester.load("//does_not_exist"));
+      assertThat(e.getTargetPattern()).isEqualTo("//does_not_exist");
+    }
+  }
+
+  private static void assertParsingFailure(
+      TargetPatternPhaseValue result, String expectedPattern, String expectedMessageSubstring) {
+    assertThat(result.getParsingFailures()).hasSize(1);
+    TargetPatternPhaseValue.ParsingFailure failure = result.getParsingFailures().get(0);
+    assertThat(failure.targetPattern()).isEqualTo(expectedPattern);
+    assertThat(failure.message()).contains(expectedMessageSubstring);
   }
 
   @Test

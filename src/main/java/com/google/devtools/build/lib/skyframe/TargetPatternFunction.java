@@ -27,7 +27,6 @@ import com.google.devtools.build.lib.io.ProcessPackageDirectoryException;
 import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.AbstractRecursivePackageProvider.MissingDepException;
-import com.google.devtools.build.lib.pkgcache.ParsingFailedEvent;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction;
@@ -96,8 +95,7 @@ public class TargetPatternFunction implements SkyFunction {
       }
       resolvedTargets = resolvedTargetsBuilder.build();
     } catch (TargetParsingException e) {
-      env.getListener().post(new ParsingFailedEvent(patternKey.getPattern(), e.getMessage()));
-      throw new TargetPatternFunctionException(e);
+      throw new TargetPatternFunctionException(e.withTargetPattern(patternKey.getPattern()));
     } catch (MissingDepException e) {
       // If there is at least one missing dependency, we should eagerly throw any exception we might
       // have encountered: if we are in error bubbling, this could be our last chance.

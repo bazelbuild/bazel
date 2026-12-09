@@ -38,7 +38,6 @@ import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicies;
-import com.google.devtools.build.lib.pkgcache.ParsingFailedEvent;
 import com.google.devtools.build.lib.pkgcache.RecursivePackageProvider.PackageBackedRecursivePackageProvider;
 import com.google.devtools.build.lib.pkgcache.TargetPatternPreloader;
 import com.google.devtools.build.lib.server.FailureDetails.TargetPatterns;
@@ -202,10 +201,6 @@ public final class SkyframeTargetPatternEvaluator implements TargetPatternPreloa
           ? new SimpleLookup(targetPattern, key)
           : new NormalLookup(targetPattern, key);
     } catch (TargetParsingException e) {
-      // We report a parsing failed exception to the event bus here in case the pattern did not
-      // successfully parse (which happens before the SkyKey is created). Otherwise the
-      // TargetPatternFunction posts the event.
-      eventHandler.post(new ParsingFailedEvent(targetPattern, e.getMessage()));
       if (!keepGoing) {
         throw e;
       }

@@ -91,6 +91,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
@@ -144,6 +145,7 @@ public class CommandEnvironment {
   private final HttpDownloader httpDownloader;
   private final DelegatingDownloader delegatingDownloader;
   private RemoteAnalysisCachingEventListener remoteAnalysisCachingEventListener;
+  @Nullable private volatile BiConsumer<String, String> parsingFailedListener;
   @Nullable private final ImmutableList<IdleTask.Result> idleTaskResultsFromPreviousIdlePeriod;
   private final ImmutableList.Builder<IdleTask> idleTasks = ImmutableList.builder();
   private final ResourceManager resourceManager;
@@ -1072,6 +1074,22 @@ public class CommandEnvironment {
 
   public BuildResultListener getBuildResultListener() {
     return buildResultListener;
+  }
+
+  /**
+   * Sets the listener to be notified when target pattern parsing fails.
+   *
+   * <p>Only a single listener may be registered per command invocation; calling this method when a
+   * listener has already been set throws {@link IllegalStateException}.
+   */
+  public void setParsingFailedListener(BiConsumer<String, String> listener) {
+    checkState(this.parsingFailedListener == null, "ParsingFailedListener already set");
+    this.parsingFailedListener = checkNotNull(listener);
+  }
+
+  public BiConsumer<String, String> getParsingFailedListener() {
+    BiConsumer<String, String> listener = this.parsingFailedListener;
+    return listener != null ? listener : (unusedPattern, unusedMessage) -> {};
   }
 
   public CommandLinePathFactory getCommandLinePathFactory() {
