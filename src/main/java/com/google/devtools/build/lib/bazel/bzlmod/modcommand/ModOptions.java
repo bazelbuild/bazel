@@ -27,6 +27,7 @@ import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
 import com.google.devtools.common.options.OptionsBase;
+import java.util.List;
 
 /** Options for ModCommand */
 public class ModOptions extends OptionsBase {
@@ -197,6 +198,19 @@ public class ModOptions extends OptionsBase {
           """)
   public boolean allVisibleRepos;
 
+  @Option(
+      name = "toolchain_type",
+      allowMultiple = true,
+      defaultValue = "null",
+      documentationCategory = OptionDocumentationCategory.MOD_COMMAND,
+      effectTags = {OptionEffectTag.TERMINAL_OUTPUT},
+      help =
+          """
+          For `mod show_toolchains`: only display the toolchains of this toolchain type, which is
+          interpreted relative to the chosen base module. Can be specified multiple times.
+          """)
+  public List<String> toolchainTypes;
+
   /** Possible subcommands that can be specified for the `mod` command. */
   public enum ModSubcommand {
     DEPS(true),
@@ -206,6 +220,8 @@ public class ModOptions extends OptionsBase {
     EXPLAIN(true),
     SHOW_REPO(false),
     SHOW_EXTENSION(false),
+    SHOW_TOOLCHAINS(false),
+    SHOW_EXECUTION_PLATFORMS(false),
     DUMP_REPO_MAPPING(false),
     TIDY(false);
 
@@ -269,7 +285,7 @@ public class ModOptions extends OptionsBase {
     // Default
     TEXT,
 
-    // For graph commands:
+    // For graph commands, show_toolchains and show_execution_platforms:
     JSON,
     GRAPH,
 
