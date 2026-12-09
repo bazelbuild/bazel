@@ -210,6 +210,7 @@ def _core_options(settings: _Setting) -> _Setting:
         "//command_line_option:is exec configuration": True,
         "//command_line_option:cpu": settings["//command_line_option:host_cpu"],
         "//command_line_option:stamp": False,
+        "//command_line_option:allow_analysis_failures": False,
         "//command_line_option:action_env": settings["//command_line_option:host_action_env"],
         "//command_line_option:features": settings["//command_line_option:host_features"],
     }
@@ -247,7 +248,6 @@ bazel_fragments["CoreOptions"] = fragment(
         "//command_line_option:incompatible_exclude_starlark_flags_from_exec_config",
         "//command_line_option:incompatible_read_aliased_transition_inputs",
         "//command_line_option:experimental_propagate_custom_flag",
-        "//command_line_option:allow_analysis_failures",
         "//command_line_option:experimental_collect_code_coverage_for_generated_files",
         "//command_line_option:experimental_extended_sanity_checks",
         "//command_line_option:experimental_throttle_action_cache_check",
@@ -264,6 +264,7 @@ bazel_fragments["CoreOptions"] = fragment(
         "//command_line_option:is exec configuration",
         "//command_line_option:cpu",
         "//command_line_option:stamp",
+        "//command_line_option:allow_analysis_failures",
         "//command_line_option:features",
         "//command_line_option:action_env",
     ],
