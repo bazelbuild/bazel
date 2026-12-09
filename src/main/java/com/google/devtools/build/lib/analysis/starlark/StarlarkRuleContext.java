@@ -84,7 +84,6 @@ import com.google.devtools.build.lib.packages.RuleClass.ConfiguredTargetFactory.
 import com.google.devtools.build.lib.packages.StructImpl;
 import com.google.devtools.build.lib.packages.StructProvider;
 import com.google.devtools.build.lib.packages.Type;
-import com.google.devtools.build.lib.packages.Type.LabelClass;
 import com.google.devtools.build.lib.packages.Types;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.rules.config.FeatureFlagValue;
@@ -104,7 +103,6 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.Dict.ImmutableKeyTrackingDict;
@@ -208,10 +206,7 @@ public final class StarlarkRuleContext
     Rule rule = ruleContext.getRule();
 
     if (aspectDescriptor == null) {
-      Collection<Attribute> attributes =
-          rule.getAttributes().stream()
-              .filter(attribute -> !attribute.getName().equals(RuleClass.ASPECT_HINTS_ATTR))
-              .collect(Collectors.toList());
+      var layout = rule.getAttributeProvider().getRuleContextAttributes();
 
       // Populate ctx.outputs.
       Outputs outputs = new Outputs(this);
@@ -222,13 +217,9 @@ public final class StarlarkRuleContext
       // We must iterate over the attribute definitions, and not just the entries in the
       // explicitOutMap, because the latter omits empty output attributes, which must still
       // generate None or [] fields in the struct.
-      for (Attribute a : attributes) {
-        // Skip non-output attrs.
+      for (Attribute a : layout.outputs()) {
         String attrName = a.getName();
         Type<?> type = a.getType();
-        if (type.getLabelClass() != LabelClass.OUTPUT) {
-          continue;
-        }
 
         // Grab all associated outputs.
         ImmutableList.Builder<Artifact> artifactsBuilder = ImmutableList.builder();
@@ -266,15 +257,15 @@ public final class StarlarkRuleContext
 
       // Populate ctx.attr.
       StarlarkAttributesCollection.Builder builder =
-          StarlarkAttributesCollection.builder(
-              this, ruleContext.getRulePrerequisitesCollection(), attributes.size());
-      for (Attribute attribute : attributes) {
+          StarlarkAttributesCollection.forRule(
+              this, ruleContext.getRulePrerequisitesCollection(), layout);
+      for (Attribute attribute : layout.attributes()) {
         Object value = ruleContext.attributes().get(attribute.getName(), attribute.getType());
         builder.addAttribute(attribute, value);
       }
 
       this.attributesCollection = builder.build();
-      this.splitAttributes = buildSplitAttributeInfo(attributes, ruleContext);
+      this.splitAttributes = buildSplitAttributeInfo(layout.splitAttributes(), ruleContext);
       this.ruleAttributesCollection = null;
     } else { // ASPECT
       this.outputsObject = null;
@@ -530,9 +521,6 @@ public final class StarlarkRuleContext
 
     ImmutableMap.Builder<String, Object> splitAttrInfos = ImmutableMap.builder();
     for (Attribute attr : attributes) {
-      if (!attr.getTransitionFactory().isSplit()) {
-        continue;
-      }
       Map<Optional<String>, List<ConfiguredTargetAndData>> splitPrereqs =
           ruleContext.getRulePrerequisitesCollection().getSplitPrerequisites(attr.getName());
 

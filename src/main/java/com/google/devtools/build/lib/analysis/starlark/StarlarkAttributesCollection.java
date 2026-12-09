@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.analysis.starlark;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
@@ -29,10 +30,12 @@ import com.google.devtools.build.lib.analysis.TransitiveInfoCollection;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.packages.Attribute;
+import com.google.devtools.build.lib.packages.AttributeProvider;
+import com.google.devtools.build.lib.packages.AttributeProvider.RuleContextAttributes;
 import com.google.devtools.build.lib.packages.BuildType;
-import com.google.devtools.build.lib.packages.RuleClass;
 import com.google.devtools.build.lib.packages.StructImpl;
 import com.google.devtools.build.lib.packages.StructProvider;
+import com.google.devtools.build.lib.packages.StructProvider.Fields;
 import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.build.lib.packages.Type.LabelClass;
 import com.google.devtools.build.lib.starlarkbuildapi.StarlarkAttributesCollectionApi;
@@ -40,7 +43,6 @@ import com.google.devtools.build.lib.starlarkbuildapi.platform.ExecGroupCollecti
 import com.google.devtools.build.lib.starlarkbuildapi.platform.ToolchainContextApi;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +54,6 @@ import net.starlark.java.eval.Printer;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkList;
 import net.starlark.java.eval.StarlarkSemantics;
-import net.starlark.java.syntax.Identifier;
 
 /** Information about attributes of a rule an aspect is applied to. */
 public class StarlarkAttributesCollection implements StarlarkAttributesCollectionApi {
@@ -60,7 +61,9 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
   private final StructImpl attrObject;
   private final StructImpl executableObject;
   private final StructImpl fileObject;
-  private final StructImpl filesObject;
+  private final ImmutableList<Attribute> fileAttributes;
+  private final boolean mainAspect;
+  @Nullable private StructImpl filesObject;
   private final ImmutableMap<Artifact, FilesToRunProvider> executableRunfilesMap;
   private final String ruleClassName;
   private final Dict<String, String> ruleVariables;
@@ -68,32 +71,27 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
   private StarlarkAttributesCollection(
       StarlarkRuleContext starlarkRuleContext,
       String ruleClassName,
-      Map<String, Object> attrs,
-      Map<String, Object> executables,
-      Map<String, Object> singleFiles,
-      Map<String, Object> files,
+      Fields attrs,
+      Fields executables,
+      Fields singleFiles,
+      ImmutableList<Attribute> fileAttributes,
+      boolean mainAspect,
       ImmutableMap<Artifact, FilesToRunProvider> executableRunfilesMap,
       Dict<String, String> ruleVariables) {
     this.starlarkRuleContext = starlarkRuleContext;
     this.ruleClassName = ruleClassName;
     attrObject =
-        StructProvider.STRUCT.create(
-            attrs, StarlarkAttributeTransitionProvider.ERROR_MESSAGE_FOR_NO_ATTR);
+        attrs.build( StarlarkAttributeTransitionProvider.ERROR_MESSAGE_FOR_NO_ATTR);
     executableObject =
-        StructProvider.STRUCT.create(
-            executables,
+        executables.build(
             "No attribute '%s' in executable. Make sure there is a label type attribute marked "
                 + "as 'executable' with this name");
     fileObject =
-        StructProvider.STRUCT.create(
-            singleFiles,
+        singleFiles.build(
             "No attribute '%s' in file. Make sure there is a label type attribute marked "
                 + "as 'allow_single_file' with this name");
-    filesObject =
-        StructProvider.STRUCT.create(
-            files,
-            "No attribute '%s' in files. Make sure there is a label or label_list type attribute "
-                + "with this name");
+    this.fileAttributes = fileAttributes;
+    this.mainAspect = mainAspect;
     this.executableRunfilesMap = executableRunfilesMap;
     this.ruleVariables = ruleVariables;
   }
@@ -123,6 +121,31 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
   @Override
   public StructImpl getFiles() throws EvalException {
     checkMutable("files");
+    if (filesObject == null) {
+      // Only the live rule context owns the prerequisites. In an aspect, ctx.files and
+      // ctx.rule.files can have identical field names but different dependencies.
+      var context = starlarkRuleContext.getRuleContext();
+      var prerequisites =
+          mainAspect
+              ? ((AspectContext) context).getMainAspectPrerequisitesCollection()
+              : context.getRulePrerequisitesCollection();
+      Map<String, Object> fields = Maps.newHashMapWithExpectedSize(fileAttributes.size());
+      for (Attribute attribute : fileAttributes) {
+        NestedSet<Artifact> files =
+            PrerequisiteArtifacts.nestedSet(prerequisites.getPrerequisites(attribute.getName()));
+        fields.put(
+            attribute.getPublicName(),
+            files.isEmpty()
+                ? StarlarkList.empty()
+                : StarlarkList.lazyImmutable(
+                    (StarlarkList.SerializableListSupplier<Artifact>) files::toList));
+      }
+      filesObject =
+          StructProvider.STRUCT.create(
+              fields,
+              "No attribute '%s' in files. Make sure there is a label or label_list type attribute "
+                  + "with this name");
+    }
     return filesObject;
   }
 
@@ -180,7 +203,14 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
       StarlarkRuleContext ruleContext,
       PrerequisitesCollection prerequisitesCollection,
       int expectedAttributeCount) {
-    return new Builder(ruleContext, prerequisitesCollection, expectedAttributeCount);
+    return new Builder(ruleContext, prerequisitesCollection, expectedAttributeCount, null);
+  }
+
+  static Builder forRule(
+      StarlarkRuleContext ruleContext,
+      PrerequisitesCollection prerequisitesCollection,
+      RuleContextAttributes layout) {
+    return new Builder(ruleContext, prerequisitesCollection, layout.attributes().size(), layout);
   }
 
   /** A builder for {@link StarlarkAttributesCollection}. */
@@ -188,24 +218,28 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
     private final StarlarkRuleContext context;
     private final PrerequisitesCollection prerequisites;
 
-    // The field maps are only used to create structs, which store their fields sorted by name, so
-    // insertion order doesn't matter.
-    private final HashMap<String, Object> attrBuilder;
-    private final HashMap<String, Object> executableBuilder = new HashMap<>();
+    @Nullable private final RuleContextAttributes layout;
+    private int nextAttribute;
+    private final Fields attrBuilder;
+    private final Fields executableBuilder;
     private final ImmutableMap.Builder<Artifact, FilesToRunProvider> executableRunfilesbuilder =
         ImmutableMap.builder();
-    private final HashMap<String, Object> fileBuilder = new HashMap<>();
-    private final HashMap<String, Object> filesBuilder = new HashMap<>();
+    private final Fields fileBuilder;
+    private final ImmutableList.Builder<Attribute> fileAttributes = ImmutableList.builder();
     private final HashSet<Artifact> seenExecutables = new HashSet<>();
     private final Dict.Builder<String, String> ruleVariablesBuilder = new Dict.Builder<>();
 
     private Builder(
         StarlarkRuleContext ruleContext,
         PrerequisitesCollection prerequisitesCollection,
-        int expectedAttributeCount) {
+        int expectedAttributeCount,
+        @Nullable RuleContextAttributes layout) {
       this.context = ruleContext;
       this.prerequisites = prerequisitesCollection;
-      this.attrBuilder = Maps.newHashMapWithExpectedSize(expectedAttributeCount);
+      this.layout = layout;
+      this.attrBuilder = layout == null ? new Fields(expectedAttributeCount) : layout.attr().newFields();
+      this.fileBuilder = layout == null ? new Fields(0) : layout.file().newFields();
+      this.executableBuilder = layout == null ? new Fields(0) : layout.executable().newFields();
     }
 
     private static Map<Label, TransitiveInfoCollection> buildPrequisiteMap(
@@ -242,33 +276,6 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
       return Dict.immutableCopyOf(builder.buildOrThrow());
     }
 
-    private static boolean shouldIgnore(Attribute a) {
-      Type<?> type = a.getType();
-      String skyname = a.getPublicName();
-
-      // Some legacy native attribute types do not have a valid Starlark type. Avoid exposing
-      // these to Starlark.
-      if (type == BuildType.TRISTATE) {
-        return true;
-      }
-
-      // Don't expose invalid attributes via the rule ctx.attr. Ordinarily, this case cannot happen,
-      // and currently only applies to subrule attributes
-      // TODO: b/293304174 - let subrules explicitly mark attributes as not-visible-to-starlark
-      if (!Identifier.isValid(skyname)) {
-        return true;
-      }
-
-      // Don't expose exec_group_compatible_with to Starlark. There is no reason for it to be used
-      // by the rule implementation function and its type (LABEL_LIST_DICT) is not available to
-      // Starlark.
-      if (a.getName().equals(RuleClass.EXEC_GROUP_COMPATIBLE_WITH_ATTR)) {
-        return true;
-      }
-
-      return false;
-    }
-
     @Nullable
     private static Object maybeDirectVal(Attribute a, Object val) {
       Type<?> type = a.getType();
@@ -300,7 +307,7 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
     public static Object convertAttributeValueForAspectPropagationFunc(
         Supplier<Collection<Label>> depLabelsSupplier, Attribute a, Object val) {
 
-      if (shouldIgnore(a)) {
+      if (AttributeProvider.ignoreForStarlark(a)) {
         return null;
       }
 
@@ -344,7 +351,7 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
         Supplier<List<? extends TransitiveInfoCollection>> prerequisiteSupplier,
         Attribute a,
         Object val) {
-      if (shouldIgnore(a)) {
+      if (AttributeProvider.ignoreForStarlark(a)) {
         return null;
       }
 
@@ -391,21 +398,18 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
       Type<?> type = a.getType();
       String skyname = a.getPublicName();
 
-      // The first attribute with the same name wins.
-      if (attrBuilder.containsKey(skyname)) {
+      if (layout != null) {
+        if (!layout.exposed().get(nextAttribute++)) {
+          return;
+        }
+      } else if (attrBuilder.hasDynamicField(skyname) || AttributeProvider.ignoreForStarlark(a)) {
         return;
       }
 
-      if (shouldIgnore(a)) {
-        return;
-      }
-
-      // Look up the prerequisites at most once and share them between ctx.attr and ctx.files.
-      List<? extends TransitiveInfoCollection> attrPrerequisites = null;
       Object starlarkVal = maybeDirectVal(a, val);
       if (starlarkVal == null) {
-        attrPrerequisites = prerequisites.getPrerequisites(a.getName());
-        starlarkVal = convertDependencyAttributeValue(attrPrerequisites, a, val);
+        starlarkVal =
+            convertDependencyAttributeValue(prerequisites.getPrerequisites(a.getName()), a, val);
       }
 
       attrBuilder.put(skyname, starlarkVal);
@@ -413,16 +417,9 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
         return;
       }
 
-      if (attrPrerequisites == null) {
-        attrPrerequisites = prerequisites.getPrerequisites(a.getName());
+      if (layout == null) {
+        fileAttributes.add(a);
       }
-      NestedSet<Artifact> files = PrerequisiteArtifacts.nestedSet(attrPrerequisites);
-      filesBuilder.put(
-          skyname,
-          files.isEmpty()
-              ? StarlarkList.empty()
-              : StarlarkList.lazyImmutable(
-                  (StarlarkList.SerializableListSupplier<Artifact>) files::toList));
 
       if (a.isExecutable()) {
         // In a Starlark-defined rule, only LABEL type attributes (not LABEL_LIST) can have the
@@ -473,7 +470,9 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
           attrBuilder,
           executableBuilder,
           fileBuilder,
-          filesBuilder,
+          layout == null ? fileAttributes.build() : layout.files(),
+          context.getRuleContext() instanceof AspectContext aspect
+              && prerequisites == aspect.getMainAspectPrerequisitesCollection(),
           executableRunfilesbuilder.buildOrThrow(),
           ruleVariablesBuilder.buildImmutable());
     }
