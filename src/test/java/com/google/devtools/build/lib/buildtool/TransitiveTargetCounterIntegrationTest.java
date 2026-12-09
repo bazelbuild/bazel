@@ -626,6 +626,77 @@ public final class TransitiveTargetCounterIntegrationTest extends BuildIntegrati
   }
 
   @Test
+  public void reportsUnionOfTopTargetsByNodesAndByActionsWithoutDuplicates() throws Exception {
+    write(
+        "foo/BUILD",
+        """
+        load(":defs.bzl", "count_rule")
+
+        count_rule(name = "empty1")
+
+        count_rule(
+            name = "empty2",
+            deps = [":empty1"],
+        )
+
+        count_rule(
+            name = "empty3",
+            deps = [":empty2"],
+        )
+
+        # 4 nodes, 1 action (top 2 by nodes only).
+        count_rule(
+            name = "high_nodes",
+            outs = ["hn.out"],
+            deps = [":empty3"],
+        )
+
+        # 3 nodes, 4 actions (top 2 by both nodes and actions; must appear once).
+        count_rule(
+            name = "both_high",
+            outs = ["bh1.out", "bh2.out", "bh3.out", "bh4.out"],
+            deps = [":empty2"],
+        )
+
+        # 1 node, 5 actions (top 2 by actions only).
+        count_rule(
+            name = "high_actions",
+            outs = ["ha1.out", "ha2.out", "ha3.out", "ha4.out", "ha5.out"],
+        )
+
+        # 2 nodes, 3 actions (excluded from top 2 of both).
+        count_rule(
+            name = "mid",
+            outs = ["m1.out", "m2.out", "m3.out"],
+            deps = [":empty1"],
+        )
+
+        # 1 node, 1 action (excluded from top 2 of both).
+        count_rule(
+            name = "small",
+            outs = ["s.out"],
+        )
+        """);
+
+    addOptions("--experimental_max_transitive_target_counts_to_log=2");
+    buildTarget(
+        "//foo:small", "//foo:mid", "//foo:high_actions", "//foo:both_high", "//foo:high_nodes");
+
+    assertThat(capturedEvents).hasSize(1);
+    String configHash = getConfiguredTarget("//foo:high_nodes").getConfigurationChecksum();
+    assertThat(configHash).isNotEmpty();
+    assertThat(capturedEvents.get(0).targets())
+        .containsExactly(
+            new AnalysisNodeMetrics(
+                Label.parseCanonicalUnchecked("//foo:high_nodes"), configHash, 4, 1),
+            new AnalysisNodeMetrics(
+                Label.parseCanonicalUnchecked("//foo:both_high"), configHash, 3, 4),
+            new AnalysisNodeMetrics(
+                Label.parseCanonicalUnchecked("//foo:high_actions"), configHash, 1, 5))
+        .inOrder();
+  }
+
+  @Test
   public void countsMatchActionLookupValuesTraversalWithTransitionsAspectsAndAliases()
       throws Exception {
     addOptions("--experimental_max_transitive_target_counts_to_log=100");

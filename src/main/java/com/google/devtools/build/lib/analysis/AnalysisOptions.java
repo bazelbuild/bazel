@@ -169,8 +169,9 @@ public abstract class AnalysisOptions extends OptionsBase {
       effectTags = {OptionEffectTag.BAZEL_MONITORING},
       metadataTags = OptionMetadataTag.EXPERIMENTAL,
       help =
-          "Maximum number of top-level targets whose transitive analysis node and action counts"
-              + " are reported in telemetry.")
+          "Maximum number of top-level targets per metric (transitive analysis nodes and"
+              + " transitive actions) whose counts are reported in telemetry; the deduplicated"
+              + " union of both top-N sets is reported.")
   public abstract int getMaxTransitiveTargetCountsToLog();
 
   @Option(

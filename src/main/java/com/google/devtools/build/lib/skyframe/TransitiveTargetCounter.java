@@ -18,6 +18,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
@@ -61,6 +62,20 @@ import javax.annotation.Nullable;
  * otherwise.
  */
 public final class TransitiveTargetCounter {
+
+  private static final Comparator<AnalysisNodeMetrics> BY_ANALYSIS_NODES =
+      Comparator.comparingLong(AnalysisNodeMetrics::transitiveAnalysisNodeCount)
+          .thenComparingLong(AnalysisNodeMetrics::transitiveActionCount)
+          .reversed()
+          .thenComparing(AnalysisNodeMetrics::label)
+          .thenComparing(AnalysisNodeMetrics::configurationChecksum);
+
+  private static final Comparator<AnalysisNodeMetrics> BY_ACTIONS =
+      Comparator.comparingLong(AnalysisNodeMetrics::transitiveActionCount)
+          .thenComparingLong(AnalysisNodeMetrics::transitiveAnalysisNodeCount)
+          .reversed()
+          .thenComparing(AnalysisNodeMetrics::label)
+          .thenComparing(AnalysisNodeMetrics::configurationChecksum);
 
   /**
    * Limits on the transitive analysis nodes of a top-level target, with {@link Long#MAX_VALUE} for
@@ -128,7 +143,10 @@ public final class TransitiveTargetCounter {
    */
   @Nullable private Limits limits = null;
 
-  /** The maximum number of top-level targets whose counts {@link #analysisEnded} posts. */
+  /**
+   * The maximum number of top-level targets to report per metric (analysis nodes and actions) in
+   * {@link #analysisEnded}.
+   */
   private int maxTargetsToLog = 0;
 
   /** The first limit violation found by {@link #analysisEnded}; see {@link #getLimitViolation}. */
@@ -143,13 +161,13 @@ public final class TransitiveTargetCounter {
    * Called at the start of the analysis phase, before configurations are created, which already
    * analyzes platforms and their constraints. If {@code maxTargetsToLog} or {@code
    * maxAnalysisNodes} is positive, the top-level targets of this build are counted, checked against
-   * {@code maxAnalysisNodes} (if positive) and the counts of the {@code maxTargetsToLog} largest
-   * ones posted when {@link #analysisEnded} is called. Without incremental state, the analysis
-   * graph is recorded for that, because Skyframe does not keep the edges of the graph then. With
-   * incremental state, the Skyframe graph is counted, also with {@code --discard_analysis_cache}:
-   * the top-level targets are counted before the analysis cache is discarded, and the build after
-   * one with {@code --discard_analysis_cache} re-analyzes the nodes whose configured targets were
-   * cleared.
+   * {@code maxAnalysisNodes} (if positive) and the counts of the union of the top {@code
+   * maxTargetsToLog} targets by analysis nodes and by actions posted when {@link #analysisEnded} is
+   * called. Without incremental state, the analysis graph is recorded for that, because Skyframe
+   * does not keep the edges of the graph then. With incremental state, the Skyframe graph is
+   * counted, also with {@code --discard_analysis_cache}: the top-level targets are counted before
+   * the analysis cache is discarded, and the build after one with {@code --discard_analysis_cache}
+   * re-analyzes the nodes whose configured targets were cleared.
    *
    * <p>Must be followed by {@link #analysisEnded} in a {@code finally} block.
    */
@@ -241,21 +259,26 @@ public final class TransitiveTargetCounter {
           }
         }
         if (metrics != null) {
-          metrics.sort(
-              Comparator.comparingLong(AnalysisNodeMetrics::transitiveAnalysisNodeCount)
-                  .thenComparingLong(AnalysisNodeMetrics::transitiveActionCount)
-                  .reversed()
-                  .thenComparing(AnalysisNodeMetrics::label)
-                  .thenComparing(AnalysisNodeMetrics::configurationChecksum));
-          if (metrics.size() > maxTargetsToLog) {
-            metrics = metrics.subList(0, maxTargetsToLog);
-          }
-          eventBus.post(new AnalysisNodeMetricsEvent(ImmutableList.copyOf(metrics)));
+          eventBus.post(new AnalysisNodeMetricsEvent(selectMetricsToLog(metrics, maxTargetsToLog)));
         }
       }
     } finally {
       releaseRecording();
     }
+  }
+
+  private static ImmutableList<AnalysisNodeMetrics> selectMetricsToLog(
+      List<AnalysisNodeMetrics> metrics, int maxTargetsToLog) {
+    metrics.sort(BY_ANALYSIS_NODES);
+    if (metrics.size() <= maxTargetsToLog) {
+      return ImmutableList.copyOf(metrics);
+    }
+    ImmutableSet.Builder<AnalysisNodeMetrics> selected =
+        ImmutableSet.builderWithExpectedSize((int) Math.min(metrics.size(), 2L * maxTargetsToLog));
+    selected.addAll(metrics.subList(0, maxTargetsToLog));
+    metrics.sort(BY_ACTIONS);
+    selected.addAll(metrics.subList(0, maxTargetsToLog));
+    return selected.build().asList();
   }
 
   /**

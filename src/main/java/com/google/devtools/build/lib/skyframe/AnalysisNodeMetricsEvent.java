@@ -18,8 +18,8 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.events.ExtendedEventHandler.Postable;
 
 /**
- * Event reporting the top-level targets with the most transitive analysis nodes, sorted in
- * descending order of analysis nodes.
+ * Event reporting the largest top-level targets: the union of the top targets by transitive
+ * analysis nodes and the top targets by transitive actions.
  */
 public record AnalysisNodeMetricsEvent(ImmutableList<AnalysisNodeMetrics> targets)
     implements Postable {
