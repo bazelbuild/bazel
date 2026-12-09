@@ -10,7 +10,7 @@ bazel_dep(name = "platforms", version = "1.0.0")
 
 # Minimum versions required for compatibility.
 bazel_dep(name = "rules_apple", version = "4.5.3", repo_name = None)  # version bump, older versions contribute lockfile entries
-bazel_dep(name = "rules_swift", version = "3.6.1", repo_name = None)  # version bump, older versions don't load CcInfo
+bazel_dep(name = "rules_swift", version = "4.4.0", repo_name = None)  # version bump, older versions don't load CcInfo
 bazel_dep(name = "abseil-cpp", version = "20250814.1", repo_name = None)  # version bump, fixes errors with older compilers
 bazel_dep(name = "rules_android", version = "0.8.2", repo_name = None)  # version bump, bazel 10+ Android builds need flag_alias()es
 
@@ -53,7 +53,7 @@ bazel_dep(name = "rules_python", version = "1.9.3")
 bazel_dep(name = "rules_shell", version = "0.6.1")
 
 # //tools/objc, //tools/osx
-bazel_dep(name = "apple_support", version = "2.9.1")
+bazel_dep(name = "apple_support", version = "2.13.0")
 
 # //third_party/ijar (zipper built from source when the execution platform differs
 # from the host).
