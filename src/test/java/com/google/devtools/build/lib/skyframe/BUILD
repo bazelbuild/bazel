@@ -2194,6 +2194,7 @@ java_test(
     jvm_flags = [
         "-DBAZEL_TRACK_SOURCE_DIRECTORIES=1",
     ],
+    shard_count = 4,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/events",

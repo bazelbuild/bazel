@@ -261,6 +261,7 @@ java_test(
 java_test(
     name = "EnvironmentRestrictedBuildTest",
     srcs = ["EnvironmentRestrictedBuildTest.java"],
+    shard_count = 4,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/analysis:view_creation_failed_exception",
         "//src/test/java/com/google/devtools/build/lib/buildtool/util",
@@ -273,6 +274,7 @@ java_test(
 java_test(
     name = "TransitiveTargetCounterIntegrationTest",
     srcs = ["TransitiveTargetCounterIntegrationTest.java"],
+    shard_count = 4,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions:action_exceptions",
         "//src/main/java/com/google/devtools/build/lib/actions:analysis_graph_stats_event",
@@ -768,6 +770,7 @@ java_test(
 java_test(
     name = "BuildResultListenerIntegrationTest",
     srcs = ["BuildResultListenerIntegrationTest.java"],
+    shard_count = 4,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/analysis:target_configured_event",

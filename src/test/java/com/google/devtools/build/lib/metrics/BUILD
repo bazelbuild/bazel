@@ -42,6 +42,7 @@ java_test(
     name = "MetricsCollectorTest",
     srcs = ["MetricsCollectorTest.java"],
     jvm_flags = ["--enable-native-access=ALL-UNNAMED"],
+    shard_count = 4,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_data",
