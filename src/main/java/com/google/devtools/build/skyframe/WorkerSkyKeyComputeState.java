@@ -19,6 +19,7 @@ import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
+import com.google.devtools.build.lib.concurrent.NamedForkJoinPool;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -119,7 +120,8 @@ public class WorkerSkyKeyComputeState<T> implements SkyKeyComputeState {
     ListenableFuture<T> workerFuture = getOrStartWorker(workerThreadName, workerCallable);
     try {
       delegateEnvQueue.put(env);
-      signalSemaphore.acquire();
+      // Repository workers may wait on disk or the remote cache before yielding a dependency.
+      NamedForkJoinPool.acquire(signalSemaphore);
       if (!workerFuture.isDone()) {
         // This means that the worker is still running, and expecting a fresh Environment. Return
         // null to trigger a Skyframe restart, but *don't* shut down the worker executor.
