@@ -64,10 +64,18 @@ final class MemoryPressureListener implements NotificationListener {
         //
         // Keep OOM detectors on a separate thread from EventBus subscribers so a slow subscriber
         // cannot starve GC thrashing or churning detection (b/594374246).
+        createSingleThreadExecutor("memory-pressure-oom-detector-%d"),
+        createSingleThreadExecutor("memory-pressure-event-bus-%d"));
+  }
+
+  private static Executor createSingleThreadExecutor(String nameFormat) {
+    Executor executor =
         Executors.newSingleThreadExecutor(
-            new ThreadFactoryBuilder().setNameFormat("memory-pressure-oom-detector-%d").build()),
-        Executors.newSingleThreadExecutor(
-            new ThreadFactoryBuilder().setNameFormat("memory-pressure-event-bus-%d").build()));
+            new ThreadFactoryBuilder().setNameFormat(nameFormat).setDaemon(true).build());
+    // Start the thread eagerly so we do not allocate a native thread under memory pressure or
+    // lazily add threads after server startup.
+    executor.execute(() -> {});
+    return executor;
   }
 
   @VisibleForTesting
