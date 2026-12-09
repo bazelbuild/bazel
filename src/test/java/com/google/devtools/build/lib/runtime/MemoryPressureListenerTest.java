@@ -89,7 +89,7 @@ public final class MemoryPressureListenerTest {
         IllegalStateException.class,
         () ->
             MemoryPressureListener.createFromBeans(
-                ImmutableList.of(mockUselessBean), directExecutor()));
+                ImmutableList.of(mockUselessBean), directExecutor(), directExecutor()));
   }
 
   @Test
@@ -99,7 +99,8 @@ public final class MemoryPressureListenerTest {
     logger.addHandler(handler);
     try {
       MemoryPressureListener underTest =
-          MemoryPressureListener.createFromBeans(ImmutableList.of(), directExecutor());
+          MemoryPressureListener.createFromBeans(
+              ImmutableList.of(), directExecutor(), directExecutor());
 
       underTest.initForInvocation(
           eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
@@ -119,7 +120,7 @@ public final class MemoryPressureListenerTest {
   public void simple() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockUselessBean, mockBean), directExecutor());
+            ImmutableList.of(mockUselessBean, mockBean), directExecutor(), directExecutor());
     underTest.initForInvocation(
         eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
     verify(mockBean).addNotificationListener(underTest, null, null);
@@ -162,7 +163,7 @@ public final class MemoryPressureListenerTest {
   public void nullEventBus_doNotPublishEvent() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockUselessBean, mockBean), directExecutor());
+            ImmutableList.of(mockUselessBean, mockBean), directExecutor(), directExecutor());
     verify(mockBean).addNotificationListener(underTest, null, null);
     verify(mockUselessBean, never()).addNotificationListener(any(), any(), any());
 
@@ -194,7 +195,8 @@ public final class MemoryPressureListenerTest {
   @Test
   public void manualGc() {
     MemoryPressureListener underTest =
-        MemoryPressureListener.createFromBeans(ImmutableList.of(mockBean), directExecutor());
+        MemoryPressureListener.createFromBeans(
+            ImmutableList.of(mockBean), directExecutor(), directExecutor());
     underTest.initForInvocation(
         eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
     verify(mockBean).addNotificationListener(underTest, null, null);
@@ -228,7 +230,8 @@ public final class MemoryPressureListenerTest {
   @Test
   public void doesntInvokeHandlerWhenTenuredSpaceMaxSizeIsZero() {
     MemoryPressureListener underTest =
-        MemoryPressureListener.createFromBeans(ImmutableList.of(mockBean), directExecutor());
+        MemoryPressureListener.createFromBeans(
+            ImmutableList.of(mockBean), directExecutor(), directExecutor());
     underTest.initForInvocation(
         eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
     verify(mockBean).addNotificationListener(underTest, null, null);
@@ -259,7 +262,7 @@ public final class MemoryPressureListenerTest {
 
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockBean, anotherMockBean), directExecutor());
+            ImmutableList.of(mockBean, anotherMockBean), directExecutor(), directExecutor());
     underTest.initForInvocation(
         eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
     verify(mockBean).addNotificationListener(underTest, null, null);
@@ -303,7 +306,7 @@ public final class MemoryPressureListenerTest {
   public void directlyInvokesGcThrashingDetectorAndGcChurnDetector() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockUselessBean, mockBean), directExecutor());
+            ImmutableList.of(mockUselessBean, mockBean), directExecutor(), directExecutor());
     verify(mockBean).addNotificationListener(underTest, null, null);
     verify(mockUselessBean, never()).addNotificationListener(any(), any(), any());
 
@@ -351,7 +354,7 @@ public final class MemoryPressureListenerTest {
   public void forwardsTargetParsingComplete() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockUselessBean, mockBean), directExecutor());
+            ImmutableList.of(mockUselessBean, mockBean), directExecutor(), directExecutor());
 
     GcChurningDetector mockGcChurningDetector = mock(GcChurningDetector.class);
     underTest.initForInvocation(eventBus, mock(GcThrashingDetector.class), mockGcChurningDetector);
