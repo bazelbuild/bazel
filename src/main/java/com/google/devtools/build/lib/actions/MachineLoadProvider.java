@@ -13,7 +13,8 @@
 // limitations under the License.
 package com.google.devtools.build.lib.actions;
 
-import com.google.devtools.build.lib.platform.SystemMemoryUsage;
+import com.google.common.annotations.VisibleForTesting;
+import com.google.devtools.build.lib.jni.JniLoader;
 import com.google.devtools.build.lib.unix.ProcMeminfoParser;
 import com.google.devtools.build.lib.util.OS;
 import com.sun.management.OperatingSystemMXBean;
@@ -22,6 +23,10 @@ import java.lang.management.ManagementFactory;
 
 /** A provider that collects the load of a machine for the resource manager. */
 public class MachineLoadProvider {
+
+  static {
+    JniLoader.loadJni();
+  }
 
   // Operating system bean used to collect statistic about CPU load of system.
   private static final OperatingSystemMXBean osBean =
@@ -61,7 +66,7 @@ public class MachineLoadProvider {
     } else if (OS.getCurrent() == OS.DARWIN) {
       // macOS keeps cached files and purgeable memory in inactive and speculative pages, so its
       // free page count, which the OS bean reports, stays near zero on a busy machine.
-      long usedBytes = SystemMemoryUsage.usedMemoryBytes();
+      long usedBytes = usedMemoryBytesNative();
       if (usedBytes >= 0) {
         systemMemoryUsageMb = usedBytes / (1024 * 1024);
       }
@@ -73,4 +78,11 @@ public class MachineLoadProvider {
     }
     return systemMemoryUsageMb;
   }
+
+  /**
+   * Returns the bytes in use on macOS, counted like Activity Monitor's "Memory Used": app, wired
+   * and compressed memory. Returns -1 if the kernel doesn't answer.
+   */
+  @VisibleForTesting
+  static native long usedMemoryBytesNative();
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package com.google.devtools.build.lib.platform;
+package com.google.devtools.build.lib.actions;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assume.assumeTrue;
@@ -24,26 +24,19 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
-/** Tests for {@link SystemMemoryUsage}. */
+/** Tests for {@link MachineLoadProvider}. */
 @RunWith(JUnit4.class)
-public final class SystemMemoryUsageTest {
+public final class MachineLoadProviderTest {
 
   @Test
-  public void usedMemoryBytes_onDarwin_isWithinPhysicalMemory() {
+  public void usedMemoryBytesNative_onDarwin_isWithinPhysicalMemory() {
     assumeTrue(OS.getCurrent() == OS.DARWIN);
     OperatingSystemMXBean osBean =
         (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
 
-    long used = SystemMemoryUsage.usedMemoryBytes();
+    long used = MachineLoadProvider.usedMemoryBytesNative();
 
     assertThat(used).isGreaterThan(0);
     assertThat(used).isLessThan(osBean.getTotalMemorySize());
-  }
-
-  @Test
-  public void usedMemoryBytes_onOtherPlatforms_isUnavailable() {
-    assumeTrue(OS.getCurrent() != OS.DARWIN);
-
-    assertThat(SystemMemoryUsage.usedMemoryBytes()).isEqualTo(-1);
   }
 }

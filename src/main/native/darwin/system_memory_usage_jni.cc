@@ -28,7 +28,7 @@ namespace blaze_jni {
 // memory is free, file-backed or purgeable, and macOS reclaims it on demand.
 // Returns -1 if the kernel doesn't answer.
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_google_devtools_build_lib_platform_SystemMemoryUsage_usedMemoryBytesNative(
+Java_com_google_devtools_build_lib_actions_MachineLoadProvider_usedMemoryBytesNative(
     JNIEnv*, jclass) {
   static const mach_port_t host = mach_host_self();
   vm_statistics64_data_t stats;
