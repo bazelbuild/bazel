@@ -93,6 +93,15 @@ if [[ "${PLATFORM}" == "windows" ]]; then
   TMPDIR_OUT="$(cygpath -m "${TMPDIR_RS}")"
   OUT="$(cygpath -m "${OUT}")"
   RUSTC_BIN_HOST="$(cygpath -m "${RUSTC_BIN}")"
+  # Stage the host sysroot under TMPDIR_RS so MSVC link.exe does not hit
+  # MAX_PATH (260 chars) when opening .rlib files inside deep output trees.
+  if [[ -n "${RUSTC_SYSROOT}" ]]; then
+    mkdir -p "${TMPDIR_RS}/sysroot/lib/rustlib"
+    cp -RLf "$(cygpath -u "${RUSTC_SYSROOT}")/lib/rustlib/${RUSTC_HOST}" \
+      "${TMPDIR_RS}/sysroot/lib/rustlib/${RUSTC_HOST}"
+    RUSTC_SYSROOT="${TMPDIR_OUT}/sysroot"
+    RUSTC_SYSROOT_ARGS=(--sysroot "${RUSTC_SYSROOT}")
+  fi
 else
   TMPDIR_OUT="${TMPDIR_RS}"
   RUSTC_BIN_HOST="${RUSTC_BIN}"
