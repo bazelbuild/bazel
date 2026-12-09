@@ -35,6 +35,7 @@ jobs:
             github.event.pull_request.draft == false &&
             (
               github.event.pull_request.user.login == 'bazel-io' ||
+              github.event.pull_request.user.login == 'bazel-skybot' ||
               contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'), github.event.pull_request.author_association)
             )
           )

@@ -662,7 +662,8 @@ def main():
   )
   author_assoc = str(context.get("pr_author_association") or "").strip().upper()
   is_trusted_author = (
-      raw_author == "bazel-io" or author_assoc in TRUSTED_AUTHOR_ASSOCIATIONS
+      raw_author in {"bazel-io", "bazel-skybot"}
+      or author_assoc in TRUSTED_AUTHOR_ASSOCIATIONS
   )
 
   classification = context.get("overall_cherry_pick_classification")
