@@ -846,6 +846,15 @@ public final class BuildType {
       }
     }
 
+    Label conditionAt(int i) {
+      return labels[i];
+    }
+
+    @Nullable
+    T valueAt(int i) {
+      return values[i];
+    }
+
     /** Returns the number of entries. */
     public int getNumEntries() {
       return labels.length;
