@@ -266,10 +266,9 @@ public class BuildView {
     // created, because that already requires some analysis.
     TransitiveTargetCounter transitiveTargetCounter =
         skyframeBuildView.getTransitiveTargetCounter();
-    long maxAnalysisNodes = viewOptions.getMaxTransitiveAnalysisNodes();
     transitiveTargetCounter.startAnalysis(
-        maxAnalysisNodes > 0,
-        new TransitiveTargetCounter.Limits(maxAnalysisNodes),
+        viewOptions.getMaxTransitiveTargetCountsToLog(),
+        viewOptions.getMaxTransitiveAnalysisNodes(),
         skyframeExecutor.tracksStateForIncrementality());
     AnalysisResult result = null;
     try {
@@ -535,7 +534,8 @@ public class BuildView {
       // are only counted if analysis succeeded.
       transitiveTargetCounter.analysisEnded(
           skyframeExecutor.getEvaluator().getInMemoryGraph(),
-          result != null ? result.getTargetsToBuild() : null);
+          result != null ? result.getTargetsToBuild() : null,
+          eventBus);
     }
     // With Skymeld, this is only after the execution phase, because a limit violation found while
     // the evaluation is running cannot fail the build right away (we batch the checks over all

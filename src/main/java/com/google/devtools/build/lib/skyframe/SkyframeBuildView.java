@@ -996,7 +996,8 @@ public final class SkyframeBuildView {
     // analysis cache is discarded below.
     transitiveTargetCounter.analysisEnded(
         skyframeExecutor.getEvaluator().getInMemoryGraph(),
-        buildResultListener.getAnalyzedTargets());
+        buildResultListener.getAnalyzedTargets(),
+        eventBus);
     if (conflictCheckingMode != NONE) {
       // Now that we have the full picture, it's time to collect the metrics of the whole graph.
       BuildGraphMetrics.Builder buildGraphMetricsBuilder =

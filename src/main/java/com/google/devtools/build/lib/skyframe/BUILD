@@ -3349,6 +3349,7 @@ java_library(
     name = "transitive_target_counter",
     srcs = [
         "AnalysisGraphRecorder.java",
+        "AnalysisNodeMetricsEvent.java",
         "SkyframeTransitiveTargetCounter.java",
         "TransitiveClosureCounter.java",
         "TransitiveTargetCounter.java",
@@ -3362,8 +3363,10 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis:configured_target",
         "//src/main/java/com/google/devtools/build/lib/analysis:rule_configured_object_value",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/collect:object_to_int_map",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
+        "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/skyframe",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
@@ -3371,6 +3374,7 @@ java_library(
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
+        "//third_party/java/guava:eventbus",
         "//third_party/java/jsr305_annotations",
     ],
 )

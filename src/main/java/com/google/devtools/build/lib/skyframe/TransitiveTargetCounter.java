@@ -15,22 +15,28 @@ package com.google.devtools.build.lib.skyframe;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.RuleConfiguredObjectValue;
 import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
+import com.google.devtools.build.lib.skyframe.AnalysisNodeMetricsEvent.AnalysisNodeMetrics;
 import com.google.devtools.build.lib.skyframe.TransitiveClosureCounter.Counts;
 import com.google.devtools.build.skyframe.GroupedDeps;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -60,8 +66,13 @@ public final class TransitiveTargetCounter {
    * Limits on the transitive analysis nodes of a top-level target, with {@link Long#MAX_VALUE} for
    * no limit.
    */
-  public record Limits(long maxNodes) {
+  private record Limits(long maxNodes) {
     static final Limits NONE = new Limits(Long.MAX_VALUE);
+
+    /** Returns the given limit, where a non-positive value means no limit. */
+    static Limits of(long maxNodes) {
+      return new Limits(maxNodes > 0 ? maxNodes : Long.MAX_VALUE);
+    }
 
     /**
      * Whether any of these limits is lower than in {@code other}, so that something within {@code
@@ -117,6 +128,9 @@ public final class TransitiveTargetCounter {
    */
   @Nullable private Limits limits = null;
 
+  /** The maximum number of top-level targets whose counts {@link #analysisEnded} posts. */
+  private int maxTargetsToLog = 0;
+
   /** The first limit violation found by {@link #analysisEnded}; see {@link #getLimitViolation}. */
   @Nullable private String limitViolation = null;
 
@@ -127,19 +141,23 @@ public final class TransitiveTargetCounter {
 
   /**
    * Called at the start of the analysis phase, before configurations are created, which already
-   * analyzes platforms and their constraints. If {@code countingEnabled}, the top-level targets of
-   * this build are counted and checked against {@code limits} when {@link #analysisEnded} is
-   * called. Without incremental state, the analysis graph is recorded for that, because Skyframe
-   * does not keep the edges of the graph then. With incremental state, the Skyframe graph is
-   * counted, also with {@code --discard_analysis_cache}: the top-level targets are counted before
-   * the analysis cache is discarded, and the build after one with {@code --discard_analysis_cache}
-   * re-analyzes the nodes whose configured targets were cleared.
+   * analyzes platforms and their constraints. If {@code maxTargetsToLog} or {@code
+   * maxAnalysisNodes} is positive, the top-level targets of this build are counted, checked against
+   * {@code maxAnalysisNodes} (if positive) and the counts of the {@code maxTargetsToLog} largest
+   * ones posted when {@link #analysisEnded} is called. Without incremental state, the analysis
+   * graph is recorded for that, because Skyframe does not keep the edges of the graph then. With
+   * incremental state, the Skyframe graph is counted, also with {@code --discard_analysis_cache}:
+   * the top-level targets are counted before the analysis cache is discarded, and the build after
+   * one with {@code --discard_analysis_cache} re-analyzes the nodes whose configured targets were
+   * cleared.
    *
    * <p>Must be followed by {@link #analysisEnded} in a {@code finally} block.
    */
   public void startAnalysis(
-      boolean countingEnabled, Limits limits, boolean tracksStateForIncrementality) {
-    this.limits = countingEnabled ? limits : null;
+      int maxTargetsToLog, long maxAnalysisNodes, boolean tracksStateForIncrementality) {
+    boolean countingEnabled = maxTargetsToLog > 0 || maxAnalysisNodes > 0;
+    this.limits = countingEnabled ? Limits.of(maxAnalysisNodes) : null;
+    this.maxTargetsToLog = maxTargetsToLog;
     this.limitViolation = null;
     recordingCurrentBuild = countingEnabled && !tracksStateForIncrementality;
     if (recordingCurrentBuild) {
@@ -173,8 +191,9 @@ public final class TransitiveTargetCounter {
   /**
    * Called when the analysis of the current build ends: stops the recorder's thread, counts the
    * top-level targets among {@code targetsToBuild} if counting is enabled (see {@link
-   * #startAnalysis}), keeps the first limit violation for {@link #getLimitViolation} and releases
-   * the recording. {@code targetsToBuild} is null if the analysis failed, in which case nothing is
+   * #startAnalysis}), posts their counts in an {@link AnalysisNodeMetricsEvent} on {@code
+   * eventBus}, keeps the first limit violation for {@link #getLimitViolation} and releases the
+   * recording. {@code targetsToBuild} is null if the analysis failed, in which case nothing is
    * counted. Only the first call after {@link #startAnalysis} does anything.
    *
    * <p>With Skymeld, this is called as soon as all top-level targets are analyzed, while execution
@@ -182,7 +201,7 @@ public final class TransitiveTargetCounter {
    * reported later, when the evaluation is over.
    */
   public void analysisEnded(
-      InMemoryGraph graph, @Nullable Collection<ConfiguredTarget> targetsToBuild)
+      InMemoryGraph graph, @Nullable Collection<ConfiguredTarget> targetsToBuild, EventBus eventBus)
       throws InterruptedException {
     Limits limits = this.limits;
     this.limits = null;
@@ -194,8 +213,23 @@ public final class TransitiveTargetCounter {
         if (recorder != null) {
           recorder.finishRecording();
         }
-        for (CountedTarget countedTarget : count(graph, targetsToBuild, limits)) {
+        ImmutableList<CountedTarget> countedTargets = count(graph, targetsToBuild, limits);
+        if (countedTargets.isEmpty()) {
+          return;
+        }
+        List<AnalysisNodeMetrics> metrics =
+            maxTargetsToLog > 0 ? new ArrayList<>(countedTargets.size()) : null;
+        for (CountedTarget countedTarget : countedTargets) {
+          ConfiguredTarget target = countedTarget.target();
           long nodes = countedTarget.counts().nodes();
+          if (metrics != null) {
+            metrics.add(
+                new AnalysisNodeMetrics(
+                    target.getOriginalLabel(),
+                    Strings.nullToEmpty(target.getConfigurationChecksum()),
+                    nodes,
+                    countedTarget.counts().actions()));
+          }
           if (nodes <= limits.maxNodes()) {
             markWithinLimits(countedTarget);
           } else if (limitViolation == null) {
@@ -203,8 +237,20 @@ public final class TransitiveTargetCounter {
                 String.format(
                     "Target %s has %d transitive analysis nodes, which exceeds the maximum allowed"
                         + " limit of %d (--experimental_max_transitive_analysis_nodes)",
-                    countedTarget.target().getOriginalLabel(), nodes, limits.maxNodes());
+                    target.getOriginalLabel(), nodes, limits.maxNodes());
           }
+        }
+        if (metrics != null) {
+          metrics.sort(
+              Comparator.comparingLong(AnalysisNodeMetrics::transitiveAnalysisNodeCount)
+                  .thenComparingLong(AnalysisNodeMetrics::transitiveActionCount)
+                  .reversed()
+                  .thenComparing(AnalysisNodeMetrics::label)
+                  .thenComparing(AnalysisNodeMetrics::configurationChecksum));
+          if (metrics.size() > maxTargetsToLog) {
+            metrics = metrics.subList(0, maxTargetsToLog);
+          }
+          eventBus.post(new AnalysisNodeMetricsEvent(ImmutableList.copyOf(metrics)));
         }
       }
     } finally {

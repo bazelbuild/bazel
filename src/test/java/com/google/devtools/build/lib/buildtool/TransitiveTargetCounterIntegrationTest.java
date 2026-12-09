@@ -17,14 +17,19 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.eventbus.Subscribe;
+import com.google.devtools.build.lib.actions.AnalysisGraphStatsEvent;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.analysis.AnalysisPhaseCompleteEvent;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.server.FailureDetails.Analysis;
+import com.google.devtools.build.lib.skyframe.AnalysisNodeMetricsEvent;
+import com.google.devtools.build.lib.skyframe.AnalysisNodeMetricsEvent.AnalysisNodeMetrics;
 import com.google.devtools.build.lib.skyframe.TransitiveTargetCounter;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -36,8 +41,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /**
- * Integration tests for {@link TransitiveTargetCounter} and {@code
- * --experimental_max_transitive_analysis_nodes}.
+ * Integration tests for {@link TransitiveTargetCounter}, {@code
+ * --experimental_max_transitive_analysis_nodes} and the reported transitive target counts.
  */
 @RunWith(TestParameterInjector.class)
 public final class TransitiveTargetCounterIntegrationTest extends BuildIntegrationTestCase {
@@ -49,6 +54,9 @@ public final class TransitiveTargetCounterIntegrationTest extends BuildIntegrati
 
   /** Whether the recording was still held when each analysis phase completed. */
   private final List<Boolean> recordingHeldAtAnalysisEnd = new ArrayList<>();
+
+  private final List<AnalysisNodeMetricsEvent> capturedEvents = new ArrayList<>();
+  private final List<BuildGraphMetrics> capturedGraphMetrics = new ArrayList<>();
 
   @Override
   protected BlazeRuntime.Builder getRuntimeBuilder() throws Exception {
@@ -65,6 +73,16 @@ public final class TransitiveTargetCounterIntegrationTest extends BuildIntegrati
                 recordedAtAnalysisEnd.add(
                     transitiveTargetCounter().recordsCurrentBuildForTesting());
                 recordingHeldAtAnalysisEnd.add(transitiveTargetCounter().hasRecording());
+              }
+
+              @Subscribe
+              public void onTransitiveTargetCounts(AnalysisNodeMetricsEvent event) {
+                capturedEvents.add(event);
+              }
+
+              @Subscribe
+              public void onAnalysisGraphStats(AnalysisGraphStatsEvent event) {
+                capturedGraphMetrics.add(event.getBuildGraphMetrics());
               }
             });
   }
@@ -173,19 +191,54 @@ public final class TransitiveTargetCounterIntegrationTest extends BuildIntegrati
   }
 
   @Test
-  public void zeroLimit_neitherRecordsNorCounts(@TestParameter boolean trackIncrementalState)
+  public void zeroLimit_countsAndReportsWithoutEnforcing(
+      @TestParameter boolean trackIncrementalState) throws Exception {
+    writeGraphWithTransitionsAspectsAndAliases();
+    if (!trackIncrementalState) {
+      addOptions("--notrack_incremental_state");
+    }
+    addOptions("--experimental_max_transitive_target_counts_to_log=100");
+    setLimit(0);
+
+    buildTarget("//foo:top");
+
+    assertThat(recordedAtAnalysisEnd).containsExactly(!trackIncrementalState);
+    assertTopCounts();
+    assertRecorderDiscarded();
+  }
+
+  @Test
+  public void noLoggingAndNoLimit_neitherRecordsNorCounts(
+      @TestParameter boolean trackIncrementalState) throws Exception {
+    writeGraphWithTransitionsAspectsAndAliases();
+    if (!trackIncrementalState) {
+      addOptions("--notrack_incremental_state");
+    }
+    addOptions("--experimental_max_transitive_target_counts_to_log=0");
+    setLimit(0);
+
+    buildTarget("//foo:top");
+
+    assertThat(recordedAtAnalysisEnd).containsExactly(false);
+    assertThat(takeCountedTopLevelTargets()).isEqualTo(0);
+    assertThat(capturedEvents).isEmpty();
+    assertRecorderDiscarded();
+  }
+
+  @Test
+  public void noLogging_limitStillEnforced(@TestParameter boolean trackIncrementalState)
       throws Exception {
     writeGraphWithTransitionsAspectsAndAliases();
     if (!trackIncrementalState) {
       addOptions("--notrack_incremental_state");
     }
+    addOptions("--experimental_max_transitive_target_counts_to_log=0");
 
-    buildTarget("//foo:top");
-    setLimit(0);
-    buildTarget("//foo:top");
-
-    assertThat(recordedAtAnalysisEnd).containsExactly(false, false);
-    assertThat(takeCountedTopLevelTargets()).isEqualTo(0);
+    setLimit(5);
+    assertLimitExceeded("//foo:top", 6, 5, "//foo:top");
+    assertThat(transitiveTargetCounter().recordsCurrentBuildForTesting())
+        .isEqualTo(!trackIncrementalState);
+    assertThat(capturedEvents).isEmpty();
     assertRecorderDiscarded();
   }
 
@@ -442,6 +495,203 @@ public final class TransitiveTargetCounterIntegrationTest extends BuildIntegrati
   }
 
   @Test
+  public void cachedTopLevelTargetsSkippedOnSubsequentBuild() throws Exception {
+    addOptions("--experimental_max_transitive_target_counts_to_log=100");
+    write(
+        "foo/BUILD",
+        """
+        load(":defs.bzl", "count_rule")
+
+        package(default_visibility = ["//visibility:public"])
+
+        count_rule(
+            name = "dep",
+            outs = ["dep.out"],
+        )
+
+        count_rule(
+            name = "top1",
+            outs = ["top1.out"],
+            deps = [":dep"],
+        )
+        """);
+    write(
+        "bar/BUILD",
+        """
+        load("//foo:defs.bzl", "count_rule")
+
+        count_rule(
+            name = "top2",
+            outs = ["top2.out"],
+        )
+        """);
+
+    buildTarget("//foo:top1");
+    assertThat(capturedEvents).hasSize(1);
+    String top1ConfigHash = getConfiguredTarget("//foo:top1").getConfigurationChecksum();
+    assertThat(top1ConfigHash).isNotEmpty();
+    assertThat(capturedEvents.get(0).targets())
+        .containsExactly(
+            new AnalysisNodeMetrics(
+                Label.parseCanonicalUnchecked("//foo:top1"), top1ConfigHash, 2, 2));
+
+    // Second build with //foo:top1 (cached) and //bar:top2 (uncached): only //bar:top2 is
+    // traversed and reported.
+    capturedEvents.clear();
+    buildTarget("//foo:top1", "//bar:top2");
+    assertThat(capturedEvents).hasSize(1);
+    String top2ConfigHash = getConfiguredTarget("//bar:top2").getConfigurationChecksum();
+    assertThat(top2ConfigHash).isNotEmpty();
+    assertThat(capturedEvents.get(0).targets())
+        .containsExactly(
+            new AnalysisNodeMetrics(
+                Label.parseCanonicalUnchecked("//bar:top2"), top2ConfigHash, 1, 1));
+
+    // Third build with both cached: traversal is skipped entirely.
+    capturedEvents.clear();
+    buildTarget("//foo:top1", "//bar:top2");
+    assertThat(capturedEvents).isEmpty();
+
+    // Modifying bar/BUILD invalidates //bar:top2's ConfiguredTargetValue, so it is re-counted while
+    // //foo:top1 remains cached.
+    write(
+        "bar/BUILD",
+        """
+        load("//foo:defs.bzl", "count_rule")
+
+        count_rule(
+            name = "top2",
+            outs = ["top2.out"],
+            deps = ["//foo:dep"],
+        )
+        """);
+    capturedEvents.clear();
+    buildTarget("//foo:top1", "//bar:top2");
+    assertThat(capturedEvents).hasSize(1);
+    assertThat(capturedEvents.get(0).targets())
+        .containsExactly(
+            new AnalysisNodeMetrics(
+                Label.parseCanonicalUnchecked("//bar:top2"), top2ConfigHash, 2, 2));
+  }
+
+  @Test
+  public void reportsSortedCountsInTelemetryRespectingLimitFlag() throws Exception {
+    write(
+        "foo/BUILD",
+        """
+        load(":defs.bzl", "count_rule")
+
+        count_rule(
+            name = "t1",
+            outs = ["t1.out"],
+        )
+
+        count_rule(
+            name = "t2b",
+            outs = ["t2b.out"],
+            deps = [":t1"],
+        )
+
+        count_rule(
+            name = "t2a",
+            outs = ["t2a.out"],
+            deps = [":t1"],
+        )
+
+        count_rule(
+            name = "t2c",
+            outs = ["t2c1.out", "t2c2.out"],
+            deps = [":t1"],
+        )
+
+        count_rule(
+            name = "t3",
+            outs = ["t3.out"],
+            deps = [":t2a"],
+        )
+        """);
+
+    addOptions("--experimental_max_transitive_target_counts_to_log=3");
+    buildTarget("//foo:t1", "//foo:t3", "//foo:t2b", "//foo:t2a", "//foo:t2c");
+
+    assertThat(capturedEvents).hasSize(1);
+    String configHash = getConfiguredTarget("//foo:t3").getConfigurationChecksum();
+    assertThat(configHash).isNotEmpty();
+    assertThat(capturedEvents.get(0).targets())
+        .containsExactly(
+            new AnalysisNodeMetrics(Label.parseCanonicalUnchecked("//foo:t3"), configHash, 3, 3),
+            new AnalysisNodeMetrics(Label.parseCanonicalUnchecked("//foo:t2c"), configHash, 2, 3),
+            new AnalysisNodeMetrics(Label.parseCanonicalUnchecked("//foo:t2a"), configHash, 2, 2))
+        .inOrder();
+  }
+
+  @Test
+  public void countsMatchActionLookupValuesTraversalWithTransitionsAspectsAndAliases()
+      throws Exception {
+    addOptions("--experimental_max_transitive_target_counts_to_log=100");
+    writeGraphWithTransitionsAspectsAndAliases();
+
+    // 1. Build a single standalone rule to measure the fixed platform RuleConfiguredTargetValue
+    // count included by SkyframeExecutor.TransitiveActionLookupKeysCollector via PlatformFunction.
+    buildTarget("//baseline:base");
+    assertThat(capturedEvents).hasSize(1);
+    assertThat(capturedGraphMetrics).hasSize(1);
+    AnalysisNodeMetrics baseCounts = capturedEvents.get(0).targets().get(0);
+    BuildGraphMetrics baseMetrics = capturedGraphMetrics.get(0);
+    assertThat(baseCounts.transitiveAnalysisNodeCount()).isEqualTo(1);
+    assertThat(baseCounts.transitiveActionCount()).isEqualTo(1);
+    assertThat(baseMetrics.getActionCount()).isEqualTo(baseCounts.transitiveActionCount());
+    int platformRuleCount =
+        ruleAndAspectCount(baseMetrics) - (int) baseCounts.transitiveAnalysisNodeCount();
+
+    // 2. Build //foo:top, which exercises regular rules, an alias, an aspect (with an implicit
+    // rule dependency), and a rule with a Starlark configuration transition (which creates a
+    // delegated ConfiguredTargetValue under the pre-transition ConfiguredTargetKey).
+    // Expected RuleConfiguredObjectValues (6):
+    //   - //foo:top (1 action)
+    //   - //foo:dep (2 actions)
+    //   - //foo:transitioned (3 actions, counted once despite pre-transition delegation)
+    //   - //foo:transitioned_leaf (4 actions)
+    //   - count_aspect on //foo:dep (1 action)
+    //   - //foo:aspect_tool (6 actions)
+    // Expected actions: 1 + 2 + 3 + 4 + 1 + 6 = 17.
+    capturedEvents.clear();
+    capturedGraphMetrics.clear();
+    buildTarget("//foo:top");
+    assertThat(capturedEvents).hasSize(1);
+    assertThat(capturedGraphMetrics).hasSize(1);
+    AnalysisNodeMetrics topCounts = capturedEvents.get(0).targets().get(0);
+    BuildGraphMetrics topMetrics = capturedGraphMetrics.get(0);
+    assertThat(topCounts.transitiveAnalysisNodeCount()).isEqualTo(6);
+    assertThat(topCounts.transitiveActionCount()).isEqualTo(17);
+    assertThat(topMetrics.getActionCount()).isEqualTo(topCounts.transitiveActionCount());
+    assertThat(ruleAndAspectCount(topMetrics) - platformRuleCount)
+        .isEqualTo(topCounts.transitiveAnalysisNodeCount());
+  }
+
+  @Test
+  public void severalTopLevelTargetsWithTopLevelAspect_reportsCounts(
+      @TestParameter boolean trackIncrementalState) throws Exception {
+    writeGraphWithTransitionsAspectsAndAliases();
+    if (!trackIncrementalState) {
+      addOptions("--notrack_incremental_state");
+    }
+    addOptions(
+        "--experimental_max_transitive_target_counts_to_log=100",
+        "--aspects=//foo:defs.bzl%count_aspect");
+
+    buildTarget("//foo:top", "//baseline:base");
+
+    assertThat(capturedEvents).hasSize(1);
+    String configHash = getConfiguredTarget("//foo:top").getConfigurationChecksum();
+    assertThat(capturedEvents.get(0).targets())
+        .containsExactly(
+            new AnalysisNodeMetrics(Label.parseCanonicalUnchecked("//foo:top"), configHash, 6, 17),
+            new AnalysisNodeMetrics(
+                Label.parseCanonicalUnchecked("//baseline:base"), configHash, 1, 1));
+  }
+
+  @Test
   public void withoutIncrementalState_topLevelAliasOfRuleWithoutActions() throws Exception {
     // Without incremental state, Skymeld discards the analysis cache before counting, which deletes
     // the nodes of non-top-level targets without actions, like the actual target of a top-level
@@ -633,5 +883,20 @@ public final class TransitiveTargetCounterIntegrationTest extends BuildIntegrati
             aspect_deps = [":dep"],
         )
         """);
+  }
+
+  private void assertTopCounts() throws Exception {
+    assertThat(capturedEvents).hasSize(1);
+    String configHash = getConfiguredTarget("//foo:top").getConfigurationChecksum();
+    assertThat(capturedEvents.get(0).targets())
+        .containsExactly(
+            new AnalysisNodeMetrics(Label.parseCanonicalUnchecked("//foo:top"), configHash, 6, 17));
+  }
+
+  private static int ruleAndAspectCount(BuildGraphMetrics metrics) {
+    return metrics.getActionLookupValueCount()
+        - metrics.getInputFileConfiguredTargetCount()
+        - metrics.getOutputFileConfiguredTargetCount()
+        - metrics.getOtherConfiguredTargetCount();
   }
 }
