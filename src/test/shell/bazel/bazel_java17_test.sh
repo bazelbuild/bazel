@@ -46,6 +46,11 @@ JAVA_TOOLS_PREBUILT_ZIP="$1"; shift
 
 override_java_tools "${RULES_JAVA_REPO_NAME}" "${JAVA_TOOLS_ZIP}" "${JAVA_TOOLS_PREBUILT_ZIP}"
 
+# The tests for incompatible system classpaths need a runtime that is strictly newer than the
+# minimum version of a java_toolchain's java_runtime supported by java_tools (25). rules_java
+# doesn't provide a remote JDK that new, so use the runtime this test runs with as the local JDK.
+setup_javabase
+
 # Override test globals that are defaulted to 21 in testenv.sh.tmpl for all
 # other tests. For the purpose of this test, we want to run java_tools at
 # runtime 11 to test for failures in incompatible system classpaths.
@@ -112,9 +117,9 @@ java_binary(
 )
 default_java_toolchain(
     name = "java_toolchain",
-    source_version = "21",
-    target_version = "21",
-    java_runtime = "@rules_java//toolchains:remotejdk_21",
+    source_version = "25",
+    target_version = "25",
+    java_runtime = "@rules_java//toolchains:remotejdk_25",
 )
 EOF
 
@@ -130,13 +135,14 @@ EOF
 
   bazel build //pkg:Main \
     --extra_toolchains=//pkg:java_toolchain_definition \
-    --java_language_version=21 \
-    --java_runtime_version=remotejdk_25 \
+    --java_language_version=25 \
+    --java_runtime_version=local_jdk \
+    --repo_env=JAVA_HOME="${bazel_javabase}" \
     --@rules_java//toolchains:incompatible_language_version_bootclasspath=false \
     &>"${TEST_log}" && fail "Expected build to fail"
 
-  expect_log "error: \[BazelJavaConfiguration\] The Java 21 runtime used to run javac is not " \
-    "recent enough to compile for the Java 25 runtime in external/remotejdk25_[a-z0-9]*\. Either " \
+  expect_log "error: \[BazelJavaConfiguration\] The Java 25 runtime used to run javac is not " \
+    "recent enough to compile for the Java [0-9]* runtime in external/[^ ]*local_jdk\. Either " \
     "register a Java toolchain with a newer java_runtime or specify a lower " \
     "--java_runtime_version\."
 }
@@ -162,9 +168,9 @@ genrule(
 )
 default_java_toolchain(
     name = "java_toolchain",
-    source_version = "21",
-    target_version = "21",
-    java_runtime = "@rules_java//toolchains:remotejdk_21",
+    source_version = "25",
+    target_version = "25",
+    java_runtime = "@rules_java//toolchains:remotejdk_25",
 )
 EOF
 
@@ -180,13 +186,14 @@ EOF
 
   bazel build //pkg:gen \
     --extra_toolchains=//pkg:java_toolchain_definition \
-    --tool_java_language_version=21 \
-    --tool_java_runtime_version=remotejdk_25 \
+    --tool_java_language_version=25 \
+    --tool_java_runtime_version=local_jdk \
+    --repo_env=JAVA_HOME="${bazel_javabase}" \
     --@rules_java//toolchains:incompatible_language_version_bootclasspath=false \
     &>"${TEST_log}" && fail "Expected build to fail"
 
-  expect_log "error: \[BazelJavaConfiguration\] The Java 21 runtime used to run javac is not " \
-    "recent enough to compile for the Java 25 runtime in external/remotejdk25_[a-z0-9]*\. Either " \
+  expect_log "error: \[BazelJavaConfiguration\] The Java 25 runtime used to run javac is not " \
+    "recent enough to compile for the Java [0-9]* runtime in external/[^ ]*local_jdk\. Either " \
     "register a Java toolchain with a newer java_runtime or specify a lower " \
     "--tool_java_runtime_version\."
 }
