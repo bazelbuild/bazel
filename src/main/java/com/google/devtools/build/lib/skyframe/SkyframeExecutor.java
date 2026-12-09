@@ -1389,6 +1389,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // This is to prevent throwing away Packages we may need during execution.
     ImmutableSet.Builder<PackageIdentifier> packageSetBuilder = ImmutableSet.builder();
     if (discardType.discardsLoading()) {
+      Set<BuildConfigurationKey> seenConfigKeys = new HashSet<>();
       for (ConfiguredTarget target : topLevelTargets) {
         // Collect packages of top-level targets. In the case of an alias chain
         // (//alias_a -> //alias_b -> //real), traverse the chain to ensure packages
@@ -1402,6 +1403,17 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             break;
           }
           cur = actual;
+        }
+        // Preserve packages referenced by --target_environment: in Skymeld, BuildDriverKey
+        // directly depends on them and may resume after the analysis cache is discarded.
+        BuildConfigurationKey configKey = target.getConfigurationKey();
+        if (configKey != null && seenConfigKeys.add(configKey)) {
+          CoreOptions coreOptions = configKey.getOptions().get(CoreOptions.class);
+          if (coreOptions.getEnforceConstraints()) {
+            for (Label envLabel : coreOptions.getTargetEnvironments()) {
+              packageSetBuilder.add(envLabel.getPackageIdentifier());
+            }
+          }
         }
       }
       for (AspectKey aspect : topLevelAspects) {
