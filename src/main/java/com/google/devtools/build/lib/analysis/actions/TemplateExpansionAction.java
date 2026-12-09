@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.server.FailureDetails.Execution;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import java.util.List;
 import javax.annotation.Nullable;
@@ -175,8 +176,31 @@ public final class TemplateExpansionAction extends AbstractAction {
   }
 
   @Override
+  @Nullable
   public String getStarlarkContent() throws IOException, EvalException, InterruptedException {
+    Artifact templateArtifact = template.getTemplateArtifact();
+    if (templateArtifact != null && !isTemplateWithinSourceRoot(templateArtifact)) {
+      return null;
+    }
     return getFileContents();
+  }
+
+  private static boolean isTemplateWithinSourceRoot(Artifact templateArtifact) {
+    if (!templateArtifact.isSourceArtifact()) {
+      return false;
+    }
+    Path rootPath = templateArtifact.getRoot().getRoot().asPath();
+    if (rootPath == null) {
+      return false;
+    }
+    try {
+      return templateArtifact
+          .getPath()
+          .resolveSymbolicLinks()
+          .startsWith(rootPath.resolveSymbolicLinks());
+    } catch (IOException e) {
+      return false;
+    }
   }
 
   @Override
