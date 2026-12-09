@@ -16,6 +16,7 @@ java_library(
     srcs = glob(["*.java"]),
     deps = [
         "//third_party:guava",
+        "//third_party/grpc-java:grpc-jar",
         "@com_google_protobuf//:protobuf_java",
         "@zstd-jni",
     ],
