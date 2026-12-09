@@ -165,6 +165,8 @@ public final class TransitiveDependencyStateTest {
             RootedPath.toRootedPath(
                 fakeRoot, fakeRoot.getRelative(id.getPackageFragment().getRelative("BUILD"))))
         .repositoryMapping(RepositoryMapping.EMPTY)
+        .associatedModuleName("")
+        .associatedModuleVersion("")
         .succinctTargetNotFoundErrors(PackageSettings.DEFAULTS.succinctTargetNotFoundErrors())
         .build();
   }
