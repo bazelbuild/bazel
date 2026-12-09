@@ -24,6 +24,7 @@ import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.skyframe.serialization.FutureHelpers.FutureStatusCallback;
+import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.LookupAbandonedException;
 import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.MissingSharedValueBytesException;
 import java.io.IOException;
 import java.util.concurrent.ExecutionException;
@@ -287,12 +288,18 @@ public final class FingerprintValueCache {
             // lookups, so cache the failure.
             if (t instanceof MissingSharedValueBytesException) {
               deserializationCache.put(fingerprint, MISSING_SHARED_VALUE_BYTES_FUTURE);
+            } else if (t instanceof LookupAbandonedException) {
+              // LookupAbandonedException means the owning SkyKey abandoned its Skyframe lookups
+              // due to compute-state eviction, interruption, or a PeerFailedException when an
+              // unrelated sibling under the same SkyKey missed bytes, rather than this value
+              // itself being missing.
+              //
+              // Removing only this future by identity lets later SkyKeys retry healthy siblings
+              // immediately instead of hitting the failed future until weak-value GC runs, while
+              // preserving concurrent puts, newer retries, and cached
+              // MISSING_SHARED_VALUE_BYTES_FUTURE entries for actual misses.
+              deserializationCache.remove(fingerprint, getOperation);
             }
-
-            // TODO: b/417445528 - It might make sense to delete the failed deserialization future
-            // here, especially if it comes from an abandoned SkyframeLookup. However, since the
-            // deserializationCache is weak-valued, it should become eligible for cleanup quickly,
-            // as nothing else should be adding retained references to these futures.
           }
         },
         directExecutor());

@@ -28,8 +28,8 @@ import javax.annotation.Nullable;
  *
  * <p>Stores each entry as a single {@link WeakReference} subclass with the 128-bit fingerprint
  * unpacked inline to avoid the per-entry wrapper overhead of a general-purpose weak-value map.
- * Entries cleared by GC remain as tombstones without a reference queue; later inserts reuse them
- * and rehashing compacts them out.
+ * Entries cleared by GC or removed via {@link #remove} remain as tombstones without a reference
+ * queue; later inserts reuse them and rehashing compacts them out.
  *
  * <p>Thread-safe: read hits are lock-free, while misses, overwrites, and rehashes synchronize per
  * segment.
@@ -88,6 +88,19 @@ final class DeserializationCache {
     segmentFor(hash).put(fingerprintLo, fingerprintHi, hash, value, /* onlyIfAbsent= */ false);
   }
 
+  /**
+   * Removes the entry for {@code fingerprint} if it currently refers to {@code expectedValue} (by
+   * reference identity). Returns {@code true} if the entry was removed.
+   */
+  @CanIgnoreReturnValue
+  boolean remove(PackedFingerprint fingerprint, Object expectedValue) {
+    checkNotNull(expectedValue);
+    long fingerprintLo = fingerprint.lo();
+    long fingerprintHi = fingerprint.hi();
+    int hash = hash(fingerprintLo, fingerprintHi);
+    return segmentFor(hash).remove(fingerprintLo, fingerprintHi, hash, expectedValue);
+  }
+
   void cleanUp() {
     for (Segment segment : segments) {
       segment.cleanUp();
@@ -139,8 +152,8 @@ final class DeserializationCache {
           return null;
         }
         if (e.matches(fingerprintLo, fingerprintHi)) {
-          // If GC cleared the entry, e.get() returns null (no later live slot can exist for the
-          // same key) and putIfAbsent falls through to synchronized put().
+          // If GC or remove() cleared the entry, e.get() returns null (no later live slot can
+          // exist for the same key) and putIfAbsent falls through to synchronized put().
           return e.get();
         }
         idx = (idx + 1) & mask;
@@ -196,6 +209,29 @@ final class DeserializationCache {
           }
           table.set(idx, new WeakEntry(fingerprintLo, fingerprintHi, value));
           return null;
+        }
+        idx = (idx + 1) & mask;
+      }
+    }
+
+    synchronized boolean remove(
+        long fingerprintLo, long fingerprintHi, int hash, Object expectedValue) {
+      int mask = table.length() - 1;
+      int idx = hash & mask;
+      // Guaranteed to terminate: needsRehash() keeps at least one slot null.
+      while (true) {
+        WeakEntry e = table.get(idx);
+        if (e == null) {
+          return false;
+        }
+        if (e.matches(fingerprintLo, fingerprintHi)) {
+          if (e.refersTo(expectedValue)) {
+            e.clear();
+            // Re-publish e via volatile write so lock-free get() observes the cleared referent.
+            table.set(idx, e);
+            return true;
+          }
+          return false;
         }
         idx = (idx + 1) & mask;
       }

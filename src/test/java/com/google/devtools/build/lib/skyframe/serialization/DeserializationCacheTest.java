@@ -339,4 +339,48 @@ public final class DeserializationCacheTest {
       assertThat(cache.putIfAbsent(liveFps[i], new Object())).isSameInstanceAs(liveValues[i]);
     }
   }
+
+  @Test
+  public void remove_matchesByIdentityAndPreservesProbeChains() {
+    DeserializationCache cache = new DeserializationCache(/* segmentCount= */ 1);
+    PackedFingerprint fp1 = collidingZeroHashFingerprint(1);
+    PackedFingerprint fpZero = new PackedFingerprint(0L, 0L);
+    PackedFingerprint absentFp = collidingZeroHashFingerprint(2);
+    Object v1 = new ArrayList<>();
+    Object vZero = new Object();
+
+    assertThat(cache.remove(absentFp, v1)).isFalse();
+
+    assertThat(cache.putIfAbsent(fp1, v1)).isNull();
+    assertThat(cache.putIfAbsent(fpZero, vZero)).isNull();
+
+    // Absent key probing past occupied slots returns false.
+    assertThat(cache.remove(absentFp, v1)).isFalse();
+    // Equal-but-distinct value must not match: remove checks reference identity, not equals().
+    assertThat(cache.remove(fp1, new ArrayList<>())).isFalse();
+    assertThat(cache.putIfAbsent(fp1, new Object())).isSameInstanceAs(v1);
+
+    assertThat(cache.remove(fp1, v1)).isTrue();
+    assertThat(cache.remove(fp1, v1)).isFalse();
+    // Clearing fp1's slot must not block probing past it to a later colliding entry.
+    assertThat(cache.putIfAbsent(fpZero, new Object())).isSameInstanceAs(vZero);
+
+    // Re-inserting fpZero after removing both colliding entries reuses slot 0 ahead of fpZero's
+    // old cleared slot at slot 1 without losing track of future lookups or removals.
+    assertThat(cache.remove(fpZero, vZero)).isTrue();
+    Object vZeroReplacement = new Object();
+    assertThat(cache.putIfAbsent(fpZero, vZeroReplacement)).isNull();
+    assertThat(cache.sizeForTesting()).isEqualTo(2);
+    assertThat(cache.putIfAbsent(fpZero, new Object())).isSameInstanceAs(vZeroReplacement);
+    assertThat(cache.remove(fpZero, vZeroReplacement)).isTrue();
+    assertThat(cache.remove(fpZero, vZeroReplacement)).isFalse();
+
+    // cleanUp compacts out all cleared slots.
+    cache.cleanUp();
+    assertThat(cache.sizeForTesting()).isEqualTo(0);
+
+    Object v1Replacement = new Object();
+    assertThat(cache.putIfAbsent(fp1, v1Replacement)).isNull();
+    assertThat(cache.putIfAbsent(fp1, new Object())).isSameInstanceAs(v1Replacement);
+  }
 }

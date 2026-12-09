@@ -22,10 +22,13 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.testing.GcFinalization;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.LookupAbandonedException;
 import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.MissingSharedValueBytesException;
+import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.PeerFailedException;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses.SettableWriteStatus;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.io.IOException;
 import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.ExecutionException;
@@ -261,5 +264,54 @@ public final class FingerprintValueCacheTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> new FingerprintValueCache(FingerprintValueCache.SyncMode.NOT_LINKED, -2));
+  }
+
+  private enum AbandonedFailure {
+    LOOKUP_ABANDONED {
+      @Override
+      LookupAbandonedException create() {
+        return new LookupAbandonedException(new InterruptedException("abandoned"));
+      }
+    },
+    PEER_FAILED {
+      @Override
+      LookupAbandonedException create() {
+        return new PeerFailedException(new IOException("peer failed"));
+      }
+    };
+
+    abstract LookupAbandonedException create();
+  }
+
+  @Test
+  public void lookupAbandonedException_isRemoved(@TestParameter AbandonedFailure failure) {
+    FingerprintValueService service =
+        FingerprintValueService.createForTesting(FingerprintValueCache.SyncMode.LINKED);
+
+    PackedFingerprint fingerprint = getFingerprintForTesting("abandoned");
+    SettableFuture<Object> op1 = SettableFuture.create();
+    assertThat(service.getOrClaimGetOperation(fingerprint, op1)).isNull();
+
+    SettableFuture<Object> op2 = SettableFuture.create();
+    try {
+      // Failing with LookupAbandonedException removes op1 even while it remains strongly
+      // referenced.
+      op1.setException(failure.create());
+
+      assertThat(service.getOrClaimGetOperation(fingerprint, op2)).isNull();
+    } finally {
+      Reference.reachabilityFence(op1);
+    }
+
+    // A concurrent linked put overwrites op2; failing op2 afterward must not remove the live value.
+    Object value = new Object();
+    assertThat(
+            service.getOrClaimPutOperation(
+                value, immediateFuture(new PutOperation(fingerprint, immediateWriteStatus()))))
+        .isNull();
+    op2.setException(failure.create());
+
+    assertThat(service.getOrClaimGetOperation(fingerprint, SettableFuture.create()))
+        .isSameInstanceAs(value);
   }
 }
