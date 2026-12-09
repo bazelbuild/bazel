@@ -478,7 +478,11 @@ public final class JavaCompileAction extends AbstractAction implements CommandAc
       if (outputDepsProto != null) {
         JavaCompileActionContext javaContext =
             actionExecutionContext.getContext(JavaCompileActionContext.class);
-        if ((insertDependencies && javaContext != null) || !spawn.getPathMapper().isNoop()) {
+        if ((insertDependencies && javaContext != null)
+            || !spawn.getPathMapper().isNoop()
+            || configuration
+                .getFragment(JavaConfiguration.class)
+                .experimentalTurbineOutputRootRelativePath()) {
           try {
             Deps.Dependencies fullOutputDeps =
                 createFullOutputDeps(
