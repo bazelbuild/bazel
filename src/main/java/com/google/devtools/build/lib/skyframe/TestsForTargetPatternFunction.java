@@ -92,9 +92,8 @@ final class TestsForTargetPatternFunction implements SkyFunction {
       return null;
     }
 
-    ResolvedTargets.Builder<Target> builder = ResolvedTargets.builder();
-    builder.mergeError(hasError);
-    Map<PackageIdentifier, Package> packageMap = new HashMap<>();
+    ImmutableSet.Builder<Target> targets = ImmutableSet.builderWithExpectedSize(labels.size());
+    Map<PackageIdentifier, Package> packageMap = HashMap.newHashMap(pkgIdentifiers.size());
     for (SkyKey packagesKey : pkgIdentifiers) {
       // Don't bother to check for exceptions - the incoming list should only contain valid targets.
       PackageValue packagesValue = (PackageValue) packages.get(packagesKey);
@@ -107,20 +106,26 @@ final class TestsForTargetPatternFunction implements SkyFunction {
       packageMap.put((PackageIdentifier) packagesKey.argument(), packagesValue.getPackage());
     }
 
+    // Recursive patterns emit all the labels of a package together.
+    PackageIdentifier previous = null;
+    Package pkg = null;
     for (Label label : labels) {
-      Package pkg = packageMap.get(label.getPackageIdentifier());
+      if (previous != label.getPackageIdentifier()) {
+        previous = label.getPackageIdentifier();
+        pkg = packageMap.get(previous);
+      }
       if (pkg == null) {
         continue;
       }
       try {
-        builder.add(pkg.getTarget(label.getName()));
+        targets.add(pkg.getTarget(label.getName()));
         if (pkg.containsErrors()) {
-          builder.setError();
+          hasError = true;
         }
       } catch (NoSuchTargetException e) {
-        builder.setError();
+        hasError = true;
       }
     }
-    return builder.build();
+    return new ResolvedTargets<>(targets.build(), hasError);
   }
 }
