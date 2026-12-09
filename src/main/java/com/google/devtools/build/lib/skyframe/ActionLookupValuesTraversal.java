@@ -26,8 +26,9 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.concurrent.Sharder;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.ArrayList;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
 /** Represents the traversal of the ActionLookupValues in a build. */
@@ -36,14 +37,19 @@ public final class ActionLookupValuesTraversal {
   private final Sharder<ActionLookupValue> actionLookupValueShards =
       new Sharder<>(NUM_JOBS, /* expectedTotalSize= */ 200_000);
 
+  // Each traversal worker owns one small, unsynchronized staging buffer.
+  private static final int BLOCK_SIZE = 2048;
+  private final ConcurrentHashMap<Thread, ArrayList<ActionLookupValue>> pending =
+      new ConcurrentHashMap<>();
+
   // Metrics.
-  private final AtomicInteger configuredObjectCount = new AtomicInteger();
-  private final AtomicInteger configuredTargetCount = new AtomicInteger();
+  private final LongAdder configuredObjectCount = new LongAdder();
+  private final LongAdder configuredTargetCount = new LongAdder();
   private final LongAdder actionCount = new LongAdder();
   private final LongAdder actionCountNotIncludingAspects = new LongAdder();
-  private final AtomicInteger inputFileConfiguredTargetCount = new AtomicInteger();
-  private final AtomicInteger outputFileConfiguredTargetCount = new AtomicInteger();
-  private final AtomicInteger otherConfiguredTargetCount = new AtomicInteger();
+  private final LongAdder inputFileConfiguredTargetCount = new LongAdder();
+  private final LongAdder outputFileConfiguredTargetCount = new LongAdder();
+  private final LongAdder otherConfiguredTargetCount = new LongAdder();
 
   @ThreadSafe
   void accumulate(ActionLookupKey key, SkyValue value) {
@@ -61,9 +67,9 @@ public final class ActionLookupValuesTraversal {
     if (isDelegatedConfiguredTargetValue(key, value)) {
       return;
     }
-    configuredObjectCount.incrementAndGet();
+    configuredObjectCount.increment();
     if (isConfiguredTarget) {
-      configuredTargetCount.incrementAndGet();
+      configuredTargetCount.increment();
     }
     if (isActionLookupValue) {
       ActionLookupValue alv = (ActionLookupValue) value;
@@ -72,7 +78,13 @@ public final class ActionLookupValuesTraversal {
       if (isConfiguredTarget) {
         actionCountNotIncludingAspects.add(numActions);
       }
-      actionLookupValueShards.add(alv);
+      ArrayList<ActionLookupValue> block =
+          pending.computeIfAbsent(Thread.currentThread(), unused -> new ArrayList<>());
+      block.add(alv);
+      if (block.size() == BLOCK_SIZE) {
+        actionLookupValueShards.addAll(block);
+        block.clear();
+      }
       return;
     }
     ConfiguredTarget configuredTarget;
@@ -86,13 +98,13 @@ public final class ActionLookupValuesTraversal {
               String.format("Unexpected value type: %s %s %s", value.getClass(), key, value)));
       return;
     }
-    AtomicInteger counter =
+    LongAdder counter =
         switch (configuredTarget) {
           case InputFileConfiguredTarget input -> inputFileConfiguredTargetCount;
           case OutputFileConfiguredTarget output -> outputFileConfiguredTargetCount;
           default -> otherConfiguredTargetCount;
         };
-    counter.incrementAndGet();
+    counter.increment();
   }
 
   /**
@@ -108,6 +120,9 @@ public final class ActionLookupValuesTraversal {
   }
 
   Sharder<ActionLookupValue> getActionLookupValueShards() {
+    // Called only after all traversal workers have joined.
+    pending.values().forEach(actionLookupValueShards::addAll);
+    pending.clear();
     return actionLookupValueShards;
   }
 
@@ -117,12 +132,12 @@ public final class ActionLookupValuesTraversal {
 
   BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics.Builder getMetrics() {
     return BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics.newBuilder()
-        .setActionLookupValueCount(configuredObjectCount.get())
-        .setActionLookupValueCountNotIncludingAspects(configuredTargetCount.get())
+        .setActionLookupValueCount(configuredObjectCount.intValue())
+        .setActionLookupValueCountNotIncludingAspects(configuredTargetCount.intValue())
         .setActionCount(actionCount.intValue())
         .setActionCountNotIncludingAspects(actionCountNotIncludingAspects.intValue())
-        .setInputFileConfiguredTargetCount(inputFileConfiguredTargetCount.get())
-        .setOutputFileConfiguredTargetCount(outputFileConfiguredTargetCount.get())
-        .setOtherConfiguredTargetCount(otherConfiguredTargetCount.get());
+        .setInputFileConfiguredTargetCount(inputFileConfiguredTargetCount.intValue())
+        .setOutputFileConfiguredTargetCount(outputFileConfiguredTargetCount.intValue())
+        .setOtherConfiguredTargetCount(otherConfiguredTargetCount.intValue());
   }
 }

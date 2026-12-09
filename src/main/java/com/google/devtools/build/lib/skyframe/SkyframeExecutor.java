@@ -46,7 +46,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
-import com.google.common.collect.Lists;
 import com.google.common.collect.Range;
 import com.google.common.collect.Sets;
 import com.google.common.eventbus.EventBus;
@@ -301,11 +300,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountedCompleter;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
-import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
@@ -3885,8 +3884,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
         // is necessary to avoid collecting nodes that are in the graph from a previous build, but
         // unnecessary for this build.
         // TODO: jhorvitz - We could use the faster parallel sweep on clean builds.
-        new TransitiveActionLookupKeysCollector(getWalkableGraph())
-            .collect(Iterables.concat(topLevelCtKeys, aspectKeys), alvTraversal);
+        new TransitiveActionLookupKeysCollector(getEvaluator(), alvTraversal)
+            .collect(Iterables.concat(topLevelCtKeys, aspectKeys));
       }
       return alvTraversal;
     }
@@ -4363,95 +4362,97 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
    * shutdown at the end of analysis.
    */
   private static final class TransitiveActionLookupKeysCollector {
-    private final WalkableGraph walkableGraph;
+    private static final int BATCH_SIZE = 64;
+    private final MemoizingEvaluator evaluator;
+    private final ActionLookupValuesTraversal traversal;
+    private final Set<ActionLookupKey> seen = Sets.newConcurrentHashSet();
 
-    private TransitiveActionLookupKeysCollector(WalkableGraph walkableGraph) {
-      this.walkableGraph = walkableGraph;
+    private TransitiveActionLookupKeysCollector(
+        MemoizingEvaluator evaluator, ActionLookupValuesTraversal traversal) {
+      this.evaluator = evaluator;
+      this.traversal = traversal;
     }
 
-    /**
-     * Traverses the transitive closure of {@code visitationRoots} and returns an {@link
-     * ActionLookupKey} keyed map to corresponding values for all visited keys.
-     */
-    private void collect(
-        Iterable<ActionLookupKey> visitationRoots, ActionLookupValuesTraversal alvTraversal)
-        throws InterruptedException {
-      ForkJoinPool executorService =
+    private void collect(Iterable<ActionLookupKey> roots) throws InterruptedException {
+      ForkJoinPool pool =
           NamedForkJoinPool.newNamedPool(
               "find-action-lookup-values-in-build", Runtime.getRuntime().availableProcessors());
-      var seen = Sets.<ActionLookupKey>newConcurrentHashSet();
-      List<Future<?>> futures = Lists.newArrayListWithCapacity(Iterables.size(visitationRoots));
-      for (ActionLookupKey key : visitationRoots) {
-        if (seen.add(key)) {
-          futures.add(executorService.submit(new VisitActionLookupKey(key, seen, alvTraversal)));
-        }
-      }
       try {
+        List<Future<?>> futures = new ArrayList<>();
+        ArrayList<ActionLookupKey> batch = new ArrayList<>(BATCH_SIZE);
+        for (ActionLookupKey key : roots) {
+          if (seen.add(key)) {
+            batch.add(key);
+            if (batch.size() == BATCH_SIZE) {
+              futures.add(pool.submit(new VisitBatch(null, batch)));
+              batch = new ArrayList<>(BATCH_SIZE);
+            }
+          }
+        }
+        if (!batch.isEmpty()) {
+          futures.add(pool.submit(new VisitBatch(null, batch)));
+        }
         for (Future<?> future : futures) {
           future.get();
         }
       } catch (ExecutionException e) {
         throw new IllegalStateException("Error collecting transitive ActionLookupValues", e);
       } finally {
-        if (!executorService.isShutdown() && ExecutorUtil.interruptibleShutdown(executorService)) {
-          // Preserve the interrupt status.
+        if (!pool.isShutdown() && ExecutorUtil.interruptibleShutdown(pool)) {
           Thread.currentThread().interrupt();
         }
       }
     }
 
-    private final class VisitActionLookupKey extends RecursiveAction {
-      private final ActionLookupKey key;
-      private final Set<ActionLookupKey> seen;
-      private final ActionLookupValuesTraversal alvTraversal;
+    // Walk short chains locally. Split wide frontiers into independently stealable batches
+    // without allocating a task and a list of children for every configured target.
+    private final class VisitBatch extends CountedCompleter<Void> {
+      private final ArrayList<ActionLookupKey> pending;
 
-      private VisitActionLookupKey(
-          ActionLookupKey key,
-          Set<ActionLookupKey> seen,
-          ActionLookupValuesTraversal alvTraversal) {
-        this.key = key;
-        this.seen = seen;
-        this.alvTraversal = alvTraversal;
+      private VisitBatch(@Nullable VisitBatch parent, ArrayList<ActionLookupKey> pending) {
+        super(parent);
+        this.pending = pending;
       }
 
       @Override
       public void compute() {
-        SkyValue value = null;
         try {
-          value = walkableGraph.getValue(key);
+          while (!pending.isEmpty()) {
+            ActionLookupKey key = pending.removeLast();
+            NodeEntry entry = evaluator.getExistingEntryAtCurrentlyEvaluatingVersion(key);
+            if (entry == null || !entry.isDone()) {
+              continue;
+            }
+            SkyValue value = entry.getValue();
+            if (value == null) {
+              continue;
+            }
+            traversal.accumulate(key, value);
+            for (SkyKey dep : entry.getDirectDeps()) {
+              // PlatformFunction depends on a configured target through a PlatformValue.Key.
+              if (dep.functionName().equals(SkyFunctions.PLATFORM)) {
+                dep =
+                    PlatformFunction.configuredTargetDep(
+                        ((PlatformValue.Key) dep.argument()).label());
+              }
+              if (dep instanceof ActionLookupKey depKey && seen.add(depKey)) {
+                pending.add(depKey);
+                if (pending.size() == 2 * BATCH_SIZE) {
+                  var split = pending.subList(BATCH_SIZE, 2 * BATCH_SIZE);
+                  VisitBatch child = new VisitBatch(this, new ArrayList<>(split));
+                  split.clear();
+                  addToPendingCount(1);
+                  child.fork();
+                }
+              }
+            }
+          }
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
-        }
-        if (value == null) { // The value failed to evaluate.
+          completeExceptionally(e);
           return;
         }
-
-        alvTraversal.accumulate(key, value);
-
-        Iterable<SkyKey> directDeps;
-        try {
-          directDeps = walkableGraph.getDirectDeps(key);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-          return;
-        }
-        var subtasks = new ArrayList<VisitActionLookupKey>();
-        for (SkyKey dep : directDeps) {
-          // Besides PlatformFunction, the subgraph of dependencies of ActionLookupKeys never has
-          // a non-ActionLookupKey depending on an ActionLookupKey. So we can skip any other
-          // non-ActionLookupKeys in the traversal as an optimization.
-          if (dep.functionName().equals(SkyFunctions.PLATFORM)) {
-            var platformLabel = ((PlatformValue.Key) dep.argument()).label();
-            dep = PlatformFunction.configuredTargetDep(platformLabel);
-          }
-          if (!(dep instanceof ActionLookupKey depKey)) {
-            continue;
-          }
-          if (seen.add(depKey)) {
-            subtasks.add(new VisitActionLookupKey(depKey, seen, alvTraversal));
-          }
-        }
-        invokeAll(subtasks);
+        tryComplete();
       }
     }
   }
