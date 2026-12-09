@@ -35,6 +35,8 @@ import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.OutputPathMnemonicComputer;
+import com.google.devtools.build.lib.analysis.config.StarlarkDefinedConfigTransition;
+import com.google.devtools.build.lib.analysis.config.StarlarkTransitionCache;
 import com.google.devtools.build.lib.analysis.config.transitions.ConfigurationTransition;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.analysis.util.DummyTestFragment;
@@ -49,6 +51,7 @@ import com.google.devtools.build.lib.packages.StructImpl;
 import com.google.devtools.build.lib.packages.util.BazelMockAndroidSupport;
 import com.google.devtools.build.lib.rules.cpp.CppOptions;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
+import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestRuleClassProvider;
 import com.google.devtools.build.lib.util.EnvVar;
@@ -149,6 +152,62 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
             srcs = ["main2.c"],
         )
         """);
+  }
+
+  @Test
+  public void transitionCannotReadPrivateAttributeByNativeName() throws Exception {
+    scratch.file(
+        "private_attr/defs.bzl",
+        """
+        def _impl(settings, attr):
+            if hasattr(attr, "$hidden") or getattr(attr, "$hidden", None) != None:
+                fail("private attribute exposed under its native name")
+            return {"//command_line_option:foo": "ok"}
+
+        change = transition(implementation = _impl,
+            inputs = [], outputs = ["//command_line_option:foo"])
+        leaf = rule(implementation = lambda ctx: [])
+        owner = rule(implementation = lambda ctx: [], attrs = {
+            "dep": attr.label(cfg = change),
+            "_hidden": attr.string(default = "secret"),
+        })
+        """);
+    scratch.file(
+        "private_attr/BUILD",
+        """
+        load(":defs.bzl", "leaf", "owner")
+        leaf(name = "dep")
+        owner(name = "test", dep = ":dep")
+        """);
+
+    assertThat(getConfiguredTarget("//private_attr:test")).isNotNull();
+  }
+
+  @Test
+  public void deserializedAttributeTransitionCanLookUpItsSettings() throws Exception {
+    writeBasicTestFiles();
+    ConfiguredAttributeMapper mapper =
+        getConfiguredTargetAndData("//test/starlark:test").getAttributeMapperForTesting();
+    var provider =
+        (StarlarkAttributeTransitionProvider)
+            mapper.getAttributeDefinition("dep").getTransitionFactory();
+    new SerializationTester(provider)
+        .addDependency(
+            StarlarkDefinedConfigTransition.class,
+            provider.getStarlarkDefinedConfigTransitionForTesting())
+        .makeMemoizing()
+        .setVerificationFunction(
+            (StarlarkAttributeTransitionProvider original,
+                StarlarkAttributeTransitionProvider restored) -> {
+              var data = AttributeTransitionData.builder().attributes(mapper).build();
+              var transition = restored.create(data);
+              assertThat(transition).isEqualTo(original.create(data));
+              assertThat(
+                      new StarlarkTransitionCache()
+                          .getAllStarlarkBuildSettings(transition, ImmutableMap.of()))
+                  .isEmpty();
+            })
+        .runTests();
   }
 
   @Test

@@ -27,9 +27,14 @@ import javax.annotation.Nullable;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.eval.StarlarkThread.Frame;
 import net.starlark.java.spelling.SpellChecker;
+import net.starlark.java.syntax.CallExpression;
+import net.starlark.java.syntax.DotExpression;
+import net.starlark.java.syntax.Identifier;
 import net.starlark.java.syntax.Location;
+import net.starlark.java.syntax.NodeVisitor;
 import net.starlark.java.syntax.Resolver;
 import net.starlark.java.syntax.StarlarkType;
+import net.starlark.java.syntax.StringLiteral;
 import net.starlark.java.syntax.TypeTable;
 import net.starlark.java.syntax.Types;
 
@@ -223,6 +228,71 @@ public sealed class StarlarkFunction implements StarlarkCallable {
    */
   public ImmutableList<String> getParameterNames() {
     return rfn.getParameterNames();
+  }
+
+  /**
+   * Returns the fields read directly from a parameter, or null if the parameter escapes. A
+   * captured, passed, or otherwise indirectly accessed parameter needs the whole object.
+   */
+  @Nullable
+  public ImmutableList<String> getParameterFields(int index) {
+    if (index < 0 || index >= getNumOrdinaryParameters() || Debug.debugger.get() != null) {
+      return null;
+    }
+    Resolver.Binding binding = rfn.getLocals().get(index);
+    if (binding.getScope() != Resolver.Scope.LOCAL) {
+      return null;
+    }
+    ParameterFieldVisitor visitor = new ParameterFieldVisitor(binding);
+    visitor.visitBlock(rfn.getBody());
+    return visitor.escapes ? null : ImmutableList.copyOf(visitor.fields);
+  }
+
+  private static final class ParameterFieldVisitor extends NodeVisitor {
+    private final Resolver.Binding binding;
+    private final java.util.LinkedHashSet<String> fields = new java.util.LinkedHashSet<>();
+    private boolean escapes;
+
+    ParameterFieldVisitor(Resolver.Binding binding) {
+      this.binding = binding;
+    }
+
+    @Override
+    public void visit(Identifier id) {
+      if (id.getBinding() == binding) {
+        escapes = true;
+      }
+    }
+
+    @Override
+    public void visit(CallExpression call) {
+      // A shadowed builtin, a dynamic field name or an unpacked call can inspect the whole value.
+      if (call.getFunction() instanceof Identifier fn
+          && fn.getBinding() != null
+          && fn.getBinding().getScope() == Resolver.Scope.UNIVERSAL
+          && (fn.getName().equals("getattr") || fn.getName().equals("hasattr"))
+          && call.getNumPositionalArguments() >= 2
+          && call.getArguments().get(0).getValue() instanceof Identifier id
+          && id.getBinding() == binding
+          && call.getArguments().get(1).getValue() instanceof StringLiteral field) {
+        fields.add(field.getValue());
+        // Defaults are evaluated even when the requested field exists.
+        for (int i = 2; i < call.getArguments().size(); i++) {
+          visit(call.getArguments().get(i));
+        }
+        return;
+      }
+      super.visit(call);
+    }
+
+    @Override
+    public void visit(DotExpression dot) {
+      if (dot.getObject() instanceof Identifier id && id.getBinding() == binding) {
+        fields.add(dot.getField().getName());
+      } else {
+        super.visit(dot);
+      }
+    }
   }
 
   /** Returns the number of ordinary (non-residual, non-keyword-only) parameters. */
