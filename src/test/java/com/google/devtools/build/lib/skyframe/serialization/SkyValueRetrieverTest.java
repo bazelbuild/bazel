@@ -875,7 +875,7 @@ public final class SkyValueRetrieverTest {
 
     // Simulates an in-flight lookup being abandoned due to state eviction (e.g. from memory
     // pressure).
-    lookups.get(0).abandon(new StateEvictedException());
+    lookups.get(0).abandon(StateEvictedException.INSTANCE);
 
     var thrown =
         assertThrows(
@@ -897,13 +897,13 @@ public final class SkyValueRetrieverTest {
     assertThat(thrown)
         .hasMessageThat()
         .contains("lookup abandoned during deserialization for " + key);
-    assertThat(thrown).hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown).hasCauseThat().isSameInstanceAs(StateEvictedException.INSTANCE);
 
     var thrownByLookup0 = assertThrows(ExecutionException.class, lookups.get(0)::get).getCause();
-    assertThat(thrownByLookup0).isInstanceOf(StateEvictedException.class);
+    assertThat(thrownByLookup0).isSameInstanceAs(StateEvictedException.INSTANCE);
 
     var thrownByLookup1 = assertThrows(ExecutionException.class, lookups.get(1)::get).getCause();
-    assertThat(thrownByLookup1).isInstanceOf(StateEvictedException.class);
+    assertThat(thrownByLookup1).isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
@@ -955,7 +955,10 @@ public final class SkyValueRetrieverTest {
                         key,
                         state));
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
-    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
@@ -1052,7 +1055,10 @@ public final class SkyValueRetrieverTest {
                         key2,
                         state2));
     assertThat(thrown2).hasMessageThat().contains("waiting for deserialization result for " + key2);
-    assertThat(thrown2).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown2)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
 
     var thrown1 =
         assertThrows(
@@ -1066,7 +1072,10 @@ public final class SkyValueRetrieverTest {
                         key1,
                         state1));
     assertThat(thrown1).hasMessageThat().contains("waiting for deserialization result for " + key1);
-    assertThat(thrown1).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown1)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
@@ -1125,7 +1134,10 @@ public final class SkyValueRetrieverTest {
                         key,
                         state));
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
-    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
@@ -1166,7 +1178,10 @@ public final class SkyValueRetrieverTest {
                         key,
                         context));
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
-    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
@@ -1192,16 +1207,15 @@ public final class SkyValueRetrieverTest {
     Future<?> abandonFuture;
     try {
       abandonFuture =
-          executor.submit(
-              () -> {
-                try {
-                  doLookupEntered.await();
-                  abandonStarted.countDown();
-                  continuation.abandon(new StateEvictedException());
-                } catch (InterruptedException e) {
-                  Thread.currentThread().interrupt();
-                }
-              });
+          executor.submit(() -> {
+            try {
+              doLookupEntered.await();
+              abandonStarted.countDown();
+              continuation.abandon(StateEvictedException.INSTANCE);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          });
 
       ListenableFuture<?> processResult =
           continuation.process(

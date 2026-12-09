@@ -670,10 +670,16 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
    * the subclasses for more details.
    */
   public static sealed class LookupAbandonedException extends Exception {
-    LookupAbandonedException() {}
-
     LookupAbandonedException(Throwable cause) {
       super(cause);
+    }
+
+    LookupAbandonedException(
+        @Nullable String message,
+        @Nullable Throwable cause,
+        boolean enableSuppression,
+        boolean writableStackTrace) {
+      super(message, cause, enableSuppression, writableStackTrace);
     }
   }
 
@@ -683,7 +689,37 @@ public final class SharedValueDeserializationContext extends MemoizingDeserializ
    * <p>Since the compute state is lost, there's no way to perform the Skyframe lookups needed to
    * satisfy the {@link SkyframeLookup}.
    */
-  public static final class StateEvictedException extends LookupAbandonedException {}
+  public static final class StateEvictedException extends LookupAbandonedException {
+    /**
+     * Singleton instance.
+     *
+     * <p>Compute-state eviction can abandon many lookups across SkyKeys at once. Using a stackless
+     * singleton avoids stack trace capture during memory pressure and lets Guava's {@code
+     * AggregateFuture} deduplicate repeated eviction failures by identity instead of logging each
+     * one at {@code SEVERE}.
+     */
+    @SuppressWarnings("StaticAssignmentOfThrowable")
+    public static final StateEvictedException INSTANCE = new StateEvictedException();
+
+    private StateEvictedException() {
+      super(
+          "Compute state evicted",
+          /* cause= */ null,
+          /* enableSuppression= */ false,
+          /* writableStackTrace= */ false);
+    }
+
+    /**
+     * Does nothing.
+     *
+     * <p>Overridden so {@link #INSTANCE} remains stackless and immutable even if called explicitly.
+     */
+    @Override
+    public Throwable fillInStackTrace() {
+      // No-op to avoid capturing the stack trace.
+      return this;
+    }
+  }
 
   /**
    * A lookup is abandoned because another sub-value failed to deserialize (possibly due to a failed

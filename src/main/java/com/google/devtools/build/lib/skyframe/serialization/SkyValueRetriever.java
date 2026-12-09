@@ -572,7 +572,7 @@ public final class SkyValueRetriever {
           new FutureCallback<SkyframeLookupContinuation>() {
             @Override
             public void onSuccess(SkyframeLookupContinuation continuation) {
-              continuation.abandon(new StateEvictedException());
+              continuation.abandon(StateEvictedException.INSTANCE);
             }
 
             @Override
@@ -590,7 +590,7 @@ public final class SkyValueRetriever {
       implements SerializationState {
     @Override
     public void cleanupSerializationState() {
-      continuation.abandon(new StateEvictedException());
+      continuation.abandon(StateEvictedException.INSTANCE);
     }
   }
 
