@@ -59,16 +59,11 @@ public record RepositoryMappingValue(
     requireNonNull(moduleRepoName, "moduleRepoName");
   }
 
-  // Placeholder module name and repo name shared by all special repos without an associated
-  // module. It isn't a valid module name and thus can't clash with that of a real module. Must be
-  // declared before the constants below, which use it during class initialization.
-  private static final String SPECIAL_MODULE_NAME = RepositoryName.BUILTINS.getName();
-
   public static final RepositoryMappingValue VALUE_FOR_EMPTY_ROOT_MODULE =
-      RepositoryMappingValue.create(RepositoryMapping.EMPTY, "", Version.EMPTY, "");
+      RepositoryMappingValue.createSpecial(RepositoryMapping.EMPTY, "");
 
   public static final RepositoryMappingValue NOT_FOUND_VALUE =
-      RepositoryMappingValue.createSpecial(null);
+      RepositoryMappingValue.createSpecial(null, "");
 
   public static final RepositoryMappingValue DEFAULT_VALUE_FOR_BUILTINS_REPO =
       RepositoryMappingValue.createSpecial(
@@ -78,7 +73,8 @@ public record RepositoryMappingValue(
                   RepositoryName.BUILTINS,
                   "",
                   RepositoryName.MAIN),
-              RepositoryName.BUILTINS));
+              RepositoryName.BUILTINS),
+          RepositoryName.BUILTINS.getName());
 
   public static RepositoryMappingValue create(
       RepositoryMapping repositoryMapping,
@@ -94,13 +90,13 @@ public record RepositoryMappingValue(
 
   /**
    * Returns a {@link RepositoryMappingValue} for certain special repos with no associated module
-   * (for example {@code @_builtins}). Their module name and repo name are {@code _builtins} and
-   * their module version is empty.
+   * (for example {@code @_builtins}). Their repo name is their module name and their module version
+   * is empty.
    */
   public static RepositoryMappingValue createSpecial(
-      @Nullable RepositoryMapping repositoryMapping) {
+      @Nullable RepositoryMapping repositoryMapping, String moduleName) {
     return new RepositoryMappingValue(
-        repositoryMapping, SPECIAL_MODULE_NAME, Version.EMPTY.getNormalized(), SPECIAL_MODULE_NAME);
+        repositoryMapping, moduleName, Version.EMPTY.getNormalized(), moduleName);
   }
 
   /**

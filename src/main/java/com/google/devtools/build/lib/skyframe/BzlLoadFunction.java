@@ -941,7 +941,8 @@ public class BzlLoadFunction implements SkyFunction {
       return RepositoryMappingValue.createSpecial(
           RepositoryMapping.create(
               ImmutableMap.of("bazel_tools", RepositoryName.BAZEL_TOOLS),
-              RepositoryName.BAZEL_TOOLS));
+              RepositoryName.BAZEL_TOOLS),
+          RepositoryName.BAZEL_TOOLS.getName());
     }
 
     // This is either a .bzl loaded from BUILD files, or a .bzl loaded for bzlmod, so we can just
