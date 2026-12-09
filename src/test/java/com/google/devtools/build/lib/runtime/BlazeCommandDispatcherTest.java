@@ -15,7 +15,6 @@ package com.google.devtools.build.lib.runtime;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
-import static com.google.devtools.build.lib.bazel.BazelServices.BAZEL_SERVICES;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.util.Arrays.asList;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -106,9 +105,6 @@ public final class BlazeCommandDispatcherTest {
             scratch.dir("install_base"), scratch.dir("output_base"), scratch.dir("user_root"));
     OptionsParsingResult startupOptionsProvider =
         OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
-    for (var service : BAZEL_SERVICES) {
-      service.globalInit(startupOptionsProvider, BAZEL_SERVICES);
-    }
     // no ConfiguredTargetFactory is needed for testing command dispatch
     BlazeRuntime.Builder builder =
         new BlazeRuntime.Builder()
@@ -130,9 +126,6 @@ public final class BlazeCommandDispatcherTest {
                     }
                   }
                 });
-    for (var service : BAZEL_SERVICES) {
-      builder.addBlazeService(service);
-    }
     for (BlazeModule module : additionalModules) {
       builder.addBlazeModule(module);
     }

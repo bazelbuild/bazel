@@ -108,7 +108,6 @@ import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.LoggingUtil;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.Pair;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.util.TestType;
 import com.google.devtools.build.lib.util.ThreadUtils;
@@ -181,7 +180,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
   private final FileSystem fileSystem;
   private final UUID instanceId;
   private final ImmutableList<BlazeModule> blazeModules;
-  private final ImmutableList<BlazeService> blazeServices;
   private final Map<String, BlazeCommand> commandMap = new LinkedHashMap<>();
   private final Clock clock;
   private final Runnable abruptShutdownHandler;
@@ -249,7 +247,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       Runnable abruptShutdownHandler,
       OptionsParsingResult startupOptionsProvider,
       ImmutableList<BlazeModule> blazeModules,
-      ImmutableList<BlazeService> blazeServices,
       SubscriberExceptionHandler eventBusExceptionHandler,
       BugReporter bugReporter,
       ProjectFile.Provider projectFileProvider,
@@ -267,7 +264,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     this.fileSystem = fileSystem;
     this.instanceId = instanceId;
     this.blazeModules = blazeModules;
-    this.blazeServices = blazeServices;
     overrideCommands(commands);
 
     this.packageFactory = pkgFactory;
@@ -646,10 +642,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     return blazeModules;
   }
 
-  public Iterable<OptionsSupplier> getOptionsSuppliers() {
-    return Iterables.concat(blazeModules, blazeServices);
-  }
-
   /**
    * Returns the first {@link BlazeModule} that is an instance of a given class or interface.
    *
@@ -663,24 +655,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     for (BlazeModule module : blazeModules) {
       if (moduleClass.isInstance(module)) {
         return moduleClass.cast(module);
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Returns the first {@link BlazeService} that is an instance of a given class or interface.
-   *
-   * @param serviceClass a class or interface that we want to match to a service
-   * @param <T> the type of the service's class
-   * @return a service that is an instance of the given class or interface, or null if no such
-   *     service exists
-   */
-  @Nullable
-  public <T extends BlazeService> T getBlazeService(Class<T> serviceClass) {
-    for (BlazeService service : blazeServices) {
-      if (serviceClass.isInstance(service)) {
-        return serviceClass.cast(service);
       }
     }
     return null;
@@ -1041,7 +1015,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
    */
   public static void main(
       Iterable<Class<? extends BlazeModule>> blazeModuleClasses,
-      Iterable<BlazeService> blazeServices,
       String[] args,
       @Nullable Throwable delayedJniLinkingError) {
     // Transform args into Bazel's internal string representation.
@@ -1051,16 +1024,14 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     // blaze.cc will put --batch first if the user set it.
     if (args.length >= 1 && args[0].equals("--batch")) {
       // Run Blaze in batch mode.
-      exit(batchMain(blazeModules, blazeServices, args, delayedJniLinkingError));
+      exit(batchMain(blazeModules, args, delayedJniLinkingError));
     }
     logger.atInfo().log(
         "Starting Bazel server with pid %d, args %s",
         ProcessHandle.current().pid(), SafeRequestLogging.redactArguments(Arrays.asList(args)));
     try {
       // Run Blaze in server mode.
-      exit(
-          serverMain(
-              blazeModules, blazeServices, OutErr.SYSTEM_OUT_ERR, args, delayedJniLinkingError));
+      exit(serverMain(blazeModules, OutErr.SYSTEM_OUT_ERR, args, delayedJniLinkingError));
     } catch (RuntimeException | Error e) { // A definite bug...
       Crash crash = Crash.from(e);
       BugReport.handleCrash(crash, CrashContext.keepAlive().withArgs(args));
@@ -1121,12 +1092,11 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
    * </code> in <code>blaze.cc</code> by reconstructing the startup options from their parsed
    * versions instead of using <code>argv</code> verbatim.
    */
-  static CommandLineOptions splitStartupOptions(
-      Iterable<OptionsSupplier> suppliers, String... args) {
+  static CommandLineOptions splitStartupOptions(Iterable<BlazeModule> modules, String... args) {
     List<String> prefixes = new ArrayList<>();
     List<OptionDefinition> startupOptions = new ArrayList<>();
     for (Class<? extends OptionsBase> defaultOptions :
-        BlazeCommandUtils.getStartupOptions(suppliers)) {
+        BlazeCommandUtils.getStartupOptions(modules)) {
       startupOptions.addAll(OptionDefinition.getOptionDefinitions(defaultOptions));
     }
 
@@ -1218,13 +1188,11 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
    */
   private static int batchMain(
       Iterable<BlazeModule> blazeModules,
-      Iterable<BlazeService> blazeServices,
       String[] args,
       @Nullable Throwable delayedJniLinkingError) {
     InterruptSignalHandler signalHandler =
         captureSigint(getSlowInterruptMessageSuffix(blazeModules));
-    CommandLineOptions commandLineOptions =
-        splitStartupOptions(Iterables.concat(blazeModules, blazeServices), args);
+    CommandLineOptions commandLineOptions = splitStartupOptions(blazeModules, args);
     logger.atInfo().log(
         "Running Bazel in batch mode with pid %d, startup args %s",
         ProcessHandle.current().pid(),
@@ -1238,7 +1206,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       runtime =
           newRuntime(
               blazeModules,
-              blazeServices,
               commandLineOptions.getStartupArgs(),
               delayedJniLinkingError,
               /* abruptShutdownHandler= */ null);
@@ -1349,7 +1316,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
    */
   private static int serverMain(
       Iterable<BlazeModule> blazeModules,
-      Iterable<BlazeService> blazeServices,
       OutErr outErr,
       String[] args,
       @Nullable Throwable delayedJniLinkingError) {
@@ -1360,7 +1326,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       BlazeRuntime runtime =
           newRuntime(
               blazeModules,
-              blazeServices,
               Arrays.asList(args),
               delayedJniLinkingError,
               prepareForAbruptShutdown);
@@ -1438,9 +1403,9 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
    * we just report an unknown source for every startup option.
    */
   private static OptionsParsingResult parseStartupOptions(
-      Iterable<OptionsSupplier> suppliers, List<String> args) throws OptionsParsingException {
+      Iterable<BlazeModule> modules, List<String> args) throws OptionsParsingException {
     ImmutableList<Class<? extends OptionsBase>> optionClasses =
-        BlazeCommandUtils.getStartupOptions(suppliers);
+        BlazeCommandUtils.getStartupOptions(modules);
 
     // First parse the command line so that we get the option_sources argument
     OptionsParser parser =
@@ -1477,13 +1442,11 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
    */
   private static BlazeRuntime newRuntime(
       Iterable<BlazeModule> blazeModules,
-      Iterable<BlazeService> blazeServices,
       List<String> args,
       @Nullable Throwable delayedJniLinkingError,
       @Nullable Runnable abruptShutdownHandler)
       throws AbruptExitException, OptionsParsingException {
-    OptionsParsingResult options =
-        parseStartupOptions(Iterables.concat(blazeModules, blazeServices), args);
+    OptionsParsingResult options = parseStartupOptions(blazeModules, args);
     BlazeServerStartupOptions startupOptions = options.getOptions(BlazeServerStartupOptions.class);
 
     // Install user-specified redactions before anything logs a command line.
@@ -1498,16 +1461,8 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     }
     CustomFailureDetailPublisher.setFailureDetailFilePath(failureDetailOut.getPathString());
 
-    for (BlazeService service : blazeServices) {
-      try {
-        service.globalInit(options, blazeServices);
-      } catch (SerializedAbruptExitException e) {
-        throw AbruptExitException.fromSerialized(e);
-      }
-    }
-
     for (BlazeModule module : blazeModules) {
-      module.globalInit(options, blazeServices);
+      module.globalInit(options);
     }
 
     String productName = startupOptions.getProductName().toLowerCase(Locale.US);
@@ -1686,10 +1641,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       runtimeBuilder.addBlazeModule(blazeModule);
     }
 
-    for (BlazeService blazeService : blazeServices) {
-      runtimeBuilder.addBlazeService(blazeService);
-    }
-
     BlazeRuntime runtime = runtimeBuilder.build();
 
     CustomExitCodePublisher.setAbruptExitStatusFileDir(
@@ -1824,7 +1775,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     private Runnable abruptShutdownHandler;
     private OptionsParsingResult startupOptionsProvider;
     private final ArrayList<BlazeModule> blazeModules = new ArrayList<>();
-    private final ArrayList<BlazeService> blazeServices = new ArrayList<>();
     private SubscriberExceptionHandler eventBusExceptionHandler =
         (throwable, context) -> BugReport.handleCrash(throwable);
     private UUID instanceId;
@@ -1939,7 +1889,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
               abruptShutdownHandler,
               startupOptionsProvider,
               ImmutableList.copyOf(blazeModules),
-              ImmutableList.copyOf(blazeServices),
               eventBusExceptionHandler,
               bugReporter,
               projectFileProvider,
@@ -2005,34 +1954,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
 
     public ImmutableList<BlazeModule> getBlazeModules() {
       return ImmutableList.copyOf(blazeModules);
-    }
-
-    @CanIgnoreReturnValue
-    public Builder addBlazeService(BlazeService blazeService) {
-      blazeServices.add(blazeService);
-      return this;
-    }
-
-    public ImmutableList<BlazeService> getBlazeServices() {
-      return ImmutableList.copyOf(blazeServices);
-    }
-
-    @CanIgnoreReturnValue
-    public <T extends BlazeService> Builder overrideBlazeServiceForTesting(
-        Class<T> clazz, BlazeService blazeService) {
-      var index = -1;
-      for (var i = 0; i < blazeServices.size(); i++) {
-        if (clazz.isInstance(blazeServices.get(i))) {
-          index = i;
-          break;
-        }
-      }
-      if (index == -1) {
-        blazeServices.add(blazeService);
-      } else {
-        blazeServices.set(index, blazeService);
-      }
-      return this;
     }
 
     @CanIgnoreReturnValue

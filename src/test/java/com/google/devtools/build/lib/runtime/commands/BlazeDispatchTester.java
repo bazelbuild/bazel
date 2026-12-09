@@ -13,8 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.runtime.commands;
 
-import static com.google.devtools.build.lib.bazel.BazelServices.BAZEL_SERVICES;
-
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
@@ -27,13 +25,11 @@ import com.google.devtools.build.lib.runtime.BlazeCommandDispatcher;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
-import com.google.devtools.build.lib.runtime.BlazeService;
 import com.google.devtools.build.lib.runtime.ServerBuilder;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue.Injected;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.AbruptExitException;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingResult;
 import java.io.IOException;
@@ -58,14 +54,6 @@ final class BlazeDispatchTester {
     try {
       OptionsParsingResult startupOptionsProvider =
           OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
-
-      for (BlazeService service : BAZEL_SERVICES) {
-        try {
-          service.globalInit(startupOptionsProvider, BAZEL_SERVICES);
-        } catch (SerializedAbruptExitException e) {
-          throw AbruptExitException.fromSerialized(e);
-        }
-      }
 
       ServerDirectories serverDirectories =
           new ServerDirectories(
@@ -97,10 +85,6 @@ final class BlazeDispatchTester {
                       builder.addCommands(commands);
                     }
                   });
-
-      for (BlazeService service : BAZEL_SERVICES) {
-        builder.addBlazeService(service);
-      }
 
       for (BlazeModule module : modulesFactory.apply(directories)) {
         builder.addBlazeModule(module);

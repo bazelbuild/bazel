@@ -239,26 +239,6 @@ java_library(
 )
 
 java_library(
-    name = "options_supplier",
-    srcs = ["OptionsSupplier.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/common/options",
-    ],
-)
-
-java_library(
-    name = "blaze_service",
-    srcs = [
-        "BlazeService.java",
-    ],
-    deps = [
-        ":options_supplier",
-        "//src/main/java/com/google/devtools/build/lib/util:serialized_abrupt_exit_exception",
-        "//src/main/java/com/google/devtools/common/options",
-    ],
-)
-
-java_library(
     name = "instrumentation_output",
     srcs = ["InstrumentationOutput.java"],
     deps = [
@@ -1081,7 +1061,6 @@ java_library(
         ":async_directory_cleaner",
         ":blaze_command_result",
         ":blaze_server_startup_options",
-        ":blaze_service",
         ":build_metadata_event",
         ":client_options",
         ":command_complete_event",
@@ -1098,7 +1077,6 @@ java_library(
         ":keep_state_after_build_option",
         ":memory_optimizations",
         ":memory_pressure",
-        ":options_supplier",
         ":original_unstructured_command_line_event",
         ":passive_experimental_event_handler",
         ":project_file",
@@ -1208,7 +1186,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util:file_system_lock",
         "//src/main/java/com/google/devtools/build/lib/util:interrupted_failure_details",
         "//src/main/java/com/google/devtools/build/lib/util:os",
-        "//src/main/java/com/google/devtools/build/lib/util:serialized_abrupt_exit_exception",
         "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//src/main/java/com/google/devtools/build/lib/util/io",
         "//src/main/java/com/google/devtools/build/lib/util/io:io-proto",

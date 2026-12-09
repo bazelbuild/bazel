@@ -19,7 +19,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.io.Files;
 import com.google.devtools.build.lib.bazel.Bazel;
-import com.google.devtools.build.lib.bazel.BazelServices;
 import com.google.devtools.build.lib.bazel.rules.BazelRuleClassProvider;
 import com.google.devtools.build.runfiles.Runfiles;
 import java.io.File;
@@ -43,7 +42,6 @@ public class BazelDocumentationTest {
     final File documentationFile = new File(documentationFilePath);
     DocumentationTestUtil.validateUserManual(
         Bazel.BAZEL_MODULES,
-        BazelServices.BAZEL_SERVICES,
         BazelRuleClassProvider.create(),
         Files.asCharSource(documentationFile, UTF_8).read(),
         ImmutableSet.of());

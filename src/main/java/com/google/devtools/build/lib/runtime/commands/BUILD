@@ -103,7 +103,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:instrumentation_output",
         "//src/main/java/com/google/devtools/build/lib/runtime:keep_going_option",
         "//src/main/java/com/google/devtools/build/lib/runtime:loading_phase_threads_option",
-        "//src/main/java/com/google/devtools/build/lib/runtime:options_supplier",
         "//src/main/java/com/google/devtools/build/lib/runtime:project_file_support",
         "//src/main/java/com/google/devtools/build/lib/runtime:starlark_options_parser",
         "//src/main/java/com/google/devtools/build/lib/runtime:target_provider_for_query_environment",

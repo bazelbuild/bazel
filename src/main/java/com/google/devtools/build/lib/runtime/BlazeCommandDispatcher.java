@@ -130,7 +130,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
                   return OptionsParser.getOptionsData(
                       BlazeCommandUtils.getOptions(
                           command.getClass(),
-                          runtime.getOptionsSuppliers(),
+                          runtime.getBlazeModules(),
                           runtime.getRuleClassProvider()));
                 }
               });
