@@ -7,7 +7,6 @@ ALLOWLISTS = [
     "//tools/allowlists/function_transition_allowlist:srcs",
     "//tools/allowlists/initializer_allowlist:srcs",
     "//tools/allowlists/materializer_rule_allowlist:srcs",
-    "//tools/allowlists/subdirectory_allowlist:srcs",
     "//tools/allowlists/subrules_allowlist:srcs",
 ]
 

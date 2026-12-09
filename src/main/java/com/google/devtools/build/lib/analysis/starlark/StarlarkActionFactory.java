@@ -1224,15 +1224,6 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             .setActionEnvironment(actionEnv)
             .setExecutionInfo(executionInfo);
 
-    // Verify whether declare_subdirectory is available for this target. The allowlist may match
-    // either the target's package or the .bzl file defining the rule class.
-    boolean isSubdirectoryAllowed =
-        Allowlist.hasAllowlist(ruleContext, "subdirectory")
-            && (Allowlist.isAvailable(ruleContext, "subdirectory")
-                || (ruleContext.getRule().getRuleClassObject().getRuleDefinitionEnvironmentLabel()
-                        != null
-                    && Allowlist.isAvailableBasedOnRuleLocation(ruleContext, "subdirectory")));
-
     StarlarkMapActionTemplate template =
         new StarlarkMapActionTemplate(
             getRuleContext().getActionOwner(execGroup),
@@ -1265,8 +1256,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             mnemonic,
             implementation,
             thread.getSemantics(),
-            ruleContext.getSymbolGenerator(),
-            isSubdirectoryAllowed);
+            ruleContext.getSymbolGenerator());
     registerAction(template);
   }
 

@@ -32,7 +32,6 @@ import com.google.devtools.build.lib.skyframe.ActionTemplateExpansionValue;
 import com.google.devtools.build.lib.skyframe.ActionTemplateExpansionValue.ActionTemplateExpansionKey;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testutil.SkyframeExecutorTestHelper;
-import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.io.RecordingOutErr;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -62,7 +61,6 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
             data2 = ":data2.txt",
             cat_tool = ":genrule_cat_tool",
             cp_dir_tool = ":genrule_cp_dir",
-            gen_subdir_tool = ":genrule_gen_subdir_tool",
         )
         genrule(
             name = "genrule_cat_tool",
@@ -75,12 +73,6 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
             outs = ["cp_dir_tool"],
             executable = True,
             cmd = "echo 'cp -R -L $$2/* $$1' > $@",
-        )
-        genrule(
-            name = "genrule_gen_subdir_tool",
-            outs = ["gen_subdir_tool"],
-            executable = True,
-            cmd = "echo 'mkdir -p $$1; touch $$1/f1; touch $$1/f2;' > $@",
         )
         """);
     write(
@@ -95,15 +87,9 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
                 "data2": attr.label(allow_single_file = True),
                 "cat_tool": attr.label(cfg = "exec", executable = True),
                 "cp_dir_tool": attr.label(cfg = "exec", executable = True),
-                "gen_subdir_tool": attr.label(cfg = "exec", executable = True),
-                "_allowlist_subdirectory": attr.label(
-                    default = "TOOLS_REPOSITORY//tools/allowlists/subdirectory_allowlist",
-                    providers = [PackageSpecificationInfo],
-                ),
             },
         )
-        """
-            .replace("TOOLS_REPOSITORY", TestConstants.TOOLS_REPOSITORY.toString()));
+        """);
     write(
         "test/helpers.bzl",
         """
@@ -117,20 +103,6 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
                 ),
             )
             return input_dir
-
-        def create_seed_subdir(template_ctx, subdir_name, output_directory, tools):
-            subdir = template_ctx.declare_subdirectory(
-                subdir_name,
-                directory = output_directory,
-            )
-            args = template_ctx.args()
-            args.add(subdir.path)
-            template_ctx.run(
-                outputs = [subdir],
-                executable = tools["gen_subdir_tool"],
-                arguments = [args],
-            )
-            return subdir
 
         def unused_impl(template_ctx, **kwargs):
             pass
@@ -732,133 +704,6 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
   }
 
   @Test
-  public void cannotDeclareSubdirectoryWhenNotAllowlisted() throws Exception {
-    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
-    write(
-        "disallowed/BUILD",
-        """
-        load(":my_rule.bzl", "my_rule")
-
-        genrule(
-            name = "cat_tool",
-            outs = ["cat_tool.sh"],
-            executable = True,
-            cmd = "echo 'cat $$@ > $$1' > $@",
-        )
-
-        my_rule(
-            name = "target",
-            cat_tool = ":cat_tool",
-        )
-        """);
-    write(
-        "disallowed/my_rule.bzl",
-        """
-        load("//test:helpers.bzl", "create_seed_dir")
-
-        def wrong_declare_subdir_impl(template_ctx, input_directories, output_directories, **kwargs):
-            template_ctx.declare_subdirectory("subdir", directory = output_directories["output_dir"])
-
-        def rule_impl(ctx):
-            input_dir = create_seed_dir(ctx, "input_dir", 1, 3)
-            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
-            ctx.actions.map_directory(
-                implementation = wrong_declare_subdir_impl,
-                input_directories = {
-                    "input_dir": input_dir,
-                },
-                output_directories = {
-                    "output_dir": output_dir,
-                },
-                tools = {
-                    "cat_tool": ctx.attr.cat_tool.files_to_run,
-                },
-            )
-            return [DefaultInfo(files = depset([output_dir]))]
-
-        my_rule = rule(
-            implementation = rule_impl,
-            attrs = {
-                "cat_tool": attr.label(cfg = "exec", executable = True),
-            },
-        )
-        """);
-    RecordingOutErr recordingOutErr = new RecordingOutErr();
-    this.outErr = recordingOutErr;
-    assertThrows(BuildFailedException.class, () -> buildTarget("//disallowed:target"));
-    assertThat(recordingOutErr.errAsLatin1())
-        .contains(
-            "Target //disallowed:target is not allowlisted to use declare_subdirectory. See"
-                + " //tools/allowlists/subdirectory_allowlist");
-  }
-
-  @Test
-  public void canDeclareSubdirectoryWhenRuleDefinedInAllowlistEvenIfTargetOutside()
-      throws Exception {
-    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
-    write(
-        "test/allowlisted_rule.bzl",
-        """
-        load("//test:helpers.bzl", "create_seed_dir", "create_seed_subdir")
-
-        def declare_subdir_impl(
-            template_ctx, input_directories, output_directories, tools, **kwargs):
-            create_seed_subdir(template_ctx, "subdir_0", output_directories["output_dir"], tools)
-
-        def rule_impl(ctx):
-            input_dir = create_seed_dir(ctx, "input_dir", 1, 2)
-            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
-            ctx.actions.map_directory(
-                implementation = declare_subdir_impl,
-                input_directories = {
-                    "input_dir": input_dir,
-                },
-                output_directories = {
-                    "output_dir": output_dir,
-                },
-                tools = {
-                    "gen_subdir_tool": ctx.attr.gen_subdir_tool.files_to_run,
-                },
-            )
-            return [DefaultInfo(files = depset([output_dir]))]
-
-        allowlisted_rule = rule(
-            implementation = rule_impl,
-            attrs = {
-                "gen_subdir_tool": attr.label(cfg = "exec", executable = True),
-                "_allowlist_subdirectory": attr.label(
-                    default = "TOOLS_REPOSITORY//tools/allowlists/subdirectory_allowlist",
-                    providers = [PackageSpecificationInfo],
-                ),
-            },
-        )
-        """
-            .replace("TOOLS_REPOSITORY", TestConstants.TOOLS_REPOSITORY.toString()));
-    write(
-        "outside/BUILD",
-        """
-        load("//test:allowlisted_rule.bzl", "allowlisted_rule")
-
-        genrule(
-            name = "genrule_gen_subdir_tool",
-            outs = ["gen_subdir_tool"],
-            executable = True,
-            cmd = "echo 'mkdir -p $$1; touch $$1/f1; touch $$1/f2;' > $@",
-        )
-
-        allowlisted_rule(
-            name = "target",
-            gen_subdir_tool = ":genrule_gen_subdir_tool",
-        )
-        """);
-    buildTarget("//outside:target");
-    TreeArtifact outputTree = assertTreeBuilt("//outside:target", "outside/target_output_dir");
-    TreeArtifact subdir = getSubdirArtifact(outputTree, "subdir_0", 0);
-    assertThat(getChildRelativePaths(subdir, getTreeArtifactValue(subdir)))
-        .containsExactly(PathFragment.create("f1"), PathFragment.create("f2"));
-  }
-
-  @Test
   public void cannotConsumeOutputDirectory(
       @TestParameter({
             "inputs = [first_dir]",
@@ -1113,174 +958,18 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
   }
 
   @Test
-  public void canDeclareSubdirectories() throws Exception {
-    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
-    write(
-        "test/rule_def.bzl",
-        """
-        load(":helpers.bzl", "create_seed_dir", "create_seed_subdir")
-
-        def subdir_impl(
-                template_ctx,
-                input_directories,
-                output_directories,
-                tools,
-                **kwargs):
-            output_dir = output_directories["output_dir"]
-            output_file = template_ctx.declare_file(
-                "single_file.txt",
-                directory = output_dir,
-            )
-            args = template_ctx.args()
-            args.add(output_file.path)
-            args.add(input_directories["input_dir"].children[0].path)
-            template_ctx.run(
-                inputs = [input_directories["input_dir"].children[0]],
-                outputs = [output_file],
-                executable = tools["cat_tool"],
-                arguments = [args],
-            )
-            create_seed_subdir(template_ctx, "subdir_0", output_dir, tools)
-            create_seed_subdir(template_ctx, "subdir_1", output_dir, tools)
-
-        def rule_impl(ctx):
-            input_dir = create_seed_dir(ctx, "input_dir", 1, 2)
-            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
-            ctx.actions.map_directory(
-                implementation = subdir_impl,
-                input_directories = {
-                    "input_dir": input_dir,
-                },
-                output_directories = {
-                    "output_dir": output_dir,
-                },
-                tools = {
-                    "cat_tool": ctx.attr.cat_tool.files_to_run,
-                    "gen_subdir_tool": ctx.attr.gen_subdir_tool.files_to_run,
-                },
-            )
-            return [DefaultInfo(files = depset([output_dir]))]
-        """);
-    buildTarget("//test:target");
-    TreeArtifact outputTree = assertTreeBuilt("test/target_output_dir");
-    TreeArtifact subdir1 = getSubdirArtifact(outputTree, "subdir_0", 1);
-    TreeArtifact subdir2 = getSubdirArtifact(outputTree, "subdir_1", 2);
-    // The top-level tree artifact value should contain a flattened view of all the files under it
-    // (including the files from its subdirectories).
-    assertThat(getChildRelativePaths(outputTree, getTreeArtifactValueFromTemplate(outputTree)))
-        .containsExactly(
-            PathFragment.create("single_file.txt"),
-            PathFragment.create("subdir_0/f1"),
-            PathFragment.create("subdir_0/f2"),
-            PathFragment.create("subdir_1/f1"),
-            PathFragment.create("subdir_1/f2"));
-    assertThat(getChildRelativePaths(subdir1, getTreeArtifactValue(subdir1)))
-        .containsExactly(PathFragment.create("f1"), PathFragment.create("f2"));
-    assertThat(getChildRelativePaths(subdir2, getTreeArtifactValue(subdir2)))
-        .containsExactly(PathFragment.create("f1"), PathFragment.create("f2"));
-  }
-
-  @Test
-  public void actionsCanTakeSubdirectoriesAsInputs() throws Exception {
-    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
-    write(
-        "test/rule_def.bzl",
-        """
-        load(":helpers.bzl", "create_seed_dir", "create_seed_subdir")
-
-        def subdir_impl(
-                template_ctx,
-                input_directories,
-                output_directories,
-                tools,
-                **kwargs):
-            output_dir1 = output_directories["output_dir1"]
-            subdir_0 = create_seed_subdir(template_ctx, "subdir_0", output_dir1, tools)
-            subdir_1 = create_seed_subdir(template_ctx, "subdir_1", output_dir1, tools)
-            output_dir2 = output_directories["output_dir2"]
-            other_subdir_0 = template_ctx.declare_subdirectory(
-                "other_subdir_0",
-                directory = output_dir2,
-            )
-            other_subdir_1 = template_ctx.declare_subdirectory(
-                "other_subdir_1",
-                directory = output_dir2,
-            )
-            for input_subdir, output_subdir in [
-                (subdir_0, other_subdir_0),
-                (subdir_1, other_subdir_1),
-            ]:
-                args = template_ctx.args()
-                args.add_all([output_subdir.path, input_subdir.path])
-                template_ctx.run(
-                    inputs = [input_subdir],
-                    outputs = [output_subdir],
-                    executable = tools["cp_dir_tool"],
-                    arguments = [args],
-                )
-
-        def rule_impl(ctx):
-            input_dir = create_seed_dir(ctx, "input_dir", 1, 2)
-            output_dir1 = ctx.actions.declare_directory(ctx.attr.name + "_output_dir1")
-            output_dir2 = ctx.actions.declare_directory(ctx.attr.name + "_output_dir2")
-            ctx.actions.map_directory(
-                implementation = subdir_impl,
-                input_directories = {
-                    "input_dir": input_dir,
-                },
-                output_directories = {
-                    "output_dir1": output_dir1,
-                    "output_dir2": output_dir2,
-                },
-                tools = {
-                    "gen_subdir_tool": ctx.attr.gen_subdir_tool.files_to_run,
-                    "cp_dir_tool": ctx.attr.cp_dir_tool.files_to_run,
-                },
-            )
-
-            return [DefaultInfo(files = depset([output_dir2]))]
-        """);
-    buildTarget("//test:target");
-    TreeArtifact outputTree2 = assertTreeBuilt("test/target_output_dir2");
-    TreeArtifact otherSubdir0 = getSubdirArtifact(outputTree2, "other_subdir_0", 2);
-    TreeArtifact otherSubdir1 = getSubdirArtifact(outputTree2, "other_subdir_1", 3);
-    // The top-level tree artifact value should contain a flattened view of all the files under it
-    // (including the files from its subdirectories).
-    assertThat(getChildRelativePaths(outputTree2, getTreeArtifactValueFromTemplate(outputTree2)))
-        .containsExactly(
-            PathFragment.create("other_subdir_0/f1"),
-            PathFragment.create("other_subdir_0/f2"),
-            PathFragment.create("other_subdir_1/f1"),
-            PathFragment.create("other_subdir_1/f2"));
-    assertThat(getChildRelativePaths(otherSubdir0, getTreeArtifactValue(otherSubdir0)))
-        .containsExactly(PathFragment.create("f1"), PathFragment.create("f2"));
-    assertThat(getChildRelativePaths(otherSubdir1, getTreeArtifactValue(otherSubdir1)))
-        .containsExactly(PathFragment.create("f1"), PathFragment.create("f2"));
-  }
-
-  @Test
   public void actionsCanTakeTopLevelDirectoriesAsInputs() throws Exception {
     SkyframeExecutorTestHelper.process(getSkyframeExecutor());
     write(
         "test/rule_def.bzl",
         """
-        load(":helpers.bzl", "create_seed_dir", "create_seed_subdir")
-
-        def seed_subdir_impl(
-                template_ctx,
-                input_directories,
-                output_directories,
-                tools,
-                **kwargs):
-            output_dir = output_directories["output_dir"]
-            create_seed_subdir(template_ctx, "subdir_0", output_dir, tools)
-            create_seed_subdir(template_ctx, "subdir_1", output_dir, tools)
+        load(":helpers.bzl", "create_seed_dir", "simple_map_impl")
 
         def rule_impl(ctx):
             input_dir = create_seed_dir(ctx, "input_dir", 1, 2)
             output_dir1 = ctx.actions.declare_directory(ctx.attr.name + "_output_dir1")
             ctx.actions.map_directory(
-                implementation = seed_subdir_impl,
+                implementation = simple_map_impl,
                 input_directories = {
                     "input_dir": input_dir,
                 },
@@ -1288,8 +977,7 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
                     "output_dir": output_dir1,
                 },
                 tools = {
-                    "gen_subdir_tool": ctx.attr.gen_subdir_tool.files_to_run,
-                    "cp_dir_tool": ctx.attr.cp_dir_tool.files_to_run,
+                    "cat_tool": ctx.attr.cat_tool.files_to_run,
                 },
             )
             output_dir2 = ctx.actions.declare_directory(ctx.attr.name + "_output_dir2")
@@ -1305,15 +993,10 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
         """);
     buildTarget("//test:target");
     TreeArtifact outputTree = assertTreeBuilt("test/target_output_dir2");
-    // The top-level tree artifact value should contain a flattened view of all the files under it
-    // (including the files from its subdirectories).
     TreeArtifactValue treeArtifactValue = getTreeArtifactValue(outputTree);
     assertThat(getChildRelativePaths(outputTree, treeArtifactValue))
         .containsExactly(
-            PathFragment.create("subdir_0/f1"),
-            PathFragment.create("subdir_0/f2"),
-            PathFragment.create("subdir_1/f1"),
-            PathFragment.create("subdir_1/f2"));
+            PathFragment.create("input_dir_f1.out"), PathFragment.create("input_dir_f2.out"));
   }
 
   @Test
@@ -1322,7 +1005,7 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
     write(
         "test/rule_def.bzl",
         """
-        load(":helpers.bzl", "create_seed_dir", "create_seed_subdir")
+        load(":helpers.bzl", "create_seed_dir")
 
         def combined_impl(
                 template_ctx,
@@ -1359,7 +1042,6 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
                 },
                 tools = {
                     "cat_tool": ctx.attr.cat_tool.files_to_run,
-                    "gen_subdir_tool": ctx.attr.gen_subdir_tool.files_to_run,
                 },
             )
             return [DefaultInfo(files = depset([output_dir2]))]
@@ -1374,156 +1056,6 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
                 + ")*/test/rule_def.bzl\", line 15, column 21, in combined_impl(.|\\n"
                 + ")*Output directory File:\\[.*\\]test/target_output_dir1 cannot be used as an"
                 + " input to template_ctx\\.run\\(\\)");
-  }
-
-  @Test
-  public void actionConflicts_declaredFileWithPrefixOfSubdir() throws Exception {
-    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
-    write(
-        "test/rule_def.bzl",
-        """
-        load(":helpers.bzl", "create_seed_dir", "create_seed_subdir")
-
-        def subdir_impl(
-                template_ctx,
-                input_directories,
-                output_directories,
-                tools,
-                **kwargs):
-            output_dir = output_directories["output_dir"]
-            output_file = template_ctx.declare_file(
-                "prefix_conflict/single_file.txt",
-                directory = output_dir,
-            )
-            args = template_ctx.args()
-            args.add(output_file.path)
-            args.add(input_directories["input_dir"].children[0].path)
-            template_ctx.run(
-                inputs = [input_directories["input_dir"].children[0]],
-                outputs = [output_file],
-                executable = tools["cat_tool"],
-                arguments = [args],
-            )
-
-            create_seed_subdir(template_ctx, "prefix_conflict", output_dir, tools)
-
-        def rule_impl(ctx):
-            input_dir = create_seed_dir(ctx, "input_dir", 1, 2)
-            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
-            ctx.actions.map_directory(
-                implementation = subdir_impl,
-                input_directories = {
-                    "input_dir": input_dir,
-                },
-                output_directories = {
-                    "output_dir": output_dir,
-                },
-                tools = {
-                    "cat_tool": ctx.attr.cat_tool.files_to_run,
-                    "gen_subdir_tool": ctx.attr.gen_subdir_tool.files_to_run,
-                },
-            )
-            return [DefaultInfo(files = depset([output_dir]))]
-        """);
-    RecordingOutErr recordingOutErr = new RecordingOutErr();
-    this.outErr = recordingOutErr;
-    assertThrows(BuildFailedException.class, () -> buildTarget("//test:target"));
-    assertThat(recordingOutErr.errAsLatin1())
-        .containsMatch(
-            "ERROR: One of the output paths '.*test/target_output_dir/prefix_conflict'.* and "
-                + "'.*test/target_output_dir/prefix_conflict/single_file.txt'.*"
-                + " is a prefix of the other");
-  }
-
-  @Test
-  public void actionConflicts_declaredSubdirWithPrefixOfSubdir() throws Exception {
-    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
-    write(
-        "test/rule_def.bzl",
-        """
-        load(":helpers.bzl", "create_seed_dir", "create_seed_subdir")
-
-        def subdir_impl(
-                template_ctx,
-                input_directories,
-                output_directories,
-                tools,
-                **kwargs):
-            output_dir = output_directories["output_dir"]
-            create_seed_subdir(template_ctx, "prefix_conflict", output_dir, tools)
-            create_seed_subdir(template_ctx, "prefix_conflict/subdir", output_dir, tools)
-
-        def rule_impl(ctx):
-            input_dir = create_seed_dir(ctx, "input_dir", 1, 2)
-            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
-            ctx.actions.map_directory(
-                implementation = subdir_impl,
-                input_directories = {
-                    "input_dir": input_dir,
-                },
-                output_directories = {
-                    "output_dir": output_dir,
-                },
-                tools = {
-                    "cat_tool": ctx.attr.cat_tool.files_to_run,
-                    "gen_subdir_tool": ctx.attr.gen_subdir_tool.files_to_run,
-                },
-            )
-            return [DefaultInfo(files = depset([output_dir]))]
-        """);
-    RecordingOutErr recordingOutErr = new RecordingOutErr();
-    this.outErr = recordingOutErr;
-    assertThrows(BuildFailedException.class, () -> buildTarget("//test:target"));
-    assertThat(recordingOutErr.errAsLatin1())
-        .containsMatch(
-            "ERROR: One of the output paths '.*test/target_output_dir/prefix_conflict'.* and "
-                + "'.*test/target_output_dir/prefix_conflict/subdir'.*"
-                + " is a prefix of the other");
-  }
-
-  @Test
-  public void actionConflicts_subdirAsParentOfAnotherSubdir() throws Exception {
-    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
-    write(
-        "test/rule_def.bzl",
-        """
-        load(":helpers.bzl", "create_seed_dir", "create_seed_subdir")
-
-        def subdir_impl(
-                template_ctx,
-                input_directories,
-                output_directories,
-                tools,
-                **kwargs):
-            output_dir = output_directories["output_dir"]
-            subdir1 = create_seed_subdir(template_ctx, "subdir1", output_dir, tools)
-            create_seed_subdir(template_ctx, "subdir2", subdir1, tools)
-
-        def rule_impl(ctx):
-            input_dir = create_seed_dir(ctx, "input_dir", 1, 2)
-            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
-            ctx.actions.map_directory(
-                implementation = subdir_impl,
-                input_directories = {
-                    "input_dir": input_dir,
-                },
-                output_directories = {
-                    "output_dir": output_dir,
-                },
-                tools = {
-                    "cat_tool": ctx.attr.cat_tool.files_to_run,
-                    "gen_subdir_tool": ctx.attr.gen_subdir_tool.files_to_run,
-                },
-            )
-            return [DefaultInfo(files = depset([output_dir]))]
-        """);
-    RecordingOutErr recordingOutErr = new RecordingOutErr();
-    this.outErr = recordingOutErr;
-    assertThrows(BuildFailedException.class, () -> buildTarget("//test:target"));
-    assertThat(recordingOutErr.errAsLatin1())
-        .containsMatch(
-            ".*Cannot declare subdirectory `.*subdir2`.* in another subdirectory "
-                + ".*test/target_output_dir/subdir1.*");
   }
 
   private TreeArtifact assertTreeBuilt(String rootRelativePath) throws Exception {
@@ -1560,19 +1092,6 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
     return treeValue.getChildren().stream()
         .map(child -> child.getExecPath().relativeTo(tree.getExecPath()))
         .collect(toImmutableSet());
-  }
-
-  private TreeArtifact getSubdirArtifact(TreeArtifact parent, String subdir, int actionIndex) {
-    ActionTemplateExpansionKey key =
-        ActionTemplateExpansionValue.key(
-            parent.getArtifactOwner(), parent.getGeneratingActionKey().getActionIndex());
-    return TreeArtifact.createSubTreeArtifact(
-        parent, PathFragment.create(subdir), ActionLookupData.create(key, actionIndex));
-  }
-
-  private TreeArtifactValue getTreeArtifactValueFromTemplate(TreeArtifact artifact)
-      throws InterruptedException {
-    return (TreeArtifactValue) getSkyframeExecutor().getEvaluator().getExistingValue(artifact);
   }
 
   private void assertTreeContainsFileWithContents(
