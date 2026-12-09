@@ -94,7 +94,7 @@ public final class StarlarkExecTransitionLoader {
             options.get(CoreOptions.class).getStarlarkExecConfig(),
             "Cannot apply the exec transition since no transition is defined for this build.");
     final String flagName = "--experimental_exec_config";
-    TransitionReference parsedRef = TransitionReference.create(userRef, flagName);
+    TransitionReference parsedRef = parseReference(userRef, flagName);
     BzlLoadValue bzlValue;
     try {
       bzlValue =
@@ -121,6 +121,29 @@ public final class StarlarkExecTransitionLoader {
     return Optional.of(
         new StarlarkExecTransitionProvider(
             (StarlarkDefinedConfigTransition) transition, scopeDetails));
+  }
+
+  // A command typically has a single exec configuration. Cache only the parsed label and
+  // symbol, never a loaded module, provider, failure, or result of a Skyframe request.
+  private record ParsedReference(String source, TransitionReference reference) {}
+
+  @Nullable private static volatile ParsedReference lastReference;
+  @Nullable private static volatile ParsedReference previousReference;
+
+  private static TransitionReference parseReference(String userRef, String flagName)
+      throws StarlarkExecTransitionLoadingException {
+    ParsedReference cached = lastReference;
+    if (cached != null && userRef.equals(cached.source())) {
+      return cached.reference();
+    }
+    ParsedReference previous = previousReference;
+    if (previous != null && userRef.equals(previous.source())) {
+      return previous.reference();
+    }
+    TransitionReference parsed = TransitionReference.create(userRef, flagName);
+    previousReference = cached;
+    lastReference = new ParsedReference(userRef, parsed);
+    return parsed;
   }
 
   /** A marker class to distinguish the exec transition from other starlark transitions. */
