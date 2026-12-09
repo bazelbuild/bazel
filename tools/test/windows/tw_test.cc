@@ -963,4 +963,329 @@ TEST_F(TestWrapperWindowsTest, TestGetEnv) {
   }
 }
 
+class ScopedEnvAndCwdGuard {
+ public:
+  explicit ScopedEnvAndCwdGuard(const std::vector<const wchar_t*>& names) {
+    DWORD n = ::GetCurrentDirectoryW(0, nullptr);
+    if (n > 0) {
+      std::vector<wchar_t> buf(n);
+      if (::GetCurrentDirectoryW(n, buf.data()) > 0) {
+        orig_cwd_ = buf.data();
+      }
+    }
+    for (const wchar_t* name : names) {
+      SavedVar v;
+      v.name = name;
+      ::SetLastError(0);
+      DWORD len = ::GetEnvironmentVariableW(name, nullptr, 0);
+      if (len == 0 && ::GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
+        v.defined = false;
+      } else {
+        v.defined = true;
+        if (len > 0) {
+          std::vector<wchar_t> buf(len);
+          ::GetEnvironmentVariableW(name, buf.data(), len);
+          v.value = buf.data();
+        }
+      }
+      saved_.push_back(std::move(v));
+    }
+  }
+
+  ~ScopedEnvAndCwdGuard() {
+    if (!orig_cwd_.empty()) {
+      (void)::SetCurrentDirectoryW(
+          bazel::windows::AddUncPrefixMaybe(orig_cwd_).c_str());
+    }
+    for (const auto& v : saved_) {
+      ::SetEnvironmentVariableW(v.name.c_str(),
+                                v.defined ? v.value.c_str() : nullptr);
+    }
+  }
+
+ private:
+  struct SavedVar {
+    std::wstring name;
+    std::wstring value;
+    bool defined = false;
+  };
+  std::wstring orig_cwd_;
+  std::vector<SavedVar> saved_;
+};
+
+bool MakeDirsW(const std::wstring& path) {
+  std::wstring p = path;
+  std::replace(p.begin(), p.end(), L'/', L'\\');
+  if (bazel::windows::HasUncPrefix(p.c_str())) {
+    p = p.substr(4);
+  }
+  size_t pos = 0;
+  if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') {
+    pos = 3;
+  }
+  while (pos <= p.size()) {
+    size_t next = p.find(L'\\', pos);
+    std::wstring prefix =
+        (next == std::wstring::npos) ? p : p.substr(0, next);
+    if (!prefix.empty()) {
+      std::wstring unc = bazel::windows::AddUncPrefixMaybe(prefix);
+      if (!::CreateDirectoryW(unc.c_str(), nullptr)) {
+        DWORD err = ::GetLastError();
+        if (err != ERROR_ALREADY_EXISTS) {
+          return false;
+        }
+      }
+    }
+    if (next == std::wstring::npos) {
+      break;
+    }
+    pos = next + 1;
+  }
+  return true;
+}
+
+int CountDirsMatching(const std::wstring& dir, const std::wstring& pattern_leaf) {
+  std::wstring pattern = bazel::windows::AddUncPrefixMaybe(dir);
+  if (!pattern.empty() && pattern.back() != L'\\') {
+    pattern.push_back(L'\\');
+  }
+  pattern += pattern_leaf;
+  WIN32_FIND_DATAW fd;
+  HANDLE h = ::FindFirstFileW(pattern.c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) {
+    return 0;
+  }
+  int count = 0;
+  do {
+    if (wcscmp(fd.cFileName, L".") != 0 && wcscmp(fd.cFileName, L"..") != 0) {
+      ++count;
+    }
+  } while (::FindNextFileW(h, &fd));
+  ::FindClose(h);
+  return count;
+}
+
+TEST_F(TestWrapperWindowsTest, TestWrapperMainRunsLongPathBatchTestEndToEnd) {
+  ScopedEnvAndCwdGuard guard(
+      {L"PATH", L"USER", L"HOME", L"BAZEL_TEST", L"TEST_WORKSPACE",
+       L"TEST_TARGET", L"TEST_BINARY", L"TEST_SRCDIR", L"TEST_TMPDIR",
+       L"RUNFILES_DIR", L"JAVA_RUNFILES", L"PYTHON_RUNFILES",
+       L"RUNFILES_MANIFEST_ONLY", L"RUNFILES_MANIFEST_FILE", L"XML_OUTPUT_FILE",
+       L"GUNIT_OUTPUT", L"GTEST_TMP_DIR", L"COVERAGE_DIR",
+       L"RUNTEST_PRESERVE_CWD", L"TEST_SHARD_STATUS_FILE", L"TEST_TOTAL_SHARDS",
+       L"TEST_SHARD_INDEX", L"TEST_UNDECLARED_OUTPUTS_DIR",
+       L"TEST_UNDECLARED_OUTPUTS_ZIP", L"TEST_UNDECLARED_OUTPUTS_MANIFEST",
+       L"TEST_UNDECLARED_OUTPUTS_ANNOTATIONS",
+       L"TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR"});
+
+  std::wstring unc_tmpdir;
+  GET_TEST_TMPDIR(&unc_tmpdir);
+  std::wstring plain_tmpdir = bazel::windows::RemoveUncPrefixMaybe(unc_tmpdir);
+
+  std::wstring fake_ob = plain_tmpdir + L"\\tw_ob";
+  std::wstring exec_root = fake_ob + L"\\execroot\\_main";
+  // Use short (<= 8 char) segments so GetShortPathNameW cannot shrink the path
+  // below MAX_PATH even on NTFS CI volumes with 8.3 names enabled.
+  std::wstring rel_pkg = L"s100";
+  for (int i = 1; i < 32; ++i) {
+    rel_pkg += L"\\s" + std::to_wstring(100 + i);
+  }
+  std::wstring rel_bin = rel_pkg + L"\\batch_long_test.bat";
+  std::wstring rel_srcdir =
+      L"bazel-out\\x64_windows-fastbuild\\bin\\" + rel_bin + L".runfiles";
+  std::wstring abs_bin_bat =
+      exec_root + L"\\bazel-out\\x64_windows-fastbuild\\bin\\" + rel_bin;
+  std::wstring abs_sibling_dep =
+      exec_root +
+      L"\\bazel-out\\x64_windows-fastbuild\\bin\\sibling_pkg\\dep.txt";
+  std::wstring abs_srcdir = exec_root + L"\\" + rel_srcdir;
+  std::wstring abs_ws_pkg = abs_srcdir + L"\\_main\\" + rel_pkg;
+  std::wstring abs_bat = abs_ws_pkg + L"\\batch_long_test.bat";
+  std::wstring abs_tw =
+      exec_root + L"\\bazel-out\\x64_windows-opt-exec\\bin\\" + rel_pkg +
+      L"\\tw.exe";
+
+  std::wstring rel_testlogs =
+      L"bazel-out\\x64_windows-fastbuild\\testlogs\\" + rel_pkg +
+      L"\\batch_long_test";
+  std::wstring abs_testlogs = exec_root + L"\\" + rel_testlogs;
+  std::wstring abs_xml = abs_testlogs + L"\\test.xml";
+  std::wstring abs_undecl_zip = abs_testlogs + L"\\test.outputs\\outputs.zip";
+  std::wstring abs_undecl_annot =
+      abs_testlogs + L"\\test.outputs_manifest\\ANNOTATIONS";
+
+  // Runfiles batch path, tw.exe argv[0], and testlogs output paths all > 260.
+  ASSERT_GT(abs_bat.size(), static_cast<size_t>(MAX_PATH) + 40);
+  ASSERT_GT(abs_tw.size(), static_cast<size_t>(MAX_PATH));
+  ASSERT_GT(abs_xml.size(), static_cast<size_t>(MAX_PATH) + 20);
+
+  ASSERT_TRUE(MakeDirsW(abs_ws_pkg));
+  ASSERT_TRUE(MakeDirsW(abs_sibling_dep.substr(0, abs_sibling_dep.rfind(L'\\'))));
+  ASSERT_TRUE(MakeDirsW(abs_testlogs + L"\\test.outputs"));
+  ASSERT_TRUE(
+      MakeDirsW(abs_testlogs + L"\\test.outputs_manifest\\ANNOTATIONS.dir"));
+  ASSERT_TRUE(MakeDirsW(abs_tw.substr(0, abs_tw.rfind(L'\\'))));
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(abs_tw), "tw"));
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(abs_tw + L".runfiles_manifest"),
+      "_repo_mapping \n"));
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(abs_srcdir + L"\\MANIFEST"),
+      "_repo_mapping \n"));
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(abs_srcdir + L"\\_repo_mapping"), ""));
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(
+          abs_testlogs + L"\\test.outputs\\undecl_payload.txt"),
+      "undecl_payload"));
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(
+          abs_testlogs + L"\\test.outputs_manifest\\ANNOTATIONS.dir\\a.part"),
+      "annot_ok"));
+
+  const char* bat_body =
+      "@echo off\r\n"
+      "echo scratch>\"%TEST_TMPDIR%\\scratch.txt\" || exit /b 12\r\n"
+      "if not exist \"%TEST_SRCDIR%\\_main\" exit /b 13\r\n"
+      "if not exist \"..\\_repo_mapping\" exit /b 14\r\n"
+      "exit /b 0\r\n";
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(abs_bat), bat_body));
+
+  ASSERT_TRUE(::SetCurrentDirectoryW(exec_root.c_str()));
+
+  auto to_mixed = [](std::wstring s) {
+    std::replace(s.begin(), s.end(), L'\\', L'/');
+    return s;
+  };
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"TEST_WORKSPACE", L"_main"));
+  ASSERT_TRUE(
+      ::SetEnvironmentVariableW(L"TEST_TARGET", L"//long:batch_long_test"));
+  ASSERT_TRUE(
+      ::SetEnvironmentVariableW(L"TEST_BINARY", to_mixed(rel_bin).c_str()));
+  ASSERT_TRUE(
+      ::SetEnvironmentVariableW(L"TEST_SRCDIR", to_mixed(rel_srcdir).c_str()));
+  ASSERT_TRUE(
+      ::SetEnvironmentVariableW(L"RUNFILES_DIR", to_mixed(rel_srcdir).c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"JAVA_RUNFILES",
+                                        to_mixed(rel_srcdir).c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"PYTHON_RUNFILES",
+                                        to_mixed(rel_srcdir).c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"TEST_TMPDIR", L"_tmp/abcd1234"));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"HOME", L"_tmp/abcd1234"));
+  ASSERT_TRUE(::SetEnvironmentVariableW(
+      L"XML_OUTPUT_FILE", to_mixed(rel_testlogs + L"\\test.xml").c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(
+      L"TEST_UNDECLARED_OUTPUTS_DIR",
+      to_mixed(rel_testlogs + L"\\test.outputs").c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(
+      L"TEST_UNDECLARED_OUTPUTS_ZIP",
+      to_mixed(rel_testlogs + L"\\test.outputs\\outputs.zip").c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(
+      L"TEST_UNDECLARED_OUTPUTS_MANIFEST",
+      to_mixed(rel_testlogs + L"\\test.outputs_manifest\\MANIFEST").c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(
+      L"TEST_UNDECLARED_OUTPUTS_ANNOTATIONS",
+      to_mixed(rel_testlogs + L"\\test.outputs_manifest\\ANNOTATIONS")
+          .c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(
+      L"TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR",
+      to_mixed(rel_testlogs + L"\\test.outputs_manifest\\ANNOTATIONS.dir")
+          .c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"COVERAGE_DIR", nullptr));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"RUNTEST_PRESERVE_CWD", nullptr));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"RUNFILES_MANIFEST_ONLY", nullptr));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"RUNFILES_MANIFEST_FILE", nullptr));
+
+  std::wstring arg0 = abs_tw;
+  std::wstring arg1 = to_mixed(rel_bin);
+  wchar_t* argv[] = {&arg0[0], &arg1[0]};
+  ASSERT_EQ(bazel::tools::test_wrapper::TestWrapperMain(2, argv), 0);
+  // Junctions were placed in `<output_base>\_j` and cleaned up on exit.
+  EXPECT_NE(::GetFileAttributesW(
+                bazel::windows::AddUncPrefixMaybe(fake_ob + L"\\_j").c_str()),
+            INVALID_FILE_ATTRIBUTES);
+  EXPECT_EQ(CountDirsMatching(fake_ob + L"\\_j", L"p*"), 0);
+
+  EXPECT_NE(::GetFileAttributesW(
+                bazel::windows::AddUncPrefixMaybe(abs_undecl_zip).c_str()),
+            INVALID_FILE_ATTRIBUTES);
+  EXPECT_NE(::GetFileAttributesW(
+                bazel::windows::AddUncPrefixMaybe(abs_undecl_annot).c_str()),
+            INVALID_FILE_ATTRIBUTES);
+
+  // Also verify Windows default `--noenable_runfiles` mode
+  // (`RUNFILES_MANIFEST_ONLY=1` + `RUNTEST_PRESERVE_CWD=1`), including
+  // `//?/D:/...` extended paths returned from `Runfiles::Rlocation`.
+  auto to_utf8 = [](const std::wstring& ws) {
+    if (ws.empty()) {
+      return std::string();
+    }
+    int len = ::WideCharToMultiByte(CP_UTF8, 0, ws.c_str(),
+                                    static_cast<int>(ws.size()), nullptr, 0,
+                                    nullptr, nullptr);
+    std::string out(len, '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), static_cast<int>(ws.size()),
+                          &out[0], len, nullptr, nullptr);
+    return out;
+  };
+  std::string mf_content =
+      "_repo_mapping \n" + to_utf8(L"_main/" + to_mixed(rel_bin)) + " " +
+      to_utf8(L"//?/" + to_mixed(abs_bin_bat)) + "\n";
+  // Remove `<srcdir>/MANIFEST` and pass an explicit >MAX_PATH
+  // `RUNFILES_MANIFEST_FILE` (`<srcdir>_manifest`) so ExportRunfiles exercises
+  // shortening an external manifest path.
+  (void)::DeleteFileW(
+      bazel::windows::AddUncPrefixMaybe(abs_srcdir + L"\\MANIFEST").c_str());
+  const std::wstring abs_explicit_mf = abs_srcdir + L"_manifest";
+  ASSERT_GT(abs_explicit_mf.size(), static_cast<size_t>(MAX_PATH) + 20);
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(abs_explicit_mf), mf_content));
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(abs_tw + L".runfiles_manifest"),
+      mf_content));
+
+  ASSERT_TRUE(::SetCurrentDirectoryW(exec_root.c_str()));
+  ASSERT_TRUE(
+      ::SetEnvironmentVariableW(L"TEST_SRCDIR", to_mixed(rel_srcdir).c_str()));
+  ASSERT_TRUE(
+      ::SetEnvironmentVariableW(L"RUNFILES_DIR", nullptr));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"JAVA_RUNFILES",
+                                        to_mixed(rel_srcdir).c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"PYTHON_RUNFILES",
+                                        to_mixed(rel_srcdir).c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(
+      L"RUNFILES_MANIFEST_FILE",
+      to_mixed(rel_srcdir + L"_manifest").c_str()));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"RUNFILES_MANIFEST_ONLY", L"1"));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"RUNTEST_PRESERVE_CWD", L"1"));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"TEST_TMPDIR", L"_tmp/efgh5678"));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"HOME", L"_tmp/efgh5678"));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"TEST_UNDECLARED_OUTPUTS_DIR",
+                                        nullptr));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"TEST_UNDECLARED_OUTPUTS_ZIP",
+                                        nullptr));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"TEST_UNDECLARED_OUTPUTS_MANIFEST",
+                                        nullptr));
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"TEST_UNDECLARED_OUTPUTS_ANNOTATIONS",
+                                        nullptr));
+  ASSERT_TRUE(::SetEnvironmentVariableW(
+      L"TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR", nullptr));
+
+  const char* bat_mf_body =
+      "@echo off\r\n"
+      "if not exist \"%RUNFILES_MANIFEST_FILE%\" exit /b 22\r\n"
+      "if /I not \"%CD%\"==\"%EXPECTED_EXEC_ROOT%\" exit /b 23\r\n"
+      "exit /b 0\r\n";
+  ASSERT_TRUE(::SetEnvironmentVariableW(L"EXPECTED_EXEC_ROOT",
+                                        exec_root.c_str()));
+  ASSERT_TRUE(blaze_util::CreateDummyFile(
+      bazel::windows::AddUncPrefixMaybe(abs_bin_bat), bat_mf_body));
+
+  ASSERT_EQ(bazel::tools::test_wrapper::TestWrapperMain(2, argv), 0);
+  ::SetEnvironmentVariableW(L"EXPECTED_EXEC_ROOT", nullptr);
+  EXPECT_EQ(CountDirsMatching(fake_ob + L"\\_j", L"p*"), 0);
+}
+
 }  // namespace

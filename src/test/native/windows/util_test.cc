@@ -377,13 +377,135 @@ TEST(WindowsUtilTest, TestAsExecutablePathForCreateProcessConversions) {
   // batch files still succeed via the fallback (native path, no "\\?\" prefix).
   ASSERT_BATCH_FALLBACK_SUCCEEDS(wshortenable);
 
-  // Create the file so shortening will succeed.
+  // Create the file so shortening will succeed on volumes with 8.3 short names
+  // enabled, or take the batch fallback on volumes without 8.3 short names
+  // (such as ReFS Dev Drives and Windows containers).
   CREATE_FILE(wshortenable);
-  ASSERT_SHORTENING_SUCCEEDS(
-      wshortenable, wstring(L"\"") + wshortenable_root + L"\\AAAAAA~1.BAT\"");
+  wstring wshort_probe;
+  if (AsShortPath(wshortenable, &wshort_probe).empty()) {
+    ASSERT_SHORTENING_SUCCEEDS(
+        wshortenable, wstring(L"\"") + wshortenable_root + L"\\AAAAAA~1.BAT\"");
+  } else {
+    ASSERT_BATCH_FALLBACK_SUCCEEDS(wshortenable);
+  }
   DELETE_FILE(wshortenable);
 
   DeleteDirsUnder(tmpdir, short_root);
+}
+
+static void EnsureDeepDirsW(const wstring& root, const wstring& full_dir) {
+  ASSERT_EQ(full_dir.find(root), 0);
+  size_t pos = root.size();
+  while (pos < full_dir.size()) {
+    size_t next = full_dir.find(L'\\', pos + 1);
+    if (next == wstring::npos) {
+      next = full_dir.size();
+    }
+    wstring unc = wstring(L"\\\\?\\") + full_dir.substr(0, next);
+    ASSERT_TRUE(::CreateDirectoryW(unc.c_str(), nullptr) ||
+                ::GetLastError() == ERROR_ALREADY_EXISTS);
+    pos = next;
+  }
+}
+
+TEST(WindowsUtilTest, TestJunctionShortenerExplicitBaseAndTieredAnchors) {
+  wstring tmpdir;
+  GetShortTempDir(&tmpdir);
+  const wstring base_j = tmpdir + L"\\js_ob\\_j";
+  const wstring bin_dir =
+      tmpdir + L"\\js_ob\\execroot\\_main\\bazel-out\\x64_windows-fastbuild\\bin";
+
+  wstring pkg_rel = L"pkg";
+  int idx = 0;
+  while (bin_dir.size() + 1 + pkg_rel.size() + 24 < MAX_PATH + 4) {
+    wchar_t seg[16];
+    swprintf(seg, 16, L"\\s%06d", ++idx);
+    pkg_rel += seg;
+  }
+  const wstring pkg_dir = bin_dir + L"\\" + pkg_rel;
+  const wstring sibling_dir = bin_dir + L"\\sibling_pkg";
+  const wstring bat_file = pkg_dir + L"\\app.bat";
+  const wstring rf_dir = bat_file + L".runfiles";
+  const wstring rf_main_dir = rf_dir + L"\\_main";
+
+  EnsureDeepDirsW(tmpdir, tmpdir + L"\\js_ob");
+  EnsureDeepDirsW(tmpdir, rf_main_dir);
+  EnsureDeepDirsW(tmpdir, sibling_dir);
+  CREATE_FILE(bat_file);
+  CREATE_FILE(rf_dir + L"\\MANIFEST");
+  CREATE_FILE(sibling_dir + L"\\dep.js");
+
+  const std::vector<wstring> anchors = {bin_dir, pkg_dir};
+
+  {
+    JunctionShortener unconfigured;
+    wstring unused;
+    EXPECT_NE(unconfigured.ShortenDirectory(rf_main_dir, &unused), L"");
+  }
+
+  wstring saved_short_cwd;
+  {
+    JunctionShortener shortener;
+    shortener.Configure(base_j, anchors);
+
+    wstring short_cwd;
+    ASSERT_EQ(shortener.ShortenDirectory(rf_main_dir, &short_cwd), L"");
+    EXPECT_LT(short_cwd.size(), static_cast<size_t>(MAX_PATH - 4));
+    // Placed under explicit `base_j` on the same volume and anchored at Tier 1
+    // (`bin_dir`), preserving sibling package access.
+    EXPECT_EQ(short_cwd.find(base_j + L"\\p"), 0u);
+    const wstring expected_tail = L"\\" + pkg_rel + L"\\app.bat.runfiles\\_main";
+    ASSERT_GT(short_cwd.size(), expected_tail.size());
+    const wstring j0 =
+        short_cwd.substr(0, short_cwd.size() - expected_tail.size());
+    EXPECT_NE(::GetFileAttributesW((j0 + L"\\sibling_pkg\\dep.js").c_str()),
+              INVALID_FILE_ATTRIBUTES);
+
+    // `ShortenFilePath` and `RewriteIfMapped` reuse `j0`.
+    wstring short_bat;
+    ASSERT_EQ(shortener.ShortenFilePath(bat_file, &short_bat), L"");
+    EXPECT_EQ(short_bat, j0 + L"\\" + pkg_rel + L"\\app.bat");
+
+    wstring rewritten_rf;
+    EXPECT_TRUE(shortener.RewriteIfMapped(rf_dir, &rewritten_rf));
+    EXPECT_EQ(rewritten_rf, j0 + L"\\" + pkg_rel + L"\\app.bat.runfiles");
+
+    saved_short_cwd = short_cwd;
+  }
+  // Cleanup unlinked the junction without deleting target files.
+  EXPECT_EQ(::GetFileAttributesW(saved_short_cwd.c_str()),
+            INVALID_FILE_ATTRIBUTES);
+  EXPECT_NE(::GetFileAttributesW((L"\\\\?\\" + bat_file).c_str()),
+            INVALID_FILE_ATTRIBUTES);
+
+  // Tighter `max_len` steps cleanly down to Tier 2 (`pkg_dir`) and then the
+  // direct-directory fallback (`rf_main_dir`).
+  {
+    JunctionShortener tier2;
+    tier2.Configure(base_j, anchors);
+    wstring out2;
+    const size_t budget2 = base_j.size() + 20 +
+                           wstring(L"\\app.bat.runfiles\\_main").size() + 4;
+    ASSERT_EQ(tier2.ShortenDirectory(rf_main_dir, &out2, budget2), L"");
+    const wstring tail2 = L"\\app.bat.runfiles\\_main";
+    EXPECT_EQ(out2.substr(out2.size() - tail2.size()), tail2);
+  }
+  {
+    JunctionShortener direct_fallback;
+    direct_fallback.Configure(base_j, anchors);
+    wstring out3;
+    const size_t budget3 = base_j.size() + 24;
+    ASSERT_EQ(direct_fallback.ShortenDirectory(rf_main_dir, &out3, budget3),
+              L"");
+    EXPECT_NE(::GetFileAttributesW(out3.c_str()), INVALID_FILE_ATTRIBUTES);
+  }
+
+  DELETE_FILE(sibling_dir + L"\\dep.js");
+  DELETE_FILE(rf_dir + L"\\MANIFEST");
+  DELETE_FILE(bat_file);
+  DELETE_DIR(base_j);
+  DELETE_DIR(sibling_dir);
+  DeleteDirsUnder(tmpdir, rf_main_dir);
 }
 
 TEST(WindowsUtilTest, TestAsExecutablePathForCreateProcessFallback) {
