@@ -246,10 +246,12 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   }
 
   private static boolean isValidName(String name) {
-    return !name.isEmpty()
-        && !PathFragment.containsSeparator(name)
-        && !PathFragment.containsUplevelReferences(name)
-        && PathFragment.isNormalizedRelativePath(name);
+    try {
+      PathFragment.checkSeparators(name);
+    } catch (PathFragment.InvalidBaseNameException e) {
+      return false;
+    }
+    return !name.isEmpty() && PathFragment.isNormalized(name);
   }
 
   private static void injectRecursively(
