@@ -367,6 +367,39 @@ public final class CallUtils {
       return getClassDescriptor(objClass).methods;
     }
 
+    // The same field names occur at many call sites. Cache successful lookups within the
+    // semantics-specific manager only. A racing write of an immutable entry or a collision
+    // can cost a hit, but both key components must match before any descriptor is reused.
+    private record MethodSlot(Class<?> type, String name, MethodDescriptor method) {
+      boolean matches(Class<?> receiver, String field) {
+        return type == receiver && name.equals(field);
+      }
+    }
+
+    // A second slot prevents one collision from sending a hot call site to the map on every call.
+    private final MethodSlot[] methodsByName = new MethodSlot[4096];
+
+    @Nullable
+    MethodDescriptor lookupMethod(Class<?> type, String name) {
+      int index = (type.hashCode() + name.hashCode()) & (methodsByName.length - 2);
+      MethodSlot slot = methodsByName[index];
+      if (slot != null) {
+        if (slot.matches(type, name)) {
+          return slot.method();
+        }
+        index++;
+        slot = methodsByName[index];
+        if (slot != null && slot.matches(type, name)) {
+          return slot.method();
+        }
+      }
+      MethodDescriptor method = getAnnotatedMethods(type).get(name);
+      if (slot == null && method != null) {
+        methodsByName[index] = new MethodSlot(type, name, method);
+      }
+      return method;
+    }
+
     /**
      * Returns a {@link MethodDescriptor} object representing a function which calls the selfCall
      * java method of the given object (the {@link StarlarkMethod} method with {@link

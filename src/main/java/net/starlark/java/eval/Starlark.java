@@ -1220,8 +1220,19 @@ public final class Starlark {
       }
     }
 
+    return builtinAttribute(mu, semantics, manager, x, name, defaultValue);
+  }
+
+  static Object builtinAttribute(
+      Mutability mu,
+      StarlarkSemantics semantics,
+      CallUtils.BuiltinManager manager,
+      Object x,
+      String name,
+      @Nullable Object defaultValue)
+      throws EvalException, InterruptedException {
     // StarlarkMethod-annotated field or method?
-    MethodDescriptor method = manager.getAnnotatedMethods(x.getClass()).get(name);
+    MethodDescriptor method = manager.lookupMethod(x.getClass(), name);
     if (method != null) {
       if (method.isStructField()) {
         return method.callField(x, semantics, mu);
