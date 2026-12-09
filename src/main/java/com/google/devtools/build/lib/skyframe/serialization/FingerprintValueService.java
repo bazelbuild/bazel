@@ -190,7 +190,7 @@ public final class FingerprintValueService implements KeyValueWriter {
 
   public FingerprintValueStore.Stats getStats() {
     FingerprintValueStore.Stats storeStats = store.getStats();
-    return new StatsImpl(
+    return new FingerprintValueStore.Stats(
         storeStats.valueBytesReceived(),
         storeStats.valueBytesSent(),
         storeStats.keyBytesSent(),

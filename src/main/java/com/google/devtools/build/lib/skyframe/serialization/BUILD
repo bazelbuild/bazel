@@ -165,7 +165,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:serialization-constant",
         "//src/main/java/com/google/devtools/build/lib/unsafe:string",
         "//src/main/java/com/google/devtools/build/lib/unsafe:unsafe-provider",
-        "//src/main/java/com/google/devtools/build/lib/util:bucket",
         "//src/main/java/com/google/devtools/build/lib/util:decimal_bucketer",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/caffeine",
@@ -340,21 +339,6 @@ java_library(
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
-    ],
-)
-
-java_library(
-    name = "stats_impl",
-    srcs = [
-        "StatsImpl.java",
-    ],
-    visibility = [
-        "//src/main/java/com/google/devtools/build/lib:__subpackages__",
-        "//src/test/java/com/google/devtools/build/lib:__subpackages__",
-    ],
-    deps = [
-        ":fingerprint_value_store",
-        "//src/main/java/com/google/devtools/build/lib/util:bucket",
     ],
 )
 
