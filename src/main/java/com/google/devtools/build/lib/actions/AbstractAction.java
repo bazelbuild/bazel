@@ -620,6 +620,11 @@ public abstract class AbstractAction extends ActionKeyComputer implements Action
   }
 
   @Override
+  public Depset getStarlarkTools() {
+    return Depset.of(Artifact.class, getTools());
+  }
+
+  @Override
   public Depset getStarlarkOutputs() {
     return Depset.of(Artifact.class, NestedSetBuilder.wrap(Order.STABLE_ORDER, getOutputs()));
   }

@@ -2960,6 +2960,7 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     ev.update("action2", ev.eval("ruleContext.attr.dep[Actions].by_file[file2]"));
 
     assertThat(ev.eval("action1.inputs")).isInstanceOf(Depset.class);
+    assertThat(ev.eval("action1.tools")).isInstanceOf(Depset.class);
     assertThat(ev.eval("action1.outputs")).isInstanceOf(Depset.class);
 
     assertThat(ev.eval("action1.argv")).isEqualTo(Starlark.NONE);
@@ -2967,9 +2968,50 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     assertThat(ev.eval("action1.substitutions")).isEqualTo(Starlark.NONE);
 
     assertThat(ev.eval("action1.inputs.to_list()")).isEqualTo(ev.eval("[]"));
+    assertThat(ev.eval("action1.tools.to_list()")).isEqualTo(ev.eval("[]"));
     assertThat(ev.eval("action1.outputs.to_list()")).isEqualTo(ev.eval("[file1]"));
     assertThat(ev.eval("action2.inputs.to_list()")).isEqualTo(ev.eval("[file1]"));
+    assertThat(ev.eval("action2.tools.to_list()")).isEqualTo(ev.eval("[]"));
     assertThat(ev.eval("action2.outputs.to_list()")).isEqualTo(ev.eval("[file2]"));
+  }
+
+  @Test
+  public void testActionTools() throws Exception {
+    scratch.file(
+        "test/rules.bzl",
+        """
+        load('//test:providers.bzl', 'AInfo')
+        def _undertest_impl(ctx):
+          inp = ctx.actions.declare_file('inp.txt')
+          tool = ctx.actions.declare_file('tool.sh')
+          out = ctx.actions.declare_file('out.txt')
+          ctx.actions.write(output = inp, content = 'input')
+          ctx.actions.write(output = tool, content = '#!/bin/sh', is_executable = True)
+          ctx.actions.run_shell(
+              outputs = [out],
+              inputs = [inp],
+              tools = [tool],
+              command = tool.path + ' ' + inp.path + ' > ' + out.path,
+          )
+          return AInfo(inp = inp, tool = tool, out = out)
+        undertest_rule = rule(
+            implementation = _undertest_impl,
+            _skylark_testable = True,
+        )
+        """,
+        testingRuleDefinition);
+    scratch.file("test/BUILD", simpleBuildDefinition);
+    StarlarkRuleContext ruleContext = createRuleContext("//test:testing");
+    setRuleContext(ruleContext);
+    ev.update("AInfo", StarlarkProvider.builder(Location.BUILTIN).buildExported(A_KEY));
+    ev.update("inp", ev.eval("ruleContext.attr.dep[AInfo].inp"));
+    ev.update("tool", ev.eval("ruleContext.attr.dep[AInfo].tool"));
+    ev.update("out", ev.eval("ruleContext.attr.dep[AInfo].out"));
+    ev.update("action", ev.eval("ruleContext.attr.dep[Actions].by_file[out]"));
+
+    assertThat(ev.eval("action.tools")).isInstanceOf(Depset.class);
+    assertThat(ev.eval("action.tools.to_list()")).isEqualTo(ev.eval("[tool]"));
+    assertThat(ev.eval("action.inputs.to_list()")).isEqualTo(ev.eval("[inp, tool]"));
   }
 
   // For created_actions() tests, the "undertest" rule represents both the code under test and the
