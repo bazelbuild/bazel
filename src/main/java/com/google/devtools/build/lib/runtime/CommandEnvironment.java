@@ -90,6 +90,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -103,6 +104,9 @@ import javax.annotation.concurrent.GuardedBy;
  * <p>This class is non-final for mocking purposes. DO NOT extend it in production code.
  */
 public class CommandEnvironment {
+  /** Input file read from command options (e.g., query file or target pattern file). */
+  public record CommandInputFile(String type, long size) {}
+
   private static final ImmutableSet<String> ALWAYS_INHERITED_REPO_ENV =
       OS.getCurrent() == OS.WINDOWS
           ? ImmutableSet.of("PATH", "PATHEXT", "SYSTEMDRIVE", "SYSTEMROOT")
@@ -148,6 +152,8 @@ public class CommandEnvironment {
   @Nullable private volatile BiConsumer<String, String> parsingFailedListener;
   @Nullable private final ImmutableList<IdleTask.Result> idleTaskResultsFromPreviousIdlePeriod;
   private final ImmutableList.Builder<IdleTask> idleTasks = ImmutableList.builder();
+  private final ConcurrentLinkedQueue<CommandInputFile> commandInputFiles =
+      new ConcurrentLinkedQueue<>();
   private final ResourceManager resourceManager;
 
   private boolean mergedAnalysisAndExecution;
@@ -1156,6 +1162,16 @@ public class CommandEnvironment {
   /** Returns the list of registered idle tasks. */
   public ImmutableList<IdleTask> getIdleTasks() {
     return idleTasks.build();
+  }
+
+  /** Records metadata for an input file read from command options during this command. */
+  public void recordCommandInputFile(String type, long size) {
+    commandInputFiles.add(new CommandInputFile(checkNotNull(type), size));
+  }
+
+  /** Returns metadata for all input files read from command options during this command. */
+  public ImmutableList<CommandInputFile> getCommandInputFiles() {
+    return ImmutableList.copyOf(commandInputFiles);
   }
 
   public void setVersionGetter(LongVersionGetter versionGetter) {

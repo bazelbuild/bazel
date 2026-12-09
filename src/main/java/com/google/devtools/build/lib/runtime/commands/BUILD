@@ -112,7 +112,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:test_summary_printer",
         "//src/main/java/com/google/devtools/build/lib/runtime:ui_options",
         "//src/main/java/com/google/devtools/build/lib/runtime/commands/info",
-        "//src/main/java/com/google/devtools/build/lib/runtime/events",
         "//src/main/java/com/google/devtools/build/lib/shell",
         "//src/main/java/com/google/devtools/build/lib/skyframe:aspect_key_creator",
         "//src/main/java/com/google/devtools/build/lib/skyframe:bzl_load_value",
