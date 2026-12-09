@@ -276,6 +276,13 @@ sh_test(
         "//src:java_tools.zip",
         "//src:java_tools_prebuilt.zip",
         "@bazel_tools//tools/bash/runfiles",
+        "@rules_java//toolchains:current_java_runtime",
+    ],
+    env = {
+        "JAVA_ROOTPATH": "$(JAVA_ROOTPATH)",
+    },
+    toolchains = [
+        "@rules_java//toolchains:current_java_runtime",
     ],
 )
 
