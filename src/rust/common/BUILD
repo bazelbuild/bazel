@@ -12,6 +12,24 @@ filegroup(
 )
 
 rust_library(
+    name = "compact_alloc",
+    srcs = ["compact_alloc.rs"],
+    deps = [":compact_ptr"],
+)
+
+rust_test(
+    name = "compact_alloc_test",
+    srcs = ["compact_alloc_test.rs"],
+    # Tests inspect the process-wide CompactAllocator and PageTable.
+    args = ["--test-threads=1"],
+    deps = [
+        ":compact_alloc",
+        ":compact_ptr",
+        "@crates//googletest",
+    ],
+)
+
+rust_library(
     name = "compact_ptr",
     srcs = ["compact_ptr.rs"],
 )
