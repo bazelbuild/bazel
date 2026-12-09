@@ -63,12 +63,11 @@ is_absolute "$TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR" ||
 
 is_absolute "$TEST_SRCDIR" || TEST_SRCDIR="$PWD/$TEST_SRCDIR"
 is_absolute "$TEST_TMPDIR" || TEST_TMPDIR="$PWD/$TEST_TMPDIR"
-for var in TMPDIR TEMP TMP; do
-  if [[ "${BAZEL_TEST_TMPDIR_EXCLUDED_VARS:-}" != *":$var:"* ]]; then
-    export "$var=$TEST_TMPDIR"
-  fi
+IFS=' ' read -r -a tmpdir_vars <<< "${BAZEL_TEST_TMPDIR_VARS:-}"
+for tmpdir_var in "${tmpdir_vars[@]}"; do
+  export "$tmpdir_var=$TEST_TMPDIR"
 done
-unset BAZEL_TEST_TMPDIR_EXCLUDED_VARS
+unset BAZEL_TEST_TMPDIR_VARS
 # Bazel sets HOME to the (possibly relative) value of TEST_TMPDIR by default.
 # Users can override it via --test_env=HOME=... or --test_env=HOME and unset it
 # via --test_env==HOME, in which case it is left alone.

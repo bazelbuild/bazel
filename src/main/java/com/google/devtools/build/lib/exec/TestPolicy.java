@@ -13,6 +13,8 @@
 // limitations under the License.
 package com.google.devtools.build.lib.exec;
 
+import static java.util.stream.Collectors.joining;
+
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.PathMapper;
@@ -42,6 +44,8 @@ public class TestPolicy {
   public static final String INHERITED = "${inherited}";
 
   public static final TestPolicy EMPTY_POLICY = new TestPolicy(ImmutableMap.of());
+
+  private static final ImmutableSet<String> TEMP_ENV_VARS = ImmutableSet.of("TMPDIR", "TEMP", "TMP");
 
   private final ImmutableMap<String, String> envVariables;
 
@@ -116,17 +120,11 @@ public class TestPolicy {
     testAction.setupEnvVariables(env, pathMapper);
 
     // Local spawn runners can supply their own temp variables after this policy is applied.
-    // Tell the test wrapper which variables to leave alone, without sending any client paths.
+    // Tell the test wrapper which variables to set to TEST_TMPDIR.
     ImmutableSet<String> unsetTestEnv = testEnv.getUnsetEnv();
-    StringBuilder excludedTempVars = new StringBuilder(":");
-    for (String var : ImmutableSet.of("TMPDIR", "TEMP", "TMP")) {
-      if (unsetTestEnv.contains(var)) {
-        excludedTempVars.append(var).append(':');
-      }
-    }
-    if (excludedTempVars.length() > 1) {
-      env.put("BAZEL_TEST_TMPDIR_EXCLUDED_VARS", excludedTempVars.toString());
-    }
+    env.put(
+        "BAZEL_TEST_TMPDIR_VARS",
+        TEMP_ENV_VARS.stream().filter(var -> !unsetTestEnv.contains(var)).collect(joining(" ")));
 
     return env;
   }

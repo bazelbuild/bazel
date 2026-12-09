@@ -561,16 +561,14 @@ bool ExportTmpPath(const Path& cwd, Path* result) {
     LogError(__LINE__, "Failed to export TEST_TMPDIR");
     return false;
   }
-  std::wstring excluded_vars;
-  if (!GetEnv(L"BAZEL_TEST_TMPDIR_EXCLUDED_VARS", &excluded_vars) ||
-      (!excluded_vars.empty() &&
-       !UnsetEnv(L"BAZEL_TEST_TMPDIR_EXCLUDED_VARS"))) {
+  std::wstring tmpdir_vars;
+  if (!GetEnv(L"BAZEL_TEST_TMPDIR_VARS", &tmpdir_vars) ||
+      !UnsetEnv(L"BAZEL_TEST_TMPDIR_VARS")) {
     return false;
   }
-  for (const wchar_t* name : {L"TMPDIR", L"TEMP", L"TMP"}) {
-    if (excluded_vars.find(std::wstring(L":") + name + L":") ==
-            std::wstring::npos &&
-        !SetPathEnv(name, *result)) {
+  std::wistringstream vars(tmpdir_vars);
+  for (std::wstring name; vars >> name;) {
+    if (!SetPathEnv(name, *result)) {
       return false;
     }
   }
