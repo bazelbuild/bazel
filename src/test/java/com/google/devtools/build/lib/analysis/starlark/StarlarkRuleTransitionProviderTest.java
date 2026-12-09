@@ -1391,6 +1391,58 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
     assertContainsEvent("Cannot transition on --experimental_* or --incompatible_* options");
   }
 
+  private void writeGenerateLlvmLcovResetRule() throws Exception {
+    scratch.file(
+        "test/transitions.bzl",
+        """
+        def _impl(settings, attr):
+            return {"//command_line_option:experimental_generate_llvm_lcov": False}
+
+        my_transition = transition(
+            implementation = _impl,
+            inputs = [],
+            outputs = ["//command_line_option:experimental_generate_llvm_lcov"],
+        )
+        """);
+    scratch.file(
+        "test/rules.bzl",
+        """
+        load("//test:transitions.bzl", "my_transition")
+
+        my_rule = rule(implementation = lambda ctx: [], cfg = my_transition)
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:rules.bzl", "my_rule")
+
+        my_rule(name = "test")
+        """);
+  }
+
+  @Test
+  public void testCanTransitionOnExperimentalGenerateLlvmLcov() throws Exception {
+    writeGenerateLlvmLcovResetRule();
+    useConfiguration("--experimental_generate_llvm_lcov");
+
+    ConfiguredTarget ct = getConfiguredTarget("//test");
+    assertNoEvents();
+    assertThat(getConfiguration(ct).getOptions().get(CppOptions.class).getGenerateLlvmLcov())
+        .isFalse();
+  }
+
+  @Test
+  public void testDisableTransitionsOnBlocksExperimentalGenerateLlvmLcov() throws Exception {
+    writeGenerateLlvmLcovResetRule();
+    setBuildLanguageOptions(
+        "--incompatible_disable_transitions_on=experimental_generate_llvm_lcov");
+
+    reporter.removeHandler(failFastHandler);
+    getConfiguredTarget("//test");
+    assertContainsEvent(
+        "Option 'experimental_generate_llvm_lcov' is not allowed in transitions OUTPUTS");
+  }
+
   @Test
   public void testAnalysisTestsCanTransitionOnExperimentalFlag() throws Exception {
     scratch.file(

@@ -192,19 +192,13 @@ public class ConfigGlobalLibrary implements ConfigGlobalLibraryApi {
    * code for implementation details.
    */
   private static boolean validOptionName(String optionName) {
-    if (optionName.startsWith("experimental_")) {
-      // Don't allow experimental flags.
-      return false;
-    }
-
-    if (optionName.equals("incompatible_enable_apple_toolchain_resolution")) {
+    if (optionName.equals("incompatible_enable_apple_toolchain_resolution")
+        || optionName.equals("experimental_generate_llvm_lcov")) {
       // This is specifically allowed.
       return true;
-    } else if (optionName.startsWith("incompatible_")) {
-      // Don't allow other incompatible flags.
-      return false;
     }
 
-    return true;
+    // Don't allow other experimental or incompatible flags.
+    return !optionName.startsWith("experimental_") && !optionName.startsWith("incompatible_");
   }
 }
