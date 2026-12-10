@@ -1802,7 +1802,10 @@ public class RuleContext extends TargetContext
           continue;
         }
 
-        if (attribute.isSingleArtifact() && entry.getValue().size() > 1) {
+        if ((attribute.isSingleArtifact()
+                // Possible under a multi-way split transition
+                || (attribute.isExecutable() && attribute.getType() == BuildType.LABEL))
+            && entry.getValue().size() > 1) {
           attributeError(attribute.getName(), "must contain a single dependency");
           continue;
         }

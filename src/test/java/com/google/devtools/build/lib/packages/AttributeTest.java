@@ -358,4 +358,35 @@ public final class AttributeTest {
                 .buildPartial())
         .testEquals();
   }
+
+  @Test
+  public void checkAllowedValuesFlagWithoutAllowedValues_throws() throws Exception {
+    Attribute.Builder<Label> builder =
+        attr("x", LABEL).allowedFileTypes().setPropertyFlag("CHECK_ALLOWED_VALUES");
+    IllegalArgumentException thrown =
+        assertThrows(IllegalArgumentException.class, () -> builder.build());
+    assertThat(thrown)
+        .hasMessageThat()
+        .contains("CHECK_ALLOWED_VALUES requires allowedValues to be non-null");
+  }
+
+  @Test
+  public void taggableFlag_requiresTaggableTypeAndNonConfigurable() throws Exception {
+    Attribute.Builder<Label> unsupportedTypeBuilder =
+        attr("x", LABEL).allowedFileTypes().nonconfigurable("test").taggable();
+    IllegalArgumentException unsupportedTypeThrown =
+        assertThrows(IllegalArgumentException.class, () -> unsupportedTypeBuilder.build());
+    assertThat(unsupportedTypeThrown).hasMessageThat().contains("does not support tag conversion");
+
+    Attribute.Builder<List<Label>> configurableBuilder =
+        attr("x", LABEL_LIST).allowedFileTypes().taggable();
+    IllegalArgumentException configurableThrown =
+        assertThrows(IllegalArgumentException.class, () -> configurableBuilder.build());
+    assertThat(configurableThrown).hasMessageThat().contains("must be non-configurable");
+
+    Attribute validLabelList =
+        attr("x", LABEL_LIST).allowedFileTypes().nonconfigurable("test").taggable().build();
+    assertThat(validLabelList.isTaggable()).isTrue();
+    assertThat(validLabelList.isConfigurable()).isFalse();
+  }
 }
