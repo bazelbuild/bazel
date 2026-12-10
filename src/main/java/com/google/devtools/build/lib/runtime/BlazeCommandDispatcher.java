@@ -236,7 +236,6 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
     boolean multipleAttempts = false;
     long clockBefore = BlazeClock.nanoTime();
     String otherClientDescription = "";
-    // TODO(ulfjack): Add lock acquisition to the profiler.
     synchronized (commandLock) {
       while (currentClientDescription != null) {
         if (!blockForLockTimeout.isPositive()) {
