@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.analysis.config.ToolchainTypeRequirement;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
+import com.google.devtools.build.lib.bazel.repository.RepoDefinitionFunction;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.rules.platform.ToolchainTestCase;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
@@ -34,6 +35,7 @@ import com.google.devtools.build.lib.skyframe.toolchains.ConstraintValueLookupUt
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainTypeLookupUtil.InvalidToolchainTypeException;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyKey;
 import java.util.LinkedHashSet;
@@ -263,6 +265,36 @@ public class ToolchainResolutionFunctionTest extends ToolchainTestCase {
     EvaluationResult<UnloadedToolchainContext> result = invokeToolchainResolution(key);
     assertThatEvaluationResult(result).hasNoError();
     assertThat(result.get(key)).hasResolvedToolchain("@@bbb++hub_repo+hub//:hub_tool_impl");
+  }
+
+  @Test
+  public void resolve_restrictNonRootRegistrations_overriddenRepoWithoutModule() throws Exception {
+    // The package loading checks don't know about repository overrides.
+    initializeSkyframeExecutor(/* doPackageLoadingChecks= */ false);
+    reporter.removeHandler(failFastHandler);
+    scratch.file("/overridden/REPO.bazel");
+    scratch.file(
+        "/overridden/BUILD",
+        """
+        toolchain_type(name = "type", visibility = ["//visibility:public"])
+        """);
+    setBuildLanguageOptions("--incompatible_restrict_non_root_registrations");
+    skyframeExecutor.injectExtraPrecomputedValues(
+        ImmutableList.of(
+            PrecomputedValue.injected(
+                RepoDefinitionFunction.REPOSITORY_OVERRIDES,
+                ImmutableMap.of("overridden", PathFragment.create("/overridden")))));
+    ToolchainContextKey key = toolchainContextKey("@@overridden//:type");
+
+    EvaluationResult<UnloadedToolchainContext> result = invokeToolchainResolution(key);
+
+    assertThatEvaluationResult(result)
+        .hasErrorEntryForKeyThat(key)
+        .hasExceptionThat()
+        .isInstanceOf(InvalidToolchainTypeException.class);
+    assertContainsEvent(
+        "the repository @@overridden does not exist, but has been specified as overridden with"
+            + " --override_repository");
   }
 
   private ToolchainContextKey toolchainContextKey(String toolchainType) throws Exception {
