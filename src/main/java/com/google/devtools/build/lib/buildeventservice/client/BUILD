@@ -45,6 +45,7 @@ java_library(
         ":command_context",
         ":lifecycle_event",
         ":stream_event",
+        "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
     ],
 )

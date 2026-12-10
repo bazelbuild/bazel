@@ -14,7 +14,7 @@
 
 package com.google.devtools.build.lib.buildeventservice.client;
 
-import java.util.concurrent.Future;
+import com.google.common.util.concurrent.ListenableFuture;
 import javax.annotation.Nullable;
 
 /** Interface used to abstract the Stubby and gRPC client implementations. */
@@ -75,11 +75,11 @@ public interface BuildEventServiceClient {
      * The completed status of the stream. The future will never fail, but in case of error will
      * contain a corresponding status.
      */
-    Future<StreamStatus> getStatus();
+    ListenableFuture<StreamStatus> getStatus();
 
     /**
      * Sends a {@link StreamEvent} over the currently open stream. In case of error, this method
-     * will fail silently and report the error via the {@link Future} returned by {@link
+     * will fail silently and report the error via the {@link ListenableFuture} returned by {@link
      * #getStatus()}.
      *
      * <p>This method may block due to flow control.
