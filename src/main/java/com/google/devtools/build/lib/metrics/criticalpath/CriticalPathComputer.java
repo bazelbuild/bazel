@@ -374,21 +374,14 @@ public class CriticalPathComputer {
 
     if (isTemplateExpansionAction(action)) {
       for (Artifact output : action.getOutputs()) {
-        if ((output instanceof TreeFileArtifact treeFileArtifact
-                && !treeFileArtifact.isChildOfDeclaredDirectory())
-            || output.isSubTreeArtifact()) {
-          // If this action generates a template expansion TreeFileArtifact or sub-TreeArtifact,
-          // the parent TreeArtifact is an output of action template expansion, and is not a direct
-          // output of an action. As such, we need to keep track of the longest critical path of
-          // this
-          // parent TreeArtifact by updating the longest component for all whenever a template
-          // action
-          // completes.
-          Artifact parent = output.getParent();
-          while (parent != null) {
-            outputArtifactToComponent.merge(parent, component, SELECT_LONGER_COMPONENT);
-            parent = parent.hasParent() ? parent.getParent() : null;
-          }
+        if (output instanceof TreeFileArtifact treeFileArtifact
+            && !treeFileArtifact.isChildOfDeclaredDirectory()) {
+          // If this action generates a template expansion TreeFileArtifact, the parent TreeArtifact
+          // is an output of action template expansion, and is not a direct output of an action. As
+          // such, we need to keep track of the longest critical path of this parent TreeArtifact by
+          // updating the longest component whenever a template action completes.
+          outputArtifactToComponent.merge(
+              treeFileArtifact.getParent(), component, SELECT_LONGER_COMPONENT);
         }
       }
     }
@@ -410,17 +403,13 @@ public class CriticalPathComputer {
       actionStats.addDepInfo(depComponent, componentFinishNanos);
     }
     if (input.hasParent()) {
-      // If the input is a nested artifact (e.g. a TreeFileArtifact), check its parent chain
-      // (e.g. parent TreeArtifact). Sibling template expansion actions may take longer to finish
-      // before the directory is available, so consider non-running parent components as potential
-      // dependency bottlenecks as well.
-      Artifact parent = input.getParent();
-      while (parent != null) {
-        CriticalPathComponent parentComponent = outputArtifactToComponent.get(parent);
-        if (parentComponent != null && !parentComponent.isRunning()) {
-          actionStats.addDepInfo(parentComponent, componentFinishNanos);
-        }
-        parent = parent.hasParent() ? parent.getParent() : null;
+      // If the input is a nested artifact (e.g. a TreeFileArtifact), also check its parent
+      // TreeArtifact. Sibling template expansion actions may take longer to finish before the
+      // directory is available, so consider the non-running parent component as a potential
+      // dependency bottleneck as well.
+      CriticalPathComponent parentComponent = outputArtifactToComponent.get(input.getParent());
+      if (parentComponent != null && !parentComponent.isRunning()) {
+        actionStats.addDepInfo(parentComponent, componentFinishNanos);
       }
     }
   }

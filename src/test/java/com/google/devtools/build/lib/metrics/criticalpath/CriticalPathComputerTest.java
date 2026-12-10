@@ -1546,172 +1546,6 @@ public class CriticalPathComputerTest extends FoundationTestCase {
   //   [actionTemplateA] (inputs: tree, outputs: treeB)
   //      │
   //      ▼
-  //   ┌────────────────────────────────────────────────────────────────┐
-  //   │ map_directory() Expansion Boundary                             │
-  //   │                                                                │
-  //   │  ├─► [actionA1] (outputs SubTreeArtifact treeB/subtree)        │
-  //   │  │      │                                                      │
-  //   │  │      ▼                                                      │
-  //   │  │   (treeB/subtree/file)                                      │
-  //   │  │                                                             │
-  //   └──┼─────────────────────────────────────────────────────────────┘
-  //      │
-  //      ▼
-  //   [actionB] (inputs: treeB)
-  //
-  // Verify that the critical path of actionB correctly links to the child actionA1 (slowest
-  // component of treeB)
-  // when the file is nested inside a subtree artifact, bubbling up through the subtree parent to
-  // the top-level treeB.
-  @Test
-  public void testTreeFileDependency_nestedSubtree() throws Exception {
-    TreeArtifact tree =
-        ActionsTestUtil.createTreeArtifactWithGeneratingAction(derivedArtifactRoot, "tree");
-    MockAction actionA = new MockAction(ImmutableList.of(), ImmutableSet.of(tree));
-
-    TreeArtifact treeB =
-        ActionsTestUtil.createTreeArtifactWithGeneratingAction(derivedArtifactRoot, "treeB");
-
-    ActionLookupKey templateKey =
-        ActionTemplateExpansionValue.key(ActionsTestUtil.NULL_ARTIFACT_OWNER, 0);
-    TreeArtifact subtree = createSubTreeOutput(treeB, "subtree", templateKey, 0);
-
-    TreeFileArtifact childA1 = TreeFileArtifact.createTreeOutput(tree, "input_file.txt");
-    TreeFileArtifact child =
-        TreeFileArtifact.createTemplateExpansionOutput(subtree, "file.txt", templateKey);
-
-    MockAction actionA1 = new MockAction(ImmutableList.of(childA1), ImmutableSet.of(subtree));
-
-    MockAction actionB =
-        new MockAction(
-            ImmutableList.of(treeB),
-            ImmutableSet.of(ActionsTestUtil.createArtifact(derivedArtifactRoot, "b.out")));
-
-    FakeActionInputFileCache cache = new FakeActionInputFileCache();
-    TreeArtifactValue.Builder treeBuilder = TreeArtifactValue.newBuilder(tree);
-    writeChildAndRegister(treeBuilder, childA1, "input");
-    cache.putTreeArtifact(tree, treeBuilder.build());
-
-    TreeArtifactValue.Builder treeBBuilder = TreeArtifactValue.newBuilder(treeB);
-    writeChildAndRegister(treeBBuilder, child, "content");
-    cache.putTreeArtifact(treeB, treeBBuilder.build());
-
-    runAction(actionA, 100, cache);
-    runAction(actionA1, 1000, cache, ActionLookupData.create(templateKey, 0));
-    runAction(actionB, 500, cache);
-
-    // Critical path: actionA (100) -> actionA1 (1000) -> actionB (500) = 1600.
-    checkCriticalPath(1600, "1.60");
-  }
-
-  // Test scenario:
-  //
-  //   [actionA] (outputs TreeArtifact tree)
-  //      │
-  //      ▼
-  //   [actionTemplateA] (inputs: tree, outputs: treeB)
-  //      │
-  //      ▼
-  //   ┌────────────────────────────────────────────────────────────────────────┐
-  //   │ first map_directory() Expansion Boundary                               │
-  //   │                                                                        │
-  //   │  ├─► [actionA1] (outputs TreeFileArtifact treeB/file1.txt)             │
-  //   │  │                                                                     │
-  //   │  └─► [actionA2] (outputs SubTreeArtifact treeB/subtree)                │
-  //   │                 │                                                      │
-  //   └─────────────────┼──────────────────────────────────────────────────────┘
-  //   │                 │
-  //   │                 ▼
-  //   │          (treeB/subtree)
-  //   │                 │
-  //   │                 ├─► (treeB/subtree/file2.txt) (implicit member)
-  //   │                 │
-  //   ▼                 │
-  // [actionTemplateB]   │
-  //   │                 │
-  //   ▼                 │
-  //   ┌─────────────────┼──────────────────────────────────────────────────────┐
-  //   │ second map_directory() Expansion Boundary                              │
-  //   │                 │                                                      │
-  //   │  ├─► [actionB2] (inputs: treeB/subtree/file2.txt,                      │
-  //   │  │                 outputs: TreeFileArtifact treeC/b2.out)             │
-  //   │  │                                                                     │
-  //   └────────────────────────────────────────────────────────────────────────┘
-  //
-  // Verify that actionB2 (which depends on a file inside the subtree) correctly links to actionA2
-  // (which
-  // generated the subtree as a whole), by traversing up the parent chain when the input has no
-  // direct generating action.
-  @Test
-  public void testSubTreeFileDependency_fromTemplateExpansion() throws Exception {
-    TreeArtifact tree =
-        ActionsTestUtil.createTreeArtifactWithGeneratingAction(derivedArtifactRoot, "tree");
-    MockAction actionA = new MockAction(ImmutableList.of(), ImmutableSet.of(tree));
-
-    TreeArtifact treeB =
-        ActionsTestUtil.createTreeArtifactWithGeneratingAction(derivedArtifactRoot, "treeB");
-
-    ActionLookupKey templateKey1 =
-        ActionTemplateExpansionValue.key(ActionsTestUtil.NULL_ARTIFACT_OWNER, 0);
-
-    TreeFileArtifact childA1 = TreeFileArtifact.createTreeOutput(tree, "input_file.txt");
-
-    // actionA1 -> output treeB/file1.txt
-    TreeFileArtifact child1 = createTemplateExpansionOutput(treeB, "file1.txt", templateKey1, 0);
-    MockAction actionA1 = new MockAction(ImmutableList.of(childA1), ImmutableSet.of(child1));
-
-    // actionA2 -> output treeB/subtree (SubTreeArtifact)
-    TreeArtifact subtree = createSubTreeOutput(treeB, "subtree", templateKey1, 1);
-    MockAction actionA2 = new MockAction(ImmutableList.of(childA1), ImmutableSet.of(subtree));
-
-    // child2 (treeB/subtree/file2.txt) is inside the subtree, but not explicitly outputted by
-    // actionA2.
-    TreeFileArtifact child2 =
-        TreeFileArtifact.createTemplateExpansionOutput(subtree, "file2.txt", templateKey1);
-
-    TreeArtifact treeC =
-        ActionsTestUtil.createTreeArtifactWithGeneratingAction(derivedArtifactRoot, "treeC");
-
-    ActionLookupKey templateKey2 =
-        ActionTemplateExpansionValue.key(ActionsTestUtil.NULL_ARTIFACT_OWNER, 1);
-    TreeFileArtifact childC2 = createTemplateExpansionOutput(treeC, "b2.out", templateKey2, 0);
-
-    // actionB2 -> input child2 (treeB/subtree/file2.txt), output childC2 (treeC/b2.out)
-    MockAction actionB2 = new MockAction(ImmutableList.of(child2), ImmutableSet.of(childC2));
-
-    FakeActionInputFileCache cache = new FakeActionInputFileCache();
-    TreeArtifactValue.Builder treeBuilder = TreeArtifactValue.newBuilder(tree);
-    writeChildAndRegister(treeBuilder, childA1, "input");
-    cache.putTreeArtifact(tree, treeBuilder.build());
-
-    TreeArtifactValue.Builder treeBBuilder = TreeArtifactValue.newBuilder(treeB);
-    writeChildAndRegister(treeBBuilder, child1, "content1");
-    writeChildAndRegister(treeBBuilder, child2, "content2");
-    cache.putTreeArtifact(treeB, treeBBuilder.build());
-
-    // Caching treeC isn't required for actionB2 execution in this test, but childC2 has to exist on
-    // disk.
-    childC2.getPath().getParentDirectory().createDirectoryAndParents();
-    FileSystemUtils.writeContentAsLatin1(childC2.getPath(), "contentC2");
-
-    runAction(actionA, 100, cache);
-    runAction(actionA1, 1000, cache, ActionLookupData.create(templateKey1, 0));
-    runAction(actionA2, 2000, cache, ActionLookupData.create(templateKey1, 1));
-    runAction(actionB2, 500, cache, ActionLookupData.create(templateKey2, 0));
-
-    // Critical path of actionB2 should be:
-    // actionA (100) -> actionA2 (2000) -> actionB2 (500) = 2600.
-    checkCriticalPath(2600, "2.60");
-  }
-
-  // Test scenario:
-  //
-  //   [actionA] (outputs TreeArtifact tree)
-  //      │
-  //      ▼
-  //   [actionTemplateA] (inputs: tree, outputs: treeB)
-  //      │
-  //      ▼
   //   ┌────────────────────────────────────────────────────────────────────────┐
   //   │ first map_directory() Expansion Boundary                               │
   //   │                                                                        │
@@ -1862,21 +1696,19 @@ public class CriticalPathComputerTest extends FoundationTestCase {
   //   │  │              │                                                      │
   //   │  │              ▼                                                      │
   //   │  ├─► [actionA2] (inputs: treeB/file1.txt,                              │
-  //   │  │               outputs: SubTreeArtifact treeB/subtree)               │
+  //   │  │               outputs: TreeFileArtifact treeB/file2.txt)            │
   //   │  │              │                                                      │
   //   │  │              ▼                                                      │
-  //   │  │       (treeB/subtree)                                               │
-  //   │  │              │                                                      │
-  //   │  │              ├─► (treeB/subtree/file2.txt) (implicit member)        │
+  //   │  │       (treeB/file2.txt)                                             │
   //   │  │              │                                                      │
   //   │  │              ▼                                                      │
-  //   │  └─► [actionA3] (inputs: treeB/subtree/file2.txt,                      │
+  //   │  └─► [actionA3] (inputs: treeB/file2.txt,                              │
   //   │                  outputs: TreeFileArtifact treeB/file3.txt)            │
   //   └────────────────────────────────────────────────────────────────────────┘
   //
   // Verify that inside a single map_directory() expansion, a chain of dependent actions
-  // (A1 -> A2 -> A3) is correctly linked in the critical path, even when the dependencies
-  // go through intermediate tree file artifacts (file1.txt) and subdirectories (subtree/file2.txt).
+  // (A1 -> A2 -> A3) is correctly linked in the critical path through intermediate tree file
+  // artifacts.
   @Test
   public void testTreeFileDependency_chainWithinExpansion() throws Exception {
     TreeArtifact tree =
@@ -1895,16 +1727,11 @@ public class CriticalPathComputerTest extends FoundationTestCase {
     TreeFileArtifact child1 = createTemplateExpansionOutput(treeB, "file1.txt", templateKey, 0);
     MockAction actionA1 = new MockAction(ImmutableList.of(childA1), ImmutableSet.of(child1));
 
-    // actionA2 -> input treeB/file1.txt, output treeB/subtree (SubTreeArtifact)
-    TreeArtifact subtree = createSubTreeOutput(treeB, "subtree", templateKey, 1);
-    MockAction actionA2 = new MockAction(ImmutableList.of(child1), ImmutableSet.of(subtree));
+    // actionA2 -> input treeB/file1.txt, output treeB/file2.txt
+    TreeFileArtifact child2 = createTemplateExpansionOutput(treeB, "file2.txt", templateKey, 1);
+    MockAction actionA2 = new MockAction(ImmutableList.of(child1), ImmutableSet.of(child2));
 
-    // child2 (treeB/subtree/file2.txt) is inside the subtree, but not explicitly outputted by
-    // actionA2.
-    TreeFileArtifact child2 =
-        TreeFileArtifact.createTemplateExpansionOutput(subtree, "file2.txt", templateKey);
-
-    // actionA3 -> input child2 (treeB/subtree/file2.txt), output treeB/file3.txt
+    // actionA3 -> input child2 (treeB/file2.txt), output treeB/file3.txt
     TreeFileArtifact child3 = createTemplateExpansionOutput(treeB, "file3.txt", templateKey, 2);
     MockAction actionA3 = new MockAction(ImmutableList.of(child2), ImmutableSet.of(child3));
 
@@ -2001,14 +1828,6 @@ public class CriticalPathComputerTest extends FoundationTestCase {
         TreeFileArtifact.createTemplateExpansionOutput(parent, relativePath, templateKey);
     child.setGeneratingActionKey(ActionLookupData.create(templateKey, actionIndex));
     return child;
-  }
-
-  private TreeArtifact createSubTreeOutput(
-      TreeArtifact parent, String relativePath, ActionLookupKey templateKey, int actionIndex) {
-    TreeArtifact subtree =
-        TreeArtifact.createSubTreeArtifact(parent, PathFragment.create(relativePath), templateKey);
-    subtree.setGeneratingActionKey(ActionLookupData.create(templateKey, actionIndex));
-    return subtree;
   }
 
   private void writeChildAndRegister(
