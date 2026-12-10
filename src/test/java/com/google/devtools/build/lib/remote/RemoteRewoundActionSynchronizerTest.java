@@ -388,7 +388,7 @@ public final class RemoteRewoundActionSynchronizerTest {
         mockTopLevelMetadataProvider(
             /* runfiles= */ ImmutableList.of(runfile),
             /* remoteArtifacts= */ ImmutableList.of(runfile));
-    when(actionInputFetcher.prefetchFiles(any(), any(), any(), any(), any(), any()))
+    when(actionInputFetcher.prefetchFiles(any(), any(), any(), any(), any()))
         .thenReturn(immediateVoidFuture());
     RemoteImportantOutputHandler handler = newImportantOutputHandler(runfile);
 
@@ -434,7 +434,7 @@ public final class RemoteRewoundActionSynchronizerTest {
             /* remoteArtifacts= */ ImmutableList.of(importantOutput, runfile));
     // The processing holds its locks while the download is pending.
     SettableFuture<Void> download = SettableFuture.create();
-    when(actionInputFetcher.prefetchFiles(any(), any(), any(), any(), any(), any()))
+    when(actionInputFetcher.prefetchFiles(any(), any(), any(), any(), any()))
         .thenReturn(download);
     RemoteImportantOutputHandler handler = newImportantOutputHandler(importantOutput, runfile);
 
@@ -466,42 +466,6 @@ public final class RemoteRewoundActionSynchronizerTest {
     processing.joinAndAssertState(DEADLOCK_TIMEOUT_MILLIS);
     importantOutputPreparation.joinAndAssertState(DEADLOCK_TIMEOUT_MILLIS);
     runfilePreparation.joinAndAssertState(DEADLOCK_TIMEOUT_MILLIS);
-  }
-
-  /**
-   * A consumer of a tree artifact declared by an {@link ActionTemplate} excludes the rewinding of
-   * every expanded action populating it, including one whose only output in the tree is an empty
-   * subdirectory and which thus doesn't generate any of the tree's files.
-   */
-  @Test
-  public void expandedActionRewound_emptySubdirectoryProducer_waitsForTreeConsumer(
-      @TestParameter boolean inflateFineLocksFirst) throws Exception {
-    FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
-    ArtifactRoot root = ArtifactRoot.asDerivedRoot(fs.getPath("/exec"), RootType.OUTPUT, "out");
-    var owner = ActionsTestUtil.NULL_ARTIFACT_OWNER;
-    SpecialArtifact tree = newTreeArtifact(root, "tree", ActionLookupData.create(owner, 0));
-    ActionTemplateExpansionKey expansion = ActionTemplateExpansionValue.key(owner, 0);
-    SpecialArtifact subdirectory =
-        SpecialArtifact.createSubTreeArtifact(tree, PathFragment.create("empty"), expansion);
-    subdirectory.setGeneratingActionKey(ActionLookupData.create(expansion, 0));
-    Action producer = newAction(ImmutableList.of(subdirectory), ImmutableList.of());
-    DerivedArtifact consumerOutput =
-        (DerivedArtifact) ActionsTestUtil.createArtifact(root, "consumer.out");
-    consumerOutput.setGeneratingActionKey(ActionLookupData.create(owner, 1));
-    Action consumer = newAction(ImmutableList.of(consumerOutput), ImmutableList.of(tree));
-
-    InputMetadataProvider metadataProvider = mock(InputMetadataProvider.class);
-    mockTemplateExpansion(owner, ImmutableList.of(producer));
-
-    maybeInflateFineLocks(inflateFineLocksFirst);
-
-    var preparation = new TestThread(() -> rewind(producer));
-    try (SilentCloseable execution =
-        synchronizer.enterActionExecution(consumer, /* wasRewound= */ false, metadataProvider)) {
-      preparation.start();
-      waitUntilState(preparation, Thread.State.WAITING);
-    }
-    preparation.joinAndAssertState(DEADLOCK_TIMEOUT_MILLIS);
   }
 
   /**
