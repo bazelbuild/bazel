@@ -102,6 +102,7 @@ public abstract class TargetDefinitionContext implements StarlarkThreadContext {
   protected final TargetRecorder recorder;
 
   private final boolean simplifyUnconditionalSelectsInRuleAttrs;
+  private final boolean unconditionalSelectNoneUsesAttrDefault;
   private final boolean symbolicMacroStrictAttrs;
 
   /** Converts label literals to Label objects within this package. */
@@ -411,6 +412,7 @@ public abstract class TargetDefinitionContext implements StarlarkThreadContext {
       Packageoid pkg,
       SymbolGenerator<?> symbolGenerator,
       boolean simplifyUnconditionalSelectsInRuleAttrs,
+      boolean unconditionalSelectNoneUsesAttrDefault,
       boolean symbolicMacroStrictAttrs,
       @Nullable Semaphore cpuBoundSemaphore,
       PackageOverheadEstimator packageOverheadEstimator,
@@ -424,6 +426,7 @@ public abstract class TargetDefinitionContext implements StarlarkThreadContext {
     this.pkg = pkg;
     this.symbolGenerator = symbolGenerator;
     this.simplifyUnconditionalSelectsInRuleAttrs = simplifyUnconditionalSelectsInRuleAttrs;
+    this.unconditionalSelectNoneUsesAttrDefault = unconditionalSelectNoneUsesAttrDefault;
     this.symbolicMacroStrictAttrs = symbolicMacroStrictAttrs;
     this.labelConverter =
         new LabelConverter(metadata.packageIdentifier(), metadata.repositoryMapping());
@@ -538,6 +541,15 @@ public abstract class TargetDefinitionContext implements StarlarkThreadContext {
    */
   public boolean simplifyUnconditionalSelectsInRuleAttrs() {
     return this.simplifyUnconditionalSelectsInRuleAttrs;
+  }
+
+  /**
+   * Returns true if a rule attribute whose value simplifies to {@code
+   * select({"//conditions:default": None})} should be left unset, so that the attribute's own
+   * default value applies, instead of being set to the default value of the attribute's type.
+   */
+  public boolean unconditionalSelectNoneUsesAttrDefault() {
+    return this.unconditionalSelectNoneUsesAttrDefault;
   }
 
   /** Returns true if invalid attribute values in symbolic macros should fail the build. */

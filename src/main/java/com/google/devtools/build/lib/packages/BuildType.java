@@ -157,8 +157,15 @@ public final class BuildType {
    * select("//conditions:default": ["//y"])} becomes {@code [Label("//x"), Label("//y")]}. If a
    * concatenation contains a non-unconditional select, the concatenation is not simplified.
    *
+   * <p>If {@code unconditionalSelectNoneUsesAttrDefault} is also true, an unconditional select
+   * whose value is {@code None} is not simplified to {@code type.getDefaultValue()}, since {@code
+   * None} stands for the attribute's default value, which is not known here: {@code
+   * select({"//conditions:default": None})} on its own converts to null, and a concatenation
+   * containing such a select is not simplified.
+   *
    * <p>Returns null iff {@code simplifyUnconditionalSelects} is true, {@code x} is {@code
-   * select({"//conditions:default": None})}, and the {@code type.getDefaultValue()} is null.
+   * select({"//conditions:default": None})}, and either {@code
+   * unconditionalSelectNoneUsesAttrDefault} is true or {@code type.getDefaultValue()} is null.
    *
    * <p>The caller is responsible for casting the returned value appropriately.
    */
@@ -168,7 +175,8 @@ public final class BuildType {
       Object x,
       Object what,
       LabelConverter context,
-      boolean simplifyUnconditionalSelects)
+      boolean simplifyUnconditionalSelects,
+      boolean unconditionalSelectNoneUsesAttrDefault)
       throws ConversionException {
     if (x instanceof com.google.devtools.build.lib.packages.SelectorList selectorList) {
       List<Object> selectorListElements = selectorList.getElements();
@@ -196,6 +204,15 @@ public final class BuildType {
             // Cannot simplify: the only branch is not the default condition.
             return new SelectorList<T>(selectorListElements, what, context, type);
           }
+          if (unconditionalSelectNoneUsesAttrDefault
+              && !selector.isValueSet(Selector.DEFAULT_CONDITION_LABEL)) {
+            // None means "use the attribute's default value", which may be a computed default.
+            // Report a lone select as unset so that the attribute's default applies; leave a
+            // concatenation for analysis, which substitutes the default for each None.
+            return selectorListElements.size() == 1
+                ? null
+                : new SelectorList<T>(selectorListElements, what, context, type);
+          }
           values.add(selector.getDefault());
         } else {
           values.add(type.convert(element, what, context));
@@ -217,7 +234,8 @@ public final class BuildType {
    * {@code attr.isOrderIndependent()} returns {@code true}.
    *
    * <p>Returns null iff {@code simplifyUnconditionalSelects} is true, {@code buildLangValue} is
-   * {@code select({"//conditions:default": None})}, and {@code attr.getType().getDefaultValue()} is
+   * {@code select({"//conditions:default": None})}, and either {@code
+   * unconditionalSelectNoneUsesAttrDefault} is true or {@code attr.getType().getDefaultValue()} is
    * null.
    *
    * <p>Throws {@link ConversionException} if the conversion fails, or if {@code buildLangValue} is
@@ -230,7 +248,8 @@ public final class BuildType {
       Object buildLangValue,
       LabelConverter labelConverter,
       Interner<ImmutableList<?>> listInterner,
-      boolean simplifyUnconditionalSelects)
+      boolean simplifyUnconditionalSelects,
+      boolean unconditionalSelectNoneUsesAttrDefault)
       throws ConversionException {
     if ((buildLangValue instanceof com.google.devtools.build.lib.packages.SelectorList)
         && !attr.isConfigurable()) {
@@ -244,7 +263,8 @@ public final class BuildType {
             buildLangValue,
             new AttributeConversionContext(attr.getName(), ruleClass),
             labelConverter,
-            simplifyUnconditionalSelects);
+            simplifyUnconditionalSelects,
+            unconditionalSelectNoneUsesAttrDefault);
 
     if (converted instanceof List<?>) {
       if (attr.isOrderIndependent()) {
