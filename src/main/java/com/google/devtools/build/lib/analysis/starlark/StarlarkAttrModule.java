@@ -343,10 +343,6 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
         throw Starlark.errorf("The 'materializer' and 'default' parameters are incompatible");
       }
 
-      if (isMandatory) {
-        throw Starlark.errorf("The 'materializer' and 'mandatory' parameters are incompatible");
-      }
-
       if (configurableParamSet) {
         throw Starlark.errorf("The 'materializer' and 'configurable' parameters are incompatible");
       }
@@ -507,6 +503,38 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
       Object obj = arguments.get(ASPECTS_ARG);
       for (StarlarkAspect aspect : Sequence.cast(obj, StarlarkAspect.class, "aspects")) {
         builder.aspect(aspect);
+      }
+    }
+
+    if (builder.getValueSource() == AttributeValueSource.MATERIALIZER) {
+      // Note that isMandatory() and isForDependencyResolution() may be set via a dedicated argument
+      // or via an (undocumented) flag in flagsArg; so we validate their state only after processing
+      // flags.
+      if (builder.isMandatory()) {
+        throw Starlark.errorf("The 'materializer' and 'mandatory' parameters are incompatible");
+      }
+      if (builder.isForDependencyResolution()) {
+        throw Starlark.errorf(
+            "The 'materializer' and 'for_dependency_resolution' parameters are incompatible");
+      }
+    }
+
+    if (builder.checkAllowedValues() && builder.getAllowedValues() == null) {
+      throw Starlark.errorf(
+          "flag 'CHECK_ALLOWED_VALUES' cannot be used without specifying allowed values");
+    }
+
+    if (builder.isTaggable()) {
+      if (!type.supportsTagConversion()) {
+        throw Starlark.errorf("flag 'TAGGABLE' is not supported for attribute of type '%s'", type);
+      }
+      if (builder.isConfigurable()) {
+        throw Starlark.errorf("flag 'TAGGABLE' requires flag 'NONCONFIGURABLE'");
+      }
+      if (builder.getValueSource() != AttributeValueSource.DIRECT) {
+        throw Starlark.errorf(
+            "flag 'TAGGABLE' cannot be used with a computed, late-bound, or materializing"
+                + " default");
       }
     }
 
