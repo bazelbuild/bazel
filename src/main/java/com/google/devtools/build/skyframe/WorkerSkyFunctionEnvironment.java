@@ -194,6 +194,11 @@ class WorkerSkyFunctionEnvironment
     return delegate.getState(stateSupplier);
   }
 
+  @Override
+  public <T extends SkyKeyComputeState> T getNonEvictableState(Supplier<T> stateSupplier) {
+    return delegate.getNonEvictableState(stateSupplier);
+  }
+
   @Nullable
   @Override
   public Version getMaxTransitiveSourceVersionSoFar() {

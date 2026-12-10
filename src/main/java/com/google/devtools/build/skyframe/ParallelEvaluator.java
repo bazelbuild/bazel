@@ -404,7 +404,7 @@ public class ParallelEvaluator extends AbstractParallelEvaluator {
             // If this value's child was bubbled up to, it did not signal this value, and so we must
             // manually make it ready to build.
             parentEntry.signalDep(evaluatorContext.getGraphVersion(), errorKey);
-            // Fall through to NEEDS_REBUILDING, since state is now NEEDS_REBUILDING.
+          // Fall through to NEEDS_REBUILDING, since state is now NEEDS_REBUILDING.
           case NEEDS_REBUILDING:
             maybeMarkRebuilding(parentEntry);
             break;
@@ -442,9 +442,9 @@ public class ParallelEvaluator extends AbstractParallelEvaluator {
         ReifiedSkyFunctionException reifiedBuilderException =
             new ReifiedSkyFunctionException(builderException);
         error =
-            ErrorInfo.fromException(reifiedBuilderException, /*isTransitivelyTransient=*/ false);
+            ErrorInfo.fromException(reifiedBuilderException, /* isTransitivelyTransient= */ false);
         NestedSet<Reportable> events =
-            env.reportEventsAndGetEventsToStore(parentEntry, /*expectDoneDeps=*/ false);
+            env.reportEventsAndGetEventsToStore(parentEntry, /* expectDoneDeps= */ false);
         ValueWithMetadata valueWithMetadata =
             ValueWithMetadata.error(
                 ErrorInfo.fromChildErrors(errorKey, ImmutableSet.of(error)), events);
@@ -484,7 +484,7 @@ public class ParallelEvaluator extends AbstractParallelEvaluator {
       }
       // Builder didn't throw its own exception, so just propagate this one up.
       NestedSet<Reportable> events =
-          env.reportEventsAndGetEventsToStore(parentEntry, /*expectDoneDeps=*/ false);
+          env.reportEventsAndGetEventsToStore(parentEntry, /* expectDoneDeps= */ false);
       ValueWithMetadata valueWithMetadata =
           ValueWithMetadata.error(
               ErrorInfo.fromChildErrors(errorKey, ImmutableSet.of(error)), events);
@@ -666,11 +666,11 @@ public class ParallelEvaluator extends AbstractParallelEvaluator {
       }
       // Note that the 'catastrophe' parameter doesn't really matter here (it's only used for
       // checking).
-      return constructResult(skyKeySet, null, /*catastrophe=*/ false);
+      return constructResult(skyKeySet, null, /* catastrophe= */ false);
     }
 
     Set<SkyKey> cachedErrorKeys = new HashSet<>();
-      for (SkyKey skyKey : skyKeySet) {
+    for (SkyKey skyKey : skyKeySet) {
       if (!evaluatorContext.keepGoing(skyKey)) {
 
         NodeEntry entry = graph.get(null, Reason.PRE_OR_POST_EVALUATION, skyKey);
@@ -684,26 +684,23 @@ public class ParallelEvaluator extends AbstractParallelEvaluator {
       }
     }
 
-      // Errors, even cached ones, should halt evaluations not in keepGoing mode.
-      if (!cachedErrorKeys.isEmpty()) {
-        // Note that the 'catastrophe' parameter doesn't really matter here (it's only used for
-        // checking).
-        return constructResult(cachedErrorKeys, null, /*catastrophe=*/ false);
-      }
+    // Errors, even cached ones, should halt evaluations not in keepGoing mode.
+    if (!cachedErrorKeys.isEmpty()) {
+      // Note that the 'catastrophe' parameter doesn't really matter here (it's only used for
+      // checking).
+      return constructResult(cachedErrorKeys, null, /* catastrophe= */ false);
+    }
 
-    unnecessaryTemporaryStateDropperReceiver.onEvaluationStarted(
-        () -> evaluatorContext.stateCache().invalidateAll());
+    unnecessaryTemporaryStateDropperReceiver.onEvaluationStarted(stateCache::dropEvictable);
     try (SilentCloseable c =
         Profiler.instance().profile(ProfilerTask.SKYFRAME_EVAL, "Parallel Evaluator evaluation")) {
       return doMutatingEvaluation(skyKeySet, doneBeforeEvaluation);
-    } catch (InterruptedException e) {
-      // Workers waiting for a fresh environment can outlive the evaluator's tasks.
-      stateCache.invalidateAll();
-      throw e;
     } finally {
-      unnecessaryTemporaryStateDropperReceiver.onEvaluationFinished();
+      try {
+        unnecessaryTemporaryStateDropperReceiver.onEvaluationFinished();
+      } finally {
+        stateCache.invalidateAll();
+      }
     }
   }
-
-
 }
