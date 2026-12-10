@@ -165,8 +165,7 @@ public final class StarlarkRepositoryContextTest {
 
   private static Object exec(String... lines) {
     try {
-      return Starlark.execFile(
-          ParserInput.fromLines(lines), FileOptions.DEFAULT, Module.create(), thread);
+      return Starlark.execFile(ParserInput.fromLines(lines), Module.create(), thread);
     } catch (Exception ex) { // SyntaxError | EvalException | InterruptedException
       throw new AssertionError("exec failed", ex);
     }
