@@ -25,19 +25,16 @@ from review_common import (
     GEMINI_REVIEW_MARKER,
     GUARDRAIL_BANNER_PREFIX,
     REPO_RE,
-    SELF_REVIEW_REASON_SNIPPET,
     SHA_RE,
     TRUSTED_AUTHOR_ASSOCIATIONS,
     TRUSTED_BOT_LOGINS,
     TRUSTED_REPO_PERMISSIONS,
     append_step_summary,
-    effective_review_state,
     is_safe_repo_rel_path,
     sanitize_untrusted_str,
 )
 
 MAX_INLINE_COMMENTS = 6
-MAX_EXTERNAL_PATCH_RELEASE_LINES = 300
 ALLOWED_EVENTS = frozenset({"APPROVE", "COMMENT", "REQUEST_CHANGES"})
 CLI_LOG_FILES = (
     ("gemini-artifacts/stderr.log", "Antigravity CLI stderr.log"),
@@ -505,14 +502,14 @@ def validate_review_comments(
 def submit_review_with_fallbacks(
     endpoint, head_sha, decision, body, inline_comments
 ):
-  """Posts the review via `gh api`, falling back on HTTP 422 for out-of-diff positions or self-reviews."""
+  """Posts the review via `gh api`, falling back on HTTP 422 for out-of-diff inline positions."""
 
-  def post(event, review_body, comments):
+  def post(review_body, comments):
     return gh_api_post(
         endpoint,
         {
             "commit_id": head_sha,
-            "event": event,
+            "event": decision,
             "body": review_body,
             "comments": comments,
         },
@@ -525,18 +522,10 @@ def submit_review_with_fallbacks(
     text = err_text(res)
     return "422" in text or "Unprocessable" in text
 
-  def is_self_review(res):
-    return "own pull request" in err_text(res).lower()
+  cur_body, cur_comments = body, list(inline_comments)
+  res = post(cur_body, cur_comments)
 
-  cur_event, cur_body, cur_comments = decision, body, list(inline_comments)
-  res = post(cur_event, cur_body, cur_comments)
-
-  if (
-      res.returncode != 0
-      and cur_comments
-      and is_422(res)
-      and not is_self_review(res)
-  ):
+  if res.returncode != 0 and cur_comments and is_422(res):
     print(
         "Warning: GitHub rejected inline comment position(s)"
         f" ({err_text(res)}); retrying with inline comments folded into the"
@@ -544,32 +533,9 @@ def submit_review_with_fallbacks(
     )
     cur_body = append_fallback_comments(cur_body, cur_comments)
     cur_comments = []
-    res = post(cur_event, cur_body, cur_comments)
+    res = post(cur_body, cur_comments)
 
-  if (
-      res.returncode != 0
-      and cur_event in ("APPROVE", "REQUEST_CHANGES")
-      and is_422(res)
-      and is_self_review(res)
-  ):
-    print(
-        f"Warning: GitHub rejected event={cur_event} ({err_text(res)}); falling"
-        " back directly to event=COMMENT."
-    )
-    cur_body = (
-        f"{AUTOMATED_DECISION_PREFIX} `{decision}`** "
-        f"*(posted as `COMMENT` because the {SELF_REVIEW_REASON_SNIPPET})*\n\n"
-        f"{cur_body}"
-    )
-    cur_event = "COMMENT"
-    res = post(cur_event, cur_body, cur_comments)
-    if res.returncode != 0 and cur_comments:
-      folded = append_fallback_comments(cur_body, cur_comments)
-      res_folded = post(cur_event, folded, [])
-      if res_folded.returncode == 0:
-        return res_folded, cur_event, folded, []
-
-  return res, cur_event, cur_body, cur_comments
+  return res, cur_body, cur_comments
 
 
 def main():
@@ -622,7 +588,7 @@ def main():
       if isinstance(context.get("last_gemini_review"), dict)
       else {}
   )
-  last_state = effective_review_state(last_review)
+  last_state = str(last_review.get("state") or "").strip().upper()
   patch_unchanged = context.get("pr_patch_unchanged_since_last_review") is True
 
   raw_decision = str(review_data.get("decision") or "COMMENT").strip().upper()
@@ -641,7 +607,7 @@ def main():
   }
   unsafe_pr_paths = {
       item["path"]
-      for item in [*changed_files_ctx, *(context.get("file_comparisons") or [])]
+      for item in changed_files_ctx
       if isinstance(item, dict)
       and item.get("unsafe_path")
       and isinstance(item.get("path"), str)
@@ -672,37 +638,15 @@ def main():
       or author_perm in TRUSTED_REPO_PERMISSIONS
   )
 
-  classification = context.get("overall_cherry_pick_classification")
-  no_mainline = classification == "NO_MAINLINE_COMMIT"
-  force_no_mainline_block = no_mainline and not is_trusted_author
   body_has_blocker = has_structured_blocker_in_body(body)
   would_request_changes = (
       decision == "REQUEST_CHANGES"
-      or force_no_mainline_block
       or has_critical_comment
       or body_has_blocker
   )
 
-  oversized_patch_backport = (
-      bool(context.get("is_patch_release"))
-      and int(context.get("non_lockfile_line_changes") or 0)
-      > MAX_EXTERNAL_PATCH_RELEASE_LINES
-  )
-  has_high_risk_signal = (
-      bool(context.get("files_truncated"))
-      or bool(context.get("breaking_change_signals"))
-      or bool(context.get("has_reverted_mainline"))
-  )
-  is_clean_unflagged = (
-      classification == "CLEAN"
-      and not bool(context.get("has_lockfile_changes"))
-      and not oversized_patch_backport
-  )
-  can_approve = (
-      not no_mainline
-      and not has_high_risk_signal
-      and (is_clean_unflagged or is_trusted_author)
-  )
+  files_truncated = bool(context.get("files_truncated"))
+  can_approve = is_trusted_author and not files_truncated
 
   if not should_post:
     had_active_approval = last_state == "APPROVED" or bool(
@@ -770,16 +714,13 @@ def main():
     body = f"## 📋 {GEMINI_REVIEW_MARKER}\n\n{body}"
 
   if decision != "REQUEST_CHANGES" and (
-      force_no_mainline_block or has_critical_comment or body_has_blocker
+      has_critical_comment or body_has_blocker
   ):
-    if force_no_mainline_block:
-      reason = "no verified mainline commit on `master` was matched"
-    elif has_critical_comment:
-      reason = "a critical (`🔴`) inline comment was included"
-    else:
-      reason = (
-          "a critical blocker (`🔴` / `❌`) was reported in the review body"
-      )
+    reason = (
+        "a critical (`🔴`) inline comment was included"
+        if has_critical_comment
+        else "a critical blocker (`🔴` / `❌`) was reported in the review body"
+    )
     print(
         f"Safety guardrail: overriding {decision} to REQUEST_CHANGES because"
         f" {reason}."
@@ -799,27 +740,21 @@ def main():
   if decision == "APPROVE" and not can_approve:
     print(
         "Privilege guardrail: capping APPROVE to COMMENT"
-        f" (classification={classification!r}, no_mainline={no_mainline},"
-        f" has_high_risk_signal={has_high_risk_signal},"
+        f" (is_trusted_author={is_trusted_author},"
+        f" files_truncated={files_truncated},"
         f" author_association={author_assoc!r},"
         f" author_repo_permission={author_perm!r})."
     )
     decision = "COMMENT"
-    if no_mainline:
+    if files_truncated:
       detail = (
-          "because no matching mainline commit on `master` was found; "
-          "please verify this release-branch change before merging"
-      )
-    elif has_high_risk_signal:
-      detail = (
-          "because high-risk signals (truncated diff, reverted mainline commit,"
-          " or potential breaking change) require maintainer verification"
-          " before merging"
+          "because the PR touches more than 500 files (truncated diff);"
+          " please verify before merging"
       )
     else:
       detail = (
-          "so a maintainer can verify any adaptations, lockfile updates, scope,"
-          " or API changes before merging"
+          "so a maintainer can verify and approve this external PR before"
+          " merging"
       )
     note = (
         f"{AUTOMATED_DECISION_PREFIX} `APPROVE`** *(posted as `COMMENT`"
@@ -832,27 +767,20 @@ def main():
     final_body = f"## 📋 {GEMINI_REVIEW_MARKER}\n\n**Decision:** `{decision}`"
 
   endpoint = f"repos/{repo}/pulls/{pr_number}/reviews"
-  res, posted_event, posted_body, posted_comments = (
-      submit_review_with_fallbacks(
-          endpoint, head_sha, decision, final_body, valid_inline_comments
-      )
+  res, posted_body, posted_comments = submit_review_with_fallbacks(
+      endpoint, head_sha, decision, final_body, valid_inline_comments
   )
   if res.returncode == 0:
     review_url = json.loads(res.stdout).get("html_url")
-    decision_label = (
-        decision
-        if posted_event == decision
-        else f"{decision} (posted as {posted_event})"
-    )
     print(
-        f"Posted Gemini review on PR #{pr_number} (event={posted_event},"
+        f"Posted Gemini review on PR #{pr_number} (event={decision},"
         f" inline_comments={len(posted_comments)}, url={review_url})"
     )
     write_step_summary(
         outcome_line=format_outcome_badge(
-            posted_event, review_url, len(posted_comments)
+            decision, review_url, len(posted_comments)
         ),
-        decision=decision_label,
+        decision=decision,
         review_body=posted_body,
         inline_comments=posted_comments,
         envelope=envelope,
