@@ -739,15 +739,8 @@ std::string AsGreeting(const std::string& name) {
 }
 EOF
 
-  # The rule-based Xcode toolchain, which apple_support 2.9.1 uses by default,
-  # wraps the object files of a tree artifact in --start-lib/--end-lib. The
-  # Apple linker does not support these options, so use the legacy toolchain.
-  # TODO: Remove this flag when the rule-based toolchain can link :gen.
-  local -r toolchain_flag="--repo_env=APPLE_SUPPORT_RULES_BASED_TOOLCHAIN=0"
-
   bazel run \
     --repo_env=CC=clang \
-    "$toolchain_flag" \
     --verbose_failures \
     --experimental_output_paths=strip \
     --modify_execution_info=CppCompile=+supports-path-mapping,CppModuleMap=+supports-path-mapping,CppArchive=+supports-path-mapping \
@@ -763,7 +756,6 @@ EOF
 
   bazel run \
     --repo_env=CC=clang \
-    "$toolchain_flag" \
     --verbose_failures \
     --experimental_output_paths=strip \
     --modify_execution_info=CppCompile=+supports-path-mapping,CppModuleMap=+supports-path-mapping,CppArchive=+supports-path-mapping \
