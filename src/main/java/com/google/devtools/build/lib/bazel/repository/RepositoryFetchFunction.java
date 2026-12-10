@@ -258,7 +258,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
 
     if (shouldUseCachedRepoContents(env, repoDefinition)) {
       // Make sure marker file is up-to-date; correctly describes the current repository state
-      if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()) {
+      if (!linksIntoUnlockedRepoContentsCache(repoRoot)
+          && digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()) {
         return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
       }
       if (env.valuesMissing()) {
@@ -592,6 +593,23 @@ public final class RepositoryFetchFunction implements SkyFunction {
     }
     env.getListener().post(RepositoryFetchProgress.finished(repoName));
     return Preconditions.checkNotNull(result);
+  }
+
+  /**
+   * Whether {@code repoRoot} links into the repo contents cache while the current command doesn't
+   * hold its lock. GC in another server may delete the entry at any time, so it must not be reused.
+   */
+  private boolean linksIntoUnlockedRepoContentsCache(Path repoRoot) {
+    Path cachePath = repoContentsCache.getPath();
+    if (cachePath == null || repoContentsCache.isEnabled()) {
+      return false;
+    }
+    try {
+      return repoRoot.isSymbolicLink()
+          && repoRoot.readSymbolicLink().startsWith(cachePath.asFragment());
+    } catch (IOException e) {
+      return false;
+    }
   }
 
   private static void setupRepoRoot(Path repoRoot) throws RepositoryFunctionException {

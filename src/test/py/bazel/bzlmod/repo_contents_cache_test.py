@@ -170,6 +170,15 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
     self.assertRepoCached(self.repoDir('other_repo'))
 
+    # A repo linked into the cache by an earlier server isn't reused without
+    # the lock, as GC in another server could delete it meanwhile.
+    self.RunBazel(['shutdown'])
+    os.remove(lock_path)
+    os.mkdir(lock_path)
+    _, _, stderr = self.RunBazel(['build', '@other_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertRepoNotCached(self.repoDir('other_repo'))
+
   def testCachedAfterCleanExpunge(self):
     self.ScratchFile(
         'MODULE.bazel',

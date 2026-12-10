@@ -81,8 +81,15 @@ public final class LocalRepoContentsCache {
   @Nullable private Path path;
   @Nullable private FileSystemLock sharedLock;
 
+  /**
+   * Whether the current command couldn't acquire the shared lock. The cache is then not used, but
+   * its path stays set, as repos linked into it by earlier commands still resolve into it.
+   */
+  private boolean disabledForCommand;
+
   public void setPath(@Nullable Path path) {
     this.path = path;
+    this.disabledForCommand = false;
   }
 
   @Nullable
@@ -91,7 +98,12 @@ public final class LocalRepoContentsCache {
   }
 
   public boolean isEnabled() {
-    return path != null;
+    return path != null && !disabledForCommand;
+  }
+
+  /** Stops using the cache until the next call to {@link #setPath}. */
+  public void disableForCommand() {
+    disabledForCommand = true;
   }
 
   /** A candidate repo in the repo contents cache for one predeclared input hash. */

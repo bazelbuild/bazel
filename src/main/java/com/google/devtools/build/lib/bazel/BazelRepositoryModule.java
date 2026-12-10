@@ -415,14 +415,14 @@ public class BazelRepositoryModule extends BlazeModule {
           repositoryCache.getRepoContentsCache().acquireSharedLock();
         } catch (IOException e) {
           // The cache is an optimization: rather than failing the command, run it without the
-          // cache. The path is set again by the next command.
+          // cache. The next command sets the path again, which enables the cache again.
           env.getReporter()
               .handle(
                   Event.warn(
                       "Disabling the repo contents cache for this command, could not acquire"
                           + " its lock: "
                           + e.getMessage()));
-          repositoryCache.getRepoContentsCache().setPath(null);
+          repositoryCache.getRepoContentsCache().disableForCommand();
         } catch (InterruptedException e) {
           throw InterruptedFailureDetails.abruptExitException(
               "interrupted while waiting for the lock on the repo contents cache", e);
