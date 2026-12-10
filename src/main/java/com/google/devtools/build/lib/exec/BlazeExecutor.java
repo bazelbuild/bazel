@@ -40,6 +40,7 @@ public final class BlazeExecutor implements Executor {
 
   private final ShowSubcommands showSubcommands;
   private final boolean expandsParamFiles;
+  private final boolean unmapsSubcommandPaths;
   private final FileSystem fileSystem;
   private final Path execRoot;
   private final Clock clock;
@@ -70,6 +71,7 @@ public final class BlazeExecutor implements Executor {
     ExecutionOptions executionOptions = checkNotNull(options.getOptions(ExecutionOptions.class));
     this.showSubcommands = executionOptions.getShowSubcommands();
     this.expandsParamFiles = executionOptions.getExpandParamFiles();
+    this.unmapsSubcommandPaths = executionOptions.getUnmapSubcommandPaths();
     this.fileSystem = fileSystem;
     this.execRoot = execRoot;
     this.clock = clock;
@@ -112,6 +114,11 @@ public final class BlazeExecutor implements Executor {
   @Override
   public boolean expandsParamFiles() {
     return expandsParamFiles;
+  }
+
+  @Override
+  public boolean unmapsSubcommandPaths() {
+    return unmapsSubcommandPaths;
   }
 
   @Override

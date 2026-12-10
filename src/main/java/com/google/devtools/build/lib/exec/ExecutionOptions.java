@@ -231,6 +231,21 @@ public abstract class ExecutionOptions extends OptionsBase {
   public abstract boolean getExpandParamFiles();
 
   @Option(
+      name = "unmap_subcommand_paths",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.LOGGING,
+      effectTags = {OptionEffectTag.TERMINAL_OUTPUT},
+      help =
+          """
+          When displaying subcommands (`--subcommands`) for path-mapped actions, report the
+          command line with unmapped execroot paths instead of the mapped paths used during
+          execution. This allows copy-pasting the printed command directly into a local shell
+          without disabling path mapping or invalidating build caches. For actions that use
+          parameter files, combine with `--expand_param_files`.
+          """)
+  public abstract boolean getUnmapSubcommandPaths();
+
+  @Option(
       name = "check_up_to_date",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,

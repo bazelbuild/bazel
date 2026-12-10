@@ -22,6 +22,7 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.util.DescribableExecutionUnit;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.Optional;
 import javax.annotation.Nullable;
 
 /**
@@ -61,22 +62,55 @@ public interface Spawn extends DescribableExecutionUnit {
    */
   @Override
   default ImmutableList<String> getArgumentsWithExpandedParamFiles() {
+    return expandParamFileArguments(getArguments(), getInputFiles().flatten());
+  }
+
+  /**
+   * Returns the command and its arguments with path mapping disabled, or {@link Optional#empty()}
+   * if this spawn cannot provide unmapped arguments (for example, because it does not retain the
+   * unmapped command line or because {@code expandParamFiles} is {@code false} and the spawn
+   * references param files that were materialized with mapped paths).
+   *
+   * <p>Used for human-readable debugging output such as {@code --subcommands}.
+   */
+  default Optional<ImmutableList<String>> getUnmappedArguments(
+      boolean expandParamFiles, InputMetadataProvider inputMetadataProvider)
+      throws CommandLineExpansionException, InterruptedException {
+    return Optional.empty();
+  }
+
+  /** Returns whether {@code inputs} contains any {@link ParamFileActionInput}. */
+  static boolean hasParamFileInputs(Iterable<? extends ActionInput> inputs) {
+    for (ActionInput input : inputs) {
+      if (input instanceof ParamFileActionInput) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Replaces param file arguments in {@code arguments} with the expanded contents of matching
+   * {@link ParamFileActionInput}s from {@code inputs}.
+   */
+  static ImmutableList<String> expandParamFileArguments(
+      ImmutableList<String> arguments, Iterable<? extends ActionInput> inputs) {
     HashMap<String, ParamFileActionInput> paramFileMap = new HashMap<>();
-    for (ActionInput input : getInputFiles().flatten()) {
+    for (ActionInput input : inputs) {
       if (input instanceof ParamFileActionInput paramFileActionInput) {
         String paramFileArg = paramFileActionInput.getParamFileArg();
         if (paramFileArg != null) {
-          paramFileMap.put(paramFileActionInput.getParamFileArg(), paramFileActionInput);
+          paramFileMap.put(paramFileArg, paramFileActionInput);
         }
       }
     }
 
     if (paramFileMap.isEmpty()) {
-      return getArguments();
+      return arguments;
     }
 
     ImmutableList.Builder<String> expandedArgs = ImmutableList.builder();
-    for (String arg : getArguments()) {
+    for (String arg : arguments) {
       ParamFileActionInput paramFile = paramFileMap.get(arg);
       if (paramFile != null) {
         expandedArgs.addAll(paramFile.getArguments());

@@ -42,6 +42,7 @@ import com.google.devtools.common.options.OptionsProvider;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.Map;
+import java.util.Optional;
 import java.util.SortedMap;
 import javax.annotation.Nullable;
 
@@ -509,6 +510,31 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
       reason.append("]");
     }
 
+    boolean pathMapped = !spawn.getPathMapper().isNoop();
+    Optional<ImmutableList<String>> unmappedArguments = Optional.empty();
+    ImmutableMap<String, String> environment = spawn.getEnvironment();
+    if (pathMapped && executor.unmapsSubcommandPaths()) {
+      try {
+        unmappedArguments =
+            spawn.getUnmappedArguments(executor.expandsParamFiles(), inputMetadataProvider);
+        if (unmappedArguments.isPresent() && spawn.getResourceOwner() instanceof Action action) {
+          environment = action.getEffectiveEnvironment(clientEnv, PathMapper.NOOP);
+        }
+      } catch (CommandLineExpansionException e) {
+        // Fall back to the spawn's mapped arguments.
+        unmappedArguments = Optional.empty();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        unmappedArguments = Optional.empty();
+      }
+    }
+    boolean reportedUnmapped = pathMapped && unmappedArguments.isPresent();
+    ImmutableList<String> arguments =
+        unmappedArguments.orElseGet(() ->
+            executor.expandsParamFiles()
+                ? spawn.getArgumentsWithExpandedParamFiles()
+                : spawn.getArguments());
+
     // We print this command out in such a way that it can safely be
     // copied+pasted as a Bourne shell command.  This is extremely valuable for
     // debugging.
@@ -516,16 +542,58 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
         CommandFailureUtils.describeCommand(
             CommandDescriptionForm.COMPLETE,
             showSubcommands.prettyPrintArgs,
-            executor.expandsParamFiles()
-                ? spawn.getArgumentsWithExpandedParamFiles()
-                : spawn.getArguments(),
-            spawn.getEnvironment(),
+            arguments,
+            environment,
             /* environmentVariablesToClear= */ null,
             getExecRoot().getPathString(),
             spawn.getConfigurationChecksum(),
             spawn.getExecutionPlatformLabel(),
             spawnRunner);
-    getEventHandler().handle(Event.of(EventKind.SUBCOMMAND, null, "# " + reason + "\n" + message));
+    StringBuilder subcommand = new StringBuilder("# ").append(reason).append('\n');
+    if (reportedUnmapped) {
+      subcommand.append(
+          "# Path mapping: active during execution; command below uses unmapped execroot paths\n");
+    } else if (pathMapped) {
+      if (!executor.unmapsSubcommandPaths()) {
+        subcommand.append(
+            "# Path mapping: active during execution (pass --unmap_subcommand_paths for unmapped"
+                + " execroot paths)\n");
+      } else {
+        ImmutableList.Builder<String> flags = ImmutableList.builder();
+        if (!executor.expandsParamFiles()) {
+          flags.add("--expand_param_files");
+        }
+        disablePathMappingFlag(spawn).ifPresent(flags::add);
+        ImmutableList<String> suggestions = flags.build();
+        if (suggestions.isEmpty()) {
+          subcommand.append("# Path mapping: active during execution\n");
+        } else {
+          subcommand
+              .append("# Path mapping: active during execution (pass ")
+              .append(String.join(" or ", suggestions))
+              .append(" for unmapped paths)\n");
+        }
+      }
+    }
+    subcommand.append(message);
+    getEventHandler().handle(Event.of(EventKind.SUBCOMMAND, null, subcommand.toString()));
+  }
+
+  private static Optional<String> disablePathMappingFlag(Spawn spawn) {
+    ImmutableMap<String, String> executionInfo = spawn.getExecutionInfo();
+    String mnemonic = spawn.getMnemonic();
+    ImmutableList.Builder<String> removals = ImmutableList.builder();
+    if (executionInfo.containsKey(ExecutionRequirements.SUPPORTS_PATH_MAPPING)) {
+      removals.add(mnemonic + "=-" + ExecutionRequirements.SUPPORTS_PATH_MAPPING);
+    }
+    if (executionInfo.containsKey(ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING)) {
+      removals.add(mnemonic + "=-" + ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING);
+    }
+    ImmutableList<String> specs = removals.build();
+    if (specs.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of("--modify_execution_info=" + String.join(",", specs));
   }
 
   public ImmutableMap<String, String> getClientEnv() {

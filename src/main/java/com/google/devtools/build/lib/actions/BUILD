@@ -1011,6 +1011,7 @@ java_library(
         ":artifacts",
         ":build_configuration_event",
         ":exec_exception",
+        ":execution_requirements",
         ":file_metadata",
         ":fileset_output_tree",
         ":localhost_capacity",

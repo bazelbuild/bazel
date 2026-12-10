@@ -89,6 +89,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Sequence;
@@ -599,6 +600,34 @@ public class SpawnAction extends AbstractAction implements CommandAction {
     @Override
     public PathMapper getPathMapper() {
       return pathMapper;
+    }
+
+    @Override
+    public Optional<ImmutableList<String>> getUnmappedArguments(
+        boolean expandParamFiles, InputMetadataProvider inputMetadataProvider)
+        throws CommandLineExpansionException, InterruptedException {
+      if (pathMapper.isNoop()) {
+        return Optional.of(
+            expandParamFiles ? getArgumentsWithExpandedParamFiles() : getArguments());
+      }
+      if (!expandParamFiles && Spawn.hasParamFileInputs(inputs.flatten())) {
+        return Optional.empty();
+      }
+      SpawnAction parent = (SpawnAction) getResourceOwner();
+      ExpandedCommandLines unmapped =
+          parent.commandLines.expand(
+              inputMetadataProvider,
+              parent.getPrimaryOutput().getExecPath(),
+              PathMapper.NOOP,
+              CommandLineLimits.UNLIMITED);
+      List<? extends ActionInput> paramFiles = unmapped.getParamFiles();
+      if (paramFiles.isEmpty()) {
+        return Optional.of(unmapped.arguments());
+      }
+      if (!expandParamFiles) {
+        return Optional.empty();
+      }
+      return Optional.of(Spawn.expandParamFileArguments(unmapped.arguments(), paramFiles));
     }
 
     @Override
