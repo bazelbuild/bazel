@@ -1438,8 +1438,7 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
 
     reporter.removeHandler(failFastHandler);
     getConfiguredTarget("//test");
-    assertContainsEvent(
-        "Option 'generate_llvm_lcov' is not allowed in transitions OUTPUTS");
+    assertContainsEvent("Option 'generate_llvm_lcov' is not allowed in transitions OUTPUTS");
   }
 
   @Test
