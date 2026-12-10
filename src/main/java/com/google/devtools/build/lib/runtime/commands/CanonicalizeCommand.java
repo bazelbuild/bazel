@@ -87,6 +87,7 @@ public final class CanonicalizeCommand implements BlazeCommand {
         defaultValue = "",
         documentationCategory = OptionDocumentationCategory.GENERIC_INPUTS,
         effectTags = {OptionEffectTag.AFFECTS_OUTPUTS, OptionEffectTag.TERMINAL_OUTPUT},
+        metadataTags = {OptionMetadataTag.FULLY_REDACTED_IN_LOGS},
         help = "Applies an invocation policy to the options to be canonicalized.")
     public abstract String getInvocationPolicy();
 

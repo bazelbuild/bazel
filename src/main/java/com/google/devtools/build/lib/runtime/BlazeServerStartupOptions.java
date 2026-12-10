@@ -359,6 +359,7 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
       defaultValue = "",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
       effectTags = {OptionEffectTag.CHANGES_INPUTS},
+      metadataTags = {OptionMetadataTag.FULLY_REDACTED_IN_LOGS},
       help =
           "A base64-encoded-binary-serialized or text-formatted "
               + "invocation_policy.InvocationPolicy proto. Unlike other options, it is an error to "

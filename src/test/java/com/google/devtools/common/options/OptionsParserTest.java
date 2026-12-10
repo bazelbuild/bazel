@@ -2802,4 +2802,16 @@ public final class OptionsParserTest {
     // skipped/Starlark option!
     assertThat(secondPassParser.getSkippedArgs()).contains("--//my:starlark_flag=123");
   }
+
+  @Test
+  public void getOptionDefinitionFromName_resolvesCanonicalOldAndUnknownNames() {
+    OptionsParsingResult result =
+        OptionsParser.builder().optionsClasses(OldNameExample.class).build();
+
+    OptionDefinition canonical = result.getOptionDefinitionFromName("new_name");
+    assertThat(canonical).isNotNull();
+    assertThat(canonical.getOptionName()).isEqualTo("new_name");
+    assertThat(result.getOptionDefinitionFromName("old_name")).isEqualTo(canonical);
+    assertThat(result.getOptionDefinitionFromName("nonexistent_flag")).isNull();
+  }
 }
