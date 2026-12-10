@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
+import com.google.devtools.build.lib.actions.ActionTemplate;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
@@ -62,8 +63,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     return linkAction;
   }
 
-  private LtoBackendAction getBackendAction(String path) throws Exception {
-    return (LtoBackendAction) getPredecessorByInputName(getLinkAction(), path);
+  private SpawnAction getBackendAction(String path) throws Exception {
+    return (SpawnAction) getPredecessorByInputName(getLinkAction(), path);
   }
 
   private String getRootExecPath() throws Exception {
@@ -72,7 +73,7 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     return pkgArtifact.getRoot().getExecPathString();
   }
 
-  private SpawnAction getIndexAction(LtoBackendAction backendAction) throws Exception {
+  private SpawnAction getIndexAction(SpawnAction backendAction) throws Exception {
     return (SpawnAction)
         getPredecessorByInputName(
             backendAction,
@@ -316,7 +317,7 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
             "bin pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/lib/libfile.pic.o",
             "bin pkg/bin-lto-final.params");
 
-    LtoBackendAction backendAction =
+    SpawnAction backendAction =
         getBackendAction("pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
 
@@ -449,8 +450,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
         (SpawnAction) getPredecessorByInputName(solibSymlinkAction, "bin/pkg/liblib.ifso");
     assertThat(libLinkAction.getMnemonic()).isEqualTo("CppLink");
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 libLinkAction,
                 "pkg/liblib.so.lto-obj/" + rootExecPath + "/pkg/_objs/lib/libfile.pic.o");
@@ -539,7 +540,7 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     useConfiguration("--fission=yes", "--copt=-g0");
 
     String rootExecPath = getRootExecPath();
-    LtoBackendAction backendAction =
+    SpawnAction backendAction =
         getBackendAction("pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
     assertThat(artifactsToStrings(backendAction.getOutputs()))
@@ -596,8 +597,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
         (SpawnAction) getPredecessorByInputName(solibSymlinkAction, "bin/pkg/liblib.ifso");
     assertThat(libLinkAction.getMnemonic()).isEqualTo("CppLink");
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 libLinkAction,
                 "pkg/liblib.so.lto-obj/" + rootExecPath + "/pkg/_objs/lib/libfile.pic.o");
@@ -639,8 +640,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
 
     // All backends should be shared non-LTO in this case
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction,
                 "shared.nonlto-obj/" + rootExecPath + "/pkg/_objs/bin_test/bin_test.pic.o");
@@ -653,7 +654,7 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     assertThat(backendAction.getArguments()).contains("per_object_debug_info_option");
 
     backendAction =
-        (LtoBackendAction)
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "shared.nonlto-obj/" + rootExecPath + "/pkg/_objs/lib/libfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -702,22 +703,22 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     // All backends should be shared non-LTO in this case
     String rootExecPath1 = pkgArtifact.getRoot().getExecPathString();
     String rootExecPath2 = pkgArtifact.getRoot().getExecPathString();
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction,
                 "shared.nonlto-obj/" + rootExecPath1 + "/pkg/_objs/bin_test/bin_test.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
 
     backendAction =
-        (LtoBackendAction)
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "shared.nonlto-obj/" + rootExecPath1 + "/pkg/_objs/lib/libfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
     assertThat(backendAction.getArguments()).contains("-fPIC");
 
-    LtoBackendAction backendAction2 =
-        (LtoBackendAction)
+    SpawnAction backendAction2 =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction2, "shared.nonlto-obj/" + rootExecPath2 + "/pkg/_objs/lib/libfile.pic.o");
     assertThat(backendAction2.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -739,8 +740,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     String rootExecPath = pkgArtifact.getRoot().getExecPathString();
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "shared.nonlto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -761,8 +762,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
 
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "shared.nonlto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -808,8 +809,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     // If the LtoBackendAction incorrectly tries to add the fdo_instrument
@@ -842,8 +843,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -883,8 +884,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -920,8 +921,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -950,15 +951,15 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getArguments()).contains("copt1");
     assertThat(backendAction.getArguments()).doesNotContain("copt2");
 
     backendAction =
-        (LtoBackendAction)
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/lib/libfile.pic.o");
     assertThat(backendAction.getArguments()).doesNotContain("copt1");
@@ -986,8 +987,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -1017,15 +1018,15 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(pkgArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getArguments()).contains("ltobackendopt1");
     assertThat(backendAction.getArguments()).doesNotContain("ltobackendopt2");
 
     backendAction =
-        (LtoBackendAction)
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/lib/libfile.pic.o");
     assertThat(backendAction.getArguments()).doesNotContain("ltobackendopt1");
@@ -1095,8 +1096,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
 
@@ -1159,8 +1160,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1197,8 +1198,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // For ThinLTO compilation we should have a non-null backend action
@@ -1239,8 +1240,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1283,8 +1284,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1328,8 +1329,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1371,8 +1372,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1409,8 +1410,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // For ThinLTO compilation we should have a non-null backend action
@@ -1451,8 +1452,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1495,8 +1496,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1541,8 +1542,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1589,8 +1590,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1631,8 +1632,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // For ThinLTO compilation we should have a non-null backend action
@@ -1677,8 +1678,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1725,8 +1726,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1774,8 +1775,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1817,8 +1818,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
 
@@ -1873,8 +1874,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
     assertThat(linkAction.getOutputs()).containsExactly(binArtifact);
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/pkg/binfile.o");
     // We should not have a ThinLTO backend action
@@ -1888,7 +1889,7 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     setupThinLTOCrosstool(CppRuleClasses.SUPPORTS_PIC);
     useConfiguration("--copt=-fno-PIE");
     String rootExecPath = getRootExecPath();
-    LtoBackendAction backendAction =
+    SpawnAction backendAction =
         getBackendAction("pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
     assertThat(backendAction.getArguments()).containsAtLeast("-fno-PIE", "-fPIC").inOrder();
@@ -1916,8 +1917,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     assertThat(commandLine.toString())
         .containsMatch("-Wl,--symbol-ordering-file=.*/ld_profile.txt");
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
 
@@ -1949,8 +1950,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     String rootExecPath = binArtifact.getRoot().getExecPathString();
 
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     SpawnAction indexAction = getIndexAction(backendAction);
@@ -1986,8 +1987,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     String rootExecPath = binArtifact.getRoot().getExecPathString();
 
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     SpawnAction indexAction = getIndexAction(backendAction);
@@ -2043,8 +2044,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     Artifact binArtifact = getFilesToBuild(getCurrentTarget()).getSingleton();
     String rootExecPath = binArtifact.getRoot().getExecPathString();
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(binArtifact);
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
     SpawnAction indexAction = getIndexAction(backendAction);
@@ -2067,8 +2068,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     // The hostLinkAction inputs has a different root from the backendAction.
     // Here we confirm that the correct root is on the path
     String hostrootExecPath = hostLinkAction.getPrimaryOutput().getRoot().getExecPathString();
-    LtoBackendAction hostBackendAction =
-        (LtoBackendAction)
+    SpawnAction hostBackendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 hostLinkAction,
                 "pkg/gen_lib.lto-obj/" + hostrootExecPath + "/pkg/_objs/gen_lib/gen_lib.o");
@@ -2116,8 +2117,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     assertThat(commandLine.toString())
         .containsMatch("-Wl,--symbol-ordering-file=.*/ld_profile.txt");
 
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
 
@@ -2144,7 +2145,7 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
         "--fdo_prefetch_hints=//fdo:test_profile", "--compilation_mode=opt", extraOption);
 
     String rootExecPath = getRootExecPath();
-    LtoBackendAction backendAction =
+    SpawnAction backendAction =
         getBackendAction("pkg/bin.lto-obj/" + rootExecPath + "/pkg/_objs/bin/binfile.o");
 
     assertThat(Joiner.on(" ").join(backendAction.getArguments()))
@@ -2240,8 +2241,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     assertThat(optOutBackend.getPathMapper().isNoop()).isTrue();
   }
 
-  private LtoBackendActionTemplate findTreeLtoTemplate(
-      SpawnAction linkAction, String ltoObjDirPrefix) throws Exception {
+  private ActionTemplate<?> findTreeLtoTemplate(SpawnAction linkAction, String ltoObjDirPrefix)
+      throws Exception {
     TreeArtifact treeObj =
         linkAction.getInputs().toList().stream()
             .filter(Artifact::isTreeArtifact)
@@ -2251,24 +2252,39 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
                     && artifact.getExecPathString().endsWith("/tree_ccgen_gen_cc"))
             .findFirst()
             .orElseThrow();
-    return (LtoBackendActionTemplate) getGeneratingActionAnalysisMetadata(treeObj);
+    return (ActionTemplate<?>) getGeneratingActionAnalysisMetadata(treeObj);
   }
 
-  private ImmutableList<LtoBackendAction> expandLtoTemplate(LtoBackendActionTemplate template)
+  private ImmutableList<LtoBackendAction> expandLtoTemplate(ActionTemplate<?> template)
       throws Exception {
-    TreeArtifact indexTree = template.getInputTreeArtifacts().get(0);
-    return template.generateActionsForInputArtifacts(
-        ImmutableList.of(
+    // Native LtoBackendActionTemplate only lists the .lto/ index+imports tree in
+    // getInputTreeArtifacts() and synthesizes bitcode paths as strings; Starlark map_directory()
+    // lists both the .lto/ tree and the full bitcode tree so the callback receives File children
+    // from each. Populate matching children for whichever input trees the template declares.
+    ImmutableList.Builder<TreeFileArtifact> inputs = ImmutableList.builder();
+    for (TreeArtifact inputTree : template.getInputTreeArtifacts()) {
+      if (inputTree.getExecPathString().contains(".lto/")) {
+        inputs.add(
             TreeFileArtifact.createTemplateExpansionOutput(
-                indexTree,
+                inputTree,
                 "file1.pic.o.thinlto.bc",
                 ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER),
             TreeFileArtifact.createTemplateExpansionOutput(
-                indexTree,
+                inputTree,
                 "file1.pic.o.imports",
-                ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER)),
-        ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER,
-        reporter);
+                ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER));
+      } else {
+        inputs.add(
+            TreeFileArtifact.createTemplateExpansionOutput(
+                inputTree, "file1.pic.o", ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER));
+      }
+    }
+    return template
+        .generateActionsForInputArtifacts(
+            inputs.build(), ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER, reporter)
+        .stream()
+        .map(LtoBackendAction.class::cast)
+        .collect(toImmutableList());
   }
 
   @Test
@@ -2284,8 +2300,8 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
     SpawnAction linkAction2 =
         (SpawnAction) getGeneratingAction(getFilesToBuild(pkg2).getSingleton());
 
-    LtoBackendActionTemplate template1 = findTreeLtoTemplate(linkAction1, "pkg/bin_test.lto-obj/");
-    LtoBackendActionTemplate template2 = findTreeLtoTemplate(linkAction2, "pkg/bin_test2.lto-obj/");
+    ActionTemplate<?> template1 = findTreeLtoTemplate(linkAction1, "pkg/bin_test.lto-obj/");
+    ActionTemplate<?> template2 = findTreeLtoTemplate(linkAction2, "pkg/bin_test2.lto-obj/");
     ImmutableList<LtoBackendAction> expanded1 = expandLtoTemplate(template1);
     ImmutableList<LtoBackendAction> expanded2 = expandLtoTemplate(template2);
 
