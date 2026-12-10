@@ -18,8 +18,6 @@
 
 #include <cstdint>
 
-#include "src/main/cpp/util/logging.h"
-
 namespace blaze_jni {
 
 // Returns the bytes of physical memory in use, counted the way Activity
@@ -36,7 +34,6 @@ Java_com_google_devtools_build_lib_actions_MachineLoadProvider_usedMemoryBytesNa
   kern_return_t status = host_statistics64(
       host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&stats), &count);
   if (status != KERN_SUCCESS) {
-    BAZEL_LOG(ERROR) << "host_statistics64 failed: " << status;
     return -1;
   }
   uint64_t app_pages = stats.internal_page_count > stats.purgeable_count
