@@ -15,11 +15,14 @@ package com.google.devtools.build.lib.bazel.bzlmod.modcommand;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
+import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
+import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import javax.annotation.Nullable;
+import net.starlark.java.eval.StarlarkSemantics;
 
 /** Computes {@link BazelModRegistrationsValue}. */
 public final class BazelModRegistrationsFunction implements SkyFunction {
@@ -29,17 +32,25 @@ public final class BazelModRegistrationsFunction implements SkyFunction {
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws BazelModRegistrationsFunctionException, InterruptedException {
     var depGraph = (BazelDepGraphValue) env.getValue(BazelDepGraphValue.KEY);
-    if (depGraph == null) {
+    StarlarkSemantics starlarkSemantics = PrecomputedValue.STARLARK_SEMANTICS.get(env);
+    if (env.valuesMissing()) {
       return null;
     }
+    boolean restrictRegistrations =
+        starlarkSemantics.getBool(
+            BuildLanguageOptions.INCOMPATIBLE_RESTRICT_NON_ROOT_REGISTRATIONS);
     var key = (BazelModRegistrationsValue.Key) skyKey;
     RegistrationCollector collector =
         switch (key) {
           case BazelModRegistrationsValue.Toolchains toolchains ->
               new ToolchainCollector(
-                  env, depGraph, toolchains.baseModule(), toolchains.toolchainTypes());
+                  env,
+                  depGraph,
+                  restrictRegistrations,
+                  toolchains.baseModule(),
+                  toolchains.toolchainTypes());
           case BazelModRegistrationsValue.ExecutionPlatforms _ ->
-              new ExecutionPlatformCollector(env, depGraph);
+              new ExecutionPlatformCollector(env, depGraph, restrictRegistrations);
         };
     ImmutableList<ModuleRegistrations> registrations;
     try {

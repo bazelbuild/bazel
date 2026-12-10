@@ -174,9 +174,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
       RepositoryName repoName =
           bazelDepGraphValue.getCanonicalRepoNameLookup().inverse().get(module.getKey());
       if (typeOwnerRepo != null
-          && !repoName.isMain()
           && !repoName.equals(typeOwnerRepo)
-          && !bazelDepGraphValue.getInjectedModules().contains(module.getKey())) {
+          && !bazelDepGraphValue.isRootOrInjected(module.getKey())) {
         continue;
       }
       RepositoryMappingValue repoMapping =

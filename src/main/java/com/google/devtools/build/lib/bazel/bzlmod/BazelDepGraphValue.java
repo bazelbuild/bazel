@@ -138,6 +138,15 @@ public abstract class BazelDepGraphValue implements SkyValue {
   public abstract ImmutableSet<ModuleKey> getInjectedModules();
 
   /**
+   * Returns whether the given module is the root module or was added with {@code --inject_module},
+   * which makes its toolchain and execution platform registrations unrestricted with {@code
+   * --incompatible_restrict_non_root_registrations}.
+   */
+  public final boolean isRootOrInjected(ModuleKey module) {
+    return module.equals(ModuleKey.ROOT) || getInjectedModules().contains(module);
+  }
+
+  /**
    * Returns the full {@link RepositoryMapping} for the given module, including repos from Bazel
    * module deps and module extensions.
    */

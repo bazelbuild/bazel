@@ -595,10 +595,10 @@ by the module extensions it defines and in repos it defines with
 Toolchains registered by the root module, by modules added with
 [`--inject_module`](/reference/command-line-reference#flag--inject_module) or
 with `--extra_toolchains` are used for all toolchain types. Execution platforms
-registered by other modules are ignored. To find the registrations that the flag
-ignores without enabling it, use [`bazel mod show_toolchains`](/external/mod-command),
-which prints the module that owns the type of each registered toolchain, and
-`bazel mod show_execution_platforms`.
+registered by other modules are ignored. With the flag,
+[`bazel mod show_toolchains`](/external/mod-command) and
+`bazel mod show_execution_platforms` mark the registrations it ignores, which
+shows its effect without enabling it for builds.
 
 **NOTE:** The C++, Java and Python toolchain types are only owned by rules_cc,
 rules_java and rules_python with

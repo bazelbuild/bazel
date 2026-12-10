@@ -68,14 +68,18 @@ public final class RegistrationOutputFormatter {
           for (var target : targets) {
             text.append(
                 switch (target) {
-                  case RegisteredTarget.Platform(Label label) ->
-                      "  %s\n".formatted(label.getUnambiguousCanonicalForm());
-                  case RegisteredTarget.Toolchain(Label label, Label type, ModuleKey owner) ->
-                      "  %s (type %s%s)\n"
+                  case RegisteredTarget.Platform(Label label, boolean ignored) ->
+                      "  %s%s\n"
+                          .formatted(
+                              label.getUnambiguousCanonicalForm(), ignored ? " (ignored)" : "");
+                  case RegisteredTarget.Toolchain(
+                          Label label, Label type, ModuleKey owner, boolean ignored) ->
+                      "  %s (type %s%s%s)\n"
                           .formatted(
                               label.getUnambiguousCanonicalForm(),
                               type.getUnambiguousCanonicalForm(),
-                              module.module().equals(owner) ? "" : " from " + owner);
+                              module.module().equals(owner) ? "" : " from " + owner,
+                              ignored ? ", ignored" : "");
                   case RegisteredTarget.Unresolved(Label label, String error) ->
                       "  %s (error: %s)\n".formatted(label.getUnambiguousCanonicalForm(), error);
                 });
@@ -100,12 +104,20 @@ public final class RegistrationOutputFormatter {
           for (var target : targets) {
             var targetJson = new JsonObject();
             switch (target) {
-              case RegisteredTarget.Platform(Label label) ->
-                  targetJson.addProperty("label", label.getUnambiguousCanonicalForm());
-              case RegisteredTarget.Toolchain(Label label, Label type, ModuleKey owner) -> {
+              case RegisteredTarget.Platform(Label label, boolean ignored) -> {
+                targetJson.addProperty("label", label.getUnambiguousCanonicalForm());
+                if (ignored) {
+                  targetJson.addProperty("ignored", true);
+                }
+              }
+              case RegisteredTarget.Toolchain(
+                  Label label, Label type, ModuleKey owner, boolean ignored) -> {
                 targetJson.addProperty("label", label.getUnambiguousCanonicalForm());
                 targetJson.addProperty("toolchain_type", type.getUnambiguousCanonicalForm());
                 targetJson.addProperty("toolchain_type_owner", owner.toString());
+                if (ignored) {
+                  targetJson.addProperty("ignored", true);
+                }
               }
               case RegisteredTarget.Unresolved(Label label, String error) -> {
                 targetJson.addProperty("label", label.getUnambiguousCanonicalForm());

@@ -65,14 +65,17 @@ The available subcommands and their respective required arguments are:
     target pattern passed to `register_toolchains`, it lists the toolchains the
     pattern expands to, their toolchain types and the modules that own these
     types. A module owns the types in its own repo and in the repos generated
-    by the module extensions it defines. Use `--output=json` to get one JSON
-    object per module in [NDJSON](https://github.com/ndjson/ndjson-spec)
-    format.
+    by the module extensions it defines. With
+    [`--incompatible_restrict_non_root_registrations`](/reference/command-line-reference#flag--incompatible_restrict_non_root_registrations),
+    the toolchains that the flag makes toolchain resolution ignore are marked
+    as ignored. Use `--output=json` to get one JSON object per module in
+    [NDJSON](https://github.com/ndjson/ndjson-spec) format.
 
 *   `show_execution_platforms [<arg>...]`: Displays the execution platforms
     that the specified modules register, or those of all modules that register
-    any. Use `--output=json` to get one JSON object per module in NDJSON
-    format.
+    any. With `--incompatible_restrict_non_root_registrations`, the execution
+    platforms that the flag makes Bazel ignore are marked as ignored. Use
+    `--output=json` to get one JSON object per module in NDJSON format.
 
 `<arg>` refers to one or more modules or repos. It can be one of:
 

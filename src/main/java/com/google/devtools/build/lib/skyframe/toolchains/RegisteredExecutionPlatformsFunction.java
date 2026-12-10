@@ -29,7 +29,6 @@ import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.platform.PlatformProviderUtils;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.Module;
-import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.cmdline.SignedTargetPattern;
@@ -182,9 +181,7 @@ public class RegisteredExecutionPlatformsFunction implements SkyFunction {
     ImmutableList.Builder<TargetPattern> executionPlatforms = ImmutableList.builder();
     for (Module module : bazelDepGraphValue.getDepGraph().values()) {
       if (module.getExecutionPlatformsToRegister().isEmpty()
-          || (restrictRegistrations
-              && !module.getKey().equals(ModuleKey.ROOT)
-              && !bazelDepGraphValue.getInjectedModules().contains(module.getKey()))) {
+          || (restrictRegistrations && !bazelDepGraphValue.isRootOrInjected(module.getKey()))) {
         continue;
       }
       RepositoryName repoName =

@@ -53,9 +53,10 @@ final class ToolchainCollector extends RegistrationCollector {
   ToolchainCollector(
       Environment env,
       BazelDepGraphValue depGraph,
+      boolean restrictRegistrations,
       ModuleKey baseModule,
       ImmutableList<String> toolchainTypes) {
-    super(env, depGraph);
+    super(env, depGraph, restrictRegistrations);
     this.baseModule = baseModule;
     this.toolchainTypes = toolchainTypes;
   }
@@ -141,7 +142,8 @@ final class ToolchainCollector extends RegistrationCollector {
 
   @Override
   @Nullable
-  protected RegisteredTarget registeredTarget(Label label) throws InterruptedException {
+  protected RegisteredTarget registeredTarget(ModuleKey module, Label label)
+      throws InterruptedException {
     try {
       Rule toolchain = resolveAliases(label, ToolchainRule.RULE_NAME);
       if (toolchain == null) {
@@ -155,9 +157,12 @@ final class ToolchainCollector extends RegistrationCollector {
       if (type == null) {
         return null;
       }
-      var ownerRepo = depGraph.getOwningModuleRepo(type.getLabel().getRepository());
+      var owner =
+          depGraph
+              .getCanonicalRepoNameLookup()
+              .get(depGraph.getOwningModuleRepo(type.getLabel().getRepository()));
       return new RegisteredTarget.Toolchain(
-          label, type.getLabel(), depGraph.getCanonicalRepoNameLookup().get(ownerRepo));
+          label, type.getLabel(), owner, isRestricted(module) && !owner.equals(module));
     } catch (ResolutionException e) {
       return new RegisteredTarget.Unresolved(label, e.getMessage());
     }

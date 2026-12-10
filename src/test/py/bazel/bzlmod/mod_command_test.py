@@ -2291,6 +2291,116 @@ class ModCommandTest(test_base.TestBase):
         stdout,
     )
 
+  def testShowToolchainsRestrictNonRootRegistrations(self):
+    self.setUpRegistrations()
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'show_toolchains',
+            'my_project',
+            'foo',
+            'bar',
+            '--incompatible_restrict_non_root_registrations',
+        ],
+        rstrip=True,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '//:root_tc',
+            '  @@//:root_tc (type @@bar+//:type from bar@_)',
+            '',
+            '## foo@_:',
+            '//:all',
+            '  @@foo+//:foreign (type @@bar+//:type from bar@_, ignored)',
+            '  @@foo+//:own (type @@foo+//:type)',
+            '@hub//:all',
+            (
+                '  @@foo++ext+hub//:foreign (type @@bar+//:type from bar@_,'
+                ' ignored)'
+            ),
+            '  @@foo++ext+hub//:local (type @@foo++ext+hub//:type)',
+            '  @@foo++ext+hub//:own (type @@foo+//:type)',
+            '//:alias_tc',
+            '  @@foo+//:alias_tc (type @@bar+//:type from bar@_, ignored)',
+            '',
+            '## bar@_:',
+            '//:all',
+            '  @@bar+//:bar_tc (type @@bar+//:type)',
+            '',
+        ],
+        stdout,
+    )
+
+  def testShowToolchainsRestrictNonRootRegistrationsJson(self):
+    self.setUpRegistrations()
+    _, stdout, _ = self.RunBazel([
+        'mod',
+        'show_toolchains',
+        '--incompatible_restrict_non_root_registrations',
+        '--toolchain_type=@bar//:type',
+        '--output=json',
+    ])
+    self.assertListEqual(
+        [
+            {
+                'module': '<root>',
+                'registrations': [{
+                    'pattern': '//:root_tc',
+                    'targets': [{
+                        'label': '@@//:root_tc',
+                        'toolchain_type': '@@bar+//:type',
+                        'toolchain_type_owner': 'bar@_',
+                    }],
+                }],
+            },
+            {
+                'module': 'foo@_',
+                'registrations': [
+                    {
+                        'pattern': '//:all',
+                        'targets': [{
+                            'label': '@@foo+//:foreign',
+                            'toolchain_type': '@@bar+//:type',
+                            'toolchain_type_owner': 'bar@_',
+                            'ignored': True,
+                        }],
+                    },
+                    {
+                        'pattern': '@hub//:all',
+                        'targets': [{
+                            'label': '@@foo++ext+hub//:foreign',
+                            'toolchain_type': '@@bar+//:type',
+                            'toolchain_type_owner': 'bar@_',
+                            'ignored': True,
+                        }],
+                    },
+                    {
+                        'pattern': '//:alias_tc',
+                        'targets': [{
+                            'label': '@@foo+//:alias_tc',
+                            'toolchain_type': '@@bar+//:type',
+                            'toolchain_type_owner': 'bar@_',
+                            'ignored': True,
+                        }],
+                    },
+                ],
+            },
+            {
+                'module': 'bar@_',
+                'registrations': [{
+                    'pattern': '//:all',
+                    'targets': [{
+                        'label': '@@bar+//:bar_tc',
+                        'toolchain_type': '@@bar+//:type',
+                        'toolchain_type_owner': 'bar@_',
+                    }],
+                }],
+            },
+        ],
+        [json.loads(line) for line in stdout],
+    )
+
   def testShowExecutionPlatforms(self):
     self.setUpRegistrations()
     _, stdout, _ = self.RunBazel(
@@ -2305,6 +2415,30 @@ class ModCommandTest(test_base.TestBase):
             '## foo@_:',
             '//:platform',
             '  @@foo+//:platform',
+            '',
+        ],
+        stdout,
+    )
+
+  def testShowExecutionPlatformsRestrictNonRootRegistrations(self):
+    self.setUpRegistrations()
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'show_execution_platforms',
+            '--incompatible_restrict_non_root_registrations',
+        ],
+        rstrip=True,
+    )
+    self.assertListEqual(
+        [
+            '## <root>:',
+            '//:root_platform',
+            '  @@//:root_platform',
+            '',
+            '## foo@_:',
+            '//:platform',
+            '  @@foo+//:platform (ignored)',
             '',
         ],
         stdout,

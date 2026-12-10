@@ -227,9 +227,9 @@ public abstract class BuildLanguageOptions extends OptionsBase {
               + " toolchain types are only owned by rules_cc, rules_java and rules_python with"
               + " `--repo_env=BAZEL_INCOMPATIBLE_TOOLCHAIN_TYPES_IN_RULES=1`. Without it, they are"
               + " defined in `@bazel_tools`, so the toolchains registered by these rulesets are"
-              + " ignored. To find the registrations that this flag ignores without enabling it,"
-              + " use `bazel mod show_toolchains`, which prints the module that owns the type of"
-              + " each registered toolchain, and `bazel mod show_execution_platforms`.")
+              + " ignored. With this flag, `bazel mod show_toolchains` and `bazel mod"
+              + " show_execution_platforms` mark the registrations it ignores, which shows its"
+              + " effect without enabling it for builds.")
   public abstract boolean getIncompatibleRestrictNonRootRegistrations();
 
   @Option(
