@@ -45,6 +45,7 @@ import com.google.devtools.build.lib.analysis.starlark.StarlarkRuleContext;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkTemplateContext;
 import com.google.devtools.build.lib.cmdline.BazelModuleContext;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
 import com.google.devtools.build.lib.collect.nestedset.Depset.TypeException;
 import com.google.devtools.build.lib.concurrent.BlazeInterners;
@@ -52,6 +53,7 @@ import com.google.devtools.build.lib.packages.Attribute.ComputedDefault;
 import com.google.devtools.build.lib.packages.AttributeMap;
 import com.google.devtools.build.lib.packages.BuiltinRestriction;
 import com.google.devtools.build.lib.packages.Info;
+import com.google.devtools.build.lib.packages.LabelConverter;
 import com.google.devtools.build.lib.packages.RuleClass.ConfiguredTargetFactory.RuleErrorException;
 import com.google.devtools.build.lib.packages.StarlarkInfo;
 import com.google.devtools.build.lib.packages.TargetUtils;
@@ -89,6 +91,29 @@ import net.starlark.java.eval.Tuple;
 public class CcStarlarkInternal implements StarlarkValue {
 
   public static final String NAME = "cc_internal";
+
+  /** Resolved relative to the calling .bzl file, which is part of rules_cc. */
+  private static final String RULES_CC_TOOLCHAIN_TYPE = "@rules_cc//cc:toolchain_type";
+
+  private static final String BAZEL_TOOLS_CPP_TOOLCHAIN_TYPE =
+      "@@bazel_tools//tools/cpp:toolchain_type";
+
+  /**
+   * Returns the C++ toolchain type to look up the automatic exec group of LTO backend actions with.
+   *
+   * <p>A toolchain can always be looked up via its actual type, but via an alias only if the rule
+   * requested that alias. Depending on the Bazel version, either the type in rules_cc or the one in
+   * {@code @bazel_tools} is an alias of the other.
+   */
+  private static String getCppToolchainType(RuleContext ruleContext, StarlarkThread thread)
+      throws LabelSyntaxException {
+    Label rulesCcToolchainType =
+        LabelConverter.forBzlEvaluatingThread(thread).convert(RULES_CC_TOOLCHAIN_TYPE);
+    if (ruleContext.getToolchainInfo(rulesCcToolchainType) != null) {
+      return rulesCcToolchainType.getUnambiguousCanonicalForm();
+    }
+    return BAZEL_TOOLS_CPP_TOOLCHAIN_TYPE;
+  }
 
   @StarlarkMethod(
       name = "check_private_api",
@@ -1152,6 +1177,7 @@ public class CcStarlarkInternal implements StarlarkValue {
   @StarlarkMethod(
       name = "create_lto_backend_action",
       documented = false,
+      useStarlarkThread = true,
       parameters = {
         @Param(name = "actions", positional = false, named = true),
         @Param(name = "feature_configuration", positional = false, named = true),
@@ -1180,8 +1206,9 @@ public class CcStarlarkInternal implements StarlarkValue {
       Object allBitcodeFiles,
       Object imports,
       Sequence<?> outputs,
-      Dict<?, ?> env)
-      throws EvalException {
+      Dict<?, ?> env,
+      StarlarkThread thread)
+      throws EvalException, LabelSyntaxException {
     FeatureConfiguration featureConfiguration =
         featureConfigurationForStarlark.getFeatureConfiguration();
     BitcodeFiles bitcodeFiles =
@@ -1190,7 +1217,8 @@ public class CcStarlarkInternal implements StarlarkValue {
             : new BitcodeFiles(Depset.cast(allBitcodeFiles, Artifact.class, "bitcode_files"));
     LtoBackendAction action =
         LtoBackendArtifacts.createLtoBackendActionForStarlark(
-            actions.getRuleContext().getActionOwner(),
+            CppCompileActionBuilder.getActionOwner(
+                actions.getRuleContext(), getCppToolchainType(actions.getRuleContext(), thread)),
             actions.getRuleContext().getConfiguration(),
             featureConfiguration,
             buildVariables,
@@ -1207,6 +1235,7 @@ public class CcStarlarkInternal implements StarlarkValue {
   @StarlarkMethod(
       name = "create_lto_backend_action_template",
       documented = false,
+      useStarlarkThread = true,
       parameters = {
         @Param(name = "actions", positional = false, named = true),
         @Param(name = "feature_configuration", positional = false, named = true),
@@ -1263,8 +1292,9 @@ public class CcStarlarkInternal implements StarlarkValue {
       Object bitcodeFileObj,
       Object objectFileObj,
       Object dwoFileObj,
-      Dict<?, ?> env)
-      throws EvalException {
+      Dict<?, ?> env,
+      StarlarkThread thread)
+      throws EvalException, LabelSyntaxException {
     FeatureConfiguration featureConfiguration =
         featureConfigurationForStarlark.getFeatureConfiguration();
     BitcodeFiles bitcodeFiles =
@@ -1284,7 +1314,8 @@ public class CcStarlarkInternal implements StarlarkValue {
             buildVariables,
             usePic,
             bitcodeFiles,
-            actions.getRuleContext().getActionOwner());
+            CppCompileActionBuilder.getActionOwner(
+                actions.getRuleContext(), getCppToolchainType(actions.getRuleContext(), thread)));
     actions.getRuleContext().registerAction(actionTemplate);
   }
 
