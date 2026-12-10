@@ -45,6 +45,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
 import com.google.common.testing.GcFinalization;
 import com.google.common.util.concurrent.AtomicLongMap;
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -299,6 +300,74 @@ public class ParallelEvaluatorTest {
       assertThrows(InterruptedException.class, () -> eval(/* keepGoing= */ false, workerKey));
       assertThat(workerInterrupted.get()).isTrue();
     }
+  }
+
+  @Test
+  public void workerYieldsForFuture() throws Exception {
+    SkyKey key = skyKey("worker");
+    SettableFuture<StringValue> future = SettableFuture.create();
+    tester
+        .getOrCreate(key)
+        .setBuilder((unused, env) -> {
+          var state = env.getState(WorkerSkyKeyComputeState<StringValue>::new);
+          try {
+            return state.startOrContinueWork(
+                env,
+                "worker",
+                workerEnv -> {
+                  assertThat(future.isDone()).isFalse();
+                  WorkerSkyKeyComputeState.yieldForFuture(workerEnv, future);
+                  assertThat(workerEnv.valuesMissing()).isFalse();
+                  return Futures.getDone(future);
+                });
+          } catch (ExecutionException e) {
+            throw new AssertionError(e);
+          }
+        });
+    // The future only completes once the host function has returned with the future registered as
+    // an external dep.
+    graph =
+        NotifyingHelper.makeNotifyingTransformer((observedKey, type, order, context) -> {
+              if (key.equals(observedKey) && type == EventType.ADD_EXTERNAL_DEP) {
+                future.set(new StringValue("ready"));
+              }
+            })
+            .transform(new InMemoryGraphImpl());
+
+    assertThat(eval(/* keepGoing= */ false, key)).isEqualTo(new StringValue("ready"));
+  }
+
+  @Test
+  public void interruptedWorkerCancelsFutureItYieldsFor() throws Exception {
+    SkyKey key = skyKey("worker");
+    SettableFuture<StringValue> future = SettableFuture.create();
+    Thread evaluationThread = Thread.currentThread();
+    tester
+        .getOrCreate(key)
+        .setBuilder((unused, env) -> {
+          var state = env.getState(WorkerSkyKeyComputeState<StringValue>::new);
+          try {
+            return state.startOrContinueWork(
+                env,
+                "worker",
+                workerEnv -> {
+                  WorkerSkyKeyComputeState.yieldForFuture(workerEnv, future);
+                  return Futures.getDone(future);
+                });
+          } catch (ExecutionException e) {
+            throw new AssertionError(e);
+          }
+        });
+    graph =
+        NotifyingHelper.makeNotifyingTransformer((observedKey, type, order, context) -> {
+              if (key.equals(observedKey) && type == EventType.ADD_EXTERNAL_DEP) {
+                evaluationThread.interrupt();
+              }
+            })
+            .transform(new InMemoryGraphImpl());
+
+    assertThrows(InterruptedException.class, () -> eval(/* keepGoing= */ false, key));
+    assertThat(future.isCancelled()).isTrue();
   }
 
   @Test
