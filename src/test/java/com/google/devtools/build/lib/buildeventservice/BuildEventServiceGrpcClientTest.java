@@ -44,6 +44,7 @@ import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
 import java.util.ArrayList;
 import java.util.UUID;
+import java.util.stream.LongStream;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -161,7 +162,7 @@ public class BuildEventServiceGrpcClientTest {
   }
 
   @Test
-  public void acksAreRequestedUpFront() throws Exception {
+  public void acksAreRequestedInBatches() throws Exception {
     ArrayList<Integer> requests = new ArrayList<>();
     ClientInterceptor recordRequests =
         new ClientInterceptor() {
@@ -186,7 +187,7 @@ public class BuildEventServiceGrpcClientTest {
               @Override
               public StreamObserver<PublishBuildToolEventStreamRequest> publishBuildToolEventStream(
                   StreamObserver<PublishBuildToolEventStreamResponse> responseObserver) {
-                for (long seq = 1; seq <= 3; seq++) {
+                for (long seq = 1; seq <= 5000; seq++) {
                   responseObserver.onNext(
                       PublishBuildToolEventStreamResponse.newBuilder()
                           .setSequenceNumber(seq)
@@ -201,9 +202,12 @@ public class BuildEventServiceGrpcClientTest {
           new BuildEventServiceGrpcClient(server.getChannel(), null, recordRequests);
       assertThat(grpcClient.openStream(COMMAND_CONTEXT, acks::add).getStatus().get().isOk())
           .isTrue();
-      assertThat(acks).containsExactly(1L, 2L, 3L).inOrder();
-      // A request per ACK would make each one wait for a round trip to the transport thread.
-      assertThat(requests).containsExactly(Integer.MAX_VALUE);
+      assertThat(acks)
+          .containsExactlyElementsIn(LongStream.rangeClosed(1, 5000).boxed().toList())
+          .inOrder();
+      // A request per ACK would make each one wait for a round trip to the transport thread, and
+      // an unbounded request would turn off flow control.
+      assertThat(requests).containsExactly(4096, 2048, 2048).inOrder();
     }
   }
 
