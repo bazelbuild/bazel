@@ -37,6 +37,8 @@ runs:
         REPOSITORY: ${{ github.repository }}
         EVENT_NAME: ${{ github.event_name }}
         EVENT_ACTION: ${{ github.event.action }}
+        EVENT_SENDER: ${{ github.event.sender.login }}
+        COMMENT_AUTHOR_ASSOCIATION: ${{ github.event.comment.author_association }}
         PR_NUMBER: ${{ inputs.pr_number }}
         COMMENT_BODY: ${{ github.event.comment.body }}
         INPUT_CONTEXT: ${{ inputs.additional_context }}

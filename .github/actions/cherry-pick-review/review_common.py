@@ -25,6 +25,8 @@ LOCKFILE_PATHS = frozenset(
     {"MODULE.bazel.lock", "src/test/tools/bzlmod/MODULE.bazel.lock"}
 )
 TRUSTED_AUTHOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+TRUSTED_BOT_LOGINS = frozenset({"bazel-io", "bazel-skybot"})
+TRUSTED_REPO_PERMISSIONS = frozenset({"admin", "write"})
 
 GEMINI_REVIEW_MARKER = "Gemini Cherry-Pick Review Summary"
 AUTOMATED_DECISION_PREFIX = "> **Automated Review Decision:"
