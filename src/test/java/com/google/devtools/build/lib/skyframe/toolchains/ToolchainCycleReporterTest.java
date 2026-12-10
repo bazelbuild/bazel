@@ -70,7 +70,7 @@ public final class ToolchainCycleReporterTest extends ToolchainTestCase {
         RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
     SkyKey registeredToolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     ToolchainContextKey toolchainContextKey =
         ToolchainContextKey.key()
             .configurationKey(targetConfigKey)
@@ -145,7 +145,7 @@ public final class ToolchainCycleReporterTest extends ToolchainTestCase {
             topAspectDescriptor, ImmutableList.of(simpleAspectKey), depKey);
     SkyKey registeredToolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     SkyKey registeredExecPlatformsKey =
         RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
     ToolchainContextKey toolchainContextKey =
@@ -205,7 +205,7 @@ public final class ToolchainCycleReporterTest extends ToolchainTestCase {
         RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
     SkyKey registeredToolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
 
     CycleInfo execPlatformsOnlyCycle =
         CycleInfo.createCycleInfo(ImmutableList.of(registeredExecPlatformsKey, targetKey));

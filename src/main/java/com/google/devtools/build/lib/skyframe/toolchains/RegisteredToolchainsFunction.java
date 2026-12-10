@@ -34,6 +34,7 @@ import com.google.devtools.build.lib.analysis.platform.PlatformProviderUtils;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException;
 import com.google.devtools.build.lib.bazel.bzlmod.Module;
+import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.cmdline.SignedTargetPattern;
@@ -96,7 +97,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
     }
 
     // Get registered toolchains from the external dep graph.
-    ImmutableList<TargetPattern> bzlmodToolchains = getBzlmodToolchains(env, key.typeOwnerRepo());
+    ImmutableList<TargetPattern> bzlmodToolchains =
+        getBzlmodToolchains(env, key.restrictToModule());
     if (bzlmodToolchains == null) {
       return null;
     }
@@ -159,7 +161,7 @@ public class RegisteredToolchainsFunction implements SkyFunction {
 
   @Nullable
   private static ImmutableList<TargetPattern> getBzlmodToolchains(
-      Environment env, @Nullable RepositoryName typeOwnerRepo)
+      Environment env, @Nullable ModuleKey restrictToModule)
       throws InterruptedException, RegisteredToolchainsFunctionException {
     BazelDepGraphValue bazelDepGraphValue =
         (BazelDepGraphValue) env.getValue(BazelDepGraphValue.KEY);
@@ -168,16 +170,14 @@ public class RegisteredToolchainsFunction implements SkyFunction {
     }
     ImmutableList.Builder<TargetPattern> toolchains = ImmutableList.builder();
     for (Module module : bazelDepGraphValue.getDepGraph().values()) {
-      if (module.getToolchainsToRegister().isEmpty()) {
+      if (module.getToolchainsToRegister().isEmpty()
+          || (restrictToModule != null
+              && !module.getKey().equals(restrictToModule)
+              && !bazelDepGraphValue.isRootOrInjected(module.getKey()))) {
         continue;
       }
       RepositoryName repoName =
           bazelDepGraphValue.getCanonicalRepoNameLookup().inverse().get(module.getKey());
-      if (typeOwnerRepo != null
-          && !repoName.equals(typeOwnerRepo)
-          && !bazelDepGraphValue.isRootOrInjected(module.getKey())) {
-        continue;
-      }
       RepositoryMappingValue repoMapping =
           (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(repoName));
       if (repoMapping == null) {

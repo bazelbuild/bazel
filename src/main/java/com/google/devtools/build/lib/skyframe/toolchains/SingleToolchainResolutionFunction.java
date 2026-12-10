@@ -33,8 +33,8 @@ import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
+import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.server.FailureDetails.Toolchain.Code;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
@@ -72,15 +72,15 @@ public class SingleToolchainResolutionFunction implements SkyFunction {
       return null;
     }
 
-    RepositoryName typeOwnerRepo = null;
+    // Non-root modules only provide toolchains for the toolchain types they own.
+    ModuleKey typeOwner = null;
     if (starlarkSemantics.getBool(
         BuildLanguageOptions.INCOMPATIBLE_RESTRICT_NON_ROOT_REGISTRATIONS)) {
       BazelDepGraphValue depGraph = (BazelDepGraphValue) env.getValue(BazelDepGraphValue.KEY);
       if (depGraph == null) {
         return null;
       }
-      typeOwnerRepo =
-          depGraph.getOwningModuleRepo(key.toolchainTypeInfo().typeLabel().getRepository());
+      typeOwner = depGraph.getOwningModule(key.toolchainTypeInfo().typeLabel().getRepository());
     }
 
     // Check if we are debugging the target or the toolchain type.
@@ -96,7 +96,7 @@ public class SingleToolchainResolutionFunction implements SkyFunction {
       toolchains =
           (RegisteredToolchainsValue)
               env.getValueOrThrow(
-                  RegisteredToolchainsValue.key(key.configurationKey(), debug, typeOwnerRepo),
+                  RegisteredToolchainsValue.key(key.configurationKey(), debug, typeOwner),
                   InvalidToolchainLabelException.class);
       if (toolchains == null) {
         return null;

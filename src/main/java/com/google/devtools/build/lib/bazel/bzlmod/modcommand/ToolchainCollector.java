@@ -157,10 +157,7 @@ final class ToolchainCollector extends RegistrationCollector {
       if (type == null) {
         return null;
       }
-      var owner =
-          depGraph
-              .getCanonicalRepoNameLookup()
-              .get(depGraph.getOwningModuleRepo(type.getLabel().getRepository()));
+      var owner = depGraph.getOwningModule(type.getLabel().getRepository());
       return new RegisteredTarget.Toolchain(
           label, type.getLabel(), owner, isRestricted(module) && !owner.equals(module));
     } catch (ResolutionException e) {

@@ -20,8 +20,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSetMultimap;
 import com.google.common.collect.ImmutableTable;
 import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
+import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
@@ -57,16 +57,12 @@ public record RegisteredToolchainsValue(
   /**
    * Returns the {@link SkyKey} for {@link RegisteredToolchainsValue}s.
    *
-   * @param typeOwnerRepo if not null, the repo of the module that owns the requested toolchain
-   *     type. The value then only contains the toolchains registered with {@code
-   *     --extra_toolchains}, by the root module, by modules added with {@code --inject_module} and
-   *     by that module.
+   * @param restrictToModule if not null, the value excludes toolchains registered by modules other
+   *     than this one, the root module and modules added with {@code --inject_module}
    */
   public static Key key(
-      BuildConfigurationKey configurationKey,
-      boolean debug,
-      @Nullable RepositoryName typeOwnerRepo) {
-    return Key.of(configurationKey, debug, typeOwnerRepo);
+      BuildConfigurationKey configurationKey, boolean debug, @Nullable ModuleKey restrictToModule) {
+    return Key.of(configurationKey, debug, restrictToModule);
   }
 
   /** A {@link SkyKey} for {@code RegisteredToolchainsValue}. */
@@ -76,22 +72,22 @@ public record RegisteredToolchainsValue(
 
     private final BuildConfigurationKey configurationKey;
     private final boolean debug;
-    @Nullable private final RepositoryName typeOwnerRepo;
+    @Nullable private final ModuleKey restrictToModule;
 
     private Key(
         BuildConfigurationKey configurationKey,
         boolean debug,
-        @Nullable RepositoryName typeOwnerRepo) {
+        @Nullable ModuleKey restrictToModule) {
       this.configurationKey = configurationKey;
       this.debug = debug;
-      this.typeOwnerRepo = typeOwnerRepo;
+      this.restrictToModule = restrictToModule;
     }
 
     private static Key of(
         BuildConfigurationKey configurationKey,
         boolean debug,
-        @Nullable RepositoryName typeOwnerRepo) {
-      return interner.intern(new Key(configurationKey, debug, typeOwnerRepo));
+        @Nullable ModuleKey restrictToModule) {
+      return interner.intern(new Key(configurationKey, debug, restrictToModule));
     }
 
     @VisibleForSerialization
@@ -114,8 +110,8 @@ public record RegisteredToolchainsValue(
     }
 
     @Nullable
-    RepositoryName typeOwnerRepo() {
-      return typeOwnerRepo;
+    ModuleKey restrictToModule() {
+      return restrictToModule;
     }
 
     @Override
@@ -125,8 +121,8 @@ public record RegisteredToolchainsValue(
           + configurationKey
           + ", debug: "
           + debug
-          + ", typeOwnerRepo: "
-          + typeOwnerRepo
+          + ", restrictToModule: "
+          + restrictToModule
           + "}";
     }
 
@@ -137,12 +133,12 @@ public record RegisteredToolchainsValue(
       }
       return Objects.equals(this.configurationKey, that.configurationKey)
           && this.debug == that.debug
-          && Objects.equals(this.typeOwnerRepo, that.typeOwnerRepo);
+          && Objects.equals(this.restrictToModule, that.restrictToModule);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(configurationKey, debug, typeOwnerRepo);
+      return Objects.hash(configurationKey, debug, restrictToModule);
     }
 
     @Override

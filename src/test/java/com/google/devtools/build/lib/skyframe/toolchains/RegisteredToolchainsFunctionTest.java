@@ -26,7 +26,6 @@ import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
 import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.rules.platform.ToolchainTestCase;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.skyframe.EvaluationResult;
@@ -45,7 +44,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     // Request the toolchains.
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -118,7 +117,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -173,7 +172,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -198,7 +197,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     // Request the toolchains.
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result)
@@ -236,7 +235,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     // Request the toolchains.
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result)
@@ -275,7 +274,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     // Request the toolchains.
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result)
@@ -315,7 +314,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -351,7 +350,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -405,7 +404,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -453,7 +452,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -468,7 +467,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     result = requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
     assertToolchainLabels(result.get(toolchainsKey))
@@ -559,7 +558,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     if (result.hasError()) {
@@ -635,7 +634,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, RepositoryName.createUnvalidated("bbb+"));
+            targetConfigKey, /* debug= */ false, createModuleKey("bbb", "1.0"));
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -687,7 +686,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -741,7 +740,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ true, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ true, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -780,7 +779,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -834,7 +833,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -928,7 +927,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     useConfiguration("--enforce_transitive_configs_for_config_feature_flag");
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result)
@@ -1008,7 +1007,7 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* typeOwnerRepo= */ null);
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
