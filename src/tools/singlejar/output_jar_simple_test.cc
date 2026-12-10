@@ -1307,4 +1307,169 @@ TEST_F(OutputJarSimpleTest, MultipleUnixTimeAndOddZip64ExtraFields) {
   input_jar.Close();
 }
 
+// Oversized Zip64 extra fields in an input CDH must not leave uninitialized
+// heap bytes in the output CDH, and output Zip64 attributes must match the
+// 32-bit sentinel fields.
+TEST_F(OutputJarSimpleTest, OversizedZip64ExtraFieldInCdh) {
+  enum class Mode {
+    kNoSentinels,
+    kBothSizes,
+    kCompressedOnly,
+    kOffsetOnly,
+  };
+  auto make_jar = [](const std::string& filename, Mode mode) {
+    std::string zip_data;
+    const bool deflated =
+        (mode == Mode::kBothSizes || mode == Mode::kCompressedOnly);
+    // Raw-deflated "aaaaaaaaaa" (10 bytes uncompressed, 5 bytes compressed).
+    const std::string payload =
+        deflated ? std::string("\x4b\x4c\x84\x01\x00", 5) : "";
+    const uint64_t uncompressed_size = deflated ? 10 : 0;
+    const uint64_t compressed_size = payload.size();
+    const uint32_t crc = deflated ? 0x4c11cdf0U : 0;
+
+    size_t lh_offset = zip_data.size();
+    size_t lh_size = sizeof(LH) + filename.size();
+    zip_data.resize(lh_offset + lh_size + payload.size(), 0);
+    auto* lh = reinterpret_cast<LH*>(&zip_data[lh_offset]);
+    lh->signature();
+    lh->version(20);
+    lh->compression_method(deflated ? Z_DEFLATED : Z_NO_COMPRESSION);
+    lh->crc32(crc);
+    lh->compressed_file_size32(compressed_size);
+    lh->uncompressed_file_size32(uncompressed_size);
+    lh->file_name(filename.data(), filename.size());
+    if (!payload.empty()) {
+      memcpy(&zip_data[lh_offset + lh_size], payload.data(), payload.size());
+    }
+
+    // Zip64 extra field with 8 attributes (64-byte payload), far more than the
+    // 3 attributes singlejar ever writes.
+    constexpr int kInputAttrs = 8;
+    const size_t ef_size = Zip64ExtraField::space_needed(kInputAttrs);
+    std::vector<uint8_t> ef_buffer(ef_size, 0);
+    auto* z64 = reinterpret_cast<Zip64ExtraField*>(ef_buffer.data());
+    z64->signature();
+    z64->attr_count(kInputAttrs);
+    for (int i = 0; i < kInputAttrs; ++i) {
+      z64->attr64(i, 0x1122334455667788ULL);
+    }
+
+    size_t cdh_offset = zip_data.size();
+    size_t cdh_size = sizeof(CDH) + filename.size() + ef_size;
+    zip_data.resize(cdh_offset + cdh_size, 0);
+    auto* cdh = reinterpret_cast<CDH*>(&zip_data[cdh_offset]);
+    cdh->signature();
+    cdh->version(20);
+    cdh->version_to_extract(20);
+    cdh->compression_method(deflated ? Z_DEFLATED : Z_NO_COMPRESSION);
+    cdh->crc32(crc);
+    cdh->start_disk_nr(0xFFFF);
+    switch (mode) {
+      case Mode::kNoSentinels:
+        cdh->uncompressed_file_size32(uncompressed_size);
+        cdh->compressed_file_size32(compressed_size);
+        cdh->local_header_offset32(lh_offset);
+        break;
+      case Mode::kBothSizes:
+        cdh->uncompressed_file_size32(0xFFFFFFFF);
+        cdh->compressed_file_size32(0xFFFFFFFF);
+        cdh->local_header_offset32(lh_offset);
+        z64->attr64(0, uncompressed_size);
+        z64->attr64(1, compressed_size);
+        break;
+      case Mode::kCompressedOnly:
+        cdh->uncompressed_file_size32(uncompressed_size);
+        cdh->compressed_file_size32(0xFFFFFFFF);
+        cdh->local_header_offset32(lh_offset);
+        z64->attr64(0, compressed_size);
+        break;
+      case Mode::kOffsetOnly:
+        cdh->uncompressed_file_size32(uncompressed_size);
+        cdh->compressed_file_size32(compressed_size);
+        cdh->local_header_offset32(0xFFFFFFFF);
+        z64->attr64(0, lh_offset);
+        break;
+    }
+    cdh->file_name(filename.data(), filename.size());
+    cdh->extra_fields(ef_buffer.data(), ef_size);
+
+    size_t ecd_offset = zip_data.size();
+    zip_data.resize(ecd_offset + sizeof(ECD), 0);
+    auto* ecd = reinterpret_cast<ECD*>(&zip_data[ecd_offset]);
+    ecd->signature();
+    ecd->this_disk_entries16(1);
+    ecd->total_entries16(1);
+    ecd->cen_size32(cdh_size);
+    ecd->cen_offset32(cdh_offset);
+    return zip_data;
+  };
+
+  string jar_no_sentinels = OutputFilePath("zip64_no_sentinels.jar");
+  string jar_both_sizes = OutputFilePath("zip64_both_sizes.jar");
+  string jar_compressed_only = OutputFilePath("zip64_compressed_only.jar");
+  string jar_offset_only = OutputFilePath("zip64_offset_only.jar");
+  ASSERT_TRUE(blaze_util::WriteFile(
+      make_jar("no_sentinels.txt", Mode::kNoSentinels), jar_no_sentinels));
+  ASSERT_TRUE(blaze_util::WriteFile(
+      make_jar("both_sizes.txt", Mode::kBothSizes), jar_both_sizes));
+  ASSERT_TRUE(blaze_util::WriteFile(
+      make_jar("compressed_only.txt", Mode::kCompressedOnly),
+      jar_compressed_only));
+  ASSERT_TRUE(blaze_util::WriteFile(
+      make_jar("offset_only.txt", Mode::kOffsetOnly), jar_offset_only));
+
+  string out_path = OutputFilePath("out.jar");
+  CreateOutput(out_path, {"--normalize", "--dont_change_compression",
+                          "--sources", jar_no_sentinels, jar_both_sizes,
+                          jar_compressed_only, jar_offset_only});
+
+  InputJar input_jar;
+  ASSERT_TRUE(input_jar.Open(out_path));
+  const LH* out_lh = nullptr;
+  const CDH* out_cdh = nullptr;
+  bool found_no_sentinels = false;
+  bool found_both_sizes = false;
+  bool found_compressed_only = false;
+  bool found_offset_only = false;
+  while ((out_cdh = input_jar.NextEntry(&out_lh))) {
+    if (out_cdh->file_name_is("no_sentinels.txt")) {
+      found_no_sentinels = true;
+      EXPECT_EQ(0, out_cdh->start_disk_nr());
+      EXPECT_EQ(nullptr, out_cdh->zip64_extra_field());
+      EXPECT_EQ(0, out_cdh->extra_fields_length());
+    } else if (out_cdh->file_name_is("both_sizes.txt")) {
+      found_both_sizes = true;
+      EXPECT_EQ(0, out_cdh->start_disk_nr());
+      EXPECT_EQ(Zip64ExtraField::space_needed(2),
+                out_cdh->extra_fields_length());
+      const Zip64ExtraField* out_z64 = out_cdh->zip64_extra_field();
+      ASSERT_NE(nullptr, out_z64);
+      EXPECT_EQ(2, out_z64->attr_count());
+      EXPECT_EQ(10, out_z64->attr64(0));
+      EXPECT_EQ(5, out_z64->attr64(1));
+    } else if (out_cdh->file_name_is("compressed_only.txt")) {
+      found_compressed_only = true;
+      EXPECT_EQ(0, out_cdh->start_disk_nr());
+      EXPECT_EQ(Zip64ExtraField::space_needed(1),
+                out_cdh->extra_fields_length());
+      const Zip64ExtraField* out_z64 = out_cdh->zip64_extra_field();
+      ASSERT_NE(nullptr, out_z64);
+      EXPECT_EQ(1, out_z64->attr_count());
+      EXPECT_EQ(5, out_z64->attr64(0));
+    } else if (out_cdh->file_name_is("offset_only.txt")) {
+      found_offset_only = true;
+      EXPECT_EQ(0, out_cdh->start_disk_nr());
+      EXPECT_EQ(nullptr, out_cdh->zip64_extra_field());
+      EXPECT_EQ(0, out_cdh->extra_fields_length());
+      EXPECT_LT(out_cdh->local_header_offset32(), 0xFFFFFFFFU);
+    }
+  }
+  EXPECT_TRUE(found_no_sentinels);
+  EXPECT_TRUE(found_both_sizes);
+  EXPECT_TRUE(found_compressed_only);
+  EXPECT_TRUE(found_offset_only);
+  input_jar.Close();
+}
+
 }  // namespace
