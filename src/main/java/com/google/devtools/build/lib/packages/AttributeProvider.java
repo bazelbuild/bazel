@@ -278,7 +278,11 @@ public class AttributeProvider {
 
       boolean explicit = attributeValues.isExplicitlySpecified(attributeAccessor);
       ruleOrMacroInstance.setAttributeValue(attr, nativeAttributeValue, explicit);
-      checkAllowedValues(ruleOrMacroInstance, attr, targetDefinitionContext);
+      // select({"//conditions:default": None}) may have been simplified to the type's default
+      // value. Like an unset attribute, it is not checked against the allowed values.
+      if (!isNoneOnlySelect(attributeValue)) {
+        checkAllowedValues(ruleOrMacroInstance, attr, targetDefinitionContext);
+      }
       definedAttrIndices.set(attrIndex);
     }
     return definedAttrIndices;
@@ -468,7 +472,8 @@ public class AttributeProvider {
    * error will be recorded in the given EventHandler.
    *
    * <p>If the {@code attribute} is configurable, all of its potential values are evaluated, and
-   * errors for each of the invalid values are reported.
+   * errors for each of the invalid values are reported. In a single {@code select()}, branches set
+   * to {@code None} are not checked: like an unset attribute, they take the attribute's default.
    */
   private static void checkAllowedValues(
       RuleOrMacroInstance ruleOrMacroInstance,
@@ -476,9 +481,24 @@ public class AttributeProvider {
       TargetDefinitionContext targetDefinitionContext) {
     if (attribute.checkAllowedValues()) {
       PredicateWithMessage<Object> allowedValues = attribute.getAllowedValues();
-      Iterable<?> values =
-          AggregatingAttributeMapper.of(ruleOrMacroInstance)
-              .visitAttribute(attribute.getName(), attribute.getType());
+      Iterable<?> values;
+      Object rawValue = ruleOrMacroInstance.getAttr(attribute.getName(), attribute.getType());
+      if (rawValue instanceof BuildType.SelectorList<?> selectorList
+          && selectorList.getSelectors().size() == 1) {
+        BuildType.Selector<?> selector = selectorList.getSelectors().getFirst();
+        List<Object> explicitValues = new ArrayList<>();
+        selector.forEach(
+            (key, value) -> {
+              if (selector.isValueSet(key)) {
+                explicitValues.add(value);
+              }
+            });
+        values = explicitValues;
+      } else {
+        values =
+            AggregatingAttributeMapper.of(ruleOrMacroInstance)
+                .visitAttribute(attribute.getName(), attribute.getType());
+      }
       for (Object value : values) {
         if (!allowedValues.apply(value)) {
           ruleOrMacroInstance.reportError(
@@ -491,5 +511,13 @@ public class AttributeProvider {
         }
       }
     }
+  }
+
+  /** Whether {@code buildLangValue} is one {@code select()} whose values are all None. */
+  private static boolean isNoneOnlySelect(Object buildLangValue) {
+    return buildLangValue instanceof SelectorList selectorList
+        && selectorList.getElements().size() == 1
+        && selectorList.getElements().getFirst() instanceof SelectorValue selectorValue
+        && selectorValue.getDictionary().values().stream().allMatch(v -> v == Starlark.NONE);
   }
 }
