@@ -40,6 +40,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.MemoizingEvaluator;
+import com.google.devtools.build.skyframe.SkyFunction;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,6 +50,8 @@ import org.junit.runners.JUnit4;
 
 @RunWith(JUnit4.class)
 public final class RemoteExternalOverlayFileSystemTest {
+  private final SkyFunction.Environment env = mock(SkyFunction.Environment.class);
+
   @Test
   public void injectUploadedRepo_keepsNativeFilesWhenInstallingMetadata() throws Exception {
     var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
@@ -138,7 +141,9 @@ public final class RemoteExternalOverlayFileSystemTest {
                 .setName(name)
                 .setDigest(digestUtil.compute("contents".getBytes(UTF_8))));
       }
-      assertThat(overlay.injectRemoteRepo(repo, Tree.newBuilder().setRoot(root).build(), "marker"))
+      assertThat(
+              overlay.injectRemoteRepo(
+                  repo, Tree.newBuilder().setRoot(root).build(), "marker", env))
           .isTrue();
       // The repo is still served from memory, but some of its files have been downloaded, e.g. as
       // inputs of an action.
@@ -194,7 +199,9 @@ public final class RemoteExternalOverlayFileSystemTest {
                 .setName(name)
                 .setDigest(digestUtil.compute("contents".getBytes(UTF_8))));
       }
-      assertThat(overlay.injectRemoteRepo(repo, Tree.newBuilder().setRoot(root).build(), "marker"))
+      assertThat(
+              overlay.injectRemoteRepo(
+                  repo, Tree.newBuilder().setRoot(root).build(), "marker", env))
           .isTrue();
       // The repo is still served from memory, but some of its files have been downloaded, e.g. as
       // inputs of an action.
@@ -240,7 +247,7 @@ public final class RemoteExternalOverlayFileSystemTest {
         Duration.ofMinutes(1));
     try {
       var repo = RepositoryName.create("repo");
-      assertThat(overlay.injectRemoteRepo(repo, Tree.getDefaultInstance(), "marker")).isTrue();
+      assertThat(overlay.injectRemoteRepo(repo, Tree.getDefaultInstance(), "marker", env)).isTrue();
       var delayedRepo = mock(RepositoryName.class);
       when(delayedRepo.getMarkerFileName()).thenReturn(repo.getMarkerFileName());
       var calls = new AtomicInteger();
@@ -285,9 +292,10 @@ public final class RemoteExternalOverlayFileSystemTest {
         Duration.ofMinutes(1));
     try {
       var repo = RepositoryName.create("repo");
-      assertThat(overlay.injectRemoteRepo(repo, Tree.getDefaultInstance(), "marker")).isTrue();
+      assertThat(overlay.injectRemoteRepo(repo, Tree.getDefaultInstance(), "marker", env)).isTrue();
       var otherRepo = RepositoryName.create("other_repo");
-      assertThat(overlay.injectRemoteRepo(otherRepo, Tree.getDefaultInstance(), "other_marker"))
+      assertThat(
+              overlay.injectRemoteRepo(otherRepo, Tree.getDefaultInstance(), "other_marker", env))
           .isTrue();
 
       overlay.ensureMaterialized(repo, "repository @@requester");
@@ -362,10 +370,11 @@ public final class RemoteExternalOverlayFileSystemTest {
                   DirectoryNode.newBuilder().setName("bin").setDigest(digestUtil.compute(binDir)))
               .build();
       var tree = Tree.newBuilder().setRoot(rootDir).addChildren(binDir).build();
-      assertThat(overlay.injectRemoteRepo(cachedRepo, tree, "cached_marker")).isTrue();
+      assertThat(overlay.injectRemoteRepo(cachedRepo, tree, "cached_marker", env)).isTrue();
 
       var unrelatedCachedRepo = RepositoryName.create("unrelated_cached_repo");
-      assertThat(overlay.injectRemoteRepo(unrelatedCachedRepo, tree, "unrelated_marker")).isTrue();
+      assertThat(overlay.injectRemoteRepo(unrelatedCachedRepo, tree, "unrelated_marker", env))
+          .isTrue();
 
       // Non-existent repo directory is ignored.
       overlay.ensureMaterialized(RepositoryName.create("nonexistent_repo"), /* requester= */ null);
