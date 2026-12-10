@@ -88,7 +88,7 @@ public final class LocalRepoContentsCacheTest {
 
     assertThat(sharedLocksAcquired.get()).isEqualTo(2);
     for (String hash : new String[] {"first", "second"}) {
-      assertThat(cachePath.getRelative(hash).getDirectoryEntries()).isEmpty();
+      assertThat(cachePath.getRelative(hash).exists()).isFalse();
     }
     assertThat(cachePath.getRelative(LocalRepoContentsCache.TRASH_PATH).getDirectoryEntries())
         .isEmpty();
@@ -135,5 +135,63 @@ public final class LocalRepoContentsCacheTest {
     assertThat(abandonedMarker.exists()).isFalse();
     assertThat(new String(FileSystemUtils.readContentAsLatin1(liveMarker)))
         .isEqualTo("live marker");
+  }
+
+  @Test
+  public void gc_removesEmptyHashDirectories() throws Exception {
+    Path cacheDir = TestUtils.createUniqueTmpDir(null);
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cacheDir);
+    Path oldEntry = addEntry(cacheDir, "old", 1);
+    Path newEntry = addEntry(cacheDir, "new", Path.NOW_SENTINEL_TIME);
+    // Left behind by a GC without this cleanup.
+    Path empty = cacheDir.getChild("empty");
+    empty.createDirectoryAndParents();
+
+    cache.createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+
+    assertThat(oldEntry.getParentDirectory().exists()).isFalse();
+    assertThat(empty.exists()).isFalse();
+    assertThat(newEntry.exists()).isTrue();
+    assertThat(newEntry.getParentDirectory().getChild("repo.recorded_inputs").exists()).isTrue();
+  }
+
+  @Test
+  public void gc_skipsHashDirectoryRemovedByAnotherGc() throws Exception {
+    var fileSystem = spy(new JavaIoFileSystem(DigestHashFunction.SHA256));
+    Path cacheDir = TestUtils.createUniqueTmpDir(fileSystem);
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cacheDir);
+    Path removed = cacheDir.getChild("removed");
+    removed.createDirectoryAndParents();
+    Path oldEntry = addEntry(cacheDir, "old", 1);
+    var removedByOtherGc = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              // Another server's GC removes the empty directory after this one listed the cache.
+              if (invocation.getArgument(0).equals(removed.asFragment())
+                  && removedByOtherGc.compareAndSet(false, true)) {
+                removed.delete();
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fileSystem)
+        .getDirectoryEntries(any());
+
+    cache.createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+
+    assertThat(removedByOtherGc.get()).isTrue();
+    assertThat(removed.exists()).isFalse();
+    assertThat(oldEntry.getParentDirectory().exists()).isFalse();
+  }
+
+  /** Adds a cache entry {@code <hash>/repo} whose recorded inputs file has the given mtime. */
+  private static Path addEntry(Path cacheDir, String hash, long mtimeNanos) throws IOException {
+    Path repo = cacheDir.getRelative(hash).getChild("repo");
+    repo.createDirectoryAndParents();
+    Path recordedInputs = repo.getParentDirectory().getChild("repo.recorded_inputs");
+    FileSystemUtils.writeContentAsLatin1(recordedInputs, hash);
+    recordedInputs.setLastModifiedTimeNanos(mtimeNanos);
+    return repo;
   }
 }
