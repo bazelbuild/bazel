@@ -255,6 +255,32 @@ public class DiskCacheClientTest {
   }
 
   @Test
+  public void openBlobIfPresent_returnsContentsOrNull() throws Exception {
+    Digest digest = getDigest("contents");
+    assertThat(client.openBlobIfPresent(digest)).isNull();
+    populateCas(digest, "contents");
+    try (var stream = client.openBlobIfPresent(digest)) {
+      assertThat(stream.readAllBytes()).isEqualTo("contents".getBytes(UTF_8));
+    }
+  }
+
+  @Test
+  public void openBlobIfPresent_whenDeletedAfterRefresh_returnsNull() throws Exception {
+    var raceFs = new DeleteOnMtimeUpdateFileSystem();
+    var raceClient =
+        new DiskCacheClient(
+            raceFs.getPath("/disk_cache"), DIGEST_UTIL, /* checkActionResultIntegrity= */ true);
+    try {
+      Digest digest = getDigest("contents");
+      Path casPath = populateCas(raceClient, digest, "contents".getBytes(UTF_8));
+      raceFs.deleteOnNextMtimeUpdate(casPath);
+      assertThat(raceClient.openBlobIfPresent(digest)).isNull();
+    } finally {
+      raceClient.close();
+    }
+  }
+
+  @Test
   public void downloadBlob_whenPresent_returnsContents() throws Exception {
     Digest digest = getDigest("contents");
     populateCas(digest, "contents");
@@ -409,6 +435,28 @@ public class DiskCacheClientTest {
     assertThat(fileCasPath.getLastModifiedTimeNanos()).isNotEqualTo(0);
     assertThat(treeCasPath.getLastModifiedTimeNanos()).isNotEqualTo(0);
     assertThat(treeFileCasPath.getLastModifiedTimeNanos()).isNotEqualTo(0);
+  }
+
+  @Test
+  public void singleOutputTreeIsAvailableOnDiskHit() throws Exception {
+    Digest fileDigest = getDigest("test file");
+    Tree tree = getTreeWithFile(fileDigest);
+    ActionKey key = new ActionKey(getDigest("action"));
+    var output = OutputDirectory.newBuilder().setTreeDigest(getDigest(tree));
+    var result = ActionResult.newBuilder().addOutputDirectories(output).build();
+    populateAc(key, result);
+    populateCas(getDigest(tree), tree);
+    populateCas(fileDigest, "test file");
+
+    var observed = new ArrayList<Tree>();
+    assertThat(getFromFuture(client.downloadActionResult(key, observed::add))).isEqualTo(result);
+    assertThat(observed).containsExactly(tree);
+    observed.clear();
+    ActionKey multi = new ActionKey(getDigest("two outputs"));
+    var both = result.toBuilder().addOutputDirectories(output.setPath("other")).build();
+    populateAc(multi, both);
+    assertThat(getFromFuture(client.downloadActionResult(multi, observed::add))).isEqualTo(both);
+    assertThat(observed).isEmpty();
   }
 
   @Test
