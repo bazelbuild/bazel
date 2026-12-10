@@ -13,13 +13,23 @@
 // limitations under the License.
 package com.google.devtools.build.lib.bazel.repository.cache;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeFalse;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
 
 import com.google.common.collect.Collections2;
+import com.google.common.collect.ImmutableList;
+import com.google.common.hash.Hashing;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CandidateRepo;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.LinkedEntry;
+import com.google.devtools.build.lib.testutil.ExternalFileSystemLock;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.FileSystemLock;
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
@@ -30,6 +40,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
@@ -37,6 +48,8 @@ import java.util.Collection;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -48,8 +61,25 @@ import org.junit.runners.JUnit4;
 /** Tests for {@link LocalRepoContentsCache}. */
 @RunWith(JUnit4.class)
 public final class LocalRepoContentsCacheTest {
-  private static Path newCachePath() throws IOException {
-    return TestUtils.createUniqueTmpDir(new JavaIoFileSystem(DigestHashFunction.SHA256));
+  private static Path root(Path cachePath) {
+    return cachePath.getChild(LocalRepoContentsCache.LAYOUT_DIR);
+  }
+
+  private static Path leases(Path cachePath) {
+    return root(cachePath).getChild(LocalRepoContentsCache.LEASES_PATH);
+  }
+
+  /** Adds an entry named by {@link #id}. */
+  private static Path addRepo(Path cachePath, String hashLabel, String name) throws IOException {
+    var entry = root(cachePath).getRelative(hashOf(hashLabel));
+    var repo = entry.getRelative(uuidOf(name));
+    repo.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(repo.getRelative("data"), "data");
+    var inputs =
+        repo.replaceName(repo.getBaseName() + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX);
+    FileSystemUtils.writeContentAsLatin1(inputs, hashLabel + name);
+    inputs.setLastModifiedTimeNanos(1);
+    return repo;
   }
 
   private static LocalRepoContentsCache newCache(Path cachePath) {
@@ -79,6 +109,29 @@ public final class LocalRepoContentsCacheTest {
   /** Returns a name of the form of a contents directory below an entry directory. */
   private static String uuid() {
     return UUID.randomUUID().toString();
+  }
+
+  /** Returns the predeclared inputs hash that a test names {@code label}. */
+  private static String hashOf(String label) {
+    return Hashing.sha256().hashString(label, UTF_8).toString();
+  }
+
+  /** Returns the contents directory name that a test names {@code label}. */
+  private static String uuidOf(String label) {
+    return UUID.nameUUIDFromBytes(label.getBytes(UTF_8)).toString();
+  }
+
+  /** Returns the id of the entry that {@link #addRepo} adds for the given names. */
+  private static String id(String hashLabel, String name) {
+    return hashOf(hashLabel) + "/" + uuidOf(name);
+  }
+
+  /** Returns the entries listed in an entries file, without the empty lines that appends leave. */
+  private static ImmutableList<String> entriesIn(Path entriesFile) throws IOException {
+    return FileSystemUtils.readContentAsLatin1(entriesFile)
+        .lines()
+        .filter(line -> !line.isEmpty())
+        .collect(toImmutableList());
   }
 
   private static void assertTrashIsEmpty(Path cachePath) throws IOException {
@@ -137,11 +190,11 @@ public final class LocalRepoContentsCacheTest {
     // Directories of a different cache layout sharing this root, which have no recorded inputs
     // file next to them: entry, trash and lease directories in a versioned subdirectory.
     Path otherLayoutEntry =
-        addContents(cachePath.getRelative("v2/" + hash('b') + "/" + uuid()), /* readOnly= */ false);
+        addContents(cachePath.getRelative("v3/" + hash('b') + "/" + uuid()), /* readOnly= */ false);
     Path otherLayoutTrash =
-        addContents(cachePath.getRelative("v2/_trash/" + uuid()), /* readOnly= */ false);
+        addContents(cachePath.getRelative("v3/_trash/" + uuid()), /* readOnly= */ false);
     Path otherLayoutLeases =
-        addContents(cachePath.getRelative("v2/_leases"), /* readOnly= */ false);
+        addContents(cachePath.getRelative("v3/_leases"), /* readOnly= */ false);
     // A directory not named like a contents directory, in an entry directory.
     Path notContents =
         addContents(cachePath.getRelative(hash('c') + "/not-a-uuid"), /* readOnly= */ false);
@@ -219,8 +272,39 @@ public final class LocalRepoContentsCacheTest {
     assertTrashIsEmpty(cachePath);
   }
 
+  private static Path newCachePath() throws IOException {
+    return TestUtils.createUniqueTmpDir(new JavaIoFileSystem(DigestHashFunction.SHA256));
+  }
+
+  private static CandidateRepo candidate(
+      LocalRepoContentsCache cache, String hashLabel, Path repoDir) {
+    return cache.getCandidateRepos(hashOf(hashLabel)).stream()
+        .filter(c -> c.contentsDir().equals(repoDir))
+        .findFirst()
+        .get();
+  }
+
+  private static void runGc(LocalRepoContentsCache cache) throws Exception {
+    cache.createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run();
+  }
+
   @Test
   public void gc_retriesADirectoryItCannotMoveAndWarnsOnce() throws Exception {
+    checkRetriesADirectoryItCannotMoveAndWarnsOnce(LocalRepoContentsCacheTest::root);
+  }
+
+  @Test
+  public void gc_retriesAnOldLayoutDirectoryItCannotMoveAndWarnsOnce() throws Exception {
+    checkRetriesADirectoryItCannotMoveAndWarnsOnce(cachePath -> cachePath);
+  }
+
+  /**
+   * Checks that an entry whose contents can't be moved is retried by the orphan pass of the same
+   * run and logged as a warning only once, with the entries in the directory {@code entriesDir}
+   * returns for the cache directory.
+   */
+  private static void checkRetriesADirectoryItCannotMoveAndWarnsOnce(
+      Function<Path, Path> entriesDir) throws Exception {
     String stuckName = uuid();
     var renames = new AtomicInteger();
     Path cachePath =
@@ -238,9 +322,9 @@ public final class LocalRepoContentsCacheTest {
             });
     // Recently changed, as if making it writable for the move had just updated its ctime
     // (JavaIoFileSystem reports the mtime as the ctime).
-    Path stuck =
-        addContents(cachePath.getRelative(hash('a') + "/" + stuckName), /* readOnly= */ false);
-    Path stuckInputs = cachePath.getRelative(hash('a') + "/" + stuckName + ".recorded_inputs");
+    Path entryDir = entriesDir.apply(cachePath).getChild(hash('a'));
+    Path stuck = addContents(entryDir.getChild(stuckName), /* readOnly= */ false);
+    Path stuckInputs = entryDir.getChild(stuckName + ".recorded_inputs");
     FileSystemUtils.writeContentAsLatin1(stuckInputs, "stuck");
     stuckInputs.setLastModifiedTimeNanos(1);
     var warnings = new AtomicInteger();
@@ -281,7 +365,8 @@ public final class LocalRepoContentsCacheTest {
 
   @Test
   public void gc_releasesLockBetweenEntries() throws Exception {
-    var root = TestUtils.createUniqueTmpDir(null).asFragment();
+    var tmp = TestUtils.createUniqueTmpDir(null).asFragment();
+    var entriesRoot = tmp.getRelative(LocalRepoContentsCache.LAYOUT_DIR);
     var sharedLocksAcquired = new AtomicInteger();
     var fs =
         new JavaIoFileSystem(DigestHashFunction.SHA256) {
@@ -289,17 +374,17 @@ public final class LocalRepoContentsCacheTest {
           public Collection<Dirent> readdir(PathFragment path, boolean followSymlinks)
               throws IOException {
             var entries = super.readdir(path, followSymlinks);
-            if (!path.equals(root)) {
+            if (!path.equals(entriesRoot)) {
               return entries;
             }
             return Collections2.transform(
                 entries,
                 entry -> {
                   if (entry.getType() == Dirent.Type.DIRECTORY
-                      && !entry.getName().equals(LocalRepoContentsCache.TRASH_PATH)) {
+                      && !entry.getName().startsWith("_")) {
                     try (var lock =
                         FileSystemLock.tryGet(
-                            getPath(root).getRelative(LocalRepoContentsCache.LOCK_PATH),
+                            getPath(entriesRoot).getRelative(LocalRepoContentsCache.LOCK_PATH),
                             LockMode.SHARED)) {
                       sharedLocksAcquired.incrementAndGet();
                     } catch (IOException e) {
@@ -310,67 +395,782 @@ public final class LocalRepoContentsCacheTest {
                 });
           }
         };
-    var cachePath = fs.getPath(root);
-    for (String hash : new String[] {"first", "second"}) {
-      var entry = cachePath.getRelative(hash);
-      entry.getRelative("repo").createDirectoryAndParents();
-      var inputs = entry.getRelative("repo.recorded_inputs");
-      FileSystemUtils.writeContentAsLatin1(inputs, hash);
-      inputs.setLastModifiedTimeNanos(1);
-    }
-    var cache = new LocalRepoContentsCache();
-    cache.setPath(cachePath);
+    var cachePath = fs.getPath(tmp);
+    var first = addRepo(cachePath, "first", "repo");
+    var second = addRepo(cachePath, "second", "repo");
 
-    cache.createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run();
+    var cache = newCache(cachePath);
+    cache.setGcLockHoldTime(Duration.ZERO);
+    runGc(cache);
 
     assertThat(sharedLocksAcquired.get()).isEqualTo(2);
-    for (String hash : new String[] {"first", "second"}) {
-      assertThat(cachePath.getRelative(hash).getDirectoryEntries()).isEmpty();
-    }
-    assertThat(cachePath.getRelative(LocalRepoContentsCache.TRASH_PATH).getDirectoryEntries())
+    assertThat(first.getParentDirectory().exists()).isFalse();
+    assertThat(second.getParentDirectory().exists()).isFalse();
+    assertThat(root(cachePath).getRelative(LocalRepoContentsCache.TRASH_PATH).getDirectoryEntries())
         .isEmpty();
   }
 
   @Test
-  public void gc_preservesMarkerCreatedAfterUnlocking() throws Exception {
-    var fileSystem = spy(new JavaIoFileSystem(DigestHashFunction.SHA256));
-    Path cacheDir = TestUtils.createUniqueTmpDir(fileSystem);
-    var cache = new LocalRepoContentsCache();
-    cache.setPath(cacheDir);
-    Path trashDir = cacheDir.getChild(LocalRepoContentsCache.TRASH_PATH);
-    Path oldRepo = trashDir.getChild(UUID.randomUUID().toString());
-    oldRepo.createDirectoryAndParents();
-    FileSystemUtils.writeContentAsLatin1(oldRepo.getChild("file"), "old repo contents");
-    Path abandonedMarker = trashDir.getChild(UUID.randomUUID().toString());
-    FileSystemUtils.writeContentAsLatin1(abandonedMarker, "abandoned marker");
-    Path liveMarker = trashDir.getChild(UUID.randomUUID().toString());
-    var markerCreated = new AtomicBoolean();
+  public void gc_readsTheLeasesOnceForTheHashesItHandlesWithinTheHoldTime() throws Exception {
+    var leaseReads = new AtomicInteger();
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public Collection<String> getDirectoryEntries(PathFragment path) throws IOException {
+                if (path.getBaseName().equals(LocalRepoContentsCache.LEASES_PATH)) {
+                  leaseReads.incrementAndGet();
+                }
+                return super.getDirectoryEntries(path);
+              }
+            });
+    var first = addRepo(cachePath, "first", "repo");
+    var second = addRepo(cachePath, "second", "repo");
+    var third = addRepo(cachePath, "third", "repo");
+    var cache = newCache(cachePath);
+    cache.setGcLockHoldTime(Duration.ofHours(1));
 
+    runGc(cache);
+
+    assertThat(leaseReads.get()).isEqualTo(1);
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isFalse();
+    assertThat(third.exists()).isFalse();
+  }
+
+  @Test
+  public void gc_keepsEntriesLeasedWhileItReleasedTheLock() throws Exception {
+    var leaseReads = new AtomicInteger();
+    var entriesFile = new AtomicReference<Path>();
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public Collection<String> getDirectoryEntries(PathFragment path) throws IOException {
+                // Garbage collection lists the leases first each time it takes the cache-wide
+                // lock, so a lease changed here is one changed while the lock was released.
+                if (path.getBaseName().equals(LocalRepoContentsCache.LEASES_PATH)
+                    && leaseReads.incrementAndGet() == 2) {
+                  FileSystemUtils.writeContentAsLatin1(
+                      entriesFile.get(), id("first", "repo") + "\n" + id("second", "repo") + "\n");
+                }
+                return super.getDirectoryEntries(path);
+              }
+            });
+    var first = addRepo(cachePath, "first", "repo");
+    var second = addRepo(cachePath, "second", "repo");
+    leases(cachePath).createDirectoryAndParents();
+    entriesFile.set(leases(cachePath).getChild("other.entries"));
+    FileSystemUtils.writeContentAsLatin1(entriesFile.get(), "");
+    var cache = newCache(cachePath);
+    cache.setGcLockHoldTime(Duration.ZERO);
+
+    try (var lease =
+        ExternalFileSystemLock.getExclusive(leases(cachePath).getChild("other.lock"))) {
+      runGc(cache);
+    }
+
+    // The entry handled while nothing was leased is collected, the other one is kept.
+    assertThat(leaseReads.get()).isEqualTo(2);
+    assertThat(ImmutableList.of(first.exists(), second.exists())).containsExactly(false, true);
+  }
+
+  @Test
+  public void gc_ignoresIncompleteAndMalformedLeaseLines() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var unused = addRepo(cachePath, "first", "unused");
+    leases(cachePath).createDirectoryAndParents();
+
+    try (var lease =
+        ExternalFileSystemLock.getExclusive(leases(cachePath).getChild("other.lock"))) {
+      FileSystemUtils.writeContentAsLatin1(
+          leases(cachePath).getChild("other.entries"),
+          "\ngarbage\n"
+              + hashOf("first")
+              + "/not-a-uuid\n"
+              + id("first", "used")
+              + "\n"
+              + hashOf("first").substring(0, 10));
+      runGc(newCache(cachePath));
+    }
+
+    assertThat(used.exists()).isTrue();
+    assertThat(unused.exists()).isFalse();
+  }
+
+  @Test
+  public void useEntry_neverJoinsALineThatAFailedAppendLeftIncomplete() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+    var entriesFile =
+        leases(cachePath).getDirectoryEntries().stream()
+            .filter(file -> file.getBaseName().endsWith(".entries"))
+            .collect(onlyElement());
+    // For example, the disk was full.
+    try (var out = entriesFile.getOutputStream(/* append= */ true)) {
+      out.write(hashOf("other").substring(0, 10).getBytes(UTF_8));
+    }
+
+    assertThat(cache.useEntry(candidate(cache, "first", used))).isTrue();
+
+    assertThat(entriesIn(entriesFile)).contains(id("first", "used"));
+    cache.endCommand();
+  }
+
+  @Test
+  public void gc_collectsNoEntriesWhileALeaseCannotBeRead() throws Exception {
+    // Windows has no file permissions of this kind.
+    assumeFalse(OS.getCurrent() == OS.WINDOWS);
+    var cachePath = newCachePath();
+    var unused = addRepo(cachePath, "first", "unused");
+    var entriesFile = leases(cachePath).getChild("other.entries");
+    leases(cachePath).createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(entriesFile, id("second", "used") + "\n");
+    // For example, the lease of another user, who doesn't let others read their files.
+    entriesFile.setReadable(false);
+    assumeFalse("can read files without permission", entriesFile.isReadable());
+
+    try (var lease =
+        ExternalFileSystemLock.getExclusive(leases(cachePath).getChild("other.lock"))) {
+      runGc(newCache(cachePath));
+    }
+
+    assertThat(unused.exists()).isTrue();
+    entriesFile.setReadable(true);
+  }
+
+  @Test
+  public void gc_keepsEntriesLeasedByAnotherServer() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var unused = addRepo(cachePath, "first", "unused");
+    var other = addRepo(cachePath, "second", "other");
+    var lockFile = leases(cachePath).getChild("other.lock");
+    var entriesFile = leases(cachePath).getChild("other.entries");
+    leases(cachePath).createDirectoryAndParents();
+
+    try (var lease = ExternalFileSystemLock.getExclusive(lockFile)) {
+      FileSystemUtils.writeContentAsLatin1(entriesFile, id("first", "used") + "\n");
+      runGc(newCache(cachePath));
+    }
+
+    assertThat(used.exists()).isTrue();
+    assertThat(used.getParentDirectory().getChild(uuidOf("used") + ".recorded_inputs").exists())
+        .isTrue();
+    assertThat(unused.exists()).isFalse();
+    assertThat(other.exists()).isFalse();
+    assertThat(lockFile.exists()).isTrue();
+    assertThat(entriesFile.exists()).isTrue();
+    assertThat(root(cachePath).getRelative(LocalRepoContentsCache.TRASH_PATH).getDirectoryEntries())
+        .isEmpty();
+  }
+
+  @Test
+  public void gc_deletesLeasesOfDeadServers() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var lockFile = leases(cachePath).getChild("dead.lock");
+    var entriesFile = leases(cachePath).getChild("dead.entries");
+    leases(cachePath).createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(lockFile, "");
+    FileSystemUtils.writeContentAsLatin1(entriesFile, id("first", "used") + "\n");
+
+    runGc(newCache(cachePath));
+
+    assertThat(used.exists()).isFalse();
+    assertThat(leases(cachePath).getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void gc_keepsEntriesOfALeaseItCannotCheck() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var unused = addRepo(cachePath, "first", "unused");
+    var lockFile = leases(cachePath).getChild("other.lock");
+    var entriesFile = leases(cachePath).getChild("other.entries");
+    leases(cachePath).createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(lockFile, "");
+    FileSystemUtils.writeContentAsLatin1(entriesFile, id("first", "used") + "\n");
+    // As if another user's server created it, so this one can't open it for writing.
+    lockFile.setWritable(false);
+    assumeFalse(lockFile.isWritable());
+
+    runGc(newCache(cachePath));
+
+    assertThat(used.exists()).isTrue();
+    assertThat(unused.exists()).isFalse();
+    assertThat(lockFile.exists()).isTrue();
+    assertThat(entriesFile.exists()).isTrue();
+  }
+
+  @Test
+  public void gc_deletesEntriesFilesWithoutALockFile() throws Exception {
+    var cachePath = newCachePath();
+    var listed = addRepo(cachePath, "first", "listed");
+    var entriesFile = leases(cachePath).getChild("ended.entries");
+    leases(cachePath).createDirectoryAndParents();
+    // Left by a command that couldn't take the cache-wide lock when it ended.
+    FileSystemUtils.writeContentAsLatin1(entriesFile, id("first", "listed") + "\n");
+
+    runGc(newCache(cachePath));
+
+    assertThat(listed.exists()).isFalse();
+    assertThat(entriesFile.exists()).isFalse();
+  }
+
+  @Test
+  public void gc_keepsEntriesOfTheRunningCommand() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var unused = addRepo(cachePath, "first", "unused");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+    assertThat(cache.useEntry(candidate(cache, "first", used))).isTrue();
+
+    runGc(cache);
+
+    assertThat(used.exists()).isTrue();
+    assertThat(unused.exists()).isFalse();
+
+    cache.endCommand();
+    assertThat(leases(cachePath).getDirectoryEntries()).isEmpty();
+    runGc(cache);
+
+    assertThat(used.exists()).isFalse();
+  }
+
+  @Test
+  public void startCommand_leasesEntriesLinkedInEarlierCommands() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+    var candidate = candidate(cache, "first", used);
+    assertThat(cache.useEntry(candidate)).isTrue();
+    cache.recordLink("repo", candidate);
+    cache.endCommand();
+
+    cache.startCommand();
+    var entriesFiles =
+        leases(cachePath).getDirectoryEntries().stream()
+            .filter(file -> file.getBaseName().endsWith(".entries"))
+            .toList();
+    assertThat(entriesFiles).hasSize(1);
+    assertThat(entriesIn(entriesFiles.get(0))).containsExactly(id("first", "used"));
+    runGc(cache);
+    cache.endCommand();
+
+    assertThat(used.exists()).isTrue();
+  }
+
+  @Test
+  public void startCommand_leasesLinkedEntriesAfterThePathChangedAndBack() throws Exception {
+    var cachePath = newCachePath();
+    var otherPath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+    var candidate = candidate(cache, "first", used);
+    assertThat(cache.useEntry(candidate)).isTrue();
+    cache.recordLink("repo", candidate);
+    cache.endCommand();
+
+    // As BazelRepositoryModule does when --repo_contents_cache is set: the default path first.
+    cache.setPath(otherPath);
+    cache.setPath(cachePath);
+    cache.startCommand();
+
+    assertThat(leasedEntries(cachePath)).containsExactly(id("first", "used"));
+    cache.endCommand();
+
+    // A command with another cache doesn't lease the entry there.
+    cache.setPath(otherPath);
+    cache.startCommand();
+
+    assertThat(leasedEntries(otherPath)).isEmpty();
+    cache.endCommand();
+  }
+
+  @Test
+  public void startCommand_doesNotLeaseAnEntryARepoNoLongerLinks() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+    var candidate = candidate(cache, "first", used);
+    assertThat(cache.useEntry(candidate)).isTrue();
+    cache.recordLink("repo", candidate);
+    cache.endCommand();
+    // As RepositoryFetchFunction does before it sets up the repo again, for example by fetching it
+    // without the cache.
+    cache.forgetLink("repo");
+
+    cache.startCommand();
+
+    assertThat(leasedEntries(cachePath)).isEmpty();
+    cache.endCommand();
+  }
+
+  @Test
+  public void useEntry_failsForAnEntryThatWasCollected() throws Exception {
+    var cachePath = newCachePath();
+    addRepo(cachePath, "first", "repo");
+    var cache = newCache(cachePath);
+    var candidate = cache.getCandidateRepos(hashOf("first")).get(0);
+
+    runGc(cache);
+    cache.startCommand();
+
+    assertThat(cache.useEntry(candidate)).isFalse();
+    cache.endCommand();
+  }
+
+  @Test
+  public void useLinkedEntry_leasesTheEntryARepoLinks() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var repoRoot = TestUtils.createUniqueTmpDir(cachePath.getFileSystem()).getChild("repo");
+    repoRoot.createSymbolicLink(used);
+    var cache = newCache(cachePath);
+    cache.startCommand();
+
+    assertThat(cache.useLinkedEntry("repo", repoRoot)).isEqualTo(LinkedEntry.USABLE);
+    runGc(cache);
+
+    assertThat(used.exists()).isTrue();
+    cache.endCommand();
+  }
+
+  /** Returns the entries listed in the lease of the running command. */
+  private static ImmutableList<String> leasedEntries(Path cachePath) throws IOException {
+    var entriesFiles =
+        leases(cachePath).getDirectoryEntries().stream()
+            .filter(file -> file.getBaseName().endsWith(".entries"))
+            .toList();
+    assertThat(entriesFiles).hasSize(1);
+    return entriesIn(entriesFiles.get(0));
+  }
+
+  @Test
+  public void useLinkedEntry_rejectsOldLayoutEntries() throws Exception {
+    var cachePath = newCachePath();
+    var old = addOldLayoutEntry(cachePath, "old", Path.NOW_SENTINEL_TIME);
+    var outputBase = TestUtils.createUniqueTmpDir(cachePath.getFileSystem());
+    var oldLink = outputBase.getChild("old");
+    oldLink.createSymbolicLink(old);
+    var notInCache = outputBase.getChild("elsewhere");
+    notInCache.createSymbolicLink(outputBase.getChild("dir"));
+    var fetched = outputBase.getChild("fetched");
+    fetched.createDirectory();
+    var cache = newCache(cachePath);
+    cache.startCommand();
+
+    // An older Bazel's garbage collection only spares the entry while its own lock is held, which
+    // this server doesn't hold, so the repo must be fetched again.
+    assertThat(cache.useLinkedEntry("old", oldLink)).isEqualTo(LinkedEntry.OLD_LAYOUT);
+    assertThat(cache.useLinkedEntry("elsewhere", notInCache)).isEqualTo(LinkedEntry.USABLE);
+    assertThat(cache.useLinkedEntry("fetched", fetched)).isEqualTo(LinkedEntry.USABLE);
+
+    assertThat(leasedEntries(cachePath)).isEmpty();
+    cache.endCommand();
+    // Nor does a later command lease it.
+    cache.startCommand();
+    assertThat(leasedEntries(cachePath)).isEmpty();
+    cache.endCommand();
+  }
+
+  @Test
+  public void useLinkedEntry_rejectsAnEntryThatWasCollected() throws Exception {
+    var cachePath = newCachePath();
+    var collected = addRepo(cachePath, "first", "collected");
+    var stuck = addRepo(cachePath, "first", "stuck");
+    var repoRoots = TestUtils.createUniqueTmpDir(cachePath.getFileSystem());
+    repoRoots.getChild("collected").createSymbolicLink(collected);
+    repoRoots.getChild("stuck").createSymbolicLink(stuck);
+    var cache = newCache(cachePath);
+    runGc(cache);
+    // As if garbage collection deleted the recorded inputs file but couldn't move the contents.
+    stuck.createDirectoryAndParents();
+    cache.startCommand();
+
+    assertThat(cache.useLinkedEntry("collected", repoRoots.getChild("collected")))
+        .isEqualTo(LinkedEntry.UNUSABLE);
+    assertThat(cache.useLinkedEntry("stuck", repoRoots.getChild("stuck")))
+        .isEqualTo(LinkedEntry.UNUSABLE);
+
+    assertThat(leasedEntries(cachePath)).isEmpty();
+    cache.endCommand();
+  }
+
+  @Test
+  public void gc_keepsTheLeaseOfTheRunningCommandLocked() throws Exception {
+    var cachePath = newCachePath();
+    var used = addRepo(cachePath, "first", "used");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+    assertThat(cache.useEntry(candidate(cache, "first", used))).isTrue();
+    var lockFile =
+        leases(cachePath).getDirectoryEntries().stream()
+            .filter(file -> file.getBaseName().endsWith(".lock"))
+            .findFirst()
+            .get();
+
+    runGc(cache);
+
+    // Garbage collection must not try to lock the lease of its own server: on POSIX, closing the
+    // lock file afterwards would release the lock, and another server would then collect the
+    // entries of the running command.
+    assertThrows(IOException.class, () -> ExternalFileSystemLock.getExclusive(lockFile).close());
+    assertThat(used.exists()).isTrue();
+    cache.endCommand();
+  }
+
+  @Test
+  public void moveToCache_leasesTheNewEntry() throws Exception {
+    var cachePath = newCachePath();
+    var fetched = TestUtils.createUniqueTmpDir(cachePath.getFileSystem());
+    var repoRoot = fetched.getChild("repo");
+    repoRoot.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(repoRoot.getChild("BUILD"), "");
+    var marker = fetched.getChild("@repo.marker");
+    FileSystemUtils.writeContentAsLatin1(marker, "inputs");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+
+    var entry = cache.moveToCache("repo", repoRoot, marker, hashOf("first"));
+    entry.recordedInputsFile().setLastModifiedTimeNanos(1);
+    runGc(cache);
+
+    assertThat(entry.contentsDir().exists()).isTrue();
+    assertThat(repoRoot.resolveSymbolicLinks()).isEqualTo(entry.contentsDir());
+    cache.endCommand();
+  }
+
+  @Test
+  public void gc_keepsMarkersStagedByRunningCommands() throws Exception {
+    var cachePath = newCachePath();
+    var trash = root(cachePath).getChild(LocalRepoContentsCache.TRASH_PATH);
+    var collected = trash.getChild("gc-collected");
+    collected.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(collected.getChild("file"), "old repo contents");
+    var abandonedMarker = trash.getChild("abandoned");
+    FileSystemUtils.writeContentAsLatin1(abandonedMarker, "abandoned marker");
+    abandonedMarker.setLastModifiedTimeNanos(1);
+    var liveMarker = trash.getChild("live");
+    FileSystemUtils.writeContentAsLatin1(liveMarker, "live marker");
+
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, Duration.ZERO).run();
+
+    assertThat(collected.exists()).isFalse();
+    assertThat(abandonedMarker.exists()).isFalse();
+    assertThat(liveMarker.exists()).isTrue();
+  }
+
+  @Test
+  public void gc_keepsMarkerStagedWhileDeletingTheTrash() throws Exception {
+    var fileSystem = spy(new JavaIoFileSystem(DigestHashFunction.SHA256));
+    var cachePath = TestUtils.createUniqueTmpDir(fileSystem);
+    var trash = root(cachePath).getChild(LocalRepoContentsCache.TRASH_PATH);
+    var collected = trash.getChild("gc-collected");
+    collected.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(collected.getChild("file"), "old repo contents");
+    var abandonedMarker = trash.getChild("abandoned");
+    FileSystemUtils.writeContentAsLatin1(abandonedMarker, "abandoned marker");
+    abandonedMarker.setLastModifiedTimeNanos(1);
+    var liveMarker = trash.getChild("live");
+    var markerStaged = new AtomicBoolean();
     doAnswer(
             invocation -> {
               PathFragment dir = invocation.getArgument(0);
-              if (dir.startsWith(trashDir.asFragment())
-                  && markerCreated.compareAndSet(false, true)) {
+              if (dir.startsWith(trash.asFragment()) && markerStaged.compareAndSet(false, true)) {
                 // Simulate another server staging a marker in moveToCache as deletion starts.
                 // Acquiring the shared lock also checks that GC has released the exclusive lock.
                 try (var lock =
                     FileSystemLock.tryGet(
-                        cacheDir.getChild(LocalRepoContentsCache.LOCK_PATH), LockMode.SHARED)) {
+                        root(cachePath).getChild(LocalRepoContentsCache.LOCK_PATH),
+                        LockMode.SHARED)) {
                   FileSystemUtils.writeContentAsLatin1(liveMarker, "live marker");
-                  return invocation.callRealMethod();
                 }
               }
               return invocation.callRealMethod();
             })
         .when(fileSystem)
-        .deleteTreesBelow(any());
+        .deleteTree(any());
 
-    cache.createGcIdleTask(Duration.ZERO, Duration.ZERO).run();
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, Duration.ZERO).run();
 
-    assertThat(markerCreated.get()).isTrue();
-    assertThat(oldRepo.exists()).isFalse();
+    assertThat(markerStaged.get()).isTrue();
+    assertThat(collected.exists()).isFalse();
     assertThat(abandonedMarker.exists()).isFalse();
-    assertThat(new String(FileSystemUtils.readContentAsLatin1(liveMarker)))
-        .isEqualTo("live marker");
+    assertThat(FileSystemUtils.readContentAsLatin1(liveMarker)).isEqualTo("live marker");
+  }
+
+  @Test
+  public void gc_toleratesEntriesDeletedByAnotherGc() throws Exception {
+    var fileSystem = spy(new JavaIoFileSystem(DigestHashFunction.SHA256));
+    var cachePath = TestUtils.createUniqueTmpDir(fileSystem);
+    var vanishing = addRepo(cachePath, "first", "vanishing");
+    var renamedAway = addRepo(cachePath, "first", "renamed");
+    var ordinary = addRepo(cachePath, "second", "ordinary");
+    var vanishingInputs =
+        vanishing
+            .getParentDirectory()
+            .getChild(uuidOf("vanishing") + ".recorded_inputs")
+            .asFragment();
+    doAnswer(
+            invocation -> {
+              if (invocation.getArgument(0).equals(vanishingInputs)) {
+                throw new FileNotFoundException("deleted by another GC");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fileSystem)
+        .getLastModifiedTimeNanos(any(), anyBoolean());
+    doAnswer(
+            invocation -> {
+              if (invocation.getArgument(0).equals(renamedAway.asFragment())) {
+                throw new FileNotFoundException("deleted by another GC");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fileSystem)
+        .renameTo(any(), any());
+
+    runGc(newCache(cachePath));
+
+    assertThat(ordinary.exists()).isFalse();
+  }
+
+  /** An entry of a Bazel without {@link LocalRepoContentsCache#LAYOUT_DIR}, next to the layout. */
+  private static Path addOldLayoutEntry(Path cachePath, String name, long mtimeNanos)
+      throws IOException {
+    var repo = cachePath.getRelative("first/" + name);
+    repo.createDirectoryAndParents();
+    var inputs = cachePath.getRelative("first/" + name + ".recorded_inputs");
+    FileSystemUtils.writeContentAsLatin1(inputs, "inputs " + name);
+    inputs.setLastModifiedTimeNanos(mtimeNanos);
+    return repo;
+  }
+
+  @Test
+  public void gc_collectsOldLayoutEntriesByAge() throws Exception {
+    var cachePath = newCachePath();
+    var old = addOldLayoutEntry(cachePath, "old", 1);
+    var recent = addOldLayoutEntry(cachePath, "recent", Path.NOW_SENTINEL_TIME);
+    var oldTrash = cachePath.getRelative(LocalRepoContentsCache.TRASH_PATH);
+    oldTrash.getRelative("leftover").createDirectoryAndParents();
+
+    newCache(cachePath).createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+
+    assertThat(old.exists()).isFalse();
+    assertThat(old.getParentDirectory().getRelative("old.recorded_inputs").exists()).isFalse();
+    assertThat(recent.exists()).isTrue();
+    assertThat(oldTrash.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void gc_leavesOldLayoutEntriesWhileAnOldServerRunsACommand() throws Exception {
+    var cachePath = newCachePath();
+    var old = addOldLayoutEntry(cachePath, "old", 1);
+
+    try (var command =
+        ExternalFileSystemLock.getShared(cachePath.getRelative(LocalRepoContentsCache.LOCK_PATH))) {
+      newCache(cachePath).createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+    }
+
+    assertThat(old.exists()).isTrue();
+    assertThat(old.getParentDirectory().getRelative("old.recorded_inputs").exists()).isTrue();
+  }
+
+  @Test
+  public void gc_keepsOldLayoutEntriesWithoutMaxAge() throws Exception {
+    var cachePath = newCachePath();
+    var old = addOldLayoutEntry(cachePath, "old", 1);
+
+    newCache(cachePath).createGcIdleTask(Duration.ZERO, Duration.ZERO).run();
+
+    assertThat(old.exists()).isTrue();
+  }
+
+  @Test
+  public void gc_leavesNoOldLockInANewCache() throws Exception {
+    var cachePath = newCachePath();
+    addRepo(cachePath, "first", "repo");
+
+    runGc(newCache(cachePath));
+
+    assertThat(cachePath.getChild(LocalRepoContentsCache.LOCK_PATH).exists()).isFalse();
+  }
+
+  @Test
+  public void endCommand_toleratesLeaseFilesThatCannotBeDeleted() throws Exception {
+    var failDeletes = new AtomicBoolean(true);
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public boolean delete(PathFragment path) throws IOException {
+                // As on Windows while another process reads the file.
+                if (failDeletes.get()
+                    && path.getParentDirectory()
+                        .getBaseName()
+                        .equals(LocalRepoContentsCache.LEASES_PATH)) {
+                  throw new IOException(path + " (Access is denied)");
+                }
+                return super.delete(path);
+              }
+            });
+    var used = addRepo(cachePath, "first", "used");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+    assertThat(cache.useEntry(candidate(cache, "first", used))).isTrue();
+
+    cache.endCommand();
+    failDeletes.set(false);
+
+    // The lease is left behind, but released, so garbage collection deletes it and the entry.
+    assertThat(leases(cachePath).getDirectoryEntries()).hasSize(2);
+    runGc(newCache(cachePath));
+    assertThat(leases(cachePath).getDirectoryEntries()).isEmpty();
+    assertThat(used.exists()).isFalse();
+  }
+
+  private static Path addLeftover(Path cachePath, String hashLabel, String name, long mtimeNanos)
+      throws IOException {
+    var contents = root(cachePath).getRelative(hashOf(hashLabel)).getRelative(name);
+    contents.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(contents.getChild("data"), "data");
+    contents.setLastModifiedTimeNanos(mtimeNanos);
+    return contents;
+  }
+
+  @Test
+  public void gc_collectsOldUnleasedContentsWithoutRecordedInputs() throws Exception {
+    var cachePath = newCachePath();
+    var leftover = addLeftover(cachePath, "first", UUID.randomUUID().toString(), 1);
+    // Too recent to be sure that no server is still moving it into the cache.
+    var recent =
+        addLeftover(cachePath, "first", UUID.randomUUID().toString(), Path.NOW_SENTINEL_TIME);
+    // Not a directory the cache creates.
+    var foreign = addLeftover(cachePath, "first", "foreign", 1);
+    String leasedName = UUID.randomUUID().toString();
+    var leased = addLeftover(cachePath, "first", leasedName, 1);
+    leases(cachePath).createDirectoryAndParents();
+
+    try (var lease =
+        ExternalFileSystemLock.getExclusive(leases(cachePath).getChild("other.lock"))) {
+      FileSystemUtils.writeContentAsLatin1(
+          leases(cachePath).getChild("other.entries"), hashOf("first") + "/" + leasedName + "\n");
+      newCache(cachePath).createGcIdleTask(Duration.ZERO, Duration.ZERO).run();
+    }
+
+    assertThat(leftover.exists()).isFalse();
+    assertThat(recent.exists()).isTrue();
+    assertThat(foreign.exists()).isTrue();
+    assertThat(leased.exists()).isTrue();
+    assertThat(root(cachePath).getRelative(LocalRepoContentsCache.TRASH_PATH).getDirectoryEntries())
+        .isEmpty();
+  }
+
+  @Test
+  public void gc_deletesEmptyEntryDirectoriesWithoutLeasedEntries() throws Exception {
+    var cachePath = newCachePath();
+    var empty = root(cachePath).getChild(hashOf("empty"));
+    empty.createDirectoryAndParents();
+    var leased = root(cachePath).getChild(hashOf("leased"));
+    leased.createDirectoryAndParents();
+    var used = addRepo(cachePath, "used", "repo");
+    used.getParentDirectory()
+        .getChild(used.getBaseName() + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX)
+        .setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+    leases(cachePath).createDirectoryAndParents();
+
+    try (var lease =
+        ExternalFileSystemLock.getExclusive(leases(cachePath).getChild("other.lock"))) {
+      // A command that is about to move a repo into the cache.
+      FileSystemUtils.writeContentAsLatin1(
+          leases(cachePath).getChild("other.entries"),
+          hashOf("leased") + "/" + UUID.randomUUID() + "\n");
+      newCache(cachePath).createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+    }
+
+    assertThat(empty.exists()).isFalse();
+    assertThat(leased.exists()).isTrue();
+    assertThat(used.exists()).isTrue();
+  }
+
+  @Test
+  public void moveToCache_leavesNoContentsWithoutRecordedInputs() throws Exception {
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+                  throws IOException {
+                if (targetPath
+                    .getBaseName()
+                    .endsWith(LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX)) {
+                  throw new IOException(targetPath + " (Too many open files)");
+                }
+                super.renameTo(sourcePath, targetPath);
+              }
+            });
+    var fetched = TestUtils.createUniqueTmpDir(cachePath.getFileSystem());
+    var repoRoot = fetched.getChild("repo");
+    repoRoot.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(repoRoot.getChild("BUILD"), "");
+    var marker = fetched.getChild("@repo.marker");
+    FileSystemUtils.writeContentAsLatin1(marker, "inputs");
+    var cache = newCache(cachePath);
+    cache.startCommand();
+
+    assertThrows(
+        IOException.class, () -> cache.moveToCache("repo", repoRoot, marker, hashOf("first")));
+    cache.endCommand();
+
+    assertThat(root(cachePath).getChild(hashOf("first")).getDirectoryEntries()).isEmpty();
+    assertThat(marker.exists()).isFalse();
+  }
+
+  @Test
+  public void gc_deletesLayoutEntryWithReadOnlyContents() throws Exception {
+    // Windows has no read-only directories.
+    assumeFalse(OS.getCurrent() == OS.WINDOWS);
+    var cachePath = newCachePath();
+    var repo = addContents(addRepo(cachePath, "first", "repo"), /* readOnly= */ true);
+
+    runGc(newCache(cachePath));
+
+    assertThat(repo.exists()).isFalse();
+    assertTrashIsEmpty(root(cachePath));
+  }
+
+  @Test
+  public void gc_continuesPastAnEntryItCannotMove() throws Exception {
+    var cachePath =
+        TestUtils.createUniqueTmpDir(
+            new JavaIoFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+                  throws IOException {
+                // As for a directory owned by another user, which can't be made writable.
+                if (sourcePath.getBaseName().equals(uuidOf("stuck"))) {
+                  throw new IOException(sourcePath + " (Permission denied)");
+                }
+                super.renameTo(sourcePath, targetPath);
+              }
+            });
+    var stuck = addRepo(cachePath, "first", "stuck");
+    var other = addRepo(cachePath, "first", "other");
+    var next = addRepo(cachePath, "second", "next");
+
+    runGc(newCache(cachePath));
+
+    assertThat(stuck.exists()).isTrue();
+    assertThat(other.exists()).isFalse();
+    assertThat(next.exists()).isFalse();
   }
 }

@@ -20,7 +20,9 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 
 from absl.testing import absltest
@@ -59,9 +61,12 @@ class RepoContentsCacheTest(test_base.TestBase):
       f.write('common --repo_contents_cache=%s\n' % self.repo_contents_cache)
 
   def hasCacheEntry(self):
-    for l1 in os.listdir(self.repo_contents_cache):
-      l1_path = os.path.join(self.repo_contents_cache, l1)
-      if l1 != '_trash' and os.path.isdir(l1_path):
+    entries_dir = os.path.join(self.repo_contents_cache, 'v2')
+    if not os.path.isdir(entries_dir):
+      return False
+    for l1 in os.listdir(entries_dir):
+      l1_path = os.path.join(entries_dir, l1)
+      if not l1.startswith('_') and os.path.isdir(l1_path):
         for l2 in os.listdir(l1_path):
           if l2.endswith('.recorded_inputs'):
             # we still have some cache entries!
@@ -609,6 +614,156 @@ class RepoContentsCacheTest(test_base.TestBase):
     stderr = '\n'.join(stderr)
     self.assertIn('JUST FETCHED', stderr)
     self.assertNoUnexpectedWarning(stderr)
+
+  def testGc_keepsEntriesLeasedByARunningCommandOfAnotherServer(self):
+    self.doTestGc_keepsEntriesLeasedByAnotherServer(earlier_command=False)
+
+  def testGc_keepsEntriesLeasedForAnotherServersCachedRepos(self):
+    self.doTestGc_keepsEntriesLeasedByAnotherServer(earlier_command=True)
+
+  def testGc_keepsEntriesLeasedForAnotherServersCachedRepos_defaultCache(self):
+    # Use the default repo contents cache under the repository cache instead of
+    # setting --repo_contents_cache.
+    with open(self._test_bazelrc, 'rt') as f:
+      lines = [
+          l for l in f if not l.startswith('common --repo_contents_cache=')
+      ]
+    repository_cache = tempfile.mkdtemp(dir=self._tests_root).replace('\\', '/')
+    lines.append('common --repository_cache=%s\n' % repository_cache)
+    with open(self._test_bazelrc, 'wt') as f:
+      f.writelines(lines)
+    self.repo_contents_cache = repository_cache + '/contents'
+    self.doTestGc_keepsEntriesLeasedByAnotherServer(earlier_command=True)
+
+  def doTestGc_keepsEntriesLeasedByAnotherServer(self, earlier_command):
+    module_bazel_lines = [
+        'repo = use_repo_rule("//:repo.bzl", "repo")',
+        'repo(name = "my_repo")',
+        'repo(name = "other_repo")',
+        'blocker = use_repo_rule("//:blocker.bzl", "blocker")',
+        'blocker(name = "blocker")',
+    ]
+    repo_bzl_lines = [
+        'def _repo_impl(rctx):',
+        '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+        '  print("JUST FETCHED " + rctx.name)',
+        '  return rctx.repo_metadata(reproducible=True)',
+        'repo = repository_rule(_repo_impl)',
+    ]
+    blocker_bzl_lines = [
+        'def _blocker_impl(rctx):',
+        # Using my_repo leases its cache entry for the running command.
+        '  rctx.path(Label("@my_repo//:BUILD"))',
+        '  result = rctx.execute([',
+        '      rctx.getenv("WAIT_PYTHON"),',
+        '      rctx.path(Label("//:wait.py")),',
+        '      rctx.getenv("WAIT_DIR"),',
+        '  ], timeout = 120)',
+        '  if result.return_code:',
+        '    fail(result.stderr)',
+        '  rctx.file("BUILD", "filegroup(name=\'blocker\')")',
+        'blocker = repository_rule(_blocker_impl)',
+    ]
+    wait_py_lines = [
+        'import os',
+        'import sys',
+        'import time',
+        'open(os.path.join(sys.argv[1], "started"), "w").close()',
+        'for _ in range(1000):',
+        '  if os.path.exists(os.path.join(sys.argv[1], "go")):',
+        '    sys.exit(0)',
+        '  time.sleep(0.1)',
+        'sys.exit("timed out waiting for the go file")',
+    ]
+    # Set up two workspaces, each with its own output base and server, with
+    # exactly the same repo definitions (same predeclared inputs).
+    dir_a = self.ScratchDir('a')
+    dir_b = self.ScratchDir('b')
+    for d in ['a', 'b']:
+      self.ScratchFile(d + '/MODULE.bazel', module_bazel_lines)
+      self.ScratchFile(d + '/BUILD.bazel')
+      self.ScratchFile(d + '/repo.bzl', repo_bzl_lines)
+      self.ScratchFile(d + '/blocker.bzl', blocker_bzl_lines)
+      self.ScratchFile(d + '/wait.py', wait_py_lines)
+      self.CopyFile(self.Path('.bazelrc'), d + '/.bazelrc')
+    wait_dir = self.ScratchDir('wait')
+
+    # Fetch both repos into the cache in B.
+    _, _, stderr = self.RunBazel(
+        ['build', '@my_repo//:haha', '@other_repo//:haha'], cwd=dir_b
+    )
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    other_entry = os.path.realpath(self.repoDir('other_repo', cwd=dir_b))
+
+    repo_env_flags = [
+        '--repo_env=WAIT_PYTHON=' + sys.executable,
+        '--repo_env=WAIT_DIR=' + wait_dir,
+    ]
+    if earlier_command:
+      # Set up my_repo from the cache in an earlier command of A, so that the
+      # waiting command below gets it from Skyframe without setting it up
+      # again. Only the lease of the server keeps its entry then.
+      _, _, stderr = self.RunBazel(
+          ['build'] + repo_env_flags + ['@my_repo//:haha'], cwd=dir_a
+      )
+      self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+    # Start a command in A that uses my_repo from the cache and then waits.
+    result = {}
+
+    def RunA():
+      result['a'] = self.RunBazel(
+          ['build'] + repo_env_flags + ['@blocker//:blocker'],
+          cwd=dir_a,
+          allow_failure=True,
+      )
+
+    thread_a = threading.Thread(target=RunA)
+    thread_a.start()
+    try:
+      for _ in range(600):
+        if os.path.exists(os.path.join(wait_dir, 'started')):
+          break
+        self.assertTrue(thread_a.is_alive(), 'A ended early: %s' % result)
+        time.sleep(0.1)
+      else:
+        self.fail('command in A did not start waiting')
+
+      # Collect everything no running command uses, in B, while A's command
+      # runs.
+      self.RunBazel(
+          [
+              'build',
+              '--repo_contents_cache_gc_max_age=1ms',
+              '--repo_contents_cache_gc_idle_delay=1ms',
+              '@other_repo//:haha',
+          ],
+          cwd=dir_b,
+      )
+      # GC moved other_repo's entry to the trash and, after all entries, has
+      # emptied the trash.
+      trash = os.path.join(self.repo_contents_cache, 'v2', '_trash')
+      for _ in range(600):
+        if not os.path.exists(other_entry) and not any(
+            name.startswith('gc-') for name in os.listdir(trash)
+        ):
+          break
+        time.sleep(0.1)
+      else:
+        self.fail('GC in B did not finish')
+    finally:
+      with open(os.path.join(wait_dir, 'go'), 'w'):
+        pass
+      thread_a.join()
+
+    exit_code, _, stderr = result['a']
+    stderr = '\n'.join(stderr)
+    self.assertEqual(exit_code, 0, stderr)
+    self.assertNotIn('JUST FETCHED', stderr)
+    # The entry A's command leased survived B's GC.
+    repo_dir_a = self.repoDir('my_repo', cwd=dir_a)
+    self.assertRepoCached(repo_dir_a)
+    self.assertTrue(os.path.exists(os.path.join(repo_dir_a, 'BUILD')))
 
   def testReverseDependencyDirection(self):
     # Set up two repos that retain their predeclared input hashes across two
