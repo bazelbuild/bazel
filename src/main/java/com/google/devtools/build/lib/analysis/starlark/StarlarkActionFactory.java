@@ -431,31 +431,35 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
 
     StarlarkAction.Builder builder = new StarlarkAction.Builder();
     buildCommandLine(builder, arguments, getMainRepoMappingSupplier());
-    if (executableUnchecked instanceof Artifact executable) {
-      FilesToRunProvider provider = context.getExecutableRunfiles(executable, "executable");
-      if (provider == null) {
-        if (useAutoExecGroups && execGroupUnchecked == Starlark.NONE) {
+    switch (executableUnchecked) {
+      case Artifact executable -> {
+        FilesToRunProvider provider = context.getExecutableRunfiles(executable, "executable");
+        if (provider == null) {
+          if (useAutoExecGroups && execGroupUnchecked == Starlark.NONE) {
+            checkToolchainParameterIsSet(ruleContext, toolchainUnchecked);
+          }
+          builder.setExecutable(executable);
+        } else {
+          builder.setExecutable(provider);
+        }
+      }
+      case String executable -> {
+        // Normalise if needed and then pass as a String; this keeps the reference when
+        // PathFragment is passed from native to Starlark
+        builder.setExecutableAsString(PathFragment.create(executable).getPathString());
+      }
+      case FilesToRunProvider executable -> {
+        if (useAutoExecGroups
+            && !context.areRunfilesFromDeps(executable)
+            && execGroupUnchecked == Starlark.NONE) {
           checkToolchainParameterIsSet(ruleContext, toolchainUnchecked);
         }
         builder.setExecutable(executable);
-      } else {
-        builder.setExecutable(provider);
       }
-    } else if (executableUnchecked instanceof String) {
-      // Normalise if needed and then pass as a String; this keeps the reference when PathFragment
-      // is passed from native to Starlark
-      builder.setExecutableAsString(
-          PathFragment.create((String) executableUnchecked).getPathString());
-    } else if (executableUnchecked instanceof FilesToRunProvider) {
-      if (useAutoExecGroups
-          && !context.areRunfilesFromDeps((FilesToRunProvider) executableUnchecked)
-          && execGroupUnchecked == Starlark.NONE) {
-        checkToolchainParameterIsSet(ruleContext, toolchainUnchecked);
+      default -> {
+        // Should have been verified by Starlark before this function is called
+        throw new IllegalStateException();
       }
-      builder.setExecutable((FilesToRunProvider) executableUnchecked);
-    } else {
-      // Should have been verified by Starlark before this function is called
-      throw new IllegalStateException();
     }
     registerStarlarkAction(
         outputs,
