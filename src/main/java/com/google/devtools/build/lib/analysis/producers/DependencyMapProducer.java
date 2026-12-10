@@ -344,7 +344,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
 
       // Only call materializer when materialization results are ready
       ImmutableList<Label> materializationResults =
-          forMaterializers ? null : getMaterializationResultMaybe(kind);
+          skip || forMaterializers ? null : getMaterializationResultMaybe(kind);
 
       // The list of aspects is evaluated here to be done once per attribute, rather than once per
       // dependency.
