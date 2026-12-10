@@ -92,6 +92,7 @@ java_library(
     name = "file_system_lock",
     srcs = ["FileSystemLock.java"],
     deps = [
+        ":file_channels",
         ":string_encoding",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/vfs",
