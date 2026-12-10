@@ -1396,12 +1396,12 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
         "test/transitions.bzl",
         """
         def _impl(settings, attr):
-            return {"//command_line_option:experimental_generate_llvm_lcov": False}
+            return {"//command_line_option:generate_llvm_lcov": False}
 
         my_transition = transition(
             implementation = _impl,
             inputs = [],
-            outputs = ["//command_line_option:experimental_generate_llvm_lcov"],
+            outputs = ["//command_line_option:generate_llvm_lcov"],
         )
         """);
     scratch.file(
@@ -1421,9 +1421,9 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
   }
 
   @Test
-  public void testCanTransitionOnExperimentalGenerateLlvmLcov() throws Exception {
+  public void testCanTransitionOnGenerateLlvmLcov() throws Exception {
     writeGenerateLlvmLcovResetRule();
-    useConfiguration("--experimental_generate_llvm_lcov");
+    useConfiguration("--generate_llvm_lcov");
 
     ConfiguredTarget ct = getConfiguredTarget("//test");
     assertNoEvents();
@@ -1432,15 +1432,14 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
   }
 
   @Test
-  public void testDisableTransitionsOnBlocksExperimentalGenerateLlvmLcov() throws Exception {
+  public void testDisableTransitionsOnBlocksGenerateLlvmLcov() throws Exception {
     writeGenerateLlvmLcovResetRule();
-    setBuildLanguageOptions(
-        "--incompatible_disable_transitions_on=experimental_generate_llvm_lcov");
+    setBuildLanguageOptions("--incompatible_disable_transitions_on=generate_llvm_lcov");
 
     reporter.removeHandler(failFastHandler);
     getConfiguredTarget("//test");
     assertContainsEvent(
-        "Option 'experimental_generate_llvm_lcov' is not allowed in transitions OUTPUTS");
+        "Option 'generate_llvm_lcov' is not allowed in transitions OUTPUTS");
   }
 
   @Test
