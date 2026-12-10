@@ -57,9 +57,10 @@ public record RegisteredToolchainsValue(
   /**
    * Returns the {@link SkyKey} for {@link RegisteredToolchainsValue}s.
    *
-   * @param typeOwnerRepo if not null, the value only contains the toolchains registered with {@code
+   * @param typeOwnerRepo if not null, the repo of the module that owns the requested toolchain
+   *     type. The value then only contains the toolchains registered with {@code
    *     --extra_toolchains}, by the root module, by modules added with {@code --inject_module} and
-   *     by the module whose repo this is
+   *     by that module.
    */
   public static Key key(
       BuildConfigurationKey configurationKey,
