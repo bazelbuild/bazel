@@ -779,6 +779,214 @@ class RepoContentsCacheTest(test_base.TestBase):
     with open(os.path.join(workspace, 'bazel-bin/out.txt'), 'r') as f:
       self.assertEqual(f.read(), 'hello world5\n')
 
+  def testCachedRepoIsReadOnly(self):
+    if self.IsWindows():
+      self.skipTest('the flag has no effect on Windows')
+    if os.geteuid() == 0:
+      self.skipTest('root can write to read-only files')
+    with open(self._test_bazelrc, 'at') as f:
+      f.write('common --experimental_repo_contents_cache_read_only\n')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  rctx.file("sub/data", "data")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.RunBazel(['build', '@my_repo//:haha'])
+    repo_dir = self.repoDir('my_repo')
+    self.assertRepoCached(repo_dir)
+    contents_dir = os.path.realpath(repo_dir)
+
+    # Writes through the symlink into the cache fail instead of changing the
+    # repo for every workspace that uses the cache.
+    with self.assertRaises(PermissionError):
+      open(os.path.join(repo_dir, 'BUILD'), 'a').close()
+    with self.assertRaises(PermissionError):
+      open(os.path.join(repo_dir, 'sub/data'), 'w').close()
+    with self.assertRaises(PermissionError):
+      open(os.path.join(repo_dir, 'sub/new_file'), 'w').close()
+
+    # GC deletes the read-only entry.
+    self.RunBazel(['clean', '--expunge'])
+    self.RunBazel([
+        'build',
+        '--repo_contents_cache_gc_max_age=1ms',
+        '--repo_contents_cache_gc_idle_delay=1ms',
+        '@my_repo//:haha',
+    ])
+    self.sleepUntilCacheEmpty()
+    trash_dir = os.path.join(self.repo_contents_cache, '_trash')
+    for _ in range(60):
+      if not os.path.exists(contents_dir) and not os.listdir(trash_dir):
+        return
+      time.sleep(0.5)
+    self.fail('read-only cache entry %s not deleted' % contents_dir)
+
+  def testReadOnlyAndWritableEntriesAreSeparate(self):
+    if self.IsWindows():
+      self.skipTest('the flag has no effect on Windows')
+    if os.geteuid() == 0:
+      self.skipTest('root can write to read-only files')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    _, _, stderr = self.RunBazel([
+        'build',
+        '--experimental_repo_contents_cache_read_only',
+        '@my_repo//:haha',
+    ])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    repo_dir = self.repoDir('my_repo')
+    self.assertRepoCached(repo_dir)
+    read_only_contents_dir = os.path.realpath(repo_dir)
+    self.assertFalse(os.access(read_only_contents_dir, os.W_OK))
+
+    # Without the flag, the read-only entry isn't used: the repo is fetched
+    # again into a writable entry.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    repo_dir = self.repoDir('my_repo')
+    self.assertRepoCached(repo_dir)
+    writable_contents_dir = os.path.realpath(repo_dir)
+    self.assertNotEqual(writable_contents_dir, read_only_contents_dir)
+    self.assertTrue(os.access(writable_contents_dir, os.W_OK))
+    with open(os.path.join(repo_dir, 'BUILD'), 'a') as f:
+      f.write('# edited\n')
+
+    # With the flag, the read-only entry is used again.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel([
+        'build',
+        '--experimental_repo_contents_cache_read_only',
+        '@my_repo//:haha',
+    ])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertEqual(
+        os.path.realpath(self.repoDir('my_repo')), read_only_contents_dir
+    )
+
+  def testReadOnlyFlagChangeAppliesToFetchedRepo(self):
+    if self.IsWindows():
+      self.skipTest('the flag has no effect on Windows')
+    if os.geteuid() == 0:
+      self.skipTest('root can write to read-only files')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    repo_dir = self.repoDir('my_repo')
+    self.assertRepoCached(repo_dir)
+    writable_contents_dir = os.path.realpath(repo_dir)
+    self.assertTrue(os.access(writable_contents_dir, os.W_OK))
+
+    # The marker file of the fetched repo is still up-to-date, but the repo is
+    # switched to a read-only entry.
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel([
+        'build',
+        '--experimental_repo_contents_cache_read_only',
+        '@my_repo//:haha',
+    ])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertRepoCached(repo_dir)
+    read_only_contents_dir = os.path.realpath(repo_dir)
+    self.assertNotEqual(read_only_contents_dir, writable_contents_dir)
+    self.assertFalse(os.access(read_only_contents_dir, os.W_OK))
+
+    # And back to the writable entry.
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertEqual(os.path.realpath(repo_dir), writable_contents_dir)
+
+  def testVendorCachedRepo_readOnly(self):
+    with open(self._test_bazelrc, 'at') as f:
+      f.write('common --experimental_repo_contents_cache_read_only\n')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  rctx.file("sub/data", "data")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertRepoCached(self.repoDir('my_repo'))
+
+    self.RunBazel(['vendor', '--vendor_dir=vendor', '--repo=@my_repo'])
+
+    # Vendored repos are meant to be edited, even if they were copied from a
+    # read-only cache entry.
+    vendor_dir = os.path.join(self._test_cwd, 'vendor')
+    (vendored_repo,) = [
+        d for d in os.listdir(vendor_dir) if d.endswith('my_repo')
+    ]
+    vendored_repo = os.path.join(vendor_dir, vendored_repo)
+    with open(os.path.join(vendored_repo, 'BUILD'), 'a') as f:
+      f.write('# edited\n')
+    with open(os.path.join(vendored_repo, 'sub/data'), 'w') as f:
+      f.write('edited')
+    with open(os.path.join(vendored_repo, 'sub/new_file'), 'w') as f:
+      f.write('new')
+    os.rename(
+        os.path.join(vendored_repo, 'sub'),
+        os.path.join(vendored_repo, 'renamed'),
+    )
+
   def testCacheEntryContentsDeleted(self):
     self.ScratchFile(
         'MODULE.bazel',
