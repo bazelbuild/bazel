@@ -36,6 +36,8 @@ import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.AbstractStub;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
 import java.time.Duration;
 import javax.annotation.Nullable;
@@ -122,7 +124,18 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
                           commandContext.invocationId(),
                           "publish_build_tool_event_stream")))
               .publishBuildToolEventStream(
-                  new StreamObserver<PublishBuildToolEventStreamResponse>() {
+                  new ClientResponseObserver<
+                      PublishBuildToolEventStreamRequest, PublishBuildToolEventStreamResponse>() {
+                    @Override
+                    public void beforeStart(
+                        ClientCallStreamObserver<PublishBuildToolEventStreamRequest>
+                            requestStream) {
+                      // The server sends at most one ACK per event, and ackCallback only queues
+                      // it, so let gRPC deliver ACKs without a flow control round trip to the
+                      // transport thread for each one.
+                      requestStream.disableAutoRequestWithInitial(Integer.MAX_VALUE);
+                    }
+
                     @Override
                     public void onNext(PublishBuildToolEventStreamResponse response) {
                       ackCallback.apply(response.getSequenceNumber());
