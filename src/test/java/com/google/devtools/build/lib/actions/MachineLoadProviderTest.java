@@ -39,4 +39,15 @@ public final class MachineLoadProviderTest {
     assertThat(used).isGreaterThan(0);
     assertThat(used).isLessThan(osBean.getTotalMemorySize());
   }
+
+  @Test
+  public void getCurrentMemoryUsageMb_onDarwin_usesNativeCount() {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+    double nativeMb = MachineLoadProvider.usedMemoryBytesNative() / (1024.0 * 1024.0);
+
+    double usageMb = MachineLoadProvider.instance().getCurrentMemoryUsageMb();
+
+    // The two readings are taken moments apart, so allow for memory changing in between.
+    assertThat(usageMb).isWithin(1024).of(nativeMb);
+  }
 }
