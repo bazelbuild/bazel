@@ -66,9 +66,13 @@ public class MachineLoadProvider {
     } else if (OS.getCurrent() == OS.DARWIN) {
       // macOS keeps cached files and purgeable memory in inactive and speculative pages, so its
       // free page count, which the OS bean reports, stays near zero on a busy machine.
-      long usedBytes = usedMemoryBytesNative();
-      if (usedBytes >= 0) {
-        systemMemoryUsageMb = usedBytes / (1024 * 1024);
+      try {
+        long usedBytes = usedMemoryBytesNative();
+        if (usedBytes >= 0) {
+          systemMemoryUsageMb = usedBytes / (1024 * 1024);
+        }
+      } catch (UnsatisfiedLinkError e) {
+        // The JNI library failed to load or lacks the symbol; fall back.
       }
     }
     if (systemMemoryUsageMb < 0) {
