@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.bazel.repository.cache;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
 
@@ -26,14 +27,18 @@ import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.bazel.BazelHashFunctions;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -297,5 +302,80 @@ public class DownloadCacheTest {
         downloadCache.get(
             hash, targetPath, keyType, /* canonicalId= */ null, /* mayHardlink= */ true);
     assertThat(lookupNoId).isEqualTo(targetPath);
+  }
+
+  @Test
+  public void testCanonicalIdCheckedBeforeChecksum() throws Exception {
+    downloadCache.put(hash, downloadedFile, keyType, "fooid");
+    Path cacheValue =
+        keyType
+            .getCachePath(repositoryCachePath)
+            .getChild(hash)
+            .getChild(DownloadCache.DEFAULT_CACHE_FILENAME);
+    FileSystemUtils.writeContent(cacheValue, Charset.defaultCharset(), "poisoned");
+    Path targetPath = scratch.dir("/external").getChild(downloadedFile.getBaseName());
+
+    assertThat(downloadCache.get(hash, targetPath, keyType, "barid", /* mayHardlink= */ false))
+        .isNull();
+  }
+
+  @Test
+  public void testGetDoesNotRecreateValueDeletedAfterChecksum() throws Exception {
+    var deleteAfterChecksum = new AtomicBoolean();
+    var fs =
+        new InMemoryFileSystem(new JavaClock(), digestHashFunction) {
+          @Override
+          public byte[] getFastDigest(PathFragment path) {
+            return null;
+          }
+
+          @Override
+          public InputStream getInputStream(PathFragment path) throws IOException {
+            InputStream in = super.getInputStream(path);
+            if (!path.getBaseName().equals(DownloadCache.DEFAULT_CACHE_FILENAME)
+                || !deleteAfterChecksum.getAndSet(false)) {
+              return in;
+            }
+            return new FilterInputStream(in) {
+              @Override
+              public void close() throws IOException {
+                super.close();
+                delete(path);
+              }
+            };
+          }
+        };
+    Path cachePath = fs.getPath("/repository_cache");
+    downloadCache.setPath(cachePath);
+    Path sourceFile = fs.getPath("/file.tmp");
+    FileSystemUtils.writeContent(sourceFile, Charset.defaultCharset(), "contents\n");
+    downloadCache.put(hash, sourceFile, keyType, "fooid");
+    Path cacheValue =
+        keyType
+            .getCachePath(cachePath)
+            .getChild(hash)
+            .getChild(DownloadCache.DEFAULT_CACHE_FILENAME);
+    deleteAfterChecksum.set(true);
+
+    Path targetPath = fs.getPath("/external").getChild(sourceFile.getBaseName());
+    assertThrows(
+        IOException.class,
+        () -> downloadCache.get(hash, targetPath, keyType, "fooid", /* mayHardlink= */ false));
+
+    assertThat(cacheValue.exists()).isFalse();
+  }
+
+  @Test
+  public void testPutStoresCurrentMtime() throws Exception {
+    downloadedFile.setLastModifiedTimeNanos(1000L);
+
+    downloadCache.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+
+    Path cacheValue =
+        keyType
+            .getCachePath(repositoryCachePath)
+            .getChild(hash)
+            .getChild(DownloadCache.DEFAULT_CACHE_FILENAME);
+    assertThat(cacheValue.getLastModifiedTimeNanos()).isGreaterThan(1000L);
   }
 }

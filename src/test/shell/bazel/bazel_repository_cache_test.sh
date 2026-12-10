@@ -564,4 +564,22 @@ function test_contents_cache_not_allowed_in_main_repo() {
   fi
 }
 
+function test_distdir_entry_has_fresh_mtime() {
+  setup_repository
+  local -r distdir="$TEST_TMPDIR/distdir"
+  mkdir -p "$distdir"
+  cp "$repo2_zip" "$distdir/bleh"
+  touch -t 200101010000 "$distdir/bleh"
+  touch "$TEST_TMPDIR/before_fetch"
+  shutdown_server
+
+  bazel fetch --force --repository_cache="$repo_cache_dir" --distdir="$distdir" \
+    //zoo:breeding-program >& $TEST_log || fail "Expected fetch to succeed"
+
+  local -r cached="$repo_cache_dir/content_addressable/sha256/$sha256/file"
+  assert_exists "$cached"
+  [[ -n "$(find "$cached" -newer "$TEST_TMPDIR/before_fetch")" ]] \
+    || fail "Expected $cached to have a fresh mtime"
+}
+
 run_suite "repository cache tests"
