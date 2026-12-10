@@ -268,6 +268,35 @@ public class ToolchainResolutionFunctionTest extends ToolchainTestCase {
   }
 
   @Test
+  public void resolve_restrictNonRootRegistrations_injectedRepo() throws Exception {
+    // The package loading checks don't know about injected repositories.
+    initializeSkyframeExecutor(/* doPackageLoadingChecks= */ false);
+    scratch.file("/hub/REPO.bazel");
+    scratch.file(
+        "/hub/BUILD",
+        """
+        toolchain_type(name = "type", visibility = ["//visibility:public"])
+
+        toolchain(name = "hub_tool", toolchain = ":hub_tool_impl", toolchain_type = ":type")
+        """);
+    rewriteModuleDotBazel(
+        """
+        register_toolchains("@hub//:hub_tool")
+        """);
+    setBuildLanguageOptions("--incompatible_restrict_non_root_registrations");
+    skyframeExecutor.injectExtraPrecomputedValues(
+        ImmutableList.of(
+            PrecomputedValue.injected(
+                ModuleFileFunction.INJECTED_REPOSITORIES,
+                ImmutableMap.of("hub", PathFragment.create("/hub")))));
+    ToolchainContextKey key = toolchainContextKey("@@+local_repository+hub//:type");
+
+    EvaluationResult<UnloadedToolchainContext> result = invokeToolchainResolution(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key)).hasResolvedToolchain("@@+local_repository+hub//:hub_tool_impl");
+  }
+
+  @Test
   public void resolve_restrictNonRootRegistrations_overriddenRepoWithoutModule() throws Exception {
     // The package loading checks don't know about repository overrides.
     initializeSkyframeExecutor(/* doPackageLoadingChecks= */ false);
