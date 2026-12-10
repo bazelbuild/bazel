@@ -29,7 +29,6 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 import javax.annotation.Nullable;
@@ -39,9 +38,10 @@ import javax.annotation.Nullable;
  *
  * <p>Every {@code <key type>/<hash>} directory is one entry, which is either kept or removed as a
  * whole. The mtime of its {@code file} is the time of its last use. An entry is removed by renaming
- * it into {@link DownloadCache#TRASH_PATH} while holding an exclusive lock on {@link
- * DownloadCache#LOCK_PATH}, which commands hold in shared mode while they use the cache, and the
- * trash is deleted afterwards.
+ * it into {@link DownloadCache#TRASH_PATH} while holding an exclusive lock on its {@code
+ * <hash>.lock} file, which processes hold in shared mode while they read or write the entry, and
+ * the trash is deleted afterwards. Entries that are in use are skipped, so the others are collected
+ * even while other servers are busy.
  *
  * <p>Bazel versions that predate the lock may be writing to the cache at any time, so temporary
  * files and incomplete entries are only removed once they haven't changed for {@link
@@ -122,49 +122,106 @@ final class RepositoryCacheGarbageCollector {
     }
     kept.addAll(candidates.subList(evicted, candidates.size()));
 
-    Path lockPath = root.getChild(DownloadCache.LOCK_PATH);
     Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
     trashDir.createDirectoryAndParents();
-    Collection<Path> trashEntries;
-    try {
-      for (Entry victim : victims) {
-        if (Thread.interrupted()) {
-          throw new InterruptedException();
-        }
-        try (var lock = FileSystemLock.tryGet(lockPath, LockMode.EXCLUSIVE)) {
-          Entry current = scanEntry(victim.dir(), graceCutoff);
-          if (current != null && isStillVictim(victim, current, graceCutoff)) {
-            moveToTrash(victim.dir(), trashDir);
-          }
-        }
+    int inUse = 0;
+    for (Entry victim : victims) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
       }
-      for (Entry entry : kept) {
-        if (entry.staleTmpSize() == 0) {
-          continue;
-        }
-        if (Thread.interrupted()) {
-          throw new InterruptedException();
-        }
-        try (var lock = FileSystemLock.tryGet(lockPath, LockMode.EXCLUSIVE)) {
-          deleteStaleTmpFiles(entry.dir(), graceCutoff);
-        }
-      }
+      Path lockPath = DownloadCache.entryLockPath(victim.dir());
       try (var lock = FileSystemLock.tryGet(lockPath, LockMode.EXCLUSIVE)) {
-        trashEntries = trashDir.getDirectoryEntries();
+        Entry current = scanEntry(victim.dir(), graceCutoff);
+        if (current == null
+            || (isStillVictim(victim, current, graceCutoff)
+                && moveToTrash(victim.dir(), trashDir))) {
+          // Deleted while the lock is held: a process that opened the old lock file and gets the
+          // lock later finds the entry gone.
+          deleteLockFile(lockPath);
+        }
+      } catch (LockAlreadyHeldException e) {
+        inUse++;
       }
-    } catch (LockAlreadyHeldException e) {
-      logger.atInfo().log("Repository cache garbage collection skipped, cache in use");
-      return;
     }
-    for (Path trashEntry : trashEntries) {
+    for (Entry entry : kept) {
+      if (entry.staleTmpSize() == 0) {
+        continue;
+      }
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      try (var lock =
+          FileSystemLock.tryGet(DownloadCache.entryLockPath(entry.dir()), LockMode.EXCLUSIVE)) {
+        deleteStaleTmpFiles(entry.dir(), graceCutoff);
+      } catch (LockAlreadyHeldException e) {
+        // A process is writing to the entry, so its temporary files are deleted by a later run.
+      }
+    }
+    if (inUse > 0) {
+      logger.atInfo().log(
+          "Repository cache garbage collection skipped %d entries that are in use", inUse);
+    }
+    deleteOrphanLockFiles(graceCutoff);
+    // Another server collecting garbage at the same time may delete the same trash entries.
+    for (Path trashEntry : trashDir.getDirectoryEntries()) {
       if (Thread.interrupted()) {
         throw new InterruptedException();
       }
       try {
         trashEntry.deleteTree();
+      } catch (FileNotFoundException e) {
+        // Deleted by another server.
       } catch (IOException e) {
         logger.atWarning().withCause(e).log("Failed to delete %s", trashEntry);
       }
+    }
+  }
+
+  /**
+   * Deletes the lock files of entries that no longer exist, left by processes that found their
+   * entry removed. A lock file is created before its entry, so only old ones are deleted.
+   */
+  private void deleteOrphanLockFiles(long graceCutoff) throws IOException, InterruptedException {
+    for (KeyType keyType : KeyType.values()) {
+      Path keyTypeDir = keyType.getCachePath(root);
+      if (!keyTypeDir.isDirectory(Symlinks.NOFOLLOW)) {
+        continue;
+      }
+      for (Dirent dirent : keyTypeDir.readdir(Symlinks.NOFOLLOW)) {
+        if (Thread.interrupted()) {
+          throw new InterruptedException();
+        }
+        String name = dirent.getName();
+        if (dirent.getType() != Dirent.Type.FILE
+            || !name.endsWith(DownloadCache.ENTRY_LOCK_SUFFIX)) {
+          continue;
+        }
+        Path entryDir =
+            keyTypeDir.getChild(
+                name.substring(0, name.length() - DownloadCache.ENTRY_LOCK_SUFFIX.length()));
+        Path lockPath = keyTypeDir.getChild(name);
+        FileStatus stat = lockPath.statIfFound(Symlinks.NOFOLLOW);
+        if (stat == null
+            || stat.getLastModifiedTimeNanos() >= graceCutoff
+            || entryDir.exists(Symlinks.NOFOLLOW)) {
+          continue;
+        }
+        try (var lock = FileSystemLock.tryGet(lockPath, LockMode.EXCLUSIVE)) {
+          if (!entryDir.exists(Symlinks.NOFOLLOW)) {
+            deleteLockFile(lockPath);
+          }
+        } catch (LockAlreadyHeldException e) {
+          // A process is about to create the entry.
+        }
+      }
+    }
+  }
+
+  private static void deleteLockFile(Path lockPath) {
+    try {
+      lockPath.delete();
+    } catch (IOException e) {
+      logger.atWarning().withCause(e).log("Failed to delete %s", lockPath);
     }
   }
 
@@ -241,11 +298,13 @@ final class RepositoryCacheGarbageCollector {
     return scanned.complete() && current.lastUse() <= scanned.lastUse();
   }
 
-  private static void moveToTrash(Path dir, Path trashDir) {
+  private static boolean moveToTrash(Path dir, Path trashDir) {
     try {
       dir.renameTo(trashDir.getChild(UUID.randomUUID().toString()));
+      return true;
     } catch (IOException e) {
       logger.atWarning().withCause(e).log("Failed to garbage collect %s", dir);
+      return false;
     }
   }
 

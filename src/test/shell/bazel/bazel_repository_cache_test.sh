@@ -603,43 +603,44 @@ function test_gc_whole_entries() {
   assert_exists "$repo_cache_dir/contents/foo/bar"
 }
 
-function test_gc_skipped_while_cache_in_use() {
-  local -r entry="$repo_cache_dir/content_addressable/sha256/$(printf '1%.0s' {1..64})"
-  create_cache_entry "$entry" 202401010000
+function test_gc_skips_only_entries_in_use() {
+  local -r cas_dir="$repo_cache_dir/content_addressable/sha256"
+  local -r used="$cas_dir/$(printf '1%.0s' {1..64})"
+  local -r unused="$cas_dir/$(printf '2%.0s' {1..64})"
+  create_cache_entry "$used" 202401010000
+  create_cache_entry "$unused" 202401010000
   echo 'filegroup(name="foo")' > BUILD
 
-  # Hold a shared lock like a command in another server would.
-  local -r lock_file="$repo_cache_dir/content_addressable/gc_lock"
+  # Hold shared locks like another server that is reading an entry would.
   python3 -c '
 import fcntl, sys, time
-f = open(sys.argv[1], "a+")
-fcntl.lockf(f, fcntl.LOCK_SH)
+files = [open(path, "a+") for path in sys.argv[1:]]
+for f in files:
+  fcntl.lockf(f, fcntl.LOCK_SH)
 print("!", flush=True)
 time.sleep(3600)
-' "$lock_file" > "$TEST_TMPDIR/lock_holder.out" &
+' "$repo_cache_dir/content_addressable/gc_lock" "$used.lock" \
+    > "$TEST_TMPDIR/lock_holder.out" &
   local -r lock_holder=$!
   wait_for grep -q '!' "$TEST_TMPDIR/lock_holder.out" \
-    || fail "Expected the lock holder to acquire the lock"
-  # Look up the log first, since running a command interrupts garbage collection.
-  local -r server_log="$(bazel info server_log 2>/dev/null)"
+    || fail "Expected the lock holder to acquire the locks"
 
   bazel build --repository_cache="$repo_cache_dir" \
     --experimental_repository_cache_gc_max_age=7d \
     --experimental_repository_cache_gc_idle_delay=0 \
     //:foo >& $TEST_log || fail "Expected build to succeed"
-  local skipped=0
-  wait_for grep -q "Repository cache garbage collection skipped, cache in use" "$server_log" \
-    && skipped=1
+  local collected=0
+  wait_for test ! -e "$unused" && collected=1
   kill "$lock_holder"
   wait "$lock_holder" || true
-  [[ $skipped -eq 1 ]] || fail "Expected garbage collection to be skipped"
-  assert_exists "$entry/file"
+  [[ $collected -eq 1 ]] || fail "Expected $unused to be garbage collected"
+  assert_exists "$used/file"
 
   bazel build --repository_cache="$repo_cache_dir" \
     --experimental_repository_cache_gc_max_age=7d \
     --experimental_repository_cache_gc_idle_delay=0 \
     //:foo >& $TEST_log || fail "Expected build to succeed"
-  wait_for test ! -e "$entry" || fail "Expected $entry to be garbage collected"
+  wait_for test ! -e "$used" || fail "Expected $used to be garbage collected"
 }
 
 function test_command_holds_shared_lock() {

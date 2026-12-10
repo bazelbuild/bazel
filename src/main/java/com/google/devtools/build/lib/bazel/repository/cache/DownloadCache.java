@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.server.IdleTask;
 import com.google.devtools.build.lib.server.IdleTaskException;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.util.FileSystemLock;
+import com.google.devtools.build.lib.util.FileSystemLock.LockAlreadyHeldException;
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -30,6 +31,8 @@ import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import javax.annotation.Nullable;
 
@@ -95,10 +98,17 @@ public class DownloadCache {
 
   /**
    * The path to a lock file, relative to the root of the download cache. Commands hold a shared
-   * lock while they may use the cache, and garbage collection holds an exclusive lock while it
-   * removes an entry.
+   * lock while they may use the cache, and a server only garbage collects a cache that it can lock
+   * for writing.
    */
   public static final String LOCK_PATH = "gc_lock";
+
+  /**
+   * The suffix of the lock file next to each entry directory. Reading or writing an entry holds a
+   * shared lock on it, and garbage collection holds an exclusive lock while it removes the entry,
+   * so it skips just the entries in use instead of waiting for all other servers to be idle.
+   */
+  static final String ENTRY_LOCK_SUFFIX = ".lock";
 
   /**
    * The path to a trash directory, relative to the root of the download cache. Garbage collected
@@ -110,6 +120,29 @@ public class DownloadCache {
   private boolean useHardlinks;
   @Nullable private FileSystemLock sharedLock;
   private boolean sharedLockIsReadOnly;
+
+  /**
+   * The entry locks held by this process, by lock path. A process can't lock the same file twice,
+   * so concurrent uses of an entry share one lock.
+   */
+  private final Map<Path, EntryLock> entryLocks = new HashMap<>();
+
+  private static final class EntryLock {
+    /** Null if the entry couldn't be locked, for example because the cache is read-only. */
+    @Nullable private final FileSystemLock lock;
+
+    private int users;
+
+    EntryLock(@Nullable FileSystemLock lock) {
+      this.lock = lock;
+    }
+  }
+
+  /** A use of an entry, which keeps garbage collection from removing it until closed. */
+  private interface EntryUse extends AutoCloseable {
+    @Override
+    void close() throws IOException;
+  }
 
   public void setPath(@Nullable Path path) {
     this.path = path;
@@ -125,9 +158,9 @@ public class DownloadCache {
   }
 
   /**
-   * Acquires a shared lock on the cache, which keeps garbage collection from removing entries until
-   * {@link #releaseSharedLock} is called. If the cache isn't writable, an existing lock file is
-   * locked read-only, and this process won't garbage collect the cache.
+   * Acquires a shared lock on the cache, which marks it as used by this process until {@link
+   * #releaseSharedLock} is called. If the cache isn't writable, an existing lock file is locked
+   * read-only, and this process won't garbage collect the cache.
    *
    * @throws IOException if the lock can't be acquired, for example because the cache isn't writable
    *     and has no lock file or because the filesystem doesn't support locking
@@ -203,6 +236,62 @@ public class DownloadCache {
     };
   }
 
+  static Path entryLockPath(Path entryDir) {
+    return entryDir.replaceName(entryDir.getBaseName() + ENTRY_LOCK_SUFFIX);
+  }
+
+  /**
+   * Marks an entry as used by this process until the returned {@link EntryUse} is closed. The
+   * entry may have been removed before it was locked, so callers must check that it still exists.
+   *
+   * @return null if garbage collection is removing the entry
+   */
+  @Nullable
+  private synchronized EntryUse useEntry(Path entryDir) {
+    Path lockPath = entryLockPath(entryDir);
+    EntryLock entryLock = entryLocks.get(lockPath);
+    if (entryLock == null) {
+      FileSystemLock lock;
+      try {
+        lock = FileSystemLock.tryGet(lockPath, LockMode.SHARED);
+      } catch (LockAlreadyHeldException e) {
+        return null;
+      } catch (IOException e) {
+        // Like a cache whose LOCK_PATH can't be locked, the entry is used without a lock.
+        lock = null;
+      }
+      entryLock = new EntryLock(lock);
+      entryLocks.put(lockPath, entryLock);
+    }
+    entryLock.users++;
+    EntryLock used = entryLock;
+    return () -> releaseEntry(lockPath, used);
+  }
+
+  private synchronized void releaseEntry(Path lockPath, EntryLock entryLock) throws IOException {
+    if (--entryLock.users > 0) {
+      return;
+    }
+    entryLocks.remove(lockPath);
+    if (entryLock.lock != null) {
+      entryLock.lock.close();
+    }
+  }
+
+  /**
+   * Like {@link #useEntry}, but returns null without creating a lock file if the entry doesn't
+   * exist.
+   */
+  @Nullable
+  private EntryUse useExistingEntry(String cacheKey, KeyType keyType) throws IOException {
+    Preconditions.checkState(isEnabled());
+    assertKeyIsValid(cacheKey, keyType);
+    if (!exists(cacheKey, keyType)) {
+      return null;
+    }
+    return useEntry(keyType.getCachePath(path).getChild(cacheKey));
+  }
+
   /**
    * Determine if a cache entry exist, given a cache key.
    *
@@ -247,19 +336,24 @@ public class DownloadCache {
   public Path get(
       String cacheKey, Path targetPath, KeyType keyType, String canonicalId, boolean mayHardlink)
       throws IOException, InterruptedException {
-    Path cacheValue = findCacheValue(cacheKey, keyType, canonicalId);
-    if (cacheValue == null) {
-      return null;
-    }
+    try (EntryUse use = useExistingEntry(cacheKey, keyType)) {
+      if (use == null) {
+        return null;
+      }
+      Path cacheValue = findCacheValue(cacheKey, keyType, canonicalId);
+      if (cacheValue == null) {
+        return null;
+      }
 
-    targetPath.getParentDirectory().createDirectoryAndParents();
-    if (useHardlinks && mayHardlink) {
-      FileSystemUtils.createHardLink(targetPath, cacheValue);
-    } else {
-      FileSystemUtils.copyFile(cacheValue, targetPath);
-    }
+      targetPath.getParentDirectory().createDirectoryAndParents();
+      if (useHardlinks && mayHardlink) {
+        FileSystemUtils.createHardLink(targetPath, cacheValue);
+      } else {
+        FileSystemUtils.copyFile(cacheValue, targetPath);
+      }
 
-    return targetPath;
+      return targetPath;
+    }
   }
 
   /**
@@ -272,12 +366,17 @@ public class DownloadCache {
   @Nullable
   public byte[] getBytes(String cacheKey, KeyType keyType)
       throws IOException, InterruptedException {
-    Path cacheValue = findCacheValue(cacheKey, keyType, /* canonicalId= */ null);
-    if (cacheValue == null) {
-      return null;
-    }
+    try (EntryUse use = useExistingEntry(cacheKey, keyType)) {
+      if (use == null) {
+        return null;
+      }
+      Path cacheValue = findCacheValue(cacheKey, keyType, /* canonicalId= */ null);
+      if (cacheValue == null) {
+        return null;
+      }
 
-    return FileSystemUtils.readContent(cacheValue);
+      return FileSystemUtils.readContent(cacheValue);
+    }
   }
 
   @Nullable
@@ -344,15 +443,22 @@ public class DownloadCache {
     Path cacheEntry = keyType.getCachePath(path).getRelative(cacheKey);
     Path cacheValue = cacheEntry.getRelative(DEFAULT_CACHE_FILENAME);
     Path tmpName = cacheEntry.getRelative(TMP_PREFIX + UUID.randomUUID());
-    cacheEntry.createDirectoryAndParents();
-    fileWriter.writeTo(tmpName);
-    // Copying may preserve the mtime of the source, but the mtime of an entry is its last use.
-    tmpName.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
-    FileSystemUtils.renameToleratingConcurrentCreation(tmpName, cacheValue);
+    try (EntryUse use = useEntry(cacheEntry)) {
+      if (use == null) {
+        // Garbage collection is removing an old copy of the entry, so the value isn't cached this
+        // time.
+        return;
+      }
+      cacheEntry.createDirectoryAndParents();
+      fileWriter.writeTo(tmpName);
+      // Copying may preserve the mtime of the source, but the mtime of an entry is its last use.
+      tmpName.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+      FileSystemUtils.renameToleratingConcurrentCreation(tmpName, cacheValue);
 
-    if (!Strings.isNullOrEmpty(canonicalId)) {
-      String idHash = hashCanonicalId(keyType, canonicalId);
-      FileSystemUtils.touchFile(cacheEntry.getRelative(ID_PREFIX + idHash));
+      if (!Strings.isNullOrEmpty(canonicalId)) {
+        String idHash = hashCanonicalId(keyType, canonicalId);
+        FileSystemUtils.touchFile(cacheEntry.getRelative(ID_PREFIX + idHash));
+      }
     }
   }
 

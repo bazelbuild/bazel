@@ -351,7 +351,9 @@ downloaded files in the repository cache or a maximum age since their last use.
 Bazel will garbage collect the least recently used files while idling between
 builds; the idle timer can be set with
 `--experimental_repository_cache_gc_idle_delay` (defaulting to 5 minutes).
-These limits only apply to the downloaded files under `content_addressable`,
+Garbage collection skips the files that another Bazel server is reading or
+writing at that moment and collects them in a later run. These limits only
+apply to the downloaded files under `content_addressable`,
 not to the repo contents cache. A file that is hardlinked into a repository
 counts at its full size, even though deleting it from the cache doesn't free
 any space.

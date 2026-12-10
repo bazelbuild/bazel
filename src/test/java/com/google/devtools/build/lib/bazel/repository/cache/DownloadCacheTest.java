@@ -412,6 +412,41 @@ public class DownloadCacheTest {
     downloadCache.releaseSharedLock();
   }
 
+  @Test
+  public void testEntryBeingCollectedIsMissed() throws Exception {
+    Path cachePath = TestUtils.createUniqueTmpDir(null);
+    downloadCache.setPath(cachePath);
+    downloadCache.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+    Path entryLock = DownloadCache.entryLockPath(keyType.getCachePath(cachePath).getChild(hash));
+    Path target = cachePath.getRelative("target");
+
+    try (var gcLock = ExternalFileSystemLock.getExclusive(entryLock)) {
+      assertThat(downloadCache.get(hash, target, keyType, null, false)).isNull();
+      assertThat(downloadCache.getBytes(hash, keyType)).isNull();
+    }
+
+    assertThat(downloadCache.get(hash, target, keyType, null, false)).isEqualTo(target);
+    assertThat(downloadCache.getBytes(hash, keyType)).isNotNull();
+    ExternalFileSystemLock.getExclusive(entryLock).close();
+  }
+
+  @Test
+  public void testEntryBeingCollectedIsNotStored() throws Exception {
+    Path cachePath = TestUtils.createUniqueTmpDir(null);
+    downloadCache.setPath(cachePath);
+    Path entryLock = DownloadCache.entryLockPath(keyType.getCachePath(cachePath).getChild(hash));
+    entryLock.getParentDirectory().createDirectoryAndParents();
+
+    try (var gcLock = ExternalFileSystemLock.getExclusive(entryLock)) {
+      downloadCache.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+    }
+    assertThat(downloadCache.exists(hash, keyType)).isFalse();
+
+    downloadCache.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+    assertThat(downloadCache.exists(hash, keyType)).isTrue();
+    ExternalFileSystemLock.getExclusive(entryLock).close();
+  }
+
   /** Returns the given directory on a filesystem that fails to create files in it. */
   private static Path asReadOnly(Path dir) {
     PathFragment cacheDir = dir.asFragment();

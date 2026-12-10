@@ -75,9 +75,13 @@ public final class RepositoryCacheGarbageCollectorTest {
     new RepositoryCacheGarbageCollector(root, maxSizeBytes, maxAge).run();
   }
 
-  private Path newEntry() throws IOException {
+  private Path nextEntryPath() {
     String hash = String.format("%064x", nextHash++);
-    Path entry = DownloadCache.KeyType.SHA256.getCachePath(root).getChild(hash);
+    return DownloadCache.KeyType.SHA256.getCachePath(root).getChild(hash);
+  }
+
+  private Path newEntry() throws IOException {
+    Path entry = nextEntryPath();
     entry.createDirectoryAndParents();
     return entry;
   }
@@ -232,17 +236,43 @@ public final class RepositoryCacheGarbageCollectorTest {
   }
 
   @Test
-  public void cacheInUse_nothingIsRemoved() throws Exception {
-    Path old = completeEntry(KB, Duration.ofDays(10));
+  public void cacheInUse_entriesNotInUseAreRemoved() throws Exception {
+    Path used = completeEntry(KB, Duration.ofDays(10));
+    Path unused = completeEntry(KB, Duration.ofDays(10));
     Path trashEntry = root.getChild(DownloadCache.TRASH_PATH).getChild("leftover");
     trashEntry.createDirectoryAndParents();
 
-    try (var lock = ExternalFileSystemLock.getShared(root.getChild(DownloadCache.LOCK_PATH))) {
+    try (var cacheLock = ExternalFileSystemLock.getShared(root.getChild(DownloadCache.LOCK_PATH));
+        var entryLock = ExternalFileSystemLock.getShared(DownloadCache.entryLockPath(used))) {
       runGc(0, Duration.ofDays(7));
     }
 
-    assertThat(old.exists()).isTrue();
-    assertThat(trashEntry.exists()).isTrue();
+    assertThat(used.getChild(DownloadCache.DEFAULT_CACHE_FILENAME).exists()).isTrue();
+    assertThat(unused.exists()).isFalse();
+    assertThat(DownloadCache.entryLockPath(unused).exists()).isFalse();
+    assertThat(trashEntries()).isEmpty();
+
+    runGc(0, Duration.ofDays(7));
+
+    assertThat(used.exists()).isFalse();
+    assertThat(DownloadCache.entryLockPath(used).exists()).isFalse();
+  }
+
+  @Test
+  public void orphanLockFiles_oldOnesAreDeleted() throws Exception {
+    Path entry = completeEntry(KB, Duration.ofDays(1));
+    Path entryLock = DownloadCache.entryLockPath(entry);
+    writeFile(entryLock, 0, Duration.ofDays(10));
+    Path oldOrphan = DownloadCache.entryLockPath(nextEntryPath());
+    writeFile(oldOrphan, 0, Duration.ofDays(10));
+    Path recentOrphan = DownloadCache.entryLockPath(nextEntryPath());
+    writeFile(recentOrphan, 0, Duration.ofHours(1));
+
+    runGc(0, Duration.ofDays(7));
+
+    assertThat(entryLock.exists()).isTrue();
+    assertThat(oldOrphan.exists()).isFalse();
+    assertThat(recentOrphan.exists()).isTrue();
   }
 
   @Test
