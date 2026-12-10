@@ -739,15 +739,8 @@ std::string AsGreeting(const std::string& name) {
 }
 EOF
 
-  # The rule-based Xcode toolchain, which apple_support 2.9.1 uses by default,
-  # wraps the object files of a tree artifact in --start-lib/--end-lib. The
-  # Apple linker does not support these options, so use the legacy toolchain.
-  # TODO: Remove this flag when the rule-based toolchain can link :gen.
-  local -r toolchain_flag="--repo_env=APPLE_SUPPORT_RULES_BASED_TOOLCHAIN=0"
-
   bazel run \
     --repo_env=CC=clang \
-    "$toolchain_flag" \
     --verbose_failures \
     --experimental_output_paths=strip \
     --modify_execution_info=CppCompile=+supports-path-mapping,CppModuleMap=+supports-path-mapping,CppArchive=+supports-path-mapping \
@@ -763,7 +756,6 @@ EOF
 
   bazel run \
     --repo_env=CC=clang \
-    "$toolchain_flag" \
     --verbose_failures \
     --experimental_output_paths=strip \
     --modify_execution_info=CppCompile=+supports-path-mapping,CppModuleMap=+supports-path-mapping,CppArchive=+supports-path-mapping \
@@ -785,10 +777,11 @@ EOF
   # uses --start-lib/--end-lib linker support to avoid the CppArchive actions
   # entirely (0 cached out of 1 in total).
   # The two custom actions and the four genrule actions are not path-mapped
-  # (0 cached out of 6 in total).
+  # (0 cached out of 6 in total). On macOS, neither is the action that
+  # generates the layering_check module map of the Xcode toolchain.
   if is_darwin; then
     expect_log ' 6 remote cache hit'
-    expect_log ' 9 remote'
+    expect_log ' 10 remote'
   else
     expect_log ' 4 remote cache hit'
     expect_log ' 8 remote'
