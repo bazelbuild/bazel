@@ -274,7 +274,7 @@ java_test(
 java_test(
     name = "TransitiveTargetCounterIntegrationTest",
     srcs = ["TransitiveTargetCounterIntegrationTest.java"],
-    shard_count = 4,
+    shard_count = 8,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions:action_exceptions",
         "//src/main/java/com/google/devtools/build/lib/actions:analysis_graph_stats_event",
@@ -296,7 +296,7 @@ java_test(
 java_test(
     name = "GenQueryIntegrationTest",
     srcs = ["GenQueryIntegrationTest.java"],
-    shard_count = 4,
+    shard_count = 8,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
