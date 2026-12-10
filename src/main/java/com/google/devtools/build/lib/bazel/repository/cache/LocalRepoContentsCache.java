@@ -19,6 +19,7 @@ import static java.util.Comparator.comparingLong;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import com.google.common.flogger.GoogleLogger;
 import com.google.common.hash.HashCode;
 import com.google.common.hash.HashFunction;
 import com.google.devtools.build.lib.server.IdleTask;
@@ -27,6 +28,7 @@ import com.google.devtools.build.lib.util.FileSystemLock;
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Symlinks;
@@ -37,7 +39,10 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 /**
@@ -54,9 +59,12 @@ import javax.annotation.Nullable;
  *
  * <p>On a cache hit (that is, the predeclared inputs hash matches, and recorded inputs are
  * up-to-date), the recorded inputs file has its mtime updated. Cached repos whose recorded inputs
- * file is older than {@code --repo_contents_cache_gc_max_age} are garbage collected.
+ * file is older than {@code --repo_contents_cache_gc_max_age} are garbage collected, and so are
+ * contents directories that have no recorded inputs file.
  */
 public final class LocalRepoContentsCache {
+  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
   public static final String RECORDED_INPUTS_SUFFIX = ".recorded_inputs";
 
   /**
@@ -78,8 +86,27 @@ public final class LocalRepoContentsCache {
    */
   public static final String TRASH_PATH = "_trash";
 
+  /**
+   * The age after which a contents directory without a recorded inputs file is garbage. Such a
+   * directory is left behind when a server dies while moving a repo into the cache, or when garbage
+   * collection fails to move it to the trash after deleting its recorded inputs file.
+   */
+  private static final Duration ORPHAN_MIN_AGE = Duration.ofHours(1);
+
+  /**
+   * Matches the names of entry directories, which are hex-encoded SHA-256 predeclared inputs
+   * hashes.
+   */
+  private static final Pattern ENTRY_DIR_NAME = Pattern.compile("[0-9a-f]{64}");
+
   @Nullable private Path path;
   @Nullable private FileSystemLock sharedLock;
+
+  /**
+   * The contents directories this server failed to move to the trash, so that a failure that
+   * repeats in every garbage collection is logged as a warning only once.
+   */
+  private final Set<Path> unmovableDirs = ConcurrentHashMap.newKeySet();
 
   public void setPath(@Nullable Path path) {
     this.path = path;
@@ -250,10 +277,8 @@ public final class LocalRepoContentsCache {
 
   private void runGc(Duration maxAge) throws InterruptedException, IOException {
     path.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
-    Instant cutoff =
-        maxAge.isZero()
-            ? Instant.MIN
-            : Instant.ofEpochSecond(0, path.getLastModifiedTimeNanos()).minus(maxAge);
+    Instant now = Instant.ofEpochSecond(0, path.getLastModifiedTimeNanos());
+    Instant cutoff = maxAge.isZero() ? Instant.MIN : now.minus(maxAge);
     Path trashDir = ensureTrashDir();
     HashFunction sha256 = DigestHashFunction.SHA256.getHashFunction();
 
@@ -267,10 +292,11 @@ public final class LocalRepoContentsCache {
       // Yield between input hashes so commands in other servers can acquire the shared lock
       // without waiting for the entire cache scan. If the lock is busy, abort GC as before.
       try (var lock = FileSystemLock.tryGet(path.getRelative(LOCK_PATH), LockMode.EXCLUSIVE)) {
+        Path entryDir = path.getChild(dirent.getName());
         // Sort all recorded input files by descending mtime, so that deduplication keeps around the
         // most recent entry.
         var recordedInputsFiles =
-            path.getChild(dirent.getName()).getDirectoryEntries().stream()
+            entryDir.getDirectoryEntries().stream()
                 .filter(file -> file.getBaseName().endsWith(RECORDED_INPUTS_SUFFIX))
                 .sorted(comparingLong(LocalRepoContentsCache::getLastModifiedTimeOrZero).reversed())
                 .collect(toImmutableList());
@@ -288,12 +314,90 @@ public final class LocalRepoContentsCache {
                   .isBefore(cutoff)
               || !seen.add(sha256.hashBytes(FileSystemUtils.readContent(recordedInputsFile)))) {
             recordedInputsFile.delete();
-            var repoDir = CandidateRepo.fromRecordedInputsFile(recordedInputsFile).contentsDir;
-            // Use a UUID to avoid clashes.
-            repoDir.renameTo(trashDir.getChild(UUID.randomUUID().toString()));
+            Path contentsDir = CandidateRepo.fromRecordedInputsFile(recordedInputsFile).contentsDir;
+            try {
+              moveToTrash(contentsDir, trashDir);
+            } catch (IOException e) {
+              // The directory has no recorded inputs file anymore, so the orphan pass below
+              // retries it, in this run or a later one.
+              logMoveFailure(contentsDir, e);
+            }
           }
         }
+        // Only look for orphans in directories that this layout creates. Any other directory, such
+        // as one created by a different cache layout sharing this root, is not ours to delete.
+        if (ENTRY_DIR_NAME.matcher(dirent.getName()).matches()) {
+          deleteOrphanedContents(entryDir, now.minus(ORPHAN_MIN_AGE), trashDir);
+        }
       }
+    }
+  }
+
+  /**
+   * Moves the contents directories below {@code entryDir} that have no recorded inputs file and
+   * haven't changed since {@code cutoff} to the trash. The caller must hold the exclusive lock, so
+   * that no server is moving a repo into the cache meanwhile. Only directories named like the ones
+   * {@link #moveToCache} creates are considered.
+   *
+   * <p>A directory that can't be moved is logged and left behind, so that it doesn't stop the rest
+   * of the garbage collection.
+   */
+  private void deleteOrphanedContents(Path entryDir, Instant cutoff, Path trashDir)
+      throws InterruptedException, IOException {
+    for (Dirent dirent : entryDir.readdir(Symlinks.NOFOLLOW)) {
+      if (dirent.getType() != Dirent.Type.DIRECTORY
+          || !isContentsDirName(dirent.getName())
+          || entryDir.getChild(dirent.getName() + RECORDED_INPUTS_SUFFIX).exists()) {
+        continue;
+      }
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      Path contentsDir = entryDir.getChild(dirent.getName());
+      try {
+        FileStatus status = contentsDir.stat(Symlinks.NOFOLLOW);
+        // Moving a repo into the cache renames its directory, which updates the ctime but not the
+        // mtime. A directory this server already failed to move is known to be garbage, and its
+        // ctime may only be recent because moveToTrash made it writable.
+        long lastChangedNanos =
+            Math.max(status.getLastModifiedTimeNanos(), status.getLastChangeTimeNanos());
+        if (unmovableDirs.contains(contentsDir)
+            || Instant.ofEpochSecond(0, lastChangedNanos).isBefore(cutoff)) {
+          moveToTrash(contentsDir, trashDir);
+        }
+      } catch (IOException e) {
+        logMoveFailure(contentsDir, e);
+      }
+    }
+  }
+
+  /** Returns whether {@code name} is a UUID in the form {@link #moveToCache} names entries. */
+  private static boolean isContentsDirName(String name) {
+    try {
+      return UUID.fromString(name).toString().equals(name);
+    } catch (IllegalArgumentException e) {
+      return false;
+    }
+  }
+
+  private void moveToTrash(Path contentsDir, Path trashDir) throws IOException {
+    // Moving a directory to another parent directory updates its ".." entry, which requires write
+    // permission on it on Unix. Deleting the trash handles read-only directories below it.
+    if (!contentsDir.isWritable()) {
+      contentsDir.setWritable(true);
+    }
+    // Use a UUID to avoid clashes.
+    contentsDir.renameTo(trashDir.getChild(UUID.randomUUID().toString()));
+    unmovableDirs.remove(contentsDir);
+  }
+
+  private void logMoveFailure(Path contentsDir, IOException e) {
+    if (unmovableDirs.add(contentsDir)) {
+      logger.atWarning().withCause(e).log(
+          "Could not move repo contents cache directory %s to the trash", contentsDir);
+    } else {
+      logger.atInfo().withCause(e).log(
+          "Could not move repo contents cache directory %s to the trash again", contentsDir);
     }
   }
 
