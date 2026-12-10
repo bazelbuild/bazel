@@ -59,7 +59,7 @@ public record RegisteredToolchainsValue(
    *
    * @param typeOwnerRepo if not null, the value only contains the toolchains registered with {@code
    *     --extra_toolchains}, by the root module, by modules added with {@code --inject_module} and
-   *     by the module with this repo
+   *     by the module whose repo this is
    */
   public static Key key(
       BuildConfigurationKey configurationKey,
