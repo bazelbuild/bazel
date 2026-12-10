@@ -17,7 +17,8 @@
 //!
 //! Allocations (`<= 8_192` bytes, `align <= 64`) are served from 64 KiB pages registered in
 //! [`PageTable::global`] and segregated into 40 size-class bins (`8..=128` bytes in 8-byte steps,
-//! then 4 sub-steps per power-of-two octave up to `8_192` bytes).
+//! then 4 sub-steps per power-of-two octave up to `8_192` bytes). Larger or over-aligned
+//! allocations use standalone single-object pages registered in [`PageTable::global`].
 
 use std::alloc::{self, handle_alloc_error, Layout};
 use std::ptr::NonNull;
@@ -26,7 +27,7 @@ use std::sync::Mutex;
 use compact_ptr::{CompactPtr, PageTable};
 
 use self::bin::{Bin, BinId};
-use self::page::Page;
+use self::page::{Page, PageEntry, StandalonePage};
 
 const MIN_ALIGN: usize = PageTable::ALIGN;
 const PAGE_SIZE: usize = PageTable::PAGE_SIZE;
@@ -52,9 +53,10 @@ struct RawBuffer {
 // SAFETY: `RawBuffer` is `!Sync`/`!Copy`, uniquely owns its heap allocation, and `Layout` is
 // `Send`. Moving a `RawBuffer` across threads has no thread affinity because global
 // `std::alloc::dealloc` is thread-safe from any thread. Live `CompactPtr` handles only access
-// the buffer while its owning `Page` is registered in `STATE`, and `RawBuffer` is only moved out
-// of `STATE` and dropped once `STATE` synchronization ensures no live `CompactPtr` accesses remain
-// (and `Page` drops its `PageLease` before `_buf`).
+// the buffer while its owning `Page` or `StandalonePage` is registered in `STATE`, and `RawBuffer`
+// is only moved out of `STATE` and dropped once no live `CompactPtr` accesses remain (ensured by
+// `STATE` synchronization after `used == 0` for a binned `Page`, or by `CompactAllocator::dealloc`'s
+// `# Safety` contract for a `StandalonePage`, with `PageLease` dropped before `_buf` in both cases).
 unsafe impl Send for RawBuffer {}
 
 impl RawBuffer {
@@ -77,11 +79,13 @@ impl Drop for RawBuffer {
         // - `self.ptr` was allocated via `alloc::alloc(self.layout)` in `RawBuffer::alloc` with
         //   `self.layout.size() > 0` and is freed exactly once when `RawBuffer` drops.
         // - No live references or concurrent/subsequent accesses into this buffer remain:
-        //   `RawBuffer` is only owned by `Page::_buf`, `Page` drops `lease: PageLease`
-        //   (unregistering its `PageTable` slot) before `_buf`, and a `Page` is only dropped
-        //   either before any block is allocated (`Page::new` failure) or in
+        //   `RawBuffer` is only owned by `Page::_buf` or `StandalonePage::_buf`, both drop
+        //   `lease: PageLease` (unregistering their `PageTable` slot) before `_buf`, and a page is
+        //   only dropped either before any block is allocated (`new` failure), in
         //   `CompactAllocator::evict_empty_pages` once `used == 0` after all prior
-        //   `CompactAllocator::dealloc` calls have synchronized via `STATE`.
+        //   `CompactAllocator::dealloc` calls have synchronized via `STATE`, or when
+        //   `CompactAllocator::dealloc` removes a `StandalonePage` (whose `# Safety` contract
+        //   guarantees no concurrent or subsequent accesses).
         unsafe {
             alloc::dealloc(self.ptr.as_ptr(), self.layout);
         }
@@ -92,6 +96,7 @@ enum DeallocError {
     UnregisteredPage { page_id: u32 },
     DoubleFreeEmptyPage { page_id: u32 },
     InvalidOffset { byte_offset: usize, stride: usize, bump_offset: u32 },
+    InvalidStandaloneOffset { byte_offset: usize },
 }
 
 mod bin {
@@ -99,7 +104,7 @@ mod bin {
 
     use compact_ptr::CompactPtr;
 
-    use super::page::Page;
+    use super::page::{Page, PageEntry};
     use super::{MAX_PAGE_ALIGN, MIN_ALIGN, PAGE_SIZE};
 
     /// Validated size-class bin index (`0..BinId::COUNT`).
@@ -160,8 +165,8 @@ mod bin {
             Self(index as u8)
         }
 
-        /// Maps a validated layout (`size <= CompactAllocator::MAX_BLOCK_SIZE`,
-        /// `align <= CompactAllocator::MAX_ALIGN`) to its size-class [`BinId`]:
+        /// Maps a small sub-page layout (`size <= Self::MAX_BLOCK_SIZE`,
+        /// `align <= MAX_PAGE_ALIGN`) to its size-class [`BinId`]:
         /// - Rounds `size` up to a multiple of `align.max(8)` (minimum `align.max(8)` for
         ///   zero-sized layouts). Every bin size for `align <= 64` is a multiple of `align`.
         /// - `8..=128` bytes map 1-to-1 to exact bins `0..16`.
@@ -169,6 +174,9 @@ mod bin {
         ///   power-of-two octave of `aligned - 1`, and the next `SUB_BIN_BITS` (`2`) bits below it
         ///   select one of 4 equal quarter-octave steps (for example, `136..=256` bytes round to
         ///   `160, 192, 224, 256` bytes).
+        // TODO(b/587722734): Add large sub-page divisor bins (`9_344..32_768` bytes, `2..=7`
+        // blocks per 64 KiB page) to reduce `PageTable` slot consumption for medium-large
+        // allocations.
         #[inline]
         pub(super) const fn for_layout(layout: Layout) -> Self {
             let align = if layout.align() > MIN_ALIGN { layout.align() } else { MIN_ALIGN };
@@ -242,9 +250,13 @@ mod bin {
 
         /// Allocates one block from the active non-full page in this bin, returning `None` if no
         /// non-full page is available.
-        pub(super) fn try_alloc(&mut self, pages: &mut [Option<Page>]) -> Option<CompactPtr<u8>> {
+        pub(super) fn try_alloc(
+            &mut self,
+            pages: &mut [Option<PageEntry>],
+        ) -> Option<CompactPtr<u8>> {
             let &page_id = self.non_full.last()?;
-            let page = pages[page_id as usize].as_mut().expect("non_full page must exist");
+            let page =
+                pages[page_id as usize].as_mut().expect("non_full page must exist").as_binned_mut();
             let cptr = page.try_alloc_block().expect("non_full page must have a free slot");
             if !page.has_free_slot() {
                 self.non_full.pop();
@@ -273,12 +285,22 @@ mod bin {
 
         /// Unlinks all empty (`is_empty`) pages in this bin, moving them from `pages` into
         /// `evicted` while preserving active-at-back ordering.
-        pub(super) fn drain_empty(&mut self, pages: &mut [Option<Page>], evicted: &mut Vec<Page>) {
+        pub(super) fn drain_empty(
+            &mut self,
+            pages: &mut [Option<PageEntry>],
+            evicted: &mut Vec<Page>,
+        ) {
             self.non_full.retain(|&page_id| {
-                let is_empty =
-                    pages[page_id as usize].as_ref().expect("non_full page must exist").is_empty();
+                let is_empty = pages[page_id as usize]
+                    .as_ref()
+                    .expect("non_full page must exist")
+                    .as_binned()
+                    .is_empty();
                 if is_empty {
-                    let page = pages[page_id as usize].take().expect("non_full page must exist");
+                    let page = pages[page_id as usize]
+                        .take()
+                        .expect("non_full page must exist")
+                        .into_binned();
                     evicted.push(page);
                     false
                 } else {
@@ -295,9 +317,9 @@ mod page {
     use compact_ptr::{CompactPtr, PageLease, PageTable};
 
     use super::bin::BinId;
-    use super::{DeallocError, RawBuffer, MAX_PAGE_ALIGN, PAGE_SIZE};
+    use super::{DeallocError, RawBuffer, MAX_PAGE_ALIGN, MIN_ALIGN, PAGE_SIZE};
 
-    /// Metadata for one 64 KiB page managed by [`super::CompactAllocator`].
+    /// Metadata for one binned 64 KiB page managed by [`super::CompactAllocator`].
     ///
     /// Keeping all fields private inside `mod page` guarantees by construction that `bin_id` (and
     /// therefore block size) is fixed for the entire lifetime of a `Page`, and every allocation
@@ -396,17 +418,86 @@ mod page {
             Ok(was_full)
         }
     }
+
+    /// Standalone single-object page for oversized (`size > BinId::MAX_BLOCK_SIZE`) or
+    /// over-aligned (`align > MAX_PAGE_ALIGN`) allocations. Never linked into any [`super::Bin`]
+    /// and freed immediately on deallocation.
+    ///
+    /// Unlike binned 64 KiB [`Page`]s, a standalone slot's backing buffer is sized to the
+    /// requested layout (at least 8 bytes, and potentially many MiB—not 64 KiB). Only byte
+    /// offset 0 is ever encoded into a [`CompactPtr`]; bytes beyond `PAGE_SIZE` (64 KiB) are
+    /// reached via pointer arithmetic on [`CompactPtr::as_ptr`].
+    pub(super) struct StandalonePage {
+        /// Owned [`PageTable`] slot lease; declared before `_buf` so Rust drops the lease
+        /// (unregistering the slot) before freeing the backing buffer.
+        lease: PageLease,
+        _buf: RawBuffer,
+    }
+
+    impl StandalonePage {
+        pub(super) fn new(layout: Layout) -> Self {
+            let standalone_layout = Layout::from_size_align(
+                layout.size().max(MIN_ALIGN),
+                layout.align().max(MIN_ALIGN),
+            )
+            .expect("standalone allocation layout must not overflow when aligned to 8 bytes");
+            let buf = RawBuffer::alloc(standalone_layout);
+            let lease = PageTable::register(buf.base());
+            Self { lease, _buf: buf }
+        }
+
+        pub(super) fn page_id(&self) -> u32 {
+            self.lease.page_id()
+        }
+
+        /// Returns the offset-0 [`CompactPtr`] for this standalone allocation; callers access
+        /// bytes past 64 KiB via pointer arithmetic on [`CompactPtr::as_ptr`].
+        pub(super) fn cptr(&self) -> CompactPtr<u8> {
+            CompactPtr::from_lease(&self.lease, 0)
+        }
+    }
+
+    /// One live slot in `AllocatorState::pages`: either a binned 64 KiB [`Page`] or a
+    /// [`StandalonePage`].
+    pub(super) enum PageEntry {
+        Binned(Page),
+        Standalone(StandalonePage),
+    }
+
+    impl PageEntry {
+        pub(super) fn as_binned(&self) -> &Page {
+            match self {
+                Self::Binned(page) => page,
+                Self::Standalone(_) => panic!("expected binned page, found standalone page"),
+            }
+        }
+
+        pub(super) fn as_binned_mut(&mut self) -> &mut Page {
+            match self {
+                Self::Binned(page) => page,
+                Self::Standalone(_) => panic!("expected binned page, found standalone page"),
+            }
+        }
+
+        pub(super) fn into_binned(self) -> Page {
+            match self {
+                Self::Binned(page) => page,
+                Self::Standalone(_) => panic!("expected binned page, found standalone page"),
+            }
+        }
+    }
 }
 
 /// Central allocator state separating page ownership (`pages`) from free-page indexing (`bins`):
-/// - `pages` owns every live [`Page`] (full and non-full) indexed directly by `page_id`, giving
-///   O(1) lookup on [`CompactAllocator::dealloc`] without requiring the caller to pass a `Layout`.
+/// - `pages` owns every live [`PageEntry`] (binned [`Page`] and [`StandalonePage`]) indexed
+///   directly by `page_id`, giving O(1) lookup on [`CompactAllocator::dealloc`] without requiring
+///   the caller to pass a `Layout`.
 /// - `bins` stores only non-full `page_id`s per size class so [`CompactAllocator::alloc`] finds an
 ///   available page in O(1) without scanning full pages, and full/non-full transitions only
-///   push/remove a 4-byte `page_id` instead of moving a [`Page`].
+///   push/pop a 4-byte `page_id` instead of moving a [`Page`].
 struct AllocatorState {
     /// Owned pages indexed by `page_id as usize` (`None` when unregistered).
-    pages: Vec<Option<Page>>,
+    pages: Vec<Option<PageEntry>>,
     /// Per-size-class indexes of non-full `page_id`s.
     bins: [Bin; BinId::COUNT],
 }
@@ -420,30 +511,59 @@ impl AllocatorState {
         self.bins[bin_id.index()].try_alloc(&mut self.pages)
     }
 
+    fn insert_entry(&mut self, page_id: u32, entry: PageEntry) {
+        let slot = page_id as usize;
+        if self.pages.len() <= slot {
+            self.pages.resize_with(slot + 1, || None);
+        }
+        assert!(self.pages[slot].is_none(), "duplicate live PageEntry for page_id {page_id}");
+        self.pages[slot] = Some(entry);
+    }
+
     /// Registers a newly allocated empty `page` (`used == 0`) in `pages` and its bin.
     fn insert_page(&mut self, page: Page) {
         assert!(page.is_empty(), "inserted page must be empty");
         let page_id = page.page_id();
         let bin_id = page.bin_id();
-
-        let slot = page_id as usize;
-        if self.pages.len() <= slot {
-            self.pages.resize_with(slot + 1, || None);
-        }
-        assert!(self.pages[slot].is_none(), "duplicate live Page for page_id {page_id}");
-        self.pages[slot] = Some(page);
+        self.insert_entry(page_id, PageEntry::Binned(page));
         self.bins[bin_id.index()].push_empty(page_id);
     }
 
-    fn dealloc(&mut self, page_id: u32, byte_offset: usize) -> Result<(), DeallocError> {
-        let Some(page) = self.pages.get_mut(page_id as usize).and_then(Option::as_mut) else {
-            return Err(DeallocError::UnregisteredPage { page_id });
-        };
-        let bin_id = page.bin_id();
-        if page.dealloc_block(byte_offset)? {
-            self.bins[bin_id.index()].push_non_full(page_id);
+    fn insert_standalone_page(&mut self, page: StandalonePage) -> CompactPtr<u8> {
+        let page_id = page.page_id();
+        let cptr = page.cptr();
+        self.insert_entry(page_id, PageEntry::Standalone(page));
+        cptr
+    }
+
+    /// Deallocates the block at `(page_id, byte_offset)`.
+    ///
+    /// Returns `Ok(Some(page))` when a [`StandalonePage`] is detached; the caller must drop it
+    /// after releasing `STATE`.
+    fn dealloc(
+        &mut self,
+        page_id: u32,
+        byte_offset: usize,
+    ) -> Result<Option<StandalonePage>, DeallocError> {
+        match self.pages.get_mut(page_id as usize).and_then(Option::as_mut) {
+            None => Err(DeallocError::UnregisteredPage { page_id }),
+            Some(PageEntry::Standalone(_)) => {
+                if byte_offset != 0 {
+                    return Err(DeallocError::InvalidStandaloneOffset { byte_offset });
+                }
+                let Some(PageEntry::Standalone(page)) = self.pages[page_id as usize].take() else {
+                    unreachable!("matched PageEntry::Standalone above");
+                };
+                Ok(Some(page))
+            }
+            Some(PageEntry::Binned(page)) => {
+                let bin_id = page.bin_id();
+                if page.dealloc_block(byte_offset)? {
+                    self.bins[bin_id.index()].push_non_full(page_id);
+                }
+                Ok(None)
+            }
         }
-        Ok(())
     }
 }
 
@@ -456,36 +576,18 @@ static STATE: Mutex<AllocatorState> = Mutex::new(AllocatorState::new());
 pub struct CompactAllocator;
 
 impl CompactAllocator {
-    /// Maximum supported block size in bytes (`8_192` bytes).
-    pub const MAX_BLOCK_SIZE: usize = BinId::MAX_BLOCK_SIZE;
-
-    /// Maximum supported alignment in bytes (`64` bytes).
-    pub const MAX_ALIGN: usize = MAX_PAGE_ALIGN;
-
     /// Allocates a block satisfying `layout` (rounded up to at least 8-byte alignment) and returns
     /// its 4-byte [`CompactPtr<u8>`] handle.
     ///
     /// # Panics
-    /// Panics if `layout.align()` exceeds [`Self::MAX_ALIGN`], if `layout.size()` exceeds
-    /// [`Self::MAX_BLOCK_SIZE`], or if [`PageTable::global`] is exhausted. Calls
-    /// [`std::alloc::handle_alloc_error`] on OS allocation failure.
+    /// Panics if raising `layout` alignment to 8 bytes overflows `isize::MAX` or if
+    /// [`PageTable::global`] is exhausted. Calls [`std::alloc::handle_alloc_error`] on OS
+    /// allocation failure.
     #[must_use]
     pub fn alloc(layout: Layout) -> CompactPtr<u8> {
-        // TODO(b/587722734): Support allocations larger than `MAX_BLOCK_SIZE` or with alignment
-        // exceeding `MAX_ALIGN` via standalone single-object pages (and large sub-page divisor
-        // bins for medium-large sizes).
-        assert!(
-            layout.align() <= Self::MAX_ALIGN,
-            "CompactAllocator supports alignments up to {}, got {}",
-            Self::MAX_ALIGN,
-            layout.align()
-        );
-        assert!(
-            layout.size() <= Self::MAX_BLOCK_SIZE,
-            "CompactAllocator supports sizes up to {}, got {}",
-            Self::MAX_BLOCK_SIZE,
-            layout.size()
-        );
+        if layout.align() > MAX_PAGE_ALIGN || layout.size() > BinId::MAX_BLOCK_SIZE {
+            return Self::alloc_standalone(layout);
+        }
         let bin_id = BinId::for_layout(layout);
 
         {
@@ -508,6 +610,16 @@ impl CompactAllocator {
         guard.try_alloc(bin_id).expect("freshly inserted page must have free slots")
     }
 
+    #[cold]
+    #[inline(never)]
+    fn alloc_standalone(layout: Layout) -> CompactPtr<u8> {
+        // Allocate and register outside `STATE` so OOM or `PageTable` exhaustion cannot poison
+        // `STATE` (and `PageTable`'s lock is not nested under `STATE`).
+        let page = StandalonePage::new(layout);
+        let mut guard = STATE.lock().expect("CompactAllocator mutex must not be poisoned");
+        guard.insert_standalone_page(page)
+    }
+
     /// Deallocates the block identified by `cptr`.
     ///
     /// # Safety
@@ -520,14 +632,16 @@ impl CompactAllocator {
         let page_id = cptr.page_id();
         let byte_offset = cptr.byte_offset();
 
-        // Validate and deallocate under `STATE`, but panic on precondition errors only after
-        // releasing `STATE` so invalid `dealloc` calls cannot poison the allocator mutex.
+        // Validate and deallocate under `STATE`, but drop any freed `StandalonePage` and panic on
+        // precondition errors only after releasing `STATE` so invalid `dealloc` calls cannot
+        // poison the allocator mutex.
         let result = {
             let mut guard = STATE.lock().expect("CompactAllocator mutex must not be poisoned");
             guard.dealloc(page_id, byte_offset)
         };
-        if let Err(err) = result {
-            match err {
+        match result {
+            Ok(standalone_to_drop) => drop(standalone_to_drop),
+            Err(err) => match err {
                 DeallocError::UnregisteredPage { page_id } => {
                     panic!("CompactAllocator::dealloc on unregistered page_id {page_id}")
                 }
@@ -540,11 +654,18 @@ impl CompactAllocator {
                          {stride} (bump_offset={bump_offset})"
                     )
                 }
-            }
+                DeallocError::InvalidStandaloneOffset { byte_offset } => {
+                    panic!(
+                        "CompactAllocator::dealloc standalone block offset must be 0, got \
+                         {byte_offset}"
+                    )
+                }
+            },
         }
     }
 
     /// Unregisters and frees all empty 64 KiB pages, returning the number of pages evicted.
+    /// Standalone pages are freed immediately on [`Self::dealloc`].
     pub fn evict_empty_pages() -> usize {
         let mut to_free: Vec<Page> = Vec::new();
         {
