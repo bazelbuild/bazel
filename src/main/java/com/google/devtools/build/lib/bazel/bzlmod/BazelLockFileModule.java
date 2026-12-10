@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.bazel.BazelRepositoryModule;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.LockfileMode;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
@@ -79,14 +80,11 @@ public class BazelLockFileModule extends BlazeModule {
     BazelModuleResolutionValue moduleResolutionValue;
     BazelDepGraphValue depGraphValue;
     BazelLockFileValue oldLockfile;
-    BazelLockFileValue oldHiddenLockfile;
     try {
       moduleResolutionValue =
           (BazelModuleResolutionValue) evaluator.getExistingValue(BazelModuleResolutionValue.KEY);
       depGraphValue = (BazelDepGraphValue) evaluator.getExistingValue(BazelDepGraphValue.KEY);
       oldLockfile = (BazelLockFileValue) evaluator.getExistingValue(BazelLockFileValue.KEY);
-      oldHiddenLockfile =
-          (BazelLockFileValue) evaluator.getExistingValue(BazelLockFileValue.HIDDEN_KEY);
     } catch (InterruptedException e) {
       // Not thrown in Bazel.
       throw new IllegalStateException(e);
@@ -97,9 +95,9 @@ public class BazelLockFileModule extends BlazeModule {
       // has already been reported at this point.
       return;
     }
-    if (oldHiddenLockfile == null) {
-      oldHiddenLockfile = BazelLockFileValue.EMPTY_LOCKFILE;
-    }
+    HiddenLockfileCache hiddenLockfileCache =
+        env.getRuntime().getBlazeModule(BazelRepositoryModule.class).getHiddenLockfileCache();
+    BazelLockFileValue oldHiddenLockfile = hiddenLockfileCache.get();
 
     // All nodes corresponding to module extensions that have been evaluated in the current build
     // are done at this point. Look up entries by eval keys to record results even if validation
@@ -191,7 +189,6 @@ public class BazelLockFileModule extends BlazeModule {
               }
             });
 
-    final BazelLockFileValue oldHiddenLockfileFinal = oldHiddenLockfile;
     Thread updateHiddenLockfile =
         Thread.startVirtualThread(
             () -> {
@@ -199,7 +196,7 @@ public class BazelLockFileModule extends BlazeModule {
               // but avoiding reevaluations on server startups helps cold build performance.
               var reproducibleExtensionInfos =
                   combineModuleExtensions(
-                      oldHiddenLockfileFinal.getModuleExtensions(),
+                      oldHiddenLockfile.getModuleExtensions(),
                       newExtensionInfos,
                       /* hasUsages= */ depGraphValue.getExtensionUsagesTable()::containsRow,
                       /* reproducible= */ true);
@@ -211,7 +208,8 @@ public class BazelLockFileModule extends BlazeModule {
                       .setFactsVersions(relevantHiddenFactsVersions)
                       .build();
 
-              if (!newHiddenLockfile.equals(oldHiddenLockfileFinal)) {
+              if (!newHiddenLockfile.equals(oldHiddenLockfile)) {
+                hiddenLockfileCache.set(newHiddenLockfile);
                 updateLockfile(outputBase, newHiddenLockfile);
               }
             });

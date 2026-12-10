@@ -64,6 +64,7 @@ import net.starlark.java.eval.StarlarkSemantics;
  */
 public class SingleExtensionEvalFunction implements SkyFunction {
   private final BlazeDirectories directories;
+  private final HiddenLockfileCache hiddenLockfileCache;
   private final Supplier<ImmutableMap<String, String>> repoEnvSupplier;
   private final Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier;
 
@@ -74,9 +75,11 @@ public class SingleExtensionEvalFunction implements SkyFunction {
 
   public SingleExtensionEvalFunction(
       BlazeDirectories directories,
+      HiddenLockfileCache hiddenLockfileCache,
       Supplier<ImmutableMap<String, String>> repoEnvSupplier,
       Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier) {
     this.directories = directories;
+    this.hiddenLockfileCache = hiddenLockfileCache;
     this.repoEnvSupplier = repoEnvSupplier;
     this.nonstrictRepoEnvSupplier = nonstrictRepoEnvSupplier;
   }
@@ -178,16 +181,12 @@ public class SingleExtensionEvalFunction implements SkyFunction {
     // Store workspace lockfile facts separately for validation in ERROR mode
     Facts workspaceLockfileFacts = Facts.EMPTY;
     if (!lockfileMode.equals(LockfileMode.OFF)) {
-      var lockfiles =
-          env.getValuesAndExceptions(
-              ImmutableList.of(BazelLockFileValue.KEY, BazelLockFileValue.HIDDEN_KEY));
       BazelLockFileValue workspaceLockfile =
-          (BazelLockFileValue) lockfiles.get(BazelLockFileValue.KEY);
-      BazelLockFileValue hiddenLockfile =
-          (BazelLockFileValue) lockfiles.get(BazelLockFileValue.HIDDEN_KEY);
-      if (workspaceLockfile == null || hiddenLockfile == null) {
+          (BazelLockFileValue) env.getValue(BazelLockFileValue.KEY);
+      if (workspaceLockfile == null) {
         return null;
       }
+      BazelLockFileValue hiddenLockfile = hiddenLockfileCache.get();
       // The facts recorded by the most recent actual evaluation of the extension, if there is
       // such a record at the current facts_version. Unlike the workspace lockfile, the hidden
       // lockfile is not subject to manual edits or merges, so this can be compared against the
