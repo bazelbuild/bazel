@@ -42,7 +42,9 @@ public class HashInputStreamTest {
         new InputStreamReader(
             new HashInputStream(
                 new ByteArrayInputStream("hello".getBytes(UTF_8)),
-                Checksum.fromString(KeyType.SHA1, "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d")),
+                Checksum.fromString(
+                    KeyType.SHA256,
+                    "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")),
             UTF_8)) {
       assertThat(CharStreams.toString(reader)).isEqualTo("hello");
     }
@@ -56,7 +58,9 @@ public class HashInputStreamTest {
         new InputStreamReader(
             new HashInputStream(
                 new ByteArrayInputStream("hello".getBytes(UTF_8)),
-                Checksum.fromString(KeyType.SHA1, "0000000000000000000000000000000000000000")),
+                Checksum.fromString(
+                    KeyType.SHA256,
+                    "0000000000000000000000000000000000000000000000000000000000000000")),
             UTF_8)) {
       assertThat(CharStreams.toString(reader))
           .isNull(); // Only here to make @CheckReturnValue happy.

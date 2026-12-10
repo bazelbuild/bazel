@@ -540,6 +540,51 @@ class RemoteRepoContentsCacheTest(
     _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
 
+  def testRecordedInputs_lostBatch(self):
+    # An intermediate cache entry stores its batches of recorded inputs as
+    # stdout. A cache that doesn't check stdout when serving an action result
+    # can return the entry after evicting that blob, which must not keep the
+    # entry from being rewritten.
+    self.StopRemoteWorker()
+    self._worker_port = self.StartRemoteWorker(
+        ['--noaction_cache_integrity_check']
+    )
+    self.ScratchFile('.bazelrc', self.BazelrcLines())
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel', ['exports_files(["input.txt"])'])
+    self.ScratchFile('input.txt', ['input'])
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("data.txt", rctx.read(Label("//:input.txt")))',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The repo is refetched after its batch of recorded inputs is lost.
+    self.DeleteCasEntry(b'FILE:@@//input.txt\n')
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The refetch rewrote the entry, so it is found after expunging.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
   def testRecordedInputs_missingRepoMapping(self):
     # Constructing a Label with an apparent repo name that isn't mapped records
     # the missing mapping, which must validate as missing when the repo is
@@ -1249,6 +1294,61 @@ class RemoteRepoContentsCacheTest(
     )
     self.assertTrue(os.path.isdir(os.path.join(repo_dir, 'sysroot/empty_dir')))
     with open(out) as f:
+      self.assertEqual(f.read(), 'source-directory-data')
+
+  def testUseCachedRepositorySourceDirectoryInRemoteAction(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            (
+                '  rctx.file("BUILD", "filegroup(name=\'sysroot\','
+                " srcs=['.'], visibility=['//visibility:public'])\")"
+            ),
+            '  rctx.file("include/data.txt", "source-directory-data")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'main/BUILD.bazel',
+        [
+            'genrule(',
+            '  name = "read_source_directory",',
+            '  srcs = ["@my_repo//:sysroot"],',
+            '  outs = ["out.txt"],',
+            (
+                '  cmd = "cat $(location @my_repo//:sysroot)/include/data.txt >'
+                ' $@",'
+            ),
+            ')',
+        ],
+    )
+
+    repo_dir = self.RepoDir('my_repo')
+    # Populate the repository cache without caching the action.
+    _, _, stderr = self.RunBazel(['query', '@my_repo//:sysroot'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.RunBazel(['clean', '--expunge'])
+
+    _, _, stderr = self.RunBazel([
+        'build',
+        '//main:read_source_directory',
+        '--spawn_strategy=remote',
+        '--remote_executor=grpc://localhost:' + str(self._worker_port),
+    ])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertFalse(os.path.exists(os.path.join(repo_dir, 'include/data.txt')))
+    with open(self.Path('bazel-bin/main/out.txt')) as f:
       self.assertEqual(f.read(), 'source-directory-data')
 
   def testUseSourceDirectoryWithSymlinksInBuildRule_actionDoesNotUseCache(

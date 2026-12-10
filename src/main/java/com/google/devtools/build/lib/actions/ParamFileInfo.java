@@ -40,6 +40,10 @@ public record ParamFileInfo(
   public ParamFileInfo {
     Preconditions.checkNotNull(fileType);
     Preconditions.checkNotNull(flagFormatString);
+    if (paramFileName != null) {
+      Preconditions.checkArgument(
+          isValidParamFileName(paramFileName), "Invalid param file name: \"%s\"", paramFileName);
+    }
   }
 
   @AutoCodec.Instantiator
@@ -67,6 +71,19 @@ public record ParamFileInfo(
   @Nullable
   public String getParamFileName() {
     return paramFileName();
+  }
+
+  /**
+   * Returns whether {@code paramFileName} is a valid single-segment filename for a parameter file.
+   */
+  public static boolean isValidParamFileName(String paramFileName) {
+    return !paramFileName.isEmpty()
+        && !paramFileName.equals(".")
+        && !paramFileName.equals("..")
+        && paramFileName.indexOf('/') == -1
+        && paramFileName.indexOf('\\') == -1
+        && paramFileName.indexOf(':') == -1
+        && paramFileName.indexOf('\0') == -1;
   }
 
   public static Builder builder(ParameterFileType parameterFileType) {

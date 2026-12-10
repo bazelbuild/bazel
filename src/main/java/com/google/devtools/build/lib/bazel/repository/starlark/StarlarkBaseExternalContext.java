@@ -36,6 +36,7 @@ import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache.KeyType;
 import com.google.devtools.build.lib.bazel.repository.decompressor.DecompressorDescriptor;
 import com.google.devtools.build.lib.bazel.repository.decompressor.DecompressorValue;
+import com.google.devtools.build.lib.bazel.repository.decompressor.PathContainment;
 import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.bazel.repository.downloader.HttpUtils;
@@ -64,6 +65,7 @@ import com.google.devtools.build.lib.util.OsUtils;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStatus;
+import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -71,6 +73,7 @@ import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
+import com.google.devtools.build.skyframe.SkyKey;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.ForOverride;
 import java.io.File;
@@ -111,6 +114,7 @@ import net.starlark.java.eval.StarlarkInt;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.StarlarkValue;
+import net.starlark.java.eval.Tuple;
 import net.starlark.java.syntax.Location;
 
 /** A common base class for Starlark "ctx" objects related to external dependencies. */
@@ -274,7 +278,13 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
   @Nullable
   protected String getValueAndRecordInput(RepoRecordedInput input)
       throws InterruptedException, NeedsSkyframeRestartException, IOException {
-    var maybeValue = input.getValue(env, directories);
+    return recordInput(input, input.getValue(env, directories));
+  }
+
+  @CanIgnoreReturnValue
+  @Nullable
+  private String recordInput(RepoRecordedInput input, MaybeValue maybeValue)
+      throws NeedsSkyframeRestartException, IOException {
     if (env.valuesMissing()) {
       throw new NeedsSkyframeRestartException();
     }
@@ -322,12 +332,31 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
 
   protected void checkInOutputDirectory(String operation, StarlarkPath path)
       throws RepositoryFunctionException {
-    if (!path.getPath().startsWith(workingDirectory)) {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ false);
+  }
+
+  protected void checkInOutputDirectory(String operation, StarlarkPath path, boolean checkLeaf)
+      throws RepositoryFunctionException {
+    try {
+      if (!PathContainment.isWithinRoot(workingDirectory, path.getPath(), checkLeaf)) {
+        throw outsideOutputDirectoryException(operation, path);
+      }
+    } catch (FileSymlinkLoopException e) {
       throw new RepositoryFunctionException(
           Starlark.errorf(
-              "Cannot %s outside of the repository directory for path %s", operation, path),
+              "Cannot %s due to symlink loop for path %s: %s", operation, path, e.getMessage()),
           Transience.PERSISTENT);
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(e, Transience.TRANSIENT);
     }
+  }
+
+  private static RepositoryFunctionException outsideOutputDirectoryException(
+      String operation, StarlarkPath path) {
+    return new RepositoryFunctionException(
+        Starlark.errorf(
+            "Cannot %s outside of the repository directory for path %s", operation, path),
+        Transience.PERSISTENT);
   }
 
   /**
@@ -844,8 +873,11 @@ When <code>sha256</code> or <code>integrity</code> is user specified, setting an
     env.getListener().post(w);
 
     try {
-      checkInOutputDirectory("write", outputPath);
+      checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
       makeDirectories(outputPath.getPath());
+      if (outputPath.getPath().isSymbolicLink()) {
+        outputPath.getPath().delete();
+      }
     } catch (IOException e) {
       download =
           new PendingDownload(
@@ -1116,7 +1148,7 @@ Strip the given number of leading components from file paths on extraction. Only
             thread.getCallerLocation());
 
     StarlarkPath outputPath = getPath(output, thread);
-    checkInOutputDirectory("write", outputPath);
+    checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
     createDirectory(outputPath.getPath());
 
     Path downloadedPath;
@@ -1375,7 +1407,7 @@ Strip the given number of leading components from file paths on extraction. Only
     maybeWatch(archivePath, ShouldWatch.fromString(watchArchive));
 
     StarlarkPath outputPath = getPath(output, thread);
-    checkInOutputDirectory("write", outputPath);
+    checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
 
     Map<String, String> renameFilesMap =
         Dict.cast(renameFiles, String.class, String.class, "rename_files");
@@ -1783,8 +1815,8 @@ Strip the given number of leading components from file paths on extraction. Only
       case String s -> new StarlarkPath(this, workingDirectory.getRelative(s));
       case Label label -> getPathFromLabel(label, /* materialize= */ true, thread);
       case StarlarkPath starlarkPath -> starlarkPath;
-      // This can never happen because we check it in the Starlark interpreter.
-      default -> throw new IllegalArgumentException("expected string or label for path");
+      default ->
+          throw Starlark.errorf("expected a string, Label, or path, got %s", Starlark.type(path));
     };
   }
 
@@ -1971,8 +2003,8 @@ Strip the given number of leading components from file paths on extraction. Only
       name = "watch",
       doc =
           """
-          Tells Bazel to watch for changes to the given path, whether or not it exists, or \
-          whether it's a file or a directory. Any changes to the file or directory will \
+          Tells Bazel to watch for changes to the given paths, whether or not they exist, or \
+          whether they are files or directories. A change to any watched path will \
           invalidate this repository or module extension, and cause it to be refetched or \
           re-evaluated next time.<p>"Changes" include changes to the contents of the file \
           (if the path is a file); if the path was a file but is now a directory, or vice \
@@ -1984,20 +2016,39 @@ Strip the given number of leading components from file paths on extraction. Only
           result in an error. A module extension attempting to watch a path outside the \
           current Bazel workspace will also result in an error.
           """,
-      parameters = {
-        @Param(
-            name = "path",
-            allowedTypes = {
-              @ParamType(type = String.class),
-              @ParamType(type = Label.class),
-              @ParamType(type = StarlarkPath.class)
-            },
-            doc = "Path of the file to watch."),
-      },
+      extraPositionals =
+          @Param(
+              name = "paths",
+              doc =
+                  "The paths to watch, each a <code>string</code>, <code>Label</code>, or"
+                      + " <code>path</code>."),
       useStarlarkThread = true)
-  public void watchForStarlark(Object path, StarlarkThread thread)
+  public void watchForStarlark(Tuple paths, StarlarkThread thread)
       throws RepositoryFunctionException, EvalException, InterruptedException {
-    maybeWatch(getPath(path, thread), ShouldWatch.YES);
+    if (paths.isEmpty()) {
+      return;
+    }
+    if (paths.size() == 1) {
+      maybeWatch(getPath(paths.get(0), thread), ShouldWatch.YES);
+      return;
+    }
+    var inputs = LinkedHashMap.<RepoRecordedInput.File, SkyKey>newLinkedHashMap(paths.size());
+    for (Object path : paths) {
+      var input =
+          new RepoRecordedInput.File(
+              toRepoCacheFriendlyPath(getPath(path, thread).getPath(), ShouldWatch.YES));
+      inputs.computeIfAbsent(input, file -> file.getSkyKey(directories));
+    }
+    var results = env.getValuesAndExceptions(inputs.values());
+    try {
+      for (var entry : inputs.entrySet()) {
+        var input = entry.getKey();
+        var key = entry.getValue();
+        recordInput(input, input.toMarkerValue(key, results.get(key)));
+      }
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(e, Transience.TRANSIENT);
+    }
   }
 
   // Create parent directories for the given path

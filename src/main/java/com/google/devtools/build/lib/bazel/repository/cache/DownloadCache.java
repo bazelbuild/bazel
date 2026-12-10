@@ -39,7 +39,6 @@ public class DownloadCache {
 
   /** The types of cache keys used. */
   public enum KeyType {
-    SHA1("SHA-1", "\\p{XDigit}{40}", "sha1"),
     SHA256("SHA-256", "\\p{XDigit}{64}", "sha256"),
     SHA384("SHA-384", "\\p{XDigit}{96}", "sha384"),
     SHA512("SHA-512", "\\p{XDigit}{128}", "sha512"),
@@ -317,7 +316,7 @@ public class DownloadCache {
    *
    * @param expectedChecksum The expected checksum of the file.
    * @param filePath The path to the file.
-   * @param keyType The type of hash function. e.g. SHA-1, SHA-256
+   * @param keyType The type of hash function. e.g. SHA-256, SHA-512
    * @throws IOException If the checksum does not match or the file cannot be hashed, an exception
    *     is thrown.
    */
@@ -359,7 +358,7 @@ public class DownloadCache {
   /**
    * Obtain the checksum of a file.
    *
-   * @param keyType The type of hash function. e.g. SHA-1, SHA-256.
+   * @param keyType The type of hash function. e.g. SHA-256, SHA-512.
    * @param path The path to the file.
    */
   public static String getChecksum(KeyType keyType, Path path)

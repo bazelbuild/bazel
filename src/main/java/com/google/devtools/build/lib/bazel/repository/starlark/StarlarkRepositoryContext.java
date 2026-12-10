@@ -569,7 +569,7 @@ public class StarlarkRepositoryContext extends StarlarkBaseExternalContext {
     int strip = Starlark.toInt(stripI, "strip");
     StarlarkPath starlarkPath = getPath(patchFile, thread);
     StarlarkPath directoryPath = getPath(directory, thread);
-    checkInOutputDirectory("write", directoryPath);
+    checkInOutputDirectory("write", directoryPath, /* checkLeaf= */ true);
     WorkspaceRuleEvent w =
         WorkspaceRuleEvent.newPatchEvent(
             starlarkPath.toString(),
