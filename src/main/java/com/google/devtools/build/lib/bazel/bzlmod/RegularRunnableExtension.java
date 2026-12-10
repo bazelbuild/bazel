@@ -220,7 +220,6 @@ final class RegularRunnableExtension implements RunnableExtension {
       SingleExtensionUsagesValue usagesValue,
       StarlarkSemantics starlarkSemantics,
       ModuleExtensionId extensionId,
-      RepositoryMapping mainRepositoryMapping,
       Facts facts,
       RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode)
       throws InterruptedException, ExternalDepsException, EvalException {
@@ -232,7 +231,7 @@ final class RegularRunnableExtension implements RunnableExtension {
             extensionId.bzlFileLabel().getPackageIdentifier(),
             BazelModuleContext.of(bzlLoadValue.getModule()).repoMapping(),
             usagesValue.getRepoOverrides(),
-            mainRepositoryMapping,
+            env,
             env.getListener());
     ModuleExtensionMetadata moduleExtensionMetadata;
     try (Mutability mu =
