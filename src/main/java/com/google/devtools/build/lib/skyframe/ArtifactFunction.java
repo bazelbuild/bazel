@@ -224,8 +224,7 @@ public final class ArtifactFunction implements SkyFunction {
     var children = HashSet.<PathFragment>newHashSet(value.getChildren().size());
     var parentDirs = new HashSet<PathFragment>();
     for (TreeFileArtifact child : value.getChildren()) {
-      // The parent-relative path of a child in a subdirectory is relative to the subdirectory.
-      var relativePath = child.getExecPath().relativeTo(artifact.getExecPath());
+      var relativePath = child.getParentRelativePath();
       children.add(relativePath);
       var dir = relativePath.getParentDirectory();
       while (!dir.isEmpty() && parentDirs.add(dir)) {
