@@ -23,6 +23,8 @@ import javax.annotation.Nullable;
  * Creates an {@link OutputStream} backed by a file that isn't actually opened until the first data
  * is written. This is useful to only have as many open file descriptors as necessary at a time to
  * avoid running into system limits.
+ *
+ * <p>Safe for concurrent use.
  */
 public class LazyFileOutputStream extends OutputStream implements MaybePathBacked {
 
@@ -64,6 +66,7 @@ public class LazyFileOutputStream extends OutputStream implements MaybePathBacke
     closed = true;
     if (out != null) {
       out.close();
+      out = null;
     }
   }
 
@@ -79,11 +82,6 @@ public class LazyFileOutputStream extends OutputStream implements MaybePathBacke
   }
 
   private void ensureOpen() throws IOException {
-    // A download can write after it was canceled and its stream closed. If the file wasn't open
-    // yet, opening it now would leak the handle: nothing would close it. On Windows, the leaked
-    // handle prevents the file from being deleted until the next GC. The download writes and the
-    // cancellation closes on different threads, so all methods are synchronized: close() either
-    // runs before the file is opened, or waits and then closes it.
     if (closed) {
       throw new IOException("Stream closed: " + path);
     }
