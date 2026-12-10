@@ -707,6 +707,7 @@ launcher_flag_alias(
         bazel_features = struct(
           cc = struct(
             _get_link_args_has_param_file_name = True,
+            _map_directory_supports_cc_compile = True,
             _toolchain_type_in_rules_cc = False,
             cc_common_is_in_rules_cc = True,
           ),
