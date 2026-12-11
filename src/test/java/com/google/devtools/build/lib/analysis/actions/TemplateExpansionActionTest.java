@@ -252,6 +252,48 @@ public class TemplateExpansionActionTest extends FoundationTestCase {
             Substitution.of("%key%", StringEncoding.unicodeToInternal(SPECIAL_CHARS))));
   }
 
+  @Test
+  public void testStarlarkContent_sourceArtifact_returnsExpandedContent() throws Exception {
+    String expected =
+        """
+        key=foo
+        value=bar
+        """;
+    assertThat(createWithArtifact().getStarlarkContent()).isEqualTo(expected);
+  }
+
+  @Test
+  public void testStarlarkContent_derivedArtifact_returnsNull() throws Exception {
+    Path derivedPath =
+        scratch.overwriteFile("/workspace/out/template.txt", StandardCharsets.UTF_8, TEMPLATE);
+    Artifact derivedTemplate = ActionsTestUtil.createArtifact(outputRoot, derivedPath);
+    TemplateExpansionAction action =
+        new TemplateExpansionAction(
+            NULL_ACTION_OWNER, derivedTemplate, outputArtifact, substitutions, false);
+    assertThat(action.getStarlarkContent()).isNull();
+  }
+
+  @Test
+  public void testStarlarkContent_externalSourceSymlink_returnsNull() throws Exception {
+    scratch.file("/outside/secret.txt", StandardCharsets.UTF_8, "secret=%key%");
+    Path symlinkPath = scratch.symlink("/workspace/external_link.txt", "../outside/secret.txt");
+    Artifact symlinkTemplate = ActionsTestUtil.createArtifact(inputArtifact.getRoot(), symlinkPath);
+    TemplateExpansionAction action =
+        new TemplateExpansionAction(
+            NULL_ACTION_OWNER, symlinkTemplate, outputArtifact, substitutions, false);
+    assertThat(action.getStarlarkContent()).isNull();
+  }
+
+  @Test
+  public void testStarlarkContent_danglingExternalSourceSymlink_returnsNull() throws Exception {
+    Path symlinkPath = scratch.symlink("/workspace/dangling_link.txt", "../outside/missing.txt");
+    Artifact symlinkTemplate = ActionsTestUtil.createArtifact(inputArtifact.getRoot(), symlinkPath);
+    TemplateExpansionAction action =
+        new TemplateExpansionAction(
+            NULL_ACTION_OWNER, symlinkTemplate, outputArtifact, substitutions, false);
+    assertThat(action.getStarlarkContent()).isNull();
+  }
+
   private String computeKey(TemplateExpansionAction action)
       throws EvalException, InterruptedException {
     Fingerprint fp = new Fingerprint();

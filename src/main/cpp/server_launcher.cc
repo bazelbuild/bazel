@@ -624,7 +624,7 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
   for (const auto& var :
        {"_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS"}) {
     if (blaze::ExistsEnv(var)) {
-      BAZEL_LOG(WARNING) << "ignoring " << var << " in environment.";
+      BAZEL_LOG(INFO) << "ignoring " << var << " in environment.";
       result[var] = EnvVarValue(EnvVarAction::UNSET, "");
     }
   }

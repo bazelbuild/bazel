@@ -62,8 +62,7 @@ public final class DeferredNestedSetCodec extends DeferredObjectCodec<NestedSet<
       return;
     }
     codedOut.writeBoolNoTag(false);
-    context.putSharedValue(
-        (Object[]) obj.getChildren(), /* distinguisher= */ null, nestedArrayCodec(), codedOut);
+    context.putSharedValue((Object[]) obj.getChildren(), nestedArrayCodec(), codedOut);
   }
 
   @Override
@@ -80,11 +79,7 @@ public final class DeferredNestedSetCodec extends DeferredObjectCodec<NestedSet<
       context.deserialize(codedIn, builder, DeserializationBuilder::setChildren);
     } else {
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          nestedArrayCodec(),
-          builder,
-          DeserializationBuilder::setChildren);
+          codedIn, nestedArrayCodec(), builder, DeserializationBuilder::setChildren);
     }
     return builder;
   }

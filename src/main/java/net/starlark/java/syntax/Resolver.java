@@ -261,6 +261,8 @@ public final class Resolver extends NodeVisitor {
     private final int functionId;
     // Used only for toplevel or expr-wrapping functions; set to -1 otherwise.
     private final int numBindingSlotsInFile;
+    // Used only for toplevel or expr-wrapping functions; set to -1 otherwise.
+    private final int numCastExpressionsInFile;
     private final ImmutableList<Parameter> params;
     private final ImmutableList<Statement> body;
     private final boolean hasVarargs;
@@ -279,6 +281,7 @@ public final class Resolver extends NodeVisitor {
         Location loc,
         int functionId,
         int numBindingSlotsInFile,
+        int numCastExpressionsInFile,
         ImmutableList<Parameter> params,
         ImmutableList<Statement> body,
         boolean hasVarargs,
@@ -292,6 +295,7 @@ public final class Resolver extends NodeVisitor {
       this.location = loc;
       this.functionId = functionId;
       this.numBindingSlotsInFile = numBindingSlotsInFile;
+      this.numCastExpressionsInFile = numCastExpressionsInFile;
       this.params = params;
       this.body = body;
       this.hasVarargs = hasVarargs;
@@ -352,6 +356,14 @@ public final class Resolver extends NodeVisitor {
      */
     int getNumBindingSlotsInFile() {
       return numBindingSlotsInFile;
+    }
+
+    /**
+     * For the toplevel function of a file or the wrapper function of an expression, returns the
+     * number of {@link CastExpression} nodes in the file or expression. Otherwise, returns -1.
+     */
+    int getNumCastExpressionsInFile() {
+      return numCastExpressionsInFile;
     }
 
     /** Returns the value denoted by the function's doc string literal, or null if absent. */
@@ -610,6 +622,7 @@ public final class Resolver extends NodeVisitor {
   private int loopCount;
   private int nextBindingSlotId = 0;
   private int nextFunctionId = 0;
+  private int nextCastId = 0;
   private int functionDepth = 0;
 
   /**
@@ -985,6 +998,7 @@ public final class Resolver extends NodeVisitor {
 
   @Override
   public void visit(CastExpression node) {
+    node.setCastId(nextCastId++);
     if (options.resolveTypeSyntax()) {
       visit(node.getType());
     }
@@ -1234,6 +1248,7 @@ public final class Resolver extends NodeVisitor {
         loc,
         nextFunctionId++,
         /* numBindingSlotsInFile= */ -1, // unset for non-toplevel
+        /* numCastExpressionsInFile= */ -1, // unset for non-toplevel
         params.build(),
         body,
         star != null && star.getIdentifier() != null,
@@ -1438,6 +1453,7 @@ public final class Resolver extends NodeVisitor {
             file.getStartLocation(),
             r.nextFunctionId++,
             r.nextBindingSlotId,
+            r.nextCastId,
             /* params= */ ImmutableList.of(),
             /* body= */ stmts,
             /* hasVarargs= */ false,
@@ -1479,6 +1495,7 @@ public final class Resolver extends NodeVisitor {
         expr.getStartLocation(),
         r.nextFunctionId++,
         r.nextBindingSlotId,
+        r.nextCastId,
         /* params= */ ImmutableList.of(),
         ImmutableList.of(ReturnStatement.make(expr)),
         /* hasVarargs= */ false,

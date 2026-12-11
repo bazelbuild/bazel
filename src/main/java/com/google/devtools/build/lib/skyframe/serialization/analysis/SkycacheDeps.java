@@ -103,6 +103,7 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       String serializedFrontierProfile,
       boolean skycacheAnalysisOnly,
       boolean emitUploadedEvents,
+      int maxSerializationCacheSize,
       Fingerprinter fingerprinterForAnalysisCaching,
       InMemoryGraph graph,
       EventBus eventBus,
@@ -129,7 +130,8 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
                     new FingerprintValueService(
                         commandExecutor,
                         store,
-                        new FingerprintValueCache(FingerprintValueCache.SyncMode.NOT_LINKED),
+                        new FingerprintValueCache(
+                            FingerprintValueCache.SyncMode.NOT_LINKED, maxSerializationCacheSize),
                         fingerprinterForAnalysisCaching),
                 directExecutor());
     this.fingerprintValueService =
@@ -241,6 +243,9 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
   @Nullable
   public FileOpNodeMemoizingLookup getFileOpNodes() throws InterruptedException {
     checkEnabled();
+    if (!mode.isUploadEnabled()) {
+      return null;
+    }
 
     if (fileOpNodes != null) {
       return fileOpNodes;
@@ -277,7 +282,8 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       return null;
     }
     ObjectCodecs codecs = getObjectCodecs();
-    FileOpNodeMemoizingLookup fileOp = Preconditions.checkNotNull(getFileOpNodes());
+    FileOpNodeMemoizingLookup fileOp =
+        mode.isUploadEnabled() ? Preconditions.checkNotNull(getFileOpNodes()) : null;
 
     synchronized (this) {
       if (skyValueRetriever == null) {

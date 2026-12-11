@@ -20,6 +20,7 @@ import static java.util.Comparator.comparing;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.reflect.TypeToken;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -31,6 +32,7 @@ import net.starlark.java.annot.StarlarkAnnotations;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.annot.StarlarkMethod;
 import net.starlark.java.syntax.StarlarkType;
+import net.starlark.java.syntax.TokenKind;
 import net.starlark.java.syntax.TypeConstructor;
 import net.starlark.java.syntax.TypeContext;
 import net.starlark.java.syntax.Types;
@@ -146,9 +148,8 @@ public final class CallUtils {
       this.clazz = clazz;
     }
 
-    // TODO: #28325 - Populate supertypes where possible. If a class implements eval.Sequence, its
-    // StarlarkBuiltinAutoType should have `Sequence` as a supertype. The StarlarkType hierarchy
-    // should be compatible with the Java inheritance hierarchy.
+    // TODO: #28325 - Verify that the StarlarkType hierarchy is compatible with the Java inheritance
+    // hierarchy.
     static ImmutableList<StarlarkType> buildSupertypes(
         Class<?> clazz, ClassDescriptor classDescriptor) {
       ImmutableList.Builder<StarlarkType> builder = ImmutableList.builder();
@@ -158,6 +159,15 @@ public final class CallUtils {
       } else if (StarlarkCallable.class.isAssignableFrom(clazz)) {
         // StarlarkCallable implementations are callable, with an unspecified signature.
         builder.add(Types.ANY_CALLABLE);
+      }
+      if (Sequence.class.isAssignableFrom(clazz)) {
+        StarlarkType elementType =
+            starlarkTypeFromJavaGenericTypeArg(clazz, Sequence.class, /* index= */ 0);
+        builder.add(Types.sequence(elementType));
+      } else if (StarlarkIterable.class.isAssignableFrom(clazz)) {
+        StarlarkType elementType =
+            starlarkTypeFromJavaGenericTypeArg(clazz, StarlarkIterable.class, /* index= */ 0);
+        builder.add(Types.iterable(elementType));
       }
       if (StarlarkAnnotations.isAssignableToStructType(clazz)) {
         if (StarlarkAnnotations.getStarlarkBuiltin(clazz).isStructType()) {
@@ -179,6 +189,24 @@ public final class CallUtils {
       return builder.build();
     }
 
+    /**
+     * Returns the {@link StarlarkType} corresponding to the Java type of the index-th type argument
+     * of the given base class extended by, or interface implemented by, a given Java class. Falls
+     * back to {@link Types#ANY} if the type argument is not a {@link Class}.
+     *
+     * <p>For example, given {@code class MyDict<T> extends Map<String, T>}, {@code
+     * starlarkTypeFromJavaGenericTypeArg(MyDict.class, Map.class, 0)} returns {@link Types#STR},
+     * while {@code starlarkTypeFromJavaGenericTypeArg(MyDict.class, Map.class, 1)} returns {@link
+     * Types#ANY}.
+     */
+    // TODO: #27370 - Support non-Class type arguments.
+    private static StarlarkType starlarkTypeFromJavaGenericTypeArg(
+        Class<?> clazz, Class<?> genericBaseClass, int index) {
+      return Starlark.getStarlarkTypeFromJavaType(
+          TypeToken.of(clazz).resolveType(genericBaseClass.getTypeParameters()[index]).getType(),
+          /* objectIsAny= */ true);
+    }
+
     @Override
     public ImmutableList<StarlarkType> getSupertypes(TypeContext context) {
       return checkNotNull(context.getStarlarkBuiltinAutoTypeSupertypes(clazz));
@@ -193,6 +221,31 @@ public final class CallUtils {
     @Override
     public String typeRepr() {
       return typeRepr;
+    }
+
+    @Override
+    @Nullable
+    public StarlarkType inferBinaryOperator(
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
+      if ((operator == TokenKind.IN || operator == TokenKind.NOT_IN)
+          && !thisLeft
+          && (StarlarkMembershipTestable.class.isAssignableFrom(clazz)
+              || StarlarkIndexable.Threaded.class.isAssignableFrom(clazz))) {
+        // TODO: #32443 - Validate `that` type.
+        return Types.BOOL;
+      }
+      return null;
+    }
+
+    @Override
+    @Nullable
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) {
+      if (StarlarkIndexable.class.isAssignableFrom(clazz)
+          || StarlarkIndexable.Threaded.class.isAssignableFrom(clazz)) {
+        // TODO: #32443 - Validate keyType.
+        return Types.ANY;
+      }
+      return null;
     }
   }
 

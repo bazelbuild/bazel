@@ -155,6 +155,7 @@ load("@rules_java//toolchains:default_java_toolchain.bzl", "default_java_toolcha
 default_java_toolchain(
     name = "fake_java_toolchain",
     bootclasspath = [":dummy.jar"],
+    deps_checker = None,
     genclass = ":dummy.jar",
     header_compiler = ":dummy.jar",
     header_compiler_direct = ":dummy.jar",
@@ -163,6 +164,7 @@ default_java_toolchain(
     java_runtime = "@local_jdk//:jdk",
     javabuilder = ":dummy.jar",
     oneversion = ":dummy.jar",
+    proguard_allowlister = None,
     singlejar = ":dummy.jar",
     source_version = "${JAVA_VERSION}",
     target_version = "${JAVA_VERSION}",
@@ -174,12 +176,24 @@ EOF
     # Ignore .bazelrc: it enables the hermetic LLVM toolchains, which are not
     # available offline. Flags from .bazelrc that the offline build needs are
     # set below, like in scripts/bootstrap/bootstrap.sh.
+    local extra_analysis_args=()
+    if is_windows; then
+      extra_analysis_args+=(
+        --host_platform=//:windows_host_platform
+        --platforms=//:windows_host_platform
+        --extra_execution_platforms=//:windows_host_platform
+        --extra_toolchains=@local_config_cc_toolchains//:all
+        --experimental_override_name_platform_in_output_dir=//:windows_host_platform=w
+      )
+    fi
     ./output/bazel --ignore_all_rc_files \
       --server_javabase=$JAVABASE --host_jvm_args=--add-opens=java.base/java.nio=ALL-UNNAMED \
       build --nobuild --repository_cache=derived/repository_cache --repo_contents_cache= \
       --deleted_packages=third_party/remoteapis \
       --define=grpc_no_ares=true \
+      --@com_google_protobuf//rust:rust_proto_library_kernel=upb \
       --repo_env=APPLE_SUPPORT_LAYERING_CHECK_BETA=0 \
+      --repo_env=RULES_RS_HOST_CARGO="${CARGO}" \
       --override_repository=$(cat derived/maven/MAVEN_CANONICAL_REPO_NAME)=derived/maven \
       --java_language_version=${JAVA_VERSION} --tool_java_language_version=${JAVA_VERSION} \
       --java_runtime_version=local_jdk --tool_java_runtime_version=local_jdk \
@@ -187,6 +201,7 @@ EOF
       --@rules_rust//rust/settings:use_hermetic_macos_sdkroot=false \
       --extra_toolchains=@rules_python//python/runtime_env_toolchains:all \
       --extra_toolchains=fake_java_toolchain:all \
+      ${extra_analysis_args[@]+"${extra_analysis_args[@]}"} \
       src:bazel_nojdk &> "${TEST_log}" || fail "analysis with bootstrapped Bazel failed"
 }
 

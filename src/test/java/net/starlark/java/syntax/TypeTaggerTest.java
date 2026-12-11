@@ -909,7 +909,7 @@ public class TypeTaggerTest {
 
     assertThat(result.getType((Identifier) localAssign.getLHS())).isEqualTo(Types.NUMERIC);
     assertThat(result.getType((Identifier) nestedAssign.getLHS())).isEqualTo(Types.NUMERIC);
-    assertThat(cast.getStarlarkType()).isEqualTo(Types.NUMERIC);
+    assertThat(result.typeTable().getType(cast)).isEqualTo(Types.NUMERIC);
     assertThat(result.getType(inner))
         .isEqualTo(
             Types.generalCallable(

@@ -131,7 +131,7 @@ rule_size_test(
     # WARNING: Only adjust the number in `expect` if you are intentionally
     # adding or removing embedded tools. Know that the more embedded tools there
     # are in Bazel, the bigger the binary becomes and the slower Bazel starts.
-    expect = 250,
+    expect = 235,
     margin = 5,  # percentage
 )
 
@@ -483,6 +483,10 @@ genrule(
 
 rust_bootstrap_bundle(
     name = "bootstrap-rust",
+    cargo_lockfiles = [
+        "//src/rust:Cargo.lock",
+        "@com_google_protobuf//rust/bazel:Cargo.lock",
+    ],
     visibility = ["//:__pkg__"],
     deps = ["//src/main/java/com/google/devtools/build/lib/jni"],
 )

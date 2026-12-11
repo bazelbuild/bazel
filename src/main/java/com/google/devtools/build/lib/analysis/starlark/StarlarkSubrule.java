@@ -57,6 +57,7 @@ import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Printer;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkFunction;
+import net.starlark.java.eval.StarlarkList;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.Tuple;
@@ -143,7 +144,7 @@ public class StarlarkSubrule implements StarlarkExportable, StarlarkSubruleApi {
     checkExported();
     StarlarkRuleContext ruleContext =
         BazelRuleAnalysisThreadContext.fromOrFail(thread, getName())
-            .getRuleContext()
+            .ruleContext()
             .getStarlarkRuleContext();
     SubruleContext callerSubruleContext = ruleContext.getLockedForSubrule();
     if (callerSubruleContext != null) {
@@ -169,15 +170,19 @@ public class StarlarkSubrule implements StarlarkExportable, StarlarkSubruleApi {
       // We need to use the underlying RuleContext because the subrule attributes are hidden from
       // the rule ctx.attr
       Object value;
-      if (attribute.isExecutable()) {
-        FilesToRunProvider runfiles =
-            ruleContext.getRuleContext().getExecutablePrerequisite(attribute.getName());
-        runfilesFromDeps.add(runfiles);
-        value = runfiles;
-      } else if (attribute.getType() == BuildType.LABEL_LIST) {
-        value = ruleContext.getRuleContext().getPrerequisites(attribute.getName());
+      if (attribute.getType() == BuildType.LABEL_LIST) {
+        value =
+            StarlarkList.immutableCopyOf(
+                ruleContext.getRuleContext().getPrerequisites(attribute.getName()));
       } else if (attribute.getType() == BuildType.LABEL) {
-        if (attribute.isSingleArtifact()) {
+        if (attribute.isExecutable()) {
+          FilesToRunProvider runfiles =
+              ruleContext.getRuleContext().getExecutablePrerequisite(attribute.getName());
+          if (runfiles != null) {
+            runfilesFromDeps.add(runfiles);
+          }
+          value = runfiles;
+        } else if (attribute.isSingleArtifact()) {
           value = ruleContext.getRuleContext().getPrerequisiteArtifact(attribute.getName());
         } else {
           value = ruleContext.getRuleContext().getPrerequisite(attribute.getName());

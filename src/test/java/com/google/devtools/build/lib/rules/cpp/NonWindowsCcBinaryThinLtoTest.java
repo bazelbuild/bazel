@@ -139,8 +139,8 @@ public final class NonWindowsCcBinaryThinLtoTest extends BuildViewTestCase {
     SpawnAction linkAction = (SpawnAction) getGeneratingAction(pkgArtifact);
 
     // The cc_test source should still get LTO in this case
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "bin_test.lto/" + rootExecPath + "/pkg/_objs/bin_test/bin_test.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -153,7 +153,7 @@ public final class NonWindowsCcBinaryThinLtoTest extends BuildViewTestCase {
 
     // The linkstatic cc_library source should get shared non-LTO
     backendAction =
-        (LtoBackendAction)
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "shared.nonlto/" + rootExecPath + "/pkg/_objs/lib/libfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -210,8 +210,8 @@ public final class NonWindowsCcBinaryThinLtoTest extends BuildViewTestCase {
     SpawnAction linkAction2 = (SpawnAction) getGeneratingAction(pkgArtifact2);
 
     // The cc_test source should still get LTO in this case
-    LtoBackendAction backendAction =
-        (LtoBackendAction)
+    SpawnAction backendAction =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "bin_test.lto/" + rootExecPath1 + "/pkg/_objs/bin_test/bin_test.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
@@ -219,14 +219,14 @@ public final class NonWindowsCcBinaryThinLtoTest extends BuildViewTestCase {
     // The linkstatic cc_library sources should get shared non-LTO
 
     backendAction =
-        (LtoBackendAction)
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction, "shared.nonlto/" + rootExecPath1 + "/pkg/_objs/lib/libfile.pic.o");
     assertThat(backendAction.getMnemonic()).isEqualTo("CcLtoBackendCompile");
     assertThat(backendAction.getArguments()).contains("-fPIC");
 
-    LtoBackendAction backendAction2 =
-        (LtoBackendAction)
+    SpawnAction backendAction2 =
+        (SpawnAction)
             getPredecessorByInputName(
                 linkAction2, "shared.nonlto/" + rootExecPath2 + "/pkg/_objs/lib/libfile.pic.o");
     assertThat(backendAction2.getMnemonic()).isEqualTo("CcLtoBackendCompile");

@@ -99,6 +99,42 @@ public class ArgsParamFileTest extends BuildViewTestCase {
   }
 
   @Test
+  public void validParamFileName() throws Exception {
+    for (String validName :
+        ImmutableList.of("custom.params", ".hidden.params", "foo..bar.params", "...")) {
+      assertThat(args.setParamFileName(validName)).isSameInstanceAs(args);
+      assertThat(args.getParamFileInfo().getParamFileName()).isEqualTo(validName);
+    }
+  }
+
+  @Test
+  public void invalidParamFileName() {
+    for (String invalidName :
+        ImmutableList.of(
+            "",
+            ".",
+            "..",
+            "../foo.params",
+            "../../..",
+            "/abs.params",
+            "/",
+            "sub/file.params",
+            "sub\\file.params",
+            "..\\foo.params",
+            "C:/foo.params",
+            "C:\\foo.params",
+            "foo.params:stream",
+            "foo\0bar.params")) {
+      EvalException e =
+          assertThrows(
+              "Expected EvalException for: " + invalidName,
+              EvalException.class,
+              () -> args.setParamFileName(invalidName));
+      assertThat(e).hasMessageThat().contains("Invalid value for parameter \"path\"");
+    }
+  }
+
+  @Test
   public void shell() throws Exception {
     args.setParamFileFormat("shell");
     assertThat(toParamFile(args))

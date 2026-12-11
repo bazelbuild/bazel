@@ -15,7 +15,6 @@ package com.google.devtools.build.skyframe;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import com.github.benmanes.caffeine.cache.Cache;
 import com.google.common.base.Supplier;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableMap;
@@ -27,7 +26,6 @@ import com.google.devtools.build.lib.concurrent.QuiescingExecutor;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.events.Reportable;
 import com.google.devtools.build.skyframe.QueryableGraph.Reason;
-import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
@@ -56,7 +54,7 @@ class ParallelEvaluatorContext {
   private final ErrorInfoManager errorInfoManager;
   private final GraphInconsistencyReceiver graphInconsistencyReceiver;
   private final QuiescingExecutor executor;
-  private final Cache<SkyKey, SkyKeyComputeState> stateCache;
+  private final ComputeStateCache stateCache;
   private final boolean dfsScheduling;
   @Nullable private final ConcurrentHashMap<SkyKey, Integer> nodeDepths;
 
@@ -86,7 +84,7 @@ class ParallelEvaluatorContext {
       GraphInconsistencyReceiver graphInconsistencyReceiver,
       QuiescingExecutor executor,
       Supplier<NodeEntryVisitor> visitorSupplier,
-      Cache<SkyKey, SkyKeyComputeState> stateCache,
+      ComputeStateCache stateCache,
       Predicate<SkyKey> keepGoing) {
     this.graph = graph;
     this.graphVersion = graphVersion;
@@ -237,7 +235,7 @@ class ParallelEvaluatorContext {
     return executor;
   }
 
-  Cache<SkyKey, SkyKeyComputeState> stateCache() {
+  ComputeStateCache stateCache() {
     return stateCache;
   }
 

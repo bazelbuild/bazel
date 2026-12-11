@@ -72,7 +72,8 @@ public class SafeRequestLogging {
           "--remote_exec_header",
           "--remote_downloader_header",
           "--tls_client_key",
-          "--google_credentials");
+          "--google_credentials",
+          "--auth_credentials");
 
   private static final Pattern CREDENTIAL_OPTIONS =
       Pattern.compile(
@@ -80,6 +81,14 @@ public class SafeRequestLogging {
               + CREDENTIAL_OPTION_NAMES.stream().map(s -> s.substring(2)).collect(joining("|"))
               + ")=",
           Pattern.CASE_INSENSITIVE);
+
+  /**
+   * Returns whether {@code optionName} (without leading {@code --}) is a known credential option
+   * whose values should be redacted in logs.
+   */
+  static boolean isCredentialOptionName(String optionName) {
+    return CREDENTIAL_OPTION_NAMES.contains("--" + optionName);
+  }
 
   public static ImmutableList<String> redactArguments(List<String> args) {
     ImmutableList.Builder<String> redactedArgs = ImmutableList.builder();

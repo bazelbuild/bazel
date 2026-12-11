@@ -180,11 +180,7 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
     return createAttribute(type, doc, arguments, thread, name).buildPartial();
   }
 
-  private static class MaterializationContext extends StarlarkThreadContext {
-    public MaterializationContext() {
-      super(null);
-    }
-  }
+  private record MaterializationContext() implements StarlarkThreadContext {}
 
   /** The object available as the {@code ctx} argument of materializers. */
   @StarlarkBuiltin(name = "starlark_materializer_context", documented = false)
@@ -343,10 +339,6 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
       if ((type.getDefaultValue() == null && defaultValue != null)
           || (type.getDefaultValue() != null && !type.getDefaultValue().equals(defaultValue))) {
         throw Starlark.errorf("The 'materializer' and 'default' parameters are incompatible");
-      }
-
-      if (isMandatory) {
-        throw Starlark.errorf("The 'materializer' and 'mandatory' parameters are incompatible");
       }
 
       if (configurableParamSet) {
@@ -509,6 +501,33 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
       Object obj = arguments.get(ASPECTS_ARG);
       for (StarlarkAspect aspect : Sequence.cast(obj, StarlarkAspect.class, "aspects")) {
         builder.aspect(aspect);
+      }
+    }
+
+    if (builder.getValueSource() == AttributeValueSource.MATERIALIZER) {
+      // Note that isMandatory() may be set via a dedicated argument or via an (undocumented) flag
+      // in flagsArg; so we validate its state only after processing flags.
+      if (builder.isMandatory()) {
+        throw Starlark.errorf("The 'materializer' and 'mandatory' parameters are incompatible");
+      }
+    }
+
+    if (builder.checkAllowedValues() && builder.getAllowedValues() == null) {
+      throw Starlark.errorf(
+          "flag 'CHECK_ALLOWED_VALUES' cannot be used without specifying allowed values");
+    }
+
+    if (builder.isTaggable()) {
+      if (!type.supportsTagConversion()) {
+        throw Starlark.errorf("flag 'TAGGABLE' is not supported for attribute of type '%s'", type);
+      }
+      if (builder.isConfigurable()) {
+        throw Starlark.errorf("flag 'TAGGABLE' requires flag 'NONCONFIGURABLE'");
+      }
+      if (builder.getValueSource() != AttributeValueSource.DIRECT) {
+        throw Starlark.errorf(
+            "flag 'TAGGABLE' cannot be used with a computed, late-bound, or materializing"
+                + " default");
       }
     }
 

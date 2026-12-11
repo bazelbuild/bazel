@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.actions;
 
+import static java.util.Objects.requireNonNull;
+
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
@@ -61,22 +63,81 @@ public interface Spawn extends DescribableExecutionUnit {
    */
   @Override
   default ImmutableList<String> getArgumentsWithExpandedParamFiles() {
+    return expandParamFileArguments(getArguments(), getInputFiles().flatten());
+  }
+
+  /** Result of attempting to retrieve a spawn's arguments with path mapping disabled. */
+  sealed interface UnmappedArgumentsResult {
+    /**
+     * The spawn produced unmapped command-line arguments.
+     *
+     * @param arguments the command and its arguments with path mapping disabled
+     */
+    record Available(ImmutableList<String> arguments) implements UnmappedArgumentsResult {
+      public Available {
+        requireNonNull(arguments);
+      }
+    }
+
+    /** Unmapped arguments were unavailable for a known reason. */
+    enum Unavailable implements UnmappedArgumentsResult {
+      /** The spawn does not support recomputing unmapped arguments. */
+      UNSUPPORTED,
+      /**
+       * Unmapping was prevented because {@code expandParamFiles} is {@code false} and the spawn
+       * references parameter files that were materialized with mapped paths.
+       */
+      REQUIRES_PARAM_FILE_EXPANSION,
+    }
+  }
+
+  /**
+   * Returns the command and its arguments with path mapping disabled, or an {@link
+   * UnmappedArgumentsResult.Unavailable} reason if this spawn cannot provide unmapped arguments
+   * (for example, because it does not retain the unmapped command line or because {@code
+   * expandParamFiles} is {@code false} and the spawn references param files that were materialized
+   * with mapped paths).
+   *
+   * <p>Used for human-readable debugging output such as {@code --subcommands}.
+   */
+  default UnmappedArgumentsResult getUnmappedArguments(
+      boolean expandParamFiles, InputMetadataProvider inputMetadataProvider)
+      throws CommandLineExpansionException, InterruptedException {
+    return UnmappedArgumentsResult.Unavailable.UNSUPPORTED;
+  }
+
+  /** Returns whether {@code inputs} contains any {@link ParamFileActionInput}. */
+  static boolean hasParamFileInputs(Iterable<? extends ActionInput> inputs) {
+    for (ActionInput input : inputs) {
+      if (input instanceof ParamFileActionInput) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Replaces param file arguments in {@code arguments} with the expanded contents of matching
+   * {@link ParamFileActionInput}s from {@code inputs}.
+   */
+  static ImmutableList<String> expandParamFileArguments(
+      ImmutableList<String> arguments, Iterable<? extends ActionInput> inputs) {
     HashMap<String, ParamFileActionInput> paramFileMap = new HashMap<>();
-    for (ActionInput input : getInputFiles().flatten()) {
+    for (ActionInput input : inputs) {
       if (input instanceof ParamFileActionInput paramFileActionInput) {
         String paramFileArg = paramFileActionInput.getParamFileArg();
         if (paramFileArg != null) {
-          paramFileMap.put(paramFileActionInput.getParamFileArg(), paramFileActionInput);
+          paramFileMap.put(paramFileArg, paramFileActionInput);
         }
       }
     }
 
     if (paramFileMap.isEmpty()) {
-      return getArguments();
+      return arguments;
     }
 
     ImmutableList.Builder<String> expandedArgs = ImmutableList.builder();
-    for (String arg : getArguments()) {
+    for (String arg : arguments) {
       ParamFileActionInput paramFile = paramFileMap.get(arg);
       if (paramFile != null) {
         expandedArgs.addAll(paramFile.getArguments());

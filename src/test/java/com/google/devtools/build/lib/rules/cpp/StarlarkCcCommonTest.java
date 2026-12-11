@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.rules.cpp;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.TruthJUnit.assume;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.baseArtifactNames;
@@ -1376,11 +1377,19 @@ public class StarlarkCcCommonTest extends BuildViewTestCase {
 
     ConfiguredTarget lib = getConfiguredTarget("//a:lib");
     CcCompilationContext ccCompilationContext = CcInfo.get(lib).getCcCompilationContext();
-    assertThat(
-            ccCompilationContext.getDeclaredIncludeSrcs().toList().stream()
-                .map(Artifact::getFilename)
-                .collect(ImmutableList.toImmutableList()))
-        .containsExactly("lib.h", "header.h", "dep1.h", "dep2.h");
+    ImmutableList<String> declaredIncludeSrcs =
+        ccCompilationContext.getDeclaredIncludeSrcs().toList().stream()
+            .map(Artifact::getFilename)
+            .collect(toImmutableList());
+    assertThat(declaredIncludeSrcs)
+        .containsExactly(
+            "lib.h",
+            "header.h",
+            "public_header.h",
+            "private_header.h",
+            "textual_header.h",
+            "dep1.h",
+            "dep2.h");
 
     StructImpl myInfo = getMyInfoFromTarget(getConfiguredTarget("//a:r"));
 

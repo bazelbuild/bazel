@@ -619,6 +619,12 @@ public abstract class Args implements CommandLineArgsApi {
     @Override
     public CommandLineArgsApi setParamFileName(String path) throws EvalException {
       Starlark.checkMutable(this);
+      if (!ParamFileInfo.isValidParamFileName(path)) {
+        throw Starlark.errorf(
+            "Invalid value for parameter \"path\": Expected a valid filename without directory"
+                + " separators, got \"%s\"",
+            path);
+      }
       this.paramFileName = path;
       return this;
     }

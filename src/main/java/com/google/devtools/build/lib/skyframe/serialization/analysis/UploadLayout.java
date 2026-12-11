@@ -14,7 +14,6 @@
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
 import static com.google.common.base.Preconditions.checkState;
-import static com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.EmptyFileOpNode.EMPTY_FILE_OP_NODE;
 import static java.lang.Math.max;
 
 import com.google.common.collect.ImmutableList;
@@ -28,6 +27,7 @@ import com.google.devtools.build.lib.skyframe.AbstractNestedFileOpNodes;
 import com.google.devtools.build.lib.skyframe.AbstractNestedFileOpNodes.NestedFileOpNodesWithSource;
 import com.google.devtools.build.lib.skyframe.DirectoryListingKey;
 import com.google.devtools.build.lib.skyframe.FileKey;
+import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.EmptyFileOpNode;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.FileOpNode;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.FileOpNodeOrEmpty;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.RemoteFileOpNode;
@@ -187,7 +187,7 @@ final class UploadLayout {
   private void add(SkyKey key, FileOpNodeOrEmpty node) {
     switch (node) {
       case FileOpNode fileOpNode -> roots.add(fileOpNode);
-      case EMPTY_FILE_OP_NODE -> {}
+      case EmptyFileOpNode _ -> {}
     }
     if (key instanceof ActionLookupKey lookupKey) {
       if (node instanceof AbstractNestedFileOpNodes nested) {

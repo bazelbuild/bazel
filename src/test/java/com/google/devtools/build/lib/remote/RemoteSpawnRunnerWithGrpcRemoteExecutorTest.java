@@ -309,10 +309,7 @@ public class RemoteSpawnRunnerWithGrpcRemoteExecutorTest {
               public Single<ChannelConnectionWithServerCapabilities> create() {
                 ManagedChannel ch =
                     InProcessChannelBuilder.forName(fakeServerName)
-                        .intercept(
-                            TracingMetadataUtils.newExecHeadersInterceptor(
-                                remoteOptions.getRemoteHeaders(),
-                                remoteOptions.getRemoteExecHeaders()))
+                        .intercept(TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions))
                         .directExecutor()
                         .build();
                 ServerCapabilities caps =

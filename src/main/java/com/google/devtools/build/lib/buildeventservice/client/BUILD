@@ -15,6 +15,10 @@ java_library(
     name = "command_context",
     srcs = ["CommandContext.java"],
     deps = [
+        "//third_party/google/protobuf:any_java_proto",
+        "//third_party/java/auto:auto_value",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -22,11 +26,16 @@ java_library(
 java_library(
     name = "lifecycle_event",
     srcs = ["LifecycleEvent.java"],
+    deps = ["//third_party/java/guava:base"],
 )
 
 java_library(
     name = "stream_event",
     srcs = ["StreamEvent.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
+        "//third_party/java/guava:base",
+    ],
 )
 
 java_library(
@@ -36,6 +45,7 @@ java_library(
         ":command_context",
         ":lifecycle_event",
         ":stream_event",
+        "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -76,7 +86,5 @@ java_library(
         "//third_party/google/protobuf:any_java_proto",
         "//third_party/google/protobuf:timestamp_java_proto",
         "//third_party/java/guava:annotations",
-        "//third_party/java/guava:collect",
-        "//third_party/java/protobuf:protobuf_lite",
     ],
 )

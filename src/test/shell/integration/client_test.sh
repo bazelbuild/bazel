@@ -27,10 +27,9 @@ function strip_lines_from_bazel_cc() {
   # sed can't redirect back to its input file (it'll only generate an empty
   # file). In newer versions of gnu sed there is a -i option to edit in place.
 
-  # Ignore common warnings caused by the environment on our CI workers.
+  # Ignore transient startup messages on slow CI workers.
   clean_log=$(\
     sed \
-    -e '/^WARNING: ignoring JAVA_TOOL_OPTIONS in environment.$/d' \
     -e '/^\.\.\. still trying to connect to local B[azel]* server ([1-9][0-9]*) after [1-9][0-9]* seconds \.\.\.\.*$/d' \
     $TEST_log)
 
@@ -926,7 +925,7 @@ function test_macos_qos_class() {
 function test_ignores_jdk_option_environment_variables() {
   bazel shutdown  # Environment variables are only checked on server startup
   _JAVA_OPTIONS=--wat1 JDK_JAVA_OPTIONS=--wat2 JAVA_TOOL_OPTIONS=--wat3 \
-    bazel version >&$TEST_log || fail "_JAVA_OPTIONS not ignored"
+    bazel --client_debug version >&$TEST_log || fail "_JAVA_OPTIONS not ignored"
 
   expect_log ".*ignoring _JAVA_OPTIONS"
   expect_log ".*ignoring JDK_JAVA_OPTIONS"

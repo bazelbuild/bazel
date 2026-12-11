@@ -10,7 +10,6 @@ filegroup(
     srcs = glob(["**"]) + [
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:srcs",
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/autocodec:srcs",
-        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/bytecode:srcs",
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/strings:srcs",
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/testutils:srcs",
     ],
@@ -389,13 +388,13 @@ java_test(
     srcs = ["BzlLoadValueCodecTest.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
         "//src/main/java/com/google/devtools/build/lib/packages:bzl_visibility",
         "//src/main/java/com/google/devtools/build/lib/skyframe:bzl_load_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/testutils",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/testutils:round-tripping",
         "//src/main/java/net/starlark/java/eval",
-        "//third_party/java/guava:collect",
         "//third_party/java/junit",
         "//third_party/java/truth",
     ],
@@ -474,6 +473,17 @@ java_test(
     ],
 )
 
+java_test(
+    name = "FieldAccessUtilsTest",
+    size = "small",
+    srcs = ["FieldAccessUtilsTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
 java_library(
     name = "serialization-subjects",
     srcs = [
@@ -496,6 +506,7 @@ java_library(
             "AspectCodecsTest.java",
             "ChunkedValueSerializationTest.java",
             "CodecScannerTest.java",
+            "FieldAccessUtilsTest.java",
             "NestedArrayTypesSubject.java",
             "PackageLookupValueCodecTest.java",
             "PrimitiveTypesSubject.java",

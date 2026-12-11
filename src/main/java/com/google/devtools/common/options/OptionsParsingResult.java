@@ -16,12 +16,22 @@ package com.google.devtools.common.options;
 
 import java.util.List;
 import java.util.Map;
+import javax.annotation.Nullable;
 
 /**
  * A read-only interface for options parser results, which does not allow any
  * further parsing of options.
  */
 public interface OptionsParsingResult extends OptionsProvider {
+
+  /**
+   * Returns the {@link OptionDefinition} for the option with the given name (matching both
+   * canonical names and old names), or {@code null} if no such option is registered.
+   */
+  @Nullable
+  default OptionDefinition getOptionDefinitionFromName(String name) {
+    return null;
+  }
 
   /**
    * Returns a description of the option value.

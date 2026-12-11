@@ -164,6 +164,9 @@ public class SafeRequestLoggingTest {
             "--bes_header=Auth=123",
             "--remote_header",
             "Auth=456",
+            "--auth_credentials=/path/to/creds.json",
+            "--auth_credentials",
+            "/path/to/other_creds.json",
             "--some_other_flag");
     assertThat(SafeRequestLogging.redactArguments(args))
         .containsExactly(
@@ -171,6 +174,9 @@ public class SafeRequestLoggingTest {
             "build",
             "--bes_header=<REDACTED>",
             "--remote_header",
+            "<REDACTED>",
+            "--auth_credentials=<REDACTED>",
+            "--auth_credentials",
             "<REDACTED>",
             "--some_other_flag")
         .inOrder();

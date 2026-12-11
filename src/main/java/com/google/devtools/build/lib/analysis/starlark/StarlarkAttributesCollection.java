@@ -15,8 +15,8 @@ package com.google.devtools.build.lib.analysis.starlark;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.AliasProvider;
@@ -224,7 +224,13 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
       var prerequisiteMap = buildPrequisiteMap(prerequisites);
       ImmutableMap.Builder<String, TransitiveInfoCollection> builder =
           ImmutableMap.builderWithExpectedSize(unconfiguredValue.size());
-      unconfiguredValue.forEach((key, label) -> builder.put(key, prerequisiteMap.get(label)));
+      unconfiguredValue.forEach((key, label) -> {
+        TransitiveInfoCollection prereq = prerequisiteMap.get(label);
+        // May be null if filtered by SILENT_RULECLASS_FILTER
+        if (prereq != null) {
+          builder.put(key, prereq);
+        }
+      });
       return Dict.immutableCopyOf(builder.buildOrThrow());
     }
 
@@ -234,11 +240,18 @@ public class StarlarkAttributesCollection implements StarlarkAttributesCollectio
       var prerequisiteMap = buildPrequisiteMap(prerequisites);
       ImmutableMap.Builder<String, StarlarkList<TransitiveInfoCollection>> builder =
           ImmutableMap.builderWithExpectedSize(unconfiguredValue.size());
-      unconfiguredValue.forEach(
-          (key, labels) ->
-              builder.put(
-                  key,
-                  StarlarkList.immutableCopyOf(Lists.transform(labels, prerequisiteMap::get))));
+      unconfiguredValue.forEach((key, labels) -> {
+        ImmutableList.Builder<TransitiveInfoCollection> listBuilder =
+            ImmutableList.builderWithExpectedSize(labels.size());
+        for (Label label : labels) {
+          TransitiveInfoCollection prereq = prerequisiteMap.get(label);
+          // May be null if filtered by SILENT_RULECLASS_FILTER
+          if (prereq != null) {
+            listBuilder.add(prereq);
+          }
+        }
+        builder.put(key, StarlarkList.immutableCopyOf(listBuilder.build()));
+      });
       return Dict.immutableCopyOf(builder.buildOrThrow());
     }
 

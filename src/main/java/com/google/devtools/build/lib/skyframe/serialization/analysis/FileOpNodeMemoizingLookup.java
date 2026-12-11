@@ -17,7 +17,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor.safeDirectExecutor;
-import static com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.EmptyFileOpNode.EMPTY_FILE_OP_NODE;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
@@ -41,6 +40,7 @@ import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.skyframe.AbstractNestedFileOpNodes;
 import com.google.devtools.build.lib.skyframe.FileKey;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture;
+import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.EmptyFileOpNode;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.FileOpNode;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.FileOpNodeOrEmpty;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.FutureFileOpNode;
@@ -290,7 +290,7 @@ public final class FileOpNodeMemoizingLookup {
           default -> key;
         };
     switch (nodes.getValueOrFuture(dependencyKey)) {
-      case EMPTY_FILE_OP_NODE -> {}
+      case EmptyFileOpNode _ -> {}
       case FileOpNode node -> collector.addNode(node);
       // There is a graph made of futures that parallels the Skyframe dependency graph. Therefore,
       // it's a bad idea to use directExecutor() here because the amount of work that the completion
@@ -346,7 +346,7 @@ public final class FileOpNodeMemoizingLookup {
     @Override
     protected void accumulateFutureResult(FileOpNodeOrEmpty nodeOrEmpty) {
       switch (nodeOrEmpty) {
-        case EMPTY_FILE_OP_NODE -> {}
+        case EmptyFileOpNode _ -> {}
         case FileOpNode node -> addNode(node);
       }
     }

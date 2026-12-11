@@ -40,14 +40,14 @@ bazel_dep(name = "protobuf", version = "33.4", repo_name = "com_google_protobuf"
 
 # //tools/{jdk,java,build_rules}, //tools/build_defs/repo, //src/main/native,
 # //src/java_tools/{buildjar,import_deps_checker}, and java_toolchains above.
-bazel_dep(name = "rules_java", version = "9.9.0")
+bazel_dep(name = "rules_java", version = "10.0.0")
 
 # //tools/{cpp,jdk,objc,osx,res}, //tools/build_defs/cc, //src/main/{cpp/util,native},
 # //src/tools/launcher, //third_party/{def_parser,ijar}.
-bazel_dep(name = "rules_cc", version = "0.2.29")
+bazel_dep(name = "rules_cc", version = "0.2.30")
 
 # //tools/python, //tools/build_defs/{hash,pkg}, //third_party/def_parser.
-bazel_dep(name = "rules_python", version = "1.9.2")
+bazel_dep(name = "rules_python", version = "1.9.3")
 
 # //tools/sh, //tools/test, //tools/bash/runfiles.
 bazel_dep(name = "rules_shell", version = "0.6.1")

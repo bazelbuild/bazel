@@ -130,7 +130,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
                   return OptionsParser.getOptionsData(
                       BlazeCommandUtils.getOptions(
                           command.getClass(),
-                          runtime.getOptionsSuppliers(),
+                          runtime.getBlazeModules(),
                           runtime.getRuleClassProvider()));
                 }
               });
@@ -236,7 +236,6 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
     boolean multipleAttempts = false;
     long clockBefore = BlazeClock.nanoTime();
     String otherClientDescription = "";
-    // TODO(ulfjack): Add lock acquisition to the profiler.
     synchronized (commandLock) {
       while (currentClientDescription != null) {
         if (!blockForLockTimeout.isPositive()) {

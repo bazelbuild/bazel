@@ -52,9 +52,9 @@ public final class RemoteAnalysisCachingEventListenerTest {
 
     listener.recordRetrievalResult(new RetrievedValue(new SkyValue() {}), hitKey, 100L);
     listener.recordRetrievalResult(
-        new NoCachedData(MissReason.MISS_REASON_SKYVALUE_MISS), missKey, 200L);
+        NoCachedData.of(MissReason.MISS_REASON_SKYVALUE_MISS), missKey, 200L);
     listener.recordRetrievalResult(
-        new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED), notAttemptedKey, 50L);
+        NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED), notAttemptedKey, 50L);
     listener.recordRetrievalResult(Restart.RESTART, hitKey, 10L);
     listener.recordSerializationException(
         new SerializationException("boom"), errorKey, ImmutableMap.of());
@@ -80,9 +80,9 @@ public final class RemoteAnalysisCachingEventListenerTest {
     listener.onSerializationComplete(new SerializedNodeEvent(serializedKey));
     listener.recordRetrievalResult(new RetrievedValue(new SkyValue() {}), hitKey, 100L);
     listener.recordRetrievalResult(
-        new NoCachedData(MissReason.MISS_REASON_SKYVALUE_MISS), missKey, 200L);
+        NoCachedData.of(MissReason.MISS_REASON_SKYVALUE_MISS), missKey, 200L);
     listener.recordRetrievalResult(
-        new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED), notAttemptedKey, 50L);
+        NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED), notAttemptedKey, 50L);
     listener.recordSerializationException(
         new SerializationException("boom"), errorKey, ImmutableMap.of());
 

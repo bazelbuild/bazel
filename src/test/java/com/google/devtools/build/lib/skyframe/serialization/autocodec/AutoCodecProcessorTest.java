@@ -52,6 +52,7 @@ import com.google.protobuf.util.Durations;
 import com.google.testing.compile.Compilation;
 import com.google.testing.compile.Compiler;
 import com.google.testing.compile.JavaFileObjects;
+import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -2098,10 +2099,138 @@ public final class AutoCodecProcessorTest {
             .getDeclaredFields();
     assertThat(internedFields).hasLength(4);
     for (Field field : internedFields) {
-      assertThat(field.getType()).isAnyOf(VarHandle.class, long.class);
+      assertThat(field.getType()).isAnyOf(VarHandle.class, MethodHandle.class);
       assertThat(Modifier.isPrivate(field.getModifiers())).isTrue();
       assertThat(Modifier.isStatic(field.getModifiers())).isTrue();
       assertThat(Modifier.isFinal(field.getModifiers())).isTrue();
     }
+  }
+
+  static class ShadowedObjectBase {
+    private final String shadowLabel;
+
+    ShadowedObjectBase(String shadowLabel) {
+      this.shadowLabel = shadowLabel;
+    }
+
+    String baseShadowLabel() {
+      return shadowLabel;
+    }
+  }
+
+  @AutoCodec
+  static final class ShadowedObjectInternedExample extends ShadowedObjectBase {
+    private final String shadowLabel;
+    private final NestedSet<NestedSetInner> nestedSet;
+
+    ShadowedObjectInternedExample(
+        String baseShadowLabel, String shadowLabel, NestedSet<NestedSetInner> nestedSet) {
+      super(baseShadowLabel);
+      this.shadowLabel = shadowLabel;
+      this.nestedSet = nestedSet;
+    }
+
+    @AutoCodec.Interner
+    static ShadowedObjectInternedExample intern(ShadowedObjectInternedExample value) {
+      return value;
+    }
+
+    @SuppressWarnings("EqualsHashCode") // Testing
+    @Override
+    public boolean equals(Object other) {
+      if (!(other instanceof ShadowedObjectInternedExample that)) {
+        return false;
+      }
+      return Objects.equals(baseShadowLabel(), that.baseShadowLabel())
+          && Objects.equals(shadowLabel, that.shadowLabel)
+          && nestedSet.toList().equals(that.nestedSet.toList());
+    }
+  }
+
+  @Test
+  public void shadowedObjectInterned_withSharedValues_roundTrips() throws Exception {
+    NestedSet<NestedSetInner> transitive =
+        NestedSetBuilder.<NestedSetInner>stableOrder().add(new NestedSetInner(7)).build();
+    NestedSet<NestedSetInner> root =
+        NestedSetBuilder.<NestedSetInner>stableOrder()
+            .add(new NestedSetInner(8))
+            .addTransitive(transitive)
+            .build();
+    new SerializationTester(
+            new ShadowedObjectInternedExample("base", "derived", root),
+            new ShadowedObjectInternedExample(
+                null, "onlyDerived", NestedSetBuilder.<NestedSetInner>stableOrder().build()))
+        .makeMemoizingAndAllowFutureBlocking(/* allowFutureBlocking= */ true)
+        .runTests();
+  }
+
+  static class ArrayInternedBase {
+    private final long[] baseLongs;
+
+    ArrayInternedBase(long[] baseLongs) {
+      this.baseLongs = baseLongs;
+    }
+
+    long[] baseLongs() {
+      return baseLongs;
+    }
+  }
+
+  /**
+   * Interned example with only array fields, so the generated {@code deserializeInterned} relies on
+   * array fields alone to require handling the {@code Throwable} from {@code invokeExact}.
+   */
+  @AutoCodec
+  static final class ArrayInternedExample extends ArrayInternedBase {
+    private final int[] ints;
+    private final String[] strings;
+    private final int[][] intMatrix;
+    private final String[][] stringMatrix;
+
+    ArrayInternedExample(
+        long[] baseLongs,
+        int[] ints,
+        String[] strings,
+        int[][] intMatrix,
+        String[][] stringMatrix) {
+      super(baseLongs);
+      this.ints = ints;
+      this.strings = strings;
+      this.intMatrix = intMatrix;
+      this.stringMatrix = stringMatrix;
+    }
+
+    @AutoCodec.Interner
+    static ArrayInternedExample intern(ArrayInternedExample value) {
+      return value;
+    }
+
+    @SuppressWarnings("EqualsHashCode") // Testing
+    @Override
+    public boolean equals(Object other) {
+      if (!(other instanceof ArrayInternedExample that)) {
+        return false;
+      }
+      return Arrays.equals(baseLongs(), that.baseLongs())
+          && Arrays.equals(ints, that.ints)
+          && Arrays.equals(strings, that.strings)
+          && Arrays.deepEquals(intMatrix, that.intMatrix)
+          && Arrays.deepEquals(stringMatrix, that.stringMatrix);
+    }
+  }
+
+  @Test
+  public void arrayInterned_roundTrips() throws Exception {
+    new SerializationTester(
+            new ArrayInternedExample(
+                new long[] {Long.MIN_VALUE, 0, Long.MAX_VALUE},
+                new int[] {1, -2, 3},
+                new String[] {"a", null, "c"},
+                new int[][] {{1, 2}, null, {}},
+                new String[][] {{"x", null}, null, {}}),
+            new ArrayInternedExample(
+                new long[0], new int[0], new String[0], new int[0][], new String[0][]),
+            new ArrayInternedExample(null, null, null, null, null))
+        .runTests();
   }
 }

@@ -45,6 +45,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
 import com.google.common.testing.GcFinalization;
 import com.google.common.util.concurrent.AtomicLongMap;
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -78,6 +79,7 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -150,8 +152,7 @@ public class ParallelEvaluatorTest {
       boolean keepGoing,
       EventFilter storedEventFilter,
       Version evaluationVersion) {
-    return makeEvaluator(
-        graph, builders, storedEventFilter, evaluationVersion, unused -> keepGoing);
+    return makeEvaluator(graph, builders, storedEventFilter, evaluationVersion, _ -> keepGoing);
   }
 
   private ParallelEvaluator makeEvaluator(
@@ -241,18 +242,17 @@ public class ParallelEvaluatorTest {
     SkyKey parentKey = skyKey("parentKey");
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              SettableFuture<SkyValue> future = SettableFuture.create();
-              future.set(new StringValue("good"));
-              env.dependOnFuture(future);
-              assertThat(env.valuesMissing()).isFalse();
-              try {
-                return future.get();
-              } catch (ExecutionException e) {
-                throw new RuntimeException(e);
-              }
-            });
+        .setBuilder((skyKey, env) -> {
+          SettableFuture<SkyValue> future = SettableFuture.create();
+          future.set(new StringValue("good"));
+          env.dependOnFuture(future);
+          assertThat(env.valuesMissing()).isFalse();
+          try {
+            return future.get();
+          } catch (ExecutionException e) {
+            throw new RuntimeException(e);
+          }
+        });
     graph = new InMemoryGraphImpl();
     EvaluationResult<StringValue> result =
         eval(/* keepGoing= */ false, ImmutableList.of(parentKey));
@@ -268,7 +268,7 @@ public class ParallelEvaluatorTest {
     Thread evaluationThread = Thread.currentThread();
     tester
         .getOrCreate(dep)
-        .setBuilder((unused, env) -> {
+        .setBuilder((_, env) -> {
           // Skyframe schedules this dependency after the worker yields for a fresh environment.
           evaluationThread.interrupt();
           env.dependOnFuture(SettableFuture.create());
@@ -278,7 +278,7 @@ public class ParallelEvaluatorTest {
     try (var state = new WorkerSkyKeyComputeState<SkyValue>()) {
       tester
           .getOrCreate(workerKey)
-          .setBuilder((unused, env) -> {
+          .setBuilder((_, env) -> {
             try {
               return env.getState(() -> state)
                   .startOrContinueWork(
@@ -302,6 +302,74 @@ public class ParallelEvaluatorTest {
   }
 
   @Test
+  public void workerYieldsForFuture() throws Exception {
+    SkyKey key = skyKey("worker");
+    SettableFuture<StringValue> future = SettableFuture.create();
+    tester
+        .getOrCreate(key)
+        .setBuilder((unused, env) -> {
+          var state = env.getState(WorkerSkyKeyComputeState<StringValue>::new);
+          try {
+            return state.startOrContinueWork(
+                env,
+                "worker",
+                workerEnv -> {
+                  assertThat(future.isDone()).isFalse();
+                  WorkerSkyKeyComputeState.yieldForFuture(workerEnv, future);
+                  assertThat(workerEnv.valuesMissing()).isFalse();
+                  return Futures.getDone(future);
+                });
+          } catch (ExecutionException e) {
+            throw new AssertionError(e);
+          }
+        });
+    // The future only completes once the host function has returned with the future registered as
+    // an external dep.
+    graph =
+        NotifyingHelper.makeNotifyingTransformer((observedKey, type, order, context) -> {
+              if (key.equals(observedKey) && type == EventType.ADD_EXTERNAL_DEP) {
+                future.set(new StringValue("ready"));
+              }
+            })
+            .transform(new InMemoryGraphImpl());
+
+    assertThat(eval(/* keepGoing= */ false, key)).isEqualTo(new StringValue("ready"));
+  }
+
+  @Test
+  public void interruptedWorkerCancelsFutureItYieldsFor() throws Exception {
+    SkyKey key = skyKey("worker");
+    SettableFuture<StringValue> future = SettableFuture.create();
+    Thread evaluationThread = Thread.currentThread();
+    tester
+        .getOrCreate(key)
+        .setBuilder((unused, env) -> {
+          var state = env.getState(WorkerSkyKeyComputeState<StringValue>::new);
+          try {
+            return state.startOrContinueWork(
+                env,
+                "worker",
+                workerEnv -> {
+                  WorkerSkyKeyComputeState.yieldForFuture(workerEnv, future);
+                  return Futures.getDone(future);
+                });
+          } catch (ExecutionException e) {
+            throw new AssertionError(e);
+          }
+        });
+    graph =
+        NotifyingHelper.makeNotifyingTransformer((observedKey, type, order, context) -> {
+              if (key.equals(observedKey) && type == EventType.ADD_EXTERNAL_DEP) {
+                evaluationThread.interrupt();
+              }
+            })
+            .transform(new InMemoryGraphImpl());
+
+    assertThrows(InterruptedException.class, () -> eval(/* keepGoing= */ false, key));
+    assertThat(future.isCancelled()).isTrue();
+  }
+
+  @Test
   public void enqueueBadFuture() throws Exception {
     SkyKey parentKey = skyKey("parentKey");
     CountDownLatch doneLatch = new CountDownLatch(1);
@@ -317,11 +385,10 @@ public class ParallelEvaluatorTest {
               public SkyValue compute(SkyKey skyKey, Environment env) {
                 if (future == null) {
                   future =
-                      executor.submit(
-                          () -> {
-                            doneLatch.await();
-                            throw new UnsupportedOperationException();
-                          });
+                      executor.submit(() -> {
+                        doneLatch.await();
+                        throw new UnsupportedOperationException();
+                      });
                   env.dependOnFuture(future);
                   assertThat(env.valuesMissing()).isTrue();
                   return null;
@@ -334,14 +401,13 @@ public class ParallelEvaluatorTest {
               }
             });
     graph =
-        NotifyingHelper.makeNotifyingTransformer(
-                (key, type, order, context) -> {
-                  // NodeEntry.addExternalDep is called as part of bookkeeping at the end of
-                  // AbstractParallelEvaluator.Evaluate#run.
-                  if (key == parentKey && type == EventType.ADD_EXTERNAL_DEP) {
-                    doneLatch.countDown();
-                  }
-                })
+        NotifyingHelper.makeNotifyingTransformer((key, type, order, context) -> {
+              // NodeEntry.addExternalDep is called as part of bookkeeping at the end of
+              // AbstractParallelEvaluator.Evaluate#run.
+              if (key == parentKey && type == EventType.ADD_EXTERNAL_DEP) {
+                doneLatch.countDown();
+              }
+            })
             .transform(new InMemoryGraphImpl());
     EvaluationResult<StringValue> result =
         eval(/* keepGoing= */ false, ImmutableList.of(parentKey));
@@ -369,15 +435,14 @@ public class ParallelEvaluatorTest {
                   future = SettableFuture.create();
                   env.dependOnFuture(future);
                   assertThat(env.valuesMissing()).isTrue();
-                  new Thread(
-                          () -> {
-                            try {
-                              doneLatch.await();
-                            } catch (InterruptedException e) {
-                              throw new RuntimeException(e);
-                            }
-                            future.set(new StringValue("future"));
-                          })
+                  new Thread(() -> {
+                        try {
+                          doneLatch.await();
+                        } catch (InterruptedException e) {
+                          throw new RuntimeException(e);
+                        }
+                        future.set(new StringValue("future"));
+                      })
                       .start();
                   return null;
                 }
@@ -392,12 +457,11 @@ public class ParallelEvaluatorTest {
               }
             });
     graph =
-        NotifyingHelper.makeNotifyingTransformer(
-                (key, type, order, context) -> {
-                  if (key == childKey && type == EventType.SET_VALUE) {
-                    doneLatch.countDown();
-                  }
-                })
+        NotifyingHelper.makeNotifyingTransformer((key, type, order, context) -> {
+              if (key == childKey && type == EventType.SET_VALUE) {
+                doneLatch.countDown();
+              }
+            })
             .transform(new InMemoryGraphImpl());
     EvaluationResult<StringValue> result =
         eval(/* keepGoing= */ false, ImmutableList.of(parentKey));
@@ -408,21 +472,20 @@ public class ParallelEvaluatorTest {
   /** Test interruption handling when a long-running SkyFunction gets interrupted. */
   @Test
   public void interruptedFunction() throws Exception {
-    runInterruptionTest(
-        (threadStarted, errorMessage) ->
-            (key, env) -> {
-              // Signal the waiting test thread that the evaluator thread has really started.
-              threadStarted.release();
+    runInterruptionTest((threadStarted, errorMessage) ->
+        (key, env) -> {
+          // Signal the waiting test thread that the evaluator thread has really started.
+          threadStarted.release();
 
-              // Simulate a SkyFunction that runs for 10 seconds (this number was chosen
-              // arbitrarily). The main thread should interrupt it shortly after it got started.
-              Thread.sleep(10 * 1000);
+          // Simulate a SkyFunction that runs for 10 seconds (this number was chosen
+          // arbitrarily). The main thread should interrupt it shortly after it got started.
+          Thread.sleep(10 * 1000);
 
-              // Set an error message to indicate that the expected interruption didn't happen.
-              // We can't use Assert.fail(String) on an async thread.
-              errorMessage[0] = "SkyFunction should have been interrupted";
-              return null;
-            });
+          // Set an error message to indicate that the expected interruption didn't happen.
+          // We can't use Assert.fail(String) on an async thread.
+          errorMessage[0] = "SkyFunction should have been interrupted";
+          return null;
+        });
   }
 
   /**
@@ -434,28 +497,27 @@ public class ParallelEvaluatorTest {
    */
   @Test
   public void interruptedEvaluatorThread() throws Exception {
-    runInterruptionTest(
-        (threadStarted, errorMessage) ->
-            new SkyFunction() {
-              // No need to synchronize access to this field; we always request just one more
-              // dependency, so it's only one SkyFunction running at any time.
-              private int valueIdCounter = 0;
+    runInterruptionTest((threadStarted, errorMessage) ->
+        new SkyFunction() {
+          // No need to synchronize access to this field; we always request just one more
+          // dependency, so it's only one SkyFunction running at any time.
+          private int valueIdCounter = 0;
 
-              @Override
-              public SkyValue compute(SkyKey key, Environment env) throws InterruptedException {
-                // Signal the waiting test thread that the Evaluator thread has really started.
-                threadStarted.release();
+          @Override
+          public SkyValue compute(SkyKey key, Environment env) throws InterruptedException {
+            // Signal the waiting test thread that the Evaluator thread has really started.
+            threadStarted.release();
 
-                // Keep the evaluator busy until the test's thread gets scheduled and can
-                // interrupt the Evaluator's thread.
-                env.getValue(skyKey("a" + valueIdCounter++));
+            // Keep the evaluator busy until the test's thread gets scheduled and can
+            // interrupt the Evaluator's thread.
+            env.getValue(skyKey("a" + valueIdCounter++));
 
-                // This method never throws InterruptedException, therefore it's the responsibility
-                // of the Evaluator to detect the interrupt and avoid calling subsequent
-                // SkyFunctions.
-                return null;
-              }
-            });
+            // This method never throws InterruptedException, therefore it's the responsibility
+            // of the Evaluator to detect the interrupt and avoid calling subsequent
+            // SkyFunctions.
+            return null;
+          }
+        });
   }
 
   @Test
@@ -477,18 +539,17 @@ public class ParallelEvaluatorTest {
     CountDownLatch keyBAddReverseDepAndCheckIfDoneLatch = new CountDownLatch(1);
     InMemoryNodeEntry nodeEntryB = spy(new IncrementalInMemoryNodeEntry(keyB));
     AtomicBoolean keyBAddReverseDepAndCheckIfDoneInterrupted = new AtomicBoolean(false);
-    doAnswer(
-            invocation -> {
-              keyAStartedComputingLatch.await();
-              keyBAddReverseDepAndCheckIfDoneLatch.countDown();
-              try {
-                Thread.sleep(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
-                throw new IllegalStateException("shouldn't get here");
-              } catch (InterruptedException e) {
-                keyBAddReverseDepAndCheckIfDoneInterrupted.set(true);
-                throw e;
-              }
-            })
+    doAnswer(invocation -> {
+          keyAStartedComputingLatch.await();
+          keyBAddReverseDepAndCheckIfDoneLatch.countDown();
+          try {
+            Thread.sleep(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+            throw new IllegalStateException("shouldn't get here");
+          } catch (InterruptedException e) {
+            keyBAddReverseDepAndCheckIfDoneInterrupted.set(true);
+            throw e;
+          }
+        })
         .when(nodeEntryB)
         .addReverseDepAndCheckIfDone(eq(null));
     graph =
@@ -502,25 +563,23 @@ public class ParallelEvaluatorTest {
     AtomicBoolean keyAComputeInterrupted = new AtomicBoolean(false);
     tester
         .getOrCreate(keyA)
-        .setBuilder(
-            (skyKey, env) -> {
-              keyAStartedComputingLatch.countDown();
-              try {
-                Thread.sleep(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
-                throw new IllegalStateException("shouldn't get here");
-              } catch (InterruptedException e) {
-                keyAComputeInterrupted.set(true);
-                throw e;
-              }
-            });
+        .setBuilder((skyKey, env) -> {
+          keyAStartedComputingLatch.countDown();
+          try {
+            Thread.sleep(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+            throw new IllegalStateException("shouldn't get here");
+          } catch (InterruptedException e) {
+            keyAComputeInterrupted.set(true);
+            throw e;
+          }
+        });
 
     // And we have a dedicated thread that kicks off the evaluation of A and B together (in that
     // order).
     TestThread evalThread =
-        new TestThread(
-            () ->
-                assertThrows(
-                    InterruptedException.class, () -> eval(/* keepGoing= */ true, keyA, keyB)));
+        new TestThread(() ->
+            assertThrows(
+                InterruptedException.class, () -> eval(/* keepGoing= */ true, keyA, keyB)));
 
     // Then when we start that thread,
     evalThread.start();
@@ -551,12 +610,11 @@ public class ParallelEvaluatorTest {
     SkyKey leafKey = skyKey("leaf");
     tester
         .getOrCreate(waitKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              allValuesReady.countDown();
-              Thread.sleep(10000);
-              throw new AssertionError("Should have been interrupted");
-            });
+        .setBuilder((skyKey, env) -> {
+          allValuesReady.countDown();
+          Thread.sleep(10000);
+          throw new AssertionError("Should have been interrupted");
+        });
     tester
         .getOrCreate(fastKey)
         .setBuilder(
@@ -586,11 +644,9 @@ public class ParallelEvaluatorTest {
               }
             });
     TestThread evalThread =
-        new TestThread(
-            () ->
-                assertThrows(
-                    InterruptedException.class,
-                    () -> eval(/* keepGoing= */ true, waitKey, fastKey)));
+        new TestThread(() ->
+            assertThrows(
+                InterruptedException.class, () -> eval(/* keepGoing= */ true, waitKey, fastKey)));
     evalThread.start();
     assertThat(allValuesReady.await(TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
     evalThread.interrupt();
@@ -640,21 +696,20 @@ public class ParallelEvaluatorTest {
             false);
 
     Thread t =
-        new Thread(
-            () -> {
-              try {
-                evaluator.eval(ImmutableList.of(skyKey("a")));
+        new Thread(() -> {
+          try {
+            evaluator.eval(ImmutableList.of(skyKey("a")));
 
-                // There's no real need to set an error here. If the thread is not interrupted then
-                // threadInterrupted is not released and the test thread will fail to acquire it.
-                wasError[0] = "evaluation should have been interrupted";
-              } catch (InterruptedException e) {
-                // This is the interrupt we are waiting for. It should come straight from the
-                // evaluator (more precisely, the AbstractQueueVisitor).
-                // Signal the waiting test thread that the interrupt was acknowledged.
-                threadInterrupted.release();
-              }
-            });
+            // There's no real need to set an error here. If the thread is not interrupted then
+            // threadInterrupted is not released and the test thread will fail to acquire it.
+            wasError[0] = "evaluation should have been interrupted";
+          } catch (InterruptedException e) {
+            // This is the interrupt we are waiting for. It should come straight from the
+            // evaluator (more precisely, the AbstractQueueVisitor).
+            // Signal the waiting test thread that the interrupt was acknowledged.
+            threadInterrupted.release();
+          }
+        });
 
     // Start the thread and wait for a semaphore. This ensures that the thread was really started.
     t.start();
@@ -723,19 +778,18 @@ public class ParallelEvaluatorTest {
     Event errorEvent = Event.error("foobar");
     tester
         .getOrCreate(a)
-        .setBuilder(
-            (key, env) -> {
-              try {
-                if (env.getValueOrThrow(b, SomeErrorException.class) == null) {
-                  return null;
-                }
-              } catch (SomeErrorException ignored) {
-                // Continue silently.
-              }
-              env.getListener().handle(errorEvent);
-              throw new SkyFunctionException(
-                  new SomeErrorException("bazbar"), Transience.PERSISTENT) {};
-            });
+        .setBuilder((key, env) -> {
+          try {
+            if (env.getValueOrThrow(b, SomeErrorException.class) == null) {
+              return null;
+            }
+          } catch (SomeErrorException ignored) {
+            // Continue silently.
+          }
+          env.getListener().handle(errorEvent);
+          throw new SkyFunctionException(
+              new SomeErrorException("bazbar"), Transience.PERSISTENT) {};
+        });
     eval(false, a);
     assertThat(reportedEvents.getEvents()).containsExactly(errorEvent);
   }
@@ -809,13 +863,12 @@ public class ParallelEvaluatorTest {
     assertThat(unstoredEvent.storeForReplay()).isFalse();
     tester
         .getOrCreate(key)
-        .setBuilder(
-            (skyKey, env) -> {
-              evaluated.set(true);
-              unstoredEvent.reportTo(env.getListener());
-              assertThat(eventType.getResults(reportedEvents)).containsExactly(unstoredEvent);
-              return new StringValue("value");
-            });
+        .setBuilder((skyKey, env) -> {
+          evaluated.set(true);
+          unstoredEvent.reportTo(env.getListener());
+          assertThat(eventType.getResults(reportedEvents)).containsExactly(unstoredEvent);
+          return new StringValue("value");
+        });
     ParallelEvaluator evaluator =
         makeEvaluator(
             graph, tester.getSkyFunctionMap(), /* keepGoing= */ false, EventFilter.FULL_STORAGE);
@@ -848,15 +901,14 @@ public class ParallelEvaluatorTest {
     Reportable taggedEvent = storedEvent.withTag(tag);
     tester
         .getOrCreate(top)
-        .setBuilder(
-            (skyKey, env) -> {
-              SkyValue midValue = env.getValue(mid);
-              if (midValue == null) {
-                return null;
-              }
-              assertThat(eventType.getResults(reportedEvents)).containsExactly(taggedEvent);
-              return new StringValue("topValue");
-            });
+        .setBuilder((skyKey, env) -> {
+          SkyValue midValue = env.getValue(mid);
+          if (midValue == null) {
+            return null;
+          }
+          assertThat(eventType.getResults(reportedEvents)).containsExactly(taggedEvent);
+          return new StringValue("topValue");
+        });
     tester
         .getOrCreate(mid)
         .setBuilder(
@@ -909,13 +961,12 @@ public class ParallelEvaluatorTest {
     assertThat(unstoredEvent.storeForReplay()).isFalse();
     tester
         .getOrCreate(key)
-        .setBuilder(
-            (skyKey, env) -> {
-              evaluated.set(true);
-              unstoredEvent.reportTo(env.getListener());
-              assertThat(eventType.getResults(reportedEvents)).containsExactly(unstoredEvent);
-              return new StringValue("value");
-            });
+        .setBuilder((skyKey, env) -> {
+          evaluated.set(true);
+          unstoredEvent.reportTo(env.getListener());
+          assertThat(eventType.getResults(reportedEvents)).containsExactly(unstoredEvent);
+          return new StringValue("value");
+        });
     ParallelEvaluator evaluator =
         makeEvaluator(
             graph, tester.getSkyFunctionMap(), /* keepGoing= */ false, EventFilter.NO_STORAGE);
@@ -948,15 +999,14 @@ public class ParallelEvaluatorTest {
     Reportable taggedEvent = storedEvent.withTag(tag);
     tester
         .getOrCreate(top)
-        .setBuilder(
-            (skyKey, env) -> {
-              SkyValue midValue = env.getValue(mid);
-              if (midValue == null) {
-                return null;
-              }
-              assertThat(eventType.getResults(reportedEvents)).containsExactly(taggedEvent);
-              return new StringValue("topValue");
-            });
+        .setBuilder((skyKey, env) -> {
+          SkyValue midValue = env.getValue(mid);
+          if (midValue == null) {
+            return null;
+          }
+          assertThat(eventType.getResults(reportedEvents)).containsExactly(taggedEvent);
+          return new StringValue("topValue");
+        });
     tester
         .getOrCreate(mid)
         .setBuilder(
@@ -2196,10 +2246,9 @@ public class ParallelEvaluatorTest {
     SomeOtherErrorException exception = new SomeOtherErrorException("error exception");
     tester
         .getOrCreate(errorKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              throw new SkyFunctionException(exception, Transience.PERSISTENT) {};
-            });
+        .setBuilder((skyKey, env) -> {
+          throw new SkyFunctionException(exception, Transience.PERSISTENT) {};
+        });
     SkyKey topKey = skyKey("top");
     tester
         .getOrCreate(topKey)
@@ -2218,30 +2267,28 @@ public class ParallelEvaluatorTest {
     StringValue topValue = new StringValue("top");
     tester
         .getOrCreate(errorKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              throw new GenericFunctionException(exception, Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          throw new GenericFunctionException(exception, Transience.PERSISTENT);
+        });
     SkyKey topKey = skyKey("top");
     SkyKey parentKey = skyKey("parent");
     tester.getOrCreate(parentKey).addDependency(errorKey).setComputedValue(CONCATENATE);
     tester
         .getOrCreate(topKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              try {
-                if (env.getValueOrThrow(parentKey, SomeErrorException.class) == null) {
-                  return null;
-                }
-              } catch (SomeErrorException e) {
-                assertWithMessage(e.toString()).that(e).isEqualTo(exception);
-              }
-              if (keepGoing) {
-                return topValue;
-              } else {
-                throw new GenericFunctionException(topException, Transience.PERSISTENT);
-              }
-            });
+        .setBuilder((skyKey, env) -> {
+          try {
+            if (env.getValueOrThrow(parentKey, SomeErrorException.class) == null) {
+              return null;
+            }
+          } catch (SomeErrorException e) {
+            assertWithMessage(e.toString()).that(e).isEqualTo(exception);
+          }
+          if (keepGoing) {
+            return topValue;
+          } else {
+            throw new GenericFunctionException(topException, Transience.PERSISTENT);
+          }
+        });
     tester
         .getOrCreate(topKey)
         .addErrorDependency(errorKey, new StringValue("recovered"))
@@ -2277,21 +2324,20 @@ public class ParallelEvaluatorTest {
     tester.set(leaf4, new StringValue("leaf" + 4));
     tester
         .getOrCreate(topKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              env.getValuesAndExceptions(leaves);
-              if (twoCalls && env.valuesMissing()) {
-                return null;
-              }
-              SkyKey first = sameFirst ? leaves.get(0) : leaf4;
-              SkyKey second = sameFirst ? leaf4 : leaves.get(2);
-              ImmutableList<SkyKey> secondRequest = ImmutableList.of(first, second);
-              env.getValuesAndExceptions(secondRequest);
-              if (env.valuesMissing()) {
-                return null;
-              }
-              return new StringValue("top");
-            });
+        .setBuilder((skyKey, env) -> {
+          env.getValuesAndExceptions(leaves);
+          if (twoCalls && env.valuesMissing()) {
+            return null;
+          }
+          SkyKey first = sameFirst ? leaves.get(0) : leaf4;
+          SkyKey second = sameFirst ? leaf4 : leaves.get(2);
+          ImmutableList<SkyKey> secondRequest = ImmutableList.of(first, second);
+          env.getValuesAndExceptions(secondRequest);
+          if (env.valuesMissing()) {
+            return null;
+          }
+          return new StringValue("top");
+        });
     eval(/* keepGoing= */ false, topKey);
     assertThat(eval(/* keepGoing= */ false, topKey)).isEqualTo(new StringValue("top"));
   }
@@ -2304,10 +2350,9 @@ public class ParallelEvaluatorTest {
     SomeErrorException childExn = new SomeErrorException("child error");
     tester
         .getOrCreate(errorDep)
-        .setBuilder(
-            (skyKey, env) -> {
-              throw new GenericFunctionException(childExn, Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          throw new GenericFunctionException(childExn, Transience.PERSISTENT);
+        });
     List<SkyKey> deps = new ArrayList<>();
     for (int i = 1; i <= 3; i++) {
       SkyKey dep = skyKey("child" + i);
@@ -2317,22 +2362,21 @@ public class ParallelEvaluatorTest {
     SomeErrorException parentExn = new SomeErrorException("parent error");
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              try {
-                SkyValue value = env.getValueOrThrow(errorDep, SomeErrorException.class);
-                if (value == null) {
-                  return null;
-                }
-              } catch (SomeErrorException e) {
-                // Recover from the child error.
-              }
-              env.getValuesAndExceptions(deps);
-              if (env.valuesMissing()) {
-                return null;
-              }
-              throw new GenericFunctionException(parentExn, Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          try {
+            SkyValue value = env.getValueOrThrow(errorDep, SomeErrorException.class);
+            if (value == null) {
+              return null;
+            }
+          } catch (SomeErrorException e) {
+            // Recover from the child error.
+          }
+          env.getValuesAndExceptions(deps);
+          if (env.valuesMissing()) {
+            return null;
+          }
+          throw new GenericFunctionException(parentExn, Transience.PERSISTENT);
+        });
     EvaluationResult<StringValue> evaluationResult = eval(keepGoing, ImmutableList.of(parentKey));
     assertThat(evaluationResult.hasError()).isTrue();
     assertThat(evaluationResult.getError().getException())
@@ -2414,28 +2458,26 @@ public class ParallelEvaluatorTest {
     SomeErrorException childExn = new SomeErrorException("child error");
     tester
         .getOrCreate(childKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              throw new GenericFunctionException(childExn, Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          throw new GenericFunctionException(childExn, Transience.PERSISTENT);
+        });
     SkyKey parentKey = skyKey("parent");
     AtomicInteger numComputes = new AtomicInteger(0);
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              try {
-                SkyValue value =
-                    env.getValuesAndExceptions(ImmutableList.of(childKey))
-                        .getOrThrow(childKey, SomeOtherErrorException.class);
-                assertThat(value).isNull();
-              } catch (SomeOtherErrorException e) {
-                throw new AssertionError("Should not have thrown", e);
-              }
-              numComputes.incrementAndGet();
-              assertThat(env.valuesMissing()).isTrue();
-              return null;
-            });
+        .setBuilder((skyKey, env) -> {
+          try {
+            SkyValue value =
+                env.getValuesAndExceptions(ImmutableList.of(childKey))
+                    .getOrThrow(childKey, SomeOtherErrorException.class);
+            assertThat(value).isNull();
+          } catch (SomeOtherErrorException e) {
+            throw new AssertionError("Should not have thrown", e);
+          }
+          numComputes.incrementAndGet();
+          assertThat(env.valuesMissing()).isTrue();
+          return null;
+        });
     EvaluationResult<StringValue> result = eval(/* keepGoing= */ true, ImmutableList.of(parentKey));
     assertThatEvaluationResult(result).hasError();
     assertThatEvaluationResult(result)
@@ -2452,28 +2494,26 @@ public class ParallelEvaluatorTest {
     SomeErrorException childExn = new SomeErrorException("child error");
     tester
         .getOrCreate(childKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              throw new GenericFunctionException(childExn, Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          throw new GenericFunctionException(childExn, Transience.PERSISTENT);
+        });
     SkyKey parentKey = skyKey("parent");
     AtomicInteger numComputes = new AtomicInteger(0);
     BugReporter mockReporter = mock(BugReporter.class);
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              boolean valuesMissing =
-                  GraphTraversingHelper.declareDependenciesAndCheckIfValuesMissing(
-                      env,
-                      ImmutableList.of(childKey),
-                      SomeOtherErrorException.class,
-                      /* exceptionClass2= */ null,
-                      mockReporter);
-              numComputes.incrementAndGet();
-              assertThat(valuesMissing).isTrue();
-              return null;
-            });
+        .setBuilder((skyKey, env) -> {
+          boolean valuesMissing =
+              GraphTraversingHelper.declareDependenciesAndCheckIfValuesMissing(
+                  env,
+                  ImmutableList.of(childKey),
+                  SomeOtherErrorException.class,
+                  /* exceptionClass2= */ null,
+                  mockReporter);
+          numComputes.incrementAndGet();
+          assertThat(valuesMissing).isTrue();
+          return null;
+        });
     EvaluationResult<StringValue> result = eval(/* keepGoing= */ true, ImmutableList.of(parentKey));
     verify(mockReporter)
         .logUnexpected("Value for: '%s' was missing, this should never happen", childKey);
@@ -2495,29 +2535,27 @@ public class ParallelEvaluatorTest {
     tester.set(otherKey, new StringValue("other"));
     tester
         .getOrCreate(childKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              throw new GenericFunctionException(childExn, Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          throw new GenericFunctionException(childExn, Transience.PERSISTENT);
+        });
     SkyKey parentKey = skyKey("parent");
     AtomicInteger numComputes = new AtomicInteger(0);
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              if (numComputes.incrementAndGet() == 1) {
-                boolean valuesMissing =
-                    GraphTraversingHelper.declareDependenciesAndCheckIfValuesMissing(
-                        env, ImmutableList.of(otherKey, childKey), SomeErrorException.class);
-                assertThat(valuesMissing).isTrue();
-              } else {
-                boolean valuesMissing =
-                    GraphTraversingHelper.declareDependenciesAndCheckIfValuesMissing(
-                        env, ImmutableList.of(otherKey, childKey), SomeErrorException.class);
-                assertThat(valuesMissing).isFalse();
-              }
-              return null;
-            });
+        .setBuilder((skyKey, env) -> {
+          if (numComputes.incrementAndGet() == 1) {
+            boolean valuesMissing =
+                GraphTraversingHelper.declareDependenciesAndCheckIfValuesMissing(
+                    env, ImmutableList.of(otherKey, childKey), SomeErrorException.class);
+            assertThat(valuesMissing).isTrue();
+          } else {
+            boolean valuesMissing =
+                GraphTraversingHelper.declareDependenciesAndCheckIfValuesMissing(
+                    env, ImmutableList.of(otherKey, childKey), SomeErrorException.class);
+            assertThat(valuesMissing).isFalse();
+          }
+          return null;
+        });
     EvaluationResult<StringValue> result = eval(/* keepGoing= */ true, ImmutableList.of(parentKey));
     assertThatEvaluationResult(result).hasError();
     assertThatEvaluationResult(result)
@@ -2543,24 +2581,23 @@ public class ParallelEvaluatorTest {
     SomeErrorException parentExn = new SomeErrorException("parent error");
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              IllegalStateException illegalStateException =
-                  assertThrows(
-                      IllegalStateException.class,
-                      () ->
-                          env.getValueOrThrow(
-                              otherKey,
-                              exceptions.get(exceptionIndex % 4),
-                              exceptions.get((exceptionIndex + 1) % 4),
-                              exceptions.get((exceptionIndex + 2) % 4),
-                              exceptions.get((exceptionIndex + 3) % 4)));
-              assertThat(illegalStateException)
-                  .hasMessageThat()
-                  .contains("is a supertype of RuntimeException");
-              assertThat(env.valuesMissing()).isFalse();
-              throw new GenericFunctionException(parentExn, Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          IllegalStateException illegalStateException =
+              assertThrows(
+                  IllegalStateException.class,
+                  () ->
+                      env.getValueOrThrow(
+                          otherKey,
+                          exceptions.get(exceptionIndex % 4),
+                          exceptions.get((exceptionIndex + 1) % 4),
+                          exceptions.get((exceptionIndex + 2) % 4),
+                          exceptions.get((exceptionIndex + 3) % 4)));
+          assertThat(illegalStateException)
+              .hasMessageThat()
+              .contains("is a supertype of RuntimeException");
+          assertThat(env.valuesMissing()).isFalse();
+          throw new GenericFunctionException(parentExn, Transience.PERSISTENT);
+        });
     EvaluationResult<StringValue> result = eval(/* keepGoing= */ true, ImmutableList.of(parentKey));
     assertThat(result.hasError()).isTrue();
     assertThat(result.getError().getException()).isEqualTo(parentExn);
@@ -2576,18 +2613,15 @@ public class ParallelEvaluatorTest {
     SomeErrorException parentExn = new SomeErrorException("parent error");
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              IllegalStateException illegalStateException =
-                  assertThrows(
-                      IllegalStateException.class,
-                      () -> env.getValueOrThrow(otherKey, exceptionOption.exceptionClass));
-              assertThat(illegalStateException)
-                  .hasMessageThat()
-                  .contains(exceptionOption.errorMessage);
-              assertThat(env.valuesMissing()).isFalse();
-              throw new GenericFunctionException(parentExn, Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          IllegalStateException illegalStateException =
+              assertThrows(
+                  IllegalStateException.class,
+                  () -> env.getValueOrThrow(otherKey, exceptionOption.exceptionClass));
+          assertThat(illegalStateException).hasMessageThat().contains(exceptionOption.errorMessage);
+          assertThat(env.valuesMissing()).isFalse();
+          throw new GenericFunctionException(parentExn, Transience.PERSISTENT);
+        });
     EvaluationResult<StringValue> result = eval(/* keepGoing= */ true, ImmutableList.of(parentKey));
     assertThat(result.hasError()).isTrue();
     assertThat(result.getError().getException()).isEqualTo(parentExn);
@@ -2718,7 +2752,6 @@ public class ParallelEvaluatorTest {
         .containsExactlyElementsIn(GraphTester.toSkyKeys(useSkipBatchPrefetchKey, "top1"));
   }
 
-
   @Test
   public void runDepOnErrorHaltsNoKeepGoingBuildEagerly(
       @TestParameter boolean childErrorCached, @TestParameter boolean handleChildError)
@@ -2732,45 +2765,44 @@ public class ParallelEvaluatorTest {
     AtomicInteger numParentInvocations = new AtomicInteger(0);
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              int invocations = numParentInvocations.incrementAndGet();
-              if (handleChildError) {
-                try {
-                  SkyValue value = env.getValueOrThrow(childKey, SomeErrorException.class);
-                  // On the first invocation, either the child error should already be cached and
-                  // not propagated, or it should be computed freshly and not propagated. On the
-                  // second build (error bubbling), the child error should be propagated.
-                  assertWithMessage("bogus non-null value %s", value).that(value == null).isTrue();
-                  assertWithMessage("parent incorrectly re-computed during normal evaluation")
-                      .that(invocations)
-                      .isEqualTo(1);
-                  assertWithMessage("child error not propagated during error bubbling")
-                      .that(env.inErrorBubbling())
-                      .isFalse();
-                  return value;
-                } catch (SomeErrorException e) {
-                  assertWithMessage("child error propagated during normal evaluation")
-                      .that(env.inErrorBubbling())
-                      .isTrue();
-                  assertThat(invocations).isEqualTo(2);
-                  return null;
-                }
-              } else {
-                if (invocations == 1) {
-                  assertWithMessage("parent's first computation should be during normal evaluation")
-                      .that(env.inErrorBubbling())
-                      .isFalse();
-                  return env.getValue(childKey);
-                } else {
-                  assertThat(invocations).isEqualTo(2);
-                  assertWithMessage("parent incorrectly re-computed during normal evaluation")
-                      .that(env.inErrorBubbling())
-                      .isTrue();
-                  return env.getValue(childKey);
-                }
-              }
-            });
+        .setBuilder((skyKey, env) -> {
+          int invocations = numParentInvocations.incrementAndGet();
+          if (handleChildError) {
+            try {
+              SkyValue value = env.getValueOrThrow(childKey, SomeErrorException.class);
+              // On the first invocation, either the child error should already be cached and
+              // not propagated, or it should be computed freshly and not propagated. On the
+              // second build (error bubbling), the child error should be propagated.
+              assertWithMessage("bogus non-null value %s", value).that(value == null).isTrue();
+              assertWithMessage("parent incorrectly re-computed during normal evaluation")
+                  .that(invocations)
+                  .isEqualTo(1);
+              assertWithMessage("child error not propagated during error bubbling")
+                  .that(env.inErrorBubbling())
+                  .isFalse();
+              return value;
+            } catch (SomeErrorException e) {
+              assertWithMessage("child error propagated during normal evaluation")
+                  .that(env.inErrorBubbling())
+                  .isTrue();
+              assertThat(invocations).isEqualTo(2);
+              return null;
+            }
+          } else {
+            if (invocations == 1) {
+              assertWithMessage("parent's first computation should be during normal evaluation")
+                  .that(env.inErrorBubbling())
+                  .isFalse();
+              return env.getValue(childKey);
+            } else {
+              assertThat(invocations).isEqualTo(2);
+              assertWithMessage("parent incorrectly re-computed during normal evaluation")
+                  .that(env.inErrorBubbling())
+                  .isTrue();
+              return env.getValue(childKey);
+            }
+          }
+        });
     if (childErrorCached) {
       // Ensure that the child is already in the graph.
       evalValueInError(childKey);
@@ -2794,55 +2826,51 @@ public class ParallelEvaluatorTest {
     AtomicInteger numErrorParentInvocations = new AtomicInteger(0);
     tester
         .getOrCreate(otherParentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              int invocations = numOtherParentInvocations.incrementAndGet();
-              assertWithMessage("otherParentKey should not be restarted")
-                  .that(invocations)
-                  .isEqualTo(1);
-              return env.getValue(otherKey);
-            });
+        .setBuilder((skyKey, env) -> {
+          int invocations = numOtherParentInvocations.incrementAndGet();
+          assertWithMessage("otherParentKey should not be restarted")
+              .that(invocations)
+              .isEqualTo(1);
+          return env.getValue(otherKey);
+        });
     tester
         .getOrCreate(otherKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              otherStarted.countDown();
-              TrackingAwaiter.INSTANCE.awaitLatchAndTrackExceptions(
-                  errorCommitted, "error didn't get committed to the graph in time");
-              return new StringValue("other");
-            });
+        .setBuilder((skyKey, env) -> {
+          otherStarted.countDown();
+          TrackingAwaiter.INSTANCE.awaitLatchAndTrackExceptions(
+              errorCommitted, "error didn't get committed to the graph in time");
+          return new StringValue("other");
+        });
     tester
         .getOrCreate(errorKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              TrackingAwaiter.INSTANCE.awaitLatchAndTrackExceptions(
-                  otherStarted, "other didn't start in time");
-              throw new GenericFunctionException(
-                  new SomeErrorException("error"), Transience.PERSISTENT);
-            });
+        .setBuilder((skyKey, env) -> {
+          TrackingAwaiter.INSTANCE.awaitLatchAndTrackExceptions(
+              otherStarted, "other didn't start in time");
+          throw new GenericFunctionException(
+              new SomeErrorException("error"), Transience.PERSISTENT);
+        });
     tester
         .getOrCreate(errorParentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              int invocations = numErrorParentInvocations.incrementAndGet();
-              try {
-                SkyValue value = env.getValueOrThrow(errorKey, SomeErrorException.class);
-                assertWithMessage("bogus non-null value %s", value).that(value == null).isTrue();
-                if (invocations == 1) {
-                  return null;
-                } else {
-                  assertThat(env.inErrorBubbling()).isFalse();
-                  fail("RACE CONDITION: errorParentKey was restarted!");
-                  return null;
-                }
-              } catch (SomeErrorException e) {
-                assertWithMessage("child error propagated during normal evaluation")
-                    .that(env.inErrorBubbling())
-                    .isTrue();
-                assertThat(invocations).isEqualTo(2);
-                return null;
-              }
-            });
+        .setBuilder((skyKey, env) -> {
+          int invocations = numErrorParentInvocations.incrementAndGet();
+          try {
+            SkyValue value = env.getValueOrThrow(errorKey, SomeErrorException.class);
+            assertWithMessage("bogus non-null value %s", value).that(value == null).isTrue();
+            if (invocations == 1) {
+              return null;
+            } else {
+              assertThat(env.inErrorBubbling()).isFalse();
+              fail("RACE CONDITION: errorParentKey was restarted!");
+              return null;
+            }
+          } catch (SomeErrorException e) {
+            assertWithMessage("child error propagated during normal evaluation")
+                .that(env.inErrorBubbling())
+                .isTrue();
+            assertThat(invocations).isEqualTo(2);
+            return null;
+          }
+        });
     graph =
         new NotifyingHelper.NotifyingProcessableGraph(
             new InMemoryGraphImpl(),
@@ -2868,6 +2896,74 @@ public class ParallelEvaluatorTest {
         eval(/* keepGoing= */ false, ImmutableList.of(otherParentKey, errorParentKey));
     assertThat(result.hasError()).isTrue();
     assertThatEvaluationResult(result).hasErrorEntryForKeyThat(errorParentKey);
+  }
+
+  @Test
+  public void cachedValueAndErrorReportProgressAndReplayEventsInRequestOrder()
+      throws InterruptedException {
+    graph = new InMemoryGraphImpl();
+    SkyKey valueKey = skyKey("value");
+    SkyKey errorKey = skyKey("error");
+    StringValue value = new StringValue("value");
+    tester.set(valueKey, value);
+    tester.getOrCreate(errorKey).setErrorEvent("cached diagnostic").setHasError(true);
+    EvaluationResult<StringValue> initial = eval(/* keepGoing= */ true, valueKey, errorKey);
+    assertThat(initial.getError(errorKey)).isNotNull();
+
+    reportedEvents.clear();
+    revalidationReceiver =
+        new DirtyAndInflightTrackingProgressReceiver(
+            new EvaluationProgressReceiver() {
+              @Override
+              public void evaluated(
+                  SkyKey skyKey,
+                  EvaluationState state,
+                  @Nullable SkyValue newValue,
+                  @Nullable ErrorInfo newError,
+                  @Nullable GroupedDeps directDeps) {
+                reportedEvents.handle(Event.progress(skyKey.argument() + " " + state));
+              }
+            });
+    EvaluationResult<StringValue> cached = eval(/* keepGoing= */ false, valueKey, errorKey);
+
+    assertThat(cached.get(valueKey)).isSameInstanceAs(value);
+    assertThat(cached.getError(errorKey)).isSameInstanceAs(initial.getError(errorKey));
+    assertThatEvents(reportedEvents.getEvents())
+        .containsExactly(
+            "value SUCCESS_VERSION_UNCHANGED", "cached diagnostic", "error FAIL_VERSION_UNCHANGED")
+        .inOrder();
+  }
+
+  @Test
+  public void cachedResultsReflectGraphUpdatesFromLaterProgressCallbacks()
+      throws InterruptedException {
+    var inMemoryGraph = new InMemoryGraphImpl();
+    graph = inMemoryGraph;
+    SkyKey first = skyKey("first");
+    SkyKey second = skyKey("second");
+    set("first", "original");
+    set("second", "second");
+    var _ = eval(/* keepGoing= */ true, first, second);
+
+    Version version = graphVersion;
+    StringValue replacement = new StringValue("replacement");
+    var progressReceiver = mock(EvaluationProgressReceiver.class);
+    doAnswer(_ -> {
+          inMemoryGraph.remove(first);
+          ParallelEvaluator.injectValues(
+              ImmutableMap.of(first, Differencer.DiffWithDelta.Delta.justNew(replacement)),
+              version,
+              inMemoryGraph,
+              revalidationReceiver);
+          return null;
+        })
+        .when(progressReceiver)
+        .evaluated(eq(second), any(), any(), any(), any());
+    revalidationReceiver = new DirtyAndInflightTrackingProgressReceiver(progressReceiver);
+
+    EvaluationResult<StringValue> result = eval(/* keepGoing= */ false, first, second);
+
+    assertThat(result.get(first)).isSameInstanceAs(replacement);
   }
 
   @Test
@@ -2904,13 +3000,12 @@ public class ParallelEvaluatorTest {
     SkyKey rogueKey = skyKey("rogue");
     tester
         .getOrCreate(rogueKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              // This SkyFunction could do an arbitrarily bad computation, e.g. loop-forever. So we
-              // want to make sure that it is never run when we want to fail-fast anyway.
-              fail("eval call should have already terminated");
-              return null;
-            });
+        .setBuilder((skyKey, env) -> {
+          // This SkyFunction could do an arbitrarily bad computation, e.g. loop-forever. So we
+          // want to make sure that it is never run when we want to fail-fast anyway.
+          fail("eval call should have already terminated");
+          return null;
+        });
     result = eval(/* keepGoing= */ false, ImmutableList.of(errorKey, rogueKey));
     assertThatEvaluationResult(result).hasErrorMapThat().hasSize(1);
     assertThatEvaluationResult(result).hasErrorEntryForKeyThat(errorKey);
@@ -2939,23 +3034,22 @@ public class ParallelEvaluatorTest {
     AtomicInteger numComputes = new AtomicInteger(0);
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              switch (numComputes.incrementAndGet()) {
-                case 1:
-                  env.getValue(child1Key);
-                  Preconditions.checkState(env.valuesMissing());
-                  return null;
-                case 2:
-                  env.getValue(child2Key);
-                  Preconditions.checkState(env.valuesMissing());
-                  return null;
-                case 3:
-                  return new StringValue("the third time's the charm!");
-                default:
-                  throw new IllegalStateException();
-              }
-            });
+        .setBuilder((skyKey, env) -> {
+          switch (numComputes.incrementAndGet()) {
+            case 1:
+              env.getValue(child1Key);
+              Preconditions.checkState(env.valuesMissing());
+              return null;
+            case 2:
+              env.getValue(child2Key);
+              Preconditions.checkState(env.valuesMissing());
+              return null;
+            case 3:
+              return new StringValue("the third time's the charm!");
+            default:
+              throw new IllegalStateException();
+          }
+        });
     EvaluationResult<StringValue> result =
         eval(/* keepGoing= */ false, ImmutableList.of(parentKey));
     assertThatEvaluationResult(result).hasNoError();
@@ -2976,29 +3070,27 @@ public class ParallelEvaluatorTest {
     AtomicBoolean errorPropagated = new AtomicBoolean(false);
     tester
         .getOrCreate(grandparentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              try {
-                return env.getValueOrThrow(parentKey, SomeErrorException.class);
-              } catch (SomeErrorException e) {
-                errorPropagated.set(true);
-                throw new GenericFunctionException(e, Transience.PERSISTENT);
-              }
-            });
+        .setBuilder((skyKey, env) -> {
+          try {
+            return env.getValueOrThrow(parentKey, SomeErrorException.class);
+          } catch (SomeErrorException e) {
+            errorPropagated.set(true);
+            throw new GenericFunctionException(e, Transience.PERSISTENT);
+          }
+        });
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (skyKey, env) -> {
-              if (explicitlyPropagateError) {
-                try {
-                  return env.getValueOrThrow(childKey, SomeErrorException.class);
-                } catch (SomeErrorException e) {
-                  throw new GenericFunctionException(e);
-                }
-              } else {
-                return env.getValue(childKey);
-              }
-            });
+        .setBuilder((skyKey, env) -> {
+          if (explicitlyPropagateError) {
+            try {
+              return env.getValueOrThrow(childKey, SomeErrorException.class);
+            } catch (SomeErrorException e) {
+              throw new GenericFunctionException(e);
+            }
+          } else {
+            return env.getValue(childKey);
+          }
+        });
     tester.getOrCreate(childKey).setHasError(/* hasError= */ true);
     EvaluationResult<StringValue> result = eval(keepGoing, ImmutableList.of(grandparentKey));
     assertThat(errorPropagated.get()).isTrue();
@@ -3151,7 +3243,8 @@ public class ParallelEvaluatorTest {
   // Test for SkyKeyComputeState in the situation of an error for one node causing normal evaluation
   // to fail-fast, but when there are SkyKeyComputeState instances for other inflight nodes.
   @Test
-  public void skyKeyComputeState_noKeepGoingWithAnError() throws InterruptedException {
+  public void skyKeyComputeState_noKeepGoingWithAnError(@TestParameter boolean evictable)
+      throws InterruptedException {
     // When we have 3 nodes: key1, key2, key3.
     // (with dependency graph key1 -> key2; key3, to be declared later in this test)
     // (and we'll be evaluating key1 & key3 in parallel later in this test)
@@ -3172,7 +3265,8 @@ public class ParallelEvaluatorTest {
           if (onNormalEvaluation.get()) {
             // When we're on the normal evaluation:
 
-            State state = env.getState(State::new);
+            State state =
+                evictable ? env.getState(State::new) : env.getNonEvictableState(State::new);
             if (skyKey.equals(key1)) {
               // For key1:
 
@@ -3338,6 +3432,242 @@ public class ParallelEvaluatorTest {
     // And all state objects have been dropped, confirming the #onEvaluationFinished method was
     // called.
     assertThat(globalStateCleanupCounter.get()).isEqualTo(3);
+  }
+
+  private static final class ComputeStateTracker {
+    final AtomicInteger instances = new AtomicInteger();
+    final AtomicInteger closes = new AtomicInteger();
+
+    TrackedState create() {
+      return new TrackedState(instances.incrementAndGet());
+    }
+
+    final class TrackedState implements SkyKeyComputeState {
+      final int id;
+      int uses;
+
+      TrackedState(int id) {
+        this.id = id;
+      }
+
+      @Override
+      public void close() {
+        closes.incrementAndGet();
+      }
+    }
+  }
+
+  private ParallelEvaluator makeSingleThreadedEvaluator(
+      GraphInconsistencyReceiver inconsistencyReceiver,
+      UnnecessaryTemporaryStateDropperReceiver dropperReceiver,
+      boolean keepGoing) {
+    return new ParallelEvaluator(
+        graph,
+        graphVersion,
+        Version.minimal(),
+        tester.getSkyFunctionMap(),
+        reportedEvents,
+        new EmittedEventState(),
+        EventFilter.FULL_STORAGE,
+        ErrorInfoManager.UseChildErrorInfoIfNecessary.INSTANCE,
+        revalidationReceiver,
+        inconsistencyReceiver,
+        AbstractQueueVisitor.create("test-pool", 1, ParallelEvaluatorErrorClassifier.instance()),
+        new SimpleCycleDetector(/* storeExactCycles= */ true),
+        dropperReceiver,
+        _ -> keepGoing);
+  }
+
+  @Test
+  public void nonEvictableComputeState_survivesDropperAndCoexistsWithEvictableState()
+      throws InterruptedException {
+    SkyKey key1 = new SkyKeyForSkyKeyComputeStateTests("key1");
+    SkyKey key2 = new SkyKeyForSkyKeyComputeStateTests("key2");
+    ComputeStateTracker evictableTracker = new ComputeStateTracker();
+    ComputeStateTracker nonEvictableTracker = new ComputeStateTracker();
+
+    AtomicReference<UnnecessaryTemporaryStateDropper> dropperRef = new AtomicReference<>();
+    UnnecessaryTemporaryStateDropperReceiver dropperReceiver =
+        new UnnecessaryTemporaryStateDropperReceiver() {
+          @Override
+          public void onEvaluationStarted(UnnecessaryTemporaryStateDropper dropper) {
+            dropperRef.set(dropper);
+          }
+
+          @Override
+          public void onEvaluationFinished() {
+            dropperRef.get().drop();
+          }
+        };
+
+    var evictableKey1Ref = new AtomicReference<WeakReference<ComputeStateTracker.TrackedState>>();
+    var nonEvictableKey1Ref =
+        new AtomicReference<WeakReference<ComputeStateTracker.TrackedState>>();
+    var nonEvictableKey2Ref =
+        new AtomicReference<WeakReference<ComputeStateTracker.TrackedState>>();
+
+    tester.putSkyFunction(
+        SkyKeyForSkyKeyComputeStateTests.FUNCTION_NAME,
+        (skyKey, env) -> {
+          var evictable = env.getState(evictableTracker::create);
+          var nonEvictable = env.getNonEvictableState(nonEvictableTracker::create);
+          nonEvictable.uses++;
+          if (skyKey.equals(key1)) {
+            if (env.getValue(key2) == null) {
+              assertThat(evictable.id).isEqualTo(1);
+              assertThat(nonEvictable.id).isEqualTo(1);
+              evictableKey1Ref.set(new WeakReference<>(evictable));
+              nonEvictableKey1Ref.set(new WeakReference<>(nonEvictable));
+              return null;
+            }
+            // key2's non-evictable state must be closed upon completion before eval() ends.
+            GcFinalization.awaitClear(nonEvictableKey2Ref.get());
+            assertThat(nonEvictableTracker.closes.get()).isEqualTo(1);
+            // Evictable state was recreated after the drop; non-evictable state survived.
+            assertThat(evictable.id).isEqualTo(3);
+            assertThat(nonEvictable.id).isEqualTo(1);
+            assertThat(nonEvictable.uses).isEqualTo(2);
+            return new StringValue("value1");
+          }
+          nonEvictableKey2Ref.set(new WeakReference<>(nonEvictable));
+          dropperRef.get().drop();
+          GcFinalization.awaitClear(evictableKey1Ref.get());
+          assertThat(evictableTracker.closes.get()).isEqualTo(2);
+          assertThat(nonEvictableTracker.closes.get()).isEqualTo(0);
+          return new StringValue("value2");
+        });
+
+    graph = new InMemoryGraphImpl();
+    ParallelEvaluator evaluator =
+        makeSingleThreadedEvaluator(
+            GraphInconsistencyReceiver.THROWING, dropperReceiver, /* keepGoing= */ false);
+    assertThat(evaluator.eval(ImmutableList.of(key1)).get(key1))
+        .isEqualTo(new StringValue("value1"));
+    GcFinalization.awaitClear(nonEvictableKey1Ref.get());
+    assertThat(evictableTracker.closes.get()).isEqualTo(3);
+    assertThat(nonEvictableTracker.closes.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void nonEvictableComputeState_invalidatedOnExceptionAndUnhandledChildError()
+      throws InterruptedException {
+    SkyKey grandparent = new SkyKeyForSkyKeyComputeStateTests("grandparent");
+    SkyKey parent = new SkyKeyForSkyKeyComputeStateTests("parent");
+    SkyKey child = new SkyKeyForSkyKeyComputeStateTests("child");
+    ComputeStateTracker tracker = new ComputeStateTracker();
+    var parentRef = new AtomicReference<WeakReference<ComputeStateTracker.TrackedState>>();
+    var childRef = new AtomicReference<WeakReference<ComputeStateTracker.TrackedState>>();
+
+    tester.putSkyFunction(
+        SkyKeyForSkyKeyComputeStateTests.FUNCTION_NAME,
+        (skyKey, env) -> {
+          if (skyKey.equals(grandparent)) {
+            try {
+              if (env.getValueOrThrow(parent, SomeErrorException.class) == null) {
+                return null;
+              }
+              throw new AssertionError("expected parent error");
+            } catch (SomeErrorException e) {
+              // Both child (thrown exception) and parent (unhandled child error) must be cleared
+              // before eval() ends.
+              GcFinalization.awaitClear(childRef.get());
+              GcFinalization.awaitClear(parentRef.get());
+              assertThat(tracker.closes.get()).isEqualTo(2);
+              return new StringValue("observed");
+            }
+          }
+          var state = env.getNonEvictableState(tracker::create);
+          if (skyKey.equals(parent)) {
+            parentRef.set(new WeakReference<>(state));
+            return env.getValue(child);
+          }
+          childRef.set(new WeakReference<>(state));
+          throw new SkyFunctionExceptionForTest("child error");
+        });
+    graph = new InMemoryGraphImpl();
+
+    EvaluationResult<StringValue> result =
+        eval(/* keepGoing= */ true, ImmutableList.of(grandparent));
+    assertThat(result.get(grandparent)).isEqualTo(new StringValue("observed"));
+  }
+
+  @Test
+  public void nonEvictableComputeState_invalidatedOnReset() throws InterruptedException {
+    SkyKey key = new SkyKeyForSkyKeyComputeStateTests("key");
+    ComputeStateTracker tracker = new ComputeStateTracker();
+    AtomicInteger calls = new AtomicInteger();
+    tester.putSkyFunction(
+        SkyKeyForSkyKeyComputeStateTests.FUNCTION_NAME,
+        (skyKey, env) -> {
+          var state = env.getNonEvictableState(tracker::create);
+          if (calls.incrementAndGet() == 1) {
+            assertThat(state.id).isEqualTo(1);
+            return SkyFunction.Reset.of(SkyFunction.Reset.newRewindGraphFor(skyKey));
+          }
+          assertThat(state.id).isEqualTo(2);
+          return new StringValue("done");
+        });
+    graph = new InMemoryGraphImpl();
+    ParallelEvaluator evaluator =
+        makeSingleThreadedEvaluator(
+            (k, otherKeys, inconsistency) -> {},
+            UnnecessaryTemporaryStateDropperReceiver.NULL,
+            /* keepGoing= */ true);
+    assertThat(evaluator.eval(ImmutableList.of(key)).get(key)).isEqualTo(new StringValue("done"));
+    assertThat(tracker.closes.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void nonEvictableComputeState_invalidatedOnCycle() throws InterruptedException {
+    SkyKey key1 = new SkyKeyForSkyKeyComputeStateTests("key1");
+    SkyKey key2 = new SkyKeyForSkyKeyComputeStateTests("key2");
+    ComputeStateTracker tracker = new ComputeStateTracker();
+    tester.putSkyFunction(
+        SkyKeyForSkyKeyComputeStateTests.FUNCTION_NAME,
+        (skyKey, env) -> {
+          var _ = env.getNonEvictableState(tracker::create);
+          return env.getValue(skyKey.equals(key1) ? key2 : key1);
+        });
+    graph = new InMemoryGraphImpl();
+
+    assertThat(eval(/* keepGoing= */ true, ImmutableList.of(key1)).hasError()).isTrue();
+    assertThat(tracker.closes.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void nonEvictableComputeState_invalidatedOnInterrupt() throws InterruptedException {
+    SkyKey key = new SkyKeyForSkyKeyComputeStateTests("key");
+    ComputeStateTracker tracker = new ComputeStateTracker();
+    CountDownLatch started = new CountDownLatch(1);
+    tester.putSkyFunction(
+        SkyKeyForSkyKeyComputeStateTests.FUNCTION_NAME,
+        (skyKey, env) -> {
+          var _ = env.getNonEvictableState(tracker::create);
+          started.countDown();
+          Thread.sleep(Duration.ofMillis(Long.MAX_VALUE));
+          return new StringValue("unreachable");
+        });
+    graph = new InMemoryGraphImpl();
+
+    Thread evalThread = Thread.currentThread();
+    Thread interrupter =
+        new Thread(() -> {
+          try {
+            started.await();
+          } catch (InterruptedException e) {
+            return;
+          }
+          evalThread.interrupt();
+        });
+    interrupter.start();
+    try {
+      assertThrows(InterruptedException.class, () -> eval(/* keepGoing= */ true, key));
+    } finally {
+      Thread.interrupted(); // Clear leftover interrupt bit.
+      interrupter.interrupt();
+      interrupter.join();
+    }
+    assertThat(tracker.closes.get()).isEqualTo(1);
   }
 
   // Test for the basic functionality of ClassToInstanceMapSkyKeyComputeState, demonstrating
@@ -4239,23 +4569,22 @@ public class ParallelEvaluatorTest {
 
     tester
         .getOrCreate(parentKey)
-        .setBuilder(
-            (key, env) -> {
-              SkyframeLookupResult unusedLookupResult =
-                  env.getValuesAndExceptions(ImmutableList.of(childKey));
-              // env.valuesMissing() should always return true given the graph structure staged
-              // above, regardless of the cached state. (This test case specifically stages a fully
-              // cached graph state and picks on the getValuesAndExceptions method, because that was
-              // the situation of the bug for which this is a regression test.)
-              //
-              // If childKey is legit not yet in the graph, then of course env.valuesMissing()
-              // should return true.
-              //
-              // If childKey is in the graph, then env.valuesMissing() should still return true
-              // because childKey transitively depends on a cycle.
-              assertThat(env.valuesMissing()).isTrue();
-              return null;
-            });
+        .setBuilder((key, env) -> {
+          SkyframeLookupResult unusedLookupResult =
+              env.getValuesAndExceptions(ImmutableList.of(childKey));
+          // env.valuesMissing() should always return true given the graph structure staged
+          // above, regardless of the cached state. (This test case specifically stages a fully
+          // cached graph state and picks on the getValuesAndExceptions method, because that was
+          // the situation of the bug for which this is a regression test.)
+          //
+          // If childKey is legit not yet in the graph, then of course env.valuesMissing()
+          // should return true.
+          //
+          // If childKey is in the graph, then env.valuesMissing() should still return true
+          // because childKey transitively depends on a cycle.
+          assertThat(env.valuesMissing()).isTrue();
+          return null;
+        });
     result = eval(/* keepGoing= */ true, ImmutableList.of(parentKey));
     assertThatEvaluationResult(result)
         .hasErrorEntryForKeyThat(parentKey)
@@ -4320,11 +4649,10 @@ public class ParallelEvaluatorTest {
           CountDownLatch countDownLatch = new CountDownLatch(expectRunnableCount);
           BlockingQueue<Runnable> runnablesQueue = new LinkedBlockingQueue<>();
           for (int i = 0; i < expectRunnableCount; ++i) {
-            runnablesQueue.put(
-                () -> {
-                  actualRunnableCount.incrementAndGet();
-                  countDownLatch.countDown();
-                });
+            runnablesQueue.put(() -> {
+              actualRunnableCount.incrementAndGet();
+              countDownLatch.countDown();
+            });
           }
 
           Runnable drainQueue =
@@ -4376,11 +4704,10 @@ public class ParallelEvaluatorTest {
           QuiescingExecutor executor = env.getParallelEvaluationExecutor();
           assertThat(executor).isSameInstanceAs(testExecutor);
           for (int i = 0; i < expectRunnableCount; ++i) {
-            executor.execute(
-                () -> {
-                  actualRunnableCount.incrementAndGet();
-                  countDownLatch.countDown();
-                });
+            executor.execute(() -> {
+              actualRunnableCount.incrementAndGet();
+              countDownLatch.countDown();
+            });
           }
 
           // We have to wait for all execution dispatched to external threads to complete before
@@ -4736,114 +5063,104 @@ public class ParallelEvaluatorTest {
     // root (depth 0) requests branchA and deepChain1 (both at depth 1).
     tester
         .getOrCreate(root)
-        .setBuilder(
-            (key, env) -> {
-              SkyframeLookupResult deps =
-                  env.getValuesAndExceptions(ImmutableList.of(branchA, deepChain1));
-              StringValue a = (StringValue) deps.get(branchA);
-              StringValue d = (StringValue) deps.get(deepChain1);
-              if (a == null || d == null) {
-                return null;
-              }
-              return new StringValue(a.getValue() + d.getValue());
-            });
+        .setBuilder((key, env) -> {
+          SkyframeLookupResult deps =
+              env.getValuesAndExceptions(ImmutableList.of(branchA, deepChain1));
+          StringValue a = (StringValue) deps.get(branchA);
+          StringValue d = (StringValue) deps.get(deepChain1);
+          if (a == null || d == null) {
+            return null;
+          }
+          return new StringValue(a.getValue() + d.getValue());
+        });
 
     // branchA (depth 1) requests shallowWaiter (depth 2).
     tester
         .getOrCreate(branchA)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("branchA");
-              return env.getValue(shallowWaiter);
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("branchA");
+          return env.getValue(shallowWaiter);
+        });
 
     // shallowWaiter (depth 2) first requests sharedDep, then upon IN_PROGRESS resumption requests
     // postResumeShallowChild (which must receive depth 3).
     tester
         .getOrCreate(shallowWaiter)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("shallowWaiter");
-              StringValue shared = (StringValue) env.getValue(sharedDep);
-              if (shared == null) {
-                if (waitersOnSharedDep.incrementAndGet() == 2) {
-                  bothWaitersReached.set(null);
-                }
-                return null;
-              }
-              StringValue child = (StringValue) env.getValue(postResumeShallowChild);
-              return child == null ? null : new StringValue(shared.getValue() + child.getValue());
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("shallowWaiter");
+          StringValue shared = (StringValue) env.getValue(sharedDep);
+          if (shared == null) {
+            if (waitersOnSharedDep.incrementAndGet() == 2) {
+              bothWaitersReached.set(null);
+            }
+            return null;
+          }
+          StringValue child = (StringValue) env.getValue(postResumeShallowChild);
+          return child == null ? null : new StringValue(shared.getValue() + child.getValue());
+        });
     tester
         .getOrCreate(postResumeShallowChild)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("postResumeShallowChild");
-              return new StringValue("shallowDone");
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("postResumeShallowChild");
+          return new StringValue("shallowDone");
+        });
 
     // deepChain1 (depth 1) -> deepChain2 (depth 2) -> deepChain3 (depth 3) -> deepNode (depth 4).
     tester
         .getOrCreate(deepChain1)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("deepChain1");
-              return env.getValue(deepChain2);
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("deepChain1");
+          return env.getValue(deepChain2);
+        });
     tester
         .getOrCreate(deepChain2)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("deepChain2");
-              return env.getValue(deepChain3);
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("deepChain2");
+          return env.getValue(deepChain3);
+        });
     tester
         .getOrCreate(deepChain3)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("deepChain3");
-              return env.getValue(deepNode);
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("deepChain3");
+          return env.getValue(deepNode);
+        });
 
     // deepNode (depth 4) first requests sharedDep, then upon IN_PROGRESS resumption requests
     // postResumeDeepChild (which must preserve depth 4 + 1 = 5 despite sharedDep also being
     // depended on by shallowWaiter at depth 2).
     tester
         .getOrCreate(deepNode)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("deepNode");
-              StringValue shared = (StringValue) env.getValue(sharedDep);
-              if (shared == null) {
-                if (waitersOnSharedDep.incrementAndGet() == 2) {
-                  bothWaitersReached.set(null);
-                }
-                return null;
-              }
-              StringValue child = (StringValue) env.getValue(postResumeDeepChild);
-              return child == null ? null : new StringValue(shared.getValue() + child.getValue());
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("deepNode");
+          StringValue shared = (StringValue) env.getValue(sharedDep);
+          if (shared == null) {
+            if (waitersOnSharedDep.incrementAndGet() == 2) {
+              bothWaitersReached.set(null);
+            }
+            return null;
+          }
+          StringValue child = (StringValue) env.getValue(postResumeDeepChild);
+          return child == null ? null : new StringValue(shared.getValue() + child.getValue());
+        });
     tester
         .getOrCreate(postResumeDeepChild)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("postResumeDeepChild");
-              return new StringValue("deepDone");
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("postResumeDeepChild");
+          return new StringValue("deepDone");
+        });
 
     // sharedDep suspends until both shallowWaiter and deepNode are waiting on it, so completing
     // sharedDep signals both parents into IN_PROGRESS simultaneously.
     tester
         .getOrCreate(sharedDep)
-        .setBuilder(
-            (key, env) -> {
-              evaluationEvents.add("sharedDep");
-              if (!bothWaitersReached.isDone()) {
-                env.dependOnFuture(bothWaitersReached);
-                return null;
-              }
-              return new StringValue("S:");
-            });
+        .setBuilder((key, env) -> {
+          evaluationEvents.add("sharedDep");
+          if (!bothWaitersReached.isDone()) {
+            env.dependOnFuture(bothWaitersReached);
+            return null;
+          }
+          return new StringValue("S:");
+        });
 
     ParallelEvaluator evaluator = makeDfsEvaluator(/* parallelism= */ 1, /* keepGoing= */ false);
 
@@ -4899,25 +5216,22 @@ public class ParallelEvaluatorTest {
 
     tester
         .getOrCreate(dirtyLeaf)
-        .setBuilder(
-            (key, env) -> {
-              evaluationOrder.add("dirtyLeaf");
-              return new StringValue("leaf_v1");
-            });
+        .setBuilder((key, env) -> {
+          evaluationOrder.add("dirtyLeaf");
+          return new StringValue("leaf_v1");
+        });
     tester
         .getOrCreate(dirtyAnalysisNode)
-        .setBuilder(
-            (key, env) -> {
-              evaluationOrder.add("dirtyAnalysisNode");
-              return env.getValue(dirtyLeaf);
-            });
+        .setBuilder((key, env) -> {
+          evaluationOrder.add("dirtyAnalysisNode");
+          return env.getValue(dirtyLeaf);
+        });
     tester
         .getOrCreate(partialLeaf)
-        .setBuilder(
-            (key, env) -> {
-              evaluationOrder.add("partialLeaf");
-              return new StringValue("fast");
-            });
+        .setBuilder((key, env) -> {
+          evaluationOrder.add("partialLeaf");
+          return new StringValue("fast");
+        });
     tester.putSkyFunction(
         PartialReevaluationKey.FUNCTION_NAME,
         (key, env) -> {
@@ -4926,17 +5240,16 @@ public class ParallelEvaluatorTest {
         });
     tester
         .getOrCreate(initRoot)
-        .setBuilder(
-            (key, env) -> {
-              SkyframeLookupResult deps =
-                  env.getValuesAndExceptions(ImmutableList.of(dirtyAnalysisNode, partialKey));
-              StringValue d = (StringValue) deps.get(dirtyAnalysisNode);
-              StringValue p = (StringValue) deps.get(partialKey);
-              if (d == null || p == null) {
-                return null;
-              }
-              return new StringValue(d.getValue() + p.getValue());
-            });
+        .setBuilder((key, env) -> {
+          SkyframeLookupResult deps =
+              env.getValuesAndExceptions(ImmutableList.of(dirtyAnalysisNode, partialKey));
+          StringValue d = (StringValue) deps.get(dirtyAnalysisNode);
+          StringValue p = (StringValue) deps.get(partialKey);
+          if (d == null || p == null) {
+            return null;
+          }
+          return new StringValue(d.getValue() + p.getValue());
+        });
     EvaluationResult<StringValue> firstResult =
         makeDfsEvaluator(/* parallelism= */ 1, /* keepGoing= */ false)
             .eval(ImmutableList.of(initRoot));
@@ -4958,18 +5271,16 @@ public class ParallelEvaluatorTest {
     batch.get(partialKey).markDirty(NodeEntry.DirtyType.DIRTY);
     tester
         .getOrCreate(dirtyLeaf)
-        .setBuilder(
-            (key, env) -> {
-              evaluationOrder.add("dirtyLeaf");
-              return new StringValue("leaf_v2");
-            });
+        .setBuilder((key, env) -> {
+          evaluationOrder.add("dirtyLeaf");
+          return new StringValue("leaf_v2");
+        });
     tester
         .getOrCreate(partialLeaf)
-        .setBuilder(
-            (key, env) -> {
-              evaluationOrder.add("partialLeaf");
-              return new StringValue("fast_v2");
-            });
+        .setBuilder((key, env) -> {
+          evaluationOrder.add("partialLeaf");
+          return new StringValue("fast_v2");
+        });
 
     SettableFuture<Void> bothParentsReached = SettableFuture.create();
     AtomicInteger waitingParents = new AtomicInteger(0);
@@ -4982,66 +5293,61 @@ public class ParallelEvaluatorTest {
 
     tester
         .getOrCreate(sharedGate)
-        .setBuilder(
-            (key, env) -> {
-              if (!bothParentsReached.isDone()) {
-                env.dependOnFuture(bothParentsReached);
-                return null;
-              }
-              return new StringValue("");
-            });
+        .setBuilder((key, env) -> {
+          if (!bothParentsReached.isDone()) {
+            env.dependOnFuture(bothParentsReached);
+            return null;
+          }
+          return new StringValue("");
+        });
     tester
         .getOrCreate(freshDeepLeaf)
-        .setBuilder(
-            (key, env) -> {
-              evaluationOrder.add("freshDeepLeaf");
-              return new StringValue("deep");
-            });
+        .setBuilder((key, env) -> {
+          evaluationOrder.add("freshDeepLeaf");
+          return new StringValue("deep");
+        });
     tester
         .getOrCreate(deepWaiter)
-        .setBuilder(
-            (key, env) -> {
-              if (env.getValue(sharedGate) == null) {
-                if (waitingParents.incrementAndGet() == 2) {
-                  bothParentsReached.set(null);
-                }
-                return null;
-              }
-              return env.getValue(freshDeepLeaf);
-            });
+        .setBuilder((key, env) -> {
+          if (env.getValue(sharedGate) == null) {
+            if (waitingParents.incrementAndGet() == 2) {
+              bothParentsReached.set(null);
+            }
+            return null;
+          }
+          return env.getValue(freshDeepLeaf);
+        });
     tester.getOrCreate(deepBranch).setBuilder((key, env) -> env.getValue(deepWaiter));
     tester
         .getOrCreate(incrementalParent)
-        .setBuilder(
-            (key, env) -> {
-              if (env.getValue(sharedGate) == null) {
-                if (waitingParents.incrementAndGet() == 2) {
-                  bothParentsReached.set(null);
-                }
-                return null;
-              }
-              SkyframeLookupResult deps =
-                  env.getValuesAndExceptions(ImmutableList.of(dirtyAnalysisNode, partialKey));
-              StringValue d = (StringValue) deps.get(dirtyAnalysisNode);
-              StringValue p = (StringValue) deps.get(partialKey);
-              if (d == null || p == null) {
-                return null;
-              }
-              return new StringValue(d.getValue() + p.getValue());
-            });
+        .setBuilder((key, env) -> {
+          if (env.getValue(sharedGate) == null) {
+            if (waitingParents.incrementAndGet() == 2) {
+              bothParentsReached.set(null);
+            }
+            return null;
+          }
+          SkyframeLookupResult deps =
+              env.getValuesAndExceptions(ImmutableList.of(dirtyAnalysisNode, partialKey));
+          StringValue d = (StringValue) deps.get(dirtyAnalysisNode);
+          StringValue p = (StringValue) deps.get(partialKey);
+          if (d == null || p == null) {
+            return null;
+          }
+          return new StringValue(d.getValue() + p.getValue());
+        });
     tester
         .getOrCreate(root2)
-        .setBuilder(
-            (key, env) -> {
-              SkyframeLookupResult deps =
-                  env.getValuesAndExceptions(ImmutableList.of(deepBranch, incrementalParent));
-              StringValue f = (StringValue) deps.get(deepBranch);
-              StringValue inc = (StringValue) deps.get(incrementalParent);
-              if (f == null || inc == null) {
-                return null;
-              }
-              return new StringValue(f.getValue() + inc.getValue());
-            });
+        .setBuilder((key, env) -> {
+          SkyframeLookupResult deps =
+              env.getValuesAndExceptions(ImmutableList.of(deepBranch, incrementalParent));
+          StringValue f = (StringValue) deps.get(deepBranch);
+          StringValue inc = (StringValue) deps.get(incrementalParent);
+          if (f == null || inc == null) {
+            return null;
+          }
+          return new StringValue(f.getValue() + inc.getValue());
+        });
 
     evaluationOrder.clear();
     EvaluationResult<StringValue> secondResult =
@@ -5127,12 +5433,10 @@ public class ParallelEvaluatorTest {
 
     tester
         .getOrCreate(analysisNode)
-        .setBuilder(
-            (key, env) -> {
-              analysisDepthObserved.set(
-                  evaluatorRef.get().evaluatorContext.getNodeDepth(analysisNode));
-              return new StringValue("analyzed:");
-            });
+        .setBuilder((key, env) -> {
+          analysisDepthObserved.set(evaluatorRef.get().evaluatorContext.getNodeDepth(analysisNode));
+          return new StringValue("analyzed:");
+        });
     tester.putSkyFunction(
         TestPostAnalysisPhaseKey.FUNCTION_NAME,
         (key, env) -> {
@@ -5226,72 +5530,66 @@ public class ParallelEvaluatorTest {
     // root (depth 0) schedules sharedDep and deepChain1 (both at depth 1).
     tester
         .getOrCreate(root)
-        .setBuilder(
-            (key, env) -> {
-              SkyframeLookupResult deps =
-                  env.getValuesAndExceptions(ImmutableList.of(sharedDep, deepChain1));
-              StringValue s = (StringValue) deps.get(sharedDep);
-              StringValue d = (StringValue) deps.get(deepChain1);
-              return (s == null || d == null) ? null : new StringValue(s.getValue() + d.getValue());
-            });
+        .setBuilder((key, env) -> {
+          SkyframeLookupResult deps =
+              env.getValuesAndExceptions(ImmutableList.of(sharedDep, deepChain1));
+          StringValue s = (StringValue) deps.get(sharedDep);
+          StringValue d = (StringValue) deps.get(deepChain1);
+          return (s == null || d == null) ? null : new StringValue(s.getValue() + d.getValue());
+        });
 
     // sharedDep snapshots Evaluate.depth = 1 when first queued. Hold its first compute() pass open
     // until deepNode (depth 4) hits ALREADY_EVALUATING on sharedDep (recording depth 5) and runs
     // sentinelLeaf, then have sharedDep enqueue childUnderShared on that same first pass.
     tester
         .getOrCreate(sharedDep)
-        .setBuilder(
-            (key, env) -> {
-              if (sharedFirstPass.compareAndSet(true, false)) {
-                sharedInCompute.countDown();
-                assertThat(
-                        deepRecordedAlreadyEvaluating.await(
-                            TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
-                    .isTrue();
-              }
-              return env.getValue(childUnderShared);
-            });
+        .setBuilder((key, env) -> {
+          if (sharedFirstPass.compareAndSet(true, false)) {
+            sharedInCompute.countDown();
+            assertThat(
+                    deepRecordedAlreadyEvaluating.await(
+                        TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                .isTrue();
+          }
+          return env.getValue(childUnderShared);
+        });
     tester
         .getOrCreate(childUnderShared)
-        .setBuilder(
-            (key, env) -> {
-              childDepthObserved.set(
-                  evaluatorRef.get().evaluatorContext.getNodeDepth(childUnderShared));
-              return new StringValue("sharedChild:");
-            });
+        .setBuilder((key, env) -> {
+          childDepthObserved.set(
+              evaluatorRef.get().evaluatorContext.getNodeDepth(childUnderShared));
+          return new StringValue("sharedChild:");
+        });
 
     // deepChain1 (1) -> deepChain2 (2) -> deepChain3 (3) -> deepNode (4).
     tester
         .getOrCreate(deepChain1)
-        .setBuilder(
-            (key, env) -> {
-              assertThat(sharedInCompute.await(TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
-                  .isTrue();
-              return env.getValue(deepChain2);
-            });
+        .setBuilder((key, env) -> {
+          assertThat(sharedInCompute.await(TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+              .isTrue();
+          return env.getValue(deepChain2);
+        });
     tester.getOrCreate(deepChain2).setBuilder((key, env) -> env.getValue(deepChain3));
     tester.getOrCreate(deepChain3).setBuilder((key, env) -> env.getValue(deepNode));
     tester
         .getOrCreate(deepNode)
-        .setBuilder(
-            (key, env) -> {
-              SkyframeLookupResult deps =
-                  env.getValuesAndExceptions(ImmutableList.of(sharedDep, sentinelLeaf));
-              StringValue s = (StringValue) deps.get(sharedDep);
-              StringValue leaf = (StringValue) deps.get(sentinelLeaf);
-              return (s == null || leaf == null)
-                  ? null
-                  : new StringValue(s.getValue() + leaf.getValue());
-            });
+        .setBuilder((key, env) -> {
+          SkyframeLookupResult deps =
+              env.getValuesAndExceptions(ImmutableList.of(sharedDep, sentinelLeaf));
+          StringValue s = (StringValue) deps.get(sharedDep);
+          StringValue leaf = (StringValue) deps.get(sentinelLeaf);
+          return (s == null || leaf == null)
+              ? null
+              : new StringValue(s.getValue() + leaf.getValue());
+        });
     // Because Thread 1 is blocked inside sharedDep.compute, Thread 2 only runs sentinelLeaf after
     // deepNode.runCore() finishes its enqueueChild loop (which records depth 5 on sharedDep).
     tester
         .getOrCreate(sentinelLeaf)
-        .setBuilder(
-            (key, env) -> {
-              deepRecordedAlreadyEvaluating.countDown();
-              return new StringValue("deep");
-            });
+        .setBuilder((key, env) -> {
+          deepRecordedAlreadyEvaluating.countDown();
+          return new StringValue("deep");
+        });
 
     ParallelEvaluator evaluator = makeDfsEvaluator(/* parallelism= */ 2, /* keepGoing= */ false);
     evaluatorRef.set(evaluator);
@@ -5317,7 +5615,7 @@ public class ParallelEvaluatorTest {
         executor,
         new SimpleCycleDetector(/* storeExactCycles= */ true),
         UnnecessaryTemporaryStateDropperReceiver.NULL,
-        unused -> keepGoing);
+        _ -> keepGoing);
   }
 
   private ParallelEvaluator makeDfsEvaluator(int parallelism, boolean keepGoing) {

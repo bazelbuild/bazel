@@ -65,7 +65,7 @@ abstract class CodecGenerator {
       initializeStaticInitializer(staticInitializer, encodedType, classLevelsNeedingLookups);
     }
     MethodSpec.Builder serialize = initializeSerializeMethodBuilder(encodedType, annotation, env);
-    MethodSpec.Builder deserialize = initializeDeserializeMethod(encodedTypeName);
+    MethodSpec.Builder deserialize = initializeDeserializeMethod(encodedTypeName, fieldGenerators);
 
     for (FieldGenerator generator : fieldGenerators) {
       generator.generateStaticHandles(classBuilder, staticInitializer);
@@ -81,7 +81,12 @@ abstract class CodecGenerator {
 
     finishDeserializeMethod(deserialize, fieldGenerators);
 
-    return classBuilder.addMethod(serialize.build()).addMethod(deserialize.build()).build();
+    classBuilder.addMethod(serialize.build()).addMethod(deserialize.build());
+    // Static helpers added to the end of the class.
+    for (FieldGenerator generator : fieldGenerators) {
+      generator.generateAuxiliaryStaticMethods(classBuilder);
+    }
+    return classBuilder.build();
   }
 
   /** Creates {@link FieldGenerator} instances that generate code for serialized fields. */
@@ -101,7 +106,8 @@ abstract class CodecGenerator {
       List<? extends FieldGenerator> fieldGenerators);
 
   /** Initializes the method that performs deserialization work. */
-  abstract MethodSpec.Builder initializeDeserializeMethod(TypeName typeName);
+  abstract MethodSpec.Builder initializeDeserializeMethod(
+      TypeName typeName, ImmutableList<FieldGenerator> fieldGenerators);
 
   /**
    * Adds field-independent code at the end of the deserialization method after per-field code is

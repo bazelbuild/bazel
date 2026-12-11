@@ -15,9 +15,8 @@ package com.google.devtools.build.lib.profiler.statistics;
 
 import com.google.devtools.build.lib.profiler.ProfilePhase;
 import java.time.Duration;
+import java.util.EnumMap;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.NoSuchElementException;
 
 /**
@@ -27,10 +26,10 @@ import java.util.NoSuchElementException;
 public final class PhaseSummaryStatistics implements Iterable<ProfilePhase> {
 
   private long totalDurationNanos;
-  private final Map<ProfilePhase, Long> durations;
+  private final EnumMap<ProfilePhase, Long> durations;
 
   public PhaseSummaryStatistics() {
-    durations = new LinkedHashMap<>();
+    durations = new EnumMap<>(ProfilePhase.class);
     totalDurationNanos = 0;
   }
 

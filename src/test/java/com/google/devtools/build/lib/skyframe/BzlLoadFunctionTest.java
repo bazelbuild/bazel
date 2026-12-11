@@ -21,7 +21,6 @@ import static org.junit.Assert.fail;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.Tables;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.BazelModuleContext;
@@ -1078,16 +1077,32 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     assertThatEvaluationResult(result).hasNoError();
     var bzlLoadValue = result.get(skyKey);
     assertThat(bzlLoadValue.getModule().getGlobals()).containsEntry("hoho", StarlarkInt.of(5));
-    assertThat(bzlLoadValue.getRecordedRepoMappings().cellSet())
+    assertThat(bzlLoadValue.getRecordedRepoMappings().toList())
         .containsExactly(
-            Tables.immutableCell(
+            new Label.RepoMappingEntry(
                 RepositoryName.create("foo+"), "bar_alias", RepositoryName.create("bar+")),
-            Tables.immutableCell(
+            new Label.RepoMappingEntry(
                 RepositoryName.create("foo+"), "foo", RepositoryName.create("foo+")))
         .inOrder();
     // Note that we're not testing the case of a non-registry override using @bazel_tools here, but
     // that is incredibly hard to set up in a unit test. So we should just rely on integration tests
     // for that.
+  }
+
+  @Test
+  public void bootstrapLabelDebugPrint_usesCanonicalRepoNames() throws Exception {
+    scratch.file("embedded_tools/label_debug/BUILD");
+    scratch.file(
+        "embedded_tools/label_debug/defs.bzl", "print(Label('@bazel_tools//label_debug:target'))");
+
+    SkyKey skyKey =
+        BzlLoadValue.keyForBzlmodBootstrap(
+            Label.parseCanonical("@@bazel_tools//label_debug:defs.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(getSkyframeExecutor(), skyKey, false, reporter);
+
+    assertThatEvaluationResult(result).hasNoError();
+    assertContainsEvent("@@bazel_tools//label_debug:target");
   }
 
   @Test
@@ -1319,6 +1334,36 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     SkyframeExecutorTestUtils.evaluate(
         getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
     assertContainsEvent("cannot assign type 'list[str]' to 'x' of type 'list[int]'");
+  }
+
+  @Test
+  public void staticTypeChecker_bzlmodKey_resolvesExtraTypeConstructors() throws Exception {
+    setBuildLanguageOptions("--experimental_starlark_static_type_checking");
+    scratch.file("a/BUILD");
+    scratch.file("a/foo.bzl", "x: File | None = None");
+
+    SkyKey key = BzlLoadValue.keyForBzlmod(Label.parseCanonical("//a:foo.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key).getModule().getExportType("x").toString()).isEqualTo("File | None");
+  }
+
+  @Test
+  public void staticTypeChecker_bzlmodKeyWithoutBuiltinsInjection_resolvesExtraTypeConstructors()
+      throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_static_type_checking", "--experimental_builtins_bzl_path=");
+    scratch.file("a/BUILD");
+    scratch.file("a/foo.bzl", "x: File | None = None");
+
+    SkyKey key = BzlLoadValue.keyForBzlmod(Label.parseCanonical("//a:foo.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key).getModule().getExportType("x").toString()).isEqualTo("File | None");
   }
 
   @Test

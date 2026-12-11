@@ -43,6 +43,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/bazel/bzlmod:resolution_impl",
         "//src/main/java/com/google/devtools/build/lib/bazel/bzlmod:tidy_impl",
         "//src/main/java/com/google/devtools/build/lib/bazel/bzlmod:vendor",
+        "//src/main/java/com/google/devtools/build/lib/bazel/bzlmod/modcommand",
         "//src/main/java/com/google/devtools/build/lib/bazel/commands",
         "//src/main/java/com/google/devtools/build/lib/bazel/repository:repo_definition_function",
         "//src/main/java/com/google/devtools/build/lib/bazel/repository:repo_metadata_requirements",
@@ -199,7 +200,6 @@ java_library(
     ],
     deps = [
         ":bazel_filesystem_module",
-        ":bazel_services",
         ":builtin_command_module",
         ":modules",
         ":repository_module",
@@ -270,14 +270,5 @@ java_library(
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
-    ],
-)
-
-java_library(
-    name = "bazel_services",
-    srcs = ["BazelServices.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_service",
-        "//third_party/java/guava:collect",
     ],
 )

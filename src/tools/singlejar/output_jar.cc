@@ -892,27 +892,16 @@ void OutputJar::AppendToDirectoryBuffer(const CDH* cdh, int64_t lh_pos,
     }
   }
 
-  // 2. Figure out how many attributes input entry has and how many
-  // the output entry is going to have.
-  const Zip64ExtraField* zip64_ef = cdh->zip64_extra_field();
-  const int zip64_attr_count = zip64_ef == nullptr ? 0 : zip64_ef->attr_count();
+  // 2. Figure out how many Zip64 attributes the output entry needs based on
+  // the 32-bit sentinel fields and the output local header offset.
+  const bool uncompressed_needs64 =
+      ziph::zfield_has_ext64(cdh->uncompressed_file_size32());
+  const bool compressed_needs64 =
+      ziph::zfield_has_ext64(cdh->compressed_file_size32());
   const bool lh_pos_needs64 = ziph::zfield_needs_ext64(lh_pos);
-  int out_zip64_attr_count;
-  if (zip64_attr_count > 0) {
-    out_zip64_attr_count = zip64_attr_count;
-    // The number of attributes may remain the same, or it may increase or
-    // decrease by 1, depending on local_header_offset value.
-    if (ziph::zfield_has_ext64(cdh->local_header_offset32()) !=
-        lh_pos_needs64) {
-      if (lh_pos_needs64) {
-        out_zip64_attr_count += 1;
-      } else {
-        out_zip64_attr_count -= 1;
-      }
-    }
-  } else {
-    out_zip64_attr_count = lh_pos_needs64 ? 1 : 0;
-  }
+  const int out_zip64_attr_count = (uncompressed_needs64 ? 1 : 0) +
+                                   (compressed_needs64 ? 1 : 0) +
+                                   (lh_pos_needs64 ? 1 : 0);
   const uint32_t out_zip64_size =
       Zip64ExtraField::space_needed(out_zip64_attr_count);
 
@@ -955,22 +944,19 @@ void OutputJar::AppendToDirectoryBuffer(const CDH* cdh, int64_t lh_pos,
     Zip64ExtraField* out_zip64_ef = reinterpret_cast<Zip64ExtraField*>(out_ef);
     out_zip64_ef->signature();
     out_zip64_ef->attr_count(out_zip64_attr_count);
-    int copy_count = out_zip64_attr_count < zip64_attr_count
-                         ? out_zip64_attr_count
-                         : zip64_attr_count;
-    if (copy_count > 0) {
-      out_zip64_ef->attr64(0, zip64_ef->attr64(0));
-      if (copy_count > 1) {
-        out_zip64_ef->attr64(1, zip64_ef->attr64(1));
-      }
+    int attr_no = 0;
+    if (uncompressed_needs64) {
+      out_zip64_ef->attr64(attr_no++, cdh->uncompressed_file_size());
     }
-    // Set 64-bit local_header_offset if necessary. It's always the last
-    // attribute.
+    if (compressed_needs64) {
+      out_zip64_ef->attr64(attr_no++, cdh->compressed_file_size());
+    }
     if (lh_pos_needs64) {
-      out_zip64_ef->attr64(out_zip64_attr_count - 1, lh_pos);
+      out_zip64_ef->attr64(attr_no++, lh_pos);
     }
   }
   out_cdh->extra_fields(ziph::byte_ptr(out_ef_begin), out_ef_size);
+  out_cdh->start_disk_nr(0);
   out_cdh->local_header_offset32(lh_pos_needs64 ? 0xFFFFFFFF : lh_pos);
   if (fix_timestamp) {
     out_cdh->last_mod_file_time(normalized_time);

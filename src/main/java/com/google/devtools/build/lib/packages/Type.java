@@ -245,6 +245,11 @@ public abstract class Type<T> {
     return null;
   }
 
+  /** Returns {@code true} if {@link #toTagSet} is supported for this type. */
+  public boolean supportsTagConversion() {
+    return false;
+  }
+
   /**
    * Converts an initialized Type object into a tag set representation. This operation is only valid
    * for certain sub-Types which are guaranteed to be properly initialized.
@@ -427,6 +432,11 @@ public abstract class Type<T> {
       throw new ConversionException("one of [False, True, 0, 1]", x, what);
     }
 
+    @Override
+    public boolean supportsTagConversion() {
+      return true;
+    }
+
     /** Booleans attributes are converted to tags based on their names. */
     @Override
     public Set<String> toTagSet(Object value, String name) {
@@ -476,6 +486,11 @@ public abstract class Type<T> {
     @Override
     public String concat(Iterable<String> elements) {
       return Joiner.on("").join(elements);
+    }
+
+    @Override
+    public boolean supportsTagConversion() {
+      return true;
     }
 
     /** A String is representable as a set containing its value. */
@@ -641,6 +656,11 @@ public abstract class Type<T> {
     @Override
     public T getDefaultValue() {
       return empty;
+    }
+
+    @Override
+    public boolean supportsTagConversion() {
+      return true;
     }
 
     /**

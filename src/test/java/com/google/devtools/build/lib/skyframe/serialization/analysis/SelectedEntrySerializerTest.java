@@ -257,8 +257,7 @@ public final class SelectedEntrySerializerTest {
         SerializationContext context, TestSkyValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
       if (obj.sharedData != null) {
-        context.putSharedValue(
-            obj.sharedData, /* distinguisher= */ null, SharedStringCodec.INSTANCE, codedOut);
+        context.putSharedValue(obj.sharedData, SharedStringCodec.INSTANCE, codedOut);
       } else {
         codedOut.writeBoolNoTag(true);
       }

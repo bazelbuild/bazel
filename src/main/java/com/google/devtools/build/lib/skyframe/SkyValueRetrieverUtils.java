@@ -56,11 +56,11 @@ public final class SkyValueRetrieverUtils {
       throws InterruptedException {
     if (env.inErrorBubbling()) {
       // Remote retrieval during error bubbling causes incorrect error propagation. See b/449016469.
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     if (analysisCachingDeps.shouldBailOutOnMissingFingerprint()) {
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     Label label =
@@ -74,13 +74,13 @@ public final class SkyValueRetrieverUtils {
 
     if (label == null) {
       // If there's no label, there's no cached data.
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     SkyValueRetriever retriever = analysisCachingDeps.getSkyValueRetriever();
     RemoteAnalysisCacheClient client = analysisCachingDeps.getAnalysisCacheClient();
     if (retriever == null || client == null) {
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     RetrievalResult retrievalResult = null;
@@ -103,7 +103,7 @@ public final class SkyValueRetrieverUtils {
       if (state.markResultRecorded()) {
         analysisCachingDeps.recordSerializationException(e, key, state.getPhaseDurationMicros());
       }
-      retrievalResult = new NoCachedData(e.getReason());
+      retrievalResult = NoCachedData.of(e.getReason());
     } finally {
       if (retrievalResult == Restart.RESTART) {
         state.addRestart();
@@ -140,7 +140,7 @@ public final class SkyValueRetrieverUtils {
       return new RetrievedValue(innerValue);
     }
     if (analysisCachingDeps.getSkycacheAnalysisOnly()) {
-      return new NoCachedData(MissReason.MISS_REASON_MISSING_MTSV);
+      return NoCachedData.of(MissReason.MISS_REASON_MISSING_MTSV);
     }
     return retrievalResult;
   }

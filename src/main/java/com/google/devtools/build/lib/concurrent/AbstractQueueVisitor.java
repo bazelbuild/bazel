@@ -92,10 +92,28 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
    * the {@code outstandingFutures}. This allows concurrent future registration, but ensures that
    * canceling only happens when there are no concurrent modifications to the set since that
    * requires iterating over all elements.
+   *
+   * <p>On a fail-fast abort, {@code cancelAllFutures} runs without {@code threadInterrupted} being
+   * set. It then sets {@code futuresCancelled} under the <em>write</em> lock, and threads holding
+   * the <em>read</em> lock must check that flag as well.
    */
   private final ReadWriteLock outstandingFuturesLock = new ReentrantReadWriteLock();
 
   private final Set<ListenableFuture<?>> outstandingFutures = Sets.newConcurrentHashSet();
+
+  /**
+   * Set (under the <em>write</em> lock of {@link #outstandingFuturesLock}) once {@link
+   * #cancelAllFutures} has committed to the set of {@link #outstandingFutures} to cancel. Only ever
+   * transitions from {@code false} to {@code true}.
+   *
+   * <p>A future registered after the sweep would never be cancelled. If nothing else completes it
+   * (e.g. because it waits for work that {@link #blockNewActions} now skips), {@link
+   * #remainingTasks} never reaches zero and {@link #awaitTermination} hangs. This happens on a
+   * fail-fast abort, which, unlike an interrupt, does not set {@link #threadInterrupted}, so tasks
+   * still running after the sweep can register futures. {@link #dependOnFuture} therefore cancels
+   * any future registered once this is set.
+   */
+  private boolean futuresCancelled = false;
 
   /**
    * Flag used to record when all threads were killed by failed action execution. Only ever
@@ -556,6 +574,14 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
         throw new InterruptedException();
       }
       remainingTasks.incrementAndGet();
+      if (futuresCancelled) {
+        // The sweep in cancelAllFutures has already run, so nothing else would cancel this future.
+        // Still count it and let the listener below uncount it, so that the caller sees the same
+        // behavior as for a future that is cancelled by the sweep.
+        future.addListener(this::decrementRemainingTasks, MoreExecutors.directExecutor());
+        future.cancel(/* mayInterruptIfRunning= */ true);
+        return;
+      }
       outstandingFutures.add(future);
       future.addListener(() -> markFutureDone(future), MoreExecutors.directExecutor());
     } finally {
@@ -567,7 +593,7 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
     decrementRemainingTasks();
     outstandingFuturesLock.readLock().lock();
     try {
-      if (threadInterrupted) {
+      if (threadInterrupted || futuresCancelled) {
         // Since futures get worked on asynchronously, there is an inherent race between this method
         // being called and the future getting canceled. If we get here, the other thread either
         // already attempted to cancel the future, or is just about to do so. In either case, no
@@ -686,6 +712,7 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
     // Nobody else can modify outstandingFutures while this thread is holding the write lock.
     outstandingFuturesLock.writeLock().lock();
     try {
+      futuresCancelled = true;
       for (ListenableFuture<?> future : outstandingFutures) {
         future.cancel(/*mayInterruptIfRunning=*/ true);
       }

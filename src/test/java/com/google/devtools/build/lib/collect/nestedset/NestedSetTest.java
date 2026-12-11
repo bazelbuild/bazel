@@ -812,6 +812,45 @@ public final class NestedSetTest {
     assertThat(singletonB).isNotSameInstanceAs(singletonA);
   }
 
+  private record InternedByEquality(String name) implements NestedSetsShouldBeInternedByEquality {}
+
+  private static NestedSet<InternedByEquality> internedSet(Order order, String... names) {
+    NestedSetBuilder<InternedByEquality> builder = NestedSetBuilder.newBuilder(order);
+    for (String name : names) {
+      builder.add(new InternedByEquality(name));
+    }
+    return NestedSetInterner.internUnowned(builder.buildUnowned());
+  }
+
+  @Test
+  public void internUnowned_equalSets_returnsSameInstance() {
+    NestedSet<InternedByEquality> set = internedSet(Order.STABLE_ORDER, "a", "b");
+    NestedSet<InternedByEquality> singleton = internedSet(Order.STABLE_ORDER, "a");
+    NestedSet<InternedByEquality> union =
+        NestedSetInterner.internUnowned(
+            NestedSetBuilder.<InternedByEquality>stableOrder()
+                .add(new InternedByEquality("c"))
+                .addTransitive(set)
+                .buildUnowned());
+
+    assertThat(internedSet(Order.STABLE_ORDER, "a", "b")).isSameInstanceAs(set);
+    assertThat(internedSet(Order.STABLE_ORDER, "a")).isSameInstanceAs(singleton);
+    assertThat(
+            NestedSetInterner.internUnowned(
+                NestedSetBuilder.<InternedByEquality>stableOrder()
+                    .add(new InternedByEquality("c"))
+                    .addTransitive(internedSet(Order.STABLE_ORDER, "a", "b"))
+                    .buildUnowned()))
+        .isSameInstanceAs(union);
+
+    NestedSet<InternedByEquality> compileOrder = internedSet(Order.COMPILE_ORDER, "a", "b");
+    assertThat(compileOrder).isNotSameInstanceAs(set);
+    assertThat(compileOrder.getChildren()).isSameInstanceAs(set.getChildren());
+
+    NestedSetInterner.clear();
+    assertThat(internedSet(Order.STABLE_ORDER, "a", "b")).isNotSameInstanceAs(set);
+  }
+
   @Test
   public void interning_multiElementNestedSetOfInteger_isNotInterned() {
     NestedSet<Integer> nestedSetA = nestedSetBuilder(1, 2).build();
@@ -1002,29 +1041,36 @@ public final class NestedSetTest {
   }
 
   @Test
-  public void builder_twoCompoundTransitiveSets_sharingSameInternedArray_collapses() {
+  public void builder_twoCompoundTransitiveSets_doesNotCollapseOnInternedArray() {
     NestedSet<String> sub1 = NestedSetBuilder.<String>stableOrder().add("x").add("y").build();
     NestedSet<String> sub2 = NestedSetBuilder.<String>stableOrder().add("x").add("y").build();
     assertThat(sub1).isNotSameInstanceAs(sub2);
     assertThat(sub1.getChildren()).isSameInstanceAs(sub2.getChildren());
 
-    NestedSet<String> sameOrder =
+    NestedSet<String> mergedHit =
         NestedSetBuilder.<String>stableOrder().addTransitive(sub1).addTransitive(sub2).build();
-    assertThat(sameOrder).isSameInstanceAs(sub1);
+    assertThat(mergedHit).isNotSameInstanceAs(sub1);
+    assertThat(mergedHit).isNotSameInstanceAs(sub2);
+    assertThat(mergedHit.getApproxDepth()).isEqualTo(1 + sub1.getApproxDepth());
+    assertThat(mergedHit.toList()).containsExactly("x", "y").inOrder();
 
-    NestedSet<String> subCompile =
-        NestedSetBuilder.<String>compileOrder().add("x").add("y").build();
-    NestedSet<String> matchesSecond =
-        NestedSetBuilder.<String>stableOrder()
-            .addTransitive(subCompile)
-            .addTransitive(sub2)
-            .build();
-    assertThat(matchesSecond).isSameInstanceAs(sub2);
+    NestedSetInterner.clear();
+    NestedSet<String> sub3 = NestedSetBuilder.<String>stableOrder().add("x").add("y").build();
+    NestedSetInterner.clear();
+    NestedSet<String> sub4 = NestedSetBuilder.<String>stableOrder().add("x").add("y").build();
+    assertThat(sub3.getChildren()).isNotSameInstanceAs(sub4.getChildren());
+
+    NestedSet<String> mergedMiss =
+        NestedSetBuilder.<String>stableOrder().addTransitive(sub3).addTransitive(sub4).build();
+    assertThat(mergedMiss).isNotSameInstanceAs(sub3);
+    assertThat(mergedMiss).isNotSameInstanceAs(sub4);
+    assertThat(mergedMiss.getApproxDepth()).isEqualTo(mergedHit.getApproxDepth());
+    assertThat(mergedMiss.toList()).containsExactly("x", "y").inOrder();
 
     NestedSet<String> diffOrder =
         NestedSetBuilder.<String>compileOrder().addTransitive(sub1).addTransitive(sub2).build();
     assertThat(diffOrder.getOrder()).isEqualTo(Order.COMPILE_ORDER);
-    assertThat(diffOrder.getApproxDepth()).isEqualTo(sub1.getApproxDepth());
+    assertThat(diffOrder.getApproxDepth()).isEqualTo(1 + sub1.getApproxDepth());
     assertThat(diffOrder.toList()).containsExactly("x", "y").inOrder();
   }
 

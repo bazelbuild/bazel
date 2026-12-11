@@ -46,6 +46,7 @@ class RemoteRepoContentsCacheTest(
         [
             'def _repo_impl(rctx):',
             '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  rctx.file("._.", "cached contents")',
             '  print("JUST FETCHED")',
             '  return rctx.repo_metadata(reproducible=True)',
             'repo = repository_rule(_repo_impl)',
@@ -536,6 +537,51 @@ class RemoteRepoContentsCacheTest(
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
 
     # The recorded input with a space in its name is found in the cache.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testRecordedInputs_lostBatch(self):
+    # An intermediate cache entry stores its batches of recorded inputs as
+    # stdout. A cache that doesn't check stdout when serving an action result
+    # can return the entry after evicting that blob, which must not keep the
+    # entry from being rewritten.
+    self.StopRemoteWorker()
+    self._worker_port = self.StartRemoteWorker(
+        ['--noaction_cache_integrity_check']
+    )
+    self.ScratchFile('.bazelrc', self.BazelrcLines())
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel', ['exports_files(["input.txt"])'])
+    self.ScratchFile('input.txt', ['input'])
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("data.txt", rctx.read(Label("//:input.txt")))',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The repo is refetched after its batch of recorded inputs is lost.
+    self.DeleteCasEntry(b'FILE:@@//input.txt\n')
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The refetch rewrote the entry, so it is found after expunging.
     self.RunBazel(['clean', '--expunge'])
     _, _, stderr = self.RunBazel(['build', '@my_repo//:data.txt'])
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
@@ -3444,6 +3490,31 @@ class RemoteRepoContentsCacheTest(
     )
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
     self._assertVendored(canonical_repo_name)
+
+  def testModTidy_cachedBuildozer(self):
+    module_file = ['module(  name = "foo", version = "1.2.3")']
+    self.ScratchFile('MODULE.bazel', module_file)
+
+    # First run: buildozer is fetched and added to the cache
+    self.RunBazel(['mod', 'tidy'])
+
+    # After expunging: buildozer is cached, but it is run from disk
+    self.RunBazel(['clean', '--expunge'])
+    self.ScratchFile('MODULE.bazel', module_file)
+    self.RunBazel(['mod', 'tidy'])
+
+    with open(self.Path('MODULE.bazel'), 'r') as f:
+      self.assertEqual(
+          [
+              'module(',
+              '    name = "foo",',
+              '    version = "1.2.3",',
+              ')',
+              # This newline is from ScratchFile.
+              '',
+          ],
+          f.read().split('\n'),
+      )
 
   def testReadOrTemplateOfLabelDoesNotMaterializeRepo(self):
     self.ScratchFile(

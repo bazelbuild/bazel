@@ -220,10 +220,9 @@ final class RegularRunnableExtension implements RunnableExtension {
       SingleExtensionUsagesValue usagesValue,
       StarlarkSemantics starlarkSemantics,
       ModuleExtensionId extensionId,
-      RepositoryMapping mainRepositoryMapping,
       Facts facts,
       RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode)
-      throws InterruptedException, ExternalDepsException {
+      throws InterruptedException, ExternalDepsException, EvalException {
     env.getListener().post(ModuleExtensionEvaluationProgress.ongoing(extensionId, "starting"));
     ModuleExtensionEvalStarlarkThreadContext threadContext =
         new ModuleExtensionEvalStarlarkThreadContext(
@@ -232,7 +231,7 @@ final class RegularRunnableExtension implements RunnableExtension {
             extensionId.bzlFileLabel().getPackageIdentifier(),
             BazelModuleContext.of(bzlLoadValue.getModule()).repoMapping(),
             usagesValue.getRepoOverrides(),
-            mainRepositoryMapping,
+            env,
             env.getListener());
     ModuleExtensionMetadata moduleExtensionMetadata;
     try (Mutability mu =
@@ -284,15 +283,6 @@ final class RegularRunnableExtension implements RunnableExtension {
           threadContext.createRepos(thread.getThreadLocal(Label.RepoMappingRecorder.class));
       return new RunModuleExtensionResult(
           moduleContext.getRecordedInputs(), repoSpecs, moduleExtensionMetadata);
-    } catch (EvalException e) {
-      if (!(e.getCause() instanceof ExternalDepsException)) {
-        // ExternalDepsException events should already have been reported.
-        env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
-      }
-      throw ExternalDepsException.withMessage(
-          ExternalDeps.Code.EXTENSION_EVAL_ERROR,
-          "error evaluating module extension %s",
-          extensionId);
     } catch (IOException e) {
       throw ExternalDepsException.withCauseAndMessage(
           ExternalDeps.Code.EXTERNAL_DEPS_UNKNOWN,
@@ -320,7 +310,7 @@ final class RegularRunnableExtension implements RunnableExtension {
       BzlLoadValue bzlLoadValue)
       throws ExternalDepsException {
     var staticRepoMappingRecorder = new Label.SimpleRepoMappingRecorder();
-    staticRepoMappingRecorder.record(bzlLoadValue.getRecordedRepoMappings());
+    staticRepoMappingRecorder.recordTransitive(bzlLoadValue.getRecordedRepoMappings());
     Path workingDirectory =
         directories
             .getOutputBase()

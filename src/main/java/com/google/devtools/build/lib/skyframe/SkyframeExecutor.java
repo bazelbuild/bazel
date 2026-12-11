@@ -680,8 +680,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     return delegate != null && delegate.toValue() == value;
   }
 
-  @VisibleForTesting
-  public boolean isRemoteAnalysisCachingEnabled() {
+  private boolean isRemoteAnalysisCachingEnabled() {
     return skycacheCoordinator.mode().isRetrievalEnabled();
   }
 
@@ -1086,9 +1085,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
   /** Inform this SkyframeExecutor that a new command is starting. */
   public void noteCommandStart() {
-    // Prevent stale Skycache configuration from persisting between builds.
-    skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
-    skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
+    if (workspaceInfoFromDiffReceiver != null) {
+      workspaceInfoFromDiffReceiver.noteCommandStart();
+    }
   }
 
   /**
@@ -1229,6 +1228,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // Prevent stale Skycache configuration from persisting between cleans.
     remoteAnalysisCachingState = RemoteAnalysisCachingServerState.initializeEmpty();
     skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
+    skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
     remoteAnalysisCachingHasEverBeenEnabled = false;
     // cleanupInterningPools must be called before init(), since init() initializes a new graph,
     // losing all references to the SkyKeyInterners that must be cleaned up.
@@ -1251,6 +1251,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       // So that the supplier object can be GC-ed.
       mergedSkyframeAnalysisExecutionSupplier = null;
       clearPlatformMappingCache();
+      // Release per-command Skycache state (including FingerprintValueCache) so it is not retained
+      // between builds on idle servers.
+      skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
+      skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
     }
   }
 
@@ -1385,6 +1389,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // This is to prevent throwing away Packages we may need during execution.
     ImmutableSet.Builder<PackageIdentifier> packageSetBuilder = ImmutableSet.builder();
     if (discardType.discardsLoading()) {
+      Set<BuildConfigurationKey> seenConfigKeys = new HashSet<>();
       for (ConfiguredTarget target : topLevelTargets) {
         // Collect packages of top-level targets. In the case of an alias chain
         // (//alias_a -> //alias_b -> //real), traverse the chain to ensure packages
@@ -1398,6 +1403,17 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             break;
           }
           cur = actual;
+        }
+        // Preserve packages referenced by --target_environment: in Skymeld, BuildDriverKey
+        // directly depends on them and may resume after the analysis cache is discarded.
+        BuildConfigurationKey configKey = target.getConfigurationKey();
+        if (configKey != null && seenConfigKeys.add(configKey)) {
+          CoreOptions coreOptions = configKey.getOptions().get(CoreOptions.class);
+          if (coreOptions.getEnforceConstraints()) {
+            for (Label envLabel : coreOptions.getTargetEnvironments()) {
+              packageSetBuilder.add(envLabel.getPackageIdentifier());
+            }
+          }
         }
       }
       for (AspectKey aspect : topLevelAspects) {
@@ -1435,11 +1451,20 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
                 trackIncrementalState,
                 partialDiscard);
         if (removeNode) {
-          graph.remove(e.getKey());
+          SkyKey key = e.getKey();
+          graph.remove(key);
+          onDiscard(key, graph);
         }
       });
     }
   }
+
+  /**
+   * Hook called after {@code key} is removed from {@code graph} during {@link
+   * #discardPreExecutionCache}.
+   */
+  @ForOverride
+  protected void onDiscard(SkyKey key, InMemoryGraph graph) {}
 
   /**
    * This is a memory optimization only used in Skycache's upload mode. It makes builds
@@ -3405,10 +3430,15 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // Following SkyframeTargetPatternEvaluator, we create with a new TargetParsingException either
     // with an existing DetailedExitCode, or with a FailureDetail Code.
     Throwable cause = e instanceof TargetParsingException ? e.getCause() : e;
-    return detailedExitCode != null
-        ? new TargetParsingException(e.getMessage(), cause, detailedExitCode)
-        : new TargetParsingException(
-            e.getMessage(), cause, TargetPatterns.Code.TARGET_PATTERN_PARSE_FAILURE);
+    TargetParsingException result =
+        detailedExitCode != null
+            ? new TargetParsingException(e.getMessage(), cause, detailedExitCode)
+            : new TargetParsingException(
+                e.getMessage(), cause, TargetPatterns.Code.TARGET_PATTERN_PARSE_FAILURE);
+    if (e instanceof TargetParsingException tpe && tpe.getTargetPattern() != null) {
+      result = result.withTargetPattern(tpe.getTargetPattern());
+    }
+    return result;
   }
 
   @Nullable

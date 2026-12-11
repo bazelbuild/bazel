@@ -1,0 +1,48 @@
+diff --git a/cargo/private/cargo_build_script.bzl b/cargo/private/cargo_build_script.bzl
+--- a/cargo/private/cargo_build_script.bzl
++++ b/cargo/private/cargo_build_script.bzl
+@@ -630,11 +630,12 @@
+         if not env["AR"]:
+             env["AR"] = cc_toolchain.ar_executable
+ 
+-        if paths.basename(env["AR"]).find("libtool") != -1:
++        llvm_ar_files = ctx.files._llvm_ar
++        if llvm_ar_files and paths.basename(env["AR"]).find("libtool") != -1:
+             # cc-rs passes cq and s, and llvm-ar enables deterministic archives by default.
+             # Empty ARFLAGS provides the rcsD behavior used by @llvm's C++ toolchain
+             # without passing a second archive operation to llvm-ar.
+-            env["AR"] = ctx.file._llvm_ar.path
++            env["AR"] = llvm_ar_files[0].path
+             env["ARFLAGS"] = ""
+             toolchain_tools.append(ctx.attr._llvm_ar[DefaultInfo].files)
+ 
+@@ -1026,8 +1027,8 @@
+             default = Label("//cargo/settings:experimental_symlink_execroot"),
+         ),
+         "_llvm_ar": attr.label(
+-            allow_single_file = True,
+-            default = Label("@llvm//tools:llvm-ar"),
++            allow_files = True,
++            default = Label("//rust/private:default_llvm_ar"),
+             cfg = "exec",
+         ),
+         "_out_dir_volatile_file_basenames": attr.label(
+diff --git a/rust/private/BUILD.bazel b/rust/private/BUILD.bazel
+--- a/rust/private/BUILD.bazel
++++ b/rust/private/BUILD.bazel
+@@ -34,6 +34,15 @@
+     visibility = ["//visibility:public"],
+ )
+ 
++alias(
++    name = "default_llvm_ar",
++    actual = select({
++        ":hermetic_macos_sdkroot_enabled": "@llvm//tools:llvm-ar",
++        "//conditions:default": ":empty_macos_sdkroot",
++    }),
++    visibility = ["//visibility:public"],
++)
++
+ cc_binary(
+     name = "captured_output_test_runner",
+     srcs = ["captured_output_test_runner.cc"],

@@ -13,6 +13,7 @@ module(
 # Bazel module dependencies
 # =========================================
 
+bazel_dep(name = "apple_support", version = "2.9.1")
 bazel_dep(name = "abseil-cpp", version = "20250814.1")
 bazel_dep(name = "bazel_features", version = "1.56.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
@@ -27,9 +28,10 @@ bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", repo_name = "com_google_protobuf")
 bazel_dep(name = "re2", version = "2025-11-05.bcr.1")
+bazel_dep(name = "rules_cc", version = "0.2.30")
 bazel_dep(name = "rules_go", version = "0.62.0")
-bazel_dep(name = "rules_graalvm")
-bazel_dep(name = "rules_java", version = "9.9.0")
+bazel_dep(name = "rules_graalvm", version = "0.12.0")
+bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_jvm_external")
 bazel_dep(name = "rules_license", version = "1.0.0")
 bazel_dep(name = "rules_pkg", version = "1.1.0")
@@ -41,11 +43,6 @@ bazel_dep(name = "stardoc", version = "0.8.0", repo_name = "io_bazel_skydoc")
 bazel_dep(name = "with_cfg.bzl", version = "0.13.0")
 bazel_dep(name = "zlib", version = "1.3.1.bcr.8")
 bazel_dep(name = "zstd-jni", version = "1.5.6-9.bcr.2")
-
-# Depend on apple_support first and then rules_cc so that the Xcode toolchain
-# from apple_support wins over the generic Unix toolchain from rules_cc.
-bazel_dep(name = "apple_support", version = "2.9.1")
-bazel_dep(name = "rules_cc", version = "0.2.29")
 
 # Hermetic LLVM toolchains used to cross-compile Bazel to all supported
 # platforms from any host. Enabled by default in .bazelrc.
@@ -67,6 +64,13 @@ rules_rust.patch(
         # TODO: Remove once https://github.com/bazelbuild/bazel/pull/30789 is
         # merged and included in `.bazelversion`.
         "//third_party:rules_rs_0.2.4_path_mapping.patch",
+        # Only pull @llvm//tools:llvm-ar into cargo_build_script when the
+        # hermetic macOS toolchain is enabled so offline bootstrap does not
+        # fetch prebuilt LLVM archives.
+        # TODO: Remove once upstream rules_rs updates its pinned rules_rust so
+        # cargo_build_script does not unconditionally depend on
+        # @llvm//tools:llvm-ar.
+        "//third_party:rules_rs_0.2.4_llvm_ar.patch",
     ],
     strip = 1,
 )
@@ -102,7 +106,7 @@ bazel_dep(name = "rules_swift", version = "3.3.0")  # with repo_name = None, ver
 bazel_dep(name = "rules_apple", version = "4.3.1", repo_name = None)
 bazel_dep(name = "google_benchmark", version = "1.9.4", repo_name = None)
 bazel_dep(name = "onetbb", version = "2022.2.0", repo_name = None)
-bazel_dep(name = "protoc-gen-validate", version = "1.3.0", repo_name = None)
+bazel_dep(name = "protoc-gen-validate", version = "1.3.3", repo_name = None)
 bazel_dep(name = "bazel_lib", version = "3.1.0", repo_name = None)
 bazel_dep(name = "bazel_jar_jar", version = "0.1.15", repo_name = None)  # Avoids lockfile changes on rules_cc bumps
 
@@ -187,8 +191,11 @@ single_version_override(
     module_name = "rules_rs",
     patch_strip = 1,
     patches = [
-        # TODO: Remove once upstream rules_rs defers host cargo errors on
-        # non-Tier-1 host architectures during module extension evaluation.
+        # Defer host cargo errors on non-Tier-1 host architectures, allow
+        # overriding host Cargo via RULES_RS_HOST_CARGO, and short-circuit
+        # crates.io registry config fetches for offline bootstrap.
+        # TODO: Remove once upstream rules_rs supports offline host cargo and
+        # crates.io metadata resolution.
         "//third_party:rules_rs_0.2.4_host_cargo.patch",
         # Use bundled rust-lld on Windows MSVC so rustc does not pass link.exe
         # flags to clang-cl.
@@ -197,20 +204,6 @@ single_version_override(
         "//third_party:rules_rs_0.2.4_windows_msvc.patch",
     ],
     version = "0.2.4",
-)
-
-# TODO(pcloudy): Remove once the next version of rules_graalvm is available.
-single_version_override(
-    module_name = "rules_graalvm",
-    patch_strip = 1,
-    patches = [
-        "//third_party:rules_graalvm_fix.patch",
-        "//third_party:rules_graalvm_unicode.patch",
-        "//third_party:rules_graalvm_load_fix.patch",
-        "//third_party:rules_graalvm_bazel9_fixes.patch",
-        "//third_party:rules_graalvm_graalvm25.patch",
-    ],
-    version = "0.11.1",
 )
 
 single_version_override(
@@ -648,7 +641,7 @@ local_repository(
 remote_coverage_tools_extension = use_extension("//tools/test:extensions.bzl", "remote_coverage_tools_extension")
 use_repo(remote_coverage_tools_extension, "remote_coverage_tools")
 
-crate = use_extension("@rules_rs//rs:extensions.bzl", "crate", dev_dependency = True)
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
     name = "crates",
     cargo_lock = "//src/rust:Cargo.lock",

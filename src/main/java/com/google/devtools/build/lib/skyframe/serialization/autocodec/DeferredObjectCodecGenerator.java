@@ -121,7 +121,8 @@ final class DeferredObjectCodecGenerator extends CodecGenerator {
 
   /** Initializes the {@link DeferredObjectCodec#deserializeDeferred} method. */
   @Override
-  MethodSpec.Builder initializeDeserializeMethod(TypeName typeName) {
+  MethodSpec.Builder initializeDeserializeMethod(
+      TypeName typeName, ImmutableList<FieldGenerator> unusedFieldGenerators) {
     return MethodSpec.methodBuilder("deserializeDeferred")
         .addModifiers(Modifier.PUBLIC)
         .returns(DeferredObjectCodec.DeferredValue.class)

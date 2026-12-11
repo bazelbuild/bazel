@@ -15,16 +15,9 @@ filegroup(
 )
 
 java_library(
-    name = "bucket",
-    srcs = ["Bucket.java"],
-)
-
-java_library(
     name = "decimal_bucketer",
     srcs = ["DecimalBucketer.java"],
     deps = [
-        ":bucket",
-        "//third_party/java/guava:annotations",
         "//third_party/java/guava:collect",
     ],
 )
@@ -449,16 +442,8 @@ java_library(
     deps = [
         ":detailed_exit_code",
         ":exit_code",
-        ":serialized_abrupt_exit_exception",
-        "//src/main/protobuf:failure_details_java_proto",
         "//third_party/java/jsr305_annotations",
-        "//third_party/java/protobuf:protobuf_lite",
     ],
-)
-
-java_library(
-    name = "serialized_abrupt_exit_exception",
-    srcs = ["SerializedAbruptExitException.java"],
 )
 
 java_library(

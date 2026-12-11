@@ -720,56 +720,6 @@ public final class StarlarkCustomCommandLineTest {
   }
 
   @Test
-  public void vectorArgArguments_expandsSubTreeArtifact_uniquify() throws Exception {
-    TreeArtifact tree = createTreeArtifact("tree");
-    TreeArtifact subtree = createSubTreeArtifact(tree, "subdir");
-    TreeFileArtifact child1 = TreeFileArtifact.createTreeOutput(subtree, "child1");
-    TreeFileArtifact child2 = TreeFileArtifact.createTreeOutput(subtree, "child2");
-    TreeArtifactValue treeArtifactValue =
-        TreeArtifactValue.newBuilder(subtree)
-            .putChild(child1, FileArtifactValue.MISSING_FILE_MARKER)
-            .putChild(child2, FileArtifactValue.MISSING_FILE_MARKER)
-            .build();
-
-    FakeActionInputFileCache fakeActionInputFileCache = new FakeActionInputFileCache();
-    fakeActionInputFileCache.putTreeArtifact(subtree, treeArtifactValue);
-
-    CommandLine commandLine =
-        builder
-            .add(vectorArg(subtree, subtree).setExpandDirectories(true).uniquify(true))
-            .build(/* flagPerLine= */ false, RepositoryMapping.EMPTY);
-    Iterable<String> arguments = commandLine.arguments(fakeActionInputFileCache, PathMapper.NOOP);
-    assertThat(arguments)
-        .containsExactly("bin/tree/subdir/child1", "bin/tree/subdir/child2")
-        .inOrder();
-
-    TreeFileArtifact treeRootChild = TreeFileArtifact.createTreeOutput(tree, "root_child");
-    TreeArtifactValue parentTreeArtifactValue =
-        TreeArtifactValue.newBuilder(tree)
-            .putChild(child1, FileArtifactValue.MISSING_FILE_MARKER)
-            .putChild(child2, FileArtifactValue.MISSING_FILE_MARKER)
-            .putChild(treeRootChild, FileArtifactValue.MISSING_FILE_MARKER)
-            .build();
-    fakeActionInputFileCache.putTreeArtifact(tree, parentTreeArtifactValue);
-
-    CommandLine treeThenSubtreeChild =
-        new StarlarkCustomCommandLine.Builder(StarlarkSemantics.DEFAULT)
-            .add(vectorArg(tree, child1).setExpandDirectories(true).uniquify(true))
-            .build(/* flagPerLine= */ false, RepositoryMapping.EMPTY);
-    assertThat(treeThenSubtreeChild.arguments(fakeActionInputFileCache, PathMapper.NOOP))
-        .containsExactly("bin/tree/root_child", "bin/tree/subdir/child1", "bin/tree/subdir/child2")
-        .inOrder();
-
-    CommandLine subtreeChildThenTree =
-        new StarlarkCustomCommandLine.Builder(StarlarkSemantics.DEFAULT)
-            .add(vectorArg(child2, tree).setExpandDirectories(true).uniquify(true))
-            .build(/* flagPerLine= */ false, RepositoryMapping.EMPTY);
-    assertThat(subtreeChildThenTree.arguments(fakeActionInputFileCache, PathMapper.NOOP))
-        .containsExactly("bin/tree/subdir/child2", "bin/tree/root_child", "bin/tree/subdir/child1")
-        .inOrder();
-  }
-
-  @Test
   public void vectorArgArguments_expandsTreeArtifactAndChild_uniquify() throws Exception {
     TreeArtifact tree = createTreeArtifact("tree");
     TreeFileArtifact child1 = TreeFileArtifact.createTreeOutput(tree, "child1");
@@ -1152,14 +1102,6 @@ public final class StarlarkCustomCommandLineTest {
         FileArtifactValue.createForNormalFile(new byte[] {1}, null, 1));
   }
 
-  private TreeArtifact createSubTreeArtifact(TreeArtifact parent, String parentRelativePath) {
-    TreeArtifact subtree =
-        TreeArtifact.createSubTreeArtifact(
-            parent, PathFragment.create(parentRelativePath), ActionsTestUtil.NULL_ARTIFACT_OWNER);
-    subtree.setGeneratingActionKey(ActionLookupData.create(ActionsTestUtil.NULL_ARTIFACT_OWNER, 0));
-    return subtree;
-  }
-
   private TreeArtifact createTreeArtifact(String relativePath) {
     TreeArtifact tree =
         TreeArtifact.create(
@@ -1479,7 +1421,7 @@ public final class StarlarkCustomCommandLineTest {
                   BazelModuleKey.createFakeModuleKeyForTesting(
                       Label.parseCanonicalUnchecked("//test:label")),
                   RepositoryMapping.EMPTY,
-                  /* moduleRepoName= */ null,
+                  /* moduleRepoName= */ "",
                   "test/label.bzl",
                   /* loads= */ ImmutableList.of(),
                   /* bzlTransitiveDigest= */ new byte[0],

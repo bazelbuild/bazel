@@ -39,6 +39,21 @@ java_test(
 )
 
 java_test(
+    name = "UsedRustHeapSizeInfoItemTest",
+    size = "small",
+    srcs = ["UsedRustHeapSizeInfoItemTest.java"],
+    jvm_flags = ["--enable-native-access=ALL-UNNAMED"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/runtime/commands/info",
+        "//src/main/java/com/google/devtools/build/lib/skymetal:skymetal_memory",
+        "//src/main/java/com/google/devtools/build/lib/util:string",
+        "//src/test/java/com/google/devtools/build/lib/skymetal:tracking_allocator_test_utils",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "RemoteRequestedInfoItemHandlerTest",
     size = "small",
     srcs = ["RemoteRequestedInfoItemHandlerTest.java"],

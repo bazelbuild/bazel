@@ -2056,7 +2056,7 @@ public final class TypeCheckerTest {
         """);
     // Wrong shape
     assertInvalid(
-        "argument after * must be a sequence, not 'str'",
+        "argument after * must be an iterable, not 'str'",
         """
         def f(*args) -> int:
             return 0
@@ -2064,7 +2064,7 @@ public final class TypeCheckerTest {
         f(*args)
         """);
     assertInvalid(
-        "argument after * must be a sequence, not 'list[str] | str'",
+        "argument after * must be an iterable, not 'list[str] | str'",
         """
         def f(*args) -> int:
             return 0
@@ -2164,15 +2164,17 @@ public final class TypeCheckerTest {
 
   @Test
   public void infer_list_comprehension() throws Exception {
-    assertTypeGivenDecls("[x for x in lst]", Types.list(Types.INT), "lst: list[int]");
-    assertTypeGivenDecls("[x * 3.14 for x in lst]", Types.list(Types.FLOAT), "lst: list[int]");
+    assertTypeGivenDecls("[x for x in lst]", Types.listRvalue(Types.INT), "lst: list[int]");
+    assertTypeGivenDecls(
+        "[x * 3.14 for x in lst]", Types.listRvalue(Types.FLOAT), "lst: list[int]");
     assertTypeGivenDecls(
         // a is tuple[str], d is int, so a * d is an indeterminate-length str tuple
         "[a * d for a in b if c for d in e]",
-        Types.list(Types.homogeneousTuple(Types.STR)),
+        Types.listRvalue(Types.homogeneousTuple(Types.STR)),
         "b: list[tuple[str]]",
         "c: bool",
         "e: Sequence[int]");
+    assertValid("xs: list[int | str] = [x for x in [1, 2]]");
 
     // For clauses must be iterable
     assertInvalid(
@@ -2219,22 +2221,26 @@ public final class TypeCheckerTest {
         """);
 
     // Any, Never, and union handling
-    assertTypeGivenDecls("[x * 2 for x in lst]", Types.list(Types.ANY), "lst: Any");
-    assertTypeGivenDecls("[x * 2 for x in never]", Types.list(Types.NEVER), "never: Never");
+    assertTypeGivenDecls("[x * 2 for x in lst]", Types.listRvalue(Types.ANY), "lst: Any");
+    assertTypeGivenDecls("[x * 2 for x in never]", Types.listRvalue(Types.NEVER), "never: Never");
     assertTypeGivenDecls(
-        "[x * 2 for x in lst]", Types.list(Types.NUMERIC), "lst: list[int] | Collection[float]");
+        "[x * 2 for x in lst]",
+        Types.listRvalue(Types.NUMERIC),
+        "lst: list[int] | Collection[float]");
   }
 
   @Test
   public void infer_dict_comprehension() throws Exception {
     assertTypeGivenDecls(
-        "{'%s' % x : x for x in lst}", Types.dict(Types.STR, Types.INT), "lst: list[int]");
-    assertTypeGivenDecls("{x : x for x in lst}", Types.dict(Types.ANY, Types.ANY), "lst: Any");
+        "{'%s' % x : x for x in lst}", Types.dictRvalue(Types.STR, Types.INT), "lst: list[int]");
     assertTypeGivenDecls(
-        "{'foo' : x for x in never}", Types.dict(Types.STR, Types.NEVER), "never: Never");
+        "{x : x for x in lst}", Types.dictRvalue(Types.ANY, Types.ANY), "lst: Any");
+    assertTypeGivenDecls(
+        "{'foo' : x for x in never}", Types.dictRvalue(Types.STR, Types.NEVER), "never: Never");
     assertTypeGivenDecls(
         "{'%s' % x : x * 2 for x in lst}",
-        Types.dict(Types.STR, Types.NUMERIC), "lst: list[int] | Collection[float]");
+        Types.dictRvalue(Types.STR, Types.NUMERIC), "lst: list[int] | Collection[float]");
+    assertValid("ds: dict[str | int, int | str] = {'k': x for x in [1, 2]}");
   }
 
   @Test
@@ -2390,6 +2396,11 @@ public final class TypeCheckerTest {
     // cast expression always checks that its second argument is well-typed
     assertInvalid(
         "operator '+' cannot be applied to types 'int' and 'str'", "cast(int, 1 + 'two')");
+    // nested cast expressions each retain their own target type
+    assertTypeGivenDecls("cast(int, cast(str, x))", Types.INT, "x: Any");
+    assertInvalid(
+        "operator '+' cannot be applied to types 'int' and 'str'",
+        "cast(int, cast(str, 1 + 'two'))");
   }
 
   @Test
@@ -2745,6 +2756,16 @@ public final class TypeCheckerTest {
         baz(x)
         baz(y)
         baz(z)
+        """);
+  }
+
+  @Test
+  public void bareReturn_violatingNonNoneReturnType() throws Exception {
+    assertInvalid(
+        ":2:5: f() declares return type 'int' but may return 'None'",
+        """
+        def f() -> int:
+            return
         """);
   }
 }

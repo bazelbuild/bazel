@@ -17,7 +17,6 @@ import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor.safeDirectExecutor;
 import static com.google.devtools.build.lib.skyframe.serialization.analysis.AlwaysMatch.ALWAYS_MATCH_RESULT;
 import static com.google.devtools.build.lib.skyframe.serialization.analysis.NestedMatchResultTypes.createNestedMatchResult;
-import static com.google.devtools.build.lib.skyframe.serialization.analysis.NoMatch.NO_MATCH_RESULT;
 
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
@@ -155,8 +154,8 @@ final class NestedMatchMemoizingLookup
 
     private void addNestedResult(NestedMatchResult result) {
       switch (result) {
-        case NO_MATCH_RESULT -> {}
-        case ALWAYS_MATCH_RESULT -> earliestAnalysisMatch = VersionedChanges.ALWAYS_MATCH;
+        case NoMatch _ -> {}
+        case AlwaysMatch _ -> earliestAnalysisMatch = VersionedChanges.ALWAYS_MATCH;
         case AnalysisMatch(int version) -> updateAnalysisVersionIfEarlier(version);
         case SourceMatch(int version) -> updateSourceVersionIfEarlier(version);
         case AnalysisAndSourceMatch(int analysisVersion, int sourceVersion) -> {

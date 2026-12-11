@@ -15,6 +15,7 @@
 
 package com.google.devtools.build.lib.bazel.bzlmod;
 
+import static com.google.common.base.Strings.isNullOrEmpty;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
@@ -57,6 +58,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
@@ -120,6 +122,10 @@ public class IndexRegistry implements Registry {
   private static final String SOURCE_JSON_FILENAME = "source.json";
   private static final ImmutableList<String> ALLOWED_GIT_SCHEMES =
       ImmutableList.of("https://", "ssh://", "git://", "file://", "git@");
+
+  /** A full SHA-1 or SHA-256 Git object name. */
+  private static final Pattern FULL_GIT_COMMIT_HASH =
+      Pattern.compile("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}");
 
   /** Reads JSON strings, which are Unicode, as internal strings. */
   private static final TypeAdapter<String> INTERNAL_STRING_ADAPTER =
@@ -644,16 +650,29 @@ public class IndexRegistry implements Registry {
               "Invalid remote URL scheme: \"%s\" for module %s. Only %s are allowed.",
               sourceJson.remote, key, String.join(", ", ALLOWED_GIT_SCHEMES)));
     }
-    if (sourceJson.commit != null && !sourceJson.commit.matches("^[0-9a-fA-F]{7,64}$")) {
+    if (sourceJson.tag != null) {
       throw new IOException(
           String.format(
-              "Invalid commit: \"%s\" for module %s. Must be a valid commit hash.",
-              sourceJson.commit, key));
+              "Unsupported tag: \"%s\" for module %s. git_repository sources in a registry must be"
+                  + " pinned with a full commit hash in \"commit\" instead of a tag.",
+              sourceJson.tag, key));
     }
-    if (sourceJson.tag != null && sourceJson.tag.startsWith("-")) {
+    if (isNullOrEmpty(sourceJson.commit)) {
       throw new IOException(
           String.format(
-              "Invalid tag: \"%s\" for module %s. Cannot start with '-'.", sourceJson.tag, key));
+              "Missing commit in git_repository source for module %s. Must be a full 40- or"
+                  + " 64-character commit hash.",
+              key));
+    }
+    // MODULE.bazel.lock only records the hashes of registry files such as source.json, so only a
+    // full commit hash pins the fetched contents. Abbreviated hashes are resolved against whatever
+    // the remote serves.
+    if (!FULL_GIT_COMMIT_HASH.matcher(sourceJson.commit).matches()) {
+      throw new IOException(
+          String.format(
+              "Invalid commit: \"%s\" for module %s. Must be a full 40- or 64-character commit"
+                  + " hash.",
+              sourceJson.commit, key));
     }
 
     // Build remote patches as key-value pairs of "url" => "integrity".
@@ -680,7 +699,6 @@ public class IndexRegistry implements Registry {
         .setRemote(sourceJson.remote)
         .setCommit(sourceJson.commit)
         .setShallowSince(sourceJson.shallowSince)
-        .setTag(sourceJson.tag)
         .setInitSubmodules(sourceJson.initSubmodules)
         .setVerbose(sourceJson.verbose)
         .setStripPrefix(sourceJson.stripPrefix)

@@ -112,7 +112,7 @@ public abstract class AnalysisOptions extends OptionsBase {
 
   @Option(
       name = "experimental_keep_change_prunable_nodes_during_gc",
-      defaultValue = "false",
+      defaultValue = "true",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
       metadataTags = OptionMetadataTag.EXPERIMENTAL,
       effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
@@ -163,10 +163,23 @@ public abstract class AnalysisOptions extends OptionsBase {
   public abstract int getOomSensitiveSkyFunctionsSemaphoreSize();
 
   @Option(
+      name = "experimental_max_transitive_target_counts_to_log",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.LOGGING,
+      effectTags = {OptionEffectTag.BAZEL_MONITORING},
+      metadataTags = OptionMetadataTag.EXPERIMENTAL,
+      help =
+          "Maximum number of top-level targets per metric (transitive analysis nodes and"
+              + " transitive actions) whose counts are reported in telemetry; the deduplicated"
+              + " union of both top-N sets is reported.")
+  public abstract int getMaxTransitiveTargetCountsToLog();
+
+  @Option(
       name = "experimental_max_transitive_analysis_nodes",
       defaultValue = "0",
       documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
       effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
+      metadataTags = OptionMetadataTag.EXPERIMENTAL,
       help =
           "Maximum number of transitive analysis nodes allowed for a single top-level target. If"
               + " positive, the build fails if any top-level target exceeds this limit.")

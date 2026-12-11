@@ -645,7 +645,7 @@ public class TreeArtifactValue implements HasDigest, SkyValue {
     @CanIgnoreReturnValue
     public Builder putChild(TreeFileArtifact child, FileArtifactValue metadata) {
       checkArgument(
-          child.isChildOf(parent),
+          child.getParent().equals(parent),
           "While building TreeArtifactValue for %s, got %s with parent %s",
           parent,
           child,

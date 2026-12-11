@@ -1,0 +1,70 @@
+name: "Cherry-picker when comment is created or issue/pr is closed"
+description: "Cherry-picks commits into release branches using separate tokens for authoring PRs and labeling/requesting reviewers"
+inputs:
+  triggered-on:
+    required: true
+  pr-number:
+    required: false
+    default: ""
+  milestone-title:
+    required: false
+    default: ""
+  milestoned-issue-number:
+    required: false
+    default: ""
+  is-prod:
+    required: true
+  issue-body:
+    required: false
+    default: ""
+  issue-title:
+    required: false
+    default: ""
+  cherry-picker-token:
+    description: "GitHub token used to sync/push the bot fork and create cherry-pick PRs"
+    required: true
+  labeler-token:
+    description: "GitHub token used to read GitHub API metadata, label PRs, request reviewers, and comment on tracking issues"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Install bazelisk
+      run: |
+        curl -fsSLo bazelisk-linux-amd64 "https://github.com/bazelbuild/bazelisk/releases/download/v1.19.0/bazelisk-linux-amd64"
+        chmod +x bazelisk-linux-amd64
+      shell: bash
+    - name: Install Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+      with:
+        python-version: "3.10"
+    - name: Install Dependencies
+      run: |
+        pip install -r "${{ github.action_path }}/requirements.txt"
+      shell: bash
+    - if: ${{ inputs.triggered-on == 'commented' || inputs.triggered-on == 'closed' }}
+      name: Run python cherrypick_with_milestones.py
+      env:
+        CHERRY_PICKER_TOKEN: ${{ inputs.cherry-picker-token }}
+        LABELER_TOKEN: ${{ inputs.labeler-token }}
+        INPUT_TRIGGERED_ON: ${{ inputs.triggered-on }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_MILESTONE_TITLE: ${{ inputs.milestone-title }}
+        INPUT_MILESTONED_ISSUE_NUMBER: ${{ inputs.milestoned-issue-number }}
+        INPUT_IS_PROD: ${{ inputs.is-prod }}
+      run: |
+        python -u "${{ github.action_path }}/cherrypick_with_milestones.py"
+      shell: bash
+    - if: ${{ inputs.triggered-on == 'ondemand' }}
+      name: Run python cherrypick_with_commits.py
+      env:
+        CHERRY_PICKER_TOKEN: ${{ inputs.cherry-picker-token }}
+        LABELER_TOKEN: ${{ inputs.labeler-token }}
+        INPUT_MILESTONE_TITLE: ${{ inputs.milestone-title }}
+        INPUT_MILESTONED_ISSUE_NUMBER: ${{ inputs.milestoned-issue-number }}
+        INPUT_ISSUE_TITLE: ${{ inputs.issue-title }}
+        INPUT_ISSUE_BODY: ${{ inputs.issue-body }}
+        INPUT_IS_PROD: ${{ inputs.is-prod }}
+      run: |
+        python -u "${{ github.action_path }}/cherrypick_with_commits.py"
+      shell: bash

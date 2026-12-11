@@ -67,6 +67,8 @@ import com.google.devtools.build.lib.runtime.commands.info.ServerPidInfoItem;
 import com.google.devtools.build.lib.runtime.commands.info.StarlarkSemanticsInfoItem;
 import com.google.devtools.build.lib.runtime.commands.info.UsedHeapSizeAfterGcInfoItem;
 import com.google.devtools.build.lib.runtime.commands.info.UsedHeapSizeInfoItem;
+import com.google.devtools.build.lib.runtime.commands.info.UsedRustHeapSizeAfterGcInfoItem;
+import com.google.devtools.build.lib.runtime.commands.info.UsedRustHeapSizeInfoItem;
 import com.google.devtools.build.lib.runtime.commands.info.WorkerMetricsInfoItem;
 import com.google.devtools.build.lib.runtime.commands.info.WorkspaceInfoItem;
 import com.google.devtools.build.lib.server.FailureDetails;
@@ -442,6 +444,8 @@ public class InfoCommand implements BlazeCommand {
             new PackagePathInfoItem(commandOptions),
             new UsedHeapSizeInfoItem(),
             new UsedHeapSizeAfterGcInfoItem(),
+            new UsedRustHeapSizeInfoItem(),
+            new UsedRustHeapSizeAfterGcInfoItem(),
             new CommittedHeapSizeInfoItem(),
             new MaxHeapSizeInfoItem(),
             new GcTimeInfoItem(),

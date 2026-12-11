@@ -1061,14 +1061,11 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
         """);
     writeRulesBuildSettingsAndBUILDforAliasedBuildSettingTransitionTests();
 
-    if (readAliasedTransitionInputs) {
-      useConfiguration(
-          "--incompatible_read_aliased_transition_inputs",
-          "--//test:cute-animal-fact=rats_are_ticklish");
-    } else {
-      // Also verifies that --incompatible_read_aliased_transition_inputs defaults to false.
-      useConfiguration("--//test:cute-animal-fact=rats_are_ticklish");
-    }
+    // The default of --incompatible_read_aliased_transition_inputs differs between Blaze and
+    // Bazel, so always set it explicitly.
+    useConfiguration(
+        "--incompatible_read_aliased_transition_inputs=" + readAliasedTransitionInputs,
+        "--//test:cute-animal-fact=rats_are_ticklish");
 
     ImmutableMap<Label, Object> starlarkOptions =
         getConfiguration(getConfiguredTarget("//test")).getOptions().getStarlarkOptions();
@@ -1096,14 +1093,11 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
         """);
     writeRulesBuildSettingsAndBUILDforAliasedBuildSettingTransitionTests();
 
-    if (readAliasedTransitionInputs) {
-      useConfiguration(
-          "--incompatible_read_aliased_transition_inputs",
-          "--//test:cute-animal-fact=rats_are_ticklish");
-    } else {
-      // Also verifies that --incompatible_read_aliased_transition_inputs defaults to false.
-      useConfiguration("--//test:cute-animal-fact=rats_are_ticklish");
-    }
+    // The default of --incompatible_read_aliased_transition_inputs differs between Blaze and
+    // Bazel, so always set it explicitly.
+    useConfiguration(
+        "--incompatible_read_aliased_transition_inputs=" + readAliasedTransitionInputs,
+        "--//test:cute-animal-fact=rats_are_ticklish");
 
     ImmutableMap<Label, Object> starlarkOptions =
         getConfiguration(getConfiguredTarget("//test")).getOptions().getStarlarkOptions();

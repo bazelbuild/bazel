@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.Lockfile
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.bazel.repository.starlark.NeedsSkyframeRestartException;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
@@ -40,9 +39,9 @@ import com.google.devtools.build.lib.runtime.ProcessWrapper;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalDeps.Code;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
-import com.google.devtools.build.lib.skyframe.RepositoryMappingValue;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
+import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
@@ -141,12 +140,6 @@ public class SingleExtensionEvalFunction implements SkyFunction {
     }
     RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode =
         requireNonNull(RepoMetadataRequirements.REQUIRE_REPO_EXTENSION_METADATA.get(env));
-    RepositoryMappingValue mainRepoMappingValue =
-        (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(RepositoryName.MAIN));
-    if (mainRepoMappingValue == null) {
-      return null;
-    }
-
     SingleExtensionUsagesValue usagesValue =
         (SingleExtensionUsagesValue) env.getValue(SingleExtensionUsagesValue.key(extensionId));
     if (usagesValue == null) {
@@ -258,9 +251,19 @@ public class SingleExtensionEvalFunction implements SkyFunction {
               usagesValue,
               starlarkSemantics,
               extensionId,
-              mainRepoMappingValue.repositoryMapping(),
               lockfileFacts,
               requireRepoExtensionMetadataMode);
+    } catch (EvalException e) {
+      var error =
+          ExternalDepsException.withMessage(
+              Code.EXTENSION_EVAL_ERROR, "error evaluating module extension %s", extensionId);
+      if (e.getCause() instanceof ExternalDepsException) {
+        // The dependency error has already been reported.
+        throw new SingleExtensionEvalFunctionException(error);
+      }
+      env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
+      // The extension may have failed before it could record all its inputs.
+      throw new SingleExtensionEvalFunctionException(error, Transience.TRANSIENT);
     } catch (ExternalDepsException e) {
       throw new SingleExtensionEvalFunctionException(e);
     }
@@ -554,7 +557,11 @@ public class SingleExtensionEvalFunction implements SkyFunction {
 
   private static final class SingleExtensionEvalFunctionException extends SkyFunctionException {
     SingleExtensionEvalFunctionException(ExternalDepsException cause) {
-      super(cause, Transience.PERSISTENT);
+      this(cause, Transience.PERSISTENT);
+    }
+
+    SingleExtensionEvalFunctionException(ExternalDepsException cause, Transience transience) {
+      super(cause, transience);
     }
   }
 }

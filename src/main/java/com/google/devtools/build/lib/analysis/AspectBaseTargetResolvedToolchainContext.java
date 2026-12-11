@@ -31,12 +31,13 @@ import com.google.devtools.build.lib.packages.Provider;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
 import javax.annotation.Nullable;
+import net.starlark.java.annot.StarlarkBuiltin;
+import net.starlark.java.annot.StarlarkMethod;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Printer;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkIndexable;
 import net.starlark.java.eval.StarlarkSemantics;
-import net.starlark.java.eval.Structure;
 
 /**
  * A toolchain context for the aspect's base target toolchains. It is used to represent the result
@@ -127,8 +128,9 @@ public abstract class AspectBaseTargetResolvedToolchainContext
    * A Starlark-indexable wrapper used to represent the providers of the aspects applied on the base
    * target toolchains.
    */
+  @StarlarkBuiltin(name = "ToolchainAspectsProviders", documented = false)
   public static class ToolchainAspectsProviders
-      implements StarlarkIndexable, Structure, ResolvedToolchainData {
+      implements StarlarkIndexable, ResolvedToolchainData {
 
     private final TransitiveInfoProviderMap aspectsProviders;
     @Nullable private final TemplateVariableInfo templateVariableInfo;
@@ -185,25 +187,12 @@ public abstract class AspectBaseTargetResolvedToolchainContext
       printer.append("<ToolchainAspectsProviders for toolchain target: " + label + ">");
     }
 
-    @Nullable
-    @Override
-    public Object getValue(String name) {
-      if (name.equals(MergedConfiguredTarget.LABEL_FIELD)) {
-        return label;
-      }
-      return null;
-    }
-
-    @Override
-    public ImmutableList<String> getFieldNames() {
-      return ImmutableList.of(MergedConfiguredTarget.LABEL_FIELD);
-    }
-
-    @Nullable
-    @Override
-    public String getErrorMessageForUnknownField(String field) {
-      // Use the default error message.
-      return null;
+    @StarlarkMethod(
+        name = MergedConfiguredTarget.LABEL_FIELD,
+        structField = true,
+        documented = false)
+    public Label getLabel() {
+      return label;
     }
 
     @Nullable

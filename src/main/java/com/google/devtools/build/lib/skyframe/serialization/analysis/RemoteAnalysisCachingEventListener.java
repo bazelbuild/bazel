@@ -151,8 +151,9 @@ public class RemoteAnalysisCachingEventListener {
       RetrievalResult result, SkyKey key, ImmutableMap<RetrievalPhase, Long> phaseDurationMicros) {
     switch (result) {
       case RetrievedValue unusedValue -> recordCacheHit(key, phaseDurationMicros);
-      case NoCachedData(MissReason reason) -> recordCacheMiss(key, reason, phaseDurationMicros);
-      case Restart.RESTART -> {}
+      case NoCachedData noCachedData ->
+          recordCacheMiss(key, noCachedData.reason(), phaseDurationMicros);
+      case Restart _ -> {}
     }
   }
 

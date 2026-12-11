@@ -27,7 +27,6 @@ java_library(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/buildeventservice:build_event_service_options",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice:build_event_service_transport",
-        "//src/main/java/com/google/devtools/build/lib/buildeventservice:command_context_impl",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_client",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_proto_util",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:command_context",
@@ -72,11 +71,11 @@ java_test(
     test_class = "com.google.devtools.build.lib.AllTests",
     runtime_deps = ["//src/test/java/com/google/devtools/build/lib:AllTests"],
     deps = [
-        "//src/main/java/com/google/devtools/build/lib/buildeventservice:command_context_impl",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_grpc_client",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_proto_util",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:command_context",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:lifecycle_event",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/test/java/com/google/devtools/build/lib/testutil",
         "//third_party/google/devtools/build/v1:build_events_java_proto",
         "//third_party/google/devtools/build/v1:build_status_java_proto",
@@ -89,7 +88,6 @@ java_test(
         "//third_party/java/grpc:stub",
         "//third_party/java/guava:collect",
         "//third_party/java/junit",
-        "//third_party/java/protobuf:protobuf_lite",
         "//third_party/java/truth",
     ],
 )

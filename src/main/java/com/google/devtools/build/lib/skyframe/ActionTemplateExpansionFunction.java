@@ -202,12 +202,8 @@ public class ActionTemplateExpansionFunction implements SkyFunction {
             actionTemplate,
             output,
             action);
-        Artifact outputTree =
-            output.getParent().isSubTreeArtifact()
-                ? output.getParent().getParent()
-                : output.getParent();
         Preconditions.checkState(
-            outputs.contains(outputTree),
+            outputs.contains(output.getParent()),
             "%s generated an action with an output %s under an undeclared tree not in %s (%s)",
             actionTemplate,
             output,

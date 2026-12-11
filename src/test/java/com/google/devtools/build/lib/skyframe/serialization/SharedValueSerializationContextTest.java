@@ -366,8 +366,7 @@ public final class SharedValueSerializationContextTest {
     public void serialize(
         SerializationContext context, SharedValueExample obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.sharedData(), /* distinguisher= */ null, FaultySerializationCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.sharedData(), FaultySerializationCodec.INSTANCE, codedOut);
     }
 
     @Override

@@ -464,6 +464,24 @@ public final class DepsetTest {
     NestedSetInterner.clear();
     ev.exec("s.add(depset(['a', 'b']))");
     assertThat(ev.eval("len(s)")).isEqualTo(StarlarkInt.of(3));
+
+    // Merging two distinct depsets that share an interned backing array must not collapse to one
+    // of the inputs, so equality stays identical across interner hits and misses.
+    ev.exec(
+        "x = depset(['a', 'b'])",
+        "y = depset(['a', 'b'])",
+        "merged_hit = depset(transitive = [x, y])");
+    Depset x = (Depset) ev.lookup("x");
+    Depset y = (Depset) ev.lookup("y");
+    assertThat(x.getSet().getChildren()).isSameInstanceAs(y.getSet().getChildren());
+    assertThat(ev.eval("merged_hit == x")).isEqualTo(false);
+    assertThat(ev.eval("merged_hit == y")).isEqualTo(false);
+    NestedSetInterner.clear();
+    ev.exec("z = depset(['a', 'b'])", "merged_miss = depset(transitive = [x, z])");
+    Depset z = (Depset) ev.lookup("z");
+    assertThat(x.getSet().getChildren()).isNotSameInstanceAs(z.getSet().getChildren());
+    assertThat(ev.eval("merged_miss == x")).isEqualTo(false);
+    assertThat(ev.eval("merged_miss == z")).isEqualTo(false);
   }
 
   @Test

@@ -528,14 +528,6 @@ launcher_flag_alias(
         )
         """);
     config.create(
-        "embedded_tools/tools/allowlists/subdirectory_allowlist/BUILD",
-        """
-        package_group(
-            name = "subdirectory_allowlist",
-            packages = ["public"],
-        )
-        """);
-    config.create(
         "embedded_tools/tools/allowlists/subrules_allowlist/BUILD",
         """
         package_group(
@@ -715,8 +707,12 @@ launcher_flag_alias(
         bazel_features = struct(
           cc = struct(
             _get_link_args_has_param_file_name = True,
+            _map_directory_supports_cc_compile = True,
             _toolchain_type_in_rules_cc = False,
             cc_common_is_in_rules_cc = True,
+          ),
+          java = struct(
+            _toolchain_type_in_rules_java = False,
           ),
           rules = struct(
             _has_launcher_maker_toolchain = False,

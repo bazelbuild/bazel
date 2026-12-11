@@ -12,12 +12,53 @@ filegroup(
 )
 
 rust_library(
+    name = "compact_alloc",
+    srcs = ["compact_alloc.rs"],
+    deps = [":compact_ptr"],
+)
+
+rust_test(
+    name = "compact_alloc_test",
+    srcs = ["compact_alloc_test.rs"],
+    # Tests inspect the process-wide CompactAllocator and PageTable.
+    args = ["--test-threads=1"],
+    deps = [
+        ":compact_alloc",
+        ":compact_ptr",
+        "@crates//googletest",
+    ],
+)
+
+rust_library(
+    name = "compact_ptr",
+    srcs = ["compact_ptr.rs"],
+)
+
+rust_test(
+    name = "compact_ptr_test",
+    srcs = ["compact_ptr_test.rs"],
+    # Tests inspect the process-wide global PageTable.
+    args = ["--test-threads=1"],
+    deps = [
+        ":compact_ptr",
+        "@crates//googletest",
+    ],
+)
+
+rust_library(
     name = "panic_handler",
     srcs = ["panic_handler.rs"],
     deps = [
         "//src/main/protobuf:failure_details_rust_proto",
         "@com_google_protobuf//rust:protobuf",
     ],
+)
+
+rust_library(
+    name = "panic_handler_ffi",
+    srcs = ["panic_handler_ffi.rs"],
+    deps = [":panic_handler"],
+    alwayslink = True,
 )
 
 rust_binary(
@@ -40,6 +81,13 @@ rust_test(
         "@crates//googletest",
         "@rules_rust//rust/runfiles",
     ],
+)
+
+rust_library(
+    name = "panic_test_helper_ffi",
+    testonly = True,
+    srcs = ["panic_test_helper_ffi.rs"],
+    alwayslink = True,
 )
 
 rust_library(

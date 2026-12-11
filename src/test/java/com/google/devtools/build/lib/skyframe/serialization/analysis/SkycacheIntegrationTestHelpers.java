@@ -39,6 +39,26 @@ interface SkycacheIntegrationTestHelpers {
 
   CommandEnvironment getCommandEnvironment();
 
+  default RecordingRemoteAnalysisCachingModule getRecordingSkycacheModule() {
+    RecordingRemoteAnalysisCachingModule module =
+        getCommandEnvironment()
+            .getRuntime()
+            .getBlazeModule(RecordingRemoteAnalysisCachingModule.class);
+    if (module == null) {
+      throw new IllegalStateException(
+          "Install RecordingRemoteAnalysisCachingModule in getRuntimeBuilder()");
+    }
+    return module;
+  }
+
+  default SkycacheCoordinator getLastSkycacheCoordinator() {
+    return getRecordingSkycacheModule().getLastCoordinator();
+  }
+
+  default SkycacheReaderDepsProvider getLastSkycacheReaderDeps() {
+    return getRecordingSkycacheModule().getLastReaderDeps();
+  }
+
   default RecordingRemoteAnalysisCachingEventListener getSkycacheListener() {
     if (getCommandEnvironment().getRemoteAnalysisCachingEventListener()
         instanceof RecordingRemoteAnalysisCachingEventListener recording) {
@@ -71,5 +91,10 @@ interface SkycacheIntegrationTestHelpers {
     assertWithMessage("expected to not have any SerializationExceptions")
         .that(getSkycacheListener().getSerializationExceptionCounts())
         .isEqualTo(0);
+    if (getLastSkycacheReaderDeps() instanceof SkycacheWriterDepsProvider writerDeps) {
+      assertWithMessage("expected download-only mode to not allocate FileOpNodeMemoizingLookup")
+          .that(writerDeps.getFileOpNodes())
+          .isNull();
+    }
   }
 }

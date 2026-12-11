@@ -209,6 +209,8 @@ public class StarlarkBuiltinsFunction implements SkyFunction {
               exportedToplevels,
               exportedRules,
               starlarkSemantics.get(BuildLanguageOptions.EXPERIMENTAL_BUILTINS_INJECTION_OVERRIDE));
+      ImmutableMap<String, Object> predeclaredForModuleBzlWithExtraTypeConstructors =
+          bazelStarlarkEnvironment.bzlEnvWithExtraTypeConstructors(predeclaredForModuleBzl);
       ImmutableMap<String, Object> predeclaredForBuild =
           bazelStarlarkEnvironment.createBuildEnvUsingInjection(
               exportedRules,
@@ -218,6 +220,7 @@ public class StarlarkBuiltinsFunction implements SkyFunction {
           predeclaredForBuildBzl,
           predeclaredForBuildBzlWithExtraTypeConstructors,
           predeclaredForModuleBzl,
+          predeclaredForModuleBzlWithExtraTypeConstructors,
           predeclaredForBuild,
           exportedToJava,
           transitiveDigest,

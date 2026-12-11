@@ -146,9 +146,7 @@ public class RemoteServerCapabilitiesTest {
             retryService);
     ManagedChannel channel =
         InProcessChannelBuilder.forName(fakeServerName)
-            .intercept(
-                TracingMetadataUtils.newExecHeadersInterceptor(
-                    remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteExecHeaders()))
+            .intercept(TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions))
             .directExecutor()
             .build();
     RemoteServerCapabilities client =

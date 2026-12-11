@@ -154,6 +154,31 @@ class WorkerSkyFunctionEnvironment
     return delegate.inErrorBubbling();
   }
 
+  /**
+   * Lets the host Skyframe thread do other work until the given future is done. The future may not
+   * be done yet when this method returns. It is cancelled if the worker is interrupted while it
+   * waits.
+   */
+  void yieldForFuture(ListenableFuture<?> future) throws InterruptedException {
+    // Skyframe doesn't restart the host function for an external dep during error bubbling or when
+    // a dep is in error.
+    if (delegate.inErrorBubbling() || delegate.valuesMissing()) {
+      return;
+    }
+    delegate.dependOnFuture(future);
+    if (delegate.valuesMissing()) {
+      // We null out `delegate` before blocking for the fresh env so that the old one becomes
+      // eligible for GC.
+      delegate = null;
+      try {
+        delegate = newDelegateSupplier.get();
+      } catch (InterruptedException e) {
+        future.cancel(true);
+        throw e;
+      }
+    }
+  }
+
   @Override
   public void dependOnFuture(ListenableFuture<?> future) {
     delegate.dependOnFuture(future);
@@ -167,6 +192,11 @@ class WorkerSkyFunctionEnvironment
   @Override
   public <T extends SkyKeyComputeState> T getState(Supplier<T> stateSupplier) {
     return delegate.getState(stateSupplier);
+  }
+
+  @Override
+  public <T extends SkyKeyComputeState> T getNonEvictableState(Supplier<T> stateSupplier) {
+    return delegate.getNonEvictableState(stateSupplier);
   }
 
   @Nullable

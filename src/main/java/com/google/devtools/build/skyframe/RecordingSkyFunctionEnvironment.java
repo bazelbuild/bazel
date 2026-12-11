@@ -193,6 +193,11 @@ public final class RecordingSkyFunctionEnvironment implements Environment {
   }
 
   @Override
+  public <T extends SkyKeyComputeState> T getNonEvictableState(Supplier<T> stateSupplier) {
+    return delegate.getNonEvictableState(stateSupplier);
+  }
+
+  @Override
   @Nullable
   public Version getMaxTransitiveSourceVersionSoFar() {
     return delegate.getMaxTransitiveSourceVersionSoFar();

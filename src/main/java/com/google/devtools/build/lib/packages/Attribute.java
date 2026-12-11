@@ -726,6 +726,32 @@ public final class Attribute implements Comparable<Attribute> {
       return valueSource;
     }
 
+    public boolean isMandatory() {
+      return propertyFlags.contains(PropertyFlag.MANDATORY);
+    }
+
+    public boolean isForDependencyResolution() {
+      return propertyFlags.contains(PropertyFlag.FOR_DEPENDENCY_RESOLUTION);
+    }
+
+    public boolean isTaggable() {
+      return propertyFlags.contains(PropertyFlag.TAGGABLE);
+    }
+
+    public boolean isConfigurable() {
+      return type.getLabelClass() != LabelClass.OUTPUT
+          && !propertyFlags.contains(PropertyFlag.NONCONFIGURABLE);
+    }
+
+    public boolean checkAllowedValues() {
+      return propertyFlags.contains(PropertyFlag.CHECK_ALLOWED_VALUES);
+    }
+
+    @Nullable
+    public PredicateWithMessage<Object> getAllowedValues() {
+      return allowedValues;
+    }
+
     /** Switches on the capability of an attribute to be published to the rule's tag set. */
     public Builder<TYPE> taggable() {
       return setPropertyFlag(PropertyFlag.TAGGABLE);
@@ -1033,7 +1059,7 @@ public final class Attribute implements Comparable<Attribute> {
     /** The value of the attribute must be one of allowedValues. */
     @CanIgnoreReturnValue
     public Builder<TYPE> allowedValues(PredicateWithMessage<Object> allowedValues) {
-      this.allowedValues = allowedValues;
+      this.allowedValues = Preconditions.checkNotNull(allowedValues);
       propertyFlags.add(PropertyFlag.CHECK_ALLOWED_VALUES);
       return this;
     }
@@ -2021,6 +2047,30 @@ public final class Attribute implements Comparable<Attribute> {
                 || defaultValue instanceof MaterializingDefault),
         "analysis dependent attributes require a default value that is one (and vice versa): %s",
         name);
+    Preconditions.checkArgument(
+        !propertyFlags.contains(PropertyFlag.CHECK_ALLOWED_VALUES) || allowedValues != null,
+        "CHECK_ALLOWED_VALUES requires allowedValues to be non-null: %s",
+        name);
+    if (propertyFlags.contains(PropertyFlag.TAGGABLE)) {
+      Preconditions.checkArgument(
+          type.supportsTagConversion(),
+          "TAGGABLE attribute '%s' of type %s does not support tag conversion",
+          name,
+          type);
+      Preconditions.checkArgument(
+          type.getLabelClass() == LabelClass.OUTPUT
+              || propertyFlags.contains(PropertyFlag.NONCONFIGURABLE),
+          "TAGGABLE attribute '%s' must be non-configurable",
+          name);
+      Preconditions.checkArgument(
+          !(defaultValue instanceof LateBoundDefault
+              || defaultValue instanceof MaterializingDefault
+              || defaultValue instanceof StarlarkComputedDefaultTemplate
+              || (defaultValue instanceof ComputedDefault computedDefault
+                  && !computedDefault.resolvableWithRawAttributes())),
+          "TAGGABLE attribute '%s' cannot have a configurable or analysis-dependent default",
+          name);
+    }
     this.name = name;
     this.publicName = getStarlarkName(name);
     this.doc = doc;

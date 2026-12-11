@@ -17,7 +17,7 @@ package com.google.devtools.build.lib.packages.semantics;
 /** This file holds hardcoded flag defaults that vary between Bazel and Blaze. */
 // TODO(b/254084490): This file is a temporary hack. Eliminate once we've flipped the incompatible
 // flag in Blaze.
-class FlagConstants {
+public final class FlagConstants {
 
   private FlagConstants() {}
 
@@ -43,6 +43,8 @@ class FlagConstants {
   public static final String DEFAULT_INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT = "true";
   public static final String DEFAULT_INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT_NAME =
       "+incompatible_no_implicit_file_export";
+
+  public static final String DEFAULT_INCOMPATIBLE_READ_ALIASED_TRANSITION_INPUTS = "true";
 
   public static final String KNOWN_OVERSIZED_BZL_FILE_VALUE_PATTERN = ".+";
   public static final String KNOWN_OVERSIZED_BZL_FILE_VALUE_EXAMPLE = "<reason or issue URL>";

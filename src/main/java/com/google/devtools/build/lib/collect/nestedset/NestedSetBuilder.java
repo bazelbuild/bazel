@@ -249,7 +249,6 @@ public abstract sealed class NestedSetBuilder<E> {
     return buildInternal(InterruptStrategy.PROPAGATE, NestedSetOwnerScope.current());
   }
 
-  @SuppressWarnings("ReferenceEquality") // Interned array identity check
   private NestedSet<E> buildInternal(
       InterruptStrategy interruptStrategy, @Nullable NestedSetOwnerScope scope)
       throws InterruptedException {
@@ -278,28 +277,16 @@ public abstract sealed class NestedSetBuilder<E> {
       }
     }
 
-    // Fast path: 0 direct elements, 2 compound transitive sets
+    // Fast path: 0 direct elements, 2 compound transitive sets.
+    // Do not collapse on a0 == a1: backing array sharing depends on bounded NestedSetInterner
+    // cache hits/evictions, and collapsing changes both DAG depth (causing non-deterministic
+    // NestedSetFingerprintCache digests) and unowned NestedSet/Depset identity.
     if (direct == null && isTwoTransitive()) {
       NestedSet<E> s0 = getTransitive0();
       NestedSet<E> s1 = getTransitive1();
       Object c0 = s0.getChildrenInternal(interruptStrategy);
       Object c1 = s1.getChildrenInternal(interruptStrategy);
       if (c0 instanceof Object[] a0 && c1 instanceof Object[] a1) {
-        if (a0 == a1) {
-          // Whether two distinct sets share an array depends on interning and deserialization,
-          // so inside a NestedSetOwnerScope always create a new set: reusing s0 or s1 would make
-          // whether the scope's next index is used depend on cache state.
-          if (scope == null) {
-            if (s0.getOrder() == getOrder()) {
-              return s0;
-            }
-            if (s1.getOrder() == getOrder()) {
-              return s1;
-            }
-          }
-          return NestedSet.create(
-              getOrder(), Math.max(s0.getApproxDepth(), s1.getApproxDepth()), a0, scope);
-        }
         int approxDepth = Math.max(1 + s0.getApproxDepth(), 1 + s1.getApproxDepth());
         Object[] children = new Object[] {a0, a1};
         return NestedSet.create(getOrder(), approxDepth, NestedSetInterner.intern(children), scope);

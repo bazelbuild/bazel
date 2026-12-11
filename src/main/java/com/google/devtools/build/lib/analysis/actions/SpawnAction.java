@@ -55,6 +55,7 @@ import com.google.devtools.build.lib.actions.ParamFileInfo;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.ResourceSetOrBuilder;
 import com.google.devtools.build.lib.actions.Spawn;
+import com.google.devtools.build.lib.actions.Spawn.UnmappedArgumentsResult;
 import com.google.devtools.build.lib.actions.SpawnInputs;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.ToolProvider;
@@ -599,6 +600,35 @@ public class SpawnAction extends AbstractAction implements CommandAction {
     @Override
     public PathMapper getPathMapper() {
       return pathMapper;
+    }
+
+    @Override
+    public UnmappedArgumentsResult getUnmappedArguments(
+        boolean expandParamFiles, InputMetadataProvider inputMetadataProvider)
+        throws CommandLineExpansionException, InterruptedException {
+      if (pathMapper.isNoop()) {
+        return new UnmappedArgumentsResult.Available(
+            expandParamFiles ? getArgumentsWithExpandedParamFiles() : getArguments());
+      }
+      if (!expandParamFiles && Spawn.hasParamFileInputs(inputs.flatten())) {
+        return UnmappedArgumentsResult.Unavailable.REQUIRES_PARAM_FILE_EXPANSION;
+      }
+      SpawnAction parent = (SpawnAction) getResourceOwner();
+      ExpandedCommandLines unmapped =
+          parent.commandLines.expand(
+              inputMetadataProvider,
+              parent.getPrimaryOutput().getExecPath(),
+              PathMapper.NOOP,
+              CommandLineLimits.UNLIMITED);
+      List<? extends ActionInput> paramFiles = unmapped.getParamFiles();
+      if (paramFiles.isEmpty()) {
+        return new UnmappedArgumentsResult.Available(unmapped.arguments());
+      }
+      if (!expandParamFiles) {
+        return UnmappedArgumentsResult.Unavailable.REQUIRES_PARAM_FILE_EXPANSION;
+      }
+      return new UnmappedArgumentsResult.Available(
+          Spawn.expandParamFileArguments(unmapped.arguments(), paramFiles));
     }
 
     @Override

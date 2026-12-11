@@ -101,25 +101,25 @@ public class BlazeRuntimeTest {
   private final AtomicReference<String> shutdownReason = new AtomicReference<>();
 
   @Test
-  public void manageProfiles() throws Exception {
+  public void manageRetainedOutputs() throws Exception {
     var dir = fs.getPath("/output");
     dir.createDirectory();
     dir.getChild("foo").createDirectory();
     dir.getChild("bar").getOutputStream().close();
     clock.advanceMillis(10);
-    var p1 = BlazeRuntime.manageProfiles(dir, "p1", 3);
+    var p1 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p1", 3);
     assertThat(p1.getBaseName()).isEqualTo("command-p1.profile.gz");
     p1.getOutputStream().close();
     clock.advanceMillis(10);
-    var p2 = BlazeRuntime.manageProfiles(dir, "p2", 3);
+    var p2 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p2", 3);
     assertThat(p2.getBaseName()).isEqualTo("command-p2.profile.gz");
     p2.getOutputStream().close();
     clock.advanceMillis(10);
-    var p3 = BlazeRuntime.manageProfiles(dir, "p3", 3);
+    var p3 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p3", 3);
     assertThat(p3.getBaseName()).isEqualTo("command-p3.profile.gz");
     p3.getOutputStream().close();
     clock.advanceMillis(10);
-    var p4 = BlazeRuntime.manageProfiles(dir, "p4", 3);
+    var p4 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p4", 3);
     assertThat(p4.getBaseName()).isEqualTo("command-p4.profile.gz");
     p4.getOutputStream().close();
     assertThat(dir.readdir(Symlinks.FOLLOW).stream().map(Dirent::getName))
@@ -130,11 +130,27 @@ public class BlazeRuntimeTest {
             "command-p3.profile.gz",
             "command-p4.profile.gz");
     clock.advanceMillis(10);
-    var p5 = BlazeRuntime.manageProfiles(dir, "p5", 1);
+    var p5 = BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", "p5", 1);
     assertThat(p5.getBaseName()).isEqualTo("command-p5.profile.gz");
     p5.getOutputStream().close();
     assertThat(dir.readdir(Symlinks.FOLLOW).stream().map(Dirent::getName))
         .containsExactly("foo", "bar", "command-p5.profile.gz");
+  }
+
+  @Test
+  public void manageRetainedOutputs_nonPositiveRetentionWindow() throws Exception {
+    var dir = fs.getPath("/output");
+    dir.createDirectory();
+    dir.getChild("bar").getOutputStream().close();
+    for (int retentionWindow : new int[] {0, -1, Integer.MIN_VALUE}) {
+      clock.advanceMillis(10);
+      var name = "p" + retentionWindow;
+      var p =
+          BlazeRuntime.manageRetainedOutputs(dir, "command-", ".profile.gz", name, retentionWindow);
+      p.getOutputStream().close();
+      assertThat(dir.readdir(Symlinks.FOLLOW).stream().map(Dirent::getName))
+          .containsExactly("bar", "command-" + name + ".profile.gz");
+    }
   }
 
   @Test
@@ -464,22 +480,11 @@ public class BlazeRuntimeTest {
   @Test
   public void addsCommandsFromModules() throws Exception {
     BlazeRuntime runtime =
-        createRuntime(
-            ImmutableList.of(new FooCommandModule(), new BarCommandModule()), ImmutableList.of());
+        createRuntime(ImmutableList.of(new FooCommandModule(), new BarCommandModule()));
 
     assertThat(runtime.getCommandMap().keySet()).containsExactly("foo", "bar").inOrder();
     assertThat(runtime.getCommandMap().get("foo")).isInstanceOf(FooCommandModule.FooCommand.class);
     assertThat(runtime.getCommandMap().get("bar")).isInstanceOf(BarCommandModule.BarCommand.class);
-  }
-
-  @Test
-  public void returnsBothModulesAndServicesAsOptionsSuppliers() throws Exception {
-    var module = new BlazeModule() {};
-    var service = new BlazeService() {};
-
-    BlazeRuntime runtime = createRuntime(ImmutableList.of(module), ImmutableList.of(service));
-
-    assertThat(runtime.getOptionsSuppliers()).containsAtLeast(module, service);
   }
 
   @Test
@@ -668,21 +673,29 @@ public class BlazeRuntimeTest {
     assertThrows(IllegalStateException.class, () -> env.setMakeEnvironmentListener(unused -> {}));
   }
 
+  @Test
+  public void setParsingFailedListener_throwsIfAlreadySet() throws Exception {
+    BlazeRuntime runtime = createRuntime();
+    CommandEnvironment env = createCommandEnvironment(runtime);
+    env.setParsingFailedListener((unusedPattern, unusedMessage) -> {});
+    assertThrows(
+        IllegalStateException.class,
+        () -> env.setParsingFailedListener((unusedPattern, unusedMessage) -> {}));
+  }
+
   private BlazeRuntime createRuntime() throws Exception {
-    return createRuntime(ImmutableList.of(), ImmutableList.of());
+    return createRuntime(ImmutableList.of());
   }
 
   private BlazeRuntime createRuntime(ServerDirectories directories) throws Exception {
-    return createRuntime(directories, ImmutableList.of(), ImmutableList.of());
+    return createRuntime(directories, ImmutableList.of());
   }
 
-  private BlazeRuntime createRuntime(Iterable<BlazeModule> modules, Iterable<BlazeService> services)
-      throws Exception {
-    return createRuntime(serverDirectories, modules, services);
+  private BlazeRuntime createRuntime(Iterable<BlazeModule> modules) throws Exception {
+    return createRuntime(serverDirectories, modules);
   }
 
-  private BlazeRuntime createRuntime(
-      ServerDirectories directories, Iterable<BlazeModule> modules, Iterable<BlazeService> services)
+  private BlazeRuntime createRuntime(ServerDirectories directories, Iterable<BlazeModule> modules)
       throws Exception {
     var builder =
         new BlazeRuntime.Builder()
@@ -692,9 +705,6 @@ public class BlazeRuntimeTest {
             .setStartupOptionsProvider(mock(OptionsParsingResult.class));
     for (var module : modules) {
       builder.addBlazeModule(module);
-    }
-    for (var service : services) {
-      builder.addBlazeService(service);
     }
     return builder.build();
   }

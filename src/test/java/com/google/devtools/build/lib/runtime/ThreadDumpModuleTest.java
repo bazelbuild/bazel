@@ -14,7 +14,6 @@
 package com.google.devtools.build.lib.runtime;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.devtools.build.lib.bazel.BazelServices.BAZEL_SERVICES;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
@@ -59,9 +58,6 @@ public final class ThreadDumpModuleTest {
             scratch.dir("install_base"), scratch.dir("output_base"), scratch.dir("user_root"));
     OptionsParsingResult startupOptionsProvider =
         OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
-    for (BlazeService service : BAZEL_SERVICES) {
-      service.globalInit(startupOptionsProvider, BAZEL_SERVICES);
-    }
     BlazeRuntime.Builder builder =
         new BlazeRuntime.Builder()
             .setFileSystem(scratch.getFileSystem())
@@ -69,9 +65,6 @@ public final class ThreadDumpModuleTest {
             .setProductName(productName)
             .setStartupOptionsProvider(startupOptionsProvider)
             .addBlazeModule(new ThreadDumpModule());
-    for (BlazeService service : BAZEL_SERVICES) {
-      builder.addBlazeService(service);
-    }
     BlazeRuntime runtime = builder.build();
     runtime.initWorkspace(
         new BlazeDirectories(serverDirectories, scratch.dir("workspace"), productName),

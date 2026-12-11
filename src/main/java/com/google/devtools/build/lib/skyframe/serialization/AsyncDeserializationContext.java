@@ -17,7 +17,6 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.protobuf.CodedInputStream;
 import java.io.IOException;
-import javax.annotation.Nullable;
 
 /**
  * Context provided to {@link ObjectCodec} implementations with methods compatible with asynchrony.
@@ -70,18 +69,6 @@ public interface AsyncDeserializationContext extends LeafDeserializationContext 
       throws IOException, SerializationException;
 
   /**
-   * Parses the next object from {@code codedIn} and writes it into {@code obj} at {@code offset}.
-   *
-   * <p>This is an overload of {@link #deserialize(CodedInputStream, Object, FieldSetter)} that uses
-   * an offset instead and avoids forcing the caller to perform a per-component allocation when
-   * deserializing an array. It has similar behavior. The result can be written asynchronously or
-   * not at all if its value was null.
-   */
-  @Deprecated // TODO: b/331765692 - delete this method
-  void deserialize(CodedInputStream codedIn, Object obj, long offset)
-      throws IOException, SerializationException;
-
-  /**
    * Parses the next object from {@code codedIn} and writes it into {@code arr} at {@code index}.
    *
    * <p>Deserialization may complete asynchronously, for example, when the input requires a Skyframe
@@ -125,12 +112,9 @@ public interface AsyncDeserializationContext extends LeafDeserializationContext 
    * activities are complete.
    *
    * <p>TODO: b/297857068 - expose an API enabling callers to release the thread if it is blocked.
-   *
-   * @param distinguisher see documentation at {@link SerializationContext#putSharedValue}
    */
   <T> void getSharedValue(
       CodedInputStream codedIn,
-      @Nullable Object distinguisher,
       DeferredObjectCodec<?> codec,
       T obj,
       FieldSetter<? super T> setter)

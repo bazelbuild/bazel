@@ -143,6 +143,9 @@ abstract class FieldGenerator {
   void generateAuxiliaryStaticMembers(
       TypeSpec.Builder classBuilder, CodeBlock.Builder staticInitializer) {}
 
+  /** Generates any additional static helper methods needed for this field. */
+  void generateAuxiliaryStaticMethods(TypeSpec.Builder classBuilder) {}
+
   /**
    * Adds {@link ObjectCodec#serialize} code to serialize this field.
    *

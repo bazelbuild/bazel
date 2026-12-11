@@ -1372,4 +1372,131 @@ binary = rule(
     update("//dormant:binary");
     assertContainsEvent("MATERIALIZER LABEL @@//dormant:binary");
   }
+
+  @Test
+  public void testMaterializerAndMandatoryFlagAreIncompatible() throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        def _r_impl(ctx):
+          return [DefaultInfo()]
+
+        def _label_materializer(*args, **kwargs):
+          return None
+
+        r = rule(
+          implementation = _r_impl,
+          attrs = {
+            "_materialized": attr.label(
+              materializer = _label_materializer,
+              flags = ["MANDATORY"],
+            ),
+          })
+        """);
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "r")
+        r(name = "r")
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(TargetParsingException.class, () -> update("//dormant:r"));
+    assertContainsEvent("The 'materializer' and 'mandatory' parameters are incompatible");
+  }
+
+  @Test
+  public void testMaterializerAndForDependencyResolutionParamAreCompatible() throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        def _r_impl(ctx):
+          return [DefaultInfo()]
+
+        def _label_materializer(*args, **kwargs):
+          return None
+
+        r = rule(
+          implementation = _r_impl,
+          attrs = {
+            "_materialized": attr.label(
+              materializer = _label_materializer,
+              for_dependency_resolution = True,
+            ),
+          })
+        """);
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "r")
+        r(name = "r")
+        """);
+
+    update("//dormant:r");
+    assertNoEvents();
+  }
+
+  @Test
+  public void testMaterializerAndForDependencyResolutionFlagAreCompatible() throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        def _r_impl(ctx):
+          return [DefaultInfo()]
+
+        def _label_materializer(*args, **kwargs):
+          return None
+
+        r = rule(
+          implementation = _r_impl,
+          attrs = {
+            "_materialized": attr.label(
+              materializer = _label_materializer,
+              flags = ["FOR_DEPENDENCY_RESOLUTION"],
+            ),
+          })
+        """);
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "r")
+        r(name = "r")
+        """);
+
+    update("//dormant:r");
+    assertNoEvents();
+  }
+
+  @Test
+  public void testMaterializerAndTaggableFlagAreIncompatible() throws Exception {
+    scratch.file(
+        "dormant/dormant.bzl",
+        """
+        def _r_impl(ctx):
+          return [DefaultInfo()]
+
+        def _list_materializer(*args, **kwargs):
+          return []
+
+        r = rule(
+          implementation = _r_impl,
+          attrs = {
+            "_materialized": attr.label_list(
+              materializer = _list_materializer,
+              flags = ["TAGGABLE", "NONCONFIGURABLE"],
+            ),
+          })
+        """);
+    scratch.file(
+        "dormant/BUILD",
+        """
+        load(":dormant.bzl", "r")
+        r(name = "r")
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThrows(TargetParsingException.class, () -> update("//dormant:r"));
+    assertContainsEvent(
+        "flag 'TAGGABLE' cannot be used with a computed, late-bound, or materializing default");
+  }
 }

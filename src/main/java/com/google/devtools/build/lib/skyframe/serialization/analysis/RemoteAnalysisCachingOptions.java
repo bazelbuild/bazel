@@ -13,12 +13,12 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
-import com.google.common.base.Ascii;
-import com.google.common.base.Joiner;
 import com.google.common.base.Strings;
 import com.google.common.hash.HashCode;
 import com.google.common.hash.Hashing;
 import com.google.devtools.common.options.Converter;
+import com.google.devtools.common.options.Converters.RangeConverter;
+import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
@@ -80,27 +80,11 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
 
   public abstract void setMode(RemoteAnalysisCacheMode value);
 
-  /** Converter for {@link RemoteAnalysisCacheMode}. */
+  /** Enum converter for {@link RemoteAnalysisCacheMode}. */
   private static class RemoteAnalysisCacheModeConverter
-      extends Converter.Contextless<RemoteAnalysisCacheMode> {
-    @Override
-    public RemoteAnalysisCacheMode convert(String input) throws OptionsParsingException {
-      for (RemoteAnalysisCacheMode value : RemoteAnalysisCacheMode.values()) {
-        if (Ascii.equalsIgnoreCase(value.toString(), input)) {
-          return value;
-        }
-      }
-      throw new OptionsParsingException(
-          "Not a valid remote analysis cache mode: '"
-              + input
-              + "' (should be "
-              + getTypeDescription()
-              + ")");
-    }
-
-    @Override
-    public String getTypeDescription() {
-      return Joiner.on(", ").join(RemoteAnalysisCacheMode.values());
+      extends EnumConverter<RemoteAnalysisCacheMode> {
+    RemoteAnalysisCacheModeConverter() {
+      super(RemoteAnalysisCacheMode.class, "Remote analysis cache mode");
     }
   }
 
@@ -186,6 +170,15 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
               + " to. Has no effect in workspaces without snapshots.")
   public abstract boolean getSkycacheInSnapshotWorkspaces();
 
+  /**
+   * A converter for cache size limits allowing {@code -1} (unbounded) or any non-negative integer.
+   */
+  public static final class UnboundedOrNonNegativeIntegerConverter extends RangeConverter {
+    public UnboundedOrNonNegativeIntegerConverter() {
+      super(-1, Integer.MAX_VALUE);
+    }
+  }
+
   @Option(
       name = "experimental_skycache_check_nested_set_owner",
       defaultValue = "true",
@@ -195,4 +188,13 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
           "If true, Skycache serialization fails when encountering a non-empty NestedSet without"
               + " an owner.")
   public abstract boolean getCheckNestedSetOwner();
+
+  @Option(
+      name = "skycache_serialization_cache_max_size",
+      defaultValue = "-1",
+      converter = UnboundedOrNonNegativeIntegerConverter.class,
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help = "Maximum number of entries in the Skycache serialization cache. -1 means unbounded.")
+  public abstract int getSerializationCacheMaxSize();
 }

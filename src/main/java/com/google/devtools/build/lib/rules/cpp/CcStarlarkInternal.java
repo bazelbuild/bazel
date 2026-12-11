@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.CommandLines.CommandLineAndParamFileInfo;
+import com.google.devtools.build.lib.actions.ParamFileInfo;
 import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.analysis.Expander;
 import com.google.devtools.build.lib.analysis.RuleContext;
@@ -458,6 +459,12 @@ public class CcStarlarkInternal implements StarlarkValue {
           .setSplitCommandLine(true);
     }
     if (paramFileName instanceof String string) {
+      if (!ParamFileInfo.isValidParamFileName(string)) {
+        throw Starlark.errorf(
+            "Invalid value for parameter \"param_file_name\": Expected a valid filename without"
+                + " directory separators, got \"%s\"",
+            string);
+      }
       linkCommandLineBuilder.setParamFileName(string);
     }
     LinkCommandLine linkCommandLine = linkCommandLineBuilder.build();

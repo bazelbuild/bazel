@@ -14,7 +14,7 @@
 
 package com.google.devtools.build.lib.buildeventservice.client;
 
-import java.util.concurrent.Future;
+import com.google.common.util.concurrent.ListenableFuture;
 import javax.annotation.Nullable;
 
 /** Interface used to abstract the Stubby and gRPC client implementations. */
@@ -61,23 +61,11 @@ public interface BuildEventServiceClient {
   }
 
   /** The reason why a stream is being aborted. */
-  public final class AbortReason {
-    private final String name;
-
-    private AbortReason(String name) {
-      this.name = name;
-    }
-
+  enum AbortReason {
     /** The operation was cancelled. */
-    public static final AbortReason CANCELLED = new AbortReason("CANCELLED");
-
+    CANCELLED,
     /** A precondition was failed. */
-    public static final AbortReason FAILED_PRECONDITION = new AbortReason("FAILED_PRECONDITION");
-
-    @Override
-    public String toString() {
-      return name;
-    }
+    FAILED_PRECONDITION,
   }
 
   /** A handle to a bidirectional stream. */
@@ -87,11 +75,11 @@ public interface BuildEventServiceClient {
      * The completed status of the stream. The future will never fail, but in case of error will
      * contain a corresponding status.
      */
-    Future<StreamStatus> getStatus();
+    ListenableFuture<StreamStatus> getStatus();
 
     /**
      * Sends a {@link StreamEvent} over the currently open stream. In case of error, this method
-     * will fail silently and report the error via the {@link Future} returned by {@link
+     * will fail silently and report the error via the {@link ListenableFuture} returned by {@link
      * #getStatus()}.
      *
      * <p>This method may block due to flow control.
