@@ -620,7 +620,6 @@ java_test(
 
 java_test(
     name = "SkyframeFilesystemIntegrationTest",
-    timeout = "short",
     srcs = ["SkyframeFilesystemIntegrationTest.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",

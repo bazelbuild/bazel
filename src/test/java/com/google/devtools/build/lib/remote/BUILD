@@ -538,6 +538,7 @@ java_test(
 java_test(
     name = "DiskCacheIntegrationTest",
     srcs = ["DiskCacheIntegrationTest.java"],
+    shard_count = 4,
     tags = ["requires-network"],
     runtime_deps = [
         "//third_party/java/grpc:util",

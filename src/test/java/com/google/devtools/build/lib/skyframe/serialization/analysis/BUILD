@@ -168,6 +168,7 @@ java_test(
 java_test(
     name = "FileOpNodeMemoizingLookupTest",
     srcs = ["FileOpNodeMemoizingLookupTest.java"],
+    shard_count = 4,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_data",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_key",
