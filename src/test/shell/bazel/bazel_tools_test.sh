@@ -75,4 +75,25 @@ function test_toolchain_types_in_rules() {
   done
 }
 
+function test_python_toolchain_type_depends_on_rules_python_version() {
+  # rules_python 1.9.3 and 2.5.2 are the first releases of their major versions
+  # that define //python:toolchain_type instead of aliasing it to @bazel_tools.
+  local -r versions=(1.9.2 1.9.3 2.5.1 2.5.2 2.5.1-3-gabcdef0 "")
+  local -r kinds=(toolchain_type alias toolchain_type alias alias alias)
+  for i in "${!versions[@]}"; do
+    local rules_python="$PWD/rules_python_$i"
+    mkdir -p "$rules_python/python"
+    echo 'module(name = "rules_python")' > "$rules_python/MODULE.bazel"
+    touch "$rules_python/python/BUILD"
+    echo "features = struct(version = \"${versions[i]}\")" \
+      > "$rules_python/python/features.bzl"
+
+    bazel query --repo_env=BAZEL_INCOMPATIBLE_TOOLCHAIN_TYPES_IN_RULES=1 \
+      --override_module=rules_python="$rules_python" --output=label_kind \
+      @bazel_tools//tools/python:toolchain_type >& "$TEST_log" \
+      || fail "Expected query to succeed for rules_python '${versions[i]}'"
+    expect_log "^${kinds[i]} rule .*bazel_tools//tools/python:toolchain_type\$"
+  done
+}
+
 run_suite "bazel_tools test suite"

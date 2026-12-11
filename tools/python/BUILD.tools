@@ -10,8 +10,8 @@
 # in Bazel 1.0.                                                                #
 ################################################################################
 
-load("@bazel_features//:features.bzl", "bazel_features")
 load(":python_version.bzl", "define_python_version_flag")
+load(":toolchain_type.bzl", "TOOLCHAIN_TYPE_IN_RULES_PYTHON")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -83,7 +83,7 @@ config_setting(
 alias(
     name = "toolchain_type",
     actual = "@rules_python//python:toolchain_type",
-) if bazel_features.rules._toolchain_type_in_rules_python else toolchain_type(
+) if TOOLCHAIN_TYPE_IN_RULES_PYTHON else toolchain_type(
     # buildifier: disable=duplicated-name
     name = "toolchain_type",
 )
