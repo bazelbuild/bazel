@@ -172,8 +172,7 @@ final class RemoteSpawnCache implements SpawnCache {
                     /* cacheHit= */ true,
                     result.cacheName(),
                     inMemoryOutput,
-                    result.getExecutionMetadata().getExecutionStartTimestamp(),
-                    result.getExecutionMetadata().getExecutionCompletedTimestamp(),
+                    result.getExecutionMetadata(),
                     spawnMetrics.build(),
                     spawn.getMnemonic());
             remoteExecutionService.maybeWriteParamFilesLocally(spawn);

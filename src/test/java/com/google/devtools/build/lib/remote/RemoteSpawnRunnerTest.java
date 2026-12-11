@@ -1153,6 +1153,7 @@ public class RemoteSpawnRunnerTest {
         ExecutedActionMetadata.newBuilder()
             .setExecutionStartTimestamp(executionStart)
             .setExecutionCompletedTimestamp(executionCompleted)
+            .setWorker("worker-1")
             .build();
 
     ActionResult cachedResult =
@@ -1186,6 +1187,7 @@ public class RemoteSpawnRunnerTest {
     assertThat(res.getWallTimeInMs()).isEqualTo(1000);
     assertThat(res.getStartTime())
         .isEqualTo(Instant.ofEpochSecond(executionStart.getSeconds(), executionStart.getNanos()));
+    assertThat(res.getExecutorHostName()).isEqualTo("worker-1");
 
     verify(executor)
         .executeRemotely(
@@ -1563,6 +1565,32 @@ public class RemoteSpawnRunnerTest {
 
     assertThat(res.getDigest())
         .isEqualTo(digestUtil.asSpawnLogProto(requestCaptor.getValue().getActionKey()));
+  }
+
+  @Test
+  public void testExecutorHostname() throws Exception {
+    RemoteSpawnRunner runner = newSpawnRunner();
+
+    ExecuteResponse resp =
+        ExecuteResponse.newBuilder()
+            .setResult(
+                ActionResult.newBuilder()
+                    .setExitCode(0)
+                    .setExecutionMetadata(
+                        ExecutedActionMetadata.newBuilder().setWorker("worker-1")))
+            .build();
+    when(executor.executeRemotely(
+            any(RemoteActionExecutionContext.class),
+            any(ExecuteRequest.class),
+            any(OperationObserver.class)))
+        .thenReturn(resp);
+
+    Spawn spawn = newSimpleSpawn();
+    FakeSpawnExecutionContext policy = getSpawnContext(spawn);
+
+    SpawnResult res = runner.exec(spawn, policy);
+    assertThat(res.status()).isEqualTo(Status.SUCCESS);
+    assertThat(res.getExecutorHostName()).isEqualTo("worker-1");
   }
 
   @Test

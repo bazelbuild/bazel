@@ -25,6 +25,7 @@ import static com.google.devtools.build.lib.profiler.ProfilerTask.UPLOAD_TIME;
 import static com.google.devtools.build.lib.remote.util.Utils.createExecExceptionForCredentialHelperException;
 import static com.google.devtools.build.lib.remote.util.Utils.createExecExceptionFromRemoteExecutionCapabilitiesException;
 import static com.google.devtools.build.lib.remote.util.Utils.createSpawnResult;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.lang.Math.max;
 
 import build.bazel.remote.execution.v2.ExecuteOperationMetadata;
@@ -502,8 +503,7 @@ public class RemoteSpawnRunner implements SpawnRunner {
         cacheHit,
         cacheName,
         inMemoryOutput,
-        result.getExecutionMetadata().getExecutionStartTimestamp(),
-        result.getExecutionMetadata().getExecutionCompletedTimestamp(),
+        result.getExecutionMetadata(),
         spawnMetrics
             .setFetchTimeInMs(
                 (int) fetchTime.elapsed().minus(networkTimeEnd.minus(networkTimeStart)).toMillis())
@@ -632,6 +632,10 @@ public class RemoteSpawnRunner implements SpawnRunner {
               .setStartTime(
                   Utils.timestampToInstant(
                       result.getExecutionMetadata().getExecutionStartTimestamp()));
+          if (!result.getExecutionMetadata().getWorker().isEmpty()) {
+            resultBuilder.setExecutorHostname(
+                unicodeToInternal(result.getExecutionMetadata().getWorker()));
+          }
         }
         return resultBuilder.build();
       }
