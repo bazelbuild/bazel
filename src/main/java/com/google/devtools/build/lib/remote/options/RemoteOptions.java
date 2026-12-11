@@ -55,9 +55,14 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
       documentationCategory = OptionDocumentationCategory.REMOTE,
       effectTags = {OptionEffectTag.UNKNOWN},
       help =
-          "Connect to the remote cache through a proxy. Currently this flag can only be used to "
-              + "configure a Unix domain socket (unix:/path/to/socket). An empty value resets the"
-              + " flag to its default.")
+          """
+          Connect to the remote cache, remote executor and remote downloader through a proxy: \
+          a Unix domain socket (`unix:/path/to/socket`), or an HTTP proxy \
+          (`http://[user:password@]host[:port]`) that Bazel asks to `CONNECT` to each remote \
+          service, so the proxy resolves the services' host names. Credentials in the proxy's \
+          URL are sent with Basic authentication. HTTPS and SOCKS proxies are not supported. An \
+          empty value resets the flag to its default.
+          """)
   public abstract String getRemoteProxy();
 
   public abstract void setRemoteProxy(String value);
