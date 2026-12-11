@@ -23,6 +23,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Iterables;
@@ -54,6 +55,7 @@ import com.google.devtools.build.lib.buildtool.BuildTool;
 import com.google.devtools.build.lib.buildtool.PathPrettyPrinter;
 import com.google.devtools.build.lib.buildtool.buildevent.ExecRequestEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.RunBuildCompleteEvent;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
@@ -67,6 +69,7 @@ import com.google.devtools.build.lib.packages.OutputFile;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.TargetUtils;
+import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.pkgcache.LoadingFailedException;
 import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
@@ -403,6 +406,12 @@ public class RunCommand implements BlazeCommand {
         runUnder instanceof LabelRunUnder runUnderLabel
             ? ImmutableList.of(targetString, runUnderLabel.label().toString())
             : ImmutableList.of(targetString);
+    boolean runOnHost =
+        options.getOptions(BuildLanguageOptions.class).getIncompatibleBazelRunOnHost();
+    ImmutableSet<Label> hostExecTopLevelTargets =
+        runOnHost && runUnder instanceof LabelRunUnder runUnderLabel
+            ? ImmutableSet.of(runUnderLabel.label())
+            : ImmutableSet.of();
     BuildRequest request =
         BuildRequest.builder()
             .setCommandName(RunCommand.class.getAnnotation(Command.class).name())
@@ -411,6 +420,8 @@ public class RunCommand implements BlazeCommand {
             .setStartupOptions(env.getRuntime().getStartupOptionsProvider())
             .setOutErr(env.getReporter().getOutErr())
             .setTargets(targetsToBuild)
+            .setHostExecTopLevelTargets(hostExecTopLevelTargets)
+            .setRunOnHost(runOnHost)
             .setStartTimeMillis(env.getCommandStartTime())
             .build();
 

@@ -384,7 +384,8 @@ public class BuildTool {
               targetPatternPhaseValue.getTargetLabels(),
               buildOptions,
               request.getUserOptions(),
-              projectEvaluationResult.buildOptions());
+              projectEvaluationResult.buildOptions(),
+              request.runOnHost());
       skycacheCoordinator = analysisDeps.skycacheCoordinator();
       readerDeps = analysisDeps.readerDeps();
       writerDeps = analysisDeps.writerDeps();
