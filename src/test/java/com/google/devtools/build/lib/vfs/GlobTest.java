@@ -691,4 +691,50 @@ public class GlobTest {
     assertThat(removeExcludes(paths, "**/A.java", "**/B.java", "**/C.java"))
         .containsExactly("a/b/*.java", "c.cc");
   }
+
+  @Test
+  public void testConcurrentOverlappingPatternsAndSymlinks_deduplicatesResults() throws Exception {
+    tmpPath.getRelative("sym_file").createSymbolicLink(PathFragment.create("foo/bar/wiz/file"));
+    tmpPath.getRelative("sym_dir").createSymbolicLink(PathFragment.create("foo/bar"));
+
+    FilesystemOps followSymlinksOps =
+        new FilesystemOps() {
+          @Override
+          public FileStatus statIfFound(Path path) throws IOException {
+            return path.statIfFound(Symlinks.FOLLOW);
+          }
+
+          @Override
+          public Collection<Dirent> readdir(Path path) throws IOException {
+            return path.readdir(Symlinks.NOFOLLOW);
+          }
+        };
+    ThreadPoolExecutor executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(8);
+    try {
+      List<Path> result =
+          new UnixGlob.Builder(tmpPath, followSymlinksOps)
+              .addPatterns(
+                  "**",
+                  "**/*",
+                  "**/file",
+                  "**/**/file",
+                  "foo/**/*",
+                  "foo/bar/wiz/*",
+                  "sym_*",
+                  "sym_dir/**")
+              .setPathDiscriminator(
+                  new TestUnixGlobPathDiscriminator(
+                      /* traversalPredicate= */ p -> true,
+                      /* resultPredicate= */ (p, isDir) -> !isDir))
+              .setExecutor(executor)
+              .glob();
+
+      assertThat(result)
+          .containsExactlyElementsIn(
+              resolvePaths("foo/bar/wiz/file", "sym_file", "sym_dir/wiz/file"));
+    } finally {
+      executor.shutdown();
+      assertThat(executor.awaitTermination(TestUtils.WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
+    }
+  }
 }

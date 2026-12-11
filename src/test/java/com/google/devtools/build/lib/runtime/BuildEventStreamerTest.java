@@ -2163,4 +2163,90 @@ public final class BuildEventStreamerTest extends BuildEventStreamerTestBase {
     // Calling getQuiescenceFuture again returns the same future.
     assertThat(customStreamer.getQuiescenceFuture()).isSameInstanceAs(quiescenceFuture);
   }
+
+  @Test
+  public void testReportedConfigurations_concurrentFastPathAndNullConfiguration() throws Exception {
+    BuildEvent startEvent =
+        new GenericBuildEvent(
+            testId("Initial"), ImmutableSet.of(ProgressEvent.INITIAL_PROGRESS_UPDATE));
+    BuildConfigurationValue configuration = makeTestingBuildConfigurationValue();
+    streamer.buildEvent(startEvent);
+
+    // Wave 1: concurrently race both a real configuration and null (NullConfiguration.INSTANCE).
+    int numThreads = 32;
+    CyclicBarrier barrier = new CyclicBarrier(numThreads);
+    CountDownLatch done = new CountDownLatch(numThreads);
+    for (int i = 0; i < numThreads; i++) {
+      int idx = i;
+      BuildEvent config = (idx % 2 == 0) ? configuration.toBuildEvent() : null;
+      BuildEvent event =
+          new GenericConfigurationEvent(
+              testId("wave1_" + idx), ImmutableSet.of(), Collections.singletonList(config));
+      new Thread(
+              () -> {
+                try {
+                  barrier.await();
+                  streamer.buildEvent(event);
+                } catch (InterruptedException | BrokenBarrierException e) {
+                  throw new RuntimeException(e);
+                } finally {
+                  done.countDown();
+                }
+              })
+          .start();
+    }
+    done.await();
+
+    // Wave 2: repeat concurrently after both configurations are already cached (lock-free fast path).
+    CyclicBarrier barrier2 = new CyclicBarrier(numThreads);
+    CountDownLatch done2 = new CountDownLatch(numThreads);
+    for (int i = 0; i < numThreads; i++) {
+      int idx = i;
+      BuildEvent config = (idx % 2 == 0) ? configuration.toBuildEvent() : null;
+      BuildEvent event =
+          new GenericConfigurationEvent(
+              testId("wave2_" + idx), ImmutableSet.of(), Collections.singletonList(config));
+      new Thread(
+              () -> {
+                try {
+                  barrier2.await();
+                  streamer.buildEvent(event);
+                } catch (InterruptedException | BrokenBarrierException e) {
+                  throw new RuntimeException(e);
+                } finally {
+                  done2.countDown();
+                }
+              })
+          .start();
+    }
+    done2.await();
+
+    List<BuildEvent> allEventsSeen = transport.getEvents();
+    long configCount =
+        allEventsSeen.stream()
+            .filter(e -> e.getEventId().getIdCase() == IdCase.CONFIGURATION)
+            .count();
+    // Exactly two configuration events: one for `configuration`, one for NullConfiguration.
+    assertThat(configCount).isEqualTo(2);
+    // Start + 2 * (progress + config) + 2 * (progress + event) per wave event.
+    assertThat(allEventsSeen).hasSize(1 + 4 + (numThreads * 2 * 2));
+    int realConfigIdx = allEventsSeen.indexOf(configuration.toBuildEvent());
+    int nullConfigIdx = -1;
+    for (int i = 0; i < allEventsSeen.size(); i++) {
+      if (allEventsSeen.get(i).getEventId().getIdCase() == IdCase.CONFIGURATION
+          && i != realConfigIdx) {
+        nullConfigIdx = i;
+      }
+    }
+    assertThat(realConfigIdx).isAtLeast(0);
+    assertThat(nullConfigIdx).isAtLeast(0);
+    for (int i = 0; i < allEventsSeen.size(); i++) {
+      BuildEvent seen = allEventsSeen.get(i);
+      if (seen instanceof GenericConfigurationEvent) {
+        String label = seen.getEventId().getUnknown().getDetails();
+        int idx = Integer.parseInt(label.substring(label.lastIndexOf('_') + 1));
+        assertThat(i).isGreaterThan(idx % 2 == 0 ? realConfigIdx : nullConfigIdx);
+      }
+    }
+  }
 }
