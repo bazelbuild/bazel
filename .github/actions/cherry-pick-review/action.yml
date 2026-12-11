@@ -42,6 +42,7 @@ runs:
         PR_NUMBER: ${{ inputs.pr_number }}
         COMMENT_BODY: ${{ github.event.comment.body }}
         INPUT_CONTEXT: ${{ inputs.additional_context }}
+        GIT_READONLY_BIN: ${{ github.action_path }}/git_readonly.py
       run: |-
         if [[ "${GEMINI_API_KEY_SET}" != "true" ]]; then
           echo "Skipping Gemini cherry-pick PR review: GEMINI_API_KEY is not configured."
@@ -93,6 +94,7 @@ runs:
       shell: bash
       env:
         AGY_BIN: ${{ steps.install_agy.outputs.agy_bin }}
+        GIT_READONLY_BIN: ${{ github.action_path }}/git_readonly.py
         GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
         GEMINI_MODEL: ${{ inputs.gemini_model }}
         AGY_CLI_NONINTERACTIVE_HEADLESS: '1'
@@ -107,16 +109,23 @@ runs:
           exit 1
         fi
 
+        chmod +x "${GIT_READONLY_BIN}"
         mkdir -p gemini-artifacts
         python3 - "${SETTINGS_FILE}" <<'PY'
         import json, os, sys
         ws = os.path.realpath(os.getcwd())
+        git_ro = os.path.realpath(os.environ["GIT_READONLY_BIN"])
         settings = {
             "modelProvider": "gemini",
+            "toolPermission": "request-review",
+            "agentMode": "",
             "allowNonWorkspaceAccess": False,
+            "enableTerminalSandbox": False,
             "permissions": {
                 "allow": [
                     f"read_file({ws})",
+                    f"command({git_ro})",
+                    f"unsandboxed({git_ro})",
                 ],
                 "deny": [
                     f"read_file({ws}/.git)",
@@ -127,7 +136,6 @@ runs:
                     "read_file(/var)",
                     "read_file(/root)",
                     "write_file(*)",
-                    "command(*)",
                     "read_url(*)",
                     "execute_url(*)",
                     "download_url(*)",
