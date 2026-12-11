@@ -42,7 +42,7 @@ cc_library(
         "//src/main/tools:__pkg__",
         "//src/test/cpp:__subpackages__",
         "//src/test/native:__subpackages__",
-        "//src/tools/launcher/util:__pkg__",
+        "//src/tools/launcher:__subpackages__",
         "//tools/test:__pkg__",
     ],
 )
