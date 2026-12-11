@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.actions;
 
+import static java.util.Objects.requireNonNull;
+
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
@@ -22,7 +24,6 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.util.DescribableExecutionUnit;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.Optional;
 import javax.annotation.Nullable;
 
 /**
@@ -65,18 +66,44 @@ public interface Spawn extends DescribableExecutionUnit {
     return expandParamFileArguments(getArguments(), getInputFiles().flatten());
   }
 
+  /** Result of attempting to retrieve a spawn's arguments with path mapping disabled. */
+  sealed interface UnmappedArgumentsResult {
+    /**
+     * The spawn produced unmapped command-line arguments.
+     *
+     * @param arguments the command and its arguments with path mapping disabled
+     */
+    record Available(ImmutableList<String> arguments) implements UnmappedArgumentsResult {
+      public Available {
+        requireNonNull(arguments);
+      }
+    }
+
+    /** Unmapped arguments were unavailable for a known reason. */
+    enum Unavailable implements UnmappedArgumentsResult {
+      /** The spawn does not support recomputing unmapped arguments. */
+      UNSUPPORTED,
+      /**
+       * Unmapping was prevented because {@code expandParamFiles} is {@code false} and the spawn
+       * references parameter files that were materialized with mapped paths.
+       */
+      REQUIRES_PARAM_FILE_EXPANSION,
+    }
+  }
+
   /**
-   * Returns the command and its arguments with path mapping disabled, or {@link Optional#empty()}
-   * if this spawn cannot provide unmapped arguments (for example, because it does not retain the
-   * unmapped command line or because {@code expandParamFiles} is {@code false} and the spawn
-   * references param files that were materialized with mapped paths).
+   * Returns the command and its arguments with path mapping disabled, or an {@link
+   * UnmappedArgumentsResult.Unavailable} reason if this spawn cannot provide unmapped arguments
+   * (for example, because it does not retain the unmapped command line or because {@code
+   * expandParamFiles} is {@code false} and the spawn references param files that were materialized
+   * with mapped paths).
    *
    * <p>Used for human-readable debugging output such as {@code --subcommands}.
    */
-  default Optional<ImmutableList<String>> getUnmappedArguments(
+  default UnmappedArgumentsResult getUnmappedArguments(
       boolean expandParamFiles, InputMetadataProvider inputMetadataProvider)
       throws CommandLineExpansionException, InterruptedException {
-    return Optional.empty();
+    return UnmappedArgumentsResult.Unavailable.UNSUPPORTED;
   }
 
   /** Returns whether {@code inputs} contains any {@link ParamFileActionInput}. */

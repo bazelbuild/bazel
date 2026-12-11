@@ -38,6 +38,7 @@ import com.google.devtools.build.lib.actions.ParamFileInfo;
 import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.Spawn;
+import com.google.devtools.build.lib.actions.Spawn.UnmappedArgumentsResult;
 import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
 import com.google.devtools.build.lib.actions.extra.EnvironmentVariable;
@@ -633,7 +634,9 @@ public final class SpawnActionTest extends BuildViewTestCase {
     assertThat(
             spawn.getUnmappedArguments(
                 /* expandParamFiles= */ false, actionExecutionContext.getInputMetadataProvider()))
-        .hasValue(ImmutableList.of("/bin/tool", destinationArtifact.getExecPathString()));
+        .isEqualTo(
+            new UnmappedArgumentsResult.Available(
+                ImmutableList.of("/bin/tool", destinationArtifact.getExecPathString())));
   }
 
   @Test
@@ -673,11 +676,13 @@ public final class SpawnActionTest extends BuildViewTestCase {
     assertThat(
             spawn.getUnmappedArguments(
                 /* expandParamFiles= */ false, actionExecutionContext.getInputMetadataProvider()))
-        .isEmpty();
+        .isEqualTo(UnmappedArgumentsResult.Unavailable.REQUIRES_PARAM_FILE_EXPANSION);
     assertThat(
             spawn.getUnmappedArguments(
                 /* expandParamFiles= */ true, actionExecutionContext.getInputMetadataProvider()))
-        .hasValue(ImmutableList.of("/bin/tool", "--out", destinationArtifact.getExecPathString()));
+        .isEqualTo(
+            new UnmappedArgumentsResult.Available(
+                ImmutableList.of("/bin/tool", "--out", destinationArtifact.getExecPathString())));
   }
 
   private ActionOwner nullOwnerWithTargetConfig() {

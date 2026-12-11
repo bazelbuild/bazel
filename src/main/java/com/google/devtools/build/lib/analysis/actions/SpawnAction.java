@@ -55,6 +55,7 @@ import com.google.devtools.build.lib.actions.ParamFileInfo;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.ResourceSetOrBuilder;
 import com.google.devtools.build.lib.actions.Spawn;
+import com.google.devtools.build.lib.actions.Spawn.UnmappedArgumentsResult;
 import com.google.devtools.build.lib.actions.SpawnInputs;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.ToolProvider;
@@ -89,7 +90,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Sequence;
@@ -603,15 +603,15 @@ public class SpawnAction extends AbstractAction implements CommandAction {
     }
 
     @Override
-    public Optional<ImmutableList<String>> getUnmappedArguments(
+    public UnmappedArgumentsResult getUnmappedArguments(
         boolean expandParamFiles, InputMetadataProvider inputMetadataProvider)
         throws CommandLineExpansionException, InterruptedException {
       if (pathMapper.isNoop()) {
-        return Optional.of(
+        return new UnmappedArgumentsResult.Available(
             expandParamFiles ? getArgumentsWithExpandedParamFiles() : getArguments());
       }
       if (!expandParamFiles && Spawn.hasParamFileInputs(inputs.flatten())) {
-        return Optional.empty();
+        return UnmappedArgumentsResult.Unavailable.REQUIRES_PARAM_FILE_EXPANSION;
       }
       SpawnAction parent = (SpawnAction) getResourceOwner();
       ExpandedCommandLines unmapped =
@@ -622,12 +622,13 @@ public class SpawnAction extends AbstractAction implements CommandAction {
               CommandLineLimits.UNLIMITED);
       List<? extends ActionInput> paramFiles = unmapped.getParamFiles();
       if (paramFiles.isEmpty()) {
-        return Optional.of(unmapped.arguments());
+        return new UnmappedArgumentsResult.Available(unmapped.arguments());
       }
       if (!expandParamFiles) {
-        return Optional.empty();
+        return UnmappedArgumentsResult.Unavailable.REQUIRES_PARAM_FILE_EXPANSION;
       }
-      return Optional.of(Spawn.expandParamFileArguments(unmapped.arguments(), paramFiles));
+      return new UnmappedArgumentsResult.Available(
+          Spawn.expandParamFileArguments(unmapped.arguments(), paramFiles));
     }
 
     @Override

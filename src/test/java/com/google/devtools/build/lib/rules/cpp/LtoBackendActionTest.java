@@ -36,6 +36,8 @@ import com.google.devtools.build.lib.actions.CommandLines;
 import com.google.devtools.build.lib.actions.DiscoveredModulesPruner;
 import com.google.devtools.build.lib.actions.Executor;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.ParamFileInfo;
+import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.SimpleSpawn;
 import com.google.devtools.build.lib.actions.Spawn;
@@ -1396,57 +1398,147 @@ public class LtoBackendActionTest extends BuildViewTestCase {
     PathMapper mapper = execPath -> PathFragment.create("mapped").getRelative(execPath);
 
     Spawn standardOnly =
-        createPathMappedSimpleSpawn(ImmutableMap.of("supports-path-mapping", ""), mapper);
-    assertThat(
-            reportSubcommand(
-                standardOnly, "--subcommands", "--unmap_subcommand_paths", "--expand_param_files"))
+        createPathMappedSimpleSpawn(
+            ImmutableMap.of("supports-path-mapping", ""), SpawnInputs.empty(), mapper);
+    String standardOnlyOutput =
+        reportSubcommand(standardOnly, "--subcommands", "--unmap_subcommand_paths");
+    assertThat(standardOnlyOutput)
         .contains(
             "# Path mapping: active during execution (pass"
                 + " --modify_execution_info=Dummy=-supports-path-mapping for unmapped paths)\n");
+    assertThat(standardOnlyOutput).doesNotContain("--expand_param_files");
 
     Spawn heuristicOnly =
-        createPathMappedSimpleSpawn(ImmutableMap.of("supports-heuristic-path-mapping", ""), mapper);
-    assertThat(
-            reportSubcommand(
-                heuristicOnly, "--subcommands", "--unmap_subcommand_paths", "--expand_param_files"))
+        createPathMappedSimpleSpawn(
+            ImmutableMap.of("supports-heuristic-path-mapping", ""), SpawnInputs.empty(), mapper);
+    String heuristicOnlyOutput =
+        reportSubcommand(heuristicOnly, "--subcommands", "--unmap_subcommand_paths");
+    assertThat(heuristicOnlyOutput)
         .contains(
             "# Path mapping: active during execution (pass"
                 + " --modify_execution_info=Dummy=-supports-heuristic-path-mapping for unmapped"
                 + " paths)\n");
+    assertThat(heuristicOnlyOutput).doesNotContain("--expand_param_files");
 
     Spawn both =
         createPathMappedSimpleSpawn(
             ImmutableMap.of("supports-path-mapping", "", "supports-heuristic-path-mapping", ""),
+            SpawnInputs.empty(),
             mapper);
-    assertThat(
-            reportSubcommand(
-                both, "--subcommands", "--unmap_subcommand_paths", "--expand_param_files"))
+    String bothOutput = reportSubcommand(both, "--subcommands", "--unmap_subcommand_paths");
+    assertThat(bothOutput)
         .contains(
             "# Path mapping: active during execution (pass"
                 + " --modify_execution_info=Dummy=-supports-path-mapping,"
                 + "Dummy=-supports-heuristic-path-mapping for unmapped paths)\n");
-    assertThat(reportSubcommand(both, "--subcommands", "--unmap_subcommand_paths"))
-        .contains(
-            "# Path mapping: active during execution (pass --expand_param_files or"
-                + " --modify_execution_info=Dummy=-supports-path-mapping,"
-                + "Dummy=-supports-heuristic-path-mapping for unmapped paths)\n");
+    assertThat(bothOutput).doesNotContain("--expand_param_files");
 
-    Spawn neither = createPathMappedSimpleSpawn(ImmutableMap.of(), mapper);
-    String neitherOutput =
-        reportSubcommand(
-            neither, "--subcommands", "--unmap_subcommand_paths", "--expand_param_files");
+    Spawn neither = createPathMappedSimpleSpawn(ImmutableMap.of(), SpawnInputs.empty(), mapper);
+    String neitherOutput = reportSubcommand(neither, "--subcommands", "--unmap_subcommand_paths");
     assertThat(neitherOutput).contains("# Path mapping: active during execution\n");
+    assertThat(neitherOutput).doesNotContain("--expand_param_files");
     assertThat(neitherOutput).doesNotContain("--modify_execution_info");
   }
 
-  private static Spawn createPathMappedSimpleSpawn(
+  @Test
+  public void subcommandReporting_pathMapped_expandParamFilesHintOnlyWhenParamFilesBlockUnmapping()
+      throws Exception {
+    PathMapper mapper = execPath -> PathFragment.create("mapped").getRelative(execPath);
+    SpawnAction withExecInfo =
+        createPathMappedParamFileAction(ImmutableMap.of("supports-path-mapping", ""), mapper);
+    assertThat(
+            reportSubcommand(
+                ctx -> withExecInfo.getSpawn(ctx), "--subcommands", "--unmap_subcommand_paths"))
+        .contains(
+            "# Path mapping: active during execution (pass --expand_param_files or"
+                + " --modify_execution_info=Dummy=-supports-path-mapping for unmapped paths)\n");
+
+    String expandedOutput =
+        reportSubcommand(
+            ctx -> withExecInfo.getSpawn(ctx),
+            "--subcommands",
+            "--unmap_subcommand_paths",
+            "--expand_param_files");
+    assertThat(expandedOutput)
+        .contains(
+            "# Path mapping: active during execution; command below uses unmapped execroot"
+                + " paths\n");
+    assertThat(expandedOutput).contains(destinationArtifact.getExecPathString());
+    assertThat(expandedOutput).doesNotContain("mapped/");
+
+    SpawnAction withoutExecInfo = createPathMappedParamFileAction(ImmutableMap.of(), mapper);
+    assertThat(
+            reportSubcommand(
+                ctx -> withoutExecInfo.getSpawn(ctx), "--subcommands", "--unmap_subcommand_paths"))
+        .contains(
+            "# Path mapping: active during execution (pass --expand_param_files for unmapped"
+                + " paths)\n");
+
+    // An unsupported spawn that has param-file inputs should not suggest --expand_param_files.
+    Spawn actionSpawnWithParamFile = withExecInfo.getSpawn(context);
+    assertThat(Spawn.hasParamFileInputs(actionSpawnWithParamFile.getInputFiles().flatten()))
+        .isTrue();
+    Spawn unsupportedWithParamFile =
+        createPathMappedSimpleSpawn(
+            ImmutableMap.of("supports-path-mapping", ""),
+            actionSpawnWithParamFile.getInputFiles(),
+            mapper);
+    String unsupportedOutput =
+        reportSubcommand(unsupportedWithParamFile, "--subcommands", "--unmap_subcommand_paths");
+    assertThat(unsupportedOutput)
+        .contains(
+            "# Path mapping: active during execution (pass"
+                + " --modify_execution_info=Dummy=-supports-path-mapping for unmapped paths)\n");
+    assertThat(unsupportedOutput).doesNotContain("--expand_param_files");
+  }
+
+  private SpawnAction createPathMappedParamFileAction(
       ImmutableMap<String, String> executionInfo, PathMapper pathMapper) {
+    CommandLines commandLines =
+        CommandLines.builder()
+            .addSingleArgument(PathFragment.create("/bin/tool"))
+            .addCommandLine(
+                new AbstractCommandLine() {
+                  @Override
+                  public ImmutableList<String> arguments() {
+                    return arguments(/* inputMetadataProvider= */ null, PathMapper.NOOP);
+                  }
+
+                  @Override
+                  public ImmutableList<String> arguments(
+                      InputMetadataProvider inputMetadataProvider, PathMapper mapper) {
+                    return ImmutableList.of(
+                        "--out", mapper.getMappedExecPathString(destinationArtifact));
+                  }
+                },
+                ParamFileInfo.builder(ParameterFileType.UNQUOTED).setUseAlways(true).build())
+            .build();
+    return new SpawnAction(
+        ActionsTestUtil.NULL_ACTION_OWNER,
+        NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+        NestedSetBuilder.create(Order.STABLE_ORDER, bitcode1Artifact),
+        ImmutableSet.of(destinationArtifact),
+        AbstractAction.DEFAULT_RESOURCE_SET,
+        commandLines,
+        ActionEnvironment.EMPTY,
+        executionInfo,
+        "Testing path-mapped param file action",
+        "Dummy") {
+      @Override
+      protected PathMapper getPathMapper(InputMetadataProvider inputMetadataProvider) {
+        return pathMapper;
+      }
+    };
+  }
+
+  private static Spawn createPathMappedSimpleSpawn(
+      ImmutableMap<String, String> executionInfo, SpawnInputs inputs, PathMapper pathMapper) {
     return new SimpleSpawn(
         new ActionsTestUtil.NullAction(),
         ImmutableList.of("/bin/tool", "mapped/out.o"),
         /* environment= */ ImmutableMap.of(),
         executionInfo,
-        SpawnInputs.empty(),
+        inputs,
         /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
         /* outputs= */ ImmutableList.of(),
         /* mandatoryOutputs= */ null,
