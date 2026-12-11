@@ -1468,6 +1468,7 @@ java_library(
     srcs = [
         "LocalDiffAwareness.java",
         "MacOSXFsEventsDiffAwareness.java",
+        "ParallelWatchRegistrar.java",
         "WatchServiceDiffAwareness.java",
     ],
     deps = [
