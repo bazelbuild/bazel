@@ -795,7 +795,7 @@ public final class ActionExecutionFunction implements SkyFunction {
         actionLookupData,
         state.actionFileSystem,
         new ActionPostprocessingImpl(state),
-        state.discoveredInputs != null);
+        state.discoveredInputs);
   }
 
   /** Implementation of {@link ActionPostprocessing}. */
