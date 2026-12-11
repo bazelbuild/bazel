@@ -27,9 +27,11 @@ import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.util.AbruptExitException;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -52,6 +54,7 @@ public class SymlinkForest {
   private final ImmutableMap<PackageIdentifier, Root> packageRoots;
   private final Path execroot;
   private final String prefix;
+  private final boolean createOutputPath;
 
   /**
    * Constructor for a symlink forest creator; does not perform any i/o.
@@ -64,9 +67,29 @@ public class SymlinkForest {
    */
   public SymlinkForest(
       ImmutableMap<PackageIdentifier, Root> packageRoots, Path execroot, String productName) {
+    this(packageRoots, execroot, productName, /* createOutputPath= */ true);
+  }
+
+  /**
+   * Constructor for a symlink forest creator; does not perform any i/o.
+   *
+   * <p>Use {@link #plantSymlinkForest()} to actually create the symlink forest.
+   *
+   * @param packageRoots source package roots to which to create symlinks
+   * @param execroot path where to plant the symlink forest
+   * @param productName {@code BlazeRuntime#getProductName()}
+   * @param createOutputPath whether to create the output path below the execroot before planting
+   *     symlinks. Pass false if the output service doesn't keep the output path on disk.
+   */
+  public SymlinkForest(
+      ImmutableMap<PackageIdentifier, Root> packageRoots,
+      Path execroot,
+      String productName,
+      boolean createOutputPath) {
     this.packageRoots = packageRoots;
     this.execroot = execroot;
     this.prefix = productName + "-";
+    this.createOutputPath = createOutputPath;
   }
 
   /**
@@ -124,8 +147,10 @@ public class SymlinkForest {
     for (Path target : mainRepoRoot.getDirectoryEntries()) {
       String baseName = target.getBaseName();
       Path execPath = execroot.getRelative(baseName);
-      if (symlinkShouldBePlanted(prefix, baseName, target)) {
-        execPath.createSymbolicLink(target);
+      // Entries that collide with a directory created by createReservedDirectories are skipped:
+      // plantSymlinkForest has already failed if a requested package is below one of them.
+      if (symlinkShouldBePlanted(prefix, baseName, target)
+          && createSymbolicLinkIfAbsent(execPath, target)) {
         plantedSymlinks.add(execPath);
         // TODO(jingwen-external): is this creating execroot/io_bazel/external?
       }
@@ -274,6 +299,7 @@ public class SymlinkForest {
    */
   public ImmutableList<Path> plantSymlinkForest() throws IOException, AbruptExitException {
     deleteTreesBelowNotPrefixed(execroot, prefix);
+    createReservedDirectories(execroot, prefix, createOutputPath);
 
     boolean shouldLinkAllTopLevelItems = false;
     Map<Path, Path> mainRepoLinks = new LinkedHashMap<>();
@@ -319,6 +345,16 @@ public class SymlinkForest {
       }
     }
 
+    // No main repo symlinks have been planted yet, so the only entries in the execroot are the ones
+    // Bazel owns. If one of the links below already exists, the file system has mapped its name
+    // onto such an entry, e.g. External onto external on a case-insensitive file system. The
+    // requested packages below it can't be made available in the execroot.
+    for (Entry<Path, Path> link : mainRepoLinks.entrySet()) {
+      if (link.getKey().exists(Symlinks.NOFOLLOW)) {
+        throw new IOException(describePlantingFailure(link.getKey(), link.getValue()));
+      }
+    }
+
     // TODO(bazel-team): Bazel can find packages in multiple paths by specifying --package_paths,
     // we need a more complex algorithm to build execroot in that case. As --package_path will be
     // removed in the future, we should remove the plantSymlinkForestMultiPackagePath
@@ -342,14 +378,35 @@ public class SymlinkForest {
    * remove all existing symlinks in execroot which don't match certain criteria.
    *
    * <p>It's possible to have a conflict here. For example when we plant symlinks form a
-   * case-insensitive FS to a case-sensitive one.
+   * case-insensitive FS to a case-sensitive one. On a case-insensitive file system, an entry can
+   * also conflict with a directory Bazel owns, such as {@code External} with {@code external}.
+   * Conflicting entries aren't planted and should be planted lazily with {@link
+   * #plantPotentiallyConflictingSymlink} once it is known whether they are needed.
    *
    * @return a set of potentially conflicting baseNames, all in lowercase.
    */
   public static ImmutableSet<String> eagerlyPlantSymlinkForestSinglePackagePath(
       Path execroot, Path sourceRoot, String prefix, IgnoredSubdirectories ignoredPaths)
       throws IOException {
+    return eagerlyPlantSymlinkForestSinglePackagePath(
+        execroot, sourceRoot, prefix, ignoredPaths, /* createOutputPath= */ true);
+  }
+
+  /**
+   * Like {@link #eagerlyPlantSymlinkForestSinglePackagePath(Path, Path, String,
+   * IgnoredSubdirectories)}, but only creates the output path below the execroot if {@code
+   * createOutputPath} is true. Pass false if the output service doesn't keep the output path on
+   * disk.
+   */
+  public static ImmutableSet<String> eagerlyPlantSymlinkForestSinglePackagePath(
+      Path execroot,
+      Path sourceRoot,
+      String prefix,
+      IgnoredSubdirectories ignoredPaths,
+      boolean createOutputPath)
+      throws IOException {
     deleteTreesBelowNotPrefixed(execroot, prefix);
+    createReservedDirectories(execroot, prefix, createOutputPath);
 
     Map<String, List<Path>> symlinkBaseNameToTargets = new HashMap<>();
     Set<String> potentiallyConflictingBaseNamesLowercase = new HashSet<>();
@@ -368,8 +425,10 @@ public class SymlinkForest {
         Path target = Iterables.getOnlyElement(targets);
         String originalBaseName = target.getBaseName();
         Path link = execroot.getRelative(originalBaseName);
-        if (symlinkShouldBePlanted(prefix, ignoredPaths, originalBaseName, target)) {
-          link.createSymbolicLink(target);
+        if (symlinkShouldBePlanted(prefix, ignoredPaths, originalBaseName, target)
+            && !createSymbolicLinkIfAbsent(link, target)) {
+          // The file system mapped the name onto a directory created by createReservedDirectories.
+          potentiallyConflictingBaseNamesLowercase.add(baseNameLowercase);
         }
       } else {
         potentiallyConflictingBaseNamesLowercase.add(baseNameLowercase);
@@ -392,6 +451,133 @@ public class SymlinkForest {
   }
 
   /**
+   * Creates the directories that Bazel owns directly below the execroot before any symlinks to the
+   * main repository are planted.
+   *
+   * <p>On a case-insensitive file system, a top-level source entry such as {@code External} or
+   * {@code Bazel-out} refers to the same execroot entry as {@code external} or {@code bazel-out}.
+   * If it were planted first, Bazel would later follow the symlink and write external repository
+   * links or outputs into the source tree. With Bazel's directories in place, the entry already
+   * exists when it is about to be planted, which callers treat as a conflict. This requires no
+   * knowledge of whether the file system is case-insensitive.
+   *
+   * <p>The output path is only created if {@code createOutputPath} is true. Output services that
+   * don't keep the output path on disk rely on it not being created here.
+   */
+  private static void createReservedDirectories(
+      Path execroot, String prefix, boolean createOutputPath) throws IOException {
+    // Fails if anything other than a directory, including a symlink, is in the way.
+    execroot.getRelative(LabelConstants.EXTERNAL_PATH_PREFIX).createDirectory();
+    if (!createOutputPath) {
+      return;
+    }
+    // See BlazeDirectories#getRelativeOutputPath. Keep an existing entry, which an OutputService
+    // may have replaced with a symlink.
+    Path outputPath = execroot.getChild(prefix + "out");
+    if (!outputPath.exists(Symlinks.NOFOLLOW)) {
+      outputPath.createDirectory();
+    }
+  }
+
+  /**
+   * Creates {@code link} pointing to {@code target}, unless an entry already exists at {@code
+   * link}.
+   *
+   * @return whether the link was created
+   */
+  private static boolean createSymbolicLinkIfAbsent(Path link, Path target) throws IOException {
+    try {
+      link.createSymbolicLink(target);
+      return true;
+    } catch (IOException e) {
+      if (link.exists(Symlinks.NOFOLLOW)) {
+        return false;
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Plants a symlink for a top-level entry of the main repository that {@link
+   * #eagerlyPlantSymlinkForestSinglePackagePath} reported as potentially conflicting.
+   *
+   * @throws SymlinkPlantingException if the symlink can't be created, e.g. because the file system
+   *     considers an existing entry in the execroot to have the same name
+   */
+  public static void plantPotentiallyConflictingSymlink(Path link, Path target)
+      throws SymlinkPlantingException {
+    try {
+      link.createSymbolicLink(target);
+    } catch (IOException e) {
+      throw new SymlinkPlantingException(describePlantingFailure(link, target), e);
+    }
+  }
+
+  private static String describePlantingFailure(Path link, Path target) {
+    String message = String.format("Failed to plant a symlink: %s -> %s", link, target);
+    try {
+      FileStatus status = link.statIfFound(Symlinks.NOFOLLOW);
+      if (status == null) {
+        return message;
+      }
+      if (status.isSymbolicLink()) {
+        // If the link already exists, it must mean that we're planting from a case-insensitive
+        // file system and this is a legitimate conflict.
+        // TODO(b/295300378) We technically can go deeper here and try to create the subdirs to try
+        // to resolve the conflict, but the complexity isn't worth it at the moment and the
+        // non-skymeld code path isn't doing any better. Revisit if necessary.
+        Path existingTarget = link.resolveSymbolicLinks();
+        if (!existingTarget.equals(target)) {
+          message +=
+              String.format(
+                  ". Found an existing conflicting symlink: %s -> %s", link, existingTarget);
+        }
+      } else {
+        // Only the directories created by createReservedDirectories aren't symlinks.
+        String existingName = findEntryWithNodeId(link.getParentDirectory(), status.getNodeId());
+        message +=
+            existingName != null
+                ? String.format(
+                    ". The file system treats '%s' and the existing directory '%s' in the"
+                        + " execroot as the same name",
+                    link.getBaseName(), existingName)
+                : String.format(
+                    ". The file system treats '%s' as the name of an existing directory in the"
+                        + " execroot",
+                    link.getBaseName());
+        message +=
+            String.format(
+                ", which happens if it is case-insensitive. Rename '%s' to build the packages below"
+                    + " it.",
+                target);
+      }
+    } catch (IOException e) {
+      // Report what we know.
+    }
+    return message;
+  }
+
+  /**
+   * Returns the name of the entry in {@code dir} that has the given node ID, or null if there is
+   * none or the file system doesn't provide node IDs.
+   */
+  @Nullable
+  private static String findEntryWithNodeId(Path dir, long nodeId) throws IOException {
+    // The file system may not support node IDs.
+    // TODO(fmeum): Add support for Windows.
+    if (nodeId == -1) {
+      return null;
+    }
+    for (Path entry : dir.getDirectoryEntries()) {
+      FileStatus status = entry.statIfFound(Symlinks.NOFOLLOW);
+      if (status != null && status.getNodeId() == nodeId) {
+        return entry.getBaseName();
+      }
+    }
+    return null;
+  }
+
+  /**
    * Performs the planting of a symlink to an external repository.
    *
    * @return the planted symlink, or an empty optional if nothing was planted.
@@ -409,9 +595,13 @@ public class SymlinkForest {
     // to   <output_base>/external/<external repo name>
     Path execrootLink = execroot.getRelative(repository.getExecPath());
 
-    if (alreadyPlantedExternalRepoLinks.isEmpty()) {
-      execroot.getRelative(LabelConstants.EXTERNAL_PATH_PREFIX).createDirectoryAndParents();
+    if (alreadyPlantedExternalRepoLinks.contains(execrootLink)) {
+      return Optional.empty();
     }
+    execroot.createDirectoryAndParents();
+    // Use createDirectory() rather than createDirectoryAndParents() so an existing symlink at
+    // <execroot>/external is rejected instead of followed into another directory.
+    execroot.getRelative(LabelConstants.EXTERNAL_PATH_PREFIX).createDirectory();
     // Prevent re-creating existing symlinks.
     if (!alreadyPlantedExternalRepoLinks.add(execrootLink)) {
       return Optional.empty();

@@ -287,6 +287,7 @@ public class ExecutionTool {
               env.getDirectories().getProductName() + "-",
               skyframeExecutor.getIgnoredPaths(),
               runtime.getWorkspace().doesAllowExternalRepositories(),
+              shouldCreateOutputPath(),
               skyframeExecutor::getRootForDonePackage);
       incrementalPackageRoots.eagerlyPlantSymlinksToSingleSourceRoot();
 
@@ -647,7 +648,10 @@ public class ExecutionTool {
     try (SilentCloseable c = Profiler.instance().profile("plantSymlinkForest")) {
       SymlinkForest symlinkForest =
           new SymlinkForest(
-              packageRoots.getPackageRootsMap(), getExecRoot(), runtime.getProductName());
+              packageRoots.getPackageRootsMap(),
+              getExecRoot(),
+              runtime.getProductName(),
+              shouldCreateOutputPath());
       symlinkForest.plantSymlinkForest();
     } catch (IOException e) {
       String message = String.format("Source forest creation failed: %s", e.getMessage());
@@ -661,6 +665,15 @@ public class ExecutionTool {
                   .build()),
           e);
     }
+  }
+
+  /**
+   * Returns whether the output path should be created on disk before the symlink forest is planted.
+   * Output services that don't prepare the file system eagerly for every action create output
+   * directories only as needed, if at all, and rely on the output path not being created up front.
+   */
+  private boolean shouldCreateOutputPath() {
+    return env.getOutputService().actionFileSystemType().shouldDoEagerActionPrep();
   }
 
   private static void logDeleteTreeFailure(
