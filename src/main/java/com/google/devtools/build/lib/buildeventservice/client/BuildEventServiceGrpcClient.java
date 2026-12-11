@@ -36,6 +36,8 @@ import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.AbstractStub;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
 import java.time.Duration;
 import javax.annotation.Nullable;
@@ -47,6 +49,12 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
 
   /** Max wait time for a single non-streaming RPC to finish */
   private static final Duration RPC_TIMEOUT = Duration.ofSeconds(15);
+
+  /**
+   * How many ACKs to request at a time. Requesting them in batches, ahead of the ones received,
+   * keeps a round trip to the transport thread out of each ACK while keeping flow control bounded.
+   */
+  private static final int ACK_REQUEST_BATCH = 2048;
 
   private final ManagedChannel channel;
 
@@ -122,10 +130,27 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
                           commandContext.invocationId(),
                           "publish_build_tool_event_stream")))
               .publishBuildToolEventStream(
-                  new StreamObserver<PublishBuildToolEventStreamResponse>() {
+                  new ClientResponseObserver<
+                      PublishBuildToolEventStreamRequest, PublishBuildToolEventStreamResponse>() {
+                    private ClientCallStreamObserver<PublishBuildToolEventStreamRequest>
+                        requestStream;
+                    private int acksSinceLastRequest;
+
+                    @Override
+                    public void beforeStart(
+                        ClientCallStreamObserver<PublishBuildToolEventStreamRequest>
+                            requestStream) {
+                      this.requestStream = requestStream;
+                      requestStream.disableAutoRequestWithInitial(2 * ACK_REQUEST_BATCH);
+                    }
+
                     @Override
                     public void onNext(PublishBuildToolEventStreamResponse response) {
                       ackCallback.apply(response.getSequenceNumber());
+                      if (++acksSinceLastRequest == ACK_REQUEST_BATCH) {
+                        acksSinceLastRequest = 0;
+                        requestStream.request(ACK_REQUEST_BATCH);
+                      }
                     }
 
                     @Override
