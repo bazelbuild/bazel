@@ -17,7 +17,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.util.Bucket;
+import com.google.devtools.build.lib.util.DecimalBucketer.Bucket;
 import java.io.IOException;
 import java.util.concurrent.CancellationException;
 import javax.annotation.Nullable;
@@ -97,5 +97,4 @@ public interface FingerprintValueStore {
       super("Fingerprint value fetch cancelled", checkNotNull(cause));
     }
   }
-
 }

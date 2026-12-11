@@ -106,7 +106,6 @@ java_test(
     name = "DecimalBucketerTest",
     srcs = ["DecimalBucketerTest.java"],
     deps = [
-        "//src/main/java/com/google/devtools/build/lib/util:bucket",
         "//src/main/java/com/google/devtools/build/lib/util:decimal_bucketer",
         "//third_party/java/junit",
         "//third_party/java/truth",

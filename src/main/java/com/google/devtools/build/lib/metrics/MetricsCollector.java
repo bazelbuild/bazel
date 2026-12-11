@@ -87,7 +87,7 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Re
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingEventListener;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
-import com.google.devtools.build.lib.util.Bucket;
+import com.google.devtools.build.lib.util.DecimalBucketer.Bucket;
 import com.google.devtools.build.lib.worker.WorkerProcessMetrics;
 import com.google.devtools.build.lib.worker.WorkerProcessMetricsCollector;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus;
@@ -309,12 +309,11 @@ class MetricsCollector {
   private ImmutableList<BuildMetrics.EvaluationStat> toEvaluationStats(
       ImmutableMap<SkyFunctionName, Integer> map) {
     return map.entrySet().stream()
-        .map(
-            e ->
-                BuildMetrics.EvaluationStat.newBuilder()
-                    .setSkyfunctionName(e.getKey().getName())
-                    .setCount(e.getValue())
-                    .build())
+        .map(e ->
+            BuildMetrics.EvaluationStat.newBuilder()
+                .setSkyfunctionName(e.getKey().getName())
+                .setCount(e.getValue())
+                .build())
         .collect(toImmutableList());
   }
 
@@ -593,16 +592,15 @@ class MetricsCollector {
     actionSummary.setActionsExecuted(spawnSummary.getOrDefault("total", 0));
     spawnSummary
         .entrySet()
-        .forEach(
-            e -> {
-              RunnerCount.Builder builder = RunnerCount.newBuilder();
-              builder.setName(e.getKey()).setCount(e.getValue());
-              String execKind = spawnStats.getExecKindFor(e.getKey());
-              if (execKind != null) {
-                builder.setExecKind(execKind);
-              }
-              actionSummary.addRunnerCount(builder.build());
-            });
+        .forEach(e -> {
+          RunnerCount.Builder builder = RunnerCount.newBuilder();
+          builder.setName(e.getKey()).setCount(e.getValue());
+          String execKind = spawnStats.getExecKindFor(e.getKey());
+          if (execKind != null) {
+            builder.setExecKind(execKind);
+          }
+          actionSummary.addRunnerCount(builder.build());
+        });
     return actionSummary.build();
   }
 
@@ -629,26 +627,24 @@ class MetricsCollector {
 
     skyframeStats
         .ruleStats()
-        .forEach(
-            a ->
-                builder.addRuleClass(
-                    RuleClassCount.newBuilder()
-                        .setKey(a.getKey())
-                        .setRuleClass(a.getName())
-                        .setCount(a.getCount())
-                        .setActionCount(a.getActionCount())
-                        .build()));
+        .forEach(a ->
+            builder.addRuleClass(
+                RuleClassCount.newBuilder()
+                    .setKey(a.getKey())
+                    .setRuleClass(a.getName())
+                    .setCount(a.getCount())
+                    .setActionCount(a.getActionCount())
+                    .build()));
     skyframeStats
         .aspectStats()
-        .forEach(
-            a ->
-                builder.addAspect(
-                    AspectCount.newBuilder()
-                        .setKey(a.getKey())
-                        .setAspectName(a.getName())
-                        .setCount(a.getCount())
-                        .setActionCount(a.getActionCount())
-                        .build()));
+        .forEach(a ->
+            builder.addAspect(
+                AspectCount.newBuilder()
+                    .setKey(a.getKey())
+                    .setAspectName(a.getName())
+                    .setCount(a.getCount())
+                    .setActionCount(a.getActionCount())
+                    .build()));
 
     ImmutableMultiset<StarlarkProvider> starlarkProviders = skyframeStats.starlarkProviders();
     StarlarkProviderStats.Builder providerStats =
@@ -658,19 +654,18 @@ class MetricsCollector {
             /* attemptToPrintRelativePaths= */ true,
             env.getDirectories().getWorkspace().asFragment());
     printer.packageLocatorCreated(env.getPackageLocator());
-    starlarkProviders.forEachEntry(
-        (provider, count) -> {
-          var providerBuilder =
-              providerStats
-                  .addProvidersBuilder()
-                  .setName(provider.getName())
-                  .setLocation(printer.getLocationString(provider.getLocation()))
-                  .setCount(count);
-          ImmutableMap<String, Integer> fields = provider.getFields();
-          if (fields != null) {
-            providerBuilder.getSchemaBuilder().setFieldCount(fields.size());
-          }
-        });
+    starlarkProviders.forEachEntry((provider, count) -> {
+      var providerBuilder =
+          providerStats
+              .addProvidersBuilder()
+              .setName(provider.getName())
+              .setLocation(printer.getLocationString(provider.getLocation()))
+              .setCount(count);
+      ImmutableMap<String, Integer> fields = provider.getFields();
+      if (fields != null) {
+        providerBuilder.getSchemaBuilder().setFieldCount(fields.size());
+      }
+    });
   }
 
   private static MemoryMetrics createMemoryMetrics() {
@@ -766,7 +761,7 @@ class MetricsCollector {
     for (WorkerProcessMetrics wpm : collectedWorkerProcessMetrics) {
       WorkerPoolStats poolStats =
           aggregatedPoolStats.computeIfAbsent(
-              wpm.getWorkerKeyHash(), (hash) -> new WorkerPoolStats(wpm.getMnemonic(), hash));
+              wpm.getWorkerKeyHash(), hash -> new WorkerPoolStats(wpm.getMnemonic(), hash));
       poolStats.update(wpm);
     }
     return WorkerPoolMetrics.newBuilder()

@@ -15,16 +15,9 @@ filegroup(
 )
 
 java_library(
-    name = "bucket",
-    srcs = ["Bucket.java"],
-)
-
-java_library(
     name = "decimal_bucketer",
     srcs = ["DecimalBucketer.java"],
     deps = [
-        ":bucket",
-        "//third_party/java/guava:annotations",
         "//third_party/java/guava:collect",
     ],
 )
