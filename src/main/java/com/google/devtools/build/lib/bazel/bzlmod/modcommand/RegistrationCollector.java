@@ -56,10 +56,13 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
 
   private final Environment env;
   protected final BazelDepGraphValue depGraph;
+  private final boolean restrictRegistrations;
 
-  RegistrationCollector(Environment env, BazelDepGraphValue depGraph) {
+  RegistrationCollector(
+      Environment env, BazelDepGraphValue depGraph, boolean restrictRegistrations) {
     this.env = env;
     this.depGraph = depGraph;
+    this.restrictRegistrations = restrictRegistrations;
   }
 
   /** Returns the patterns that the given module registers. */
@@ -69,11 +72,12 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
   protected abstract FilteringPolicy filteringPolicy();
 
   /**
-   * Returns the given target that a registered pattern expands to, or null if {@link #getTarget}
-   * returned null.
+   * Returns the given target that a registered pattern of the given module expands to, or null if
+   * {@link #getTarget} returned null.
    */
   @Nullable
-  protected abstract RegisteredTarget registeredTarget(Label label) throws InterruptedException;
+  protected abstract RegisteredTarget registeredTarget(ModuleKey module, Label label)
+      throws InterruptedException;
 
   /**
    * Returns the registrations of the given modules in the order in which Bazel considers them, or
@@ -141,7 +145,7 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
         }
         var targets = ImmutableList.<RegisteredTarget>builder();
         for (var label : expansion.getTargets().getTargets()) {
-          var target = registeredTarget(label);
+          var target = registeredTarget(module.getKey(), label);
           if (target != null) {
             targets.add(target);
           }
@@ -200,6 +204,14 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
     }
     throw new ResolutionException(
         String.format("%s is part of an alias cycle", label.getUnambiguousCanonicalForm()));
+  }
+
+  /**
+   * Returns whether {@code --incompatible_restrict_non_root_registrations} restricts the
+   * registrations of the given module.
+   */
+  protected boolean isRestricted(ModuleKey module) {
+    return restrictRegistrations && !depGraph.isRootOrInjected(module);
   }
 
   protected RepositoryName repo(ModuleKey module) {
