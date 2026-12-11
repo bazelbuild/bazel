@@ -86,9 +86,11 @@ class RemoteRepoContentsCacheRewindingTest(
 
     # Build the other target: fails due to the lost input
     _, _, stderr = self.RunBazel(['build', '@my_repo//sub:sub'])
-    # First restart recovers @my_repo, the next one recovers @platforms.
+    # The restart recovers @my_repo. A second one for @platforms isn't needed
+    # since Bazel's own lockfile write no longer invalidates the repos that
+    # were already evaluated.
     self.assertEqual(
-        2,
+        1,
         stderr.count(
             'Found transient remote cache error, retrying the build...'
         ),
