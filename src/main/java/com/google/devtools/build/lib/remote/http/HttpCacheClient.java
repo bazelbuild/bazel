@@ -24,6 +24,7 @@ import build.bazel.remote.execution.v2.ServerCapabilities;
 import build.bazel.remote.execution.v2.SymlinkAbsolutePathStrategy;
 import com.google.auth.Credentials;
 import com.google.common.base.Ascii;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
@@ -33,6 +34,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
+import com.google.devtools.build.lib.authandtls.RemoteProxy;
 import com.google.devtools.build.lib.remote.RemoteRetrier;
 import com.google.devtools.build.lib.remote.Retrier.ResultClassifier;
 import com.google.devtools.build.lib.remote.Retrier.ResultClassifier.Result;
@@ -46,6 +48,7 @@ import com.google.devtools.build.lib.remote.util.Utils;
 import com.google.protobuf.ByteString;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
@@ -70,6 +73,7 @@ import io.netty.handler.codec.http.HttpRequestEncoder;
 import io.netty.handler.codec.http.HttpResponse;
 import io.netty.handler.codec.http.HttpResponseDecoder;
 import io.netty.handler.codec.http.HttpResponseStatus;
+import io.netty.handler.proxy.HttpProxyHandler;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.SslHandler;
@@ -77,6 +81,7 @@ import io.netty.handler.ssl.SslProvider;
 import io.netty.handler.stream.ChunkedWriteHandler;
 import io.netty.handler.timeout.ReadTimeoutException;
 import io.netty.handler.timeout.WriteTimeoutException;
+import io.netty.resolver.NoopAddressResolverGroup;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.Promise;
 import java.io.File;
@@ -90,6 +95,7 @@ import java.net.SocketAddress;
 import java.net.URI;
 import java.nio.channels.ClosedChannelException;
 import java.util.List;
+import java.util.Map;
 import java.util.Map.Entry;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -212,7 +218,40 @@ public final class HttpCacheClient extends RemoteCacheClient {
         retrier,
         creds,
         authAndTlsOptions,
-        null);
+        null,
+        /* httpProxy= */ null);
+  }
+
+  /**
+   * Creates a client that reaches the cache through an HTTP proxy, by sending {@code CONNECT} for
+   * the cache's host and port. The proxy resolves the cache's host name.
+   */
+  public static HttpCacheClient create(
+      RemoteProxy.Http proxy,
+      URI uri,
+      int timeoutSeconds,
+      int remoteMaxConnections,
+      boolean verifyDownloads,
+      ImmutableList<Entry<String, String>> extraHttpHeaders,
+      DigestUtil digestUtil,
+      RemoteRetrier retrier,
+      @Nullable final Credentials creds,
+      AuthAndTLSOptions authAndTlsOptions)
+      throws Exception {
+    return new HttpCacheClient(
+        NioEventLoopGroup::new,
+        NioSocketChannel.class,
+        uri,
+        timeoutSeconds,
+        remoteMaxConnections,
+        verifyDownloads,
+        extraHttpHeaders,
+        digestUtil,
+        retrier,
+        creds,
+        authAndTlsOptions,
+        /* socketAddress= */ null,
+        proxy);
   }
 
   public static HttpCacheClient create(
@@ -241,7 +280,8 @@ public final class HttpCacheClient extends RemoteCacheClient {
           retrier,
           creds,
           authAndTlsOptions,
-          domainSocketAddress);
+          domainSocketAddress,
+          /* httpProxy= */ null);
     } else if (Epoll.isAvailable()) {
       return new HttpCacheClient(
           EpollEventLoopGroup::new,
@@ -255,7 +295,8 @@ public final class HttpCacheClient extends RemoteCacheClient {
           retrier,
           creds,
           authAndTlsOptions,
-          domainSocketAddress);
+          domainSocketAddress,
+          /* httpProxy= */ null);
     } else {
       throw new Exception("Unix domain sockets are unsupported on this platform");
     }
@@ -273,7 +314,8 @@ public final class HttpCacheClient extends RemoteCacheClient {
       RemoteRetrier retrier,
       @Nullable final Credentials creds,
       AuthAndTLSOptions authAndTlsOptions,
-      @Nullable SocketAddress socketAddress)
+      @Nullable SocketAddress socketAddress,
+      @Nullable RemoteProxy.Http httpProxy)
       throws Exception {
     useTls = uri.getScheme().equals("https");
     if (uri.getPort() == -1) {
@@ -290,7 +332,11 @@ public final class HttpCacheClient extends RemoteCacheClient {
     }
     this.uri = uri;
     if (socketAddress == null) {
-      socketAddress = new InetSocketAddress(uri.getHost(), uri.getPort());
+      socketAddress =
+          httpProxy == null
+              ? new InetSocketAddress(uri.getHost(), uri.getPort())
+              // Leave the cache's name for the proxy to resolve.
+              : InetSocketAddress.createUnresolved(uri.getHost(), uri.getPort());
     }
 
     final SslContext sslCtx = useTls ? createSSLContext(authAndTlsOptions) : null;
@@ -303,6 +349,11 @@ public final class HttpCacheClient extends RemoteCacheClient {
             .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 1000 * timeoutSeconds)
             .group(eventLoop)
             .remoteAddress(socketAddress);
+    if (httpProxy != null) {
+      // Don't resolve the unresolved cache address before connecting: the proxy handler replaces
+      // it with the proxy's address and asks the proxy to connect to it.
+      clientBootstrap.resolver(NoopAddressResolverGroup.INSTANCE);
+    }
 
     ChannelPoolHandler channelPoolHandler =
         new ChannelPoolHandler() {
@@ -320,6 +371,18 @@ public final class HttpCacheClient extends RemoteCacheClient {
               configureSslEngine(engine, authAndTlsOptions);
               p.addFirst("ssl-handler", new SslHandler(engine));
             }
+            if (httpProxy != null) {
+              // Before the TLS handler, so that TLS runs inside the CONNECT tunnel.
+              HttpProxyHandler proxyHandler =
+                  httpProxy.username() == null
+                      ? new HttpProxyHandler(httpProxy.resolvedAddress())
+                      : new HttpProxyHandler(
+                          httpProxy.resolvedAddress(),
+                          httpProxy.username(),
+                          Strings.nullToEmpty(httpProxy.password()));
+              proxyHandler.setConnectTimeoutMillis(1000L * timeoutSeconds);
+              p.addFirst("proxy-handler", proxyHandler);
+            }
           }
         };
     if (remoteMaxConnections > 0) {
@@ -335,11 +398,59 @@ public final class HttpCacheClient extends RemoteCacheClient {
     this.retrier = retrier;
   }
 
+  /**
+   * Acquires a channel from the pool. With an HTTP proxy, waits for the CONNECT tunnel and then
+   * removes the proxy handler, so that the channel looks like one without a proxy.
+   */
+  @SuppressWarnings("FutureReturnValueIgnored")
+  private Future<Channel> acquireChannel() {
+    Promise<Channel> result = eventLoop.next().newPromise();
+    channelPool
+        .acquire()
+        .addListener(
+            (Future<Channel> acquired) -> {
+              if (!acquired.isSuccess()) {
+                result.setFailure(acquired.cause());
+                return;
+              }
+              Channel channel = acquired.getNow();
+              HttpProxyHandler proxyHandler = channel.pipeline().get(HttpProxyHandler.class);
+              if (proxyHandler == null) {
+                result.setSuccess(channel);
+                return;
+              }
+              // Runs on the channel's event loop.
+              proxyHandler
+                  .connectFuture()
+                  .addListener(
+                      (Future<Channel> tunnel) -> {
+                        if (tunnel.isSuccess()) {
+                          // The proxy handler empties its HTTP codec once the tunnel is up, but
+                          // leaves the codec's (private) wrapper in the pipeline as a
+                          // pass-through. Remove both.
+                          ChannelPipeline pipeline = channel.pipeline();
+                          for (Map.Entry<String, ChannelHandler> handler : pipeline) {
+                            if (handler.getValue().getClass().getEnclosingClass()
+                                == HttpProxyHandler.class) {
+                              pipeline.remove(handler.getKey());
+                            }
+                          }
+                          pipeline.remove(proxyHandler);
+                          result.setSuccess(channel);
+                        } else {
+                          channel.close();
+                          channelPool.release(channel);
+                          result.setFailure(tunnel.cause());
+                        }
+                      });
+            });
+    return result;
+  }
+
   @SuppressWarnings("FutureReturnValueIgnored")
   private Promise<Channel> acquireUploadChannel() {
     Promise<Channel> channelReady = eventLoop.next().newPromise();
-    channelPool
-        .acquire()
+    acquireChannel()
         .addListener(
             (Future<Channel> channelAcquired) -> {
               if (!channelAcquired.isSuccess()) {
@@ -413,8 +524,7 @@ public final class HttpCacheClient extends RemoteCacheClient {
   @SuppressWarnings("FutureReturnValueIgnored")
   private Future<Channel> acquireDownloadChannel() {
     Promise<Channel> channelReady = eventLoop.next().newPromise();
-    channelPool
-        .acquire()
+    acquireChannel()
         .addListener(
             (Future<Channel> channelAcquired) -> {
               if (!channelAcquired.isSuccess()) {

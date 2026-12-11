@@ -37,7 +37,9 @@ import com.google.devtools.build.lib.vfs.Path;
 import io.grpc.CallCredentials;
 import io.grpc.ClientInterceptor;
 import io.grpc.DecompressorRegistry;
+import io.grpc.HttpConnectProxiedSocketAddress;
 import io.grpc.ManagedChannel;
+import io.grpc.ProxyDetector;
 import io.grpc.auth.MoreCallCredentials;
 import io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.NegotiationType;
@@ -60,6 +62,7 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -117,7 +120,9 @@ public final class GoogleAuthUtils {
         builder.keepAliveTimeout(options.getGrpcKeepaliveTimeout().toNanos(), NANOSECONDS);
         builder.keepAliveWithoutCalls(true);
       }
-      boolean isUnixSocketChannel = targetUrl.startsWith("unix:") || !Strings.isNullOrEmpty(proxy);
+      // TCP keepalive options only apply to TCP connections, including one to an HTTP proxy.
+      boolean isUnixSocketChannel =
+          targetUrl.startsWith("unix:") || RemoteProxy.parse(proxy) instanceof RemoteProxy.Unix;
       if (options.getGrpcTcpKeepalive() && !isUnixSocketChannel) {
         builder.withOption(ChannelOption.SO_KEEPALIVE, true);
         boolean epoll = Epoll.isAvailable();
@@ -263,15 +268,37 @@ public final class GoogleAuthUtils {
       return newUnixNettyChannelBuilder(targetUrl);
     }
 
-    if (Strings.isNullOrEmpty(proxy)) {
+    RemoteProxy remoteProxy = RemoteProxy.parse(proxy);
+    if (remoteProxy == null) {
       return NettyChannelBuilder.forTarget(targetUrl).defaultLoadBalancingPolicy("round_robin");
     }
-
-    if (!proxy.startsWith("unix:")) {
-      throw new IOException("Remote proxy unsupported: " + proxy);
+    if (remoteProxy instanceof RemoteProxy.Http http) {
+      // The name resolver asks the proxy detector before resolving the target, so the target's
+      // name is resolved by the proxy, not locally.
+      return NettyChannelBuilder.forTarget(targetUrl)
+          .defaultLoadBalancingPolicy("round_robin")
+          .proxyDetector(httpProxyDetector(http));
     }
 
     return newUnixNettyChannelBuilder(proxy).overrideAuthority(targetUrl);
+  }
+
+  /** A gRPC proxy detector that sends every connection through {@code proxy}. */
+  @VisibleForTesting
+  static ProxyDetector httpProxyDetector(RemoteProxy.Http proxy) {
+    return target -> {
+      if (!(target instanceof InetSocketAddress inetTarget)) {
+        return null;
+      }
+      HttpConnectProxiedSocketAddress.Builder builder =
+          HttpConnectProxiedSocketAddress.newBuilder()
+              .setProxyAddress(proxy.resolvedAddress())
+              .setTargetAddress(inetTarget);
+      if (proxy.username() != null) {
+        builder.setUsername(proxy.username()).setPassword(Strings.nullToEmpty(proxy.password()));
+      }
+      return builder.build();
+    };
   }
 
   /**
