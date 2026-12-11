@@ -56,6 +56,7 @@ import com.google.devtools.build.lib.actions.Artifact.RunfilesArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.actions.ArtifactPathResolver;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.LostInputsExecException;
@@ -190,6 +191,13 @@ public final class MerkleTreeComputer {
   private final TaskDeduplicator<InFlightCacheKey, InFlightAttributes, MerkleTree.RootOnly>
       inFlightComputations = new TaskDeduplicator<>();
   private final AtomicLong inFlightComputationSequence = new AtomicLong();
+  // Cache keys retain file metadata, so bound them by input count and the command lifetime.
+  private final Cache<ExternalSubtreeKey, MerkleTree.RootOnly> externalSubtreeCache =
+      Caffeine.newBuilder()
+          .maximumWeight(8_000_000)
+          .<ExternalSubtreeKey, MerkleTree.RootOnly>weigher(
+              (key, root) -> 1 + key.inputs.length / 2)
+          .build();
 
   public MerkleTreeComputer(
       DigestUtil digestUtil,
@@ -386,8 +394,19 @@ public final class MerkleTreeComputer {
                                 HIERARCHICAL_COMPARATOR),
                         inputFiles.flatten());
                 try {
+                  List<ActionInput> inputsToBuild = allInputs;
+                  if (blobPolicy == BlobPolicy.DISCARD
+                      && toolInputs.isEmpty()
+                      && scrubber == null
+                      && pathMapper.isNoop()) {
+                    inputsToBuild =
+                        collapseExternalSubtrees(
+                            allInputs,
+                            spawnExecutionContext.getInputMetadataProvider(),
+                            spawnExecutionContext.getPathResolver());
+                  }
                   return build(
-                      allInputs,
+                      inputsToBuild,
                       pathMapper.isNoop()
                           ? ActionInput::getExecPath
                           : input -> pathMapper.map(input.getExecPath()),
@@ -400,6 +419,8 @@ public final class MerkleTreeComputer {
                       blobPolicy);
                 } catch (IOException e) {
                   throw new WrappedException(e);
+                } catch (InterruptedException e) {
+                  throw new WrappedException(e);
                 }
               },
               MERKLE_TREE_BUILD_POOL));
@@ -407,6 +428,147 @@ public final class MerkleTreeComputer {
       e.getLostArtifacts(spawnExecutionContext.getInputMetadataProvider()::getInput)
           .throwIfNotEmpty();
       throw e;
+    }
+  }
+
+  /** Paths compare by value, while immutable file metadata compares by identity. */
+  private static final class ExternalSubtreeKey {
+    private final PathFragment directory;
+    private final Object[] inputs;
+    private final int hash;
+
+    ExternalSubtreeKey(PathFragment directory, Object[] inputs) {
+      this.directory = directory;
+      this.inputs = inputs;
+      int hash = directory.hashCode();
+      for (int i = 0; i < inputs.length; i += 2) {
+        hash = 31 * (31 * hash + inputs[i].hashCode()) + System.identityHashCode(inputs[i + 1]);
+      }
+      this.hash = hash;
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      if (!(obj instanceof ExternalSubtreeKey other)
+          || hash != other.hash
+          || !directory.equals(other.directory)
+          || inputs.length != other.inputs.length) {
+        return false;
+      }
+      for (int i = 0; i < inputs.length; i += 2) {
+        if (!inputs[i].equals(other.inputs[i]) || inputs[i + 1] != other.inputs[i + 1]) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+
+  /** Reuses repository source trees shared by spawns that only need their input root digest. */
+  private List<ActionInput> collapseExternalSubtrees(
+      List<ActionInput> sortedInputs,
+      InputMetadataProvider metadataProvider,
+      ArtifactPathResolver pathResolver)
+      throws IOException, InterruptedException {
+    List<ActionInput> collapsed = null;
+    for (int start = 0; start < sortedInputs.size(); ) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      var path = sortedInputs.get(start).getExecPath();
+      if (path.segmentCount() < 3 || !path.getSegment(0).equals("external")) {
+        if (collapsed != null) {
+          collapsed.add(sortedInputs.get(start));
+        }
+        start++;
+        continue;
+      }
+      var directory = path.subFragment(0, 2);
+      int end = start + 1;
+      while (end < sortedInputs.size()
+          && sortedInputs.get(end).getExecPath().startsWith(directory)) {
+        end++;
+      }
+      var inputs = sortedInputs.subList(start, end);
+      var key = externalSubtreeKey(directory, inputs, metadataProvider);
+      if (key == null) {
+        if (collapsed != null) {
+          collapsed.addAll(inputs);
+        }
+      } else {
+        var root = externalSubtreeCache.getIfPresent(key);
+        if (root == null) {
+          root =
+              buildWithPrecomputedSubTrees(
+                      ImmutableMap.of(),
+                      inputs,
+                      input -> input.getExecPath().relativeTo(directory),
+                      Function.identity(),
+                      alwaysFalse(),
+                      /* spawnScrubber= */ null,
+                      metadataProvider,
+                      pathResolver,
+                      BlobPolicy.DISCARD)
+                  .root();
+          externalSubtreeCache.put(key, root);
+        }
+        if (collapsed == null) {
+          collapsed = new ArrayList<>(sortedInputs.size());
+          collapsed.addAll(sortedInputs.subList(0, start));
+        }
+        collapsed.add(new PrecomputedDirectory(directory, root));
+      }
+      start = end;
+    }
+    return collapsed != null ? collapsed : sortedInputs;
+  }
+
+  @Nullable
+  private static ExternalSubtreeKey externalSubtreeKey(
+      PathFragment directory, List<ActionInput> inputs, InputMetadataProvider metadataProvider)
+      throws IOException, InterruptedException {
+    var refs = new Object[2 * inputs.size()];
+    for (int i = 0; i < inputs.size(); i++) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      if (!(inputs.get(i) instanceof Artifact artifact) || !artifact.isSourceArtifact()) {
+        return null;
+      }
+      FileArtifactValue metadata = metadataProvider.getInputMetadata(artifact);
+      if (metadata == null
+          || metadata.getType() != FileStateType.REGULAR_FILE
+          || metadata.getDigest() == null) {
+        return null;
+      }
+      refs[2 * i] = artifact.getExecPath();
+      refs[2 * i + 1] = metadata;
+    }
+    return new ExternalSubtreeKey(directory, refs);
+  }
+
+  private static final class PrecomputedDirectory extends BasicActionInput {
+    private final PathFragment path;
+    private final MerkleTree.RootOnly root;
+
+    PrecomputedDirectory(PathFragment path, MerkleTree.RootOnly root) {
+      this.path = path;
+      this.root = root;
+    }
+
+    @Override
+    public PathFragment getExecPath() {
+      return path;
+    }
+
+    @Override
+    public String getExecPathString() {
+      return path.getPathString();
     }
   }
 
@@ -740,6 +902,13 @@ public final class MerkleTreeComputer {
           }
           inputFiles++;
           inputBytes += digest.getSizeBytes();
+        }
+        case PrecomputedDirectory directory -> {
+          var root = directory.root;
+          currentDirectory.addDirectories(
+              DirectoryNode.newBuilder().setName(name).setDigest(root.digest()).build());
+          inputFiles += root.inputFiles();
+          inputBytes += root.inputBytes();
         }
         case EmptyInputDirectory ignored ->
             currentDirectory.addDirectories(
