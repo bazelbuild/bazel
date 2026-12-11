@@ -310,7 +310,22 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
   private void registerSubDirectories(Path rootDir) throws IOException {
     // Note that this does not follow symlinks.
     WatcherFileVisitor watcherFileVisitor = new WatcherFileVisitor(ignoredPaths);
-    Files.walkFileTree(rootDir, watcherFileVisitor);
+    if (!isWindows && watchKeyToDirBiMap.isEmpty()) {
+      for (var registration :
+          ParallelWatchRegistrar.register(
+              rootDir,
+              watcherFileVisitor::isIgnored,
+              directory ->
+                  directory.register(
+                      watchService,
+                      StandardWatchEventKinds.ENTRY_CREATE,
+                      StandardWatchEventKinds.ENTRY_MODIFY,
+                      StandardWatchEventKinds.ENTRY_DELETE))) {
+        watcherFileVisitor.recordRegistration(registration.key(), registration.path());
+      }
+    } else {
+      Files.walkFileTree(rootDir, watcherFileVisitor);
+    }
     watcherFileVisitor.cancelDisplacedKeys();
   }
 
@@ -415,6 +430,11 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
         // be swallowed: leaving a directory unwatched makes subsequent builds miss changes.
         return FileVisitResult.SKIP_SUBTREE;
       }
+      recordRegistration(key, path);
+      return FileVisitResult.CONTINUE;
+    }
+
+    private void recordRegistration(WatchKey key, Path path) {
       // Registering returns the same key for all paths resolving to the same inode, so both
       // directions of the mapping may be stale after directories are moved around.
       WatchKey displacedKey = watchKeyToDirBiMap.inverse().get(path);
@@ -425,7 +445,6 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
       }
       watchKeyToDirBiMap.forcePut(key, path);
       visitedAbsolutePaths.add(path);
-      return FileVisitResult.CONTINUE;
     }
 
     @Override
