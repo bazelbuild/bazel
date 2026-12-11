@@ -133,7 +133,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
         "//src/main/java/com/google/devtools/common/options",
         "//third_party/java/auth_kit:credentials",
-        "//third_party/java/grpc:auth",
         "//third_party/java/grpc:core",
         "//third_party/java/grpc:stub",
         "//third_party/java/guava:annotations",

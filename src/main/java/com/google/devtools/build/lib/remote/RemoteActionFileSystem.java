@@ -504,9 +504,30 @@ public class RemoteActionFileSystem extends FileSystem {
     return localFs.getPath(path).getDigest();
   }
 
+  /**
+   * Returns whether {@code canonicalPath} (already symlink-resolved) exists on {@link #localFs}.
+   *
+   * <p>Remote-only outputs exist in {@link #remoteOutputTree} (or the in-memory metadata stores)
+   * without being materialized locally. Calling {@code localFs.chmod}/{@code setWritable}/etc.
+   * directly on them throws a {@link FileNotFoundException} on {@code ENOENT}, incurring stack
+   * trace construction overhead on hot paths. Checking {@link FileSystem#statIfFound} avoids
+   * throwing for remote-only paths while still delegating to {@link #localFs} when a path exists
+   * both remotely and locally.
+   */
+  private boolean existsLocally(PathFragment canonicalPath) throws IOException {
+    if (statInternal(canonicalPath, FollowMode.FOLLOW_NONE, StatSources.IN_MEMORY_ONLY) != null
+        && localFs.statIfFound(canonicalPath, /* followSymlinks= */ false) == null) {
+      return false;
+    }
+    return true;
+  }
+
   @Override
   public boolean isReadable(PathFragment path) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
+    if (!existsLocally(path)) {
+      return true;
+    }
     try {
       return localFs.getPath(path).isReadable();
     } catch (FileNotFoundException e) {
@@ -518,6 +539,9 @@ public class RemoteActionFileSystem extends FileSystem {
   @Override
   public boolean isWritable(PathFragment path) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
+    if (!existsLocally(path)) {
+      return true;
+    }
     try {
       return localFs.getPath(path).isWritable();
     } catch (FileNotFoundException e) {
@@ -529,6 +553,9 @@ public class RemoteActionFileSystem extends FileSystem {
   @Override
   public boolean isExecutable(PathFragment path) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
+    if (!existsLocally(path)) {
+      return true;
+    }
     try {
       return localFs.getPath(path).isExecutable();
     } catch (FileNotFoundException e) {
@@ -540,6 +567,9 @@ public class RemoteActionFileSystem extends FileSystem {
   @Override
   public void setReadable(PathFragment path, boolean readable) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
+    if (!existsLocally(path)) {
+      return;
+    }
     try {
       localFs.getPath(path).setReadable(readable);
     } catch (FileNotFoundException e) {
@@ -550,6 +580,9 @@ public class RemoteActionFileSystem extends FileSystem {
   @Override
   public void setWritable(PathFragment path, boolean writable) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
+    if (!existsLocally(path)) {
+      return;
+    }
     try {
       localFs.getPath(path).setWritable(writable);
     } catch (FileNotFoundException e) {
@@ -560,6 +593,9 @@ public class RemoteActionFileSystem extends FileSystem {
   @Override
   public void setExecutable(PathFragment path, boolean executable) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
+    if (!existsLocally(path)) {
+      return;
+    }
     try {
       localFs.getPath(path).setExecutable(executable);
     } catch (FileNotFoundException e) {
@@ -570,6 +606,9 @@ public class RemoteActionFileSystem extends FileSystem {
   @Override
   public void chmod(PathFragment path, int mode) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
+    if (!existsLocally(path)) {
+      return;
+    }
     try {
       localFs.getPath(path).chmod(mode);
     } catch (FileNotFoundException e) {
@@ -939,8 +978,8 @@ public class RemoteActionFileSystem extends FileSystem {
     }
 
     @Override
-    public synchronized OutputStream getOutputStream(
-        PathFragment path, boolean append, boolean internal) throws IOException {
+    public OutputStream getOutputStream(PathFragment path, boolean append, boolean internal)
+        throws IOException {
       // To get an output stream from remote file, we need to first stage it.
       throw new IllegalStateException("Shouldn't be called directly");
     }
@@ -953,18 +992,23 @@ public class RemoteActionFileSystem extends FileSystem {
     protected void injectFile(PathFragment path, FileArtifactValue metadata) throws IOException {
       checkArgument(metadata.isRemote(), "metadata is not remote: %s", metadata);
       createDirectoryAndParents(path.getParentDirectory());
-      InMemoryContentInfo node = getOrCreateWritableInode(path);
-      // If a node already exists but is not a regular file, throw an error.
-      if (!(node instanceof RemoteInMemoryFileInfo remoteInMemoryFileInfo)) {
-        throw new IOException("Could not inject into " + node);
-      }
+      writeLock().lock();
+      try {
+        InMemoryContentInfo node = getOrCreateWritableInode(path);
+        // If a node already exists but is not a regular file, throw an error.
+        if (!(node instanceof RemoteInMemoryFileInfo remoteInMemoryFileInfo)) {
+          throw new IOException("Could not inject into " + node);
+        }
 
-      remoteInMemoryFileInfo.set(metadata);
+        remoteInMemoryFileInfo.set(metadata);
+      } finally {
+        writeLock().unlock();
+      }
     }
   }
 
   static class RemoteInMemoryFileInfo extends FileInfo implements FileStatusWithMetadata {
-    private FileArtifactValue metadata;
+    private volatile FileArtifactValue metadata;
 
     RemoteInMemoryFileInfo(Clock clock) {
       super(clock);

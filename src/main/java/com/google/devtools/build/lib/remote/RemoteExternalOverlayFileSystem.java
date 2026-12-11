@@ -1012,7 +1012,6 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
     }
 
     @Override
-    @SuppressWarnings("UnsynchronizedOverridesSynchronized")
     public InputStream getInputStream(PathFragment path) throws IOException {
       // Symlinks are never prefetched to the native file system themselves, only the regular file
       // they resolve to, so follow them before reading a prefetched file. Either end of the chain

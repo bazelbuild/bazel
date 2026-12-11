@@ -19,7 +19,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Stopwatch;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import io.grpc.CallCredentials;
-import io.grpc.auth.MoreCallCredentials;
 import java.io.IOException;
 import java.time.Duration;
 
@@ -35,7 +34,7 @@ public class GoogleAuthCallCredentialsProvider implements CallCredentialsProvide
     Preconditions.checkNotNull(credentials, "credentials");
     this.credentials = credentials;
 
-    callCredentials = MoreCallCredentials.from(credentials);
+    callCredentials = GoogleAuthUtils.newCallCredentials(credentials);
     refreshStopwatch = Stopwatch.createStarted();
   }
 
