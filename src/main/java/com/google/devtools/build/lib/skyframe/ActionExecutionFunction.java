@@ -202,6 +202,8 @@ public class ActionExecutionFunction implements SkyFunction {
       return null;
     }
 
+    skyframeActionExecutor.recordActionForScheduling(actionLookupData, action);
+
     try {
       SkyValue result = computeInternal(actionLookupData, action, env);
       if (result != null) {

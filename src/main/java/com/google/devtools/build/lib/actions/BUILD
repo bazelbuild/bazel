@@ -885,6 +885,21 @@ java_library(
 )
 
 java_library(
+    name = "critical_path_scheduler",
+    srcs = ["CriticalPathScheduler.java"],
+    deps = [
+        ":action_input_prefetcher",
+        ":action_lookup_data",
+        ":actions",
+        ":artifacts",
+        "//src/main/java/com/google/devtools/build/lib/clock",
+        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
+        "//third_party/java/caffeine",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
     name = "resource_manager",
     srcs = [
         "MachineLoadProvider.java",
@@ -896,6 +911,7 @@ java_library(
     ],
     deps = [
         ":actions",
+        ":critical_path_scheduler",
         ":exec_exception",
         ":localhost_capacity",
         "//src/main/java/com/google/devtools/build/lib/clock",

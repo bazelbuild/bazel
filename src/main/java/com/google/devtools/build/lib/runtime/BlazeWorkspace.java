@@ -23,6 +23,7 @@ import com.google.common.collect.Range;
 import com.google.common.eventbus.EventBus;
 import com.google.common.eventbus.SubscriberExceptionHandler;
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.actions.CriticalPathScheduler;
 import com.google.devtools.build.lib.actions.ResourceManager;
 import com.google.devtools.build.lib.actions.cache.ActionCache;
 import com.google.devtools.build.lib.actions.cache.CompactPersistentActionCache;
@@ -74,6 +75,7 @@ public final class BlazeWorkspace {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   private final BlazeRuntime runtime;
+  private final CriticalPathScheduler criticalPathScheduler = new CriticalPathScheduler();
   private final SubscriberExceptionHandler eventBusExceptionHandler;
   private final WorkspaceStatusAction.Factory workspaceStatusActionFactory;
   private final BinTools binTools;
@@ -346,7 +348,7 @@ public final class BlazeWorkspace {
             attemptNumber,
             buildRequestIdOverride,
             configFlagDefinitions,
-            new ResourceManager());
+            new ResourceManager(criticalPathScheduler));
     skyframeExecutor.setClientEnv(env.getClientEnv());
     BuildRequestOptions buildRequestOptions = options.getOptions(BuildRequestOptions.class);
     if (buildRequestOptions != null && !buildRequestOptions.getUseActionCache()) {

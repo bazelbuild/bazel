@@ -34,6 +34,7 @@ import com.google.devtools.build.lib.actions.ActionGraph;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.ArtifactFactory;
 import com.google.devtools.build.lib.actions.BuildFailedException;
+import com.google.devtools.build.lib.actions.CriticalPathScheduler;
 import com.google.devtools.build.lib.actions.DynamicStrategyRegistry;
 import com.google.devtools.build.lib.actions.Executor;
 import com.google.devtools.build.lib.actions.MachineLoadProvider;
@@ -207,6 +208,10 @@ public class ExecutionTool {
     // in prod. Thus, for SpawnActions, we decide the action context to use not only based on the
     // context class, but also the mnemonic of the action.
     ExecutionOptions options = request.getOptions(ExecutionOptions.class);
+    if (options.getExperimentalLocalCriticalPathScheduling()) {
+      actionContextRegistryBuilder.register(
+          CriticalPathScheduler.class, env.getLocalResourceManager().getCriticalPathScheduler());
+    }
     // TODO(jmmv): This should live in some testing-related Blaze module, not here.
     actionContextRegistryBuilder.restrictTo(TestActionContext.class, options.getTestStrategy());
 
@@ -980,6 +985,7 @@ public class ExecutionTool {
   @VisibleForTesting
   public static void configureResourceManager(ResourceManager resourceMgr, BuildRequest request) {
     ExecutionOptions options = request.getOptions(ExecutionOptions.class);
+    resourceMgr.setCriticalPathScheduling(options.getExperimentalLocalCriticalPathScheduling());
     resourceMgr.setAvailableResources(
         ResourceSet.create(
             options.getLocalResources(),

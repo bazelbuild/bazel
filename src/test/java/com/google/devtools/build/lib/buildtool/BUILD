@@ -20,6 +20,7 @@ java_test(
     name = "BuildRequestOptionsTest",
     srcs = ["BuildRequestOptionsTest.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions:critical_path_scheduler",
         "//src/main/java/com/google/devtools/build/lib/actions:localhost_capacity",
         "//src/main/java/com/google/devtools/build/lib/actions:resource_manager",
         "//src/main/java/com/google/devtools/build/lib/analysis:view_creation_failed_exception",
