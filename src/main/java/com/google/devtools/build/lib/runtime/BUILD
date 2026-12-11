@@ -119,6 +119,7 @@ java_library(
     srcs = ["CommandLineEvent.java"],
     deps = [
         ":blaze_server_startup_options",
+        ":safe_request_logging",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/util:pair",

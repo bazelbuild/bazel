@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.runtime;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.collect.ImmutableList;
@@ -29,6 +30,7 @@ import com.google.devtools.build.lib.runtime.proto.CommandLineOuterClass.ChunkLi
 import com.google.devtools.build.lib.runtime.proto.CommandLineOuterClass.CommandLine;
 import com.google.devtools.build.lib.runtime.proto.CommandLineOuterClass.CommandLineSection;
 import com.google.devtools.build.lib.runtime.proto.CommandLineOuterClass.CommandLineSection.SectionTypeCase;
+import com.google.devtools.build.lib.runtime.proto.CommandLineOuterClass.Option;
 import com.google.devtools.build.lib.runtime.proto.CommandLineOuterClass.OptionList;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
@@ -199,7 +201,8 @@ public class CommandLineEventTest {
     assertThat(line.getSections(1).getOptionList().getOption(2).getCombinedForm())
         .isEqualTo("--bazelrc=/some/other/path");
     assertThat(line.getSections(1).getOptionList().getOption(3).getCombinedForm())
-        .isEqualTo("--invocation_policy=notARealPolicy");
+        .isEqualTo("--invocation_policy=<REDACTED>");
+    assertThat(line.toString()).doesNotContain("notARealPolicy");
     assertThat(line.getSections(2).getChunkList().getChunk(0)).isEqualTo("someCommandName");
     assertThat(line.getSections(3).getOptionList().getOptionCount()).isEqualTo(0);
     assertThat(line.getSections(4).getChunkList().getChunkCount()).isEqualTo(0);
@@ -657,5 +660,58 @@ public class CommandLineEventTest {
     assertThat(line.getSections(4).getChunkList().getChunkCount()).isEqualTo(2);
     assertThat(line.getSections(4).getChunkList().getChunk(0)).isEqualTo("//some:target");
     assertThat(line.getSections(4).getChunkList().getChunk(1)).isEqualTo("REDACTED");
+  }
+
+  @Test
+  public void redactsStartupInvocationPolicy_originalCommandLine() {
+    OptionsParser fakeStartupOptions =
+        OptionsParser.builder()
+            .optionsClasses(BlazeServerStartupOptions.class, Options.class)
+            .build();
+    OptionsParser fakeCommandOptions =
+        OptionsParser.builder().optionsClasses(TestOptions.class).build();
+
+    ImmutableList<Pair<String, String>> rawStartupOptions =
+        ImmutableList.of(
+            Pair.of("", "--bazelrc=/some/path"),
+            Pair.of("/etc/bazel.bazelrc", "--invocation_policy=rc_policy_value"),
+            Pair.of("", "--invocation_policy=eq_policy_value"),
+            Pair.of("", "--invocation_policy"),
+            Pair.of("", "split_policy_value"),
+            Pair.of("", "--batch"));
+
+    CommandLine line =
+        new OriginalCommandLineEvent(
+                /* productName= */ "testblaze",
+                /* startupOptionsProvider= */ fakeStartupOptions,
+                /* commandName= */ "build",
+                /* residue= */ fakeCommandOptions.getResidue(),
+                /* includeResidueInRunBepEvent= */ false,
+                /* explicitOptions= */ fakeCommandOptions.asListOfExplicitOptions(),
+                /* explicitStarlarkOptions= */ ImmutableSortedMap.of(),
+                /* starlarkOptionAllowingMultiple= */ ImmutableSet.of(),
+                /* originalStartupOptions= */ Optional.of(rawStartupOptions))
+            .asStreamProto(/* converters= */ null)
+            .getStructuredCommandLine();
+
+    assertThat(line.getCommandLineLabel()).isEqualTo("original");
+    checkCommandLineSectionLabels(line);
+
+    OptionList startupSection = line.getSections(1).getOptionList();
+    assertThat(
+            startupSection.getOptionList().stream()
+                .map(Option::getCombinedForm)
+                .collect(toImmutableList()))
+        .containsExactly(
+            "--bazelrc=/some/path",
+            "--invocation_policy=<REDACTED>",
+            "--invocation_policy",
+            "<REDACTED>",
+            "--batch")
+        .inOrder();
+    String serialized = line.toString();
+    assertThat(serialized).doesNotContain("rc_policy_value");
+    assertThat(serialized).doesNotContain("eq_policy_value");
+    assertThat(serialized).doesNotContain("split_policy_value");
   }
 }
