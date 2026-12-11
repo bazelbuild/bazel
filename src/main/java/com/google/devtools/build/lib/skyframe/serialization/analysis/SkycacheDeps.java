@@ -25,8 +25,6 @@ import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
-import com.google.devtools.build.lib.events.Event;
-import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueCache;
@@ -61,7 +59,6 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
   private static final long CLIENT_LOOKUP_TIMEOUT_SEC = 20L;
 
   private final RemoteAnalysisCacheMode mode;
-  private final boolean bailOutOnMissingFingerprint;
   private final String serializedFrontierProfile;
   private final RemoteAnalysisCachingEventListener listener;
   private final FrontierNodeVersion frontierNodeVersion;
@@ -84,18 +81,14 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
   private final EventBus eventBus;
   private final LongVersionGetter versionGetter;
 
-  private final AtomicBoolean bailedOut = new AtomicBoolean();
   private final AtomicBoolean sawCacheHit = new AtomicBoolean();
-  private final ExtendedEventHandler eventHandler;
 
   public static SkycacheDeps createDisabled() {
     return new SkycacheDeps();
   }
 
   SkycacheDeps(
-      ExtendedEventHandler eventHandler,
       RemoteAnalysisCacheMode mode,
-      boolean bailOutOnMissingFingerprint,
       RemoteAnalysisCachingServicesSupplier servicesSupplier,
       RemoteAnalysisCachingEventListener listener,
       ListenableFuture<ObjectCodecs> objectCodecs,
@@ -110,11 +103,9 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       LongVersionGetter versionGetter,
       SafeExecutor commandExecutor) {
     this.mode = mode;
-    this.bailOutOnMissingFingerprint = bailOutOnMissingFingerprint;
     this.skycacheAnalysisOnly = skycacheAnalysisOnly;
     this.emitUploadedEvents = emitUploadedEvents;
     this.serializedFrontierProfile = serializedFrontierProfile;
-    this.eventHandler = eventHandler;
 
     this.objectCodecs = objectCodecs;
     this.listener = listener;
@@ -149,11 +140,9 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
 
   private SkycacheDeps() {
     this.mode = RemoteAnalysisCacheMode.OFF;
-    this.bailOutOnMissingFingerprint = false;
     this.skycacheAnalysisOnly = false;
     this.emitUploadedEvents = false;
     this.serializedFrontierProfile = "";
-    this.eventHandler = null;
     this.objectCodecs = null;
     this.listener = null;
     this.frontierNodeVersion = null;
@@ -370,36 +359,6 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       ImmutableMap<RetrievalPhase, Long> phaseDurationMicros) {
     checkEnabled();
     listener.recordSerializationException(e, key, phaseDurationMicros);
-  }
-
-  @Override
-  public boolean shouldBailOutOnMissingFingerprint() {
-    checkEnabled();
-    if (!bailOutOnMissingFingerprint) {
-      return false;
-    }
-    if (bailedOut.get()) {
-      return true;
-    }
-
-    try {
-      FingerprintValueService service = getFingerprintValueService();
-      boolean retVal = service != null && service.getStats().entriesNotFound() > 0;
-      if (retVal && bailedOut.compareAndSet(false, true)) {
-        eventHandler.handle(
-            Event.warn(
-                "Skycache: falling back to local evaluation due to unexpected missing cache"
-                    + " entries"));
-        RemoteAnalysisCacheClient client = getAnalysisCacheClient();
-        if (client != null) {
-          client.bailOutDueToMissingFingerprint();
-        }
-      }
-      return retVal;
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return false;
-    }
   }
 
   @Override

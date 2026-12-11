@@ -460,9 +460,7 @@ public class BuildTool {
 
         // Log stats even on failure.
         if (skycacheCoordinator != null) {
-          if (readerDeps.mode().isRetrievalEnabled()
-              && (readerDeps.shouldBailOutOnMissingFingerprint()
-                  || skycacheCoordinator.bailedOut())) {
+          if (readerDeps.mode().isRetrievalEnabled() && skycacheCoordinator.bailedOut()) {
             reportOnlyBailOutReason(readerDeps);
           } else {
             logAnalysisCachingStats(readerDeps);

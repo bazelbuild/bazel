@@ -123,16 +123,6 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
   public abstract boolean getSkycacheMinimizeMemory();
 
   @Option(
-      name = "experimental_analysis_cache_bail_on_missing_fingerprint",
-      defaultValue = "false",
-      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
-      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
-      help =
-          "If true, bails out from remote analysis cache retrieval if a single fingerprint is"
-              + " missing.")
-  public abstract boolean getAnalysisCacheBailOnMissingFingerprint();
-
-  @Option(
       name = "experimental_skycache_analysis_only",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,

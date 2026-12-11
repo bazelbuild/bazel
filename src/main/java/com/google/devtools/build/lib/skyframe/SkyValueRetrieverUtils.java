@@ -59,10 +59,6 @@ public final class SkyValueRetrieverUtils {
       return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
-    if (analysisCachingDeps.shouldBailOutOnMissingFingerprint()) {
-      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
-    }
-
     Label label =
         switch (key) {
           case ActionLookupKey alk -> alk.getLabel();

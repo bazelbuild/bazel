@@ -208,9 +208,7 @@ public final class RemoteAnalysisCacheFactory {
 
     var deps =
         new SkycacheDeps(
-            env.getReporter(),
             options.getMode(),
-            options.getAnalysisCacheBailOnMissingFingerprint(),
             servicesSupplier,
             env.getRemoteAnalysisCachingEventListener(),
             objectCodecs,
