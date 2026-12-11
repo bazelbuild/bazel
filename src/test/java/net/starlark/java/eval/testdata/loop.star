@@ -30,6 +30,8 @@ x, y = 1, 2
 ---
 (x,) = [1]
 ---
+(x,) = (1,)
+---
 
 # too many
 () = 1 ### got 'int' in sequence assignment
@@ -39,6 +41,8 @@ x, y = 1, 2
 x, y = 1, 2, 3 ### too many values to unpack \(got 3, want 2\)
 ---
 [x, y] = 1, 2, 3 ### too many values to unpack \(got 3, want 2\)
+---
+x, y = range(1 << 30) ### too many values to unpack \(got 1073741824, want 2\)
 ---
 
 # Assignment to empty tuple is permitted.
