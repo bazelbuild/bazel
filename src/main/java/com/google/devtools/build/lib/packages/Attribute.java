@@ -2071,11 +2071,6 @@ public final class Attribute implements Comparable<Attribute> {
           "TAGGABLE attribute '%s' cannot have a configurable or analysis-dependent default",
           name);
     }
-    Preconditions.checkArgument(
-        !(defaultValue instanceof MaterializingDefault
-            && propertyFlags.contains(PropertyFlag.FOR_DEPENDENCY_RESOLUTION)),
-        "materializing attribute '%s' cannot be for dependency resolution",
-        name);
     this.name = name;
     this.publicName = getStarlarkName(name);
     this.doc = doc;
