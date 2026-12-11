@@ -32,7 +32,6 @@ import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.runtime.ConfigFlagDefinitions.ConfigDefinition;
-import com.google.devtools.build.lib.runtime.StarlarkOptionsParser.BuildSettingLoader;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.ConfigPolicy;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.server.FailureDetails;
@@ -66,6 +65,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -480,6 +480,47 @@ public final class BlazeOptionHandler {
       }
       return Iterables.getOnlyElement(result);
     }
+
+    void prefetch(List<String> args) throws InterruptedException {
+      var labels = new LinkedHashSet<String>();
+      for (String arg : args) {
+        if (!arg.startsWith("--")) {
+          continue;
+        }
+        int equalsAt = arg.indexOf('=');
+        String name = equalsAt == -1 ? arg.substring(2) : arg.substring(2, equalsAt);
+        if (equalsAt == -1 && name.startsWith("no")) {
+          name = name.substring(2);
+        }
+        if (name.startsWith("@") || name.startsWith("//")) {
+          labels.add(name);
+        }
+      }
+      if (labels.size() < 2) {
+        return;
+      }
+      // Keep fetch progress visible; per-flag loads report diagnostics in argument order.
+      var prefetchReporter =
+          new ExtendedEventHandler() {
+            @Override
+            public void handle(Event event) {}
+
+            @Override
+            public void post(Postable event) {
+              reporter.post(event);
+            }
+          };
+      try {
+        skyframeExecutor.loadTargetPatternsWithoutFilters(
+            prefetchReporter,
+            ImmutableList.copyOf(labels),
+            relativeWorkingDirectory,
+            SkyframeExecutor.DEFAULT_THREAD_COUNT,
+            /* keepGoing= */ true);
+      } catch (TargetParsingException e) {
+        // The per-flag load will report the first invalid flag with its parsing context.
+      }
+    }
   }
 
   /**
@@ -488,7 +529,8 @@ public final class BlazeOptionHandler {
    */
   DetailedExitCode parseStarlarkOptions(CommandEnvironment env, List<String> args) {
     try {
-      BuildSettingLoader buildSettingLoader = new SkyframeExecutorTargetLoader(env);
+      var buildSettingLoader = new SkyframeExecutorTargetLoader(env);
+      buildSettingLoader.prefetch(optionsParser.getSkippedArgs());
       StarlarkOptionsParser starlarkOptionsParser =
           StarlarkOptionsParser.builder()
               .buildSettingLoader(buildSettingLoader)
