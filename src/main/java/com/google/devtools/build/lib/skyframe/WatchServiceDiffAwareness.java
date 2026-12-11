@@ -41,6 +41,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 /**
  * File system watcher for local filesystems. It's able to provide a list of changed files between
@@ -57,6 +58,8 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
 
   /** Every directory is registered under this watch service. */
   private WatchService watchService;
+
+  @Nullable private GitFsmonitor fsmonitor;
 
   private final IgnoredSubdirectories ignoredPaths;
 
@@ -102,6 +105,9 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
             // Guard WatchFs on Windows behind --experimental_windows_watchfs.
             (!isWindows || options.getOptions(Options.class).getWindowsWatchFS());
     if (watchFs && watchService == null) {
+      if (!isWindows && isFirstCall()) {
+        fsmonitor = GitFsmonitor.open(watchRoot);
+      }
       init();
     } else if (!watchFs && (watchService != null)) {
       close();
@@ -127,7 +133,11 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
     }
     if (isFirstCall()) {
       try {
-        registerSubDirectories(watchRoot);
+        if (fsmonitor == null) {
+          registerSubDirectories(watchRoot);
+        } else {
+          registerGitMetadata();
+        }
       } catch (IOException e) {
         close();
         throw new BrokenDiffAwarenessException(
@@ -139,6 +149,24 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
 
     ChangesResult changesResult;
     try {
+      if (fsmonitor != null) {
+        Set<Path> changed = fsmonitor.query();
+        changesResult = collectChanges();
+        if (changed == null
+            || changesResult.overflow
+            || changesResult.changedPaths.contains(watchRoot.resolve(".git"))) {
+          fsmonitor = null;
+          registerSubDirectories(watchRoot);
+          return newOverflowView();
+        }
+        var allChanged = new HashSet<>(changesResult.changedPaths);
+        for (Path path : changed) {
+          if (!isIgnoredDirectory(path, ignoredPaths)) {
+            allChanged.add(path);
+          }
+        }
+        return newView(allChanged);
+      }
       changesResult = collectChanges();
     } catch (BrokenDiffAwarenessException e) {
       close();
@@ -170,6 +198,7 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
 
   @Override
   public void close() {
+    fsmonitor = null;
     if (watchService != null) {
       try {
         watchService.close();
@@ -306,11 +335,46 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
     return new ChangesResult(changedPaths, /* overflow= */ false);
   }
 
+  private void registerGitMetadata() throws IOException {
+    var visitor = new WatcherFileVisitor(ignoredPaths);
+    visitor.preVisitDirectory(
+        watchRoot,
+        Files.readAttributes(watchRoot, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS));
+    Path dotGit = watchRoot.resolve(".git");
+    // Git excludes its own metadata from daemon responses, but it can still be a build input.
+    if (Files.isDirectory(dotGit, LinkOption.NOFOLLOW_LINKS)) {
+      Files.walkFileTree(dotGit, visitor);
+    }
+    visitor.cancelDisplacedKeys();
+  }
+
+  private static boolean isIgnoredDirectory(Path path, IgnoredSubdirectories ignoredPaths) {
+    PathFragment fragment =
+        PathFragment.create(StringEncoding.platformToInternal(path.toAbsolutePath().toString()))
+            .toRelative();
+    return ignoredPaths.matchingEntry(fragment) != null;
+  }
+
   /** Traverses directory tree to register subdirectories. */
   private void registerSubDirectories(Path rootDir) throws IOException {
     // Note that this does not follow symlinks.
     WatcherFileVisitor watcherFileVisitor = new WatcherFileVisitor(ignoredPaths);
-    Files.walkFileTree(rootDir, watcherFileVisitor);
+    if (!isWindows && watchKeyToDirBiMap.isEmpty()) {
+      for (var registration :
+          ParallelWatchRegistrar.register(
+              rootDir,
+              watcherFileVisitor::isIgnored,
+              directory ->
+                  directory.register(
+                      watchService,
+                      StandardWatchEventKinds.ENTRY_CREATE,
+                      StandardWatchEventKinds.ENTRY_MODIFY,
+                      StandardWatchEventKinds.ENTRY_DELETE))) {
+        watcherFileVisitor.recordRegistration(registration.key(), registration.path());
+      }
+    } else {
+      Files.walkFileTree(rootDir, watcherFileVisitor);
+    }
     watcherFileVisitor.cancelDisplacedKeys();
   }
 
@@ -363,10 +427,7 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
     }
 
     private boolean isIgnored(Path path) {
-      PathFragment pathFragment =
-          PathFragment.create(StringEncoding.platformToInternal(path.toAbsolutePath().toString()))
-              .toRelative();
-      return ignoredPaths.matchingEntry(pathFragment) != null;
+      return isIgnoredDirectory(path, ignoredPaths);
     }
 
     @Override
@@ -415,6 +476,11 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
         // be swallowed: leaving a directory unwatched makes subsequent builds miss changes.
         return FileVisitResult.SKIP_SUBTREE;
       }
+      recordRegistration(key, path);
+      return FileVisitResult.CONTINUE;
+    }
+
+    private void recordRegistration(WatchKey key, Path path) {
       // Registering returns the same key for all paths resolving to the same inode, so both
       // directions of the mapping may be stale after directories are moved around.
       WatchKey displacedKey = watchKeyToDirBiMap.inverse().get(path);
@@ -425,7 +491,6 @@ public final class WatchServiceDiffAwareness extends LocalDiffAwareness {
       }
       watchKeyToDirBiMap.forcePut(key, path);
       visitedAbsolutePaths.add(path);
-      return FileVisitResult.CONTINUE;
     }
 
     @Override

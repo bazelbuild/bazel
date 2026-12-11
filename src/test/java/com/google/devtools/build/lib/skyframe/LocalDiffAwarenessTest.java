@@ -121,6 +121,22 @@ public class LocalDiffAwarenessTest {
   }
 
   @Test
+  public void testInitialRegistrationWatchesNestedAndSiblingDirectories() throws Exception {
+    for (int i = 0; i < 8; i++) {
+      mkdir("dir" + i + "/nested");
+    }
+    captureFirstView(watchFsEnabledProvider);
+
+    var checker = new ModifiedFileSetChecker();
+    for (int i = 0; i < 8; i++) {
+      String file = "dir" + i + "/nested/file";
+      touch(file);
+      checker.modify(file);
+    }
+    checker.check();
+  }
+
+  @Test
   public void testFileAdded() throws Exception {
     captureFirstView(watchFsEnabledProvider);
     touch("foo.txt");
