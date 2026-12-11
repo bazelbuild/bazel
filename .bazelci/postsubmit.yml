@@ -299,6 +299,9 @@ tasks:
       - "-//src/test/py/bazel:bzlmod_query_test"
       - "-//src/test/py/bazel:mod_command_test"
       - "-//src/test/shell/bazel:starlark_repository_test"
+      # The test builds Bazel two times with the 4 parallel actions of an RBE worker. This uses
+      # most of the 60 minute timeout. The test runs on the other Linux platforms and on macOS.
+      - "-//src/test/shell/bazel:bazel_determinism_test"
     include_json_profile:
       - build
       - test
