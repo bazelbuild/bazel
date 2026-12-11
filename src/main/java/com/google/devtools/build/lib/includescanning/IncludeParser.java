@@ -61,6 +61,7 @@ import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -895,6 +896,10 @@ class IncludeParser {
         inclusions =
             extractInclusions(
                 FileSystemUtils.readContent(actionExecutionContext.getInputPath(file)));
+      } catch (InterruptedIOException e) {
+        var interruptedException = new InterruptedException(e.getMessage());
+        interruptedException.initCause(e);
+        throw interruptedException;
       } catch (IOException e) {
         if (remoteIncludeScanner != null && grepIncludes != null) {
           logger.atWarning().atMostEvery(1, TimeUnit.SECONDS).log(
