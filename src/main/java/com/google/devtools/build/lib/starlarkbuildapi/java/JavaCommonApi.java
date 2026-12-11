@@ -832,7 +832,7 @@ public interface JavaCommonApi<
             positional = false),
         @Param(
             name = "executable_args",
-            allowedTypes = {@ParamType(type = Sequence.class, generic1 = String.class)},
+            allowedTypes = {@ParamType(type = Sequence.class)},
             defaultValue = "[]",
             named = true,
             positional = false),
