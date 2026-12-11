@@ -110,6 +110,16 @@ function test_bazelrc_after_devnull_ignored() {
   expect_not_log "--definitely_invalid_config"
 }
 
+function extract_original_startup_options_from_bep() {
+  local -r bep_file="$1"
+  awk '
+    /command_line_label: "original"/ { in_orig = 1 }
+    in_orig && /section_label: "startup options"/ { in_sec = 1; next }
+    in_sec && /^    }/ { exit }
+    in_sec { print }
+  ' "${bep_file}"
+}
+
 function test_no_empty_startup_options_in_bep() {
   local -r pkg="${FUNCNAME[0]}"
   mkdir -p "${pkg}" || fail "Couldn't create ${pkg}"
@@ -122,14 +132,7 @@ EOF
       --build_event_text_file="${bep_file}" "//${pkg}:empty" \
       &> "${TEST_log}" || fail "Expected success"
   local startup_section
-  startup_section="$(
-    awk '
-      /command_line_label: "original"/ { in_orig = 1 }
-      in_orig && /section_label: "startup options"/ { in_sec = 1; next }
-      in_sec && /^    }/ { exit }
-      in_sec { print }
-    ' "${bep_file}"
-  )"
+  startup_section="$(extract_original_startup_options_from_bep "${bep_file}")"
   [[ -n "${startup_section}" ]] \
       || fail "Missing 'startup options' section in original command line BEP"
   echo "${startup_section}" | grep -q 'combined_form: "--max_idle_secs=60"' \
@@ -137,6 +140,38 @@ EOF
   if echo "${startup_section}" | tr '\n' ' ' | grep -qE 'option \{[[:space:]]*\}'; then
     fail "Unexpected empty startup option in BEP: ${startup_section}"
   fi
+}
+
+function assert_invocation_policy_in_original_bep() {
+  local -r pkg="$1"
+  local -r mode_flag="$2"
+  mkdir -p "${pkg}" || fail "Couldn't create ${pkg}"
+  cat > "${pkg}/BUILD" <<'EOF' || fail "Couldn't write BUILD"
+filegroup(name = "empty")
+EOF
+
+  local -r bep_file="${TEST_TMPDIR}/${pkg}_bep.txt"
+  bazel "${mode_flag}" \
+      --invocation_policy="flag_policies:{flag_name:'define' set_value:{behavior:APPEND flag_value:'foo=bar_value'}}" \
+      build --nobuild --build_event_text_file="${bep_file}" "//${pkg}:empty" \
+      &> "${TEST_log}" || fail "Expected success"
+  local startup_section
+  startup_section="$(extract_original_startup_options_from_bep "${bep_file}")"
+  [[ -n "${startup_section}" ]] \
+      || fail "Missing 'startup options' section in original command line BEP"
+  echo "${startup_section}" | grep -q 'combined_form: "--invocation_policy=<REDACTED>"' \
+      || fail "Expected '--invocation_policy=<REDACTED>' in: ${startup_section}"
+  if echo "${startup_section}" | grep -q "bar_value"; then
+    fail "Unexpected policy value in: ${startup_section}"
+  fi
+}
+
+function test_server_invocation_policy_in_original_bep() {
+  assert_invocation_policy_in_original_bep "${FUNCNAME[0]}" "--nobatch"
+}
+
+function test_batch_invocation_policy_in_original_bep() {
+  assert_invocation_policy_in_original_bep "${FUNCNAME[0]}" "--batch"
 }
 
 run_suite "${PRODUCT_NAME} startup options test"
