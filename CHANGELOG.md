@@ -1,3 +1,47 @@
+## Release 11.0.0-pre.20261206.2 (2026-12-11)
+
+```
+Baseline: c02f8f798ff65c7e37c64296a83109715eeb004f
+
+Cherry picks:
+
+   + 0bce54866b7fff0dc237666452cd0f9b220ee18d:
+     Automated rollback of commit
+     e06a3e0ccf551dd6845cf3e07994dbe88558983c.
+   + 713ad2d252e831945ad4ccb7f039e371a90e4478:
+     Release 11.0.0-pre.20261206.2 (2026-12-11)
+   + 498a8a6a45a5b264faa18466db5c9f473c3da40e:
+     Release 11.0.0-pre.20261206.2 (2026-12-11)
+```
+
+Incompatible changes:
+
+  - With `--incompatible_read_aliased_transition_inputs`, a Starlark
+    transition that reads a build setting through an alias gets the
+    value of the build setting instead of its default.
+  - Top-level workspace entries whose names match "external" or
+    "<product>-" case-insensitively are no longer symlinked into the
+    execroot.
+
+Important changes:
+
+  - Types of global symbols in untyped .bzl files are no longer
+    exported to typed .bzl files that load() them.
+  - On Windows, Bazel can now create directory symlinks instead of
+    junctions when both `--windows_enable_symlinks` and
+    `--windows_enable_directory_symlinks` are enabled. See [Windows
+    symlink
+    documentation](https://bazel.build/configure/windows#symlink).
+  - `--cache_computed_file_digests` now applies to all commands. When
+    setting it in `.bazelrc`, prefer setting it on the `common`
+    pseudo-command rather than on `build`.
+  - `git_repository` now supports repositories using the SHA-256
+    object format.
+  - Bump implicit `rules_android` version in `MODULE.tools` from
+    `0.8.0` to `0.8.2`.
+
+This release contains contributions from many people at Google, as well as Benjamin Maier, David Zbarsky, Dmitry Spikhalsky, Fabian Meumertzheim, Max Kanat-Alexander.
+
 ## Release 11.0.0-pre.20261202.2 (2026-12-08)
 
 ```
