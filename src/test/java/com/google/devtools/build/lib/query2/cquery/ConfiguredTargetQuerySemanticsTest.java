@@ -45,6 +45,8 @@ import com.google.devtools.build.lib.packages.LabelPrinter;
 import com.google.devtools.build.lib.query2.common.CqueryNode;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.Setting;
 import com.google.devtools.build.lib.query2.engine.QueryException;
+import com.google.devtools.build.lib.query2.engine.QueryExpression;
+import com.google.devtools.build.lib.query2.engine.QueryUtil;
 import com.google.devtools.build.lib.query2.testutil.PostAnalysisQueryHelper;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.ConfigurableQuery;
@@ -52,8 +54,10 @@ import com.google.devtools.build.lib.server.FailureDetails.Query;
 import com.google.devtools.build.lib.server.FailureDetails.Query.Code;
 import com.google.devtools.build.lib.util.FileTypeSet;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.skyframe.SkyKey;
 import java.util.Iterator;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -118,6 +122,48 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
         """);
 
     helper.setUniverseScope("//test:*");
+  }
+
+  @Test
+  public void repositoryWildcardStopsIndexingWhenInterrupted() throws Exception {
+    setUpLabelsFunctionTests();
+    var cqueryHelper = (ConfiguredTargetQueryHelper) getHelper();
+    var key = Label.parseCanonicalUnchecked("//test:my_rule").getPackageIdentifier();
+    var keysRead = new AtomicInteger();
+    cqueryHelper.setDoneKeys(
+        () ->
+            () ->
+                new Iterator<SkyKey>() {
+                  @Override
+                  public boolean hasNext() {
+                    return keysRead.get() < 4;
+                  }
+
+                  @Override
+                  public SkyKey next() {
+                    if (keysRead.incrementAndGet() == 2) {
+                      Thread.currentThread().interrupt();
+                    }
+                    return key;
+                  }
+                });
+    var environment =
+        cqueryHelper.getPostAnalysisQueryEnvironment(ImmutableList.of("//test:my_rule"));
+    var query = QueryExpression.parse("//...", environment);
+
+    try {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        keysRead.set(0);
+        assertThrows(
+            InterruptedException.class,
+            () ->
+                environment.evaluateQuery(
+                    query, QueryUtil.newOrderedAggregateAllOutputFormatterCallback(environment)));
+        assertThat(keysRead.get()).isEqualTo(2);
+      }
+    } finally {
+      Thread.interrupted();
+    }
   }
 
   @Test
