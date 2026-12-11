@@ -181,7 +181,7 @@ public class IncrementalInMemoryNodeEntry extends AbstractInMemoryNodeEntry<Dirt
       //  - If old deserialized -> new computed, we prefer the computed value since we do have
       //    proper deps and can therefore rely on the more precise classic bottom-up invalidation.
       Version lastChanged = version.lastChanged();
-      version = NodeVersionGetter.get(lastChanged, graphVersion);
+      version = NodeVersion.of(lastChanged, graphVersion);
       SkyValue oldValue = dirtyBuildingState.getLastBuildValue();
       this.value =
           value instanceof DeserializedSkyValue != oldValue instanceof DeserializedSkyValue
@@ -526,6 +526,7 @@ public class IncrementalInMemoryNodeEntry extends AbstractInMemoryNodeEntry<Dirt
     checkState(isDone(), this);
     this.directDeps = GroupedDeps.EMPTY_COMPRESSED;
   }
+
   /** Flushes pending reverse dep operations, which potentially saves memory. */
   public final synchronized void consolidateReverseDeps() {
 
