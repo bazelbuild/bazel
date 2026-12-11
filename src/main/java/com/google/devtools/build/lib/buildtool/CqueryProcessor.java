@@ -71,6 +71,7 @@ public final class CqueryProcessor extends PostAnalysisQueryProcessor<CqueryNode
         mainRepoTargetParser,
         env.getPackageManager().getPackagePath(),
         () -> walkableGraph,
+        () -> env.getSkyframeExecutor().getEvaluator().getDoneValues().keySet(),
         cqueryOptions,
         request.getTopLevelArtifactContext(),
         request

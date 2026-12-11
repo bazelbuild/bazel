@@ -25,7 +25,9 @@ import com.google.devtools.build.lib.query2.engine.QueryEnvironment.QueryFunctio
 import com.google.devtools.build.lib.query2.testutil.AbstractQueryTest.QueryHelper;
 import com.google.devtools.build.lib.query2.testutil.PostAnalysisQueryHelper;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator;
+import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.WalkableGraph;
+import java.util.function.Supplier;
 
 /**
  * {@link QueryHelper} for {@link ConfiguredTargetQueryTest}. Big warts: uses an {@link
@@ -35,6 +37,13 @@ import com.google.devtools.build.skyframe.WalkableGraph;
  * now.
  */
 public class ConfiguredTargetQueryHelper extends PostAnalysisQueryHelper<CqueryNode> {
+  private Supplier<Iterable<SkyKey>> doneKeys =
+      () -> getSkyframeExecutor().getEvaluator().getDoneValues().keySet();
+
+  void setDoneKeys(Supplier<Iterable<SkyKey>> doneKeys) {
+    this.doneKeys = doneKeys;
+  }
+
   @Override
   protected ConfiguredTargetQueryEnvironment getPostAnalysisQueryEnvironment(
       WalkableGraph walkableGraph,
@@ -53,6 +62,7 @@ public class ConfiguredTargetQueryHelper extends PostAnalysisQueryHelper<CqueryN
         mainRepoTargetParser,
         analysisHelper.getPackageManager().getPackagePath(),
         () -> walkableGraph,
+        doneKeys,
         this.settings,
         null,
         LabelPrinter.legacy());
