@@ -23,45 +23,50 @@ import javax.annotation.Nullable;
  * Creates an {@link OutputStream} backed by a file that isn't actually opened until the first data
  * is written. This is useful to only have as many open file descriptors as necessary at a time to
  * avoid running into system limits.
+ *
+ * <p>Safe for concurrent use.
  */
 public class LazyFileOutputStream extends OutputStream implements MaybePathBacked {
 
   private final Path path;
   private OutputStream out;
+  private boolean closed;
 
   public LazyFileOutputStream(Path path) {
     this.path = path;
   }
 
   @Override
-  public void write(byte[] b) throws IOException {
+  public synchronized void write(byte[] b) throws IOException {
     ensureOpen();
     out.write(b);
   }
 
   @Override
-  public void write(byte[] b, int off, int len) throws IOException {
+  public synchronized void write(byte[] b, int off, int len) throws IOException {
     ensureOpen();
     out.write(b, off, len);
   }
 
   @Override
-  public void write(int b) throws IOException {
+  public synchronized void write(int b) throws IOException {
     ensureOpen();
     out.write(b);
   }
 
   @Override
-  public void flush() throws IOException {
+  public synchronized void flush() throws IOException {
     if (out != null) {
       out.flush();
     }
   }
 
   @Override
-  public void close() throws IOException {
+  public synchronized void close() throws IOException {
+    closed = true;
     if (out != null) {
       out.close();
+      out = null;
     }
   }
 
@@ -69,7 +74,7 @@ public class LazyFileOutputStream extends OutputStream implements MaybePathBacke
    * If the output stream is a {@link FileOutputStream}, call {@link FileDescriptor#sync} on it.
    * Otherwise, do nothing.
    */
-  public void syncIfPossible() throws IOException {
+  public synchronized void syncIfPossible() throws IOException {
     ensureOpen();
     if (out instanceof FileOutputStream fileOutputStream) {
       fileOutputStream.getFD().sync();
@@ -77,6 +82,9 @@ public class LazyFileOutputStream extends OutputStream implements MaybePathBacke
   }
 
   private void ensureOpen() throws IOException {
+    if (closed) {
+      throw new IOException("Stream closed: " + path);
+    }
     if (out == null) {
       out = path.getOutputStream();
     }
