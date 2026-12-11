@@ -777,10 +777,11 @@ EOF
   # uses --start-lib/--end-lib linker support to avoid the CppArchive actions
   # entirely (0 cached out of 1 in total).
   # The two custom actions and the four genrule actions are not path-mapped
-  # (0 cached out of 6 in total).
+  # (0 cached out of 6 in total). On macOS, neither is the action that
+  # generates the layering_check module map of the Xcode toolchain.
   if is_darwin; then
     expect_log ' 6 remote cache hit'
-    expect_log ' 9 remote'
+    expect_log ' 10 remote'
   else
     expect_log ' 4 remote cache hit'
     expect_log ' 8 remote'

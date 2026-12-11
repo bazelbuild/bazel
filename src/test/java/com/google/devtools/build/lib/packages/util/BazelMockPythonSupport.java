@@ -170,6 +170,7 @@ public final class BazelMockPythonSupport extends MockPythonSupport {
         "    bazel_10_or_later = True,",
         "    BuiltinPyInfo = None,",
         "    BuiltinPyRuntimeInfo = None,",
+        "    toolchain_type_in_rules_python = False,",
         ")");
 
     config.create(

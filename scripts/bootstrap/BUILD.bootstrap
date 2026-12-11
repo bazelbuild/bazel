@@ -4,6 +4,7 @@ load("@rules_java//toolchains:default_java_toolchain.bzl", "default_java_toolcha
 default_java_toolchain(
     name = "bootstrap_toolchain",
     bootclasspath = ["@rules_java//toolchains:platformclasspath_nostrip"],
+    deps_checker = None,  # avoid remote_java_tools dependency
     genclass = "//src/java_tools/buildjar:bootstrap_genclass_deploy.jar",
     header_compiler = None,  # avoid remote_java_tools dependency
     header_compiler_direct = None,  # ditto
@@ -19,6 +20,9 @@ default_java_toolchain(
         "-XX:TieredStopAtLevel=1",
     ],
     oneversion = None,  # avoid remote_java_tools dependency
+    # Use the rule default, which is built from source in @bazel_tools, to
+    # avoid the remote_java_tools dependency.
+    proguard_allowlister = None,
     singlejar = "//src/tools/singlejar:singlejar",
     source_version = "25",
     tags = ["manual"],
