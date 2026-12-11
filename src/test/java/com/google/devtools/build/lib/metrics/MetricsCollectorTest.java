@@ -47,14 +47,17 @@ import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.MemoryPressureModule;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
+import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.NoCachedData;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalPhase;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievedValue;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.TopLevelTargetsMatchStatus;
 import com.google.devtools.build.lib.skymetal.TrackingAllocatorTestUtils;
 import com.google.devtools.build.lib.util.DecimalBucketer;
 import com.google.devtools.build.lib.util.OS;
@@ -63,6 +66,7 @@ import com.google.devtools.build.lib.worker.WorkerProcessMetricsCollector;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import com.google.devtools.build.skyframe.IntVersion;
+import com.google.devtools.build.skyframe.NotifyingHelper;
 import com.google.devtools.build.skyframe.NotifyingHelper.EventType;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -72,6 +76,7 @@ import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.After;
 import org.junit.Assume;
@@ -86,15 +91,19 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
   static class BuildMetricsEventListener extends BlazeModule {
 
     private BuildMetricsEvent event;
+    private int eventCount;
 
     @Override
     public void beforeCommand(CommandEnvironment env) {
+      this.event = null;
+      this.eventCount = 0;
       env.getEventBus().register(this);
     }
 
     @Subscribe
     public void onBuildMetrics(BuildMetricsEvent event) {
       this.event = event;
+      this.eventCount++;
     }
   }
 
@@ -1433,5 +1442,69 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
                 .setBazelVersion("development version-0123456789abcdef0123456789abcdef")
                 .setUseFakeStampData(true)
                 .build());
+  }
+
+  @Test
+  public void remoteAnalysisCacheStats_publishedOnOomWhenActive() throws Exception {
+    runtimeWrapper.newCommand();
+    var listener = getCommandEnvironment().getRemoteAnalysisCachingEventListener();
+    SkyKey hitKey = () -> SkyFunctions.CONFIGURED_TARGET;
+    SkyKey missKey = () -> SkyFunctions.PACKAGE;
+    listener.recordRetrievalResult(new RetrievedValue(new SkyValue() {}), hitKey, 100L);
+    listener.recordRetrievalResult(
+        NoCachedData.of(MissReason.MISS_REASON_SKYVALUE_MISS), missKey, 200L);
+    listener.setLiveServiceStatsSuppliers(
+        () -> FingerprintValueStore.EMPTY_STATS,
+        () ->
+            new RemoteAnalysisCacheClient.Stats(
+                /* bytesSent= */ 128L,
+                /* bytesReceived= */ 512L,
+                /* requestsSent= */ 3L,
+                /* batches= */ 1L,
+                /* latencyMicros= */ ImmutableList.of(),
+                /* batchLatencyMicros= */ ImmutableList.of(),
+                TopLevelTargetsMatchStatus.MATCH_STATUS_MATCH));
+    injectOomOnActionLookup();
+
+    assertThrows(OutOfMemoryError.class, () -> buildTarget("//foo:foo"));
+    assertAndClearBugReporterStoredCrash(OutOfMemoryError.class);
+
+    assertThat(buildMetricsEventListener.eventCount).isEqualTo(1);
+    BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
+    assertThat(getCommandEnvironment().getBuildMetrics()).isEqualTo(buildMetrics);
+    assertThat(buildMetrics.hasActionSummary()).isFalse();
+    assertThat(buildMetrics.hasMemoryMetrics()).isFalse();
+    RemoteAnalysisCacheStatistics stats = buildMetrics.getRemoteAnalysisCacheStatistics();
+    assertThat(stats.getCacheHits()).isEqualTo(1);
+    assertThat(stats.getCacheMisses()).isEqualTo(1);
+    assertThat(stats.getAnalysisCacheOps()).isEqualTo(3L);
+    assertThat(stats.getMetadataLookupResult())
+        .isEqualTo(TopLevelTargetsMatchStatus.MATCH_STATUS_MATCH);
+  }
+
+  @Test
+  public void remoteAnalysisCacheStats_notPublishedOnOomWhenInactive() throws Exception {
+    injectOomOnActionLookup();
+
+    assertThrows(OutOfMemoryError.class, () -> buildTarget("//foo:foo"));
+    assertAndClearBugReporterStoredCrash(OutOfMemoryError.class);
+
+    assertThat(buildMetricsEventListener.eventCount).isEqualTo(0);
+    assertThat(buildMetricsEventListener.event).isNull();
+    assertThat(getCommandEnvironment().getBuildMetrics()).isNull();
+  }
+
+  private void injectOomOnActionLookup() {
+    AtomicBoolean threwOom = new AtomicBoolean(false);
+    getSkyframeExecutor()
+        .getEvaluator()
+        .injectGraphTransformerForTesting(
+            NotifyingHelper.makeNotifyingTransformer((key, type, order, context) -> {
+              if (key instanceof ActionLookupData
+                  && key.valueIsShareable()
+                  && !threwOom.getAndSet(true)) {
+                throw new OutOfMemoryError();
+              }
+            }));
   }
 }

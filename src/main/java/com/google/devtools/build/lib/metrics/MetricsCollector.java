@@ -74,6 +74,7 @@ import com.google.devtools.build.lib.profiler.MemoryProfiler;
 import com.google.devtools.build.lib.profiler.NetworkMetricsCollector;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
+import com.google.devtools.build.lib.runtime.CrashEvent;
 import com.google.devtools.build.lib.runtime.LocationPrinter;
 import com.google.devtools.build.lib.runtime.SpawnStats;
 import com.google.devtools.build.lib.skyframe.BuildResultListener;
@@ -112,6 +113,9 @@ import java.util.stream.Stream;
 
 class MetricsCollector {
 
+  private static final RemoteAnalysisCacheStatistics EMPTY_REMOTE_ANALYSIS_CACHE_STATISTICS =
+      collectRemoteAnalysisCacheStats(new RemoteAnalysisCachingEventListener());
+
   private final CommandEnvironment env;
   private final boolean recordMetricsForAllMnemonics;
   private final boolean recordSkyframeMetrics;
@@ -140,6 +144,8 @@ class MetricsCollector {
 
   // Identify when the actual actions execution starts (excluding workspace status actions).
   private final AtomicBoolean executionStarted;
+
+  private final AtomicBoolean buildMetricsPosted = new AtomicBoolean(false);
 
   @CanIgnoreReturnValue
   private MetricsCollector(
@@ -334,7 +340,38 @@ class MetricsCollector {
   @SuppressWarnings("unused")
   @Subscribe
   public void onCommandPrecompleteEvent(CommandPrecompleteEvent event) {
-    BuildMetrics buildMetrics = createBuildMetrics();
+    publishBuildMetrics(/* onCrash= */ false);
+  }
+
+  // On crashes and handled OOMs, CommandPrecompleteEvent is normally skipped, so publish remote
+  // analysis cache stats here when caching was active.
+  @SuppressWarnings("unused")
+  @Subscribe
+  public void onCrash(CrashEvent event) {
+    publishBuildMetrics(/* onCrash= */ true);
+  }
+
+  private void publishBuildMetrics(boolean onCrash) {
+    // An async crash on a background thread can race with afterCommand()'s
+    // CommandPrecompleteEvent. Claim buildMetricsPosted so BuildMetrics is recorded and posted at
+    // most once per command, and full metrics collection does not run after a crash has started.
+    if (!buildMetricsPosted.compareAndSet(false, true)) {
+      return;
+    }
+    BuildMetrics buildMetrics;
+    if (onCrash) {
+      RemoteAnalysisCacheStatistics remoteAnalysisCacheStatistics =
+          collectRemoteAnalysisCacheStats();
+      if (remoteAnalysisCacheStatistics.equals(EMPTY_REMOTE_ANALYSIS_CACHE_STATISTICS)) {
+        return;
+      }
+      buildMetrics =
+          BuildMetrics.newBuilder()
+              .setRemoteAnalysisCacheStatistics(remoteAnalysisCacheStatistics)
+              .build();
+    } else {
+      buildMetrics = createBuildMetrics();
+    }
     env.setBuildMetrics(buildMetrics);
     env.getEventBus().post(new BuildMetricsEvent(buildMetrics));
   }
@@ -392,7 +429,7 @@ class MetricsCollector {
     return buildMetrics.build();
   }
 
-  private Distribution computeDistributionProto(List<Bucket> buckets) {
+  private static Distribution computeDistributionProto(List<Bucket> buckets) {
     Distribution.Builder result = Distribution.newBuilder();
 
     for (var b : buckets) {
@@ -408,6 +445,16 @@ class MetricsCollector {
 
   private RemoteAnalysisCacheStatistics collectRemoteAnalysisCacheStats() {
     RemoteAnalysisCachingEventListener listener = env.getRemoteAnalysisCachingEventListener();
+    RemoteAnalysisCachingServicesSupplier supplier =
+        env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
+    if (supplier != null && supplier.getPeers() != null) {
+      listener.recordPeers(supplier.getPeers());
+    }
+    return collectRemoteAnalysisCacheStats(listener);
+  }
+
+  private static RemoteAnalysisCacheStatistics collectRemoteAnalysisCacheStats(
+      RemoteAnalysisCachingEventListener listener) {
     RemoteAnalysisCacheStatistics.Builder result =
         RemoteAnalysisCacheStatistics.newBuilder()
             .setCacheHits(listener.getCacheHitsCount())
@@ -457,8 +504,7 @@ class MetricsCollector {
               .build());
     }
 
-    FingerprintValueStore.Stats fvsStats =
-        env.getRemoteAnalysisCachingEventListener().getFingerprintValueStoreStats();
+    FingerprintValueStore.Stats fvsStats = listener.getFingerprintValueStoreStats();
     result
         .setValueStoreValueBytesReceived(fvsStats.valueBytesReceived())
         .setValueStoreValueBytesSent(fvsStats.valueBytesSent())
@@ -475,8 +521,7 @@ class MetricsCollector {
         .setValueStoreWriteBatchLatencyMicros(
             computeDistributionProto(fvsStats.setBatchLatencyMicros()));
 
-    RemoteAnalysisCacheClient.Stats raccStats =
-        env.getRemoteAnalysisCachingEventListener().getRemoteAnalysisCacheStats();
+    RemoteAnalysisCacheClient.Stats raccStats = listener.getRemoteAnalysisCacheStats();
     result
         .setAnalysisCacheBytesReceived(raccStats.bytesReceived())
         .setAnalysisCacheKeyBytesSent(raccStats.bytesSent())
@@ -510,12 +555,6 @@ class MetricsCollector {
                   skyValueVersion.getReleaseVersionAndInstallationHash(BlazeVersionInfo.instance()))
               .setUseFakeStampData(skyValueVersion.getUseFakeStampData())
               .build());
-    }
-
-    RemoteAnalysisCachingServicesSupplier supplier =
-        env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
-    if (supplier != null && supplier.getPeers() != null) {
-      listener.recordPeers(supplier.getPeers());
     }
 
     for (var entry : listener.getPeers().entrySet()) {

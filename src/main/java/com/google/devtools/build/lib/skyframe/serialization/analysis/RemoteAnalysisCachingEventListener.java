@@ -40,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 /** An {@link com.google.common.eventbus.EventBus} listener for remote analysis caching events. */
@@ -91,10 +92,16 @@ public class RemoteAnalysisCachingEventListener {
 
   private final AtomicReference<UploadPhaseTimings> uploadPhaseTimings = new AtomicReference<>();
 
-  private FingerprintValueStore.Stats fingerprintValueStoreStats =
+  private volatile FingerprintValueStore.Stats fingerprintValueStoreStats =
       FingerprintValueStore.EMPTY_STATS;
-  private RemoteAnalysisCacheClient.Stats remoteAnalysisCacheStats =
+  private volatile RemoteAnalysisCacheClient.Stats remoteAnalysisCacheStats =
       RemoteAnalysisCacheClient.EMPTY_STATS;
+
+  @Nullable
+  private volatile Supplier<FingerprintValueStore.Stats> liveFingerprintValueStoreStatsSupplier;
+
+  @Nullable
+  private volatile Supplier<RemoteAnalysisCacheClient.Stats> liveRemoteAnalysisCacheStatsSupplier;
 
   @Subscribe
   @SuppressWarnings("unused")
@@ -132,17 +139,42 @@ public class RemoteAnalysisCachingEventListener {
     return ImmutableMap.copyOf(peers);
   }
 
+  /**
+   * Registers suppliers used to read live service stats if metrics are collected before {@link
+   * #recordServiceStats} finalizes them, such as during a crash or out-of-memory error.
+   */
+  public void setLiveServiceStatsSuppliers(
+      Supplier<FingerprintValueStore.Stats> fvsStatsSupplier,
+      Supplier<RemoteAnalysisCacheClient.Stats> raccStatsSupplier) {
+    liveFingerprintValueStoreStatsSupplier = checkNotNull(fvsStatsSupplier);
+    liveRemoteAnalysisCacheStatsSupplier = checkNotNull(raccStatsSupplier);
+  }
+
   public void recordServiceStats(
       FingerprintValueStore.Stats fvsStats, RemoteAnalysisCacheClient.Stats raccStats) {
     fingerprintValueStoreStats = checkNotNull(fvsStats);
     remoteAnalysisCacheStats = checkNotNull(raccStats);
+    // Clear live suppliers only after storing finalized stats so concurrent readers never observe
+    // null suppliers together with stale defaults.
+    liveFingerprintValueStoreStatsSupplier = null;
+    liveRemoteAnalysisCacheStatsSupplier = null;
   }
 
   public FingerprintValueStore.Stats getFingerprintValueStoreStats() {
+    Supplier<FingerprintValueStore.Stats> liveSupplier = liveFingerprintValueStoreStatsSupplier;
+    if (liveSupplier != null) {
+      FingerprintValueStore.Stats stats = liveSupplier.get();
+      return stats == null ? FingerprintValueStore.EMPTY_STATS : stats;
+    }
     return fingerprintValueStoreStats;
   }
 
   public RemoteAnalysisCacheClient.Stats getRemoteAnalysisCacheStats() {
+    Supplier<RemoteAnalysisCacheClient.Stats> liveSupplier = liveRemoteAnalysisCacheStatsSupplier;
+    if (liveSupplier != null) {
+      RemoteAnalysisCacheClient.Stats stats = liveSupplier.get();
+      return stats == null ? RemoteAnalysisCacheClient.EMPTY_STATS : stats;
+    }
     return remoteAnalysisCacheStats;
   }
 

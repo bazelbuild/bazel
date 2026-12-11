@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueCache;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
+import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.Fingerprinter;
 import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.KeyValueWriter;
@@ -40,6 +41,7 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Re
 import com.google.devtools.build.lib.versioning.LongVersionGetter;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.SkyKey;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeoutException;
@@ -228,6 +230,16 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
     return analysisCacheClient.get();
   }
 
+  FingerprintValueStore.Stats getFingerprintValueStoreStatsIfReady() {
+    FingerprintValueService service = fingerprintValueService.getIfDone();
+    return service == null ? FingerprintValueStore.EMPTY_STATS : service.getStats();
+  }
+
+  RemoteAnalysisCacheClient.Stats getAnalysisCacheClientStatsIfReady() {
+    RemoteAnalysisCacheClient client = analysisCacheClient.getIfDone();
+    return client == null ? RemoteAnalysisCacheClient.EMPTY_STATS : client.getStats();
+  }
+
   @Override
   @Nullable
   public FileOpNodeMemoizingLookup getFileOpNodes() throws InterruptedException {
@@ -411,6 +423,25 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
           initialized = true;
         }
         return resolvedValue;
+      }
+    }
+
+    /**
+     * Returns the resolved value without blocking or acquiring locks if it is already available, or
+     * {@code null} otherwise.
+     */
+    @Nullable
+    private T getIfDone() {
+      if (initialized) {
+        return resolvedValue;
+      }
+      if (future == null || !future.isDone() || future.isCancelled()) {
+        return null;
+      }
+      try {
+        return Futures.getDone(future);
+      } catch (ExecutionException | CancellationException e) {
+        return null;
       }
     }
   }

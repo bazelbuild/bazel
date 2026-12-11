@@ -272,7 +272,12 @@ public final class RemoteAnalysisCacheFactory {
       throw new IllegalStateException("Unknown RemoteAnalysisCacheMode: " + options.getMode());
     }
 
-    env.getRemoteAnalysisCachingEventListener().recordSkyValueVersion(frontierNodeVersion);
+    RemoteAnalysisCachingEventListener eventListener = env.getRemoteAnalysisCachingEventListener();
+    eventListener.recordSkyValueVersion(frontierNodeVersion);
+    if (options.getMode().requiresBackendConnectivity()) {
+      eventListener.setLiveServiceStatsSuppliers(
+          deps::getFingerprintValueStoreStatsIfReady, deps::getAnalysisCacheClientStatsIfReady);
+    }
     return new AnalysisDeps(manager, deps, deps);
   }
 
