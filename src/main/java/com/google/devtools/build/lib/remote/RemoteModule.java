@@ -947,13 +947,23 @@ public final class RemoteModule extends BlazeModule {
                 ServerCapabilitiesRequirement.NONE);
       }
 
+      // The downloader talks to a Remote Asset API server that may be unrelated to the remote
+      // cache, so its failures get their own circuit breaker: a failing downloader must not
+      // disable remote caching for the rest of the build.
+      RemoteRetrier downloaderRetrier =
+          new RemoteRetrier(
+              remoteOptions,
+              RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER,
+              retryScheduler,
+              CircuitBreakerFactory.createCircuitBreaker(remoteOptions),
+              () -> rpcLogFile);
       remoteDownloader =
           new GrpcRemoteDownloader(
               buildRequestId,
               invocationId,
               downloaderChannel.retain(),
               Optional.ofNullable(callCredentials),
-              retrier,
+              downloaderRetrier,
               remoteCacheClient,
               digestUtil.getDigestFunction(),
               remoteOptions,

@@ -19,6 +19,9 @@ import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import build.bazel.remote.asset.v1.FetchBlobRequest;
+import build.bazel.remote.asset.v1.FetchBlobResponse;
+import build.bazel.remote.asset.v1.FetchGrpc.FetchImplBase;
 import build.bazel.remote.execution.v2.ActionCacheUpdateCapabilities;
 import build.bazel.remote.execution.v2.CacheCapabilities;
 import build.bazel.remote.execution.v2.CapabilitiesGrpc.CapabilitiesImplBase;
@@ -41,6 +44,7 @@ import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
+import com.google.devtools.build.lib.authandtls.StaticCredentials;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperEnvironment;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.authandtls.credentialhelper.GetCredentialsResponse;
@@ -84,6 +88,7 @@ import io.grpc.BindableService;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.ServerInterceptors;
+import io.grpc.Status;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
@@ -680,6 +685,67 @@ public final class RemoteModuleTest {
     } finally {
       cacheServer.shutdownNow();
       cacheServer.awaitTermination();
+    }
+  }
+
+  @Test
+  public void remoteDownloaderFailures_doNotTripRemoteCacheCircuitBreaker() throws Exception {
+    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, new CapabilitiesImpl(CACHE_ONLY_CAPS));
+    cacheServer.start();
+    Server downloaderServer =
+        createFakeServer(
+            DOWNLOADER_SERVER_NAME,
+            new FetchImplBase() {
+              @Override
+              public void fetchBlob(
+                  FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+                responseObserver.onError(Status.UNAVAILABLE.asRuntimeException());
+              }
+            });
+    downloaderServer.start();
+
+    try {
+      remoteOptions =
+          parseRemoteOptions(
+              "--remote_cache=" + CACHE_SERVER_NAME,
+              "--experimental_remote_downloader=" + DOWNLOADER_SERVER_NAME,
+              "--experimental_circuit_breaker_strategy=failure",
+              "--remote_retries=0");
+
+      CommandEnvironment env = beforeCommand();
+
+      var downloader = (GrpcRemoteDownloader) remoteModule.getRemoteDownloader();
+      Path destination = env.getWorkingDirectory().getRelative("downloaded");
+      // Enough failures to trip a breaker at the default threshold.
+      int downloads = 2 * remoteOptions.getRemoteMinFailCountToComputeFailureRate();
+      for (int i = 0; i < downloads; i++) {
+        Assert.assertThrows(
+            IOException.class,
+            () ->
+                downloader.download(
+                    ImmutableList.of(URI.create("https://example.com/archive.tar.gz")),
+                    ImmutableMap.of(),
+                    StaticCredentials.EMPTY,
+                    Optional.empty(),
+                    /* canonicalId= */ "",
+                    destination,
+                    env.getReporter(),
+                    ImmutableMap.of(),
+                    Optional.empty(),
+                    "context"));
+      }
+
+      Retrier.CircuitBreaker cacheCircuitBreaker =
+          ((GrpcCacheClient)
+                  remoteModule.getActionContextProvider().getCombinedCache().remoteCacheClient)
+              .getRetrier()
+              .getCircuitBreaker();
+      assertThat(cacheCircuitBreaker.state()).isEqualTo(Retrier.CircuitBreaker.State.ACCEPT_CALLS);
+    } finally {
+      cacheServer.shutdownNow();
+      downloaderServer.shutdownNow();
+      cacheServer.awaitTermination();
+      downloaderServer.awaitTermination();
     }
   }
 
