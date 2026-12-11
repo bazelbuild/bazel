@@ -294,7 +294,7 @@ bazel_fragments["CppOptions"] = fragment(
         "//command_line_option:experimental_unsupported_and_brittle_include_scanning",
         "//command_line_option:incompatible_use_cpp_compile_header_mnemonic",
         "//command_line_option:experimental_cpp_compile_resource_estimation",
-        "//command_line_option:experimental_generate_llvm_lcov",
+        "//command_line_option:generate_llvm_lcov",
         "//command_line_option:experimental_omitfp",
         "//command_line_option:experimental_save_feature_state",
         "//command_line_option:experimental_use_llvm_covmap",
