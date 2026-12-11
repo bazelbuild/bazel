@@ -153,6 +153,13 @@ public final class RemoteModule extends BlazeModule {
   @Nullable private RemoteOutputChecker remoteOutputChecker;
   @Nullable private RemoteOutputChecker lastRemoteOutputChecker;
   @Nullable private String lastBuildId;
+  @Nullable private RepoCacheLocation lastRepoCacheLocation;
+
+  private record RepoCacheLocation(
+      @Nullable String endpoint,
+      String instanceName,
+      @Nullable String proxy,
+      @Nullable Path diskCache) {}
 
   private ChannelFactory channelFactory =
       new ChannelFactory() {
@@ -320,7 +327,11 @@ public final class RemoteModule extends BlazeModule {
    * RemoteExternalOverlayFileSystem} (when one is in use) with the per-build state it needs.
    */
   private void initRepoHelpersAndOverlayFs(
-      CommandEnvironment env, String buildRequestId, String invocationId, boolean verboseFailures) {
+      CommandEnvironment env,
+      String buildRequestId,
+      String invocationId,
+      boolean verboseFailures,
+      @Nullable Path diskCache) {
     if (actionContextProvider == null) {
       return;
     }
@@ -341,6 +352,16 @@ public final class RemoteModule extends BlazeModule {
             verboseFailures));
     if (env.getDirectories().getOutputBase().getFileSystem()
         instanceof RemoteExternalOverlayFileSystem remoteFs) {
+      var location =
+          new RepoCacheLocation(
+              remoteOptions.getRemoteCache(),
+              remoteOptions.getRemoteInstanceName(),
+              remoteOptions.getRemoteProxy(),
+              diskCache);
+      if (lastRepoCacheLocation != null && !lastRepoCacheLocation.equals(location)) {
+        remoteFs.discardInMemoryRepos(env.getSkyframeExecutor().getEvaluator());
+      }
+      lastRepoCacheLocation = location;
       remoteFs.beforeCommand(
           combinedCache,
           actionInputFetcher,
@@ -401,7 +422,8 @@ public final class RemoteModule extends BlazeModule {
     if (!cacheAvailable) {
       if (env.getDirectories().getOutputBase().getFileSystem()
           instanceof RemoteExternalOverlayFileSystem remoteFs) {
-        remoteFs.notifyNoCacheAvailable(env.getSkyframeExecutor().getEvaluator());
+        remoteFs.discardInMemoryRepos(env.getSkyframeExecutor().getEvaluator());
+        lastRepoCacheLocation = null;
       }
     }
   }
@@ -464,6 +486,7 @@ public final class RemoteModule extends BlazeModule {
     boolean enableGrpcCache = GrpcCacheClient.isRemoteCacheOptions(remoteOptions);
     boolean enableRemoteDownloader = shouldEnableRemoteDownloader(remoteOptions);
 
+    Path resolvedDiskCache = null;
     if (enableDiskCache) {
       // Check that the disk cache directory, which is managed by a garbage collecting idle task,
       // does not contain the output base. Since the specified output base path may be a symlink,
@@ -480,7 +503,7 @@ public final class RemoteModule extends BlazeModule {
             "Failed to resolve output base: %s".formatted(e.getMessage()),
             FailureDetails.RemoteOptions.Code.EXECUTION_WITH_INVALID_CACHE);
       }
-      Path resolvedDiskCache = env.getWorkingDirectory().getRelative(diskCachePath);
+      resolvedDiskCache = env.getWorkingDirectory().getRelative(diskCachePath);
       try {
         resolvedDiskCache = resolvedDiskCache.resolveSymbolicLinks();
       } catch (FileNotFoundException ignored) {
@@ -705,7 +728,8 @@ public final class RemoteModule extends BlazeModule {
           diskCachePath,
           digestUtil,
           checkDiskCacheActionResultIntegrity);
-      initRepoHelpersAndOverlayFs(env, buildRequestId, invocationId, verboseFailures);
+      initRepoHelpersAndOverlayFs(
+          env, buildRequestId, invocationId, verboseFailures, resolvedDiskCache);
       return true;
     }
 
@@ -905,7 +929,8 @@ public final class RemoteModule extends BlazeModule {
 
     actionInputFetcher = createActionInputFetcher(actionContextProvider.getCombinedCache());
 
-    initRepoHelpersAndOverlayFs(env, buildRequestId, invocationId, verboseFailures);
+    initRepoHelpersAndOverlayFs(
+        env, buildRequestId, invocationId, verboseFailures, resolvedDiskCache);
 
     buildEventArtifactUploaderFactoryDelegate.init(
         new ByteStreamBuildEventArtifactUploaderFactory(
