@@ -38,12 +38,15 @@ expected_modules=(
   abseil-py
   apple_support
   bazel_features
+  bazel_lib
+  bazel_linux_packages
   bazel_skylib
   bazel_worker_api
   bazel_worker_java
   buildozer
   gazelle
   googletest
+  jq.bzl
   jsoncpp
   libxml2
   nlohmann_json
@@ -68,12 +71,13 @@ expected_modules=(
   rules_swift
   stardoc
   swift_argument_parser
+  xctestrunner
   zlib
 )
 
 function test_verify_lock_file() {
   rm -f MODULE.bazel
-  touch MODULE.bazel
+  touch BUILD MODULE.bazel
   echo 'common --incompatible_use_plus_in_repo_names' > .bazelrc
   echo "Running: bazel mod deps --lockfile_mode=update to generate the lockfile."
   bazel mod deps --lockfile_mode=update
@@ -85,6 +89,7 @@ function test_verify_lock_file() {
 
   # Verify MODULE.tools with --check_direct_dependencies=error
   echo "Running: bazel mod deps --check_direct_dependencies for MODULE.tools"
+  ln -s "$(bazel info install_base)/embedded_tools/tools" tools
   cp $(rlocation io_bazel/src/MODULE.tools) MODULE.bazel
   sed -i.bak '/module(name = "bazel_tools")/d' MODULE.bazel
   bazel mod deps --check_direct_dependencies=error || fail "Please update MODULE.tools to match the resolved versions."
