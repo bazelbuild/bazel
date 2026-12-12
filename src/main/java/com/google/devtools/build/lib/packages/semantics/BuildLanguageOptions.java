@@ -810,6 +810,20 @@ public abstract class BuildLanguageOptions extends OptionsBase {
   public abstract boolean getIncompatibleSimplifyUnconditionalSelectsInRuleAttrs();
 
   @Option(
+      name = "incompatible_unconditional_select_none_uses_attr_default",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,
+      effectTags = {OptionEffectTag.BUILD_FILE_SEMANTICS},
+      metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},
+      help =
+          "If true, a rule attribute set to select({\"//conditions:default\": None}) is treated"
+              + " as unset when --incompatible_simplify_unconditional_selects_in_rule_attrs"
+              + " simplifies it, so the attribute's own default value applies. If false, the"
+              + " attribute is set to the default value of its type (for example, False, [] or"
+              + " \"\") instead.")
+  public abstract boolean getIncompatibleUnconditionalSelectNoneUsesAttrDefault();
+
+  @Option(
       name = "incompatible_check_external_repo_source_dir_package_boundary",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,
@@ -1062,6 +1076,9 @@ public abstract class BuildLanguageOptions extends OptionsBase {
                 INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS,
                 getIncompatibleSimplifyUnconditionalSelectsInRuleAttrs())
             .setBool(
+                INCOMPATIBLE_UNCONDITIONAL_SELECT_NONE_USES_ATTR_DEFAULT,
+                getIncompatibleUnconditionalSelectNoneUsesAttrDefault())
+            .setBool(
                 INCOMPATIBLE_LOCATIONS_PREFERS_EXECUTABLE,
                 getIncompatibleLocationsPrefersExecutable())
             .setBool(
@@ -1244,6 +1261,8 @@ public abstract class BuildLanguageOptions extends OptionsBase {
       "+incompatible_disallow_ctx_resolve_tools";
   public static final String INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS =
       "+incompatible_simplify_unconditional_selects_in_rule_attrs";
+  public static final String INCOMPATIBLE_UNCONDITIONAL_SELECT_NONE_USES_ATTR_DEFAULT =
+      "-incompatible_unconditional_select_none_uses_attr_default";
   public static final String INCOMPATIBLE_LOCATIONS_PREFERS_EXECUTABLE =
       "+incompatible_locations_prefers_executable";
   public static final String EXPERIMENTAL_REPOSITORY_CTX_EXECUTE_WASM =

@@ -418,6 +418,72 @@ public final class RuleAttributeStorageTest extends BuildViewTestCase {
         .isInstanceOf(BuildType.SelectorList.class);
   }
 
+  @Test
+  public void simplifiedUnconditionalSelectNone(
+      @TestParameter boolean unconditionalSelectNoneUsesAttrDefault) throws Exception {
+    setBuildLanguageOptions(
+        "--incompatible_simplify_unconditional_selects_in_rule_attrs=true",
+        "--incompatible_unconditional_select_none_uses_attr_default="
+            + unconditionalSelectNoneUsesAttrDefault);
+    scratch.file(
+        "x/defs.bzl",
+        """
+        def _impl(ctx):
+            return []
+
+        starlark_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "bool_attr": attr.bool(default = True),
+                "label_list_attr": attr.label_list(default = ["//x:dep"]),
+                "string_attr": attr.string(default = "attr_default"),
+            },
+        )
+        """);
+    scratch.file(
+        "x/BUILD",
+        """
+        load(":defs.bzl", "starlark_rule")
+
+        starlark_rule(
+            name = "starlark",
+            bool_attr = select({"//conditions:default": None}),
+            label_list_attr = select({"//conditions:default": None}),
+            string_attr = select({"//conditions:default": None}),
+        )
+
+        example_rule(
+            name = "native",
+            %s = select({"//conditions:default": None}),
+        )
+        """
+            .formatted(computedDefaultAttr.getName()));
+    Rule starlarkRule = (Rule) getTarget("//x:starlark");
+    Rule nativeRule = (Rule) getTarget("//x:native");
+    RawAttributeMapper starlarkAttrs = RawAttributeMapper.of(starlarkRule);
+    RawAttributeMapper nativeAttrs = RawAttributeMapper.of(nativeRule);
+
+    if (unconditionalSelectNoneUsesAttrDefault) {
+      // The attribute is left unset, so its own (possibly computed) default applies.
+      assertThat(starlarkAttrs.get("bool_attr", Type.BOOLEAN)).isTrue();
+      assertThat(starlarkAttrs.get("label_list_attr", BuildType.LABEL_LIST))
+          .containsExactly(Label.parseCanonicalUnchecked("//x:dep"));
+      assertThat(starlarkAttrs.get("string_attr", Type.STRING)).isEqualTo("attr_default");
+      assertThat(nativeAttrs.get(computedDefaultAttr.getName(), Type.STRING)).isEqualTo("computed");
+      assertThat(starlarkRule.isAttributeValueExplicitlySpecified("bool_attr")).isFalse();
+      assertThat(starlarkRule.isAttributeValueExplicitlySpecified("label_list_attr")).isFalse();
+      assertThat(starlarkRule.isAttributeValueExplicitlySpecified("string_attr")).isFalse();
+      assertThat(nativeRule.isAttributeValueExplicitlySpecified(computedDefaultAttr.getName()))
+          .isFalse();
+    } else {
+      // Legacy behavior: the attribute is set to its type's default value.
+      assertThat(starlarkAttrs.get("bool_attr", Type.BOOLEAN)).isFalse();
+      assertThat(starlarkAttrs.get("label_list_attr", BuildType.LABEL_LIST)).isEmpty();
+      assertThat(starlarkAttrs.get("string_attr", Type.STRING)).isEmpty();
+      assertThat(nativeAttrs.get(computedDefaultAttr.getName(), Type.STRING)).isEmpty();
+    }
+  }
+
   private Attribute attrAt(int attrIndex) {
     return rule.getRuleClassObject().getAttributeProvider().getAttribute(attrIndex);
   }
