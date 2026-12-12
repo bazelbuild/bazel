@@ -86,9 +86,10 @@ class RemoteRepoContentsCacheRewindingTest(
 
     # Build the other target: fails due to the lost input
     _, _, stderr = self.RunBazel(['build', '@my_repo//sub:sub'])
-    # First restart recovers @my_repo, the next one recovers @platforms.
+    # The restart recovers @my_repo. @platforms//host, whose BUILD file is also
+    # lost, isn't reloaded since nothing it depends on has changed.
     self.assertEqual(
-        2,
+        1,
         stderr.count(
             'Found transient remote cache error, retrying the build...'
         ),
