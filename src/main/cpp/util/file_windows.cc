@@ -745,13 +745,13 @@ string GetCwd() {
 }
 
 bool ChangeDirectory(const string& path) {
-  string spath;
+  wstring wspath;
   string error;
-  if (!AsShortWindowsPath(path, &spath, &error)) {
+  if (!AsShortWindowsPath(CstringToWstring(path), &wspath, &error)) {
     BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
         << "ChangeDirectory(" << path << "): failed: " << error;
   }
-  return ::SetCurrentDirectoryA(spath.c_str()) == TRUE;
+  return ::SetCurrentDirectoryW(wspath.c_str()) == TRUE;
 }
 static void ForEachDirectoryEntryW(const wstring& path,
                                    DirectoryEntryConsumerW* consumer) {
