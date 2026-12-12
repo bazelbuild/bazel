@@ -1633,10 +1633,34 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   public BaselineConfigurations setBaselineConfiguration(
       BuildOptions buildOptions, ExtendedEventHandler eventHandler)
       throws InvalidConfigurationException, InterruptedException {
-    BuildOptions execBaseline = adjustForExec(buildOptions, eventHandler);
+    BuildOptions execBaseline =
+        adjustForExec(
+            buildOptions.get(CoreOptions.class).getStaticExecBaseline()
+                ? staticExecBaselineSource(buildOptions)
+                : buildOptions,
+            eventHandler);
     BaselineOptionsFunction.BASELINE_CONFIGURATION.set(injectable(), buildOptions);
     BaselineOptionsFunction.BASELINE_EXEC_CONFIGURATION.set(injectable(), execBaseline);
     return new BaselineConfigurations(buildOptions, execBaseline);
+  }
+
+  /**
+   * Returns the options that {@code --experimental_static_exec_baseline} applies the exec
+   * transition to: defaults for the fragments of {@code buildOptions}, so the exec baseline (and
+   * with it the {@code -exec-ST-<hash>} of every exec configuration) doesn't depend on the command
+   * line.
+   *
+   * <p>Only the flag itself and {@code --experimental_exec_config} are copied, so that the
+   * baseline uses the same exec transition as the exec configurations it is compared against.
+   */
+  private static BuildOptions staticExecBaselineSource(BuildOptions buildOptions) {
+    BuildOptions defaults =
+        BuildOptions.getDefaultBuildOptionsForFragments(buildOptions.getFragmentClasses());
+    CoreOptions from = buildOptions.get(CoreOptions.class);
+    CoreOptions to = defaults.get(CoreOptions.class);
+    to.setStaticExecBaseline(true);
+    to.setStarlarkExecConfig(from.getStarlarkExecConfig());
+    return defaults;
   }
 
   private BuildOptions adjustForExec(BuildOptions buildOptions, ExtendedEventHandler eventHandler)
