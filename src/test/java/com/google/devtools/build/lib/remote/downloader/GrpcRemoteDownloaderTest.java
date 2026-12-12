@@ -717,7 +717,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_disabledByDefaultBypassesGrpc() throws Exception {
-    assertThat(remoteOptions.getExperimentalRemoteDownloaderBzlmod()).isFalse();
+    assertThat(remoteOptions.getIncompatibleRemoteDownloaderForRegistries()).isFalse();
     serviceRegistry.addService(
         new FetchImplBase() {
           @Override
@@ -726,7 +726,7 @@ public class GrpcRemoteDownloaderTest {
             responseObserver.onError(
                 new AssertionError(
                     "gRPC downloader should not be called when"
-                        + " --experimental_remote_downloader_bzlmod is false"));
+                        + " --incompatible_remote_downloader_for_registries is false"));
           }
         });
     byte[] httpBytes = "module(name = \"foo\")".getBytes(UTF_8);
@@ -751,7 +751,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_ok() throws Exception {
-    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
     final byte[] content = "module(name = \"foo\")".getBytes(UTF_8);
     final Digest contentDigest = DIGEST_UTIL.compute(content);
     final Checksum checksum = Checksum.fromString(KeyType.SHA256, contentDigest.getHash());
@@ -800,7 +800,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_notFoundThrowsFileNotFoundException() throws Exception {
-    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
     remoteOptions.setRemoteDownloaderLocalFallback(false);
     serviceRegistry.addService(
         new FetchImplBase() {
@@ -833,7 +833,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_withoutChecksumSetsOldestContentAccepted() throws Exception {
-    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
     final byte[] content = "{\"mirrors\": []}".getBytes(UTF_8);
     final Digest contentDigest = DIGEST_UTIL.compute(content);
 
@@ -875,7 +875,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_rpcNotFoundThrowsFileNotFoundException() throws Exception {
-    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
     remoteOptions.setRemoteDownloaderLocalFallback(false);
     serviceRegistry.addService(
         new FetchImplBase() {
@@ -901,7 +901,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_nonNotFoundStatusThrowsIOException() throws Exception {
-    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
     remoteOptions.setRemoteDownloaderLocalFallback(false);
     serviceRegistry.addService(
         new FetchImplBase() {
@@ -936,7 +936,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_checksumMismatchThrows() throws Exception {
-    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
     remoteOptions.setRemoteDownloaderLocalFallback(false);
     final byte[] content = "wrong content".getBytes(UTF_8);
     final Digest contentDigest = DIGEST_UTIL.compute(content);
@@ -980,7 +980,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_localFallback() throws Exception {
-    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
     remoteOptions.setRemoteDownloaderLocalFallback(true);
     serviceRegistry.addService(
         new FetchImplBase() {
@@ -1016,7 +1016,7 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testDownloadAndRead_fileUriBypassesGrpc() throws Exception {
-    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
     remoteOptions.setRemoteDownloaderLocalFallback(false);
     serviceRegistry.addService(
         new FetchImplBase() {
