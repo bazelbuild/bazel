@@ -91,6 +91,7 @@ import com.google.devtools.build.lib.skyframe.SkyframeAnalysisAndExecutionResult
 import com.google.devtools.build.lib.skyframe.SkyframeAnalysisResult;
 import com.google.devtools.build.lib.skyframe.SkyframeBuildView;
 import com.google.devtools.build.lib.skyframe.SkyframeBuildView.BuildDriverKeyTestContext;
+import com.google.devtools.build.lib.skyframe.SkyframeBuildView.CoverageReportArtifacts;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BaselineConfigurations;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
@@ -175,7 +176,7 @@ public class BuildView {
 
   private final ConfiguredRuleClassProvider ruleClassProvider;
 
-  @Nullable private ImmutableSet<Artifact> memoizedCoverageArtifacts;
+  @Nullable private CoverageReportArtifacts memoizedCoverageArtifacts;
 
   /** A factory class to create the coverage report action. May be null. */
   @Nullable private final CoverageReportActionFactory coverageReportActionFactory;
@@ -719,9 +720,11 @@ public class BuildView {
         viewOptions, configuredTargets, aspects, artifactsToBuild, eventHandler);
 
     // Coverage
-    artifactsToBuild.addAll(
+    CoverageReportArtifacts coverageReportArtifacts =
         memoizedGetCoverageArtifactsHelper(
-            configuredTargets, allTargetsToTest, eventHandler, eventBus));
+            configuredTargets, allTargetsToTest, eventHandler, eventBus);
+    artifactsToBuild.addAll(coverageReportArtifacts.outputs());
+    skyframeExecutor.setBaselineCoverageReport(coverageReportArtifacts.baselineReport());
 
     // TODO(cparsons): If extra actions are ever removed, this filtering step can probably be
     //  removed as well: the only concern would be action conflicts involving coverage artifacts,
@@ -1070,7 +1073,7 @@ public class BuildView {
     }
   }
 
-  private ImmutableSet<Artifact> memoizedGetCoverageArtifactsHelper(
+  private synchronized CoverageReportArtifacts memoizedGetCoverageArtifactsHelper(
       Set<ConfiguredTarget> configuredTargets,
       Set<ConfiguredTarget> allTargetsToTest,
       EventHandler eventHandler,
@@ -1083,14 +1086,14 @@ public class BuildView {
     return memoizedCoverageArtifacts;
   }
 
-  private ImmutableSet<Artifact> constructCoverageArtifacts(
+  private CoverageReportArtifacts constructCoverageArtifacts(
       Set<ConfiguredTarget> configuredTargets,
       Set<ConfiguredTarget> allTargetsToTest,
       EventHandler eventHandler,
       EventBus eventBus)
       throws InterruptedException {
     if (coverageReportActionFactory == null) {
-      return ImmutableSet.of();
+      return CoverageReportArtifacts.NONE;
     }
     CoverageReportActionsWrapper actionsWrapper =
         coverageReportActionFactory.createCoverageReportActionsWrapper(
@@ -1103,10 +1106,12 @@ public class BuildView {
             skyframeExecutor.getActionKeyContext(),
             CoverageReportValue.COVERAGE_REPORT_KEY);
     if (actionsWrapper == null) {
-      return ImmutableSet.of();
+      return CoverageReportArtifacts.NONE;
     }
-    skyframeExecutor.injectCoverageReportData(actionsWrapper.getActions());
-    return ImmutableSet.copyOf(actionsWrapper.getCoverageOutputs());
+    skyframeExecutor.setCoverageReportActions(actionsWrapper.getActions());
+    return new CoverageReportArtifacts(
+        ImmutableSet.copyOf(actionsWrapper.getCoverageOutputs()),
+        actionsWrapper.getBaselineReportArtifact());
   }
 
   public static BuildOptions getTopLevelConfigurationTrimmedOfTestOptions(

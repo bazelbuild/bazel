@@ -718,4 +718,102 @@ function test_starlark_rule_custom_baseline_coverage_with_split_postprocessing()
   do_test_starlark_rule_custom_baseline_coverage
 }
 
+function do_test_baseline_report_built_while_tests_run() {
+  if is_windows; then
+    echo "Skipping test on Windows" && return
+  fi
+
+  mkdir -p test
+  cat <<'EOF' > test/rules.bzl
+def _my_library_impl(ctx):
+    return [
+        coverage_common.instrumented_files_info(
+            ctx = ctx,
+            source_attributes = ["srcs"],
+        ),
+    ]
+
+my_library = rule(
+    implementation = _my_library_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = True),
+    },
+)
+
+def _my_test_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        output = out,
+        content = """#!/bin/bash
+for _ in {1..60}; do
+  [[ -f "$BASELINE_REPORT" ]] && break
+  sleep 1
+done
+[[ -f "$BASELINE_REPORT" ]] || exit 1
+cat "$BASELINE_REPORT" > "$COVERAGE_DIR/my_test.dat"
+""",
+        is_executable = True,
+    )
+    return [
+        DefaultInfo(executable = out),
+        coverage_common.instrumented_files_info(
+            ctx = ctx,
+            dependency_attributes = ["deps"],
+        ),
+    ]
+
+my_test = rule(
+    implementation = _my_test_impl,
+    test = True,
+    attrs = {
+        "deps": attr.label_list(),
+        "_lcov_merger": attr.label(
+            default = configuration_field(fragment = "coverage", name = "output_generator"),
+            cfg = config.exec(exec_group = "test"),
+        ),
+    },
+)
+EOF
+
+  cat <<'EOF' > test/BUILD
+load(":rules.bzl", "my_library", "my_test")
+
+my_library(
+    name = "lib",
+    srcs = ["lib.txt"],
+)
+
+my_test(
+    name = "my_test",
+    deps = [":lib"],
+)
+EOF
+  touch test/lib.txt
+
+  local -r baseline_report="$(bazel info output_path)/_coverage/_baseline_report.dat"
+  bazel coverage //test:my_test \
+      --combined_report=lcov \
+      --spawn_strategy=local \
+      --test_env=BASELINE_REPORT="$baseline_report" \
+      "$@" &> $TEST_log \
+      || fail "Coverage run failed but should have succeeded."
+  local expected_coverage="SF:test/lib.txt
+FNF:0
+FNH:0
+LH:0
+LF:0
+end_of_record"
+  assert_coverage_result "$expected_coverage" bazel-out/_coverage/_coverage_report.dat
+}
+
+function test_baseline_report_built_while_tests_run() {
+  do_test_baseline_report_built_while_tests_run \
+      --experimental_merged_skyframe_analysis_execution
+}
+
+function test_baseline_report_built_while_tests_run_without_merged_analysis_and_execution() {
+  do_test_baseline_report_built_while_tests_run \
+      --noexperimental_merged_skyframe_analysis_execution
+}
+
 run_suite "test tests"

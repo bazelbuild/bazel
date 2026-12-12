@@ -472,6 +472,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   // BuildDriverFunction.
   @Nullable private TestTypeResolver testTypeResolver;
 
+  @Nullable private volatile ImmutableList<ActionAnalysisMetadata> coverageReportActions;
+  @Nullable private volatile Artifact baselineCoverageReport;
+
   // This boolean controls whether FILE_STATE or DIRECTORY_LISTING_STATE nodes are dropped after the
   // corresponding FILE or DIRECTORY_LISTING nodes are evaluated.
   // See b/261019506.
@@ -957,7 +960,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             skyframeActionExecutor,
             this::getSkycacheReaderDepsProvider));
     map.put(SkyFunctions.BUILD_INFO, new WorkspaceStatusFunction(this::makeWorkspaceStatusAction));
-    map.put(SkyFunctions.COVERAGE_REPORT, new CoverageReportFunction(actionKeyContext));
+    map.put(
+        SkyFunctions.COVERAGE_REPORT,
+        new CoverageReportFunction(actionKeyContext, () -> coverageReportActions));
     map.put(SkyFunctions.ACTION_EXECUTION, newActionExecutionFunction());
     map.put(
         SkyFunctions.RECURSIVE_FILESYSTEM_TRAVERSAL,
@@ -1605,8 +1610,23 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     return workspaceStatusActionFactory.createWorkspaceStatusAction(env);
   }
 
-  public void injectCoverageReportData(ImmutableList<ActionAnalysisMetadata> actions) {
-    CoverageReportFunction.COVERAGE_REPORT_KEY.set(injectable(), actions);
+  public void setCoverageReportActions(ImmutableList<ActionAnalysisMetadata> actions) {
+    coverageReportActions = actions;
+  }
+
+  /**
+   * Returns the baseline coverage report of the current build if it is known to be requested.
+   *
+   * <p>Contrary to the other coverage report artifacts, it doesn't depend on any test and is thus
+   * built while the tests are running.
+   */
+  @Nullable
+  public Artifact getBaselineCoverageReport() {
+    return baselineCoverageReport;
+  }
+
+  public void setBaselineCoverageReport(@Nullable Artifact baselineCoverageReport) {
+    this.baselineCoverageReport = baselineCoverageReport;
   }
 
   private void setDefaultVisibility(RuleVisibility defaultVisibility) {
@@ -2657,6 +2677,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     checkActive();
     buildDriverFunction.setShouldCheckForConflictWithTraversal(
         () -> conflictCheckingModeInThisBuild == WITH_TRAVERSAL);
+    buildDriverFunction.setBaselineCoverageReport(this::getBaselineCoverageReport);
     if (conflictCheckingModeInThisBuild != NONE) {
       initializeSkymeldConflictFindingStates();
     }
