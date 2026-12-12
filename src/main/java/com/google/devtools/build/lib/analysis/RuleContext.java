@@ -1606,12 +1606,8 @@ public class RuleContext extends TargetContext
     }
 
     private void checkAttributesNonEmpty(AttributeMap attributes) {
-      for (String attributeName : attributes.getAttributeNames()) {
-        Attribute attr = attributes.getAttributeDefinition(attributeName);
-        if (!attr.isNonEmpty()) {
-          continue;
-        }
-        Object attributeValue = attributes.get(attributeName, attr.getType());
+      for (Attribute attr : getRule().getRuleClassObject().getNonEmptyAttributes()) {
+        Object attributeValue = attributes.get(attr.getName(), attr.getType());
 
         // TODO(adonovan): define in terms of Starlark.len?
         boolean isEmpty = false;
@@ -1627,15 +1623,9 @@ public class RuleContext extends TargetContext
     }
 
     private void checkAttributesForDuplicateLabels(ConfiguredAttributeMapper attributes) {
-      for (String attributeName : attributes.getAttributeNames()) {
-        Attribute attr = attributes.getAttributeDefinition(attributeName);
-        if (attr.getType() != BuildType.LABEL_LIST) {
-          // It is not obvious but correct to skip LABEL_LIST_DICT here: since concatenating selects
-          // of dicts of lists does not concatenate the lists but picks the last one for each key,
-          // all possible duplicates have already been ruled out by AggregatingAttributeMapper.
-          continue;
-        }
-
+      // LABEL_LIST_DICT concatenation uses the last value for a key. AggregatingAttributeMapper
+      // has already ruled out duplicates inside each individual list.
+      for (Attribute attr : getRule().getRuleClassObject().getLabelListAttributes()) {
         Set<Label> duplicates = attributes.checkForDuplicateLabels(attr);
         for (Label label : duplicates) {
           reporter.attributeError(attr.getName(), String.format("Label '%s' is duplicated", label));
