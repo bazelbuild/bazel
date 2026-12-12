@@ -950,6 +950,14 @@ public class RemoteActionFileSystem extends FileSystem {
       return new RemoteInMemoryFileInfo(clock);
     }
 
+    final RemoteInMemoryFileInfo newRemoteFile(FileArtifactValue metadata, int permissions) {
+      checkArgument(metadata.isRemote(), "metadata is not remote: %s", metadata);
+      var file = new RemoteInMemoryFileInfo(clock);
+      file.set(metadata);
+      chmod(file, permissions);
+      return file;
+    }
+
     protected void injectFile(PathFragment path, FileArtifactValue metadata) throws IOException {
       checkArgument(metadata.isRemote(), "metadata is not remote: %s", metadata);
       createDirectoryAndParents(path.getParentDirectory());
