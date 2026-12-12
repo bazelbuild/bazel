@@ -13,7 +13,10 @@
 // limitations under the License.
 package com.google.devtools.build.lib.exec;
 
+import static java.util.stream.Collectors.joining;
+
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.analysis.test.TestRunnerAction;
 import com.google.devtools.build.lib.util.UserUtils;
@@ -41,6 +44,8 @@ public class TestPolicy {
   public static final String INHERITED = "${inherited}";
 
   public static final TestPolicy EMPTY_POLICY = new TestPolicy(ImmutableMap.of());
+
+  private static final ImmutableSet<String> TEMP_ENV_VARS = ImmutableSet.of("TMPDIR", "TEMP", "TMP");
 
   private final ImmutableMap<String, String> envVariables;
 
@@ -104,7 +109,8 @@ public class TestPolicy {
     testAction.getEnvironment().resolve(env, clientEnv);
 
     // Overwrite with the environment common to all tests, see --test_env.
-    testAction.getConfiguration().getTestActionEnvironment().resolve(env, clientEnv);
+    var testEnv = testAction.getConfiguration().getTestActionEnvironment();
+    testEnv.resolve(env, clientEnv);
 
     // Rule-specified test env.
     testAction.getExtraTestEnv().resolve(env, clientEnv);
@@ -112,6 +118,13 @@ public class TestPolicy {
     // Setup bazel test-specific env variables; note that this does not overwrite
     // some values if they're already set.
     testAction.setupEnvVariables(env, pathMapper);
+
+    // Local spawn runners can supply their own temp variables after this policy is applied.
+    // Tell the test wrapper which variables to set to TEST_TMPDIR.
+    ImmutableSet<String> unsetTestEnv = testEnv.getUnsetEnv();
+    env.put(
+        "BAZEL_TEST_TMPDIR_VARS",
+        TEMP_ENV_VARS.stream().filter(var -> !unsetTestEnv.contains(var)).collect(joining(" ")));
 
     return env;
   }
