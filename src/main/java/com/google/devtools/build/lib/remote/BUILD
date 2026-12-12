@@ -93,6 +93,7 @@ java_library(
         "//src/tools/remote:__subpackages__",
     ],
     deps = [
+        ":Retrier",
         ":combined_cache",
         ":remote_external_overlay_file_system",
         ":upload_manifest",
@@ -116,6 +117,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//third_party/java/grpc:core",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
