@@ -67,6 +67,7 @@ import com.google.devtools.build.lib.skyframe.proto.ActionRewind.LostInput;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException.FallbackToBuildRewindingException;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException.GenericActionRewindException;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
+import com.google.devtools.build.lib.vfs.LostRepoFileRecorder;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyFunction.Reset;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -160,6 +161,10 @@ public final class ActionRewindStrategy {
       Set<Artifact> builtArtifacts,
       Environment env)
       throws ActionRewindException, InterruptedException {
+    // Checked first, since enabling rewinding doesn't help with these.
+    if (recordLostRepoFiles(lostOutputsByDigest.values())) {
+      throw failForLostRepoFiles(lostOutputsByDigest, LostType.OUTPUT, env.getListener());
+    }
     checkRewindingEnabled(lostOutputsByDigest, LostType.OUTPUT, env.getListener());
 
     ImmutableList<LostInputRecord> lostRecords = createLostInputRecords(lostOutputsByDigest);
@@ -236,6 +241,10 @@ public final class ActionRewindStrategy {
       long actionStartTimeNanos)
       throws ActionRewindException, InterruptedException {
     ImmutableSetMultimap<String, ActionInput> lostInputsByDigest = e.getLostInputs();
+    // Checked first, since enabling rewinding doesn't help with these.
+    if (recordLostRepoFiles(lostInputsByDigest.values())) {
+      throw failForLostRepoFiles(lostInputsByDigest, LostType.INPUT, env.getListener());
+    }
     checkRewindingEnabled(lostInputsByDigest, LostType.INPUT, env.getListener());
 
     ImmutableList<LostInputRecord> lostInputRecords = createLostInputRecords(lostInputsByDigest);
@@ -316,13 +325,73 @@ public final class ActionRewindStrategy {
       // can still trigger invocation retries in BlazeCommandDispatcher without passing here.
       return;
     }
+    // When action rewinding is disabled, recover by retrying the invocation in
+    // BlazeCommandDispatcher instead.
+    throw failWithoutRewinding(
+        lostArtifacts,
+        lostType,
+        listener,
+        "Unexpected lost %s (pass --rewind_lost_inputs to enable recovery): %s"
+            .formatted(lostType.description, prettyPrint(lostArtifacts.values())),
+        lostType.codeWhenDisabled);
+  }
+
+  /**
+   * Records lost source files of external repositories retrieved from the remote repo contents
+   * cache with the file system that serves them. Other lost source files are left to the check in
+   * {@link #checkDerived}, which crashes because they can't be lost.
+   *
+   * @return whether any of the lost artifacts is such a repository file
+   */
+  private static boolean recordLostRepoFiles(ImmutableCollection<ActionInput> lostArtifacts) {
+    boolean lostRepoFiles = false;
+    for (ActionInput lost : lostArtifacts) {
+      // A recorded repository is fetched again after this command, which recovers the file.
+      if (lost instanceof Artifact artifact
+          && artifact.isSourceArtifact()
+          && artifact.getPath().getFileSystem() instanceof LostRepoFileRecorder recorder
+          && recorder.recordLostRepoFile(artifact.getPath().asFragment())) {
+        lostRepoFiles = true;
+      }
+    }
+    return lostRepoFiles;
+  }
+
+  /**
+   * Returns the exception to fail with when lost artifacts include files of external repositories,
+   * which can't be recreated by rewinding actions. The file system that serves them fetches their
+   * repositories again after the command, so that a retried invocation or the next build recovers
+   * them.
+   */
+  private ActionRewindException failForLostRepoFiles(
+      ImmutableSetMultimap<String, ActionInput> lostArtifacts,
+      LostType lostType,
+      ExtendedEventHandler listener) {
+    return failWithoutRewinding(
+        lostArtifacts,
+        lostType,
+        listener,
+        "Lost %s that are source files, which rewinding can't recover: %s"
+            .formatted(lostType.description, prettyPrint(lostArtifacts.values())),
+        Code.LOST_INPUT_UNRECOVERABLE_SOURCE);
+  }
+
+  /**
+   * Returns the exception to fail the action with when the given lost artifacts can't be recovered
+   * by rewinding it: a fallback to retrying the invocation if invocation retries are enabled,
+   * otherwise a failure with the given message and code.
+   */
+  private ActionRewindException failWithoutRewinding(
+      ImmutableSetMultimap<String, ActionInput> lostArtifacts,
+      LostType lostType,
+      ExtendedEventHandler listener,
+      String message,
+      Code code) {
     if (skyframeActionExecutor.invocationRetriesEnabled()) {
       // Bazel's (but not Blaze's) remote implementation needs to learn about lost digests so that
       // the retried invocation doesn't accept the same stale action result.
       listener.post(new LostInputsEvent(lostArtifacts.keySet()));
-      // When action rewinding is disabled, recover by retrying the invocation in
-      // BlazeCommandDispatcher instead.
-      throw new FallbackToBuildRewindingException(
+      return new FallbackToBuildRewindingException(
           lostArtifacts.entries().stream()
               .limit(MAX_LOST_INPUTS_RECORDED)
               .map(lost -> "%s (%s)".formatted(prettyPrint(lost.getValue()), lost.getKey()))
@@ -332,10 +401,7 @@ public final class ActionRewindStrategy {
                       "Lost %s no longer available remotely: ".formatted(lostType.description),
                       "")));
     }
-    throw new GenericActionRewindException(
-        "Unexpected lost %s (pass --rewind_lost_inputs to enable recovery): %s"
-            .formatted(lostType.description, prettyPrint(lostArtifacts.values())),
-        lostType.codeWhenDisabled);
+    return new GenericActionRewindException(message, code);
   }
 
   private RewindPlanResult prepareRewindPlan(
