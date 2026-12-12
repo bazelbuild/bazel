@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryFunctionExceptio
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CandidateRepo;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.LinkedEntry;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.bazel.repository.starlark.NeedsSkyframeRestartException;
 import com.google.devtools.build.lib.bazel.repository.starlark.RepoMetadata;
@@ -167,6 +168,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
           return new Failure(String.format("Repository '%s' is not defined", repositoryName));
         }
         case RepoDefinitionValue.RepoOverride(PathFragment repoPath) -> {
+          repoContentsCache.forgetLink(repositoryName.getName());
           return setupOverride(repoPath, env, repoRoot, repositoryName);
         }
         case RepoDefinitionValue.Found(RepoDefinition rd) -> {
@@ -226,6 +228,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
       Path repoRoot,
       RepoDefinition repoDefinition)
       throws InterruptedException, RepositoryFunctionException {
+    // The paths below that set up the repo from the contents cache record the entry again.
+    repoContentsCache.forgetLink(repositoryName.getName());
     var digestWriter =
         DigestWriter.create(env, directories, repositoryName, repoDefinition, starlarkSemantics);
     if (digestWriter == null) {
@@ -258,7 +262,11 @@ public final class RepositoryFetchFunction implements SkyFunction {
 
     if (shouldUseCachedRepoContents(env, repoDefinition)) {
       // Make sure marker file is up-to-date; correctly describes the current repository state
-      if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()) {
+      // A repo that links to a cache entry that is gone, or that is in the layout of older Bazel
+      // versions, is set up again.
+      if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()
+          && repoContentsCache.useLinkedEntry(repositoryName.getName(), repoRoot)
+              == LinkedEntry.USABLE) {
         return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
       }
       if (env.valuesMissing()) {
@@ -270,6 +278,9 @@ public final class RepositoryFetchFunction implements SkyFunction {
         ImmutableList<CandidateRepo> candidateRepos =
             repoContentsCache.getCandidateRepos(digestWriter.predeclaredInputHash);
         for (CandidateRepo candidate : candidateRepos) {
+          if (!repoContentsCache.useEntry(candidate)) {
+            continue;
+          }
           if (digestWriter
               .areRepositoryAndMarkerFileConsistent(env, candidate.recordedInputsFile())
               .isEmpty()) {
@@ -286,6 +297,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
                 == null) {
               return null;
             }
+            repoContentsCache.recordLink(repositoryName.getName(), candidate);
             candidate.touch();
             return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
           }
@@ -376,7 +388,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
           try {
             newCacheEntry =
                 repoContentsCache.moveToCache(
-                    repoRoot, digestWriter.markerPath, digestWriter.predeclaredInputHash);
+                    repositoryName.getName(),
+                    repoRoot,
+                    digestWriter.markerPath,
+                    digestWriter.predeclaredInputHash);
           } catch (IOException e) {
             throw new RepositoryFunctionException(
                 new IOException(
@@ -415,7 +430,11 @@ public final class RepositoryFetchFunction implements SkyFunction {
           Transience.TRANSIENT);
     }
 
-    if (!repoRootExists) {
+    // A repo that links to a cache entry that is gone can't be used. One that links to an entry in
+    // the layout of older Bazel versions is used like any other repo that isn't up-to-date.
+    if (!repoRootExists
+        || repoContentsCache.useLinkedEntry(repositoryName.getName(), repoRoot)
+            == LinkedEntry.UNUSABLE) {
       // The repository isn't on the file system, there is nothing we can do.
       throw new RepositoryFunctionException(
           new IOException(
