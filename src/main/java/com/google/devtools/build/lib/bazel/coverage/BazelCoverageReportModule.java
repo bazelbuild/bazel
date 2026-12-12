@@ -126,7 +126,8 @@ public class BazelCoverageReportModule extends BlazeModule {
                   args.reportGenerator().getExecutable().getExecPathString(),
                   // A file that contains all the exec paths to the coverage artifacts
                   "--reports_file=" + args.lcovArtifact().getExecPathString(),
-                  "--output_file=" + lcovOutput.getExecPathString());
+                  "--output_file=" + lcovOutput.getExecPathString(),
+                  "--parse_parallelism=" + CoverageReportActionBuilder.PARSE_PARALLELISM);
         return argsBuilder.build();
       }
 
