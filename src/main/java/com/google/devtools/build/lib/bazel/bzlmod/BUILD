@@ -145,6 +145,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/skyframe",
+        "//third_party/java/error_prone:annotations",
         "//third_party/java/flogger",
         "//third_party/java/gson",
         "//third_party/java/guava:annotations",

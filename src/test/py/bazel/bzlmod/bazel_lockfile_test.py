@@ -4713,6 +4713,35 @@ class BazelLockfileTest(test_base.TestBase):
     )
     self.assertNotIn('evaluating ext', ''.join(stderr))
 
+  def testFailedHiddenLockfileWriteIsRetried(self):
+    self._setUpReproducibleExtensionWithInput()
+    self.ScratchFile('input.txt', ['1'])
+    self.RunBazel(['build', '@repo//:t'])
+
+    # Changing the facts updates the hidden lockfile, but writing it fails
+    # since a directory is in the way, even for root and on Windows.
+    os.remove(self.hidden_lockfile)
+    os.mkdir(self.hidden_lockfile)
+    self.addCleanup(
+        lambda: os.path.isdir(self.hidden_lockfile)
+        and os.rmdir(self.hidden_lockfile)
+    )
+    self.ScratchFile('input.txt', ['2'])
+    self.RunBazel(['build', '@repo//:t'])
+    self.assertTrue(os.path.isdir(self.hidden_lockfile))
+
+    # The next command writes it once that is possible again.
+    os.rmdir(self.hidden_lockfile)
+    self.RunBazel(['build', '@repo//:t'])
+    self.assertTrue(
+        os.path.isfile(self.hidden_lockfile), 'hidden lockfile not rewritten'
+    )
+    with open(self.hidden_lockfile, 'r') as f:
+      self.assertEqual(
+          json.loads(f.read())['facts']['//:extension.bzl%ext'],
+          {'input': {'value': '2'}},
+      )
+
 
 if __name__ == '__main__':
   absltest.main()

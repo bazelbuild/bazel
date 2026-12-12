@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.skyframe.MemoizingEvaluator;
+import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.gson.JsonIOException;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -208,9 +209,11 @@ public class BazelLockFileModule extends BlazeModule {
                       .setFactsVersions(relevantHiddenFactsVersions)
                       .build();
 
-              if (!newHiddenLockfile.equals(oldHiddenLockfile)) {
+              // Only update the cache after a successful write, so that a failed one is retried
+              // by the next command instead of being masked by the cache.
+              if (!newHiddenLockfile.equals(oldHiddenLockfile)
+                  && updateLockfile(outputBase, newHiddenLockfile)) {
                 hiddenLockfileCache.set(newHiddenLockfile);
-                updateLockfile(outputBase, newHiddenLockfile);
               }
             });
 
@@ -218,6 +221,7 @@ public class BazelLockFileModule extends BlazeModule {
       updateLockfile.join();
       updateHiddenLockfile.join();
     } catch (InterruptedException e) {
+      // As before, the writers keep running and finish after the command returns.
       Thread.currentThread().interrupt();
       logger.atSevere().withCause(e).log(
           "Interrupted while updating MODULE.bazel.lock file: %s", e.getMessage());
@@ -332,9 +336,11 @@ public class BazelLockFileModule extends BlazeModule {
    *
    * @param lockfileRoot Root under which the lockfile is located
    * @param updatedLockfile The updated lockfile data to save
+   * @return whether the lockfile was written successfully
    */
   @VisibleForTesting
-  static void updateLockfile(Path lockfileRoot, BazelLockFileValue updatedLockfile) {
+  @CanIgnoreReturnValue
+  static boolean updateLockfile(Path lockfileRoot, BazelLockFileValue updatedLockfile) {
     RootedPath lockfilePath =
         RootedPath.toRootedPath(Root.fromPath(lockfileRoot), LabelConstants.MODULE_LOCKFILE_NAME);
     try (var outputStream = lockfilePath.asPath().getOutputStream();
@@ -353,6 +359,8 @@ public class BazelLockFileModule extends BlazeModule {
     } catch (IOException e) {
       logger.atSevere().withCause(e).log(
           "Error while updating MODULE.bazel.lock file: %s", e.getMessage());
+      return false;
     }
+    return true;
   }
 }

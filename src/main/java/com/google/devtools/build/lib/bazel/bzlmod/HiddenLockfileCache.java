@@ -68,7 +68,7 @@ public final class HiddenLockfileCache {
     return value;
   }
 
-  /** Records the contents that are being written to the hidden lockfile. */
+  /** Records the contents that have been written to the hidden lockfile. */
   synchronized void set(BazelLockFileValue value) {
     this.value = value;
   }
