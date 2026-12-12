@@ -77,6 +77,7 @@ import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 import io.grpc.util.MutableHandlerRegistry;
 import io.reactivex.rxjava3.core.Single;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -712,5 +713,337 @@ public class GrpcRemoteDownloaderTest {
         .isEqualTo("new content");
     assertThat(new String(FileSystemUtils.readContent(outsideFile), UTF_8))
         .isEqualTo("protected\n");
+  }
+
+  @Test
+  public void testDownloadAndRead_disabledByDefaultBypassesGrpc() throws Exception {
+    assertThat(remoteOptions.getExperimentalRemoteDownloaderBzlmod()).isFalse();
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onError(
+                new AssertionError(
+                    "gRPC downloader should not be called when"
+                        + " --experimental_remote_downloader_bzlmod is false"));
+          }
+        });
+    byte[] httpBytes = "module(name = \"foo\")".getBytes(UTF_8);
+    Downloader fallbackDownloader = mock(Downloader.class);
+    when(fallbackDownloader.downloadAndRead(any(), any(), any(), any(), any()))
+        .thenReturn(httpBytes);
+
+    final GrpcRemoteDownloader downloader =
+        newDownloader(new InMemoryCacheClient(), fallbackDownloader);
+
+    byte[] downloaded =
+        downloader.downloadAndRead(
+            ImmutableList.of(URI.create("https://bcr.bazel.build/modules/foo/1.0/MODULE.bazel")),
+            StaticCredentials.EMPTY,
+            Optional.empty(),
+            eventHandler,
+            ImmutableMap.of());
+
+    assertThat(downloaded).isEqualTo(httpBytes);
+    assertThat(eventHandler.getPosts()).isEmpty();
+  }
+
+  @Test
+  public void testDownloadAndRead_ok() throws Exception {
+    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    final byte[] content = "module(name = \"foo\")".getBytes(UTF_8);
+    final Digest contentDigest = DIGEST_UTIL.compute(content);
+    final Checksum checksum = Checksum.fromString(KeyType.SHA256, contentDigest.getHash());
+
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            assertThat(request.getUrisList())
+                .containsExactly("https://bcr.bazel.build/modules/foo/1.0/MODULE.bazel");
+            assertThat(request.getQualifiersList())
+                .contains(
+                    Qualifier.newBuilder()
+                        .setName("checksum.sri")
+                        .setValue(checksum.toSubresourceIntegrity())
+                        .build());
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder().setBlobDigest(contentDigest).build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    final RemoteCacheClient cacheClient = new InMemoryCacheClient();
+    getFromFuture(
+        cacheClient.uploadBlob(
+            context, contentDigest, ByteString.copyFrom(content), /* force= */ false));
+    final GrpcRemoteDownloader downloader = newDownloader(cacheClient);
+
+    byte[] downloaded =
+        downloader.downloadAndRead(
+            ImmutableList.of(URI.create("https://bcr.bazel.build/modules/foo/1.0/MODULE.bazel")),
+            StaticCredentials.EMPTY,
+            Optional.of(checksum),
+            eventHandler,
+            ImmutableMap.of());
+
+    assertThat(downloaded).isEqualTo(content);
+    assertThat(eventHandler.getPosts())
+        .contains(
+            new FetchEvent(
+                "https://bcr.bazel.build/modules/foo/1.0/MODULE.bazel",
+                FetchId.Downloader.GRPC,
+                /* success= */ true));
+  }
+
+  @Test
+  public void testDownloadAndRead_notFoundThrowsFileNotFoundException() throws Exception {
+    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setRemoteDownloaderLocalFallback(false);
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder()
+                    .setStatus(
+                        Status.newBuilder()
+                            .setCode(Code.NOT_FOUND_VALUE)
+                            .setMessage("not found"))
+                    .build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    final GrpcRemoteDownloader downloader = newDownloader(new InMemoryCacheClient());
+
+    assertThrows(
+        FileNotFoundException.class,
+        () ->
+            downloader.downloadAndRead(
+                ImmutableList.of(URI.create("https://bcr.bazel.build/bazel_registry.json")),
+                StaticCredentials.EMPTY,
+                Optional.empty(),
+                eventHandler,
+                ImmutableMap.of()));
+  }
+
+  @Test
+  public void testDownloadAndRead_withoutChecksumSetsOldestContentAccepted() throws Exception {
+    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    final byte[] content = "{\"mirrors\": []}".getBytes(UTF_8);
+    final Digest contentDigest = DIGEST_UTIL.compute(content);
+
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            assertThat(request.getUrisList())
+                .containsExactly("https://bcr.bazel.build/bazel_registry.json");
+            assertThat(request.hasOldestContentAccepted()).isTrue();
+            assertThat(
+                    request.getQualifiersList().stream()
+                        .map(Qualifier::getName)
+                        .toList())
+                .doesNotContain("checksum.sri");
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder().setBlobDigest(contentDigest).build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    final RemoteCacheClient cacheClient = new InMemoryCacheClient();
+    getFromFuture(
+        cacheClient.uploadBlob(
+            context, contentDigest, ByteString.copyFrom(content), /* force= */ false));
+    final GrpcRemoteDownloader downloader = newDownloader(cacheClient);
+
+    byte[] downloaded =
+        downloader.downloadAndRead(
+            ImmutableList.of(URI.create("https://bcr.bazel.build/bazel_registry.json")),
+            StaticCredentials.EMPTY,
+            Optional.empty(),
+            eventHandler,
+            ImmutableMap.of());
+
+    assertThat(downloaded).isEqualTo(content);
+  }
+
+  @Test
+  public void testDownloadAndRead_rpcNotFoundThrowsFileNotFoundException() throws Exception {
+    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setRemoteDownloaderLocalFallback(false);
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onError(io.grpc.Status.NOT_FOUND.asRuntimeException());
+          }
+        });
+
+    final GrpcRemoteDownloader downloader = newDownloader(new InMemoryCacheClient());
+
+    assertThrows(
+        FileNotFoundException.class,
+        () ->
+            downloader.downloadAndRead(
+                ImmutableList.of(URI.create("https://bcr.bazel.build/bazel_registry.json")),
+                StaticCredentials.EMPTY,
+                Optional.empty(),
+                eventHandler,
+                ImmutableMap.of()));
+  }
+
+  @Test
+  public void testDownloadAndRead_nonNotFoundStatusThrowsIOException() throws Exception {
+    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setRemoteDownloaderLocalFallback(false);
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder()
+                    .setStatus(
+                        Status.newBuilder()
+                            .setCode(Code.PERMISSION_DENIED_VALUE)
+                            .setMessage("denied"))
+                    .build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    final GrpcRemoteDownloader downloader = newDownloader(new InMemoryCacheClient());
+
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () ->
+                downloader.downloadAndRead(
+                    ImmutableList.of(URI.create("https://bcr.bazel.build/bazel_registry.json")),
+                    StaticCredentials.EMPTY,
+                    Optional.empty(),
+                    eventHandler,
+                    ImmutableMap.of()));
+    assertThat(e).isNotInstanceOf(FileNotFoundException.class);
+  }
+
+  @Test
+  public void testDownloadAndRead_checksumMismatchThrows() throws Exception {
+    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setRemoteDownloaderLocalFallback(false);
+    final byte[] content = "wrong content".getBytes(UTF_8);
+    final Digest contentDigest = DIGEST_UTIL.compute(content);
+    final Checksum expectedChecksum =
+        Checksum.fromString(
+            KeyType.SHA256, DIGEST_UTIL.compute("expected content".getBytes(UTF_8)).getHash());
+
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder().setBlobDigest(contentDigest).build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    final RemoteCacheClient cacheClient = new InMemoryCacheClient();
+    getFromFuture(
+        cacheClient.uploadBlob(
+            context, contentDigest, ByteString.copyFrom(content), /* force= */ false));
+    final GrpcRemoteDownloader downloader = newDownloader(cacheClient);
+
+    assertThrows(
+        UnrecoverableHttpException.class,
+        () ->
+            downloader.downloadAndRead(
+                ImmutableList.of(URI.create("https://bcr.bazel.build/modules/foo/1.0/source.json")),
+                StaticCredentials.EMPTY,
+                Optional.of(expectedChecksum),
+                eventHandler,
+                ImmutableMap.of()));
+    assertThat(eventHandler.getPosts())
+        .containsExactly(
+            new FetchEvent(
+                "https://bcr.bazel.build/modules/foo/1.0/source.json",
+                FetchId.Downloader.GRPC,
+                /* success= */ false));
+  }
+
+  @Test
+  public void testDownloadAndRead_localFallback() throws Exception {
+    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setRemoteDownloaderLocalFallback(true);
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder()
+                    .setStatus(Status.newBuilder().setCode(Code.NOT_FOUND_VALUE))
+                    .build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    byte[] fallbackBytes = "fallback".getBytes(UTF_8);
+    Downloader fallbackDownloader = mock(Downloader.class);
+    when(fallbackDownloader.downloadAndRead(any(), any(), any(), any(), any()))
+        .thenReturn(fallbackBytes);
+
+    final GrpcRemoteDownloader downloader =
+        newDownloader(new InMemoryCacheClient(), fallbackDownloader);
+
+    byte[] downloaded =
+        downloader.downloadAndRead(
+            ImmutableList.of(URI.create("https://bcr.bazel.build/modules/foo/1.0/MODULE.bazel")),
+            StaticCredentials.EMPTY,
+            Optional.empty(),
+            eventHandler,
+            ImmutableMap.of());
+
+    assertThat(downloaded).isEqualTo(fallbackBytes);
+  }
+
+  @Test
+  public void testDownloadAndRead_fileUriBypassesGrpc() throws Exception {
+    remoteOptions.setExperimentalRemoteDownloaderBzlmod(true);
+    remoteOptions.setRemoteDownloaderLocalFallback(false);
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onError(
+                new AssertionError("gRPC downloader should not be called for file: URLs"));
+          }
+        });
+    byte[] fileBytes = "local registry file".getBytes(UTF_8);
+    Downloader fallbackDownloader = mock(Downloader.class);
+    when(fallbackDownloader.downloadAndRead(any(), any(), any(), any(), any()))
+        .thenReturn(fileBytes);
+
+    final GrpcRemoteDownloader downloader =
+        newDownloader(new InMemoryCacheClient(), fallbackDownloader);
+
+    byte[] downloaded =
+        downloader.downloadAndRead(
+            ImmutableList.of(URI.create("file:///tmp/registry/modules/foo/1.0/MODULE.bazel")),
+            StaticCredentials.EMPTY,
+            Optional.empty(),
+            eventHandler,
+            ImmutableMap.of());
+
+    assertThat(downloaded).isEqualTo(fileBytes);
+    assertThat(eventHandler.getPosts()).isEmpty();
   }
 }

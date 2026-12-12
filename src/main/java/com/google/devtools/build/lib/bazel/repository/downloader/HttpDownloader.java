@@ -170,6 +170,7 @@ public class HttpDownloader implements Downloader {
    * thrown exception carries the last failure's message and has every failure attached as a
    * suppressed exception. It is a {@link FileNotFoundException} if the last failure is one.
    */
+  @Override
   public byte[] downloadAndRead(
       List<URI> urls,
       Credentials credentials,
