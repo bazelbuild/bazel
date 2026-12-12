@@ -1331,6 +1331,158 @@ class ModCommandTest(test_base.TestBase):
           module_file.read().split('\n'),
       )
 
+  def writeMappingExtension(self, repos, direct_deps, direct_dev_deps):
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def impl(ctx):',
+            '    ctx.file("WORKSPACE")',
+            '    ctx.file("BUILD", "filegroup(name=\'lala\')")',
+            '',
+            'repo_rule = repository_rule(implementation=impl)',
+            '',
+            'def _ext_impl(ctx):',
+            '    for name in %r:' % repos,
+            '        repo_rule(name=name)',
+            '    return ctx.extension_metadata(',
+            '        root_module_direct_deps=%r,' % direct_deps,
+            '        root_module_direct_dev_deps=%r,' % direct_dev_deps,
+            '    )',
+            '',
+            'ext = module_extension(implementation=_ext_impl)',
+        ],
+    )
+
+  def assertNoFixupWarning(self):
+    _, _, stderr = self.RunBazel(['mod', 'deps', '--lockfile_mode=error'])
+    self.assertNotIn('reported incorrect imports', '\n'.join(stderr))
+
+  def testModTidyWithRepoNameMappings(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:extension.bzl", "ext")',
+            'use_repo(ext, "indirect_dep")',
+            (
+                'ext_dev = use_extension("//:extension.bzl", "ext",'
+                ' dev_dependency = True)'
+            ),
+            'use_repo(ext_dev, "indirect_dev_dep")',
+        ],
+    )
+    self.writeMappingExtension(
+        repos=[
+            'dep',
+            'identity_dep',
+            'indirect_dep',
+            'dev_dep',
+            'indirect_dev_dep',
+        ],
+        direct_deps={'my_dep': 'dep', 'identity_dep': 'identity_dep'},
+        direct_dev_deps={'my_dev_dep': 'dev_dep'},
+    )
+
+    _, _, stderr = self.RunBazel(['mod', 'deps', '--lockfile_mode=update'])
+    stderr = '\n'.join(stderr)
+    self.assertIn(
+        'Not imported, but reported as direct dependencies by the extension'
+        ' (may cause the build to fail):\ndep, dev_dep, identity_dep',
+        stderr,
+    )
+    self.assertIn(
+        'Imported, but reported as indirect dependencies by the'
+        ' extension:\nindirect_dep, indirect_dev_dep',
+        stderr,
+    )
+
+    _, _, stderr = self.RunBazel(['mod', 'tidy'])
+    stderr = '\n'.join(stderr)
+    self.assertIn(
+        'INFO: Updated use_repo calls for @//:extension.bzl%ext', stderr
+    )
+
+    with open('MODULE.bazel', 'r') as module_file:
+      self.assertEqual(
+          [
+              'ext = use_extension("//:extension.bzl", "ext")',
+              'use_repo(ext, "identity_dep", my_dep = "dep")',
+              '',
+              (
+                  'ext_dev = use_extension("//:extension.bzl", "ext",'
+                  ' dev_dependency = True)'
+              ),
+              'use_repo(ext_dev, my_dev_dep = "dev_dep")',
+              '',
+          ],
+          module_file.read().split('\n'),
+      )
+    self.assertNoFixupWarning()
+
+  def testModTidyRemapsLocalNameBoundToOtherRepo(self):
+    # my_dep currently refers to old_dep, which the extension now reports as an
+    # indirect dependency, while my_dep is expected to refer to new_dep. The
+    # stale import has to be removed before the new one can be added under the
+    # same local name.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:extension.bzl", "ext")',
+            'use_repo(ext, my_dep = "old_dep")',
+        ],
+    )
+    self.writeMappingExtension(
+        repos=['old_dep', 'new_dep'],
+        direct_deps={'my_dep': 'new_dep'},
+        direct_dev_deps=[],
+    )
+
+    _, _, stderr = self.RunBazel(['mod', 'tidy'])
+    stderr = '\n'.join(stderr)
+    self.assertIn(
+        'INFO: Updated use_repo calls for @//:extension.bzl%ext', stderr
+    )
+
+    with open('MODULE.bazel', 'r') as module_file:
+      self.assertEqual(
+          [
+              'ext = use_extension("//:extension.bzl", "ext")',
+              'use_repo(ext, my_dep = "new_dep")',
+              '',
+          ],
+          module_file.read().split('\n'),
+      )
+    self.assertNoFixupWarning()
+
+  def testModTidyNoopWithRepoNameMappings(self):
+    # Repos are matched by the name exported by the extension, so imports under
+    # a different local name than the one suggested by the extension are kept.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:extension.bzl", "ext")',
+            'use_repo(ext, "dep", other_name = "other_dep")',
+        ],
+    )
+    self.writeMappingExtension(
+        repos=['dep', 'other_dep'],
+        direct_deps={'my_dep': 'dep', 'my_other_dep': 'other_dep'},
+        direct_dev_deps={},
+    )
+
+    self.RunBazel(['mod', 'tidy'])
+
+    with open('MODULE.bazel', 'r') as module_file:
+      self.assertEqual(
+          [
+              'ext = use_extension("//:extension.bzl", "ext")',
+              'use_repo(ext, "dep", other_name = "other_dep")',
+              '',
+          ],
+          module_file.read().split('\n'),
+      )
+    self.assertNoFixupWarning()
+
   def testModTidyWithNonRegistryOverride(self):
     self.ScratchFile(
         'MODULE.bazel',
