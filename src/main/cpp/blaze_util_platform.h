@@ -246,7 +246,9 @@ std::pair<LockHandle, DurationMillis> AcquireLock(const std::string& name,
 // Releases a lock previously obtained from AcquireLock.
 void ReleaseLock(LockHandle lock_handle);
 
-// Verifies whether the server process still exists. Returns true if it does.
+// Returns true if a live process with `pid` exists and, on platforms that
+// record it, its start time matches `output_base`/server/server.starttime. If
+// that file is absent, any live process with `pid` is accepted.
 bool VerifyServerProcess(int pid, const blaze_util::Path& output_base);
 
 // Parses the content of /proc/[pid]/stat (passed as statline) to extract the
