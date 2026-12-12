@@ -734,9 +734,20 @@ final class Eval {
   private static Object evalDot(StarlarkThread.Frame fr, DotExpression dot)
       throws EvalException, InterruptedException {
     Object object = eval(fr, dot.getObject());
-    String name = dot.getField().getName();
     try {
-      return Starlark.getattr(fr.thread, object, name, /* defaultValue= */ null);
+      if (object instanceof Structure struct) {
+        Object field = struct.getValueAtDot(fr.thread.getSemantics(), dot);
+        if (field != null) {
+          return Starlark.checkValid(field);
+        }
+      }
+      return Starlark.builtinAttribute(
+          fr.thread.mutability(),
+          fr.thread.getSemantics(),
+          fr.thread.getBuiltinManager(),
+          object,
+          dot.getField().getName(),
+          /* defaultValue= */ null);
     } catch (EvalException ex) {
       fr.setErrorLocation(dot.getDotLocation());
       throw ex;
