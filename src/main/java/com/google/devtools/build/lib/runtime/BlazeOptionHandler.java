@@ -233,7 +233,10 @@ public final class BlazeOptionHandler {
           rcfileNotes.add(
               String.format(
                   "%s:\n  %s'%s' options: %s",
-                  source, inherited, commandToParse, Joiner.on(' ').join(rcArgs.getArgs())));
+                  source,
+                  inherited,
+                  commandToParse,
+                  Joiner.on(' ').join(SafeRequestLogging.redactArguments(rcArgs.getArgs()))));
         }
         if (commandToParse.equals(COMMON_PSEUDO_COMMAND)) {
           // Pass in options data for all commands supported by the runtime so that options that
@@ -259,7 +262,8 @@ public final class BlazeOptionHandler {
             note +=
                 String.format(
                     "\n  Ignored as unsupported by '%s': %s",
-                    commandAnnotation.name(), Joiner.on(' ').join(ignoredArgs));
+                    commandAnnotation.name(),
+                    Joiner.on(' ').join(SafeRequestLogging.redactArguments(ignoredArgs)));
             rcfileNotes.set(index, note);
           }
         } else {
