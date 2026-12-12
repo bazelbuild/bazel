@@ -76,6 +76,49 @@ class RemoteRepoContentsCacheTest(
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
     self.assertTrue(os.path.exists(os.path.join(repo_dir, 'BUILD')))
 
+  def testUploadRepoContentsWithLocalActionUploadsDisabled(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("data.txt", "hello")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD.bazel',
+        [
+            'genrule(',
+            '  name = "use_data",',
+            '  srcs = ["@my_repo//:data.txt"],',
+            '  outs = ["out.txt"],',
+            '  cmd = "cat $< > $@",',
+            ')',
+        ],
+    )
+    build = ['build', '//:use_data', '--noremote_upload_local_results']
+    self.RunBazel(build)
+
+    self.RunBazel(['clean', '--expunge'])
+    build.append('--experimental_remote_repo_contents_cache_upload')
+    _, _, stderr = self.RunBazel(build)
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(build)
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertNotIn('remote cache hit', '\n'.join(stderr))
+
   def testNonUtf8RepositoryPathsAreRefetched(self):
     if not self.IsLinux():
       self.skipTest('requires arbitrary POSIX filename bytes')
