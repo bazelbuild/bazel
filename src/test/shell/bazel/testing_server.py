@@ -59,13 +59,16 @@ class TCPServerDualStack(TCPServer):
     super().server_bind()
 
 
+# Set from the command line in main(), so it never comes from a request.
+served_file = None
+
+
 class Handler(BaseHTTPRequestHandler):
   """Handlers for testing HTTP server."""
   auth = False
   not_found = False
   simulate_timeout = False
   dump_headers = None
-  filename = None
   redirect = None
   valid_headers = [
       b'Basic ' + base64.b64encode('foo:bar'.encode('ascii')), b'Bearer TOKEN'
@@ -111,29 +114,38 @@ class Handler(BaseHTTPRequestHandler):
       self.end_headers()
       return
 
-    if not self.auth:
-      self.do_HEAD()
-      self.serve_file()
+    if self.auth:
+      auth_header = self.headers.get('Authorization', '').encode('ascii')
+      if auth_header not in self.valid_headers:
+        self.do_AUTHHEAD()
+        self.wfile.write(
+            'Bad authorization header: {}'.format(auth_header).encode('ascii')
+        )
+        return
+
+    contents = self.read_file_to_serve()
+    if contents is None:
+      self.send_response(404)
+      self.end_headers()
       return
 
-    auth_header = self.headers.get('Authorization', '').encode('ascii')
+    self.do_HEAD()
+    self.wfile.write(contents)
 
-    if auth_header in self.valid_headers:
-      self.do_HEAD()
-      self.serve_file()
-    else:
-      self.do_AUTHHEAD()
-      self.wfile.write(
-          'Bad authorization header: {}'.format(auth_header).encode('ascii')
-      )
-
-  def serve_file(self):
-    path_to_serve = self.path[1:]
-    if self.filename is not None:
-      path_to_serve = self.filename
-    to_serve = os.path.join(os.getcwd(), path_to_serve)
-    with open(to_serve, 'rb') as file_to_serve:
-      self.wfile.write(file_to_serve.read())
+  def read_file_to_serve(self):
+    """Returns the file's bytes, or None if it's missing or outside the cwd."""
+    try:
+      if served_file is not None:
+        with open(os.path.join(os.getcwd(), served_file), 'rb') as f:
+          return f.read()
+      root = os.path.abspath(os.getcwd())
+      to_serve = os.path.normpath(os.path.join(root, self.path[1:]))
+      if not to_serve.startswith(root + os.sep):
+        return None
+      with open(to_serve, 'rb') as f:
+        return f.read()
+    except OSError:
+      return None
 
 
 def make_server(server_class, address):
@@ -150,6 +162,7 @@ def make_server(server_class, address):
 
 
 def main(argv):
+  global served_file
   parser = argparse.ArgumentParser()
   parser.add_argument('--unix_socket', action='store')
   parser.add_argument('--bind_address', action='store')
@@ -161,7 +174,7 @@ def main(argv):
 
   if args.mode:
     if args.mode == 'always' and args.target:
-      Handler.filename = args.target
+      served_file = args.target
     elif args.mode == 'redirect' and args.target:
       Handler.redirect = args.target
     elif args.mode == '404':
@@ -171,7 +184,7 @@ def main(argv):
     elif args.mode == 'auth':
       Handler.auth = True
       if args.target:
-        Handler.filename = args.target
+        served_file = args.target
 
   Handler.dump_headers = args.dump_headers
 
