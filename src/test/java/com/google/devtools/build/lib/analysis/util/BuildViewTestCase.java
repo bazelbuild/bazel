@@ -726,6 +726,7 @@ public abstract class BuildViewTestCase extends FoundationTestCase {
         },
         /* extendedSanityChecks= */ false,
         /* allowAnalysisFailures= */ false,
+        skyframeExecutor.tracksStateForIncrementality(),
         reporter,
         env,
         starlarkBuiltinsValue);
@@ -2205,6 +2206,11 @@ public abstract class BuildViewTestCase extends FoundationTestCase {
     @Override
     public ImmutableList<ActionAnalysisMetadata> getRegisteredActions() {
       throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public boolean shouldCollectImplicitDeps() {
+      return true;
     }
 
     @Override

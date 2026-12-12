@@ -1309,6 +1309,11 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     return true;
   }
 
+  boolean shouldCollectImplicitDeps() {
+    // Skycache entries may be read by a later command that supports post-analysis queries.
+    return tracksStateForIncrementality() || skycacheCoordinator.mode().serializesValues();
+  }
+
   @ForOverride
   protected GlobbingStrategy getGlobbingStrategy() {
     if (tracksStateForIncrementality()) {
