@@ -217,7 +217,7 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
       ExtendedEventHandler eventHandler,
       Map<String, String> clientEnv)
       throws IOException, InterruptedException {
-    if (!options.getExperimentalRemoteDownloaderBzlmod()) {
+    if (!options.getIncompatibleRemoteDownloaderForRegistries()) {
       return httpDownloader.downloadAndRead(urls, credentials, checksum, eventHandler, clientEnv);
     }
     checkArgument(!urls.isEmpty(), "Cannot download from an empty list of URLs");
