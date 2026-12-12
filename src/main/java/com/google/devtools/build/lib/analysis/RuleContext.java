@@ -71,6 +71,7 @@ import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper;
 import com.google.devtools.build.lib.packages.DeclaredExecGroup;
 import com.google.devtools.build.lib.packages.ImplicitOutputsFunction;
 import com.google.devtools.build.lib.packages.Info;
+import com.google.devtools.build.lib.packages.MacroInstance;
 import com.google.devtools.build.lib.packages.OutputFile;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.Package.ConfigSettingVisibilityPolicy;
@@ -101,6 +102,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -1526,6 +1528,9 @@ public class RuleContext extends TargetContext
 
     @Nullable private NestedSet<Package.Metadata> transitivePackagesForRunfileRepoMappingManifest;
 
+    /** Lazily populated cache for {@link #getExplicitAttributeLabels}. */
+    @Nullable private Map<MacroInstance, ImmutableSet<Label>> explicitMacroAttributeLabels;
+
     @VisibleForTesting
     public Builder(
         AnalysisEnvironment env,
@@ -1980,6 +1985,29 @@ public class RuleContext extends TargetContext
 
     public Rule getRule() {
       return target.getAssociatedRule();
+    }
+
+    /**
+     * Returns the labels visited by {@link MacroInstance#visitExplicitAttributeLabels} for {@code
+     * macro}.
+     *
+     * <p>The result is cached for the lifetime of this builder. Visibility checking needs it for
+     * every prerequisite of a target declared in a symbolic macro, so recomputing it each time
+     * would be quadratic in the number of labels passed to the macro.
+     */
+    ImmutableSet<Label> getExplicitAttributeLabels(MacroInstance macro) {
+      if (explicitMacroAttributeLabels == null) {
+        // MacroInstance#equals is a deep comparison, but instances obtained from the same package
+        // are canonical.
+        explicitMacroAttributeLabels = new IdentityHashMap<>();
+      }
+      return explicitMacroAttributeLabels.computeIfAbsent(
+          macro,
+          m -> {
+            ImmutableSet.Builder<Label> labels = ImmutableSet.builder();
+            m.visitExplicitAttributeLabels(labels::add);
+            return labels.build();
+          });
     }
 
     /**
