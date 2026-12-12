@@ -216,7 +216,8 @@ public class BazelRepositoryModule extends BlazeModule {
   public void workspaceInit(
       BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {
     builder.allowExternalRepositories(true);
-    builder.setRepoContentsCachePathSupplier(repositoryCache.getRepoContentsCache()::getPath);
+    builder.setRepoContentsCachePathSupplier(
+        repositoryCache.getRepoContentsCache()::getEntriesPath);
 
     repositoryFetchFunction =
         new RepositoryFetchFunction(
@@ -408,14 +409,17 @@ public class BazelRepositoryModule extends BlazeModule {
                 Code.BAD_REPO_CONTENTS_CACHE));
       }
       if (repositoryCache.getRepoContentsCache().isEnabled()) {
+        repositoryCache
+            .getRepoContentsCache()
+            .setMeasureNewEntries(repoOptions.getRepoContentsCacheGcMaxSize() > 0);
         try (SilentCloseable c =
             Profiler.instance()
                 .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
-          repositoryCache.getRepoContentsCache().acquireSharedLock();
+          repositoryCache.getRepoContentsCache().startCommand();
         } catch (IOException | InterruptedException e) {
           throw new AbruptExitException(
               detailedExitCode(
-                  "could not acquire lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
+                  "could not lease repo contents cache entries", Code.BAD_REPO_CONTENTS_CACHE),
               e);
         }
         env.addIdleTask(
@@ -423,6 +427,7 @@ public class BazelRepositoryModule extends BlazeModule {
                 .getRepoContentsCache()
                 .createGcIdleTask(
                     repoOptions.getRepoContentsCacheGcMaxAge(),
+                    repoOptions.getRepoContentsCacheGcMaxSize(),
                     repoOptions.getRepoContentsCacheGcIdleDelay()));
       }
 
@@ -807,18 +812,8 @@ public class BazelRepositoryModule extends BlazeModule {
   }
 
   @Override
-  public void afterCommand() throws AbruptExitException {
-    // The lock isn't held if beforeCommand rejected the repo contents cache path.
-    if (repositoryCache.getRepoContentsCache().holdsSharedLock()) {
-      try {
-        repositoryCache.getRepoContentsCache().releaseSharedLock();
-      } catch (IOException e) {
-        throw new AbruptExitException(
-            detailedExitCode(
-                "could not release lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
-            e);
-      }
-    }
+  public void afterCommand() {
+    repositoryCache.getRepoContentsCache().endCommand();
   }
 
   @Override
