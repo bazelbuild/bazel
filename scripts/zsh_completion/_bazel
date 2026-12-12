@@ -339,3 +339,5 @@ _bazel_info_key() {
   fi
   _describe -t bazel-info 'Key' _bazel_info_keys_list
 }
+
+_bazel "$@"
