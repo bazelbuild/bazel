@@ -218,9 +218,10 @@ public class ExternalFilesHelper {
     /**
      * The directory containing the repo contents cache entries as well as direct children
      * corresponding to individual predeclared input hashes. These directories are created by Bazel
-     * but may be deleted when users delete the entire repo contents cache. However, they are always
-     * recreated by Bazel before they are used and/or depended on via Skyframe. They are thus
-     * immutably present from the perspective of Skyframe and don't require invalidation.
+     * but may be deleted when users delete the entire repo contents cache, or by garbage collection
+     * once they are empty. However, they are always recreated by Bazel before they are used and/or
+     * depended on via Skyframe. They are thus immutably present from the perspective of Skyframe
+     * and don't require invalidation.
      *
      * <p>Note: If these directories ever need to be checked for dirtiness during diffing, they have
      * to be made non-cacheable according to {@code
