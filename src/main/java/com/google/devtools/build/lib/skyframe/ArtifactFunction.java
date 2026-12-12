@@ -48,8 +48,12 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheRea
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.DetailedIOException;
+import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.OutputService.ActionFileSystemType;
+import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.RootedPath;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.XattrProvider;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
@@ -58,7 +62,9 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
@@ -70,7 +76,7 @@ import javax.annotation.Nullable;
  */
 public final class ArtifactFunction implements SkyFunction {
 
-  private final Supplier<Boolean> mkdirForTreeArtifacts;
+  private final Supplier<ActionFileSystemType> actionFileSystemType;
   private final MetadataConsumerForMetrics sourceArtifactsSeen;
   private final XattrProvider xattrProvider;
   private final SkyframeActionExecutor actionExecutor;
@@ -100,12 +106,12 @@ public final class ArtifactFunction implements SkyFunction {
   }
 
   public ArtifactFunction(
-      Supplier<Boolean> mkdirForTreeArtifacts,
+      Supplier<ActionFileSystemType> actionFileSystemType,
       MetadataConsumerForMetrics sourceArtifactsSeen,
       XattrProvider xattrProvider,
       SkyframeActionExecutor actionExecutor,
       Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier) {
-    this.mkdirForTreeArtifacts = mkdirForTreeArtifacts;
+    this.actionFileSystemType = actionFileSystemType;
     this.sourceArtifactsSeen = sourceArtifactsSeen;
     this.xattrProvider = xattrProvider;
     this.actionExecutor = actionExecutor;
@@ -156,14 +162,18 @@ public final class ArtifactFunction implements SkyFunction {
     // actions, execute those actions in parallel and then aggregate the action execution results.
     ActionTemplate<?> actionTemplate = artifactDependencies.maybeGetTemplateActionForTreeArtifact();
     if (actionTemplate != null) {
-      if (mkdirForTreeArtifacts.get()) {
+      if (!actionFileSystemType.get().inMemoryFileSystem()) {
         mkdirForTreeArtifact(artifact, env, actionTemplate);
       }
       var result = createTreeArtifactValueFromActionKey(artifactDependencies, env);
-      if (result != null) {
-        SkyValueRetrieverUtils.tryUploadAsync(remoteCachingDependencies, artifact, result, env);
-        env.getListener().post(new ActionTemplateOutputEvent(artifact, result));
+      if (result == null) {
+        return null;
       }
+      if (actionFileSystemType.get().shouldDoEagerActionPrep()) {
+        deleteStaleTemplateOutputs(artifact, result, env, actionTemplate);
+      }
+      SkyValueRetrieverUtils.tryUploadAsync(remoteCachingDependencies, artifact, result, env);
+      env.getListener().post(new ActionTemplateOutputEvent(artifact, result));
       return result;
     }
 
@@ -191,24 +201,90 @@ public final class ArtifactFunction implements SkyFunction {
     try {
       artifact.getPath().createDirectoryAndParents();
     } catch (IOException e) {
-      String errorMessage =
-          String.format(
-              "Failed to create output directory for TreeArtifact %s: %s",
-              artifact.getExecPath(), e.getMessage());
-      env.getListener()
-          .handle(Event.error(actionForFailure.getOwner().getLocation(), errorMessage));
-      // We could throw this as an IOException and expect our callers to catch and reprocess it,
-      // but we know the action at fault, so we should be in charge.
-      DetailedExitCode code =
-          DetailedExitCode.of(
-              FailureDetail.newBuilder()
-                  .setMessage(errorMessage)
-                  .setExecution(
-                      Execution.newBuilder().setCode(Code.TREE_ARTIFACT_DIRECTORY_CREATION_FAILURE))
-                  .build());
-      throw new ArtifactFunctionException(
-          new ActionExecutionException(errorMessage, e, actionForFailure, false, code));
+      throw templateOutputDirectoryException(
+          "Failed to create output directory for TreeArtifact",
+          Code.TREE_ARTIFACT_DIRECTORY_CREATION_FAILURE,
+          artifact,
+          env,
+          actionForFailure,
+          e);
     }
+  }
+
+  /**
+   * Deletes all entries in the output directory of an action template that aren't children of the
+   * given value, such as the outputs of a previous expansion.
+   */
+  private static void deleteStaleTemplateOutputs(
+      Artifact artifact,
+      TreeArtifactValue value,
+      Environment env,
+      ActionTemplate<?> actionForFailure)
+      throws ArtifactFunctionException {
+    var children = HashSet.<PathFragment>newHashSet(value.getChildren().size());
+    var parentDirs = new HashSet<PathFragment>();
+    for (TreeFileArtifact child : value.getChildren()) {
+      var relativePath = child.getParentRelativePath();
+      children.add(relativePath);
+      var dir = relativePath.getParentDirectory();
+      while (!dir.isEmpty() && parentDirs.add(dir)) {
+        dir = dir.getParentDirectory();
+      }
+    }
+    var treeDir = artifact.getPath();
+    try {
+      // With the remote action file system, the directory may not exist locally.
+      if (treeDir.isDirectory(Symlinks.NOFOLLOW)) {
+        deleteStaleEntries(treeDir, PathFragment.EMPTY_FRAGMENT, children, parentDirs);
+      }
+    } catch (IOException e) {
+      throw templateOutputDirectoryException(
+          "Failed to delete stale outputs in TreeArtifact",
+          Code.ACTION_OUTPUTS_DELETION_FAILURE,
+          artifact,
+          env,
+          actionForFailure,
+          e);
+    }
+  }
+
+  private static void deleteStaleEntries(
+      Path dir, PathFragment relativeDir, Set<PathFragment> children, Set<PathFragment> parentDirs)
+      throws IOException {
+    for (var dirent : dir.readdir(Symlinks.NOFOLLOW)) {
+      var relativePath = relativeDir.getChild(dirent.getName());
+      if (children.contains(relativePath)) {
+        continue;
+      }
+      var path = dir.getChild(dirent.getName());
+      if (dirent.getType() == Dirent.Type.DIRECTORY && parentDirs.contains(relativePath)) {
+        deleteStaleEntries(path, relativePath, children, parentDirs);
+      } else {
+        path.deleteTree();
+      }
+    }
+  }
+
+  private static ArtifactFunctionException templateOutputDirectoryException(
+      String message,
+      Code code,
+      Artifact artifact,
+      Environment env,
+      ActionTemplate<?> actionForFailure,
+      IOException e) {
+    String errorMessage =
+        String.format("%s %s: %s", message, artifact.getExecPath(), e.getMessage());
+    env.getListener().handle(Event.error(actionForFailure.getOwner().getLocation(), errorMessage));
+    // We could throw this as an IOException and expect our callers to catch and reprocess it,
+    // but we know the action at fault, so we should be in charge.
+    DetailedExitCode detailedExitCode =
+        DetailedExitCode.of(
+            FailureDetail.newBuilder()
+                .setMessage(errorMessage)
+                .setExecution(Execution.newBuilder().setCode(code))
+                .build());
+    return new ArtifactFunctionException(
+        new ActionExecutionException(errorMessage, e, actionForFailure, false, detailedExitCode));
   }
 
   @Nullable
