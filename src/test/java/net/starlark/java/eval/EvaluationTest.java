@@ -23,6 +23,8 @@ import java.util.Collections;
 import java.util.List;
 import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.ParserInput;
+import net.starlark.java.syntax.Program;
+import net.starlark.java.syntax.StarlarkFile;
 import net.starlark.java.syntax.SyntaxError;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -33,6 +35,27 @@ import org.junit.runners.JUnit4;
 public final class EvaluationTest {
 
   private final EvaluationTestCase ev = new EvaluationTestCase();
+
+  @Test
+  public void compiledFunctionsLinkPredeclaredValuesPerExecution() throws Exception {
+    var semantics = StarlarkSemantics.DEFAULT;
+    Module first = Module.withPredeclared(semantics, ImmutableMap.of("answer", "abc"));
+    Module second = Module.withPredeclared(semantics, ImmutableMap.of("answer", "x"));
+    var file =
+        StarlarkFile.parse(
+            ParserInput.fromLines("def f(): return len(answer)", "result = f()"),
+            FileOptions.DEFAULT);
+    Program code = Program.compileFile(file, first);
+    try (Mutability mu = Mutability.create("link")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, semantics);
+      Starlark.execFileProgram(code, first, thread);
+      Starlark.execFileProgram(code, second, thread);
+      assertThat(first.getGlobal("result")).isEqualTo(StarlarkInt.of(3));
+      assertThat(second.getGlobal("result")).isEqualTo(StarlarkInt.of(1));
+      assertThat(Starlark.positionalOnlyCall(thread, (StarlarkFunction) first.getGlobal("f")))
+          .isEqualTo(StarlarkInt.of(3));
+    }
+  }
 
   @Test
   public void testDefaultStarlarkSemanticsAndDefaultFileOptionsConsistent() {
@@ -191,6 +214,21 @@ public final class EvaluationTest {
     ev.new Scenario()
         .testExactOrder("[1, 2, 3]", StarlarkInt.of(1), StarlarkInt.of(2), StarlarkInt.of(3))
         .testExactOrder("(1, 2, 3)", StarlarkInt.of(1), StarlarkInt.of(2), StarlarkInt.of(3));
+  }
+
+  @Test
+  public void testLiteralSuffixConcatenation() throws Exception {
+    ev.new Scenario()
+        .setUp(
+            "seen = []",
+            "def record(s):",
+            "    seen.append(s)",
+            "    return s",
+            "result = record('lib/') + record('name') + '.so'")
+        .testExpression("result", "lib/name.so")
+        .testEval("seen", "['lib/', 'name']")
+        .testIfErrorContains("unsupported binary operation: int + string", "1 + 'a' + 'b'")
+        .testIfErrorContains("unsupported binary operation: int + string", "1 + 2 + 'b'");
   }
 
   @Test

@@ -74,6 +74,126 @@ public sealed class BuiltinFunction implements StarlarkCallable
     return desc.getStarlarkType();
   }
 
+  boolean acceptsDirectCall(int arity) {
+    return desc.directCall.accepts(arity);
+  }
+
+  // Starlark lists and sets support heterogeneous elements. These are the
+  // same Object parameters the Java reflection path passes to the mutators.
+  @SuppressWarnings("unchecked")
+  Object invokeDirect(
+      StarlarkThread thread, Object arg, @Nullable Object second, @Nullable Object third)
+      throws EvalException, InterruptedException {
+    desc.checkEnabled(thread);
+    switch (desc.directCall) {
+      case APPEND:
+        ((StarlarkList<Object>) obj).append(arg);
+        return Starlark.NONE;
+      case ADD:
+        ((StarlarkSet<Object>) obj).addElement(arg);
+        return Starlark.NONE;
+      case GET:
+        return ((Dict<?, ?>) obj).get2(arg, second == null ? Starlark.NONE : second, thread);
+      case EXTEND:
+        if (arg instanceof StarlarkIterable<?> items) {
+          ((StarlarkList<Object>) obj).extend(items);
+          return Starlark.NONE;
+        }
+        break;
+      case ANY:
+        if (arg instanceof StarlarkIterable<?> items) {
+          return ((MethodLibrary) obj).any((StarlarkIterable<Object>) items);
+        }
+        break;
+      case TYPE:
+        return ((MethodLibrary) obj).type(arg);
+      case STR:
+        return ((MethodLibrary) obj).str(arg, thread);
+      case JOIN:
+        if (arg instanceof StarlarkIterable<?> items) {
+          return StringModule.INSTANCE.join((String) obj, items, thread);
+        }
+        break;
+      case FIND:
+        if (arg instanceof String sub) {
+          return StarlarkInt.of(
+              StringModule.INSTANCE.find((String) obj, sub, StarlarkInt.of(0), Starlark.NONE));
+        }
+        break;
+      case GETATTR:
+      case HASATTR:
+        if (second instanceof String name) {
+          MethodLibrary library = (MethodLibrary) obj;
+          return desc.directCall == MethodDescriptor.DirectCall.HASATTR
+              ? library.hasattr(arg, name, thread)
+              : library.getattr(arg, name, third == null ? Starlark.UNBOUND : third, thread);
+        }
+        return third == null
+            ? positionalOnlyCall(thread, arg, second)
+            : positionalOnlyCall(thread, arg, second, third);
+      case STARTS_WITH:
+        if (arg instanceof String prefix) {
+          return ((String) obj).startsWith(prefix);
+        }
+        break;
+      case ENDS_WITH:
+        if (arg instanceof String suffix) {
+          return ((String) obj).endsWith(suffix);
+        }
+        break;
+      case LEN:
+        checkParamValue(desc.getParameters()[0], arg);
+        return StarlarkInt.of(((MethodLibrary) obj).len(arg, thread));
+      case OTHER:
+        break;
+    }
+    return positionalOnlyCall(thread, arg);
+  }
+
+  int receiverOffset() {
+    return obj instanceof String ? 1 : 0;
+  }
+
+  // If the Java vector has extra slots, let Eval allocate it directly. Public calls
+  // retain their original positional arrays, which may be shared with the caller.
+  int vectorSize(int arity) {
+    int n = desc.getParameters().length;
+    if (desc.acceptsExtraArgs() || desc.acceptsExtraKwargs() || arity + receiverOffset() > n) {
+      return -1;
+    }
+    int size = n + (desc.isUseStarlarkThread() ? 1 : 0);
+    return size > arity ? size : -1;
+  }
+
+  Object invokeVector(StarlarkThread thread, Object[] vector, int arity)
+      throws EvalException, InterruptedException {
+    desc.checkEnabled(thread);
+    ParamDescriptor[] params = desc.getParameters();
+    int offset = receiverOffset();
+    if (offset != 0) {
+      vector[0] = obj;
+    }
+    for (int i = offset; i < arity + offset; i++) {
+      ParamDescriptor p = params[i];
+      if (!p.isPositional() || !p.isEnabled(thread)) {
+        return positionalOnlyCall(thread, Arrays.copyOfRange(vector, offset, offset + arity));
+      }
+      checkParamValue(p, vector[i]);
+    }
+    for (int i = offset + arity; i < params.length; i++) {
+      vector[i] = params[i].getDefaultValue();
+      if (vector[i] == null) {
+        applyDefaultsReportMissingArgs(params, vector);
+        break;
+      }
+    }
+    if (desc.isUseStarlarkThread()) {
+      vector[params.length] = thread;
+    }
+    return desc.call(
+        obj instanceof String ? StringModule.INSTANCE : obj, vector, thread.mutability());
+  }
+
   @Override
   public Object positionalOnlyCall(StarlarkThread thread, Object... positional)
       throws EvalException, InterruptedException {
@@ -329,10 +449,16 @@ public sealed class BuiltinFunction implements StarlarkCallable
       }
     }
 
+    ImmutableList<String> parameterNames() {
+      return desc.parameterNames();
+    }
+
     @Override
     public void addNamedArg(String name, Object value) throws EvalException {
-      // look up parameter
-      int index = desc.getParameterIndex(name);
+      addNamedArgAt(desc.getParameterIndex(name), name, value);
+    }
+
+    void addNamedArgAt(int index, String name, Object value) throws EvalException {
       // unknown parameter?
       if (index < 0) {
         // spill to **kwargs
