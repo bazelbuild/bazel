@@ -72,6 +72,7 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.Lockfile
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RepositoryOverride;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
 import com.google.devtools.build.lib.bazel.repository.RepositoryUtils;
+import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.cache.RepositoryCache;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.bazel.repository.downloader.UrlRewriter;
@@ -332,6 +333,17 @@ public class BazelRepositoryModule extends BlazeModule {
                 .getServerDirectories()
                 .getOutputUserRoot()
                 .getRelative(DEFAULT_CACHE_LOCATION));
+      }
+      DownloadCache downloadCache = repositoryCache.getDownloadCache();
+      if (downloadCache.isEnabled()) {
+        var gcIdleTask =
+            downloadCache.createGcIdleTask(
+                repoOptions.getRepositoryCacheGcMaxSize(),
+                repoOptions.getRepositoryCacheGcMaxAge(),
+                repoOptions.getRepositoryCacheGcIdleDelay());
+        if (gcIdleTask != null) {
+          env.addIdleTask(gcIdleTask);
+        }
       }
       // Note that the repo contents cache stuff has to happen _after_ the repo cache stuff, because
       // the specific settings about the repo contents cache might overwrite the repo cache
