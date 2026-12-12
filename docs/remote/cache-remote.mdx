@@ -177,3 +177,16 @@ do the following:
 
 4. Use your favourite text differ to diff `/tmp/exec1.log.txt` and
    `/tmp/exec2.log.txt`.
+
+### Tools for comparing execution logs {#compare-logs-tools}
+
+A text diff of two logs shows every action that differs, including the many
+that only differ because an upstream action produced different outputs. The
+following tools, maintained outside of Bazel, read two compact execution logs
+and report the differences directly: they match the actions of both logs and
+trace each difference back to its cause, such as a changed source file, a
+changed environment variable or a nondeterministic action.
+
+*   [execlog-diff](https://github.com/dev-jin/execlog-diff)
+*   [`bb explain`](https://github.com/buildbuddy-io/buildbuddy/tree/master/cli/explain)
+    in the BuildBuddy CLI
