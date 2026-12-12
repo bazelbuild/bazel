@@ -495,6 +495,44 @@ public class RemoteSpawnCacheTest {
   }
 
   @Test
+  public void cacheLookup_requestMetadataNamesSpawnMnemonic() throws Exception {
+    SimpleSpawn spawn =
+        new SimpleSpawn(
+            new FakeOwner("TestRunner", "Progress Message", "//dummy:label"),
+            ImmutableList.of("/bin/echo", "Hi!"),
+            ImmutableMap.of("VARIABLE", "value"),
+            /* executionInfo= */ ImmutableMap.of(),
+            SpawnInputs.of(
+                NestedSetBuilder.create(Order.STABLE_ORDER, ActionInputHelper.fromPath("input"))),
+            /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            /* outputs= */ ImmutableSet.of(ActionInputHelper.fromPath("/random/file")),
+            /* mandatoryOutputs= */ null,
+            ResourceSet.ZERO,
+            "TestXmlGeneration");
+    FakeActionInputFileCache fakeFileCache = new FakeActionInputFileCache(execRoot);
+    fakeFileCache.createScratchInput(
+        Iterables.getOnlyElement(spawn.getInputFiles().flatten()), "xyz");
+    SpawnExecutionContext policy =
+        createSpawnExecutionContext(spawn, execRoot, fakeFileCache, outErr);
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+    ArgumentCaptor<RemoteActionExecutionContext> contextCaptor =
+        ArgumentCaptor.forClass(RemoteActionExecutionContext.class);
+    when(combinedCache.downloadActionResult(
+            contextCaptor.capture(),
+            any(ActionKey.class),
+            anyBoolean(),
+            /* inlineOutputFiles= */ eq(ImmutableSet.of())))
+        .thenReturn(null);
+
+    CacheHandle entry = cache.lookup(spawn, policy);
+
+    assertThat(entry.hasResult()).isFalse();
+    RequestMetadata meta = contextCaptor.getValue().getRequestMetadata();
+    assertThat(meta.getActionMnemonic()).isEqualTo("TestXmlGeneration");
+    assertThat(meta.getTargetId()).isEqualTo("//dummy:label");
+  }
+
+  @Test
   public void noCacheSpawns() throws Exception {
     // Checks that spawns satisfying Spawns.mayBeCached=false are not looked up in the cache
     // (even if it is a local cache) and that the results/artifacts are not uploaded to the cache.
