@@ -753,6 +753,8 @@ public final class LocalRepoContentsCacheTest {
     var inputs = used.replaceName(uuidOf("used") + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX);
     var repoRoot = TestUtils.createUniqueTmpDir(cachePath.getFileSystem()).getChild("repo");
     repoRoot.createSymbolicLink(used);
+    // Not 1: NTFS stores timestamps in 100ns ticks, so 1ns would read back as 0.
+    long oldMtimeNanos = Duration.ofSeconds(1).toNanos();
     var clock = new ManualClock();
     var cache = new LocalRepoContentsCache(clock);
     cache.setPath(cachePath);
@@ -760,22 +762,22 @@ public final class LocalRepoContentsCacheTest {
 
     assertThat(cache.useLinkedEntry("repo", repoRoot)).isEqualTo(LinkedEntry.USABLE);
 
-    assertThat(inputs.getLastModifiedTimeNanos()).isGreaterThan(1L);
+    assertThat(inputs.getLastModifiedTimeNanos()).isGreaterThan(oldMtimeNanos);
 
-    inputs.setLastModifiedTimeNanos(1);
+    inputs.setLastModifiedTimeNanos(oldMtimeNanos);
     clock.advance(Duration.ofMinutes(59));
     assertThat(cache.useLinkedEntry("repo", repoRoot)).isEqualTo(LinkedEntry.USABLE);
     cache.endCommand();
     cache.startCommand();
 
-    assertThat(inputs.getLastModifiedTimeNanos()).isEqualTo(1L);
+    assertThat(inputs.getLastModifiedTimeNanos()).isEqualTo(oldMtimeNanos);
 
     cache.endCommand();
     clock.advance(Duration.ofMinutes(2));
     // Skyframe may reuse the repo without looking it up again.
     cache.startCommand();
 
-    assertThat(inputs.getLastModifiedTimeNanos()).isGreaterThan(1L);
+    assertThat(inputs.getLastModifiedTimeNanos()).isGreaterThan(oldMtimeNanos);
     cache.endCommand();
   }
 
