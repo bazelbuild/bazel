@@ -258,7 +258,11 @@ public final class RepositoryFetchFunction implements SkyFunction {
 
     if (shouldUseCachedRepoContents(env, repoDefinition)) {
       // Make sure marker file is up-to-date; correctly describes the current repository state
-      if (!linksIntoUnlockedRepoContentsCache(repoRoot)
+      Boolean linksIntoUnlockedCache = linksIntoUnlockedRepoContentsCache(env, repoRoot);
+      if (linksIntoUnlockedCache == null) {
+        return null;
+      }
+      if (!linksIntoUnlockedCache
           && digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()) {
         return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
       }
@@ -284,7 +288,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
               continue;
             }
             if (setupOverride(candidate.contentsDir().asFragment(), env, repoRoot, repositoryName)
-                == null) {
+                    == null
+                || RepositoryDirectoryValue.REPO_CONTENTS_CACHE_LOCKED.get(env) == null) {
               return null;
             }
             candidate.touch();
@@ -396,7 +401,9 @@ public final class RepositoryFetchFunction implements SkyFunction {
           // since those in the repo contents cache are never invalidated and thus can't be locked
           // in as non-existent before a refetch recreates them, see
           // ExternalFilesHelper.FileType.REPO_CONTENTS_CACHE_DIRS.
-          if (env.getValue(FileValue.key(cachedRepoDirRootedPath)) == null) {
+          // Also depend on the lock state, see linksIntoUnlockedRepoContentsCache.
+          if (env.getValue(FileValue.key(cachedRepoDirRootedPath)) == null
+              || RepositoryDirectoryValue.REPO_CONTENTS_CACHE_LOCKED.get(env) == null) {
             return null;
           }
         }
@@ -598,18 +605,30 @@ public final class RepositoryFetchFunction implements SkyFunction {
   /**
    * Whether {@code repoRoot} links into the repo contents cache while the current command doesn't
    * hold its lock. GC in another server may delete the entry at any time, so it must not be reused.
+   * Returns null if a Skyframe value is missing.
+   *
+   * <p>Every repo linked into the cache depends on {@link
+   * RepositoryDirectoryValue#REPO_CONTENTS_CACHE_LOCKED} (here and where it gets linked), so that it
+   * is re-evaluated when a later command on the same server can't acquire the lock. Other repos
+   * don't depend on it and aren't re-evaluated when the lock state changes.
    */
-  private boolean linksIntoUnlockedRepoContentsCache(Path repoRoot) {
+  @Nullable
+  private Boolean linksIntoUnlockedRepoContentsCache(Environment env, Path repoRoot)
+      throws InterruptedException {
     Path cachePath = repoContentsCache.getPath();
-    if (cachePath == null || repoContentsCache.isEnabled()) {
+    if (cachePath == null) {
       return false;
     }
     try {
-      return repoRoot.isSymbolicLink()
-          && repoRoot.readSymbolicLink().startsWith(cachePath.asFragment());
+      if (!repoRoot.isSymbolicLink()
+          || !repoRoot.readSymbolicLink().startsWith(cachePath.asFragment())) {
+        return false;
+      }
     } catch (IOException e) {
       return false;
     }
+    Boolean locked = RepositoryDirectoryValue.REPO_CONTENTS_CACHE_LOCKED.get(env);
+    return locked == null ? null : !locked;
   }
 
   private static void setupRepoRoot(Path repoRoot) throws RepositoryFunctionException {

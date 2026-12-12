@@ -139,6 +139,7 @@ class RepoContentsCacheTest(test_base.TestBase):
             'repo = use_repo_rule("//:repo.bzl", "repo")',
             'repo(name = "my_repo")',
             'repo(name = "other_repo")',
+            'repo(name = "third_repo")',
         ],
     )
     self.ScratchFile('BUILD.bazel')
@@ -166,18 +167,27 @@ class RepoContentsCacheTest(test_base.TestBase):
     # Once the lock can be acquired again, the next command of the same server
     # uses the cache.
     os.rmdir(lock_path)
-    _, _, stderr = self.RunBazel(['build', '@other_repo//:haha'])
+    _, _, stderr = self.RunBazel(
+        ['build', '@other_repo//:haha', '@third_repo//:haha']
+    )
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
     self.assertRepoCached(self.repoDir('other_repo'))
+    self.assertRepoCached(self.repoDir('third_repo'))
 
-    # A repo linked into the cache by an earlier server isn't reused without
-    # the lock, as GC in another server could delete it meanwhile.
-    self.RunBazel(['shutdown'])
+    # A repo linked into the cache by an earlier command of the same server
+    # isn't reused without the lock, as GC in another server could delete it
+    # meanwhile.
     os.remove(lock_path)
     os.mkdir(lock_path)
     _, _, stderr = self.RunBazel(['build', '@other_repo//:haha'])
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
     self.assertRepoNotCached(self.repoDir('other_repo'))
+
+    # The same holds for a repo linked into the cache by an earlier server.
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(['build', '@third_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertRepoNotCached(self.repoDir('third_repo'))
 
   def testCachedAfterCleanExpunge(self):
     self.ScratchFile(

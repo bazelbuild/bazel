@@ -844,6 +844,9 @@ public class BazelRepositoryModule extends BlazeModule {
         PrecomputedValue.injected(ModuleFileFunction.MODULE_OVERRIDES, moduleOverrides),
         PrecomputedValue.injected(ModuleFileFunction.INJECTED_MODULES, moduleInjections),
         PrecomputedValue.injected(RepositoryDirectoryValue.FETCH_DISABLED, fetchDisabled),
+        PrecomputedValue.injected(
+            RepositoryDirectoryValue.REPO_CONTENTS_CACHE_LOCKED,
+            repositoryCache.getRepoContentsCache().holdsSharedLock()),
         // That key will be reinjected by the sync command with a universally unique identifier.
         // Nevertheless, we need to provide a default value for other commands.
         PrecomputedValue.injected(
