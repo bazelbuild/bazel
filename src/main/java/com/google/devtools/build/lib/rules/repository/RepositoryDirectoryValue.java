@@ -40,6 +40,15 @@ import java.util.Optional;
 public sealed interface RepositoryDirectoryValue extends NotComparableSkyValue {
 
   Precomputed<Boolean> FETCH_DISABLED = new Precomputed<>("fetch_disabled");
+
+  /**
+   * Whether the current command holds the shared lock on the repo contents cache and may thus use
+   * it. Repos linked into the cache depend on this, so that a later command on the same server that
+   * can't acquire the lock doesn't reuse them while GC in another server may delete them.
+   */
+  Precomputed<Boolean> REPO_CONTENTS_CACHE_LOCKED =
+      new Precomputed<>("repo_contents_cache_locked");
+
   String FORCE_FETCH_DISABLED = "";
   Precomputed<String> FORCE_FETCH = new Precomputed<>("dependency_for_force_fetching_repository");
   Precomputed<String> FORCE_FETCH_CONFIGURE =

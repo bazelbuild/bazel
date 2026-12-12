@@ -106,6 +106,7 @@ import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.starlarkbuildapi.repository.RepositoryBootstrap;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -412,12 +413,22 @@ public class BazelRepositoryModule extends BlazeModule {
             Profiler.instance()
                 .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
           repositoryCache.getRepoContentsCache().acquireSharedLock();
-        } catch (IOException | InterruptedException e) {
-          throw new AbruptExitException(
-              detailedExitCode(
-                  "could not acquire lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
-              e);
+        } catch (IOException e) {
+          // The cache is an optimization: rather than failing the command, run it without the
+          // cache. The next command sets the path again, which enables the cache again.
+          env.getReporter()
+              .handle(
+                  Event.warn(
+                      "Disabling the repo contents cache for this command, could not acquire"
+                          + " its lock: "
+                          + e.getMessage()));
+          repositoryCache.getRepoContentsCache().disableForCommand();
+        } catch (InterruptedException e) {
+          throw InterruptedFailureDetails.abruptExitException(
+              "interrupted while waiting for the lock on the repo contents cache", e);
         }
+      }
+      if (repositoryCache.getRepoContentsCache().isEnabled()) {
         env.addIdleTask(
             repositoryCache
                 .getRepoContentsCache()
@@ -833,6 +844,9 @@ public class BazelRepositoryModule extends BlazeModule {
         PrecomputedValue.injected(ModuleFileFunction.MODULE_OVERRIDES, moduleOverrides),
         PrecomputedValue.injected(ModuleFileFunction.INJECTED_MODULES, moduleInjections),
         PrecomputedValue.injected(RepositoryDirectoryValue.FETCH_DISABLED, fetchDisabled),
+        PrecomputedValue.injected(
+            RepositoryDirectoryValue.REPO_CONTENTS_CACHE_LOCKED,
+            repositoryCache.getRepoContentsCache().holdsSharedLock()),
         // That key will be reinjected by the sync command with a universally unique identifier.
         // Nevertheless, we need to provide a default value for other commands.
         PrecomputedValue.injected(
