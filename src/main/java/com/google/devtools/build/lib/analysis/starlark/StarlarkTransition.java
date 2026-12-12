@@ -67,6 +67,11 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
   /** Returns true if the transition is an exec transition. */
   public abstract boolean isExecTransition();
 
+  /** Identifies the declared settings, never the result of applying a transition. */
+  public Object settingsCacheKey() {
+    return this;
+  }
+
   /**
    * Returns this transition with {@code scopeDetails} added to the details of the Starlark flags in
    * its input that it was created with. Only the exec transition reads them, see {@link
