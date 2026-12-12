@@ -53,6 +53,25 @@ public final class Sharder<T> implements Iterable<List<T>> {
     }
   }
 
+  /** Adds a stable list in round-robin order, reserving one range of shard indices. */
+  @ThreadSafe
+  public void addAll(List<? extends T> items) {
+    int n = items.size();
+    if (n == 0) {
+      return;
+    }
+    int width = shards.size();
+    int first = count.getAndAdd(n) + 1;
+    for (int offset = 0; offset < Math.min(width, n); offset++) {
+      List<T> shard = shards.get((first + offset) % width);
+      synchronized (shard) {
+        for (int i = offset; i < n; i += width) {
+          shard.add(items.get(i));
+        }
+      }
+    }
+  }
+
   /**
    * Returns an immutable list of mutable lists.
    *
