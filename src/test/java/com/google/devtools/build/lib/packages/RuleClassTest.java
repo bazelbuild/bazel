@@ -46,6 +46,7 @@ import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventCollector;
 import com.google.devtools.build.lib.events.EventKind;
+import com.google.devtools.build.lib.packages.Attribute.StarlarkComputedDefaultTemplate;
 import com.google.devtools.build.lib.packages.Attribute.StarlarkComputedDefaultTemplate.CannotPrecomputeDefaultsException;
 import com.google.devtools.build.lib.packages.ImplicitOutputsFunction.SafeImplicitOutputsFunction;
 import com.google.devtools.build.lib.packages.RuleClass.AutoExecGroupsMode;
@@ -54,6 +55,8 @@ import com.google.devtools.build.lib.packages.RuleClass.ConfiguredTargetFactory;
 import com.google.devtools.build.lib.packages.RuleClass.ToolchainResolutionMode;
 import com.google.devtools.build.lib.packages.RuleFactory.BuildLangTypedAttributeValuesMap;
 import com.google.devtools.build.lib.packages.util.PackageLoadingTestCase;
+import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
+import com.google.devtools.build.lib.skyframe.serialization.testutils.RoundTripping;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -68,11 +71,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
+import net.starlark.java.eval.Module;
+import net.starlark.java.eval.Mutability;
+import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkFunction;
 import net.starlark.java.eval.StarlarkInt;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
+import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.Location;
+import net.starlark.java.syntax.ParserInput;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -1135,6 +1143,34 @@ public final class RuleClassTest extends PackageLoadingTestCase {
         Boolean.FALSE, computedDefault, ImmutableMap.of("condition", Boolean.FALSE));
     checkValidComputedDefault(
         Boolean.TRUE, computedDefault, ImmutableMap.of("condition", Boolean.TRUE));
+  }
+
+  @Test
+  public void starlarkComputedDefaultWorksAfterDeserialization() throws Exception {
+    var module = Module.create();
+    try (var mutability = Mutability.create("computed default test")) {
+      Starlark.execFile(
+          ParserInput.fromLines("def choose(condition): return not condition"),
+          FileOptions.DEFAULT,
+          module,
+          StarlarkThread.createTransient(mutability, StarlarkSemantics.DEFAULT));
+    }
+    var callback =
+        new StarlarkCallbackHelper(
+            (StarlarkFunction) module.getGlobal("choose"), StarlarkSemantics.DEFAULT);
+    var template =
+        new StarlarkComputedDefaultTemplate(BOOLEAN, ImmutableList.of("condition"), callback);
+    // Exercise the template codec without serializing the callback's Starlark module.
+    var registry = AutoRegistry.get().getBuilder().addReferenceConstant(callback).build();
+    var deserialized =
+        (StarlarkComputedDefaultTemplate)
+            RoundTripping.fromBytesMemoized(
+                RoundTripping.toBytesMemoized(template, registry), registry);
+    var computedDefault = attr("$result", BOOLEAN).value(deserialized).build();
+    var rule =
+        createRule(getRuleClassWithComputedDefault(computedDefault), "myRule", ImmutableMap.of());
+
+    assertThat(RawAttributeMapper.of(rule).get("$result", BOOLEAN)).isTrue();
   }
 
   /**

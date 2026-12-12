@@ -17,6 +17,8 @@ package com.google.devtools.build.lib.packages;
 import static com.google.common.base.MoreObjects.firstNonNull;
 import static com.google.common.collect.Sets.newEnumSet;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Function;
 import com.google.common.base.Preconditions;
@@ -59,7 +61,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.Immutable;
@@ -1398,23 +1399,19 @@ public final class Attribute implements Comparable<Attribute> {
    * calling {@link #computePossibleValues}, which returns a {@link StarlarkComputedDefault} that
    * contains a lookup table.
    */
+  @AutoCodec
   public static final class StarlarkComputedDefaultTemplate {
     private final Type<?> type;
     private final StarlarkCallbackHelper callback;
     private final ImmutableList<String> dependencies;
 
     /**
-     * Caches a single "default" instance among rules of a given {@link RuleClass} where none of the
-     * dependency attributes are explicitly specified.
-     *
-     * <p>It is necessary to partition by rule class because a {@code
-     * StarlarkComputedDefaultTemplate} may be shared among multiple rule classes with different
-     * default values for dependency attributes. Keyed by {@link RuleClassId} rather than {@link
-     * RuleClass} to avoid a {@code RuleClass -> Attribute -> StarlarkComputedDefaultTemplate ->
-     * RuleClass} reference cycle.
+     * Shares a computed default among rules of a given {@link RuleClass} when none of the
+     * dependency attributes are explicitly specified. Weak identity keys distinguish reloaded
+     * rule classes. The template constructor initializes a fresh cache during deserialization.
      */
-    private final Map<RuleClassId, StarlarkComputedDefault> defaultInstances =
-        new ConcurrentHashMap<>(1);
+    private final transient Cache<RuleClass, StarlarkComputedDefault> defaultInstances =
+        Caffeine.newBuilder().initialCapacity(1).weakKeys().build();
 
     /**
      * Creates a new StarlarkComputedDefaultTemplate that allows the computation of attribute values
@@ -1463,11 +1460,11 @@ public final class Attribute implements Comparable<Attribute> {
       }
 
       // None of the dependency attributes were specified. Share a single instance.
-      RuleClassId ruleClassId = target.getRuleClassObject().getRuleClassId();
-      StarlarkComputedDefault result = defaultInstances.get(ruleClassId);
+      RuleClass ruleClass = target.getRuleClassObject();
+      StarlarkComputedDefault result = defaultInstances.getIfPresent(ruleClass);
       if (result == null) {
         result = computePossibleValuesInternal(attr, rule, targetDefinitionContext);
-        result = firstNonNull(defaultInstances.putIfAbsent(ruleClassId, result), result);
+        result = firstNonNull(defaultInstances.asMap().putIfAbsent(ruleClass, result), result);
       }
       return result;
     }
