@@ -63,7 +63,7 @@ public final class SymlinkAction extends AbstractAction implements RichDataProdu
   /** Null when {@link #getPrimaryInput} is the target of the symlink. */
   @Nullable private final PathFragment inputPath;
 
-  @Nullable private final String progressMessage;
+  private final String progressMessage;
 
   enum TargetType {
     /**
