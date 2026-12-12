@@ -21,6 +21,8 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -44,6 +46,9 @@ public record FeatureSet(ImmutableSet<String> on, ImmutableSet<String> off) {
 
   /** Parses a {@link FeatureSet} instance from a list of strings. */
   public static FeatureSet parse(Iterable<String> features) {
+    if (features instanceof Collection<?> collection && collection.isEmpty()) {
+      return EMPTY;
+    }
     Map<String, Boolean> featureToState = new HashMap<>();
     for (String feature : features) {
       if (feature.startsWith("-")) {
@@ -61,9 +66,24 @@ public record FeatureSet(ImmutableSet<String> on, ImmutableSet<String> off) {
   }
 
   private static FeatureSet fromMap(Map<String, Boolean> featureToState) {
+    if (featureToState.isEmpty()) {
+      return EMPTY;
+    }
     return of(
         Maps.filterValues(featureToState, Boolean.TRUE::equals).keySet(),
         Maps.filterValues(featureToState, Boolean.FALSE::equals).keySet());
+  }
+
+  private boolean empty() {
+    return on.isEmpty() && off.isEmpty();
+  }
+
+  // Most rules, packages and command lines set no features. Only reuse normalized
+  // sets. The public record constructor also allows unsorted or overlapping sets.
+  private boolean reusable() {
+    return ImmutableSortedSet.copyOf(on) == on
+        && ImmutableSortedSet.copyOf(off) == off
+        && (on.isEmpty() || off.isEmpty() || Collections.disjoint(on, off));
   }
 
   private static void mergeSetIntoMap(
@@ -79,6 +99,16 @@ public record FeatureSet(ImmutableSet<String> on, ImmutableSet<String> off) {
    * rule-level feature set). Note that this operation is not commutative.
    */
   public static FeatureSet merge(FeatureSet coarse, FeatureSet fine) {
+    if (coarse.empty()) {
+      if (fine.empty()) {
+        return EMPTY;
+      }
+      if (fine.reusable()) {
+        return fine;
+      }
+    } else if (fine.empty() && coarse.reusable()) {
+      return coarse;
+    }
     Map<String, Boolean> featureToState = new HashMap<>();
     mergeSetIntoMap(coarse.on(), true, featureToState);
     mergeSetIntoMap(coarse.off(), false, featureToState);
@@ -92,6 +122,16 @@ public record FeatureSet(ImmutableSet<String> on, ImmutableSet<String> off) {
    * that the globally disabled features are <strong>always</strong> disabled.
    */
   public static FeatureSet mergeWithGlobalFeatures(FeatureSet base, FeatureSet global) {
+    if (base.empty()) {
+      if (global.empty()) {
+        return EMPTY;
+      }
+      if (global.reusable()) {
+        return global;
+      }
+    } else if (global.empty() && base.reusable()) {
+      return base;
+    }
     Map<String, Boolean> featureToState = new HashMap<>();
     mergeSetIntoMap(global.on(), true, featureToState);
     mergeSetIntoMap(base.on(), true, featureToState);
