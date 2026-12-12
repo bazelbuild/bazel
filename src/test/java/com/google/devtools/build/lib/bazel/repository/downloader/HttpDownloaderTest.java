@@ -24,7 +24,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
@@ -35,6 +39,7 @@ import com.google.devtools.build.lib.authandtls.StaticCredentials;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
+import com.google.devtools.build.lib.util.Sleeper;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
@@ -52,6 +57,8 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -74,6 +81,7 @@ import org.junit.rules.TemporaryFolder;
 import org.junit.rules.Timeout;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.mockito.InOrder;
 import org.mockito.stubbing.Answer;
 
 /** Tests for {@link HttpDownloader} */
@@ -101,6 +109,105 @@ public class HttpDownloaderTest {
   @After
   public void after() {
     executor.shutdown();
+  }
+
+  @Test
+  public void download_unknownHostFallsBackWithoutWaiting() throws Exception {
+    URI unknown = URI.create("http://unknown.example/archive");
+    ProxyHelper proxyHelper = mock(ProxyHelper.class);
+    when(proxyHelper.createProxyIfNeeded(unknown))
+        .thenThrow(new UnknownHostException(unknown.getHost()));
+    Sleeper sleeper = mock(Sleeper.class);
+    HttpDownloader downloader =
+        new HttpDownloader(0, Duration.ZERO, 8, .1f, sleeper, unused -> proxyHelper);
+    var mirror = workingDir.newFile("mirror");
+    Files.writeString(mirror.toPath(), "hello", UTF_8);
+    Path destination = fs.getPath(workingDir.newFile("download").getAbsolutePath());
+
+    downloader.download(
+        List.of(unknown, mirror.toURI()),
+        ImmutableMap.of(),
+        StaticCredentials.EMPTY,
+        Optional.empty(),
+        "",
+        destination,
+        eventHandler,
+        ImmutableMap.of(),
+        Optional.empty(),
+        "test");
+
+    assertThat(new String(FileSystemUtils.readContent(destination), UTF_8)).isEqualTo("hello");
+    verifyNoInteractions(sleeper);
+  }
+
+  @Test
+  public void downloadAndRead_retriesEveryUrlAfterAnUnknownHost() throws Exception {
+    URI unknown = URI.create("http://unknown.example/registry.json");
+    URI unreachable = URI.create("http://unreachable.example/registry.json");
+    ProxyHelper proxyHelper = mock(ProxyHelper.class);
+    when(proxyHelper.createProxyIfNeeded(unknown))
+        .thenThrow(new UnknownHostException(unknown.getHost()));
+    when(proxyHelper.createProxyIfNeeded(unreachable))
+        .thenThrow(new IllegalArgumentException("invalid proxy"));
+    Sleeper sleeper = mock(Sleeper.class);
+    HttpDownloader downloader =
+        new HttpDownloader(0, Duration.ZERO, 8, .1f, sleeper, unused -> proxyHelper);
+
+    IOException failure =
+        assertThrows(IOException.class, () -> readRegistry(downloader, unknown, unreachable));
+
+    InOrder order = inOrder(proxyHelper, sleeper);
+    for (int delay : new int[] {11_000, 22_000}) {
+      order.verify(proxyHelper).createProxyIfNeeded(unknown);
+      order.verify(proxyHelper).createProxyIfNeeded(unreachable);
+      order.verify(sleeper).sleepMillis(delay);
+    }
+    order.verify(proxyHelper).createProxyIfNeeded(unknown);
+    order.verify(proxyHelper).createProxyIfNeeded(unreachable);
+    order.verifyNoMoreInteractions();
+    assertThat(failure).hasMessageThat().isEqualTo("invalid proxy");
+    assertThat(failure.getSuppressed()).hasLength(2);
+  }
+
+  @Test
+  public void downloadAndRead_missingFilesDoNotTriggerDnsBackoff() throws Exception {
+    Sleeper sleeper = mock(Sleeper.class);
+    HttpDownloader downloader =
+        new HttpDownloader(0, Duration.ZERO, 8, .1f, sleeper, ProxyHelper::new);
+    var directory = workingDir.newFolder().toPath();
+
+    assertThrows(
+        FileNotFoundException.class,
+        () ->
+            readRegistry(
+                downloader, directory.resolve("a").toUri(), directory.resolve("b").toUri()));
+
+    verifyNoInteractions(sleeper);
+  }
+
+  @Test
+  public void downloadAndRead_unknownHostHonorsConfiguredRetryLimits() throws Exception {
+    URI unknown = URI.create("http://unknown.example/registry.json");
+    ProxyHelper proxyHelper = mock(ProxyHelper.class);
+    when(proxyHelper.createProxyIfNeeded(unknown))
+        .thenThrow(new UnknownHostException(unknown.getHost()));
+    Sleeper sleeper = mock(Sleeper.class);
+    HttpDownloader singleAttempt =
+        new HttpDownloader(1, Duration.ZERO, 8, .1f, sleeper, unused -> proxyHelper);
+    assertThrows(IOException.class, () -> readRegistry(singleAttempt, unknown));
+    verifyNoInteractions(sleeper);
+
+    HttpDownloader cappedDelay =
+        new HttpDownloader(0, Duration.ofSeconds(11), 8, .1f, sleeper, unused -> proxyHelper);
+    assertThrows(IOException.class, () -> readRegistry(cappedDelay, unknown));
+    verify(sleeper).sleepMillis(11_000);
+    verifyNoMoreInteractions(sleeper);
+  }
+
+  private byte[] readRegistry(HttpDownloader downloader, URI... urls)
+      throws IOException, InterruptedException {
+    return downloader.downloadAndRead(
+        List.of(urls), StaticCredentials.EMPTY, Optional.empty(), eventHandler, ImmutableMap.of());
   }
 
   @Test
