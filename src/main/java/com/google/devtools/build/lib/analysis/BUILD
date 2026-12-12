@@ -945,6 +945,7 @@ java_library(
     deps = [
         ":resolved_toolchain_data_interface",
         ":template_variable_info",
+        ":test/analysis_failure_info",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:toolchain_type_requirement",
         "//src/main/java/com/google/devtools/build/lib/analysis/platform",
         "//src/main/java/com/google/devtools/build/lib/analysis/platform:utils",

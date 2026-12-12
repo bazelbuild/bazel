@@ -463,7 +463,7 @@ public final class ConfiguredTargetFactory {
             .build();
 
     ImmutableList<NestedSet<AnalysisFailure>> analysisFailures =
-        depAnalysisFailures(ruleContext, ImmutableList.of());
+        depAnalysisFailures(ruleContext, ImmutableList.of(), toolchainContexts);
     if (!analysisFailures.isEmpty()) {
       return erroredConfiguredTargetWithFailures(ruleContext, analysisFailures);
     }
@@ -594,21 +594,27 @@ public final class ConfiguredTargetFactory {
 
   /**
    * If {@code --allow_analysis_failures} is true, returns a collection of propagated analysis
-   * failures from the target's dependencies and {@code extraDeps} -- one NestedSet per dep with
-   * failures to propagate. Otherwise if {@code --allow_analysis_failures} is false, returns the
-   * empty set.
+   * failures from the target's dependencies, its resolved toolchains and {@code extraDeps} -- one
+   * NestedSet per dep with failures to propagate. Otherwise if {@code --allow_analysis_failures} is
+   * false, returns the empty set.
    */
   private static ImmutableList<NestedSet<AnalysisFailure>> depAnalysisFailures(
-      RuleContext ruleContext, Iterable<? extends TransitiveInfoCollection> extraDeps) {
+      RuleContext ruleContext,
+      Iterable<? extends TransitiveInfoCollection> extraDeps,
+      @Nullable ToolchainCollection<ResolvedToolchainContext> toolchainContexts) {
     if (ruleContext.getConfiguration().allowAnalysisFailures()) {
       ImmutableList.Builder<NestedSet<AnalysisFailure>> analysisFailures = ImmutableList.builder();
       Iterable<? extends TransitiveInfoCollection> infoCollections =
           Iterables.concat(ruleContext.getAllPrerequisites(), extraDeps);
       for (TransitiveInfoCollection infoCollection : infoCollections) {
-        AnalysisFailureInfo failureInfo =
-            infoCollection.get(AnalysisFailureInfo.STARLARK_CONSTRUCTOR);
-        if (failureInfo != null) {
-          analysisFailures.add(failureInfo.getCausesNestedSet());
+        addAnalysisFailures(infoCollection, analysisFailures);
+      }
+      // getAllPrerequisites() doesn't include the resolved toolchains.
+      if (toolchainContexts != null) {
+        for (ResolvedToolchainContext context : toolchainContexts.contextMap().values()) {
+          for (ConfiguredTargetAndData toolchain : context.prerequisiteTargets()) {
+            addAnalysisFailures(toolchain.getConfiguredTarget(), analysisFailures);
+          }
         }
       }
       return analysisFailures.build();
@@ -616,6 +622,15 @@ public final class ConfiguredTargetFactory {
     // Analysis failures are only created and propagated if --allow_analysis_failures is
     // enabled, otherwise these result in actual rule errors which are not caught.
     return ImmutableList.of();
+  }
+
+  private static void addAnalysisFailures(
+      TransitiveInfoCollection infoCollection,
+      ImmutableList.Builder<NestedSet<AnalysisFailure>> analysisFailures) {
+    AnalysisFailureInfo failureInfo = infoCollection.get(AnalysisFailureInfo.STARLARK_CONSTRUCTOR);
+    if (failureInfo != null) {
+      analysisFailures.add(failureInfo.getCausesNestedSet());
+    }
   }
 
   private static ConfiguredTarget erroredConfiguredTargetWithFailures(
@@ -766,7 +781,7 @@ public final class ConfiguredTargetFactory {
     boolean allowAnalysisFailures = ruleContext.getConfiguration().allowAnalysisFailures();
 
     ImmutableList<NestedSet<AnalysisFailure>> analysisFailures =
-        depAnalysisFailures(ruleContext, ImmutableList.of(configuredTarget));
+        depAnalysisFailures(ruleContext, ImmutableList.of(configuredTarget), toolchainContexts);
     if (!analysisFailures.isEmpty()) {
       return erroredConfiguredAspectWithFailures(ruleContext, analysisFailures);
     }
