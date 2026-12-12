@@ -433,6 +433,18 @@ public abstract class ExecutionOptions extends OptionsBase {
   }
 
   @Option(
+      name = "experimental_local_critical_path_scheduling",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.BUILD_TIME_OPTIMIZATION,
+      effectTags = {OptionEffectTag.EXECUTION},
+      help =
+          "Prioritize queued local actions by their estimated remaining critical path, using"
+              + " durations learned in this server. Prefer wider CPU requests when ranks tie and"
+              + " reserve CPU capacity for the highest-ranked CPU-blocked action when its duration"
+              + " has been measured. Does not change dynamic execution scheduling.")
+  public abstract boolean getExperimentalLocalCriticalPathScheduling();
+
+  @Option(
       name = "experimental_cpu_load_scheduling",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.BUILD_TIME_OPTIMIZATION,

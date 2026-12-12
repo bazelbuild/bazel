@@ -64,6 +64,7 @@ import com.google.devtools.build.lib.actions.Artifact.OwnerlessArtifactWrapper;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.ArtifactPathResolver;
 import com.google.devtools.build.lib.actions.CachedActionEvent;
+import com.google.devtools.build.lib.actions.CriticalPathScheduler;
 import com.google.devtools.build.lib.actions.DiscoveredModulesPruner;
 import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
@@ -201,6 +202,7 @@ public final class SkyframeActionExecutor {
   private Reporter reporter;
   private ImmutableMap<String, String> clientEnv = ImmutableMap.of();
   private Executor executorEngine;
+  @Nullable private CriticalPathScheduler criticalPathScheduler;
   private ExtendedEventHandler progressEmittingEventHandler;
   private ExtendedEventHandler progressSuppressingEventHandler;
   private ActionLogBufferPathGenerator actionLogBufferPathGenerator;
@@ -336,6 +338,12 @@ public final class SkyframeActionExecutor {
     };
   }
 
+  void recordActionForScheduling(ActionLookupData key, Action action) {
+    if (criticalPathScheduler != null) {
+      criticalPathScheduler.onEvaluate(key, action);
+    }
+  }
+
   void prepareForExecution(
       Reporter reporter,
       Executor executor,
@@ -346,6 +354,7 @@ public final class SkyframeActionExecutor {
       boolean keepStateAfterBuild) {
     this.reporter = checkNotNull(reporter);
     this.executorEngine = checkNotNull(executor);
+    this.criticalPathScheduler = executor.getContext(CriticalPathScheduler.class);
 
     var importantOutputHandler = executor.getContext(ImportantOutputHandler.class);
     if (importantOutputHandler == null) {
