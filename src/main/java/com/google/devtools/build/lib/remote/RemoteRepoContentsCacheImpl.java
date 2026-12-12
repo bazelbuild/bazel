@@ -36,6 +36,7 @@ import build.bazel.remote.execution.v2.OutputDirectory;
 import build.bazel.remote.execution.v2.OutputFile;
 import build.bazel.remote.execution.v2.Platform;
 import build.bazel.remote.execution.v2.Tree;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Splitter;
 import com.google.common.base.Throwables;
@@ -77,6 +78,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
 import javax.annotation.Nullable;
 
 /**
@@ -144,6 +147,8 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
   private final boolean verboseFailures;
   private final Action baseAction;
   private final Digest commandDigest;
+  private final ConcurrentHashMap<Digest, ListenableFuture<String>> stdoutDownloads =
+      new ConcurrentHashMap<>();
 
   public RemoteRepoContentsCacheImpl(
       BlazeDirectories directories,
@@ -663,16 +668,31 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
         || actionResult.getStdoutDigest().getSizeBytes() > 0;
   }
 
-  private ListenableFuture<String> fetchStdout(
+  @VisibleForTesting
+  ListenableFuture<String> fetchStdout(
       RemoteActionExecutionContext context, ActionResult actionResult) {
     if (!actionResult.getStdoutRaw().isEmpty()) {
       return immediateFuture(
           StringUnsafe.newInstance(actionResult.getStdoutRaw().toByteArray(), StringUnsafe.LATIN1));
     }
-    return Futures.transform(
-        cache.downloadBlob(context, actionResult.getStdoutDigest()),
-        stdout -> StringUnsafe.newInstance(stdout, StringUnsafe.LATIN1),
+    // Repos can share recorded input batches, and servers may ignore inline_stdout.
+    var digest = actionResult.getStdoutDigest();
+    var future =
+        stdoutDownloads.computeIfAbsent(
+            digest,
+            d ->
+                Futures.transform(
+                    cache.downloadBlob(context, d),
+                    stdout -> StringUnsafe.newInstance(stdout, StringUnsafe.LATIN1),
+                    directExecutor()));
+    future.addListener(
+        () -> {
+          if (future.state() != Future.State.SUCCESS) {
+            stdoutDownloads.remove(digest, future);
+          }
+        },
         directExecutor());
+    return Futures.nonCancellationPropagating(future);
   }
 
   private String maybeGetStackTrace(Exception e) {

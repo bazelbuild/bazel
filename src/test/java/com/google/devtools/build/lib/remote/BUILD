@@ -159,6 +159,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/remote:remote_module",
         "//src/main/java/com/google/devtools/build/lib/remote:remote_output_checker",
         "//src/main/java/com/google/devtools/build/lib/remote:remote_output_service",
+        "//src/main/java/com/google/devtools/build/lib/remote:remote_repo_contents_cache_impl",
         "//src/main/java/com/google/devtools/build/lib/remote:remote_repository_remote_executor",
         "//src/main/java/com/google/devtools/build/lib/remote:remote_rewound_action_synchronizer",
         "//src/main/java/com/google/devtools/build/lib/remote:remote_server_capabilities",
