@@ -18,6 +18,8 @@ import static com.google.devtools.build.lib.skyframe.SkyValueRetrieverUtils.retr
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionLookupData;
@@ -49,6 +51,7 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.DetailedIOException;
 import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.OutputService.ActionFileSystemType;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -62,6 +65,9 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -221,22 +227,24 @@ public final class ArtifactFunction implements SkyFunction {
       Environment env,
       ActionTemplate<?> actionForFailure)
       throws ArtifactFunctionException {
-    var children = HashSet.<PathFragment>newHashSet(value.getChildren().size());
-    var parentDirs = new HashSet<PathFragment>();
-    for (TreeFileArtifact child : value.getChildren()) {
-      var relativePath = child.getParentRelativePath();
-      children.add(relativePath);
-      var dir = relativePath.getParentDirectory();
-      while (!dir.isEmpty() && parentDirs.add(dir)) {
-        dir = dir.getParentDirectory();
-      }
-    }
     var treeDir = artifact.getPath();
     try {
       // With the remote action file system, the directory may not exist locally.
-      if (treeDir.isDirectory(Symlinks.NOFOLLOW)) {
-        deleteStaleEntries(treeDir, PathFragment.EMPTY_FRAGMENT, children, parentDirs);
+      if (!treeDir.isDirectory(Symlinks.NOFOLLOW)) {
+        return;
       }
+      // Maps each directory relative to the tree to the names of the entries expected in it.
+      var expectedEntries = new HashMap<PathFragment, Set<String>>();
+      for (TreeFileArtifact child : value.getChildren()) {
+        var path = child.getParentRelativePath();
+        while (!path.isEmpty()
+            && expectedEntries
+                .computeIfAbsent(path.getParentDirectory(), unused -> new HashSet<>())
+                .add(path.getBaseName())) {
+          path = path.getParentDirectory();
+        }
+      }
+      deleteStaleEntries(treeDir, PathFragment.EMPTY_FRAGMENT, expectedEntries);
     } catch (IOException e) {
       throw templateOutputDirectoryException(
           "Failed to delete stale outputs in TreeArtifact",
@@ -249,20 +257,88 @@ public final class ArtifactFunction implements SkyFunction {
   }
 
   private static void deleteStaleEntries(
-      Path dir, PathFragment relativeDir, Set<PathFragment> children, Set<PathFragment> parentDirs)
+      Path dir, PathFragment relativeDir, Map<PathFragment, Set<String>> expectedEntries)
       throws IOException {
-    for (var dirent : dir.readdir(Symlinks.NOFOLLOW)) {
-      var relativePath = relativeDir.getChild(dirent.getName());
-      if (children.contains(relativePath)) {
-        continue;
+    Set<String> expectedNames = expectedEntries.getOrDefault(relativeDir, ImmutableSet.of());
+    Collection<Dirent> dirents = dir.readdir(Symlinks.NOFOLLOW);
+    var unexpectedDirents = new ArrayList<Dirent>();
+    for (var dirent : dirents) {
+      var name = dirent.getName();
+      if (expectedNames.contains(name)) {
+        visitExpectedEntry(
+            dir.getChild(name), relativeDir.getChild(name), dirent.getType(), expectedEntries);
+      } else {
+        unexpectedDirents.add(dirent);
       }
+    }
+    if (unexpectedDirents.isEmpty()) {
+      return;
+    }
+    Map<Long, String> respelledNames =
+        dir.getFileSystem().mayBeCaseOrNormalizationInsensitive()
+            ? findRespelledNames(dir, expectedNames, dirents)
+            : ImmutableMap.of();
+    if (respelledNames == null) {
+      // It's unknown which entries are expected entries listed under a different spelling.
+      return;
+    }
+    for (var dirent : unexpectedDirents) {
       var path = dir.getChild(dirent.getName());
-      if (dirent.getType() == Dirent.Type.DIRECTORY && parentDirs.contains(relativePath)) {
-        deleteStaleEntries(path, relativePath, children, parentDirs);
+      String expectedName =
+          respelledNames.isEmpty()
+              ? null
+              : respelledNames.get(path.stat(Symlinks.NOFOLLOW).getNodeId());
+      if (expectedName != null) {
+        visitExpectedEntry(
+            path, relativeDir.getChild(expectedName), dirent.getType(), expectedEntries);
       } else {
         path.deleteTree();
       }
     }
+  }
+
+  private static void visitExpectedEntry(
+      Path path,
+      PathFragment relativePath,
+      Dirent.Type type,
+      Map<PathFragment, Set<String>> expectedEntries)
+      throws IOException {
+    if (!expectedEntries.containsKey(relativePath)) {
+      // An expected file.
+      return;
+    }
+    if (type == Dirent.Type.DIRECTORY) {
+      deleteStaleEntries(path, relativePath, expectedEntries);
+    } else {
+      path.deleteTree();
+    }
+  }
+
+  /**
+   * Returns the expected names of entries that exist but are listed under a different spelling,
+   * which happens on a case- or normalization-insensitive file system, keyed by node ID. Returns
+   * null if there are such entries, but the file system doesn't provide node IDs.
+   */
+  @Nullable
+  private static Map<Long, String> findRespelledNames(
+      Path dir, Set<String> expectedNames, Collection<Dirent> dirents) throws IOException {
+    var unlistedNames = new HashSet<>(expectedNames);
+    for (var dirent : dirents) {
+      unlistedNames.remove(dirent.getName());
+    }
+    var respelledNames = new HashMap<Long, String>();
+    for (var name : unlistedNames) {
+      FileStatus status = dir.getChild(name).statIfFound(Symlinks.NOFOLLOW);
+      if (status == null) {
+        continue;
+      }
+      // TODO(fmeum): Add support for Windows.
+      if (status.getNodeId() == -1) {
+        return null;
+      }
+      respelledNames.put(status.getNodeId(), name);
+    }
+    return respelledNames;
   }
 
   private static ArtifactFunctionException templateOutputDirectoryException(
