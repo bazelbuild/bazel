@@ -23,6 +23,7 @@ import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.v1.PublishBuildEventGrpc;
 import com.google.devtools.build.v1.PublishBuildEventGrpc.PublishBuildEventBlockingStub;
@@ -247,6 +248,14 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
       sb.append(status.getCode().name());
       if (!Strings.isNullOrEmpty(status.getDescription())) {
         sb.append(": ").append(status.getDescription());
+      }
+      // gRPC hides the credential helper's message, including its stderr, behind a generic
+      // description.
+      for (Throwable t = status.getCause(); t != null; t = t.getCause()) {
+        if (t instanceof CredentialHelperException) {
+          sb.append(": ").append(t.getMessage());
+          break;
+        }
       }
       return sb.toString();
     }

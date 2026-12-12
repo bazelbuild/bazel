@@ -16,7 +16,9 @@ package com.google.devtools.build.lib.buildeventservice;
 
 import static com.google.common.truth.Truth.assertThat;
 
+import com.google.auth.Credentials;
 import com.google.common.collect.ImmutableSet;
+import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
 import com.google.devtools.build.lib.buildeventservice.client.BuildEventServiceGrpcClient;
 import com.google.devtools.build.lib.buildeventservice.client.CommandContext;
 import com.google.devtools.build.v1.PublishBuildEventGrpc;
@@ -33,11 +35,16 @@ import io.grpc.ServerInterceptors;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.Status;
 import io.grpc.StatusException;
+import io.grpc.auth.MoreCallCredentials;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
+import java.io.IOException;
+import java.net.URI;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -174,6 +181,46 @@ public class BuildEventServiceGrpcClientTest {
                   .get()
                   .getErrorMessage())
           .contains("INTERNAL");
+    }
+  }
+
+  @Test
+  public void credentialHelperFailure() throws Exception {
+    Credentials credentials =
+        new Credentials() {
+          @Override
+          public String getAuthenticationType() {
+            return "test";
+          }
+
+          @Override
+          public Map<String, List<String>> getRequestMetadata(URI uri) throws IOException {
+            throw new CredentialHelperException("stderr: Run 'helper login' first");
+          }
+
+          @Override
+          public boolean hasRequestMetadata() {
+            return true;
+          }
+
+          @Override
+          public boolean hasRequestMetadataOnly() {
+            return true;
+          }
+
+          @Override
+          public void refresh() {}
+        };
+    try (TestServer server = startTestServer(NOOP_SERVER.bindService())) {
+      String errorMessage =
+          new BuildEventServiceGrpcClient(
+                  server.getChannel(), MoreCallCredentials.from(credentials), null)
+              .openStream(COMMAND_CONTEXT, ack -> {})
+              .getStatus()
+              .get()
+              .getErrorMessage();
+      assertThat(errorMessage).startsWith("UNAUTHENTICATED: ");
+      assertThat(errorMessage).endsWith(": stderr: Run 'helper login' first");
     }
   }
 }
