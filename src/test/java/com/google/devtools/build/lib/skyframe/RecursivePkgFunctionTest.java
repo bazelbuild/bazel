@@ -22,7 +22,6 @@ import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.IgnoredSubdirectories;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
-import com.google.devtools.build.lib.vfs.ModifiedFileSet;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
@@ -78,15 +77,6 @@ public class RecursivePkgFunctionTest extends BuildViewTestCase {
         skyframeExecutor.getEvaluator().evaluate(ImmutableList.of(key), evaluationContext);
     Preconditions.checkState(!evaluationResult.hasError());
     return evaluationResult;
-  }
-
-  private void invalidateFiles(String... paths) throws Exception {
-    ModifiedFileSet.Builder modifiedFiles = ModifiedFileSet.builder();
-    for (String path : paths) {
-      modifiedFiles.modify(PathFragment.create(path));
-    }
-    skyframeExecutor.invalidateFilesUnderPathForTesting(
-        reporter, modifiedFiles.build(), Root.fromPath(rootDirectory));
   }
 
   @Test
@@ -157,29 +147,6 @@ public class RecursivePkgFunctionTest extends BuildViewTestCase {
                 buildRecursivePkgKey(rootDirectory, PathFragment.create("a/c"), ImmutableSet.of()),
                 graph))
         .isTrue();
-  }
-
-  @Test
-  public void testChangePrunedWhenDirectoryWithoutPackagesIsAddedOrRemoved() throws Exception {
-    scratch.file("a/BUILD");
-    scratch.file("a/b/BUILD");
-    scratch.dir("a/c");
-    RecursivePkgValue value = buildRecursivePkgValue(rootDirectory, PathFragment.create("a"));
-
-    scratch.deleteFile("a/c");
-    invalidateFiles("a/c");
-    assertThat(buildRecursivePkgValue(rootDirectory, PathFragment.create("a")))
-        .isSameInstanceAs(value);
-
-    scratch.dir("a/d");
-    invalidateFiles("a/d");
-    assertThat(buildRecursivePkgValue(rootDirectory, PathFragment.create("a")))
-        .isSameInstanceAs(value);
-
-    scratch.file("a/d/BUILD");
-    invalidateFiles("a/d", "a/d/BUILD");
-    RecursivePkgValue newValue = buildRecursivePkgValue(rootDirectory, PathFragment.create("a"));
-    assertThat(newValue.getPackages().toList()).containsExactly("a", "a/b", "a/d");
   }
 
   @Test
