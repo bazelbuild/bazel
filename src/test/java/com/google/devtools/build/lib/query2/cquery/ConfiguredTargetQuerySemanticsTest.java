@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.query2.cquery;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.packages.Attribute.attr;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
@@ -1157,6 +1158,297 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
             "//donut:test_filegroup",
             "//donut:test_rule",
             "//donut:test.bzl%_test_aspect of //donut:test_rule_dep");
+  }
+
+  private void writeAspectWithPrivateDep() throws Exception {
+    writeFile(
+        "donut/test.bzl",
+        """
+        def _test_aspect_impl(target, ctx):
+            return []
+
+        _test_aspect = aspect(
+            implementation = _test_aspect_impl,
+            attr_aspects = ["deps"],
+            attrs = {
+                "_test_attr": attr.label(default = Label("//donut:test_filegroup")),
+            },
+        )
+
+        def _test_impl(ctx):
+            pass
+
+        test_rule = rule(
+            _test_impl,
+            attrs = {
+                "deps": attr.label_list(
+                    aspects = [_test_aspect],
+                ),
+            },
+        )
+        """);
+    writeFile(
+        "donut/BUILD",
+        """
+        load(":test.bzl", "test_rule")
+
+        filegroup(
+            name = "test_filegroup",
+            srcs = ["test.bzl"],
+        )
+
+        test_rule(
+            name = "test_rule_dep",
+        )
+
+        test_rule(
+            name = "test_rule",
+            deps = [":test_rule_dep"],
+        )
+        """);
+  }
+
+  private ImmutableList<String> evalLabels(String query) throws Exception {
+    return eval(query).stream()
+        .map(cf -> cf.getDescription(LabelPrinter.legacy()))
+        .collect(toImmutableList());
+  }
+
+  @Test
+  public void testImplicitAspectDepsInCqueryRdeps() throws Exception {
+    writeAspectWithPrivateDep();
+
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS);
+    // The aspect's dep is an implicit dep of the target holding the aspect, as in deps().
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_filegroup)"))
+        .containsExactly("//donut:test_filegroup", "//donut:test_rule");
+    // The aspect attached to //donut:test_rule_dep doesn't make its own deps dependents.
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_rule_dep)"))
+        .containsExactly("//donut:test_rule_dep", "//donut:test_rule");
+  }
+
+  @Test
+  public void testAspectAliasBranchesDoNotAddExtraDepthOneRdeps() throws Exception {
+    writeAspectWithPrivateDep();
+    overwriteFile(
+        "donut/BUILD",
+        """
+        load(":test.bzl", "test_rule")
+
+        filegroup(name = "test_filegroup", srcs = ["test.bzl"])
+
+        test_rule(name = "left")
+        test_rule(name = "right")
+        alias(name = "left_alias", actual = ":left")
+        alias(name = "right_alias", actual = ":right")
+        test_rule(name = "owner", deps = [":left_alias", ":right_alias"])
+        """);
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS);
+
+    var directDeps = evalLabels("deps(//donut:owner, 1)");
+    for (String actual : ImmutableList.of("//donut:left", "//donut:right")) {
+      if (evalLabels("rdeps(//donut/..., " + actual + ", 1)").contains("//donut:owner")) {
+        assertWithMessage("forward edge missing for depth-one reverse edge from %s", actual)
+            .that(directDeps)
+            .contains(actual);
+      }
+    }
+  }
+
+  @Test
+  public void testAspectPrivateDepExcludedFromRdepsWithNoImplicitDeps() throws Exception {
+    writeAspectWithPrivateDep();
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS, Setting.NO_IMPLICIT_DEPS);
+
+    assertThat(evalLabels("deps(//donut:test_rule, 1)"))
+        .doesNotContain("//donut:test_filegroup");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_filegroup, 1)"))
+        .containsExactly("//donut:test_filegroup");
+  }
+
+  @Test
+  public void testExplicitEdgeAlongsideAspectDepKeptInRdepsWithNoImplicitDeps() throws Exception {
+    writeAspectWithPrivateDep();
+    overwriteFile(
+        "donut/BUILD",
+        """
+        load(":test.bzl", "test_rule")
+
+        filegroup(name = "test_filegroup", srcs = ["test.bzl"])
+
+        test_rule(name = "test_rule_dep")
+        test_rule(name = "test_rule", deps = [":test_rule_dep", ":test_filegroup"])
+        """);
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS, Setting.NO_IMPLICIT_DEPS);
+
+    // test_rule also reaches the filegroup through its aspect, but its own edge is explicit.
+    assertThat(evalLabels("deps(//donut:test_rule, 1)")).contains("//donut:test_filegroup");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_filegroup, 1)"))
+        .containsExactly("//donut:test_filegroup", "//donut:test_rule");
+  }
+
+  @Test
+  public void testExcludedAspectDepsNotInCqueryRdeps() throws Exception {
+    writeAspectWithPrivateDep();
+
+    helper.setQuerySettings();
+    // Without aspects, deps() doesn't follow the aspect's dep, so neither does rdeps().
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_filegroup)"))
+        .containsExactly("//donut:test_filegroup");
+  }
+
+  @Test
+  public void testPropagatingAspectDepsInCqueryRdepsWithDepth() throws Exception {
+    writeFile(
+        "donut/test.bzl",
+        """
+        def _test_aspect_impl(target, ctx):
+            return []
+
+        _test_aspect = aspect(
+            implementation = _test_aspect_impl,
+            attr_aspects = ["deps"],
+            attrs = {
+                "_test_attr": attr.label(default = Label("//donut:test_filegroup")),
+            },
+        )
+
+        def _test_impl(ctx):
+            pass
+
+        rule_with_aspect = rule(
+            _test_impl,
+            attrs = {
+                "deps": attr.label_list(
+                    aspects = [_test_aspect],
+                ),
+            },
+        )
+
+        plain_rule = rule(
+            _test_impl,
+            attrs = {
+                "deps": attr.label_list(),
+            },
+        )
+        """);
+    writeFile(
+        "donut/BUILD",
+        """
+        load(":test.bzl", "plain_rule", "rule_with_aspect")
+
+        filegroup(
+            name = "test_filegroup",
+            srcs = ["test.bzl"],
+        )
+
+        plain_rule(
+            name = "c",
+        )
+
+        plain_rule(
+            name = "b",
+            deps = [":c"],
+        )
+
+        rule_with_aspect(
+            name = "a",
+            deps = [":b"],
+        )
+        """);
+
+    helper.setQuerySettings(Setting.INCLUDE_ASPECTS);
+
+    // The aspect propagates from b to c, but c is not a direct dependency of a.
+    assertThat(evalLabels("deps(//donut:a, 1)")).doesNotContain("//donut:c");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:c, 1)"))
+        .containsExactly("//donut:c", "//donut:b");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:c)"))
+        .containsExactly("//donut:c", "//donut:b", "//donut:a");
+    assertThat(evalLabels("rdeps(//donut/..., //donut:test_filegroup, 1)"))
+        .containsExactly("//donut:test_filegroup", "//donut:a");
+  }
+
+  private void writeToolchainResolutionFixture() throws Exception {
+    writeFile(
+        "donut_toolchains/test_toolchain.bzl",
+        """
+        def _impl(ctx):
+            return [platform_common.ToolchainInfo()]
+
+        test_toolchain = rule(
+            implementation = _impl,
+        )
+        """);
+    writeFile(
+        "donut_toolchains/BUILD",
+        """
+        load("//donut_toolchains:test_toolchain.bzl", "test_toolchain")
+
+        toolchain_type(name = "toolchain_type_1")
+
+        test_toolchain(
+            name = "foo",
+        )
+
+        toolchain(
+            name = "foo_toolchain",
+            toolchain = ":foo",
+            toolchain_type = ":toolchain_type_1",
+        )
+        """);
+    writeFile(
+        "donut/test.bzl",
+        """
+        def _test_impl(ctx):
+            pass
+
+        rule_with_toolchain = rule(
+            _test_impl,
+            toolchains = ["//donut_toolchains:toolchain_type_1"],
+        )
+        """);
+    writeFile(
+        "donut/BUILD",
+        """
+        load(":test.bzl", "rule_with_toolchain")
+
+        rule_with_toolchain(
+            name = "uses_toolchain",
+        )
+        """);
+    ((PostAnalysisQueryHelper<CqueryNode>) helper)
+        .useConfiguration("--extra_toolchains=//donut_toolchains:foo_toolchain");
+  }
+
+  @Test
+  public void testToolchainResolutionDepsInCqueryRdeps() throws Exception {
+    writeToolchainResolutionFixture();
+
+    // The rule resolving the toolchain type depends on it; the platforms and other inputs of its
+    // toolchain resolution don't.
+    assertThat(
+            evalLabels(
+                "rdeps(//donut/... + //donut_toolchains/...,"
+                    + " //donut_toolchains:toolchain_type_1)"))
+        .containsExactly(
+            "//donut_toolchains:toolchain_type_1",
+            "//donut_toolchains:foo_toolchain",
+            "//donut:uses_toolchain");
+  }
+
+  @Test
+  public void testToolchainResolutionRdepsExcludedWithNoImplicitDeps() throws Exception {
+    writeToolchainResolutionFixture();
+    helper.setQuerySettings(Setting.NO_IMPLICIT_DEPS);
+
+    assertThat(evalLabels("deps(//donut:uses_toolchain, 1)"))
+        .doesNotContain("//donut_toolchains:toolchain_type_1");
+    assertThat(
+            evalLabels(
+                "rdeps(//donut/... + //donut_toolchains/...,"
+                    + " //donut_toolchains:toolchain_type_1, 1)"))
+        .doesNotContain("//donut:uses_toolchain");
   }
 
   @Test
