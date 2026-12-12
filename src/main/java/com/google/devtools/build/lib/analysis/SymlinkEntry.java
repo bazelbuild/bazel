@@ -15,7 +15,9 @@
 package com.google.devtools.build.lib.analysis;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Interner;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.concurrent.BlazeInterners;
 import com.google.devtools.build.lib.starlarkbuildapi.SymlinkEntryApi;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import net.starlark.java.eval.Printer;
@@ -50,11 +52,13 @@ import net.starlark.java.eval.StarlarkSemantics;
 //
 // Goodnight, prince(ss)?, and sweet dreams.
 public final class SymlinkEntry implements SymlinkEntryApi {
+  private static final Interner<PathFragment> pathInterner = BlazeInterners.newWeakInterner();
+
   private final PathFragment path;
   private final Artifact artifact;
 
   SymlinkEntry(PathFragment path, Artifact artifact) {
-    this.path = Preconditions.checkNotNull(path);
+    this.path = pathInterner.intern(path);
     this.artifact = Preconditions.checkNotNull(artifact);
   }
 
