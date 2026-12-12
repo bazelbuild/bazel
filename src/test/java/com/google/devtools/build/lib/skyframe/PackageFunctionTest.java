@@ -1687,7 +1687,7 @@ public class PackageFunctionTest extends BuildViewTestCase {
     scratch.file(
         "pkg/foo/BUILD",
         """
-        exports_files(["sub11/sub12/blah1"])
+        exports_files(["sub11/sub12/blah1", "sub11/sub12/sibling"])
 
         exports_files(["sub21/sub22/blah2"])
         """);
@@ -1715,11 +1715,14 @@ public class PackageFunctionTest extends BuildViewTestCase {
         "Label '//pkg/foo:sub21/sub22/blah2' is invalid because 'pkg/foo/sub21/sub22' is a"
             + " subpackage; perhaps you meant to put the colon here:"
             + " '//pkg/foo/sub21/sub22:blah2'?");
+    assertContainsEvent(
+        "Label '//pkg/foo:sub11/sub12/sibling' is invalid because 'pkg/foo/sub11/sub12' is a"
+            + " subpackage");
     if (computationMode.equals(ComputationMode.PACKAGE_FROM_PACKAGE_PIECES)) {
       assertContainsEvent("error in top-level package piece defined by //pkg/foo:BUILD");
-      assertThat(eventCollector.filtered(EventKind.ERROR)).hasSize(3);
+      assertThat(eventCollector.filtered(EventKind.ERROR)).hasSize(4);
     } else {
-      assertThat(eventCollector.filtered(EventKind.ERROR)).hasSize(2);
+      assertThat(eventCollector.filtered(EventKind.ERROR)).hasSize(3);
     }
   }
 

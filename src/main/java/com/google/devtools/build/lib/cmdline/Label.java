@@ -20,7 +20,6 @@ import static java.util.Comparator.naturalOrder;
 
 import com.google.auto.value.AutoValue;
 import com.google.common.base.Preconditions;
-import com.google.common.collect.ComparisonChain;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableTable;
@@ -139,8 +138,7 @@ public final class Label
   /** The context of a current package, necessary to parse a package-relative label (":foo"). */
   public interface PackageContext extends RepoContext {
     static PackageContext of(PackageIdentifier currentPackage, RepositoryMapping repoMapping) {
-      return new AutoValue_Label_PackageContextImpl(
-          currentPackage.getRepository(), repoMapping, currentPackage.getPackageFragment());
+      return new AutoValue_Label_PackageContextImpl(repoMapping, currentPackage);
     }
 
     PathFragment packageFragment();
@@ -151,7 +149,20 @@ public final class Label
   }
 
   @AutoValue
-  abstract static class PackageContextImpl implements PackageContext {}
+  abstract static class PackageContextImpl implements PackageContext {
+    @Override
+    public abstract PackageIdentifier packageIdentifier();
+
+    @Override
+    public final RepositoryName currentRepo() {
+      return packageIdentifier().getRepository();
+    }
+
+    @Override
+    public final PathFragment packageFragment() {
+      return packageIdentifier().getPackageFragment();
+    }
+  }
 
   /**
    * Parses a raw label string that contains the canonical form of a label. It must be of the form
@@ -242,10 +253,12 @@ public final class Label
     if (!parts.pkg().isEmpty()) {
       parts.checkPkgIsAbsolute();
     }
+    if (!parts.pkgIsAbsolute()) {
+      return createUnvalidated(packageContext.packageIdentifier(), parts.target());
+    }
     RepositoryName repoName = computeRepoNameWithRepoContext(parts, packageContext);
-    PathFragment pkgFragment =
-        parts.pkgIsAbsolute() ? PathFragment.create(parts.pkg()) : packageContext.packageFragment();
-    return createUnvalidated(PackageIdentifier.create(repoName, pkgFragment), parts.target());
+    return createUnvalidated(
+        PackageIdentifier.create(repoName, PathFragment.create(parts.pkg())), parts.target());
   }
 
   /** Records repo mapping entries used by {@link #parseWithPackageContext}. */
@@ -501,7 +514,9 @@ public final class Label
    * yield the same label! For that, use {@link #getUnambiguousCanonicalForm()}.
    */
   public String getCanonicalForm() {
-    return getRepository().getCanonicalForm() + "//" + getPackageName() + ":" + name;
+    return getRepository().isMain()
+        ? "//" + getPackageName() + ":" + name
+        : getUnambiguousCanonicalForm();
   }
 
   /**
@@ -702,10 +717,8 @@ public final class Label
     if (this == other) {
       return 0;
     }
-    return ComparisonChain.start()
-        .compare(packageIdentifier, other.packageIdentifier)
-        .compare(name, other.name)
-        .result();
+    int order = packageIdentifier.compareTo(other.packageIdentifier);
+    return order != 0 ? order : name.compareTo(other.name);
   }
 
   /**

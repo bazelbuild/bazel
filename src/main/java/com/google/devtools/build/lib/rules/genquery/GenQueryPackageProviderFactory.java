@@ -281,6 +281,11 @@ public class GenQueryPackageProviderFactory {
           }
         };
 
+    // Adjacent files in a scope frequently have the same package and directory.
+    // Only reuse a successful lookup within this evaluation. A subdirectory must
+    // first establish its own containing-package dependency in Skyframe.
+    Label previousLabel = null;
+    Package previousPackage = null;
     while (!labelsToVisit.isEmpty()) {
       LinkedHashSet<Label> nextLabelsToVisit = new LinkedHashSet<>();
       attrDepConsumer.nextLabelsToVisitRef = nextLabelsToVisit;
@@ -317,22 +322,26 @@ public class GenQueryPackageProviderFactory {
         Target target = traversal.collectedTargets.get(label);
         if (target == null) {
           try {
-            Object o = TargetLoadingUtil.loadTarget(env, label);
-            if (o instanceof TargetAndErrorIfAny targetAndErrorIfAny) {
-              if (!targetAndErrorIfAny.isPackageLoadedSuccessfully()) {
-                throw BrokenQueryScopeException.of(targetAndErrorIfAny.getErrorLoadingTarget());
-              }
-
-              target = targetAndErrorIfAny.getTarget();
-              traversal.collectedTargets.put(label, target);
-              traversal.collectedPackages.put(
-                  label.getPackageIdentifier(), targetAndErrorIfAny.getPackage());
+            if (previousPackage != null && canReusePackage(previousLabel, label)) {
+              target = previousPackage.getTarget(label.getName());
             } else {
-              SkyKey missingKey = (SkyKey) o;
-              traversal.labelsToVisitInLaterRestart.put(label, missingKey);
-              traversal.labelsToVisitInverse.put(missingKey, label);
-              continue;
+              Object o = TargetLoadingUtil.loadTarget(env, label);
+              if (o instanceof TargetAndErrorIfAny targetAndErrorIfAny) {
+                if (!targetAndErrorIfAny.isPackageLoadedSuccessfully()) {
+                  throw BrokenQueryScopeException.of(targetAndErrorIfAny.getErrorLoadingTarget());
+                }
+                target = targetAndErrorIfAny.getTarget();
+                previousPackage = targetAndErrorIfAny.getPackage();
+                previousLabel = label;
+                traversal.collectedPackages.put(label.getPackageIdentifier(), previousPackage);
+              } else {
+                SkyKey missingKey = (SkyKey) o;
+                traversal.labelsToVisitInLaterRestart.put(label, missingKey);
+                traversal.labelsToVisitInverse.put(missingKey, label);
+                continue;
+              }
             }
+            traversal.collectedTargets.put(label, target);
           } catch (NoSuchTargetException | NoSuchPackageException e) {
             throw BrokenQueryScopeException.of(e);
           }
@@ -386,6 +395,20 @@ public class GenQueryPackageProviderFactory {
     return new GenQueryPackageProvider(
         ImmutableMap.copyOf(traversal.collectedPackages),
         ImmutableMap.copyOf(traversal.collectedTargets));
+  }
+
+  private static boolean canReusePackage(@Nullable Label previous, Label label) {
+    if (previous == null
+        || !previous.getPackageIdentifier().equals(label.getPackageIdentifier())) {
+      return false;
+    }
+    String name = label.getName();
+    int slash = name.lastIndexOf('/');
+    if (slash < 0) {
+      return true;
+    }
+    String priorName = previous.getName();
+    return priorName.lastIndexOf('/') == slash && name.regionMatches(0, priorName, 0, slash);
   }
 
   private static boolean hasDepThatSatisfies(

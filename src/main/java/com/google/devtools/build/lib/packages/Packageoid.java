@@ -18,6 +18,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.packages.TargetRecorder.MacroNamespaceViolationException;
@@ -132,12 +133,27 @@ public abstract class Packageoid {
     return targets;
   }
 
+  // Packages with many targets are looked up repeatedly during dependency resolution.
+  // Their target lists are immutable, so concurrent readers may build the same index.
+  @Nullable private transient volatile ImmutableMap<String, Target> targetsByName;
+
   /**
    * Returns the target in this packageoid whose name is {@code targetName}, or {@code null} if no
-   * such target exists. Binary searches the sorted list of targets by name.
+   * such target exists.
    */
   @Nullable
   public Target getTargetOrNull(String targetName) {
+    if (targets.size() >= 16) {
+      var index = targetsByName;
+      if (index == null) {
+        var builder = ImmutableMap.<String, Target>builderWithExpectedSize(targets.size());
+        for (Target target : targets) {
+          builder.put(target.getName(), target);
+        }
+        targetsByName = index = builder.buildOrThrow();
+      }
+      return index.get(targetName);
+    }
     int low = 0;
     int high = targets.size() - 1;
     while (low <= high) {
