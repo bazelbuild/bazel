@@ -19,7 +19,6 @@ import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 
 import com.google.common.base.Throwables;
-import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
@@ -158,7 +157,7 @@ public final class RecursivePackageProviderBackedTargetPatternResolver
     }
   }
 
-  private Map<PackageIdentifier, Collection<Target>> bulkGetTargetsInPackage(
+  private List<Target> bulkGetTargetsInPackage(
       String originalPattern, Iterable<PackageIdentifier> pkgIds, FilteringPolicy policy)
       throws InterruptedException {
     try {
@@ -169,13 +168,23 @@ public final class RecursivePackageProviderBackedTargetPatternResolver
             "Bulk package retrieval missing results: "
                 + Sets.difference(ImmutableSet.copyOf(pkgIds), pkgs.keySet()));
       }
-      ImmutableMap.Builder<PackageIdentifier, Collection<Target>> result = ImmutableMap.builder();
+      // The callback consumes one batch in package order. Each Package already stores
+      // its targets exactly once, so no per-package map or deduplication is needed here.
+      List<Target> result = new ArrayList<>(pkgs.size());
       for (PackageIdentifier pkgId : pkgIds) {
         Package pkg = pkgs.get(pkgId);
         Package.maybeAddPackageContainsErrorsEventToHandler(pkg, eventHandler);
-        result.put(pkgId, TargetPatternResolverUtil.resolvePackageTargets(pkg, policy));
+        if (policy == FilteringPolicies.NO_FILTER) {
+          result.addAll(pkg.getTargets());
+        } else {
+          for (Target target : pkg.getTargets()) {
+            if (policy.shouldRetain(target, false)) {
+              result.add(target);
+            }
+          }
+        }
       }
-      return result.buildOrThrow();
+      return result;
     } catch (NoSuchThingException e) {
       String message =
           TargetPatternResolverUtil.getParsingErrorMessage(e.getMessage(), originalPattern);
@@ -371,14 +380,8 @@ public final class RecursivePackageProviderBackedTargetPatternResolver
       acquireTaskLock();
       packageSemaphore.acquireAll(pkgIdBatchSet);
       try {
-        Iterable<Collection<Target>> resolvedTargets =
-            RecursivePackageProviderBackedTargetPatternResolver.this
-                .bulkGetTargetsInPackage(originalPattern, packageIdentifiers, actualPolicy)
-                .values();
-        List<Target> filteredTargets = new ArrayList<>(calculateSize(resolvedTargets));
-        for (Collection<Target> targets : resolvedTargets) {
-          filteredTargets.addAll(targets);
-        }
+        List<Target> filteredTargets =
+            bulkGetTargetsInPackage(originalPattern, packageIdentifiers, actualPolicy);
         // TODO(b/121277360): Invoking the callback while holding onto the package
         // semaphore can lead to deadlocks.
         //
@@ -394,14 +397,6 @@ public final class RecursivePackageProviderBackedTargetPatternResolver
       }
       return null;
     }
-  }
-
-  private static <T> int calculateSize(Iterable<Collection<T>> resolvedTargets) {
-    int size = 0;
-    for (Collection<T> targets : resolvedTargets) {
-      size += targets.size();
-    }
-    return size;
   }
 
   /** Inspired by not-yet-open-source futures code. */

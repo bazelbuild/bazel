@@ -2506,7 +2506,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
     var targetsWithConfiguration =
         ImmutableList.<TargetAndConfiguration>builderWithExpectedSize(configuredTargetKeys.size());
-    ImmutableSet.Builder<ConfiguredTarget> configuredTargets = ImmutableSet.builder();
+    ImmutableSet.Builder<ConfiguredTarget> configuredTargets =
+        ImmutableSet.builderWithExpectedSize(configuredTargetKeys.size());
     ImmutableMap.Builder<AspectKey, ConfiguredAspect> aspects = ImmutableMap.builder();
 
     WalkableGraph graph = result.getWalkableGraph();
