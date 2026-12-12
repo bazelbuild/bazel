@@ -69,13 +69,13 @@ public class RecursivePkgValue implements SkyValue {
     return hasErrors;
   }
 
-  // Shallow equality may miss equal sets, which only costs change pruning. Deep equality would
-  // flatten the transitive packages of every re-evaluated ancestor directory.
   @Override
   public boolean equals(Object obj) {
     if (this == obj) {
       return true;
     }
+    // Shallow equality may miss equal sets, which only costs change pruning. Deep equality would
+    // flatten the transitive packages of every re-evaluated ancestor directory.
     return obj instanceof RecursivePkgValue other
         && hasErrors == other.hasErrors
         && packages.shallowEquals(other.packages);
