@@ -1080,9 +1080,12 @@ public class CppCompileAction extends AbstractAction
   }
 
   static ParameterFileType getParameterFileType(FeatureConfiguration featureConfiguration) {
-    return featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES)
-        ? ParameterFileType.WINDOWS
-        : ParameterFileType.GCC_QUOTED;
+    if (!featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES)) {
+      return ParameterFileType.GCC_QUOTED;
+    }
+    return featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE)
+        ? ParameterFileType.WINDOWS_SINGLE_LINE
+        : ParameterFileType.WINDOWS;
   }
 
   @Override

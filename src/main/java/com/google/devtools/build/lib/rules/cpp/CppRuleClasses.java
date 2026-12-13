@@ -314,6 +314,10 @@ public class CppRuleClasses {
   /** A feature to use Windows quoting for compiler and linker param files. */
   public static final String WINDOWS_QUOTING_FOR_PARAM_FILES = "windows_quoting_for_param_files";
 
+  /** Write Windows-quoted compiler arguments on one line for cl.exe and clang-cl. */
+  public static final String WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE =
+      "windows_single_line_compiler_param_file";
+
   /**
    * A feature to indicate that this target generates debug symbols for a dSYM file. For Apple
    * platform only.

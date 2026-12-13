@@ -1337,6 +1337,9 @@ public class CcCommonTest extends BuildViewTestCase {
             CcToolchainConfig.builder()
                 .withFeatures(
                     CppRuleClasses.TARGETS_WINDOWS,
+                    CppRuleClasses.COMPILER_PARAM_FILE,
+                    CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES,
+                    CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE,
                     CppRuleClasses.COPY_DYNAMIC_LIBRARIES_TO_BINARY));
     scratch.file(
         "a/BUILD",
@@ -1350,6 +1353,8 @@ public class CcCommonTest extends BuildViewTestCase {
                 "SYSTEM_INCLUDE_1",
                 "-imsvcSYSTEM_INCLUDE_2",
                 "/ISTANDARD_INCLUDE",
+                "/I",
+                "'include dir'",
                 "/FI",
                 "forced_include_1",
                 "-FIforced_include_2",
@@ -1357,6 +1362,10 @@ public class CcCommonTest extends BuildViewTestCase {
         )
         """);
     CppCompileAction cppCompileAction = getCppCompileAction("//a:foo");
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    cppCompileAction.getArgumentsForExecute(PathMapper.NOOP).paramFileActionInput().writeTo(out);
+    assertThat(out.toString(UTF_8)).contains("/I \"include dir\"");
 
     PathFragment systemInclude1 = PathFragment.create("SYSTEM_INCLUDE_1");
     PathFragment systemInclude2 = PathFragment.create("SYSTEM_INCLUDE_2");
