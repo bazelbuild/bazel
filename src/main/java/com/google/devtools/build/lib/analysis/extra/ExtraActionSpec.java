@@ -27,7 +27,7 @@ import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.analysis.BashCommandConstructor;
 import com.google.devtools.build.lib.analysis.CommandHelper;
 import com.google.devtools.build.lib.analysis.RuleContext;
-import com.google.devtools.build.lib.analysis.ShToolchain;
+import com.google.devtools.build.lib.analysis.RuleShell;
 import com.google.devtools.build.lib.analysis.TransitiveInfoProvider;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
@@ -128,9 +128,9 @@ public final class ExtraActionSpec implements TransitiveInfoProvider {
             + actionToShadow.getKey(
                 owningRule.getActionKeyContext(), /* inputMetadataProvider= */ null);
 
-    PathFragment shExecutable =
-        ShToolchain.getPathForPlatform(
-            owningRule.getConfiguration(), owningRule.getExecutionPlatform());
+    RuleShell shell = RuleShell.of(owningRule, owningRule.getExecutionPlatform());
+    PathFragment shExecutable = shell.executable();
+    extraActionInputs.addTransitive(shell.inputs());
     BashCommandConstructor constructor =
         CommandHelper.buildBashCommandConstructor(
             executionInfo, shExecutable, "." + actionUniquifier + ".extra_action_script.sh");

@@ -41,6 +41,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.analysis.BaseRuleClasses;
+import com.google.devtools.build.lib.analysis.ShToolchain;
 import com.google.devtools.build.lib.analysis.DormantDependency;
 import com.google.devtools.build.lib.analysis.PackageSpecificationProvider;
 import com.google.devtools.build.lib.analysis.RuleDefinitionEnvironment;
@@ -162,6 +163,7 @@ public class StarlarkRuleClassFunctions implements StarlarkRuleFunctionsApi {
       BaseRuleClasses.commonCoreAndStarlarkAttributes(
               new RuleClass.Builder("$base_rule", RuleClassType.ABSTRACT, true)
                   .add(attr("expect_failure", STRING)))
+          .add(BaseRuleClasses.shellExecutableTargetAttribute())
           // TODO(skylark-team): Allow Starlark rules to extend native rules and remove duplication.
           .add(
               attr("toolchains", LABEL_LIST)
@@ -201,6 +203,7 @@ public class StarlarkRuleClassFunctions implements StarlarkRuleFunctionsApi {
               "$dependency_resolution_base_rule", RuleClassType.ABSTRACT, true, baseRule)
           .setDependencyResolutionRule()
           .removeAttribute(":action_listener")
+          .removeAttribute(ShToolchain.SHELL_EXECUTABLE_TARGET_ATTR)
           .removeAttribute(RuleClass.ASPECT_HINTS_ATTR)
           .removeAttribute("toolchains")
           .removeAttribute(RuleClass.EXEC_COMPATIBLE_WITH_ATTR)
@@ -217,6 +220,7 @@ public class StarlarkRuleClassFunctions implements StarlarkRuleFunctionsApi {
       new RuleClass.Builder("$materializer_base_rule", RuleClassType.ABSTRACT, true, baseRule)
           .setIsMaterializerRule(true)
           .removeAttribute(":action_listener")
+          .removeAttribute(ShToolchain.SHELL_EXECUTABLE_TARGET_ATTR)
           .removeAttribute(RuleClass.ASPECT_HINTS_ATTR)
           .removeAttribute("toolchains")
           .removeAttribute(RuleClass.EXEC_COMPATIBLE_WITH_ATTR)

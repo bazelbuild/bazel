@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.analysis;
 
 import static com.google.devtools.build.lib.packages.Attribute.attr;
+import static com.google.devtools.build.lib.packages.BuildType.LABEL;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
 import static com.google.devtools.build.lib.packages.BuildType.LICENSE;
 import static com.google.devtools.build.lib.packages.BuildType.NODEP_LABEL_LIST;
@@ -115,6 +116,33 @@ public class BaseRuleClasses {
       LabelListLateBoundDefault.fromTargetConfiguration(
           BuildConfigurationValue.class,
           (rule, attributes, configuration) -> configuration.getActionListeners());
+
+  /**
+   * Implementation for the :shell_executable_target attribute: the {@code
+   * --shell_executable_target} label, except for the rules of its own package, which can't depend
+   * on it without a cycle.
+   */
+  @SerializationConstant @VisibleForSerialization
+  static final LabelLateBoundDefault<ShellConfiguration> SHELL_EXECUTABLE_TARGET =
+      LabelLateBoundDefault.fromTargetConfiguration(
+          ShellConfiguration.class,
+          null,
+          (rule, attributes, configuration) -> {
+            Label shell = configuration.getShellExecutableTarget();
+            if (shell == null
+                || shell.getPackageIdentifier().equals(rule.getLabel().getPackageIdentifier())) {
+              return null;
+            }
+            return shell;
+          });
+
+  /** The attribute through which rules that run shell actions depend on the shell target. */
+  public static Attribute.Builder<Label> shellExecutableTargetAttribute() {
+    return attr(ShToolchain.SHELL_EXECUTABLE_TARGET_ATTR, LABEL)
+        .cfg(ExecutionTransitionFactory.createFactory())
+        .value(SHELL_EXECUTABLE_TARGET)
+        .skipPrereqValidatorCheck();
+  }
 
   public static final String DEFAULT_COVERAGE_SUPPORT_VALUE = "//tools/test:coverage_support";
 

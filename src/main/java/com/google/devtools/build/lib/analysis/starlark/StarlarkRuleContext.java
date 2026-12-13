@@ -44,10 +44,10 @@ import com.google.devtools.build.lib.analysis.FragmentCollection;
 import com.google.devtools.build.lib.analysis.LocationExpander;
 import com.google.devtools.build.lib.analysis.ResolvedToolchainContext;
 import com.google.devtools.build.lib.analysis.RuleContext;
+import com.google.devtools.build.lib.analysis.RuleShell;
 import com.google.devtools.build.lib.analysis.Runfiles;
 import com.google.devtools.build.lib.analysis.RunfilesProvider;
 import com.google.devtools.build.lib.analysis.RunfilesSupport;
-import com.google.devtools.build.lib.analysis.ShToolchain;
 import com.google.devtools.build.lib.analysis.SymlinkEntry;
 import com.google.devtools.build.lib.analysis.ToolchainCollection;
 import com.google.devtools.build.lib.analysis.TransitiveInfoCollection;
@@ -1244,8 +1244,9 @@ public final class StarlarkRuleContext
     // TODO(b/234923262): Take exec_group into consideration instead of using the default
     // exec_group.
     PlatformInfo executionPlatform = ruleContext.getExecutionPlatform();
-    PathFragment shExecutable =
-        ShToolchain.getPathForPlatform(ruleContext.getConfiguration(), executionPlatform);
+    RuleShell shell = RuleShell.of(ruleContext, executionPlatform);
+    PathFragment shExecutable = shell.executable();
+    inputs.addAll(shell.inputs().toList());
 
     BashCommandConstructor constructor =
         CommandHelper.buildBashCommandConstructor(

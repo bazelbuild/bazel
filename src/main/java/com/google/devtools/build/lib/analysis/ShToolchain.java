@@ -24,6 +24,9 @@ import javax.annotation.Nullable;
 /** Class to work with the shell toolchain, e.g. get the shell interpreter's path. */
 public final class ShToolchain {
 
+  /** The implicit attribute through which rules depend on {@code --shell_executable_target}. */
+  public static final String SHELL_EXECUTABLE_TARGET_ATTR = ":shell_executable_target";
+
   /** Returns the default shell executable's path for the host OS. */
   public static PathFragment getPathForHost(BuildConfigurationValue config) {
     return getPathForPlatform(config, /* platformInfo= */ null);

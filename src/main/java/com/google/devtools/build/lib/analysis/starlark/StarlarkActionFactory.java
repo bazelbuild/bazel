@@ -42,7 +42,7 @@ import com.google.devtools.build.lib.analysis.CommandHelper;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
 import com.google.devtools.build.lib.analysis.PseudoAction;
 import com.google.devtools.build.lib.analysis.RuleContext;
-import com.google.devtools.build.lib.analysis.ShToolchain;
+import com.google.devtools.build.lib.analysis.RuleShell;
 import com.google.devtools.build.lib.analysis.actions.AbstractFileWriteAction;
 import com.google.devtools.build.lib.analysis.actions.BuildInfoFileWriteAction;
 import com.google.devtools.build.lib.analysis.actions.FileWriteAction;
@@ -635,10 +635,9 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
           ImmutableMap.copyOf(TargetUtils.getExecutionInfo(ruleContext.getRule()));
       String helperScriptSuffix = String.format(".run_shell_%d.sh", runShellOutputCounter++);
       PlatformInfo executionPlatform = getExecutionPlatform(execGroupUnchecked, ruleContext);
-      PathFragment shExecutable =
-          ShToolchain.getPathForPlatform(
-              ruleContext.getConfiguration(),
-              getExecutionPlatform(execGroupUnchecked, ruleContext));
+      RuleShell shell = RuleShell.of(ruleContext, executionPlatform);
+      PathFragment shExecutable = shell.executable();
+      builder.addTransitiveInputs(shell.inputs());
       BashCommandConstructor constructor =
           CommandHelper.buildBashCommandConstructor(
               executionInfo, shExecutable, helperScriptSuffix);
