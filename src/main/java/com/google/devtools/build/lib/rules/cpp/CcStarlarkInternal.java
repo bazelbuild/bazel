@@ -422,11 +422,6 @@ public class CcStarlarkInternal implements StarlarkValue {
     return Tuple.copyOf(Iterables.transform(seq, interner::intern));
   }
 
-  @StarlarkMethod(name = "windows_single_line_param_file", structField = true, documented = false)
-  public String getWindowsSingleLineParamFile() {
-    return ParameterFileType.WINDOWS_SINGLE_LINE.name();
-  }
-
   @StarlarkMethod(
       name = "get_link_args",
       documented = false,
