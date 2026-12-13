@@ -1959,4 +1959,45 @@ EOF
   assert_not_contains "rule_input: \"//$pkg:my_toolchain\"" output
 }
 
+function test_proto_output_reports_explicit_aspect_nodes() {
+  local pkg=explicit_aspect_proto
+  mkdir -p "$pkg"
+  cat > "$pkg/rules.bzl" <<'EOF'
+def _impl(target, ctx):
+    return []
+
+my_aspect = aspect(implementation = _impl)
+
+my_rule = rule(
+    implementation = lambda ctx: [],
+    attrs = {"dep": attr.label(aspects = [my_aspect])},
+)
+EOF
+  cat > "$pkg/BUILD" <<'EOF'
+load(":rules.bzl", "my_rule")
+
+my_rule(name = "root", dep = ":leaf")
+filegroup(name = "leaf")
+EOF
+
+  bazel cquery --output=textproto "deps(//$pkg:root)" >output 2>"$TEST_log" || \
+    fail "Expected the default aspect handling to succeed"
+  assert_contains 'configuration {' output
+  bazel cquery --experimental_explicit_aspects --noproto:include_configurations \
+    --output=textproto "deps(//$pkg:root)" >output 2>"$TEST_log" || \
+    fail "Expected configuration-free output to succeed"
+  assert_contains 'target {' output
+  assert_not_contains 'configuration {' output
+
+  local format
+  for format in proto streamed_proto textproto jsonproto; do
+    bazel cquery --experimental_explicit_aspects --output="$format" \
+      "//$pkg:root" >output 2>"$TEST_log" || fail "Expected target-only query to succeed"
+    bazel cquery --experimental_explicit_aspects --output="$format" \
+      "deps(//$pkg:root)" >output 2>"$TEST_log" && \
+      fail "Expected cquery to report an unsupported aspect node"
+    expect_log "--output=$format with --proto:include_configurations cannot represent explicit aspect nodes"
+  done
+}
+
 run_suite "${PRODUCT_NAME} configured query tests"
