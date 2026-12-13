@@ -42,10 +42,14 @@ import com.google.common.util.concurrent.MoreExecutors;
 import com.google.devtools.build.lib.analysis.BlazeVersionInfo;
 import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
 import com.google.devtools.build.lib.remote.Retrier.ResultClassifier.Result;
+import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
+import com.google.devtools.build.lib.remote.logging.RemoteExecutionLog.LogEntry;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.TestUtils;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
+import com.google.devtools.build.lib.remote.util.Utils;
+import com.google.devtools.build.lib.util.io.MessageOutputStream;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.protobuf.ByteString;
@@ -542,8 +546,297 @@ public class ByteStreamUploaderTest {
           }
         });
 
-    assertThrows(IOException.class, () -> uploadBlob(uploader, context, digest, chunker));
+    IOException e =
+        assertThrows(IOException.class, () -> uploadBlob(uploader, context, digest, chunker));
     assertThat(writes.get()).isLessThan(writesBeforeGivingUp);
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "io.grpc.StatusRuntimeException: ABORTED: offset 10 does not match committed size 0"
+                + " (upload failed after 6 attempts, retries exhausted, server rewound"
+                + " committed_size 2 times)");
+  }
+
+  @Test
+  public void committedSizeRewindIsCountedOnce() throws Exception {
+    RemoteRetrier retrier =
+        TestUtils.newRemoteRetrier(
+            () ->
+                new RemoteRetrier.ExponentialBackoff(
+                    Duration.ofMillis(1),
+                    Duration.ofMillis(1),
+                    /* multiplier= */ 2,
+                    /* jitter= */ 0,
+                    /* maxAttempts= */ 2),
+            (e) -> Result.TRANSIENT_FAILURE,
+            retryService);
+    ByteStreamUploader uploader =
+        new ByteStreamUploader(
+            INSTANCE_NAME,
+            referenceCountedChannel,
+            CallCredentialsProvider.NO_CREDENTIALS,
+            retrier,
+            /* digestFunction= */ DigestFunction.Value.SHA256);
+
+    byte[] blob = new byte[CHUNK_SIZE * 2 + 1];
+    new Random().nextBytes(blob);
+
+    Chunker chunker = Chunker.builder().setInput(blob).setChunkSize(CHUNK_SIZE).build();
+    Digest digest = DIGEST_UTIL.compute(blob);
+
+    serviceRegistry.addService(
+        new ByteStreamImplBase() {
+          long committedSize = 0;
+          boolean rewound = false;
+
+          @Override
+          public StreamObserver<WriteRequest> write(StreamObserver<WriteResponse> streamObserver) {
+            return new StreamObserver<WriteRequest>() {
+              boolean failed = false;
+
+              @Override
+              public void onNext(WriteRequest writeRequest) {
+                if (failed) {
+                  return;
+                }
+                failed = true;
+                long offset = writeRequest.getWriteOffset();
+                if (!rewound && offset > 0) {
+                  rewound = true;
+                  committedSize = 0;
+                  streamObserver.onError(Status.ABORTED.asException());
+                  return;
+                }
+                if (!rewound) {
+                  committedSize = writeRequest.getData().size();
+                }
+                streamObserver.onError(Status.UNAVAILABLE.asException());
+              }
+
+              @Override
+              public void onError(Throwable throwable) {}
+
+              @Override
+              public void onCompleted() {}
+            };
+          }
+
+          @Override
+          public void queryWriteStatus(
+              QueryWriteStatusRequest request, StreamObserver<QueryWriteStatusResponse> response) {
+            response.onNext(
+                QueryWriteStatusResponse.newBuilder().setCommittedSize(committedSize).build());
+            response.onCompleted();
+          }
+        });
+
+    IOException e =
+        assertThrows(IOException.class, () -> uploadBlob(uploader, context, digest, chunker));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "io.grpc.StatusRuntimeException: UNAVAILABLE: (upload failed after 5 attempts,"
+                + " retries exhausted, server rewound committed_size 1 time)");
+  }
+
+  @Test
+  public void exhaustedRetriesAreReportedWithTheAttemptCount() throws Exception {
+    RemoteRetrier retrier =
+        TestUtils.newRemoteRetrier(
+            () ->
+                new RemoteRetrier.ExponentialBackoff(
+                    Duration.ofMillis(1),
+                    Duration.ofMillis(1),
+                    /* multiplier= */ 2,
+                    /* jitter= */ 0,
+                    /* maxAttempts= */ 2),
+            (e) -> Result.TRANSIENT_FAILURE,
+            retryService);
+    ByteStreamUploader uploader =
+        new ByteStreamUploader(
+            INSTANCE_NAME,
+            referenceCountedChannel,
+            CallCredentialsProvider.NO_CREDENTIALS,
+            retrier,
+            /* digestFunction= */ DigestFunction.Value.SHA256);
+    byte[] blob = new byte[CHUNK_SIZE];
+    Chunker chunker = Chunker.builder().setInput(blob).setChunkSize(CHUNK_SIZE).build();
+    Digest digest = DIGEST_UTIL.compute(blob);
+    serviceRegistry.addService(
+        new ByteStreamImplBase() {
+          @Override
+          public StreamObserver<WriteRequest> write(StreamObserver<WriteResponse> streamObserver) {
+            streamObserver.onError(Status.ABORTED.withDescription("try again").asException());
+            return new NoopStreamObserver();
+          }
+
+          @Override
+          public void queryWriteStatus(
+              QueryWriteStatusRequest request, StreamObserver<QueryWriteStatusResponse> response) {
+            response.onNext(QueryWriteStatusResponse.getDefaultInstance());
+            response.onCompleted();
+          }
+        });
+
+    IOException e =
+        assertThrows(IOException.class, () -> uploadBlob(uploader, context, digest, chunker));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "io.grpc.StatusRuntimeException: ABORTED: try again"
+                + " (upload failed after 3 attempts, retries exhausted)");
+    assertThat(Status.fromThrowable(e).getCode()).isEqualTo(Status.Code.ABORTED);
+    assertThat(Utils.grpcAwareErrorMessage(e, /* verboseFailures= */ false))
+        .isEqualTo("ABORTED: try again (upload failed after 3 attempts, retries exhausted)");
+  }
+
+  @Test
+  public void identicalUploadFailuresStillCollapseIntoOneMessage() throws Exception {
+    MessageOutputStream<LogEntry> grpcLog =
+        new MessageOutputStream<LogEntry>() {
+          @Override
+          public void write(LogEntry entry) {}
+
+          @Override
+          public void close() {}
+        };
+    RemoteRetrier retrier =
+        new RemoteRetrier(
+            () -> mockBackoff,
+            (e) -> Result.PERMANENT_FAILURE,
+            retryService,
+            Retrier.ALLOW_ALL_CALLS,
+            () -> grpcLog);
+    ByteStreamUploader uploader =
+        new ByteStreamUploader(
+            INSTANCE_NAME,
+            referenceCountedChannel,
+            CallCredentialsProvider.NO_CREDENTIALS,
+            retrier,
+            /* digestFunction= */ DigestFunction.Value.SHA256);
+    serviceRegistry.addService(
+        new ByteStreamImplBase() {
+          @Override
+          public StreamObserver<WriteRequest> write(StreamObserver<WriteResponse> streamObserver) {
+            streamObserver.onError(
+                Status.UNAVAILABLE.withDescription("cache is down").asException());
+            return new NoopStreamObserver();
+          }
+        });
+    byte[] blob1 = new byte[] {1};
+    byte[] blob2 = new byte[] {2};
+
+    BulkTransferException e =
+        assertThrows(
+            BulkTransferException.class,
+            () ->
+                waitForBulkTransfer(
+                    ImmutableList.of(
+                        uploader.uploadBlobAsync(
+                            context,
+                            DIGEST_UTIL.compute(blob1),
+                            Chunker.builder().setInput(blob1).build()),
+                        uploader.uploadBlobAsync(
+                            context,
+                            DIGEST_UTIL.compute(blob2),
+                            Chunker.builder().setInput(blob2).build()))));
+
+    assertThat(e.getSuppressed()).hasLength(2);
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "io.grpc.StatusRuntimeException: UNAVAILABLE: cache is down (upload failed after 1"
+                + " attempt, not retryable)");
+  }
+
+  @Test
+  public void failedCircuitBreakerTrialCallIsNotReportedAsExhausted() throws Exception {
+    Retrier.CircuitBreaker trialCall =
+        new Retrier.CircuitBreaker() {
+          @Override
+          public State state() {
+            return State.TRIAL_CALL;
+          }
+
+          @Override
+          public void recordFailure(State observedState) {}
+
+          @Override
+          public void recordSuccess(State observedState) {}
+
+          @Override
+          public String failureDetails() {
+            return "";
+          }
+        };
+    RemoteRetrier retrier =
+        new RemoteRetrier(
+            () -> mockBackoff, (e) -> Result.TRANSIENT_FAILURE, retryService, trialCall);
+    ByteStreamUploader uploader =
+        new ByteStreamUploader(
+            INSTANCE_NAME,
+            referenceCountedChannel,
+            CallCredentialsProvider.NO_CREDENTIALS,
+            retrier,
+            /* digestFunction= */ DigestFunction.Value.SHA256);
+    byte[] blob = new byte[CHUNK_SIZE];
+    Chunker chunker = Chunker.builder().setInput(blob).setChunkSize(CHUNK_SIZE).build();
+    Digest digest = DIGEST_UTIL.compute(blob);
+    serviceRegistry.addService(
+        new ByteStreamImplBase() {
+          @Override
+          public StreamObserver<WriteRequest> write(StreamObserver<WriteResponse> streamObserver) {
+            streamObserver.onError(Status.ABORTED.withDescription("try again").asException());
+            return new NoopStreamObserver();
+          }
+        });
+
+    IOException e =
+        assertThrows(IOException.class, () -> uploadBlob(uploader, context, digest, chunker));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "io.grpc.StatusRuntimeException: ABORTED: try again"
+                + " (upload failed after 1 attempt, not retried)");
+    Mockito.verify(mockBackoff, Mockito.never()).nextDelayMillis(any(Exception.class));
+  }
+
+  @Test
+  public void nonRetryableErrorIsReportedAsSuch() throws Exception {
+    RemoteRetrier retrier =
+        TestUtils.newRemoteRetrier(
+            () -> mockBackoff, (e) -> Result.PERMANENT_FAILURE, retryService);
+    ByteStreamUploader uploader =
+        new ByteStreamUploader(
+            INSTANCE_NAME,
+            referenceCountedChannel,
+            CallCredentialsProvider.NO_CREDENTIALS,
+            retrier,
+            /* digestFunction= */ DigestFunction.Value.SHA256);
+    byte[] blob = new byte[CHUNK_SIZE];
+    Chunker chunker = Chunker.builder().setInput(blob).setChunkSize(CHUNK_SIZE).build();
+    Digest digest = DIGEST_UTIL.compute(blob);
+    serviceRegistry.addService(
+        new ByteStreamImplBase() {
+          @Override
+          public StreamObserver<WriteRequest> write(StreamObserver<WriteResponse> streamObserver) {
+            streamObserver.onError(Status.FAILED_PRECONDITION.asException());
+            return new NoopStreamObserver();
+          }
+        });
+
+    IOException e =
+        assertThrows(IOException.class, () -> uploadBlob(uploader, context, digest, chunker));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "io.grpc.StatusRuntimeException: FAILED_PRECONDITION:"
+                + " (upload failed after 1 attempt, not retryable)");
+    Mockito.verify(mockBackoff, Mockito.never()).nextDelayMillis(any(Exception.class));
   }
 
   @Test
