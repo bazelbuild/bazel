@@ -23,6 +23,7 @@ import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.v1.PublishBuildEventGrpc;
@@ -40,6 +41,7 @@ import io.grpc.stub.AbstractStub;
 import io.grpc.stub.ClientCallStreamObserver;
 import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
+import java.io.IOException;
 import java.time.Duration;
 import javax.annotation.Nullable;
 
@@ -58,19 +60,22 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
   private static final int ACK_REQUEST_BATCH = 2048;
 
   private final ManagedChannel channel;
+  private final CallCredentialsProvider callCredentialsProvider;
 
   private final PublishBuildEventStub besAsync;
   private final PublishBuildEventBlockingStub besBlocking;
 
   public BuildEventServiceGrpcClient(
       ManagedChannel channel,
-      @Nullable CallCredentials callCredentials,
+      CallCredentialsProvider callCredentialsProvider,
       ClientInterceptor interceptor) {
+    CallCredentials callCredentials = callCredentialsProvider.getCallCredentials();
     this.besAsync =
         configureStub(PublishBuildEventGrpc.newStub(channel), callCredentials, interceptor);
     this.besBlocking =
         configureStub(PublishBuildEventGrpc.newBlockingStub(channel), callCredentials, interceptor);
     this.channel = channel;
+    this.callCredentialsProvider = callCredentialsProvider;
   }
 
   @VisibleForTesting
@@ -81,6 +86,7 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
     this.besAsync = besAsync;
     this.besBlocking = besBlocking;
     this.channel = channel;
+    this.callCredentialsProvider = CallCredentialsProvider.NO_CREDENTIALS;
   }
 
   private static <T extends AbstractStub<T>> T configureStub(
@@ -108,12 +114,27 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
           .publishLifecycleEvent(request);
     } catch (StatusRuntimeException e) {
       Throwables.throwIfInstanceOf(Throwables.getRootCause(e), InterruptedException.class);
-      Status status = Status.fromThrowable(e);
-      throw new StreamException(new GrpcStreamStatus(status), e);
+      throw new StreamException(toStreamStatus(Status.fromThrowable(e)), e);
     }
   }
 
-  private static class BESGrpcStreamContext implements StreamContext {
+  /**
+   * Refreshes the credentials if the server rejected them, so that a retry doesn't reuse them, e.g.
+   * when a credential helper returned an expired token.
+   */
+  private GrpcStreamStatus toStreamStatus(Status status) {
+    if (status.getCode() == Status.Code.UNAUTHENTICATED
+        || status.getCode() == Status.Code.PERMISSION_DENIED) {
+      try {
+        callCredentialsProvider.refresh();
+      } catch (IOException e) {
+        status = status.augmentDescription("Failed to refresh credentials: " + e.getMessage());
+      }
+    }
+    return new GrpcStreamStatus(status);
+  }
+
+  private class BESGrpcStreamContext implements StreamContext {
     private final StreamObserver<PublishBuildToolEventStreamRequest> stream;
     private final SettableFuture<StreamStatus> streamStatus;
     private final CommandContext commandContext;
@@ -166,7 +187,7 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
                         // it means the error was generated client side.
                         status = Status.fromThrowable(status.getCause());
                       }
-                      streamStatus.set(new GrpcStreamStatus(status));
+                      streamStatus.set(toStreamStatus(status));
                     }
 
                     @Override
@@ -186,7 +207,7 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
         stream.onNext(request);
       } catch (StatusRuntimeException e) {
         Throwables.throwIfInstanceOf(Throwables.getRootCause(e), InterruptedException.class);
-        streamStatus.set(new GrpcStreamStatus(Status.fromThrowable(e)));
+        streamStatus.set(toStreamStatus(Status.fromThrowable(e)));
       }
     }
 
@@ -222,7 +243,7 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
     } catch (StatusRuntimeException e) {
       Throwables.throwIfInstanceOf(Throwables.getRootCause(e), InterruptedException.class);
       ListenableFuture<StreamStatus> status =
-          immediateFuture(new GrpcStreamStatus(Status.fromThrowable(e)));
+          immediateFuture(toStreamStatus(Status.fromThrowable(e)));
       return new StreamContext() {
         @Override
         public ListenableFuture<StreamStatus> getStatus() {
