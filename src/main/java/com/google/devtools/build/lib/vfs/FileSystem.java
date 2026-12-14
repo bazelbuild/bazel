@@ -562,6 +562,15 @@ public abstract class FileSystem {
   public abstract PathFragment readSymbolicLink(PathFragment path) throws IOException;
 
   /**
+   * Returns the raw, unnormalized target string of a symbolic link without collapsing {@code ..}
+   * components. Defaults to {@link #readSymbolicLink(PathFragment)} for virtual filesystems that
+   * only store normalized {@link PathFragment} targets.
+   */
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
+    return readSymbolicLink(path).getPathString();
+  }
+
+  /**
    * Returns the target of a symbolic link, under the assumption that the given path is indeed a
    * symbolic link (this assumption permits efficient implementations). See {@link
    * Path#readSymbolicLinkUnchecked} for specification.

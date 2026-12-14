@@ -579,6 +579,14 @@ public class Path implements Comparable<Path>, FileType.HasFileType {
   }
 
   /**
+   * Returns the raw, unnormalized target string of a symbolic link without collapsing {@code ..}
+   * components.
+   */
+  public String readSymbolicLinkRaw() throws IOException {
+    return fileSystem.readSymbolicLinkRaw(asFragment());
+  }
+
+  /**
    * If the current path is a symbolic link, returns the target of this symbolic link. The semantics
    * are intentionally left underspecified otherwise to permit efficient implementations.
    *

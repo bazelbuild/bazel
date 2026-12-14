@@ -289,11 +289,16 @@ public class JavaIoFileSystem extends DiskBackedFileSystem {
 
   @Override
   public PathFragment readSymbolicLink(PathFragment path) throws IOException {
+    return PathFragment.create(readSymbolicLinkRaw(path));
+  }
+
+  @Override
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
     java.nio.file.Path nioPath = getNioPath(path);
     long startTime = Profiler.nanoTimeMaybe();
     try {
       String link = Files.readSymbolicLink(nioPath).toString();
-      return PathFragment.create(StringEncoding.platformToInternal(link));
+      return StringEncoding.platformToInternal(link);
     } catch (IOException e) {
       throw translateNioToIoException(path, e);
     } finally {

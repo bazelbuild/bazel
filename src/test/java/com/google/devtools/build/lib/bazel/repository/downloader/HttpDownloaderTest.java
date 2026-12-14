@@ -1265,6 +1265,82 @@ public class HttpDownloaderTest {
     assertThat(content).isEqualTo("content");
   }
 
+  private ServerSocket startSingleResponseServer(byte[] body) throws IOException {
+    ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName(null));
+    @SuppressWarnings("unused")
+    Future<?> possiblyIgnoredError =
+        executor.submit(() -> {
+          try (Socket socket = server.accept()) {
+            readHttpRequest(socket.getInputStream());
+            sendLines(
+                socket,
+                "HTTP/1.1 200 OK",
+                "Connection: close",
+                "Content-Length: " + body.length,
+                "",
+                new String(body, UTF_8));
+          }
+          return null;
+        });
+    return server;
+  }
+
+  private void httpDownload(int port, Path destination, Optional<Checksum> checksum)
+      throws IOException, InterruptedException {
+    httpDownloader.download(
+        ImmutableList.of(URI.create(String.format("http://localhost:%d/payload", port))),
+        ImmutableMap.of(),
+        StaticCredentials.EMPTY,
+        checksum,
+        "testCanonicalId",
+        destination,
+        eventHandler,
+        ImmutableMap.of(),
+        Optional.empty(),
+        "testRepo");
+  }
+
+  @Test
+  public void downloadChecksumMismatch_largePayload_leavesDestinationUntouched()
+      throws IOException, InterruptedException, Checksum.InvalidChecksumException {
+    byte[] payload = "a".repeat(HttpStream.PRECHECK_BYTES + 1024).getBytes(UTF_8);
+    Checksum wrongChecksum =
+        Checksum.fromString(
+            DownloadCache.KeyType.SHA256,
+            "0000000000000000000000000000000000000000000000000000000000000000");
+
+    try (ServerSocket server = startSingleResponseServer(payload)) {
+      Path dir = fs.getPath(workingDir.newFolder().getAbsolutePath());
+      Path destination = dir.getChild("out.txt");
+      FileSystemUtils.writeContent(destination, UTF_8, "original");
+
+      IOException thrown =
+          assertThrows(
+              IOException.class,
+              () -> httpDownload(server.getLocalPort(), destination, Optional.of(wrongChecksum)));
+      assertThat(thrown).hasMessageThat().contains("Checksum was");
+      assertThat(new String(FileSystemUtils.readContent(destination), UTF_8)).isEqualTo("original");
+      assertThat(dir.getDirectoryEntries()).containsExactly(destination);
+    }
+  }
+
+  @Test
+  public void downloadToSymlink_replacesSymlinkWithoutModifyingTarget()
+      throws IOException, InterruptedException {
+    try (ServerSocket server = startSingleResponseServer("newbody".getBytes(UTF_8))) {
+      Path outsideFile = fs.getPath(workingDir.newFile().getAbsolutePath());
+      FileSystemUtils.writeContent(outsideFile, UTF_8, "protected");
+      Path destination = fs.getPath(workingDir.newFolder().getAbsolutePath()).getChild("link");
+      destination.createSymbolicLink(outsideFile);
+
+      httpDownload(server.getLocalPort(), destination, Optional.empty());
+
+      assertThat(destination.isSymbolicLink()).isFalse();
+      assertThat(new String(FileSystemUtils.readContent(destination), UTF_8)).isEqualTo("newbody");
+      assertThat(new String(FileSystemUtils.readContent(outsideFile), UTF_8))
+          .isEqualTo("protected");
+    }
+  }
   public Path download(
       DownloadManager downloadManager,
       List<URI> originalUrls,
