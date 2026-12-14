@@ -407,6 +407,12 @@ public class PathMappersTest extends BuildViewTestCase {
     assertThat(pathMapper.isNoop()).isFalse();
     assertThat(pathMapper.map(PathFragment.create("pkg/file")))
         .isEqualTo(PathFragment.create("pkg/file"));
+    assertThat(pathMapper.map(PathFragment.create("bazel-out")))
+        .isEqualTo(PathFragment.create("bazel-out"));
+    assertThat(pathMapper.map(PathFragment.create("bazel-out/volatile-status.txt")))
+        .isEqualTo(PathFragment.create("bazel-out/volatile-status.txt"));
+    assertThat(pathMapper.map(PathFragment.create("blaze-out/build-info.txt")))
+        .isEqualTo(PathFragment.create("blaze-out/build-info.txt"));
     assertThat(pathMapper.map(PathFragment.create("bazel-out/k8-fastbuild-ST-12345/bin/pkg/file")))
         .isEqualTo(PathFragment.create("bazel-out/pm-k8-fastbuild-ST-12345/bin/pkg/file"));
   }
@@ -578,5 +584,83 @@ public class PathMappersTest extends BuildViewTestCase {
     assertThat(spawn.getArguments()).doesNotContain(format("%s/cfg/bin/collide/a.out", outDir));
     assertThat(spawn.getArguments().stream().anyMatch(arg -> arg.endsWith("/bin/collide/a.out")))
         .isTrue();
+  }
+
+  @Test
+  public void starlarkRule_workspaceStatusFiles() throws Exception {
+    scratch.file("defs/BUILD");
+    scratch.file(
+        "defs/defs.bzl",
+        """
+        def _root_path(file):
+            if not file.path.startswith(file.root.path + "/"):
+                fail("Expected %s to start with %s/" % (file.path, file.root.path))
+            return file.root.path
+
+        def my_rule_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name)
+            status_files = [ctx.info_file, ctx.version_file]
+            args = ctx.actions.args()
+            args.add(out)
+            args.add_all(status_files)
+            args.add_all(status_files, map_each = _root_path)
+            ctx.actions.run(
+                executable = ctx.executable.tool.path,
+                arguments = [args],
+                inputs = status_files,
+                outputs = [out],
+                tools = [ctx.executable.tool],
+                execution_requirements = {"supports-path-mapping": "1"},
+            )
+            return DefaultInfo(files = depset([out]))
+        my_rule = rule(
+            implementation = my_rule_impl,
+            attrs = {
+                "tool": attr.label(
+                    default = "//foo:script",
+                    cfg = "exec",
+                    executable = True,
+                ),
+            },
+        )
+        """);
+    scratch.file(
+        "foo/BUILD",
+        """
+        load('//test_defs:foo_binary.bzl', 'foo_binary')
+        foo_binary(
+            name = 'script',
+            srcs = ['script.sh'],
+            visibility = ['//visibility:public'],
+        )
+        """);
+    scratch.file(
+        "BUILD",
+        """
+        load("//defs:defs.bzl", "my_rule")
+        my_rule(name = "my_rule")
+        """);
+
+    SpawnAction action = (SpawnAction) getGeneratingActionForLabel("//:my_rule");
+    // Verify action key computation (PathMapperConstants.FOR_FINGERPRINTING) also leaves workspace
+    // status files unmapped so file.root.path stays a prefix of file.path.
+    assertThat(action.getKey(actionKeyContext, /* inputMetadataProvider= */ null)).isNotEmpty();
+    Spawn spawn =
+        action.getSpawn(
+            new ActionExecutionContextBuilder()
+                .setMetadataProvider(new FakeActionInputFileCache())
+                .build());
+
+    assertThat(spawn.getPathMapper().isNoop()).isFalse();
+    String outDir = analysisMock.getProductName() + "-out";
+    assertThat(spawn.getArguments())
+        .containsExactly(
+            "%s/cfg/bin/foo/script".formatted(outDir),
+            "%s/cfg/bin/my_rule".formatted(outDir),
+            "%s/build-info.txt".formatted(outDir),
+            "%s/build-changelist.txt".formatted(outDir),
+            outDir,
+            outDir)
+        .inOrder();
   }
 }
