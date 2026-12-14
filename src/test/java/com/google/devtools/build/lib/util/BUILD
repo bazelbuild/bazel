@@ -193,6 +193,7 @@ java_test(
     name = "HeapOffsetHelperTest",
     srcs = ["HeapOffsetHelperTest.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/bugreport",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure_module",

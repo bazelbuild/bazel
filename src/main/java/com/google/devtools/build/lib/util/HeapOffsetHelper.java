@@ -113,12 +113,13 @@ public final class HeapOffsetHelper {
    * Logs a non-fatal bug report if the filler-array type wasn't found.
    *
    * <p>Note that this can happen if we're issuing command fast enough for the filler array to not
-   * be present yet, as can happen in shell tests. For this reason logging is skipped in shell
-   * tests, since otherwise bug-report logging is configured to crash in tests.
+   * be present yet, as can happen in tests. The default bug reporter crashes in tests, so logging
+   * is skipped when a test uses it. A test that passes its own bug reporter still gets the report.
    */
+  @SuppressWarnings("ReferenceEquality") // The default bug reporter is a singleton.
   private static void logIfMissingFillerArray(
       BugReporter bugReporter, boolean foundInternal, String histogram) {
-    if (TestType.getTestType() == TestType.SHELL_INTEGRATION) {
+    if (TestType.isInTest() && bugReporter == BugReporter.defaultInstance()) {
       return;
     }
 
