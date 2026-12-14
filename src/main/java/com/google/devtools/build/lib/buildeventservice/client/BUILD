@@ -61,6 +61,7 @@ java_library(
         ":command_context",
         ":lifecycle_event",
         ":stream_event",
+        "//src/main/java/com/google/devtools/build/lib/authandtls/credentialhelper",
         "//src/main/java/com/google/devtools/build/lib/remote/util:tracing_metadata_utils",
         "//src/main/java/com/google/devtools/build/lib/skybridge:sc_only",
         "//third_party/google/devtools/build/v1:publish_build_event_java_proto",
