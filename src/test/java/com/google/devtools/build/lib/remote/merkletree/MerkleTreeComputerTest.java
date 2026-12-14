@@ -19,6 +19,7 @@ import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
+import static java.util.concurrent.TimeUnit.SECONDS;
 
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.Directory;
@@ -64,6 +65,7 @@ import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.util.DeterministicWriter;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -77,6 +79,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -448,6 +451,69 @@ public class MerkleTreeComputerTest {
     }
 
     assertThat(uploader.ensureInputsPresentCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void sourceDirectoriesWithEqualMtime_haveTheirOwnSubtrees() throws Exception {
+    var secondDirectoryListed = new CountDownLatch(1);
+    var fs =
+        new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256) {
+          @Override
+          public Collection<Dirent> readdir(PathFragment path, boolean followSymlinks)
+              throws IOException {
+            if (path.getBaseName().equals("second_dir")) {
+              secondDirectoryListed.countDown();
+            } else if (path.getBaseName().equals("first_dir")) {
+              // Keep the first computation in flight until the second one has started, if it does.
+              try {
+                var unused = secondDirectoryListed.await(5, SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException(e);
+              }
+            }
+            return super.readdir(path, followSymlinks);
+          }
+        };
+    execRoot = fs.getPath("/execroot/_main");
+    var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
+    var fakeFileCache = new FakeActionInputFileCache();
+    var directories = new ArrayList<ActionInput>();
+    var files = new ArrayList<ActionInput>();
+    for (var name : ImmutableList.of("first_dir", "second_dir")) {
+      var directory =
+          ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create(name));
+      var file =
+          ActionsTestUtil.createArtifactWithExecPath(
+              sourceRoot, PathFragment.create(name + "/file"));
+      file.getPath().getParentDirectory().createDirectoryAndParents();
+      FileSystemUtils.writeContentAsLatin1(file.getPath(), name + " content");
+      // Without source directory tracking, the metadata of a directory is only its mtime.
+      fakeFileCache.put(directory, FileArtifactValue.createForDirectoryWithMtime(1234));
+      fakeFileCache.put(file, FileArtifactValue.createForTesting(file));
+      directories.add(directory);
+      files.add(file);
+    }
+    var directoriesSpawn = new SpawnBuilder().withInputs(directories).build();
+    var filesSpawn = new SpawnBuilder().withInputs(files).build();
+    var merkleTreeComputer = createMerkleTreeComputer(/* uploader= */ null);
+
+    var directoriesTree =
+        merkleTreeComputer.buildForSpawn(
+            directoriesSpawn,
+            ImmutableSet.of(),
+            /* scrubber= */ null,
+            createSpawnExecutionContext(directoriesSpawn, fakeFileCache),
+            MerkleTreeComputer.BlobPolicy.DISCARD);
+    var filesTree =
+        merkleTreeComputer.buildForSpawn(
+            filesSpawn,
+            ImmutableSet.of(),
+            /* scrubber= */ null,
+            createSpawnExecutionContext(filesSpawn, fakeFileCache),
+            MerkleTreeComputer.BlobPolicy.DISCARD);
+
+    assertThat(directoriesTree.digest()).isEqualTo(filesTree.digest());
   }
 
   @Test

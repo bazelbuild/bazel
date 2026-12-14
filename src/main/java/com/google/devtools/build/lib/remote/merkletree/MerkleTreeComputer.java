@@ -56,6 +56,7 @@ import com.google.devtools.build.lib.actions.Artifact.RunfilesArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.actions.ArtifactPathResolver;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.LostInputsExecException;
@@ -272,6 +273,13 @@ public final class MerkleTreeComputer {
    *     the one that call assigns to itself
    */
   private record InFlightAttributes(BlobPolicy blobPolicy, long sequenceNumber) {}
+
+  /**
+   * The in-flight key of a source directory. Its metadata alone doesn't describe its contents, as
+   * without source directory tracking it only consists of a modification time, which unrelated
+   * directories may share.
+   */
+  private record SourceDirectoryKey(PathFragment execPath, FileArtifactValue metadata) {}
 
   /**
    * Whether an ongoing computation with the attributes {@code ongoing} produces a result that also
@@ -929,6 +937,7 @@ public final class MerkleTreeComputer {
         }
         yield computeIfAbsent(
             metadata,
+            new SourceDirectoryKey(artifact.getExecPath(), metadata),
             // Source artifacts are not path mapped.
             /* unmappedExecPath= */ null,
             () -> explodeDirectory(artifact, artifactPathResolver).entrySet(),
@@ -975,6 +984,7 @@ public final class MerkleTreeComputer {
         // key, but hashes and compares in constant time, whereas RunfilesArtifactValue does so in
         // time linear in the size of the runfiles tree.
         runfilesArtifactValue.getMetadata(),
+        runfilesArtifactValue.getMetadata(),
         // Runfiles metadata already encodes the exec path of the root.
         /* unmappedExecPath= */ null,
         () ->
@@ -1012,6 +1022,7 @@ public final class MerkleTreeComputer {
         // This must not be replaced by treeArtifactValue.getMetadata() as the latter returns a new
         // instance on every call and is thus unusable as an identity-compared weak key.
         treeArtifactValue,
+        treeArtifactValue,
         unmappedExecPath,
         () ->
             ImmutableList.sortedCopyOf(
@@ -1034,9 +1045,10 @@ public final class MerkleTreeComputer {
   /**
    * Performs a cached computation of the sub-Merkle tree for the given aggregate input.
    *
-   * @param cacheKey a value that fully describes the contents of the aggregate input and is
-   *     retained for as long as those contents are current. The persistent caches use it as a weak
-   *     and thus identity-compared key, which only works if it is a retained instance. The
+   * @param cacheKey a value that is retained for as long as the contents of the aggregate input are
+   *     current. The persistent caches use it as a weak and thus identity-compared key, which only
+   *     works if it is a retained instance.
+   * @param inFlightKey a value that fully describes the contents of the aggregate input. The
    *     in-flight cache compares it by value, so among the eligible values prefer the one with the
    *     cheapest {@link #hashCode} and {@link #equals}.
    * @param unmappedExecPath the exec path of the aggregate input before path mapping to be added to
@@ -1045,6 +1057,7 @@ public final class MerkleTreeComputer {
    */
   private <T> ListenableFuture<MerkleTree.RootOnly> computeIfAbsent(
       Object cacheKey,
+      Object inFlightKey,
       @Nullable PathFragment unmappedExecPath,
       SortedInputsSupplier<T> sortedInputsSupplier,
       Function<? super T, PathFragment> getPath,
@@ -1077,7 +1090,8 @@ public final class MerkleTreeComputer {
     // BulkTransferException.getLostArtifacts has been considered, but is far more complex and only
     // relevant for the uncommon no-DISCARD case.
     var key =
-        new InFlightCacheKey(cacheKey, isTool, uploadBlobs, uploadBlobs ? unmappedExecPath : null);
+        new InFlightCacheKey(
+            inFlightKey, isTool, uploadBlobs, uploadBlobs ? unmappedExecPath : null);
     AsyncCallable<MerkleTree.RootOnly> buildMerkleTreeTask =
         () -> {
           // A concurrent computation may have completed and populated the persistent cache after
