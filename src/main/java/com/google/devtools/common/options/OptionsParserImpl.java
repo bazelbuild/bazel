@@ -382,6 +382,11 @@ class OptionsParserImpl {
   }
 
   @Nullable
+  OptionDefinition getOptionDefinitionFromName(String name) {
+    return optionsData.getOptionDefinitionFromName(name);
+  }
+
+  @Nullable
   OptionDescription getOptionDescription(String name) throws OptionsParsingException {
     OptionDefinition optionDefinition = optionsData.getOptionDefinitionFromName(name);
     if (optionDefinition == null) {
