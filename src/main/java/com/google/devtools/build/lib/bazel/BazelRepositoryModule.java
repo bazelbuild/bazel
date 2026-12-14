@@ -43,6 +43,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModTidyFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.HiddenLockfileCache;
 import com.google.devtools.build.lib.bazel.bzlmod.LocalPathRepoSpecs;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionRepoMappingEntriesFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
@@ -163,6 +164,7 @@ public class BazelRepositoryModule extends BlazeModule {
   private Optional<Path> vendorDirectory = Optional.empty();
   private List<String> allowedYankedVersions = ImmutableList.of();
   private RepositoryFetchFunction repositoryFetchFunction;
+  private HiddenLockfileCache hiddenLockfileCache;
   private SingleExtensionEvalFunction singleExtensionEvalFunction;
   private ModuleFileFunction moduleFileFunction;
   private RepoSpecFunction repoSpecFunction;
@@ -225,8 +227,10 @@ public class BazelRepositoryModule extends BlazeModule {
             nonstrictRepoEnvSupplier,
             directories,
             repositoryCache.getRepoContentsCache());
+    hiddenLockfileCache = new HiddenLockfileCache(directories.getOutputBase());
     singleExtensionEvalFunction =
-        new SingleExtensionEvalFunction(directories, repoEnvSupplier, nonstrictRepoEnvSupplier);
+        new SingleExtensionEvalFunction(
+            directories, hiddenLockfileCache, repoEnvSupplier, nonstrictRepoEnvSupplier);
 
     if (builtinModules == null) {
       builtinModules = ModuleFileFunction.getBuiltinModules();
@@ -245,8 +249,7 @@ public class BazelRepositoryModule extends BlazeModule {
         .addSkyFunction(SkyFunctions.MODULE_FILE, moduleFileFunction)
         .addSkyFunction(SkyFunctions.BAZEL_DEP_GRAPH, new BazelDepGraphFunction())
         .addSkyFunction(
-            SkyFunctions.BAZEL_LOCK_FILE,
-            new BazelLockFileFunction(directories.getWorkspace(), directories.getOutputBase()))
+            SkyFunctions.BAZEL_LOCK_FILE, new BazelLockFileFunction(directories.getWorkspace()))
         .addSkyFunction(SkyFunctions.BAZEL_FETCH_ALL, new BazelFetchAllFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MOD_TIDY, new BazelModTidyFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MOD_REGISTRATIONS, new BazelModRegistrationsFunction())
@@ -271,6 +274,10 @@ public class BazelRepositoryModule extends BlazeModule {
     filesystem = runtime.getFileSystem();
 
     credentialModule = Preconditions.checkNotNull(runtime.getBlazeModule(CredentialModule.class));
+  }
+
+  public HiddenLockfileCache getHiddenLockfileCache() {
+    return hiddenLockfileCache;
   }
 
   @Override
