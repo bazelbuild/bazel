@@ -84,7 +84,6 @@ import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy.RewindPlanResult;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
@@ -98,6 +97,7 @@ import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.skyframe.MemoizingEvaluator;
 import com.google.devtools.build.skyframe.NodeEntry;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -181,14 +181,14 @@ public class ActionExecutionFunction implements SkyFunction {
     if (remoteCachingDependencies.mode().isRetrievalEnabled()
         && !remoteCachingDependencies.getSkycacheAnalysisOnly()
         && !skyframeActionExecutor.shouldSkipRetrieval(actionLookupData)) {
-      switch (retrieveRemoteSkyValue(
-          actionLookupData, env, remoteCachingDependencies, InputDiscoveryState::new)) {
-        case SkyValueRetriever.Restart unused:
+      switch (retrieveRemoteSkyValue(actionLookupData, env, remoteCachingDependencies)) {
+        case SkyValueRetriever.Restart _ -> {
           return null;
-        case SkyValueRetriever.RetrievedValue v:
-          return v.value();
-        case SkyValueRetriever.NoCachedData unused:
-          break;
+        }
+        case SkyValueRetriever.RetrievedValue(SkyValue value) -> {
+          return value;
+        }
+        case SkyValueRetriever.NoCachedData _ -> {}
       }
     }
     Action action =
@@ -1290,7 +1290,7 @@ public class ActionExecutionFunction implements SkyFunction {
    *       execution.
    * </ol>
    */
-  static class InputDiscoveryState extends SerializableSkyKeyComputeState {
+  static class InputDiscoveryState implements SkyKeyComputeState {
     AllInputs allInputs;
 
     /** Mutable map containing metadata for known artifacts. */

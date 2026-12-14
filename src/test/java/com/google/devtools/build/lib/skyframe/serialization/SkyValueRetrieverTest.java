@@ -41,7 +41,6 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.No
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalResult;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievedValue;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForCacheServiceResponse;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForFutureLookupContinuation;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForFutureResult;
@@ -910,9 +909,7 @@ public final class SkyValueRetrieverTest {
   public void cleanupSerializationState_handlesEvictionGracefully() throws Exception {
     var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
     var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
-    var computeState = new SerializableSkyKeyComputeState();
-    var state = computeState.getRetrievalContext();
-    assertThat(computeState.getRetrievalContext()).isSameInstanceAs(state);
+    var state = new RetrievalContext();
     RemoteAnalysisCacheClient analysisCacheClient =
         createFakeAnalysisCacheClient(analysisCacheServiceData);
 
@@ -941,7 +938,7 @@ public final class SkyValueRetrieverTest {
     assertThat(state.getState()).isInstanceOf(WaitingForLookupContinuation.class);
 
     // Simulates compute state eviction before the next tryRetrieve call.
-    computeState.close();
+    state.close();
 
     var thrown =
         assertThrows(
@@ -1100,8 +1097,7 @@ public final class SkyValueRetrieverTest {
             fingerprintValueService,
             analysisCacheServiceData);
 
-    var computeState = new SerializableSkyKeyComputeState();
-    var state = computeState.getRetrievalContext();
+    var state = new RetrievalContext();
     RetrievalResult result =
         createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
             .tryRetrieve(
@@ -1115,7 +1111,7 @@ public final class SkyValueRetrieverTest {
 
     // Simulates concurrent compute state eviction before the transition to
     // WaitingForFutureLookupContinuation / WaitingForLookupContinuation.
-    computeState.close();
+    state.close();
     captured
         .get(0)
         .set(
@@ -1141,8 +1137,7 @@ public final class SkyValueRetrieverTest {
   }
 
   @Test
-  public void serializableSkyKeyComputeState_closeBeforeGetRetrievalContext_handlesLateAccess()
-      throws Exception {
+  public void retrievalContext_closeBeforeTryRetrieve_handlesLateAccess() throws Exception {
     var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
     var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
     RemoteAnalysisCacheClient analysisCacheClient =
@@ -1159,12 +1154,8 @@ public final class SkyValueRetrieverTest {
         fingerprintValueService,
         analysisCacheServiceData);
 
-    var computeState = new SerializableSkyKeyComputeState();
-    computeState.close();
-
-    RetrievalContext context = computeState.getRetrievalContext();
-    assertThat(context).isNotNull();
-    assertThat(computeState.getRetrievalContext()).isSameInstanceAs(context);
+    var context = new RetrievalContext();
+    context.close();
 
     var thrown =
         assertThrows(
