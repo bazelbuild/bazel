@@ -19,6 +19,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
 
 import com.google.common.collect.Collections2;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CandidateRepo;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.FileSystemLock;
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
@@ -135,5 +136,77 @@ public final class LocalRepoContentsCacheTest {
     assertThat(abandonedMarker.exists()).isFalse();
     assertThat(new String(FileSystemUtils.readContentAsLatin1(liveMarker)))
         .isEqualTo("live marker");
+  }
+
+  private static long recordedInputsMtime(CandidateRepo entry) throws IOException {
+    return entry.recordedInputsFile().getLastModifiedTimeNanos();
+  }
+
+  /** Creates an entry whose recorded inputs file has an mtime of 1. */
+  private static CandidateRepo createOldEntry(
+      LocalRepoContentsCache cache, Path cacheDir, String hash) throws IOException {
+    Path fetchedRepo = cacheDir.getRelative("fetched-" + hash);
+    fetchedRepo.createDirectoryAndParents();
+    Path marker = cacheDir.getRelative("fetched-" + hash + ".marker");
+    FileSystemUtils.writeContentAsLatin1(marker, hash);
+    CandidateRepo entry = cache.moveToCache(fetchedRepo, marker, hash);
+    entry.recordedInputsFile().setLastModifiedTimeNanos(1);
+    return entry;
+  }
+
+  @Test
+  public void recordHit_inACommandThatAnalyzes_refreshesTheEntry() throws Exception {
+    Path cacheDir = TestUtils.createUniqueTmpDir(null);
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cacheDir);
+    CandidateRepo entry = createOldEntry(cache, cacheDir, "hash");
+
+    cache.setCommandAnalyzes(true);
+    cache.recordHit("repo", entry);
+
+    assertThat(recordedInputsMtime(entry)).isGreaterThan(1);
+  }
+
+  @Test
+  public void recordHit_inAQuery_refreshesOnlyTheEntriesOfReposThatAnalysisUses()
+      throws Exception {
+    Path cacheDir = TestUtils.createUniqueTmpDir(null);
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cacheDir);
+    CandidateRepo hostEntry = createOldEntry(cache, cacheDir, "host");
+    CandidateRepo otherEntry = createOldEntry(cache, cacheDir, "other");
+
+    // A query loads the repos of every select() branch.
+    cache.setCommandAnalyzes(false);
+    cache.recordHit("host_tool", hostEntry);
+    cache.recordHit("other_tool", otherEntry);
+
+    assertThat(recordedInputsMtime(hostEntry)).isEqualTo(1);
+    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(1);
+
+    // A later build of the same server only analyzes targets that depend on host_tool.
+    cache.setCommandAnalyzes(true);
+    cache.refreshEntriesUsedBy("host_tool"::equals);
+
+    assertThat(recordedInputsMtime(hostEntry)).isGreaterThan(1);
+    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(1);
+  }
+
+  @Test
+  public void refreshEntriesUsedBy_skipsAnEntryTheRepoNoLongerLinks() throws Exception {
+    Path cacheDir = TestUtils.createUniqueTmpDir(null);
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cacheDir);
+    CandidateRepo oldEntry = createOldEntry(cache, cacheDir, "old");
+    CandidateRepo newEntry = createOldEntry(cache, cacheDir, "new");
+
+    cache.setCommandAnalyzes(false);
+    cache.recordHit("repo", oldEntry);
+    // The repo's inputs changed, so a later command links another entry.
+    cache.recordHit("repo", newEntry);
+    cache.refreshEntriesUsedBy(repoName -> true);
+
+    assertThat(recordedInputsMtime(oldEntry)).isEqualTo(1);
+    assertThat(recordedInputsMtime(newEntry)).isGreaterThan(1);
   }
 }
