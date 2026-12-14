@@ -164,3 +164,4 @@ common:ci-windows --test_tag_filters=-no_windows,-slow
 # Hide warnings and output of successful actions from external repositories
 # (e.g. MSVC warnings from grpc, protobuf and abseil). Errors still show.
 common:ci-windows --output_filter=^//
+test:ci-linux --sandbox_default_allow_network=true
