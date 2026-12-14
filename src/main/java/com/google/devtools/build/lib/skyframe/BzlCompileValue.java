@@ -173,13 +173,10 @@ public abstract class BzlCompileValue implements NotComparableSkyValue {
    * Type-checking options.
    *
    * @param useTypeSyntax If true, permit type annotation syntax in the file.
-   * @param wantStaticTypeChecking If true, BzlLoadFunction should perform static type checking.
-   * @param wantDynamicTypeChecking If true, BzlLoadFunction should enable dynamic type checking
-   *     during evaluation.
+   * @param wantTypeChecking If true, BzlLoadFunction should perform static type checking.
    */
   @AutoCodec
-  public static record TypeOptions(
-      boolean useTypeSyntax, boolean wantStaticTypeChecking, boolean wantDynamicTypeChecking) {}
+  public static record TypeOptions(boolean useTypeSyntax, boolean wantTypeChecking) {}
 
   /** SkyKey for retrieving a compiled .bzl program. */
   @AutoCodec

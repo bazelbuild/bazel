@@ -40,6 +40,7 @@ import net.starlark.java.syntax.TypeContext;
 import net.starlark.java.syntax.TypeTable;
 import net.starlark.java.syntax.TypeTagger;
 import net.starlark.java.syntax.Types;
+import net.starlark.java.syntax.Types.CallableType;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -67,7 +68,7 @@ public final class StaticTypeCheckTest {
   @SuppressWarnings("FieldCanBeFinal")
   private StarlarkSemantics semantics =
       StarlarkSemantics.builder()
-          .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING, true)
+          .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, true)
           .build();
 
   @SuppressWarnings("FieldCanBeFinal")
@@ -924,5 +925,145 @@ public final class StaticTypeCheckTest {
                 return x
             fail_wrapper("negative input")
         """);
+  }
+
+  @Test
+  public void staticTypeChecking_disabledByFlag() throws Exception {
+    StarlarkSemantics disabledSemantics =
+        StarlarkSemantics.builder()
+            .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, false)
+            .build();
+    Module mod = Module.create();
+    try (Mutability mu = Mutability.create("test")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, disabledSemantics);
+      var _ =
+          Starlark.execFile(
+              ParserInput.fromLines(
+                  """
+                  def f(a: int):
+                      pass
+
+                  f("abc")
+                  """),
+              mod,
+              thread);
+    }
+  }
+
+  @Test
+  public void starlarkUniverseTypes() {
+    TypeContext typeContext = module.getTypeContext();
+    ImmutableList.Builder<String> builder = ImmutableList.builder();
+    for (var entry : Starlark.UNIVERSE.entrySet()) {
+      String description;
+      StarlarkType type = Starlark.getStarlarkType(entry.getValue(), semantics);
+      CallableType callable = Types.toCallableType(type, typeContext);
+      if (callable != null) {
+        description = entry.getKey() + ": " + callable.toSignatureString();
+      } else {
+        description = entry.getKey() + ": " + type;
+      }
+      if (StarlarkType.assignableFrom(Types.TYPE, type, typeContext)) {
+        description += "; is a reified type";
+      }
+      builder.add(description);
+    }
+
+    assertThat(builder.build())
+        .containsAtLeast(
+            "False: bool",
+            "True: bool",
+            "None: None; is a reified type",
+            "hash: (str, /) -> int",
+            "bool: ([object], /) -> bool; is a reified type",
+            "getattr: (object, str, [object], /) -> Any",
+            "hasattr: (object, str, /) -> bool",
+            "repr: (object, /) -> str",
+            "str: (object, /) -> str; is a reified type",
+            "type: (object, /) -> str",
+            "float: ([bool | float | int | str], /) -> float; is a reified type",
+            "int: (bool | float | int | str, /, base: [int]) -> int; is a reified type",
+            "dir: (object, /) -> list[str]",
+            "all: (Iterable[object], /) -> bool",
+            "any: (Iterable[object], /) -> bool",
+            "range: (int, [int], [int], /) -> Sequence[int]",
+            "len: (Iterable[object] | str, /) -> int");
+  }
+
+  @Test
+  public void stringFields() throws Exception {
+    String s = "Hello!";
+    ImmutableList.Builder<String> builder = ImmutableList.builder();
+    for (String name : Starlark.dir(Mutability.IMMUTABLE, StarlarkSemantics.DEFAULT, s)) {
+      StarlarkType type =
+          Starlark.getStarlarkType(
+              Starlark.getattr(Mutability.IMMUTABLE, StarlarkSemantics.DEFAULT, s, name, null),
+              semantics);
+      if (type instanceof CallableType callable) {
+        builder.add(name + ": " + callable.toSignatureString());
+      } else {
+        builder.add(name + ": " + type);
+      }
+    }
+
+    assertThat(builder.build())
+        .containsAtLeast(
+            "capitalize: () -> str",
+            "count: (str, [int | None], [int | None], /) -> int",
+            "elems: () -> Sequence[str]",
+            "find: (str, [int | None], [int | None], /) -> int",
+            "index: (str, [int | None], [int | None], /) -> int",
+            "isalnum: () -> bool",
+            "isalpha: () -> bool",
+            "isdigit: () -> bool",
+            "islower: () -> bool",
+            "isspace: () -> bool",
+            "istitle: () -> bool",
+            "isupper: () -> bool",
+            "join: (Iterable[str], /) -> str",
+            "lower: () -> str",
+            "lstrip: ([str | None], /) -> str",
+            "removeprefix: (str, /) -> str",
+            "removesuffix: (str, /) -> str",
+            "replace: (str, str, [int], /) -> str",
+            "rfind: (str, [int | None], [int | None], /) -> int",
+            "rindex: (str, [int | None], [int | None], /) -> int",
+            "rsplit: (sep: str, maxsplit: [int]) -> list[str]",
+            "rstrip: ([str | None], /) -> str",
+            "split: (sep: str, maxsplit: [int]) -> list[str]",
+            "splitlines: ([bool], /) -> Sequence[str]",
+            "strip: ([str | None], /) -> str",
+            "title: () -> str",
+            "upper: () -> str");
+    // TODO(ilist@): format (args,kwargs), partition, rpartition (returns tuple), startswith,
+    // endswith (takes tuple)
+  }
+
+  @Test
+  public void listFields() throws Exception {
+    StarlarkList<String> list = StarlarkList.immutableOf("abc");
+    ImmutableList.Builder<String> builder = ImmutableList.builder();
+    for (String name : Starlark.dir(Mutability.IMMUTABLE, StarlarkSemantics.DEFAULT, list)) {
+      StarlarkType type =
+          Starlark.getStarlarkType(
+              Starlark.getattr(Mutability.IMMUTABLE, StarlarkSemantics.DEFAULT, list, name, null),
+              semantics);
+      if (type instanceof CallableType callable) {
+        builder.add(name + ": " + callable.toSignatureString());
+      } else {
+        builder.add(name + ": " + type);
+      }
+    }
+
+    // TODO(ilist@): Any should be string. Handle type variables
+    assertThat(builder.build())
+        .containsExactly(
+            "append: (Any, /) -> None",
+            "clear: () -> None",
+            "extend: (Iterable[Any], /) -> None",
+            "index: (Any, [int], [int], /) -> int",
+            "insert: (int, Any, /) -> None",
+            "pop: ([int], /) -> Any",
+            "remove: (Any, /) -> None");
   }
 }

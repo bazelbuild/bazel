@@ -253,13 +253,11 @@ public class StarlarkSemantics {
   /** Makes a {@link FileOptions.Builder} consistent with this {@link StarlarkSemantics}. */
   @CanIgnoreReturnValue
   public FileOptions.Builder updateFileOptions(FileOptions.Builder builder) {
-    boolean needsTypeInfo =
-        getBool(EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING)
-            || getBool(EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
+    boolean staticTypeChecking = getBool(EXPERIMENTAL_STARLARK_TYPE_CHECKING);
     builder
         .allowTypeSyntax(getBool(EXPERIMENTAL_STARLARK_TYPE_SYNTAX))
-        .resolveTypeSyntax(needsTypeInfo);
-    if (needsTypeInfo) {
+        .resolveTypeSyntax(staticTypeChecking);
+    if (staticTypeChecking) {
       builder.tolerateInvalidTypeExpressions(false);
     }
     return builder;
@@ -306,16 +304,9 @@ public class StarlarkSemantics {
    * <p>Static type checking is not really relevant to evaluation per se, but we store it here in
    * order to thread it through to {@link FileOptions}.
    */
-  public static final String EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING =
+  public static final String EXPERIMENTAL_STARLARK_TYPE_CHECKING =
       // LINT.IfChange
-      "+experimental_starlark_static_type_checking";
-
-  // LINT.ThenChange(//src/main/java/net/starlark/java/syntax/FileOptions.java)
-
-  /** Whether dynamic type checking should be performed. */
-  public static final String EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING =
-      // LINT.IfChange
-      "-experimental_starlark_dynamic_type_checking";
+      "+experimental_starlark_type_checking";
 
   // LINT.ThenChange(//src/main/java/net/starlark/java/syntax/FileOptions.java)
 

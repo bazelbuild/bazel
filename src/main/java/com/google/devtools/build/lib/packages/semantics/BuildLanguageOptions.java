@@ -712,45 +712,16 @@ public abstract class BuildLanguageOptions extends OptionsBase {
   public abstract boolean getIncompatibleSymbolicMacroStrictAttrs();
 
   @Option(
-      name = "experimental_starlark_static_type_checking",
+      name = "experimental_starlark_type_checking",
       defaultValue = "true",
       documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,
       effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
+      oldName = "experimental_starlark_static_type_checking",
       help =
           "Enables static type checking in files and functions that contain type annotations or "
               + "related syntax.")
-  public abstract boolean getExperimentalStarlarkStaticTypeChecking();
-
-  @Option(
-      name = "experimental_starlark_dynamic_type_checking",
-      defaultValue = "false",
-      documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,
-      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
-      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
-      help =
-          "Enables dynamic type checking of arguments and return values for functions that contain "
-              + "type annotations or related syntax.")
-  public abstract boolean getExperimentalStarlarkDynamicTypeChecking();
-
-  @Option(
-      name = "experimental_starlark_type_checking",
-      defaultValue = "null",
-      documentationCategory = OptionDocumentationCategory.STARLARK_SEMANTICS,
-      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
-      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
-      expansion = {
-        "--experimental_starlark_static_type_checking",
-        "--experimental_starlark_dynamic_type_checking",
-      },
-      help =
-          "Enables both static and dynamic type checking in files and functions that contain type"
-              + " annotations or related syntax. This is an expansion flag for"
-              + " --experimental_starlark_static_type_checking and "
-              + "--experimental_starlark_dynamic_type_checking."
-              + " (When both flags are disabled, Bazel is more forgiving of invalid types in type"
-              + " annotations.)")
-  public abstract Void getExperimentalStarlarkTypeChecking();
+  public abstract boolean getExperimentalStarlarkTypeChecking();
 
   // TODO: b/350661266 - Delete this flag.
   @Option(
@@ -1041,11 +1012,8 @@ public abstract class BuildLanguageOptions extends OptionsBase {
                 StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_SYNTAX,
                 getExperimentalStarlarkTypeSyntax())
             .setBool(
-                StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING,
-                getExperimentalStarlarkStaticTypeChecking())
-            .setBool(
-                StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING,
-                getExperimentalStarlarkDynamicTypeChecking())
+                StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING,
+                getExperimentalStarlarkTypeChecking())
             .set(
                 EXPERIMENTAL_STARLARK_TYPES_ALLOWED_PATHS,
                 getExperimentalStarlarkTypesAllowedPaths())
