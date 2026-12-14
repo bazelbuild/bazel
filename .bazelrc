@@ -165,3 +165,5 @@ common:ci-windows --test_tag_filters=-no_windows,-slow
 # (e.g. MSVC warnings from grpc, protobuf and abseil). Errors still show.
 common:ci-windows --output_filter=^//
 test:ci-linux --sandbox_default_allow_network=true
+test:ci-linux --spawn_strategy=local
+test:ci-linux --strategy=TestRunner=local
