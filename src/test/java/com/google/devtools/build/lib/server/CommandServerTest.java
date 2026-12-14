@@ -17,6 +17,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.testutil.TestUtils.WAIT_TIMEOUT_SECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
@@ -29,6 +30,7 @@ import com.google.devtools.build.lib.server.CommandProtos.CancelResponse;
 import com.google.devtools.build.lib.server.CommandProtos.EnvironmentVariable;
 import com.google.devtools.build.lib.server.CommandProtos.RunRequest;
 import com.google.devtools.build.lib.server.CommandProtos.RunResponse;
+import com.google.devtools.build.lib.server.CommandProtos.ServerInfo;
 import com.google.devtools.build.lib.server.CommandProtos.TerminalSizeRequest;
 import com.google.devtools.build.lib.server.CommandProtos.TerminalSizeResponse;
 import com.google.devtools.build.lib.server.CommandServerGrpc.CommandServerStub;
@@ -42,8 +44,11 @@ import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.util.io.CommandExtensionReporter;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
@@ -128,6 +133,53 @@ public final class CommandServerTest {
         CommandServerGrpc.newStub(InProcessChannelBuilder.forName(name).directExecutor().build());
 
     return new ServerAndStub(server, stub);
+  }
+
+  @Test
+  public void testServerInfoFileReplacedAfterAccessDenied() throws Exception {
+    AtomicInteger failedRenames = new AtomicInteger();
+    FileSystem failingFileSystem =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+              throws IOException {
+            // Like Windows while a client has the previous server info file open.
+            if (failedRenames.get() < 2) {
+              failedRenames.incrementAndGet();
+              throw new FileAccessException(targetPath + " (Permission denied)");
+            }
+            super.renameTo(sourcePath, targetPath);
+          }
+        };
+    Path serverDirectory = failingFileSystem.getPath("/bazel_server_directory");
+    serverDirectory.createDirectoryAndParents();
+    FileSystemUtils.writeContent(serverDirectory.getChild("server_info.rawproto"), new byte[] {1});
+    CommandServer server =
+        new CommandServer(
+            new GrpcCommandServer(),
+            mock(CommandDispatcher.class),
+            ShutdownHooks.createUnregistered(),
+            new PidFileWatcher(
+                failingFileSystem.getPath("/thread-not-running-dont-need"), SERVER_PID),
+            new JavaClock(),
+            /* port= */ 0,
+            REQUEST_COOKIE,
+            RESPONSE_COOKIE,
+            serverDirectory,
+            SERVER_PID,
+            /* maxIdleSeconds= */ 1000,
+            /* shutdownOnLowSysMem= */ false,
+            /* doIdleServerTasks= */ true,
+            "slow interrupt message suffix");
+    ServerInfo info = ServerInfo.newBuilder().setPid(SERVER_PID).build();
+
+    server.writeServerInfoFile(info);
+
+    assertThat(failedRenames.get()).isEqualTo(2);
+    assertThat(
+            ServerInfo.parseFrom(
+                FileSystemUtils.readContent(serverDirectory.getChild("server_info.rawproto"))))
+        .isEqualTo(info);
   }
 
   private static RunRequest createRequest(String... args) {

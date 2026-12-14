@@ -20,6 +20,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
@@ -50,6 +51,7 @@ import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.util.io.CommandExtensionReporter;
 import com.google.devtools.build.lib.util.io.OutErr;
+import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.common.options.InvocationPolicyParser;
@@ -228,6 +230,7 @@ public class CommandServer implements GrpcCommandServer.Callback {
   private static final String REQUEST_COOKIE_FILE = "request_cookie";
   private static final String RESPONSE_COOKIE_FILE = "response_cookie";
   private static final String SERVER_INFO_FILE = "server_info.rawproto";
+  private static final Duration SERVER_INFO_RENAME_TIMEOUT = Duration.ofSeconds(5);
 
   private final GrpcCommandServer grpcCommandServer;
   private final CommandManager commandManager;
@@ -385,7 +388,11 @@ public class CommandServer implements GrpcCommandServer.Callback {
             .setRequestCookie(requestCookie)
             .setResponseCookie(responseCookie)
             .build();
+    writeServerInfoFile(info);
+  }
 
+  @VisibleForTesting
+  void writeServerInfoFile(ServerInfo info) throws AbruptExitException {
     // Write then mv so the user never sees incomplete contents.
     Path serverInfoTmpFile = serverDirectory.getChild(SERVER_INFO_FILE + ".tmp");
     try {
@@ -393,10 +400,32 @@ public class CommandServer implements GrpcCommandServer.Callback {
         info.writeTo(out);
       }
       Path serverInfoFile = serverDirectory.getChild(SERVER_INFO_FILE);
-      serverInfoTmpFile.renameTo(serverInfoFile);
+      renameWithRetries(serverInfoTmpFile, serverInfoFile);
       shutdownHooks.deleteAtExit(serverInfoFile);
     } catch (IOException e) {
       throw createFilesystemFailureException("Failed to write server info file", e);
+    }
+  }
+
+  /**
+   * Renames {@code from} to {@code to}, retrying for a short while if access is denied.
+   *
+   * <p>On Windows, replacing a file fails with "Permission denied" while another process has it
+   * open, for example a client that is reading the previous server's info file.
+   */
+  private void renameWithRetries(Path from, Path to) throws IOException {
+    long deadlineMillis = clock.currentTimeMillis() + SERVER_INFO_RENAME_TIMEOUT.toMillis();
+    for (int attempt = 1; ; attempt++) {
+      try {
+        from.renameTo(to);
+        return;
+      } catch (FileAccessException e) {
+        if (clock.currentTimeMillis() >= deadlineMillis) {
+          throw e;
+        }
+        // The server is still starting up and has no command that could be interrupted.
+        Uninterruptibles.sleepUninterruptibly(Duration.ofMillis(Math.min(100, attempt * 10L)));
+      }
     }
   }
 
