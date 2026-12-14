@@ -797,12 +797,12 @@ each individual test (or application) requires its own runfiles tree.
 
 #### `--[no]build_runfile_manifests` {#build-runfile-manifests}
 
-This option, which is enabled by default, specifies whether runfiles manifests
-should be written to the output tree.
-Disabling it implies `--nobuild_runfile_links`.
+By default, Bazel writes runfiles manifests during the build. The flag
+`--nobuild_runfile_manifests` skips this step and implies `--nobuild_runfile_links`.
 
-It can be disabled when executing tests remotely, as runfiles trees will
-be created remotely from in-memory manifests.
+Remote execution uses the in-memory runfiles mapping.
+For `bazel run` and locally executed tests, Bazel uses the same mapping to
+write `MANIFEST` inside the runfiles directory on demand.
 
 #### `--[no]discard_analysis_cache` {#discard-analysis-cache}
 

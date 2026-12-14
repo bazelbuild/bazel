@@ -219,11 +219,13 @@ public final class SymlinkTreeHelper {
    * readers of the manifest from seeing a partially written file.
    */
   public void writeManifest(DeterministicWriter manifest) throws ExecException {
-    Path tmpManifest =
-        outputManifest.getParentDirectory().getChild(outputManifest.getBaseName() + ".tmp");
     try {
-      // A runfile may occupy this path, and writing through a symlink would truncate its target.
-      tmpManifest.delete();
+      // Only MANIFEST is reserved, so MANIFEST.tmp may be a runfile.
+      String prefix = outputManifest.getBaseName() + ".tmp";
+      Path tmpManifest = symlinkTreeRoot.getChild(prefix);
+      for (int i = 1; tmpManifest.statIfFound(Symlinks.NOFOLLOW) != null; i++) {
+        tmpManifest = symlinkTreeRoot.getChild(prefix + i);
+      }
       try (OutputStream out = tmpManifest.getOutputStream()) {
         manifest.writeTo(out);
       }

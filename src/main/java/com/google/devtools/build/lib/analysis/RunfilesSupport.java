@@ -359,9 +359,7 @@ public final class RunfilesSupport {
             runfiles,
             repoMappingManifest,
             preferTargetConfigurationRunfiles ? runfilesTreeArtifact.getRoot() : null,
-            // Without a manifest there is no SymlinkTreeAction to build the links, so the tree is
-            // only ever materialized on demand.
-            buildRunfileLinks && buildRunfileManifests,
+            buildRunfileLinks,
             buildRunfileManifests,
             cacheRunfilesMappings(ruleContext),
             runfileSymlinksMode);

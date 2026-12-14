@@ -486,11 +486,7 @@ bool ChdirToRunfiles(const Path& abs_exec_root, const Path& abs_test_srcdir) {
   std::wstring coverage_dir;
   if (!GetEnv(L"COVERAGE_DIR", &coverage_dir) || coverage_dir.empty()) {
     if (!DirectoryExists(dir)) {
-      LogError(
-          __LINE__,
-          L"ERROR: RUNFILES_DIR does not exist. This can happen when using "
-          L"--nobuild_runfile_manifests with local execution. Use a different "
-          L"execution strategy, or build with runfile manifests.");
+      LogErrorWithArg(__LINE__, "RUNFILES_DIR does not exist", dir.Get());
       return false;
     }
     if (!SetCurrentDirectoryW(dir.Get().c_str())) {

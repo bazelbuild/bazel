@@ -91,7 +91,7 @@ public final class Runfiles implements RunfilesApi {
   // It is important to declare this *after* the DUMMY_SYMLINK_EXPANDER to avoid NPEs
   public static final Runfiles EMPTY = new Builder().build();
 
-  private static final PathFragment REPO_MAPPING_PATH_FRAGMENT =
+  public static final PathFragment REPO_MAPPING_PATH_FRAGMENT =
       PathFragment.create("_repo_mapping");
 
   private static final CommandLineItem.ExceptionlessMapFn<SymlinkEntry>

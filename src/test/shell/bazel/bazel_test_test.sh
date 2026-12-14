@@ -1363,6 +1363,8 @@ EOF
   check "" "a.txt" --nobuild_runfile_manifests --noenable_runfiles
   check "a.txt" "a.txt" --nobuild_runfile_manifests --enable_runfiles
   check "" "a.txt" --nobuild_runfile_manifests --noenable_runfiles
+  check "a.txt" "a.txt" --build_runfile_manifests --enable_runfiles
+  check "" "a.txt" --nobuild_runfile_manifests --noenable_runfiles
   check "a.txt" "a.txt" --build_runfile_manifests --nobuild_runfile_links --enable_runfiles
 
   write_build b.txt
@@ -1370,10 +1372,7 @@ EOF
   check "b.txt" "b.txt" --build_runfile_manifests --enable_runfiles
   check "" "b.txt" --build_runfile_manifests --noenable_runfiles
   check "b.txt" "b.txt" --nobuild_runfile_manifests --enable_runfiles
-
-  write_build a.txt
-  check "" "a.txt" --nobuild_runfile_manifests --noenable_runfiles
-  check "a.txt" "a.txt" --build_runfile_manifests --enable_runfiles
+  check "" "b.txt" --build_runfile_manifests --noenable_runfiles
 }
 
 function test_test_with_reserved_env_variable() {
