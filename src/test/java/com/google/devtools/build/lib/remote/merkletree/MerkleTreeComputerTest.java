@@ -64,6 +64,7 @@ import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.util.DeterministicWriter;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -77,6 +78,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -448,6 +450,42 @@ public class MerkleTreeComputerTest {
     }
 
     assertThat(uploader.ensureInputsPresentCount.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void sourceDirectorySubtree_builtAtMaximumThreadPriority() throws Exception {
+    var listingThreadPriority = new AtomicInteger();
+    var fs =
+        new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256) {
+          @Override
+          public Collection<Dirent> readdir(PathFragment path, boolean followSymlinks)
+              throws IOException {
+            listingThreadPriority.set(Thread.currentThread().getPriority());
+            return super.readdir(path, followSymlinks);
+          }
+        };
+    execRoot = fs.getPath("/execroot/_main");
+    var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
+    var sourceDirectory =
+        ActionsTestUtil.createArtifactWithExecPath(
+            sourceRoot, PathFragment.create("prioritized_src_dir"));
+    sourceDirectory.getPath().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(
+        sourceDirectory.getPath().getChild("file"), "prioritized file content");
+    var fakeFileCache = new FakeActionInputFileCache();
+    fakeFileCache.put(sourceDirectory, FileArtifactValue.createForTesting(sourceDirectory));
+    var spawn = new SpawnBuilder().withInputs(sourceDirectory).build();
+
+    var unused =
+        createMerkleTreeComputer(/* uploader= */ null)
+            .buildForSpawn(
+                spawn,
+                ImmutableSet.of(),
+                /* scrubber= */ null,
+                createSpawnExecutionContext(spawn, fakeFileCache),
+                MerkleTreeComputer.BlobPolicy.DISCARD);
+
+    assertThat(listingThreadPriority.get()).isEqualTo(Thread.MAX_PRIORITY);
   }
 
   @Test

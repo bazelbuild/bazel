@@ -155,13 +155,19 @@ public final class MerkleTreeComputer {
 
   // Building Merkle trees mostly involves computing hashes of protos and is thus CPU-bound.
   // TODO: Source directories are also visited on this pool in a single-threaded manner.
+  // A remote cache lookup can't start before the Merkle tree of the spawn has been built, so these
+  // threads run at a higher priority than the local actions that would otherwise delay them while
+  // all cores are busy. Only some JVMs map Java thread priorities to the OS, notably on Windows.
   private static final ExecutorService MERKLE_TREE_BUILD_POOL =
       Executors.newFixedThreadPool(
           // Run with reduced parallelism in tests to reproduce potential deadlocks more easily.
           Math.min(
               TestType.isInTest() ? 4 : Integer.MAX_VALUE,
               Runtime.getRuntime().availableProcessors()),
-          Thread.ofPlatform().name("merkle-tree-build-", 0).factory());
+          Thread.ofPlatform()
+              .name("merkle-tree-build-", 0)
+              .priority(Thread.MAX_PRIORITY)
+              .factory());
 
   // Uploading Merkle trees mostly involves waiting on networking futures, for which virtual threads
   // are ideal.
