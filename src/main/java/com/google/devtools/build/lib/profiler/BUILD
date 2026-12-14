@@ -49,7 +49,6 @@ java_library(
     srcs = ["MemoryProfiler.java"],
     deps = [
         ":profiler",
-        "//src/main/java/com/google/devtools/build/lib/bugreport",
         "//src/main/java/com/google/devtools/build/lib/skymetal:skymetal_memory",
         "//src/main/java/com/google/devtools/build/lib/util:heap_offset_helper",
         "//src/main/java/com/google/devtools/build/lib/util:pair",

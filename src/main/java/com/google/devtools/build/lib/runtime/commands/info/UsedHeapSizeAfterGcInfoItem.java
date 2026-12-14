@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.runtime.commands.info;
 
 import com.google.common.base.Supplier;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
-import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.InfoItem;
 import com.google.devtools.build.lib.runtime.MemoryPressureOptions;
@@ -46,7 +45,6 @@ public final class UsedHeapSizeAfterGcInfoItem extends InfoItem {
                     env.getOptions()
                         .getOptions(MemoryPressureOptions.class)
                         .getJvmHeapHistogramInternalObjectPattern()
-                        .regexPattern(),
-                    BugReporter.defaultInstance())));
+                        .regexPattern())));
   }
 }

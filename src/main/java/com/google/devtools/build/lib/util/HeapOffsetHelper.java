@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.util;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.StandardSystemProperty;
 import com.google.common.flogger.GoogleLogger;
-import com.google.devtools.build.lib.bugreport.BugReporter;
 import java.lang.management.ManagementFactory;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -46,9 +45,11 @@ public final class HeapOffsetHelper {
    * of each command, which fluctuates our heap metrics a lot. This method looks into the heap
    * histogram and gets the total #bytes attributed to the FillerArray. We'll offset that against
    * the final value to make it more stable.
+   *
+   * <p>The histogram's full GC leaves filler objects only in regions it doesn't compact, so the
+   * result can legitimately be 0, especially for small heaps.
    */
-  public static long getSizeOfFillerArrayOnHeap(
-      Pattern internalJvmObjectPattern, BugReporter bugReporter) {
+  public static long getSizeOfFillerArrayOnHeap(Pattern internalJvmObjectPattern) {
     // Verify we're using OpenJDK 21 before proceeding.
     if (!isWorkaroundNeeded()) {
       return 0;
@@ -71,34 +72,25 @@ public final class HeapOffsetHelper {
       return 0;
     }
 
-    return getSizeOfFillerArrayOnHeap(histogram, internalJvmObjectPattern, bugReporter);
+    return getSizeOfFillerArrayOnHeap(histogram, internalJvmObjectPattern);
   }
 
   @VisibleForTesting
   @SuppressWarnings("StringSplitter")
-  static long getSizeOfFillerArrayOnHeap(
-      String histogram, Pattern internalJvmObjectPattern, BugReporter bugReporter) {
+  static long getSizeOfFillerArrayOnHeap(String histogram, Pattern internalJvmObjectPattern) {
     long sizeInBytes = 0;
-    boolean foundInternal = false;
-    boolean parseSuccess = true;
     try {
       for (String line : histogram.split("\n")) {
         Matcher m = internalJvmObjectPattern.matcher(line);
         // [<num>, <#instances>, <#bytes>, <class name>]
         if (m.find()) {
-          foundInternal = true;
           sizeInBytes += Long.parseLong(line.trim().split("\\s+")[2]);
         }
       }
     } catch (Exception e) {
-      parseSuccess = false;
       // Swallow all exceptions.
       logger.atWarning().withCause(e).log(
           "Failed to obtain the size of jdk.internal.vm.FillerArray");
-    }
-
-    if (parseSuccess) {
-      logIfMissingFillerArray(bugReporter, foundInternal, histogram);
     }
 
     if (sizeInBytes > 0) {
@@ -107,27 +99,5 @@ public final class HeapOffsetHelper {
           sizeInBytes);
     }
     return sizeInBytes;
-  }
-
-  /**
-   * Logs a non-fatal bug report if the filler-array type wasn't found.
-   *
-   * <p>Note that this can happen if we're issuing command fast enough for the filler array to not
-   * be present yet, as can happen in tests. The default bug reporter crashes in tests, so logging
-   * is skipped when a test uses it. A test that passes its own bug reporter still gets the report.
-   */
-  @SuppressWarnings("ReferenceEquality") // The default bug reporter is a singleton.
-  private static void logIfMissingFillerArray(
-      BugReporter bugReporter, boolean foundInternal, String histogram) {
-    if (TestType.isInTest() && bugReporter == BugReporter.defaultInstance()) {
-      return;
-    }
-
-    if (!foundInternal) {
-      bugReporter.logUnexpected(
-          "Unable to identify JDK 21+ G1 GC internal 'filler' array. Reported Blaze JVM memory"
-              + " metrics are volatile See b/311665999.  vm.name=%s, feature=%d histogram=%s",
-          StandardSystemProperty.JAVA_VM_NAME.value(), Runtime.version().feature(), histogram);
-    }
   }
 }

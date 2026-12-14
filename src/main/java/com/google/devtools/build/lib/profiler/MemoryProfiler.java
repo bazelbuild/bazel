@@ -19,7 +19,6 @@ import static java.util.Objects.requireNonNull;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Splitter;
-import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.skymetal.SkymetalMemory;
 import com.google.devtools.build.lib.util.HeapOffsetHelper;
 import com.google.devtools.build.lib.util.Pair;
@@ -134,9 +133,7 @@ public final class MemoryProfiler {
       long rustUsedMemory = SkymetalMemory.getUsedBytes();
       // TODO: b/406807983 - Remove the subtraction of FillerArray once we figure out an alternative
       if (nextPhase == ProfilePhase.FINISH) {
-        usedMemory -=
-            HeapOffsetHelper.getSizeOfFillerArrayOnHeap(
-                internalJvmObjectPattern, BugReporter.defaultInstance());
+        usedMemory -= HeapOffsetHelper.getSizeOfFillerArrayOnHeap(internalJvmObjectPattern);
         heapUsedMemoryAtFinish = usedMemory;
         rustHeapUsedMemoryAtFinish = rustUsedMemory;
       }
