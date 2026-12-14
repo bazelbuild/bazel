@@ -97,6 +97,7 @@ import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn.Code;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -988,10 +989,10 @@ public class RemoteSpawnCacheTest {
   }
 
   @Test
-  public void pathMappedActionWithTreeOutputIsDeduplicatedWithoutReplacingDirectoriesOnRename()
-      throws Exception {
+  public void pathMappedActionWithTreeOutputIsDeduplicated() throws Exception {
     // arrange
-    renameReplacesDirectories = false;
+    // Like Windows, refuse to rename onto an existing directory when running on Windows.
+    renameReplacesDirectories = OS.getCurrent() != OS.WINDOWS;
     RemoteSpawnCache cache = createRemoteSpawnCache();
 
     ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "bazel-bin");
