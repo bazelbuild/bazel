@@ -106,6 +106,7 @@ import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.starlarkbuildapi.repository.RepositoryBootstrap;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -412,11 +413,20 @@ public class BazelRepositoryModule extends BlazeModule {
             Profiler.instance()
                 .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
           repositoryCache.getRepoContentsCache().acquireSharedLock();
-        } catch (IOException | InterruptedException e) {
+        } catch (IOException e) {
           throw new AbruptExitException(
               detailedExitCode(
-                  "could not acquire lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
+                  """
+                  Could not acquire lock on the repo contents cache [%s]: %s. Disable the repo \
+                  contents cache with `--repo_contents_cache=`, or specify \
+                  `--repo_contents_cache=<path on a filesystem that supports file locks>`.
+                  """
+                      .formatted(repoContentsCachePath, e.getMessage()),
+                  Code.BAD_REPO_CONTENTS_CACHE),
               e);
+        } catch (InterruptedException e) {
+          throw InterruptedFailureDetails.abruptExitException(
+              "interrupted while waiting for the lock on the repo contents cache", e);
         }
         env.addIdleTask(
             repositoryCache

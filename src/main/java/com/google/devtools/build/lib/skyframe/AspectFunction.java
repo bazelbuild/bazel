@@ -90,7 +90,6 @@ import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BuildViewProvider;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
@@ -98,6 +97,7 @@ import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContex
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -188,8 +188,7 @@ final class AspectFunction implements SkyFunction {
     this.analysisProgressReceiver = analysisProgressReceiver;
   }
 
-  static class State extends SerializableSkyKeyComputeState
-      implements UnloadedToolchainContextsProducer.ResultSink {
+  static class State implements SkyKeyComputeState, UnloadedToolchainContextsProducer.ResultSink {
     @Nullable InitialValues initialValues;
 
     final DependencyResolver.State computeDependenciesState;
@@ -253,23 +252,22 @@ final class AspectFunction implements SkyFunction {
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws AspectFunctionException, InterruptedException {
     AspectKey key = (AspectKey) skyKey.argument();
-    java.util.function.Supplier<State> stateSupplier =
-        () -> new State(storeTransitivePackages, prerequisitePackages);
 
     SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()) {
-      switch (retrieveRemoteSkyValue(key, env, remoteCachingDependencies, stateSupplier)) {
-        case SkyValueRetriever.Restart unused:
+      switch (retrieveRemoteSkyValue(key, env, remoteCachingDependencies)) {
+        case SkyValueRetriever.Restart _ -> {
           return null;
-        case SkyValueRetriever.RetrievedValue v:
+        }
+        case SkyValueRetriever.RetrievedValue(SkyValue value) -> {
           analysisProgressReceiver.doneDownloadedConfiguredAspect();
-          return v.value();
-        case SkyValueRetriever.NoCachedData unused:
-          break;
+          return value;
+        }
+        case SkyValueRetriever.NoCachedData _ -> {}
       }
     }
 
-    State state = env.getState(stateSupplier);
+    State state = env.getState(() -> new State(storeTransitivePackages, prerequisitePackages));
     DependencyResolver.State computeDependenciesState = state.computeDependenciesState;
     if (state.initialValues == null) {
       InitialValues initialValues = getInitialValues(computeDependenciesState, key, env);

@@ -17,6 +17,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.analysis.util.AnalysisMock;
+import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase.RecordingBugReporter;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
@@ -31,6 +32,16 @@ import org.junit.runners.JUnit4;
 /** Tests HeapOffsetHelper and verify we are properly pulling heap data. */
 @RunWith(JUnit4.class)
 public final class HeapOffsetHelperTest extends BuildIntegrationTestCase {
+  private static final Pattern FILLER_PATTERN = Pattern.compile("jdk\\.internal\\.vm\\.Filler.+");
+  private static final String HISTOGRAM_WITHOUT_FILLER =
+      """
+       num     #instances         #bytes  class name (module)
+      -------------------------------------------------------
+         1:         50000        4000000  [B (java.base@21.0.8)
+         2:         12345         296280  java.lang.String (java.base@21.0.8)
+      Total         62345        4296280
+      """;
+
   private final MemoryPressureModule memoryPressureModule = new MemoryPressureModule();
 
   @Override
@@ -122,5 +133,29 @@ public final class HeapOffsetHelperTest extends BuildIntegrationTestCase {
 
     bugReporter.assertNoExceptions();
     assertThat(offset).isEqualTo(172193632L + 80L);
+  }
+
+  @Test
+  public void getSizeOfFillerArrayOnHeap_noFillerInHistogram_reportsToInjectedBugReporter()
+      throws Exception {
+    RecordingBugReporter bugReporter = recordBugReportsAndReinitialize();
+
+    long offset =
+        HeapOffsetHelper.getSizeOfFillerArrayOnHeap(
+            HISTOGRAM_WITHOUT_FILLER, FILLER_PATTERN, bugReporter);
+
+    assertThat(offset).isEqualTo(0);
+    assertThat(bugReporter.getExceptions()).hasSize(1);
+  }
+
+  @Test
+  public void getSizeOfFillerArrayOnHeap_noFillerInHistogram_defaultBugReporterDoesNotCrashTest() {
+    // The JVM does not always have a filler array on the heap. Code under test that uses the
+    // default bug reporter must not crash the test in that case.
+    long offset =
+        HeapOffsetHelper.getSizeOfFillerArrayOnHeap(
+            HISTOGRAM_WITHOUT_FILLER, FILLER_PATTERN, BugReporter.defaultInstance());
+
+    assertThat(offset).isEqualTo(0);
   }
 }

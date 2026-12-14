@@ -66,12 +66,7 @@ public final class SkyValueRetriever {
     this.channelStateAdvisor = Preconditions.checkNotNull(channelStateAdvisor);
   }
 
-  /**
-   * A wrapper for the mutable state of the analysis cache deserialization machinery.
-   *
-   * <p>It's mostly a continuation but also contains various kinds of data mostly useful for
-   * debugging that are orthogonal to the continuation.
-   */
+  /** Phases of remote value retrieval tracked for timing metrics. */
   public enum RetrievalPhase {
     TOTAL,
     INITIAL_QUERY,
@@ -81,7 +76,13 @@ public final class SkyValueRetriever {
     WAITING_FOR_FUTURE_RESULT
   }
 
-  public static final class RetrievalContext {
+  /**
+   * A wrapper for the mutable state of the analysis cache deserialization machinery.
+   *
+   * <p>It's mostly a continuation but also contains various kinds of data mostly useful for
+   * debugging that are orthogonal to the continuation.
+   */
+  public static final class RetrievalContext implements SkyKeyComputeState {
     @GuardedBy("this")
     private SerializationState state;
 
@@ -107,7 +108,8 @@ public final class SkyValueRetriever {
       return state;
     }
 
-    private void cleanupSerializationState() {
+    @Override
+    public void close() {
       SerializationState stateToCleanUp;
       synchronized (this) {
         if (stateEvicted) {
@@ -234,47 +236,6 @@ public final class SkyValueRetriever {
         throwIfInstanceOf(cause.getCause(), Error.class);
       }
       return failWithSerializationException(new SerializationException(message, cause));
-    }
-  }
-
-  /**
-   * A {@link SkyKeyComputeState} implementation may additionally support this interface to enable
-   * the {@link SkyFunction} to use {@link #tryRetrieve}.
-   *
-   * <p>Provides access to a {@link SerializationState} that is intended to persist across Skyframe
-   * restarts and which is used to represent the state of the serialization machinery.
-   */
-  public interface RetrievalContextProvider {
-    RetrievalContext getRetrievalContext();
-  }
-
-  /** A {@link RetrievalContextProvider} implemented as a {@link SkyKeyComputeState}. */
-  public static class SerializableSkyKeyComputeState
-      implements RetrievalContextProvider, SkyKeyComputeState {
-    @GuardedBy("this")
-    @Nullable
-    private RetrievalContext retrievalContext;
-
-    @GuardedBy("this")
-    private boolean closed;
-
-    @Override
-    public final synchronized RetrievalContext getRetrievalContext() {
-      if (retrievalContext == null) {
-        retrievalContext = new RetrievalContext();
-        if (closed) {
-          retrievalContext.cleanupSerializationState();
-        }
-      }
-      return retrievalContext;
-    }
-
-    @Override
-    public final synchronized void close() {
-      closed = true;
-      if (retrievalContext != null) {
-        retrievalContext.cleanupSerializationState();
-      }
     }
   }
 

@@ -50,6 +50,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
+import java.util.logging.Level;
 import javax.annotation.Nullable;
 import net.starlark.java.annot.Param;
 import net.starlark.java.annot.StarlarkBuiltin;
@@ -915,8 +916,6 @@ public class StarlarkNativeModule implements StarlarkNativeModuleApi {
           pkgBuilder.getGlobber().runAsync(includes, excludes, operation, allowEmpty);
       return pkgBuilder.getGlobber().fetchUnsorted(globToken);
     } catch (IOException e) {
-      logger.atWarning().withCause(e).log(
-          "Exception processing includes=%s, excludes=%s)", includes, excludes);
       String errorMessage =
           String.format(
               "error globbing [%s]%s op=%s: %s",
@@ -937,8 +936,15 @@ public class StarlarkNativeModule implements StarlarkNativeModuleApi {
             // only encounter that error in the presence of an inconsistent filesystem.
             default -> Package.error(loc, errorMessage, Code.GLOB_IO_EXCEPTION);
           };
+      DetailedExitCode detailedExitCode = error.getProperty(DetailedExitCode.class);
+      Level logLevel =
+          detailedExitCode != null && !detailedExitCode.getExitCode().isInfrastructureFailure()
+              ? Level.INFO
+              : Level.WARNING;
+      logger.at(logLevel).withCause(e).log(
+          "Exception processing includes=%s, excludes=%s)", includes, excludes);
       pkgBuilder.getLocalEventHandler().handle(error);
-      pkgBuilder.setIOException(e, errorMessage, error.getProperty(DetailedExitCode.class));
+      pkgBuilder.setIOException(e, errorMessage, detailedExitCode);
       return ImmutableList.of();
     } catch (BadGlobException e) {
       throw new EvalException(e);
