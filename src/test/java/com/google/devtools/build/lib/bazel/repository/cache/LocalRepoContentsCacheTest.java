@@ -142,7 +142,13 @@ public final class LocalRepoContentsCacheTest {
     return entry.recordedInputsFile().getLastModifiedTimeNanos();
   }
 
-  /** Creates an entry whose recorded inputs file has an mtime of 1. */
+  /**
+   * An old mtime for the recorded inputs file. A whole second, because NTFS stores mtimes in 100ns
+   * ticks and would read back a smaller value as 0.
+   */
+  private static final long OLD_MTIME_NANOS = 1_000_000_000L;
+
+  /** Creates an entry whose recorded inputs file has an mtime of {@link #OLD_MTIME_NANOS}. */
   private static CandidateRepo createOldEntry(
       LocalRepoContentsCache cache, Path cacheDir, String hash) throws IOException {
     Path fetchedRepo = cacheDir.getRelative("fetched-" + hash);
@@ -150,7 +156,7 @@ public final class LocalRepoContentsCacheTest {
     Path marker = cacheDir.getRelative("fetched-" + hash + ".marker");
     FileSystemUtils.writeContentAsLatin1(marker, hash);
     CandidateRepo entry = cache.moveToCache(fetchedRepo, marker, hash);
-    entry.recordedInputsFile().setLastModifiedTimeNanos(1);
+    entry.recordedInputsFile().setLastModifiedTimeNanos(OLD_MTIME_NANOS);
     return entry;
   }
 
@@ -164,7 +170,7 @@ public final class LocalRepoContentsCacheTest {
     cache.setCommandAnalyzes(true);
     cache.recordHit("repo", entry);
 
-    assertThat(recordedInputsMtime(entry)).isGreaterThan(1);
+    assertThat(recordedInputsMtime(entry)).isGreaterThan(OLD_MTIME_NANOS);
   }
 
   @Test
@@ -181,15 +187,15 @@ public final class LocalRepoContentsCacheTest {
     cache.recordHit("host_tool", hostEntry);
     cache.recordHit("other_tool", otherEntry);
 
-    assertThat(recordedInputsMtime(hostEntry)).isEqualTo(1);
-    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(1);
+    assertThat(recordedInputsMtime(hostEntry)).isEqualTo(OLD_MTIME_NANOS);
+    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(OLD_MTIME_NANOS);
 
     // A later build of the same server only analyzes targets that depend on host_tool.
     cache.setCommandAnalyzes(true);
     cache.refreshEntriesUsedBy("host_tool"::equals);
 
-    assertThat(recordedInputsMtime(hostEntry)).isGreaterThan(1);
-    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(1);
+    assertThat(recordedInputsMtime(hostEntry)).isGreaterThan(OLD_MTIME_NANOS);
+    assertThat(recordedInputsMtime(otherEntry)).isEqualTo(OLD_MTIME_NANOS);
   }
 
   @Test
@@ -206,7 +212,7 @@ public final class LocalRepoContentsCacheTest {
     cache.recordHit("repo", newEntry);
     cache.refreshEntriesUsedBy(repoName -> true);
 
-    assertThat(recordedInputsMtime(oldEntry)).isEqualTo(1);
-    assertThat(recordedInputsMtime(newEntry)).isGreaterThan(1);
+    assertThat(recordedInputsMtime(oldEntry)).isEqualTo(OLD_MTIME_NANOS);
+    assertThat(recordedInputsMtime(newEntry)).isGreaterThan(OLD_MTIME_NANOS);
   }
 }
