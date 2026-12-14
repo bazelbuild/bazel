@@ -485,30 +485,6 @@ public class MerkleTreeComputerTest {
     assertThat(e).isSameInstanceAs(otherFailure);
   }
 
-  private Artifact.TreeFileArtifact addTreeArtifactWithFile(
-      FakeActionInputFileCache fakeFileCache, String treeName, String content) throws IOException {
-    var treeArtifact =
-        ActionsTestUtil.createTreeArtifactWithGeneratingAction(artifactRoot, "dir/" + treeName);
-    treeArtifact.getPath().createDirectoryAndParents();
-    var treeFileArtifact = Artifact.TreeFileArtifact.createTreeOutput(treeArtifact, "file");
-    FileSystemUtils.writeContentAsLatin1(treeFileArtifact.getPath(), content);
-    fakeFileCache.putTreeArtifact(
-        treeArtifact,
-        TreeArtifactValue.newBuilder(treeArtifact)
-            .putChild(treeFileArtifact, FileArtifactValue.createForTesting(treeFileArtifact))
-            .build());
-    return treeFileArtifact;
-  }
-
-  private static BulkTransferException lostInput(Map<Digest, Object> blobs, ActionInput input) {
-    var digest =
-        blobs.entrySet().stream()
-            .filter(entry -> entry.getValue().equals(input))
-            .map(Map.Entry::getKey)
-            .collect(onlyElement());
-    return new BulkTransferException(new CacheNotFoundException(digest, input.getExecPath()));
-  }
-
   @Test
   public void runfilesTreeSubtree_reusedByLaterBuild() throws Exception {
     var fakeFileCache = new FakeActionInputFileCache();
@@ -855,6 +831,30 @@ public class MerkleTreeComputerTest {
       current = Directory.parseFrom((byte[]) blobs.get(childDigest));
     }
     return current;
+  }
+
+  private Artifact.TreeFileArtifact addTreeArtifactWithFile(
+      FakeActionInputFileCache fakeFileCache, String treeName, String content) throws IOException {
+    var treeArtifact =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(artifactRoot, "dir/" + treeName);
+    treeArtifact.getPath().createDirectoryAndParents();
+    var treeFileArtifact = Artifact.TreeFileArtifact.createTreeOutput(treeArtifact, "file");
+    FileSystemUtils.writeContentAsLatin1(treeFileArtifact.getPath(), content);
+    fakeFileCache.putTreeArtifact(
+        treeArtifact,
+        TreeArtifactValue.newBuilder(treeArtifact)
+            .putChild(treeFileArtifact, FileArtifactValue.createForTesting(treeFileArtifact))
+            .build());
+    return treeFileArtifact;
+  }
+
+  private static BulkTransferException lostInput(Map<Digest, Object> blobs, ActionInput input) {
+    var digest =
+        blobs.entrySet().stream()
+            .filter(entry -> entry.getValue().equals(input))
+            .map(Map.Entry::getKey)
+            .collect(onlyElement());
+    return new BulkTransferException(new CacheNotFoundException(digest, input.getExecPath()));
   }
 
   /** A {@link MerkleTreeUploader} that only counts calls to {@link #ensureInputsPresent}. */

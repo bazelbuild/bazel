@@ -90,7 +90,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -878,10 +877,8 @@ public final class MerkleTreeComputer {
     if (subTreeFutures == null) {
       return immediateFuture(ImmutableMap.of());
     }
-    // Wait for all subtrees to complete instead of failing as soon as the first one does. Subtree
-    // computations read the inputs of the spawn, which only stay unchanged while it is executing,
-    // so they must not outlive it. This also reports the lost inputs of all subtrees at once
-    // rather than one subtree per round of rewinding.
+    // Subtree computations read the inputs of the spawn, which may change once it has failed, so
+    // wait for all of them before reporting a failure.
     var allSubTreeFutures = subTreeFutures;
     return Futures.whenAllComplete(allSubTreeFutures)
         .call(() -> collectSubTrees(allSubTreeFutures), directExecutor());
@@ -896,24 +893,30 @@ public final class MerkleTreeComputer {
    */
   private static <T> ImmutableMap<T, MerkleTree.RootOnly> collectSubTrees(
       List<ListenableFuture<Map.Entry<T, MerkleTree.RootOnly>>> subTreeFutures) {
-    var subTrees = new LinkedHashMap<T, MerkleTree.RootOnly>();
+    var subTrees =
+        ImmutableMap.<T, MerkleTree.RootOnly>builderWithExpectedSize(subTreeFutures.size());
     // Subtree computations are shared, so the same failure may be reported for multiple entries.
-    var failures = new LinkedHashSet<Throwable>();
+    Set<Throwable> failures = null;
     for (var future : subTreeFutures) {
+      Throwable failure;
       try {
-        var entry = Futures.getDone(future);
-        // The same entry may appear multiple times (see SpawnInputs#flatten()).
-        subTrees.putIfAbsent(entry.getKey(), entry.getValue());
+        subTrees.put(Futures.getDone(future));
+        continue;
       } catch (ExecutionException e) {
-        failures.add(e.getCause());
+        failure = e.getCause();
       } catch (CancellationException e) {
         var interruptedException = new InterruptedException();
         interruptedException.initCause(e);
-        failures.add(new WrappedException(interruptedException));
+        failure = new WrappedException(interruptedException);
       }
+      if (failures == null) {
+        failures = new LinkedHashSet<>();
+      }
+      failures.add(failure);
     }
-    if (failures.isEmpty()) {
-      return ImmutableMap.copyOf(subTrees);
+    if (failures == null) {
+      // The same entry may appear multiple times (see SpawnInputs#flatten()).
+      return subTrees.buildKeepingLast();
     }
 
     var lostInputs = new BulkTransferException();
@@ -921,9 +924,9 @@ public final class MerkleTreeComputer {
     for (Throwable failure : failures) {
       switch (failure) {
         case WrappedException e
-            when e.getCause() instanceof IOException ioException
-                && BulkTransferException.allCausedByCacheNotFoundException(ioException) ->
-            lostInputs.add(ioException);
+            when e.getCause() instanceof BulkTransferException bulkTransferException
+                && bulkTransferException.allCausedByCacheNotFoundException() ->
+            lostInputs.add(bulkTransferException);
         case WrappedException e -> {
           if (otherFailure == null) {
             otherFailure = e;
