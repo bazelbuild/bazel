@@ -207,15 +207,13 @@ public class BzlCompileFunction implements SkyFunction {
     }
 
     TypeOptions typeOptions = getTypeOptions(semantics, key);
-    boolean resolveTypeSyntax =
-        typeOptions.wantStaticTypeChecking() || typeOptions.wantDynamicTypeChecking();
 
     ImmutableMap<String, Object> predeclared;
     if (key.isSclDialect()) {
       predeclared = bazelStarlarkEnvironment.getStarlarkGlobals().getSclToplevels();
     } else if (key.kind == BzlCompileValue.Kind.BUILTINS) {
       predeclared =
-          resolveTypeSyntax
+          typeOptions.wantTypeChecking()
               ? bazelStarlarkEnvironment.getBuiltinsBzlEnvWithExtraTypeConstructors()
               : bazelStarlarkEnvironment.getBuiltinsBzlEnv();
     } else {
@@ -229,7 +227,7 @@ public class BzlCompileFunction implements SkyFunction {
       // don't care for the same reason as above.
 
       predeclared =
-          resolveTypeSyntax
+          typeOptions.wantTypeChecking()
               ? bazelStarlarkEnvironment.getUninjectedBuildBzlEnvWithExtraTypeConstructors()
               : bazelStarlarkEnvironment.getUninjectedBuildBzlEnv();
     }
@@ -344,23 +342,18 @@ public class BzlCompileFunction implements SkyFunction {
     }
     boolean doStaticTypeChecking =
         useTypeSyntax
-            && (semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING)
+            && (semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING)
                 // Always enable static type checking for @_builtins
                 || key.isBuiltins());
-    boolean doDynamicTypeChecking =
-        useTypeSyntax
-            && semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
 
-    return new TypeOptions(useTypeSyntax, doStaticTypeChecking, doDynamicTypeChecking);
+    return new TypeOptions(useTypeSyntax, doStaticTypeChecking);
   }
 
   private static void updateFileOptions(FileOptions.Builder builder, TypeOptions typeOptions) {
-    boolean needsTypeInfo =
-        typeOptions.wantStaticTypeChecking() || typeOptions.wantDynamicTypeChecking();
     builder
         .allowTypeSyntax(typeOptions.useTypeSyntax())
-        .resolveTypeSyntax(needsTypeInfo)
-        .tolerateInvalidTypeExpressions(!needsTypeInfo);
+        .resolveTypeSyntax(typeOptions.wantTypeChecking())
+        .tolerateInvalidTypeExpressions(!typeOptions.wantTypeChecking());
   }
 
   /**

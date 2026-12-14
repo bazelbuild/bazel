@@ -1341,27 +1341,23 @@ public final class Starlark {
    * Tags a program with static type information and performs static type checking, if enabled by
    * the given semantics; no-op otherwise.
    *
-   * @return the program with a type table attached if any form of type checking was enabled by
-   *     {@code semantics}; or the original program otherwise.
+   * @return the program with a type table attached if static type checking was enabled by {@code
+   *     semantics}; or the original program otherwise.
    * @throws SyntaxError.Exception if there were type tagging or static type checker errors.
    */
   public static Program maybeWithTypeInfo(
       Program prog, Module module, StarlarkSemantics semantics, @Nullable TypeTagger.Loader loader)
       throws SyntaxError.Exception {
-    boolean staticTypeChecking =
-        semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING);
-    boolean dynamicTypeChecking =
-        semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
-    if (staticTypeChecking || dynamicTypeChecking) {
-      return withTypeInfo(prog, module, staticTypeChecking, loader);
+    if (semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING)) {
+      return withTypeInfo(prog, module, /* typeChecking= */ true, loader);
     } else {
       return prog;
     }
   }
 
   /**
-   * Tags a program with static type information and (if {@code staticTypeChecking} is requested)
-   * performs static type checking.
+   * Tags a program with static type information and (if {@code typeChecking} is requested) performs
+   * static type checking.
    *
    * <p>This is the unconditionally-type-tagging version of {@link #maybeWithTypeInfo}.
    *
@@ -1369,10 +1365,10 @@ public final class Starlark {
    * @throws SyntaxError.Exception if there were type tagging or static type checker errors.
    */
   public static Program withTypeInfo(
-      Program prog, Module module, boolean staticTypeChecking, @Nullable TypeTagger.Loader loader)
+      Program prog, Module module, boolean typeChecking, @Nullable TypeTagger.Loader loader)
       throws SyntaxError.Exception {
     TypeTable typeTable = TypeTagger.tagProgram(prog, module, loader);
-    if (typeTable.ok() && staticTypeChecking) {
+    if (typeTable.ok() && typeChecking) {
       TypeChecker.checkProgram(prog, typeTable, module);
     }
     if (!typeTable.ok()) {

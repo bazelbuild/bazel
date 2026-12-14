@@ -16,6 +16,7 @@ package net.starlark.java.eval;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,6 +24,7 @@ import java.util.List;
 import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.ParserInput;
 import net.starlark.java.syntax.SyntaxError;
+import net.starlark.java.syntax.Types;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -920,5 +922,111 @@ public final class EvaluationTest {
   public void isinstanceExpression_notYetSupported() throws Exception {
     ev.setFileOptions(FileOptions.builder().allowTypeSyntax(true).build());
     ev.new Scenario().testIfExactError("isinstance() is not yet supported", "isinstance(x, list)");
+  }
+
+  @Test
+  public void getStarlarkType_primitivesAndCollections() throws Exception {
+    StarlarkSemantics semantics = StarlarkSemantics.DEFAULT;
+    Module module = Module.withPredeclared(semantics, ImmutableMap.of());
+    try (Mutability mu = Mutability.create("test")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, semantics);
+      assertThat(Starlark.getStarlarkType(Starlark.NONE, semantics)).isEqualTo(Types.NONE);
+      assertThat(Starlark.getStarlarkType(true, semantics)).isEqualTo(Types.BOOL);
+      assertThat(Starlark.getStarlarkType(StarlarkInt.of(1), semantics)).isEqualTo(Types.INT);
+      assertThat(Starlark.getStarlarkType(StarlarkFloat.of(1.1), semantics)).isEqualTo(Types.FLOAT);
+      assertThat(Starlark.getStarlarkType("abc", semantics)).isEqualTo(Types.STR);
+
+      // Lists (mutable vs frozen empty, homogeneous, nested, mixed).
+      assertThat(Starlark.getStarlarkType(StarlarkList.newList(mu), semantics))
+          .isEqualTo(Types.list(Types.ANY));
+      assertThat(Starlark.getStarlarkType(StarlarkList.empty(), semantics))
+          .isEqualTo(Types.list(Types.NEVER));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("[1, 2]"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.list(Types.INT));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("[[1], [True]]"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.list(Types.union(Types.list(Types.BOOL), Types.list(Types.INT))));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("[[1, True]]"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.list(Types.list(Types.union(Types.BOOL, Types.INT))));
+
+      // Dicts (mutable vs frozen empty, homogeneous, nested mixed).
+      assertThat(Starlark.getStarlarkType(Dict.of(mu), semantics))
+          .isEqualTo(Types.dict(Types.ANY, Types.ANY));
+      assertThat(Starlark.getStarlarkType(Dict.empty(), semantics))
+          .isEqualTo(Types.dict(Types.NEVER, Types.NEVER));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("{1: 'a', 2: 'b'}"),
+                      FileOptions.DEFAULT,
+                      module,
+                      thread),
+                  semantics))
+          .isEqualTo(Types.dict(Types.INT, Types.STR));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("{1: ['a', 1]}"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.dict(Types.INT, Types.list(Types.union(Types.INT, Types.STR))));
+
+      // Sets (mutable vs frozen empty, homogeneous, mixed).
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("set()"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.set(Types.ANY));
+      assertThat(Starlark.getStarlarkType(StarlarkSet.empty(), semantics))
+          .isEqualTo(Types.set(Types.NEVER));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("set([1, 2])"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.set(Types.INT));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("set([1, 'a'])"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.set(Types.union(Types.INT, Types.STR)));
+
+      // Tuples and ranges.
+      assertThat(Starlark.getStarlarkType(Tuple.empty(), semantics))
+          .isEqualTo(Types.tuple(ImmutableList.of()));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("(1, 'a', True)"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.tuple(Types.INT, Types.STR, Types.BOOL));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("(1, ('a', True))"),
+                      FileOptions.DEFAULT,
+                      module,
+                      thread),
+                  semantics))
+          .isEqualTo(Types.tuple(Types.INT, Types.tuple(Types.STR, Types.BOOL)));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("range(3)"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.sequence(Types.INT));
+    }
   }
 }
