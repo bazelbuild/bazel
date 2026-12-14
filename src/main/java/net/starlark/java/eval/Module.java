@@ -163,6 +163,28 @@ public final class Module implements Resolver.Module, TypeTagger.LoadableModule 
     return gv.isObjectAccessibleUsingSemantics(semantics, clientData) ? gv.getObject() : gv;
   }
 
+  private static final Object[] NO_BINDINGS = new Object[0];
+
+  // Resolve immutable bindings once per program execution. A compiled program can be reused
+  // with different modules. Leave guards to be checked against the live client data on each use.
+  Object[] linkExternalBindings(List<Resolver.Binding> bindings) {
+    if (bindings.isEmpty()) {
+      return NO_BINDINGS;
+    }
+    Object[] values = new Object[bindings.size()];
+    for (int i = 0; i < values.length; i++) {
+      Resolver.Binding binding = bindings.get(i);
+      Object value =
+          binding.getScope() == Resolver.Scope.UNIVERSAL
+              ? Starlark.UNIVERSE.get(binding.getName())
+              : predeclared.get(binding.getName());
+      if (!(value instanceof GuardedValue)) {
+        values[i] = value;
+      }
+    }
+    return values;
+  }
+
   /** Returns the client data associated with this module. */
   @Nullable
   public Object getClientData() {

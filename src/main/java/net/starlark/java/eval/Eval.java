@@ -630,11 +630,15 @@ final class Eval {
 
   // ---- expressions ----
 
-  private static Object eval(StarlarkThread.Frame fr, Expression expr)
-      throws EvalException, InterruptedException {
+  private static void countExpression(StarlarkThread.Frame fr) throws EvalException {
     if (++fr.thread.steps >= fr.thread.stepLimit) {
       throw new EvalException("Starlark computation cancelled: too many steps");
     }
+  }
+
+  private static Object eval(StarlarkThread.Frame fr, Expression expr)
+      throws EvalException, InterruptedException {
+    countExpression(fr);
 
     // The switch cases have been split into separate functions
     // to reduce the stack usage during recursion, which is
@@ -683,7 +687,24 @@ final class Eval {
 
   private static Object evalBinaryOperator(StarlarkThread.Frame fr, BinaryOperatorExpression binop)
       throws EvalException, InterruptedException {
-    Object x = eval(fr, binop.getX());
+    Object x;
+    if (binop.getY() instanceof StringLiteral suffix
+        && binop.getOperator() == TokenKind.PLUS
+        && binop.getX() instanceof BinaryOperatorExpression left
+        && left.getOperator() == TokenKind.PLUS) {
+      countExpression(fr);
+      Object first = eval(fr, left.getX());
+      Object second = eval(fr, left.getY());
+      // Avoid copying the prefix twice. Charge both expression steps even though
+      // neither the inner string addition nor the literal goes through eval.
+      if (first instanceof String a && second instanceof String b) {
+        countExpression(fr);
+        return a + b + suffix.getValue();
+      }
+      x = applyBinary(fr, left, first, second);
+    } else {
+      x = eval(fr, binop.getX());
+    }
     // AND and OR require short-circuit evaluation.
     switch (binop.getOperator()) {
       case AND:
@@ -691,13 +712,18 @@ final class Eval {
       case OR:
         return Starlark.truth(x) ? x : eval(fr, binop.getY());
       default:
-        Object y = eval(fr, binop.getY());
-        try {
-          return EvalUtils.binaryOp(binop.getOperator(), x, y, fr.thread);
-        } catch (EvalException ex) {
-          fr.setErrorLocation(binop.getOperatorLocation());
-          throw ex;
-        }
+        return applyBinary(fr, binop, x, eval(fr, binop.getY()));
+    }
+  }
+
+  private static Object applyBinary(
+      StarlarkThread.Frame fr, BinaryOperatorExpression binop, Object x, Object y)
+      throws EvalException {
+    try {
+      return EvalUtils.binaryOp(binop.getOperator(), x, y, fr.thread);
+    } catch (EvalException ex) {
+      fr.setErrorLocation(binop.getOperatorLocation());
+      throw ex;
     }
   }
 
@@ -749,6 +775,22 @@ final class Eval {
 
     Object fn = eval(fr, call.getFunction());
 
+    StarlarkCallable callable = Starlark.getStarlarkCallable(fr.thread, fn);
+    ImmutableList<Argument> arguments = call.getArguments();
+    int numPositionalArguments = call.getNumPositionalArguments();
+    if (arguments.size() == numPositionalArguments) {
+      return evalPositionalOnlyCall(fr, callable, call, arguments, numPositionalArguments);
+    }
+    return evalWithKeywordsOrUnpacking(fr, callable, call, arguments, numPositionalArguments);
+  }
+
+  private static Object evalWithKeywordsOrUnpacking(
+      StarlarkThread.Frame fr,
+      StarlarkCallable callable,
+      CallExpression call,
+      ImmutableList<Argument> arguments,
+      int numPositionalArguments)
+      throws EvalException, InterruptedException {
     // Starlark arguments are ordered: positionals < keywords < *args < **kwargs.
     //
     // This is stricter than Python2, which doesn't constrain keywords wrt *args,
@@ -761,7 +803,6 @@ final class Eval {
     // Also, Python's argument ordering rules are complex and the errors sometimes cryptic.
 
     // StarStar and Star args are guaranteed to be last, if they occur.
-    ImmutableList<Argument> arguments = call.getArguments();
     int numNonStarArgs = arguments.size();
     Argument.StarStar starstar = null;
     if (numNonStarArgs > 0 && arguments.get(numNonStarArgs - 1) instanceof Argument.StarStar) {
@@ -775,13 +816,29 @@ final class Eval {
     }
     // Inv: numNonStarArgs = |positional| + |named|
 
-    StarlarkCallable callable = Starlark.getStarlarkCallable(fr.thread, fn);
-    int numPositionalArguments = call.getNumPositionalArguments();
-
-    if (numNonStarArgs == numPositionalArguments // no named args
-        && star == null
-        && starstar == null) {
-      return evalPositionalOnlyCall(fr, callable, call, arguments, numPositionalArguments);
+    if (star == null
+        && starstar == null
+        && callable instanceof StarlarkFunction function
+        && numPositionalArguments <= function.getNumOrdinaryParameters()
+        && !fr.thread.getSemantics().getBool(
+            StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING)) {
+      var layout = call.getKeywordLayout(
+          function.getParameterNames(), function.rfn.getNumNonResidualParameters());
+      Object[] locals = layout != null ? prepareLocals(fr.thread, function, layout, arguments.size()) : null;
+      if (locals != null) {
+        Location loc = call.getLparenLocation();
+        fr.setLocation(loc);
+        for (int i = 0; i < arguments.size(); i++) {
+          locals[layout.position(i)] = eval(fr, arguments.get(i).getValue());
+        }
+        fr.setLocation(loc);
+        try {
+          return Starlark.invokePositional(fr.thread, function, locals, true, -1);
+        } catch (EvalException ex) {
+          fr.setErrorLocation(loc);
+          throw ex;
+        }
+      }
     }
 
     StarlarkCallable.ArgumentProcessor argumentProcessor =
@@ -798,6 +855,19 @@ final class Eval {
       argumentProcessor.addPositionalArg(eval(fr, arg.getValue()));
     }
 
+    // Only the index lookup is reusable for a Java builtin. The ordinary binder
+    // still checks availability, types and duplicates in source order.
+    if (argumentProcessor instanceof BuiltinFunction.ArgumentProcessor builtin
+        && star == null && starstar == null) {
+      var names = builtin.parameterNames();
+      var layout = call.getKeywordLayout(names, names.size());
+      if (layout != null) {
+        for (; i < numNonStarArgs; i++) {
+          Argument arg = arguments.get(i);
+          builtin.addNamedArgAt(layout.position(i), arg.getName(), eval(fr, arg.getValue()));
+        }
+      }
+    }
     // f(id=expr) -- named args
     for (; i < numNonStarArgs; i++) {
       Argument arg = arguments.get(i);
@@ -846,6 +916,30 @@ final class Eval {
     }
   }
 
+  // Defaults belong to the function instance, not to the call site. Fall back before
+  // evaluating any argument if a mandatory parameter is absent.
+  @Nullable
+  private static Object[] prepareLocals(
+      StarlarkThread thread, StarlarkFunction function, CallExpression.KeywordLayout layout, int supplied) {
+    Object[] locals = thread.takeLocals(function.rfn.getLocals().size());
+    int count = function.rfn.getNumNonResidualParameters();
+    for (int i = supplied; i < count; ++i) {
+      int index = layout.position(i);
+      Object value = function.getDefaultValue(index);
+      if (value == null) {
+        return null;
+      }
+      locals[index] = value;
+    }
+    if (function.hasVarargs()) {
+      locals[count++] = Tuple.empty();
+    }
+    if (function.hasKwargs()) {
+      locals[count] = Dict.of(thread.mutability());
+    }
+    return locals;
+  }
+
   private static Object evalPositionalOnlyCall(
       StarlarkThread.Frame fr,
       StarlarkCallable callable,
@@ -853,18 +947,53 @@ final class Eval {
       ImmutableList<Argument> arguments,
       int numPositionalArguments)
       throws EvalException, InterruptedException {
-    Object[] positional = numPositionalArguments == 0 ? EMPTY : new Object[numPositionalArguments];
-    int i;
-    for (i = 0; i < numPositionalArguments; i++) {
+    if (callable instanceof BuiltinFunction builtin
+        && builtin.acceptsDirectCall(numPositionalArguments)) {
+      // Starlark values are non-null, so null marks an omitted argument.
+      Object first = eval(fr, arguments.get(0).getValue());
+      Object second = numPositionalArguments > 1 ? eval(fr, arguments.get(1).getValue()) : null;
+      Object third = numPositionalArguments > 2 ? eval(fr, arguments.get(2).getValue()) : null;
+      Location loc = call.getLparenLocation();
+      fr.setLocation(loc);
+      try {
+        return Starlark.invokePositional(
+            fr.thread, callable, EMPTY, false, -1, first, second, third);
+      } catch (EvalException ex) {
+        fr.setErrorLocation(loc);
+        throw ex;
+      }
+    }
+    // An argument may itself be a call of the same shape. Let it finish
+    // before taking the buffer so it can be reused by the outer call.
+    Object first = numPositionalArguments == 0 ? null : eval(fr, arguments.get(0).getValue());
+    Object[] positional =
+        callable instanceof StarlarkFunction fn
+            ? fn.tryDirectLocals(fr.thread, numPositionalArguments, numPositionalArguments)
+            : null;
+    boolean direct = positional != null;
+    int builtinSize =
+        callable instanceof BuiltinFunction builtin ? builtin.vectorSize(numPositionalArguments) : -1;
+    int offset = 0;
+    if (builtinSize >= 0) {
+      positional = new Object[builtinSize];
+      offset = ((BuiltinFunction) callable).receiverOffset();
+    } else if (!direct) {
+      positional = numPositionalArguments == 0 ? EMPTY : new Object[numPositionalArguments];
+    }
+    if (numPositionalArguments != 0) {
+      positional[offset] = first;
+    }
+    for (int i = 1; i < numPositionalArguments; i++) {
       Argument arg = arguments.get(i);
       Object value = eval(fr, arg.getValue());
-      positional[i] = value;
+      positional[offset + i] = value;
     }
 
     Location loc = call.getLparenLocation(); // (Location is prematerialized)
     fr.setLocation(loc);
     try {
-      return Starlark.positionalOnlyCall(fr.thread, callable, positional);
+      return Starlark.invokePositional(
+          fr.thread, callable, positional, direct, builtinSize < 0 ? -1 : numPositionalArguments);
     } catch (EvalException ex) {
       fr.setErrorLocation(loc);
       throw ex;
@@ -889,10 +1018,11 @@ final class Eval {
         result = fn(fr).getGlobal(bind.getIndex());
         break;
       case PREDECLARED:
-        result = fn(fr).getModule().getPredeclared(id.getName());
-        break;
       case UNIVERSAL:
-        result = Starlark.UNIVERSE.get(id.getName());
+        result = fn(fr).externalBindings[bind.getIndex()];
+        if (result == null && bind.getScope() == Resolver.Scope.PREDECLARED) {
+          result = fn(fr).getModule().getPredeclared(id.getName());
+        }
         break;
       default:
         throw new IllegalStateException(bind.toString());
@@ -954,6 +1084,11 @@ final class Eval {
 
   private static Object evalComprehension(StarlarkThread.Frame fr, Comprehension comp)
       throws EvalException, InterruptedException {
+    if (!comp.isDict()
+        && comp.getClauses().size() == 1
+        && comp.getClauses().get(0) instanceof Comprehension.For only) {
+      return evalSimpleComprehension(fr, only, (Expression) comp.getBody());
+    }
     LinkedHashMap<Object, Object> map =
         comp.isDict() ? Maps.newLinkedHashMapWithExpectedSize(1) : null;
     List<Object> list = comp.isDict() ? null : new ArrayList<>(0);
@@ -1017,6 +1152,40 @@ final class Eval {
       return StarlarkList.wrap(mu, list.toArray());
     }
     return mu.isFrozen() ? CompactImmutableDict.copyOf(map) : Dict.wrap(mu, map);
+  }
+
+  // Without a filter or inner loop, a tuple or list yields one output per input.
+  // Preserve the interrupt checks and iterator mutation guard of the general visitor.
+  private static Object evalSimpleComprehension(
+      StarlarkThread.Frame fr, Comprehension.For clause, Expression body)
+      throws EvalException, InterruptedException {
+    fr.thread.checkInterrupt();
+    Iterable<?> seq = evalAsIterable(fr, clause.getIterable());
+    EvalUtils.addIterator(seq);
+    try {
+      if (seq instanceof StarlarkList<?> || seq instanceof Tuple) {
+        Object[] values = new Object[((Sequence<?>) seq).size()];
+        int i = 0;
+        for (Object elem : seq) {
+          assign(fr, clause.getVars(), elem);
+          fr.thread.checkInterrupt();
+          values[i++] = eval(fr, body);
+        }
+        return StarlarkList.wrap(fr.thread.mutability(), values);
+      }
+      List<Object> values = new ArrayList<>(0);
+      for (Object elem : seq) {
+        assign(fr, clause.getVars(), elem);
+        fr.thread.checkInterrupt();
+        values.add(eval(fr, body));
+      }
+      return StarlarkList.wrap(fr.thread.mutability(), values.toArray());
+    } catch (EvalException ex) {
+      fr.setErrorLocation(clause.getStartLocation());
+      throw ex;
+    } finally {
+      EvalUtils.removeIterator(seq);
+    }
   }
 
   /**

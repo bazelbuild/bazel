@@ -48,11 +48,52 @@ final class MethodDescriptor {
   private final CallUtils.BuiltinManager manager;
 
   private final Method method;
+
+  // Classify the annotated implementation once. A different type with the same
+  // field name must still invoke its own method.
+  enum DirectCall {
+    APPEND, ADD, GET, STARTS_WITH, ENDS_WITH, LEN,
+    EXTEND, ANY, TYPE, STR, JOIN, FIND, GETATTR, HASATTR, OTHER;
+
+    boolean accepts(int arity) {
+      return switch (this) {
+        case OTHER -> false;
+        case GET -> arity == 1 || arity == 2;
+        case GETATTR -> arity == 2 || arity == 3;
+        case HASATTR -> arity == 2;
+        default -> arity == 1;
+      };
+    }
+
+    static DirectCall forMethod(Method method) {
+      Class<?> owner = method.getDeclaringClass();
+      return switch (method.getName()) {
+        case "append" -> owner == StarlarkList.class ? APPEND : OTHER;
+        case "addElement" -> owner == StarlarkSet.class ? ADD : OTHER;
+        case "get2" -> owner == Dict.class ? GET : OTHER;
+        case "startsWith" -> owner == StringModule.class ? STARTS_WITH : OTHER;
+        case "endsWith" -> owner == StringModule.class ? ENDS_WITH : OTHER;
+        case "len" -> owner == MethodLibrary.class ? LEN : OTHER;
+        case "extend" -> owner == StarlarkList.class ? EXTEND : OTHER;
+        case "any" -> owner == MethodLibrary.class ? ANY : OTHER;
+        case "type" -> owner == MethodLibrary.class ? TYPE : OTHER;
+        case "str" -> owner == MethodLibrary.class ? STR : OTHER;
+        case "join" -> owner == StringModule.class ? JOIN : OTHER;
+        case "find" -> owner == StringModule.class ? FIND : OTHER;
+        case "getattr" -> owner == MethodLibrary.class ? GETATTR : OTHER;
+        case "hasattr" -> owner == MethodLibrary.class ? HASATTR : OTHER;
+        default -> OTHER;
+      };
+    }
+  }
+
+  final DirectCall directCall;
   @Nullable private transient StarlarkMethod annotation;
 
   private final String name;
   private final boolean structField;
   private final ParamDescriptor[] parameters;
+  private final ImmutableList<String> parameterNames;
   private final boolean extraPositionals;
   private final boolean extraKeywords;
   private final boolean allowReturnNones;
@@ -90,10 +131,13 @@ final class MethodDescriptor {
       boolean isTypeConstructor) {
     this.manager = manager;
     this.method = method;
+    this.directCall = DirectCall.forMethod(method);
     this.annotation = annotation;
     this.name = name;
     this.structField = structField;
     this.parameters = parameters;
+    this.parameterNames =
+        stream(parameters).map(ParamDescriptor::getName).collect(ImmutableList.toImmutableList());
     this.extraPositionals = extraPositionals;
     this.extraKeywords = extraKeywords;
     this.allowReturnNones = allowReturnNones;
@@ -460,6 +504,10 @@ final class MethodDescriptor {
   /** See {@link StarlarkMethod#parameters()}. */
   ParamDescriptor[] getParameters() {
     return parameters;
+  }
+
+  ImmutableList<String> parameterNames() {
+    return parameterNames;
   }
 
   /** Returns the index of the named parameter or -1 if not found. */

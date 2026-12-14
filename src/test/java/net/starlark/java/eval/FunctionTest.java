@@ -287,6 +287,29 @@ public final class FunctionTest {
   }
 
   @Test
+  public void nestedCallsKeepArgumentsAndCapturedCellsSeparate() throws Exception {
+    ev.exec(
+        "def pair(x, y=2): return (x, y)",
+        "def capture(x): return lambda: x",
+        "a = capture(3)",
+        "b = capture(4)",
+        "r = pair(y=pair(a(), b()), x=pair(pair(1, 2), pair(5)))");
+    assertThat(Starlark.repr(ev.lookup("r"), StarlarkSemantics.DEFAULT))
+        .isEqualTo("(((1, 2), (5, 2)), (3, 4))");
+  }
+
+  @Test
+  public void unassignedLocalDoesNotLeakFromPreviousCall() throws Exception {
+    ev.checkEvalErrorContains(
+        "local variable 'x' is referenced before assignment.",
+        "def read(assign):",
+        "  if assign: x = 1",
+        "  return x",
+        "read(True)",
+        "read(assign=False)");
+  }
+
+  @Test
   public void testCallingFunctionsWithMixedModeArgs() throws Exception {
     ev.exec(
         "def func(a, b, c):", //
@@ -665,6 +688,30 @@ public final class FunctionTest {
                     x = lambda v: v + 2
                     """));
     assertThat(thrown).hasMessageThat().contains("'x' redeclared at top level");
+  }
+
+  @Test
+  public void positionalOnlyCall_rebindingAndCapture() throws Exception {
+    ev.exec(
+        """
+        def rebind(x):
+            x = 42
+            return x
+        def capture(x):
+            def inner():
+                return x
+            x = x + "!"
+            return inner
+        """);
+    StarlarkFunction rebind = (StarlarkFunction) ev.lookup("rebind");
+    try (Mutability mu = Mutability.create("test")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, StarlarkSemantics.DEFAULT);
+      Object[] narrow = new String[] {"old"};
+      assertThat(Starlark.positionalOnlyCall(thread, rebind, narrow)).isEqualTo(StarlarkInt.of(42));
+      assertThat(Starlark.positionalOnlyCall(thread, rebind, "old")).isEqualTo(StarlarkInt.of(42));
+    }
+    ev.exec("a = capture('a')", "b = capture('b')", "result = a() + b()");
+    assertThat(ev.lookup("result")).isEqualTo("a!b!");
   }
 
   // Regression test for b/385394075

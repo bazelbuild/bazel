@@ -156,7 +156,7 @@ public final class Resolver extends NodeVisitor {
 
     /**
      * Returns the index of a binding within its function's frame (LOCAL/CELL), freevars (FREE), or
-     * module (GLOBAL).
+     * module (GLOBAL), or program bindings (PREDECLARED/UNIVERSAL).
      */
     public int getIndex() {
       return index;
@@ -274,6 +274,7 @@ public final class Resolver extends NodeVisitor {
     private final int[] cellIndices;
     private final ImmutableList<Binding> freevars;
     private final ImmutableList<String> globals; // TODO(adonovan): move to Program.
+    private final ImmutableList<Binding> externalBindings;
     private final boolean mutationFreeAtTopLevel;
 
     private Function(
@@ -290,6 +291,7 @@ public final class Resolver extends NodeVisitor {
         List<Binding> locals,
         List<Binding> freevars,
         ImmutableList<String> globals,
+        ImmutableList<Binding> externalBindings,
         boolean mutationFreeAtTopLevel) {
       this.name = name;
       this.location = loc;
@@ -312,6 +314,7 @@ public final class Resolver extends NodeVisitor {
       this.locals = ImmutableList.copyOf(locals);
       this.freevars = ImmutableList.copyOf(freevars);
       this.globals = globals;
+      this.externalBindings = externalBindings;
       this.mutationFreeAtTopLevel = mutationFreeAtTopLevel;
 
       // Create an index of the locals that are cells.
@@ -402,6 +405,11 @@ public final class Resolver extends NodeVisitor {
      */
     public ImmutableList<String> getGlobals() {
       return globals;
+    }
+
+    /** Predeclared and universal bindings in program order, stored on the top-level function. */
+    public ImmutableList<Binding> getExternalBindings() {
+      return externalBindings;
     }
 
     /**
@@ -604,6 +612,7 @@ public final class Resolver extends NodeVisitor {
   private final List<SyntaxError> errors;
   private final FileOptions options;
   private final Module module;
+  private final List<Binding> externalBindings = new ArrayList<>();
   // List whose order defines the numbering of global variables in this program.
   private final List<String> globals = new ArrayList<>();
   // Cached ImmutableList representation of globals. Set whenever we create a Function and
@@ -1078,8 +1087,10 @@ public final class Resolver extends NodeVisitor {
         globals.add(name);
         cachedGlobals = null;
       }
-      case PREDECLARED, UNIVERSAL -> bind = newBinding(scope, 0, /* isSyntactic= */ false, id);
-      // index not used
+      case PREDECLARED, UNIVERSAL -> {
+        bind = newBinding(scope, externalBindings.size(), /* isSyntactic= */ false, id);
+        externalBindings.add(bind);
+      }
       default -> throw new IllegalStateException("bad scope: " + scope);
     }
     toplevel.put(name, bind);
@@ -1257,6 +1268,7 @@ public final class Resolver extends NodeVisitor {
         frame,
         freevars,
         cachedGlobals,
+        /* externalBindings= */ ImmutableList.of(),
         /* mutationFreeAtTopLevel= */ false);
   }
 
@@ -1462,6 +1474,7 @@ public final class Resolver extends NodeVisitor {
             frame,
             /* freevars= */ ImmutableList.of(),
             ImmutableList.copyOf(r.globals),
+            ImmutableList.copyOf(r.externalBindings),
             !r.sawPossibleMutationAtTopLevel));
   }
 
@@ -1504,6 +1517,7 @@ public final class Resolver extends NodeVisitor {
         frame,
         /* freevars= */ ImmutableList.of(),
         ImmutableList.copyOf(r.globals),
+        ImmutableList.copyOf(r.externalBindings),
         !r.sawPossibleMutationAtTopLevel);
   }
 
