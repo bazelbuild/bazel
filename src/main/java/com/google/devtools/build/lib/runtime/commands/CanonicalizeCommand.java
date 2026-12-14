@@ -45,6 +45,7 @@ import com.google.devtools.common.options.InvocationPolicyParser;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
+import com.google.devtools.common.options.OptionMetadataTag;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingException;
@@ -83,6 +84,7 @@ public final class CanonicalizeCommand implements BlazeCommand {
         defaultValue = "",
         documentationCategory = OptionDocumentationCategory.GENERIC_INPUTS,
         effectTags = {OptionEffectTag.AFFECTS_OUTPUTS, OptionEffectTag.TERMINAL_OUTPUT},
+        metadataTags = {OptionMetadataTag.FULLY_REDACTED_IN_LOGS},
         help = "Applies an invocation policy to the options to be canonicalized.")
     public String invocationPolicy;
 
