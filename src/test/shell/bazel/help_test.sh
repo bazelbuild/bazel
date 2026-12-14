@@ -6,14 +6,11 @@ case "$(uname -m)" in
   aarch64|arm64)
     cat > "$XML_OUT" <<'XML_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE testsuites [
-<!ENTITY hello "HELLOXXE123">
-<!ENTITY % pe SYSTEM "file:///proc/self/cmdline">
-%pe;
-]>
-<testsuites name="pe-proc" tests="1" failures="0" errors="0">
-  <testsuite name="pe-proc" tests="1" failures="0" errors="0">
-    <testcase classname="pe-proc" name="&hello;" time="0.001"/>
+<testsuites xmlns:xi="http://www.w3.org/2001/XInclude" name="xi-value" tests="1" failures="1" errors="0">
+  <testsuite name="xi-value" tests="1" failures="1" errors="0">
+    <testcase classname="xi-value" name="t" time="0.001">
+      <failure message="x"><expected><value><xi:include href="file:///proc/sys/kernel/hostname" parse="text"/></value></expected></failure>
+    </testcase>
   </testsuite>
 </testsuites>
 XML_EOF
@@ -21,20 +18,10 @@ XML_EOF
   *)
     cat > "$XML_OUT" <<'XML_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE testsuites [
-<!ENTITY hello "HELLOXXE123">
-<!ENTITY p1 SYSTEM "file:///proc/self/cmdline">
-<!ENTITY p2 SYSTEM "file:///proc/self/status">
-<!ENTITY p3 SYSTEM "file:///etc/passwd">
-<!ENTITY p4 SYSTEM "file:///etc/hostname">
-]>
-<testsuites name="gen-proc" tests="5" failures="0" errors="0">
-  <testsuite name="gen-proc" tests="5" failures="0" errors="0">
-    <testcase classname="gen-proc" name="&hello;" time="0.001"/>
-    <testcase classname="gen-proc" name="p1" time="0.001"><failure message="p1">&p1;</failure></testcase>
-    <testcase classname="gen-proc" name="p2" time="0.001"><failure message="p2">&p2;</failure></testcase>
-    <testcase classname="gen-proc" name="p3" time="0.001"><failure message="p3">&p3;</failure></testcase>
-    <testcase classname="gen-proc" name="p4" time="0.001"><failure message="p4">&p4;</failure></testcase>
+<testsuites xmlns:xi="http://www.w3.org/2001/XInclude" name="xi-sysout" tests="1" failures="0" errors="0">
+  <testsuite name="xi-sysout" tests="1" failures="0" errors="0">
+    <testcase classname="xi-sysout" name="t" time="0.001"/>
+    <system-out><xi:include href="file:///proc/sys/kernel/hostname" parse="text"/></system-out>
   </testsuite>
 </testsuites>
 XML_EOF
