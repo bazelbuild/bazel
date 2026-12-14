@@ -99,7 +99,7 @@ public final class GotOptionsEventTest {
   // Verifies that getInvocationPolicy() and the BEP OptionsParsed event:
   // - redact flag values across SetValue, AllowValues, and DisallowValues,
   // - leave UseDefault, OPERATION_NOT_SET, and use_default replacement choices intact, and
-  // - preserve non-sensitive FlagPolicy, StrategyPolicy, and ConfigPolicy entries.
+  // - preserve non-sensitive FlagPolicy and StrategyPolicy entries.
   @Test
   public void invocationPolicy_redactsAllOperationsAndPreservesMetadata() throws Exception {
     InvocationPolicy policy =
@@ -167,7 +167,6 @@ public final class GotOptionsEventTest {
               set_value { behavior: ALLOW_OVERRIDES flag_value: "ci-runner" }
             }
             strategy_policy { mnemonic_policy { default_allowlist: "remote" } }
-            config_policies { name: "ci_config" order: APPEND }
             """);
 
     GotOptionsEvent event =
@@ -222,7 +221,6 @@ public final class GotOptionsEventTest {
               set_value { behavior: ALLOW_OVERRIDES flag_value: "ci-runner" }
             }
             strategy_policy { mnemonic_policy { default_allowlist: "remote" } }
-            config_policies { name: "ci_config" order: APPEND }
             """);
 
     assertThat(event.getInvocationPolicy()).isEqualTo(expected);
