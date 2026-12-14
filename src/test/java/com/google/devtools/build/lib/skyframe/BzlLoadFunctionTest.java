@@ -1352,6 +1352,47 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void externalRepo_exportsTypesButDoesNoTypeChecking_byDefault() throws Exception {
+    setBuildLanguageOptions("--experimental_starlark_type_checking");
+    scratch.overwriteFile("MODULE.bazel", "bazel_dep(name='foo',version='1.0')");
+    registry.addModule(createModuleKey("foo", "1.0"), "module(name='foo',version='1.0')");
+    Path fooDir = moduleRoot.getRelative("foo+1.0");
+    scratch.file(fooDir.getRelative("REPO.bazel").getPathString());
+    scratch.file(fooDir.getRelative("BUILD").getPathString());
+    scratch.file(
+        fooDir.getRelative("lib.bzl").getPathString(),
+        """
+        # Error if static type checking were enabled.
+        x: int = "wrong"
+
+        def dep_fn(a: int = "bad_default") -> int:
+            return "bad_return"
+        """);
+    scratch.file("a/BUILD");
+    scratch.file(
+        "a/main.bzl",
+        """
+        load("@foo//:lib.bzl", "x")  # Declared as int.
+
+        y: int = x
+        """);
+
+    SkyKey extKey = key("@@foo+//:lib.bzl");
+    EvaluationResult<BzlLoadValue> extResult =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), extKey, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(extResult).hasNoError();
+    assertThat(extResult.get(extKey).getModule().getExportType("x")).isEqualTo(Types.INT);
+
+    SkyKey mainKey = key("//a:main.bzl");
+    EvaluationResult<BzlLoadValue> mainResult =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), mainKey, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(mainResult).hasNoError();
+    assertThat(mainResult.get(mainKey).getModule().getExportType("y")).isEqualTo(Types.INT);
+  }
+
+  @Test
   public void bzlCompileCacheHitFromNodeWithOtherKeyKind_registersFileDep() throws Exception {
     // Regression test for https://github.com/bazelbuild/bazel/issues/30900: the KeyForBuild and
     // KeyForBzlmod variants of the same .bzl share a single entry in BzlLoadFunction's

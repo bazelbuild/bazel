@@ -215,7 +215,7 @@ public class BzlCompileFunction implements SkyFunction {
       predeclared = bazelStarlarkEnvironment.getStarlarkGlobals().getSclToplevels();
     } else if (key.kind == BzlCompileValue.Kind.BUILTINS) {
       predeclared =
-          typeOptions.wantTypeChecking()
+          typeOptions.wantTypeExporting()
               ? bazelStarlarkEnvironment.getBuiltinsBzlEnvWithExtraTypeConstructors()
               : bazelStarlarkEnvironment.getBuiltinsBzlEnv();
     } else {
@@ -229,7 +229,7 @@ public class BzlCompileFunction implements SkyFunction {
       // don't care for the same reason as above.
 
       predeclared =
-          typeOptions.wantTypeChecking()
+          typeOptions.wantTypeExporting()
               ? bazelStarlarkEnvironment.getUninjectedBuildBzlEnvWithExtraTypeConstructors()
               : bazelStarlarkEnvironment.getUninjectedBuildBzlEnv();
     }
@@ -336,20 +336,25 @@ public class BzlCompileFunction implements SkyFunction {
         useTypeSyntax = true;
       }
     }
-    boolean doStaticTypeChecking =
-        useTypeSyntax
-            && (semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING)
-                // Always enable static type checking for @_builtins
-                || key.isBuiltins());
+    boolean typeCheckingFlag =
+        semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING);
+    boolean isMainRepo = key.label != null && key.label.getRepository().isMain();
 
-    return new TypeOptions(useTypeSyntax, doStaticTypeChecking);
+    // If enabled by flags, static type checking by default runs only in the main repository, while
+    // type exporting is enabled in all dependent repos.
+    // @_builtins is statically type checked (and has its types exported) unconditionally.
+    boolean doTypeChecking =
+        useTypeSyntax && (key.isBuiltins() || (isMainRepo && typeCheckingFlag));
+    boolean doTypeExporting = useTypeSyntax && (key.isBuiltins() || typeCheckingFlag);
+
+    return new TypeOptions(useTypeSyntax, doTypeExporting, doTypeChecking);
   }
 
   private static void updateFileOptions(FileOptions.Builder builder, TypeOptions typeOptions) {
     builder
         .allowTypeSyntax(typeOptions.useTypeSyntax())
-        .resolveTypeSyntax(typeOptions.wantTypeChecking())
-        .tolerateInvalidTypeExpressions(!typeOptions.wantTypeChecking());
+        .resolveTypeSyntax(typeOptions.wantTypeExporting())
+        .tolerateInvalidTypeExpressions(!typeOptions.wantTypeExporting());
   }
 
   /**

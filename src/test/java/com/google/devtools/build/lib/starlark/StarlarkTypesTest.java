@@ -454,6 +454,116 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   }
 
   @Test
+  public void staticTypeChecking_externalRepo_notCheckedButExportsTypes() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
+    scratch.overwriteFile(
+        "MODULE.bazel", "bazel_dep(name='r')", "local_path_override(module_name='r', path='/r')");
+    scratch.file("/r/MODULE.bazel", "module(name='r')");
+    scratch.file(
+        "/r/test/lib.bzl",
+        """
+        type MyInt = int
+        typed_var: int = "not_an_int"
+        typed_file: File | None = None
+
+        def dep_fn(x: int) -> str:
+            bad_local: int = "also_not_an_int"
+            return "ok"
+        """);
+    scratch.file("/r/test/BUILD", "load(':lib.bzl', 'dep_fn', 'typed_file', 'typed_var')");
+    scratch.file(
+        "test/ok.bzl",
+        """
+        load("@r//test:lib.bzl", "MyInt", "dep_fn", "typed_file", "typed_var")
+
+        a: str = dep_fn(typed_var)
+        b: MyInt = typed_var
+        c: File | None = typed_file
+        """);
+    scratch.file("test/BUILD", "load(':ok.bzl', 'a', 'b', 'c')");
+    scratch.file(
+        "test_bad_call/bad.bzl",
+        """
+        load("@r//test:lib.bzl", "dep_fn")
+
+        a: str = dep_fn("wrong")
+        """);
+    scratch.file("test_bad_call/BUILD", "load(':bad.bzl', 'a')");
+    scratch.file(
+        "test_bad_var/bad.bzl",
+        """
+        load("@r//test:lib.bzl", "typed_var")
+
+        a: str = typed_var
+        """);
+    scratch.file("test_bad_var/BUILD", "load(':bad.bzl', 'a')");
+    scratch.file(
+        "test_bad_alias/bad.bzl",
+        """
+        load("@r//test:lib.bzl", "MyInt")
+
+        a: MyInt = "wrong"
+        """);
+    scratch.file("test_bad_alias/BUILD", "load(':bad.bzl', 'a')");
+
+    invalidatePackages(true);
+
+    // External repo's own static type errors do not fail loading.
+    getTarget("@@r+//test:BUILD");
+    // Main repo can load and use the external repo's exported types cleanly.
+    getTarget("//test:BUILD");
+    assertNoEvents();
+
+    // Main repo is statically checked against the external repo's exported types.
+    checkLoadingPhaseError(
+        "//test_bad_call:BUILD",
+        "in call to 'dep_fn()', parameter 'x' got value of type 'str', want 'int'");
+    checkLoadingPhaseError("//test_bad_var:BUILD", "cannot assign type 'int' to 'a' of type 'str'");
+    checkLoadingPhaseError(
+        "//test_bad_alias:BUILD", "cannot assign type 'str' to 'a' of type 'int'");
+  }
+
+  @Test
+  public void staticTypeChecking_externalRepoWithoutTypeSyntax_doesNotExportTypes()
+      throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
+    scratch.overwriteFile(
+        "MODULE.bazel", "bazel_dep(name='r')", "local_path_override(module_name='r', path='/r')");
+    scratch.file("/r/MODULE.bazel", "module(name='r')");
+    scratch.file("/r/test/lib.bzl", "x = 1");
+    scratch.file("/r/test/BUILD");
+    scratch.file(
+        "test/main.bzl",
+        """
+        load("@r//test:lib.bzl", "x")  # type Any because @r//test:lib.bzl uses no type syntax
+
+        y: str = x
+        """);
+    scratch.file("test/BUILD", "load(':main.bzl', 'y')");
+
+    invalidatePackages(true);
+    getTarget("//test:BUILD");
+    assertNoEvents();
+  }
+
+  @Test
+  public void noTypeChecking_externalRepo_doesNotResolveTypeExpressions() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--noexperimental_starlark_type_checking");
+    scratch.overwriteFile(
+        "MODULE.bazel", "bazel_dep(name='r')", "local_path_override(module_name='r', path='/r')");
+    scratch.file("/r/MODULE.bazel", "module(name='r')");
+    scratch.file("/r/test/lib.bzl", "x: NoSuchType = 1");
+    scratch.file("/r/test/BUILD", "load(':lib.bzl', 'x')");
+
+    invalidatePackages(true);
+    getTarget("@@r+//test:BUILD");
+    assertNoEvents();
+  }
+
+  @Test
   public void structConstructor() throws Exception {
     setBuildLanguageOptions(
         "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
