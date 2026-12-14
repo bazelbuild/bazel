@@ -37,7 +37,7 @@ use_repo(buildozer_binary, "buildozer_binary")
 # The locations below include subpackages and sources bundled in bazel_tools.
 
 # //tools/{cpp,jdk,python} (whether the toolchain types are defined by the rulesets).
-bazel_dep(name = "bazel_features", version = "1.56.0")
+bazel_dep(name = "bazel_features", version = "1.58.0")
 
 # //tools/proto (defaults of --proto_compiler etc.), //src/main/protobuf.
 bazel_dep(name = "protobuf", version = "33.4", repo_name = "com_google_protobuf")
