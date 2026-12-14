@@ -14,18 +14,21 @@
 package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
+import com.google.devtools.build.lib.analysis.WorkspaceStatusAction.OneLineStringConverter;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.common.options.OptionsParsingException;
 import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
-/** Unit tests for {@link WorkspaceStatusAction#parseValues}. */
+/** Unit tests for {@link WorkspaceStatusAction}. */
 @RunWith(JUnit4.class)
 public class WorkspaceStatusActionTest {
 
@@ -147,5 +150,67 @@ public class WorkspaceStatusActionTest {
     Path file = writeFile("status.txt", "KEY_ONLY\r\nKEY value\r\n");
     Map<String, String> result = WorkspaceStatusAction.parseValues(file);
     assertThat(result).containsExactly("KEY_ONLY", "", "KEY", "value");
+  }
+
+  @Test
+  public void oneLineStringConverter_acceptsSingleLineString() throws Exception {
+    OneLineStringConverter converter = new OneLineStringConverter();
+    assertThat(converter.convert("release-1.2.3 with spaces and \u00e9"))
+        .isEqualTo("release-1.2.3 with spaces and \u00e9");
+  }
+
+  @Test
+  public void oneLineStringConverter_acceptsEmptyString() throws Exception {
+    OneLineStringConverter converter = new OneLineStringConverter();
+    assertThat(converter.convert("")).isEmpty();
+  }
+
+  @Test
+  public void oneLineStringConverter_rejectsLineFeed() {
+    OneLineStringConverter converter = new OneLineStringConverter();
+    OptionsParsingException thrown =
+        assertThrows(OptionsParsingException.class, () -> converter.convert("abc\nxyz"));
+    assertThat(thrown).hasMessageThat().contains("multiple lines");
+  }
+
+  @Test
+  public void oneLineStringConverter_rejectsCarriageReturn() {
+    OneLineStringConverter converter = new OneLineStringConverter();
+    OptionsParsingException thrown =
+        assertThrows(
+            OptionsParsingException.class, () -> converter.convert("abc\rBUILD_USERNAME root"));
+    assertThat(thrown).hasMessageThat().contains("multiple lines");
+  }
+
+  @Test
+  public void oneLineStringConverter_rejectsCrLf() {
+    OneLineStringConverter converter = new OneLineStringConverter();
+    OptionsParsingException thrown =
+        assertThrows(OptionsParsingException.class, () -> converter.convert("abc\r\nxyz"));
+    assertThat(thrown).hasMessageThat().contains("multiple lines");
+  }
+
+  @Test
+  public void oneLineStringConverter_rejectsNullByte() {
+    OneLineStringConverter converter = new OneLineStringConverter();
+    OptionsParsingException thrown =
+        assertThrows(OptionsParsingException.class, () -> converter.convert("abc\0xyz"));
+    assertThat(thrown).hasMessageThat().contains("control characters");
+  }
+
+  @Test
+  public void oneLineStringConverter_rejectsTab() {
+    OneLineStringConverter converter = new OneLineStringConverter();
+    OptionsParsingException thrown =
+        assertThrows(OptionsParsingException.class, () -> converter.convert("abc\txyz"));
+    assertThat(thrown).hasMessageThat().contains("control characters");
+  }
+
+  @Test
+  public void oneLineStringConverter_rejectsDeleteCharacter() {
+    OneLineStringConverter converter = new OneLineStringConverter();
+    OptionsParsingException thrown =
+        assertThrows(OptionsParsingException.class, () -> converter.convert("abc\u007fxyz"));
+    assertThat(thrown).hasMessageThat().contains("control characters");
   }
 }
