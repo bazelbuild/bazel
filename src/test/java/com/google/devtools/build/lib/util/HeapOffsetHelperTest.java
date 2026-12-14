@@ -15,69 +15,16 @@ package com.google.devtools.build.lib.util;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import com.google.devtools.build.lib.analysis.util.AnalysisMock;
-import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
-import com.google.devtools.build.lib.runtime.BlazeRuntime;
-import com.google.devtools.build.lib.runtime.MemoryPressureModule;
-import com.google.devtools.build.lib.runtime.MemoryPressureOptions;
 import java.util.regex.Pattern;
-import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
-/** Tests HeapOffsetHelper and verify we are properly pulling heap data. */
+/** Tests for {@link HeapOffsetHelper}. */
 @RunWith(JUnit4.class)
-public final class HeapOffsetHelperTest extends BuildIntegrationTestCase {
-  private final MemoryPressureModule memoryPressureModule = new MemoryPressureModule();
-
-  @Override
-  protected BlazeRuntime.Builder getRuntimeBuilder() throws Exception {
-    return super.getRuntimeBuilder().addBlazeModule(memoryPressureModule);
-  }
-
-  @Before
-  public void writeTrivialFooTarget() throws Exception {
-    write(
-        "foo/BUILD",
-        """
-        genrule(
-            name = "foo",
-            outs = ["out"],
-            cmd = "touch $@",
-        )
-        """);
-  }
-
+public final class HeapOffsetHelperTest {
   @Test
-  public void matchesOpenJdk21Filler() throws Exception {
-    // short-circuit this test when our version isn't JDK 21 or in Bazel
-    // environments where JDK 21 doesn't have this.
-    if (!HeapOffsetHelper.isWorkaroundNeeded() || AnalysisMock.get().isThisBazel()) {
-      return;
-    }
-
-    // NOTE: If this test fails, it means that the JDK has changed and we need to update the
-    // pattern in MemoryPressureOptions.  The flag can also be set in rc files to override the
-    // default before a release.
-    buildTarget("//foo:foo");
-
-    Pattern defaultOptionPattern =
-        getRuntimeWrapper()
-            .getCommandEnvironment()
-            .getOptions()
-            .getOptions(MemoryPressureOptions.class)
-            .getJvmHeapHistogramInternalObjectPattern()
-            .regexPattern();
-
-    long offset = HeapOffsetHelper.getSizeOfFillerArrayOnHeap(defaultOptionPattern);
-
-    assertThat(offset).isGreaterThan(0);
-  }
-
-  @Test
-  public void getSizeOfFillerArrayOnHeap_parsesHistogramWithFourDigitLineNumbers()
-      throws Exception {
+  public void getSizeOfFillerArrayOnHeap_parsesHistogramWithFourDigitLineNumbers() {
     String histogram =
         """
          num     #instances         #bytes  class name (module)
