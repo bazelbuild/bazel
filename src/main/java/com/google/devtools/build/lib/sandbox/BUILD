@@ -103,6 +103,7 @@ java_library(
     deps = [
         ":darwin_sandbox",
         ":docker_sandbox",
+        ":hardlink_sandbox",
         ":linux_sandbox",
         ":process_wrapper_sandbox",
         ":sandbox_helpers",
@@ -179,6 +180,29 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/protobuf:failure_details_java_proto",
         "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+    ],
+)
+
+java_library(
+    name = "hardlink_sandbox",
+    srcs = [
+        "HardlinkSandboxedSpawnRunner.java",
+        "HardlinkSandboxedStrategy.java",
+    ],
+    deps = [
+        ":abstract_sandbox_spawn_runner",
+        ":sandbox_helpers",
+        ":sandboxed_spawns",
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/exec:abstract_spawn_strategy",
+        "//src/main/java/com/google/devtools/build/lib/exec:execution_options",
+        "//src/main/java/com/google/devtools/build/lib/exec:spawn_runner",
+        "//src/main/java/com/google/devtools/build/lib/exec:tree_deleter",
+        "//src/main/java/com/google/devtools/build/lib/exec/local",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//third_party/java/guava:collect",
     ],
 )
