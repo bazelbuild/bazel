@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.actions;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
@@ -152,6 +153,55 @@ public class CommandLinesTest {
     assertThat(expanded.arguments()).containsExactly("@custom.params");
     assertThat(expanded.getParamFiles()).hasSize(1);
     assertThat(expanded.getParamFiles().get(0).getExecPathString()).isEqualTo("custom.params");
+  }
+
+  @Test
+  public void expand_paramFileWithCustomName_locationUnderBasePath() throws Exception {
+    CommandLines commandLines =
+        CommandLines.builder()
+            .addCommandLine(
+                CommandLine.of(ImmutableList.of("--foo", "--bar")),
+                ParamFileInfo.builder(ParameterFileType.UNQUOTED)
+                    .setUseAlways(true)
+                    .setParamFileName("custom.params")
+                    .build())
+            .build();
+
+    ExpandedCommandLines expanded =
+        commandLines.expand(
+            inputMetadataProvider,
+            PathFragment.create("bazel-out/k8-fastbuild/bin/pkg/output.txt"),
+            NO_LIMIT,
+            PathMapper.NOOP,
+            0);
+
+    assertThat(expanded.arguments())
+        .containsExactly("@bazel-out/k8-fastbuild/bin/pkg/custom.params");
+    assertThat(expanded.getParamFiles()).hasSize(1);
+    assertThat(expanded.getParamFiles().get(0).getExecPathString())
+        .isEqualTo("bazel-out/k8-fastbuild/bin/pkg/custom.params");
+  }
+
+  @Test
+  public void paramFileInfo_invalidParamFileName_throwsIllegalArgumentException(
+      @TestParameter({
+            "",
+            ".",
+            "..",
+            "../foo.params",
+            "../../..",
+            "/abs.params",
+            "sub/file.params",
+            "sub\\file.params",
+            "..\\foo.params",
+            "C:\\foo.params",
+            "foo.params:stream",
+            "foo\0bar.params",
+          })
+          String invalidName) {
+    ParamFileInfo.Builder builder =
+        ParamFileInfo.builder(ParameterFileType.UNQUOTED).setParamFileName(invalidName);
+    assertThrows(IllegalArgumentException.class, () -> builder.build());
   }
 
   @Test

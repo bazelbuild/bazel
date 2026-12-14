@@ -334,7 +334,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             FileType.filter(getFilesToBuild(hello).toList(), CppFileTypes.SHARED_LIBRARY));
     SpawnAction action = (SpawnAction) getGeneratingAction(sharedObject);
     for (String option : action.getArguments()) {
-      assertThat(option).doesNotContain("-Wl,-soname");
+      assertThat(option).doesNotContain("-soname");
     }
 
     // With interface shared libraries.
@@ -346,7 +346,9 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             .iterator()
             .next();
     action = (SpawnAction) getGeneratingAction(sharedObject);
-    assertThat(action.getArguments()).contains("-Wl,-soname=libhello_Slibhello.so");
+    assertThat(action.getArguments())
+        .containsAtLeast("-Xlinker", "-soname=libhello_Slibhello.so")
+        .inOrder();
   }
 
   @Test

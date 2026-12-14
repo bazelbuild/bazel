@@ -62,6 +62,7 @@ import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
+import com.google.devtools.build.lib.remote.LazyMaterializer;
 import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.Command;
@@ -730,6 +731,27 @@ public final class ModCommand implements BlazeCommand {
         buildozerInput.append(command).append('|');
       }
       buildozerInput.append("format\n");
+    }
+
+    if (modTidyValue.buildozer().getFileSystem() instanceof LazyMaterializer lazyMaterializer) {
+      // A repo retrieved from the remote repo contents cache may not be on disk yet, but buildozer
+      // is executed directly rather than read through Bazel's file system.
+      try {
+        lazyMaterializer.ensureMaterialized(modTidyValue.buildozerRepo(), "bazel mod tidy");
+      } catch (InterruptedException e) {
+        String errorMessage = "mod command interrupted: " + e.getMessage();
+        env.getReporter().handle(Event.error(errorMessage));
+        return BlazeCommandResult.detailedExitCode(
+            InterruptedFailureDetails.detailedExitCode(errorMessage));
+      } catch (IOException e) {
+        // Not the failure's own exit code: REMOTE_CACHE_EVICTED would make BlazeCommandDispatcher
+        // retry the command, which needs ExecutionOptions that this command doesn't have.
+        return reportAndCreateFailureResult(
+            env,
+            "Failed to materialize remote repo %s: %s"
+                .formatted(modTidyValue.buildozerRepo(), e.getMessage()),
+            Code.BUILDOZER_FAILED);
+      }
     }
 
     try (var stdin = CharSource.wrap(buildozerInput).asByteSource(ISO_8859_1).openStream()) {

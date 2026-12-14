@@ -115,11 +115,15 @@ public class WindowsFileSystem extends JavaIoFileSystem {
 
   @Override
   public PathFragment readSymbolicLink(PathFragment path) throws IOException {
+    return PathFragment.create(readSymbolicLinkRaw(path));
+  }
+
+  @Override
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
     try {
       Path nioPath = getNioPath(path);
-      return PathFragment.create(
-          StringEncoding.platformToInternal(
-              WindowsFileOperations.readSymlinkOrJunction(nioPath.toString())));
+      return StringEncoding.platformToInternal(
+          WindowsFileOperations.readSymlinkOrJunctionRaw(nioPath.toString()));
     } catch (InvalidPathException e) {
       FileNotFoundException fnfe = new FileNotFoundException(path + ERR_NO_SUCH_FILE_OR_DIR);
       fnfe.initCause(e);

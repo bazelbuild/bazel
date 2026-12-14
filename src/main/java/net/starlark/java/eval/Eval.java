@@ -179,11 +179,8 @@ final class Eval {
     int nparams =
         rfn.getParameters().size() - (rfn.hasKwargs() ? 1 : 0) - (rfn.hasVarargs() ? 1 : 0);
 
-    // Nested functions use the same typeTable as their enclosing function, since both were compiled
-    // from the same Program.
     StarlarkFunction fn = fn(fr);
-    @Nullable
-    CallableType functionType = fn.getTypeTable() == null ? null : fn.getTypeTable().getType(rfn);
+    @Nullable CallableType functionType = fn.getChildFunctionType(rfn);
     boolean dynamicTypeCheckingEnabled =
         fr.thread
             .getSemantics()
@@ -201,7 +198,7 @@ final class Eval {
 
       if (dynamicTypeCheckingEnabled && functionType != null) {
         // Typecheck the default value
-        StarlarkType parameterType = functionType.getParameterTypeByPos(i);
+        StarlarkType parameterType = functionType.getParameterType(i);
         if (!TypeChecker.isValueSubtypeOf(
             defaultValue, parameterType, fr.thread.getSemantics(), fr.thread.getTypeContext())) {
           throw Starlark.errorf(
@@ -237,14 +234,8 @@ final class Eval {
 
     // Nested functions use the same globalIndex as their enclosing function,
     // since both were compiled from the same Program.
-    return new StarlarkFunction(
-        rfn,
-        fn.getTypeTable(),
-        fn.getModule(),
-        fn.globalIndex,
-        Tuple.wrap(defaults),
-        Tuple.wrap(freevars),
-        fr.thread.getNextIdentityToken());
+    return StarlarkFunction.of(
+        rfn, fn, Tuple.wrap(defaults), Tuple.wrap(freevars), fr.thread.getNextIdentityToken());
   }
 
   private static TokenKind execIf(StarlarkThread.Frame fr, IfStatement node)
@@ -416,24 +407,35 @@ final class Eval {
    */
   private static void assignSequence(StarlarkThread.Frame fr, List<Expression> lhs, Object x)
       throws EvalException, InterruptedException {
-    // TODO(adonovan): lock/unlock rhs during iteration so that
-    // assignments fail when the left side aliases the right,
-    // which is a tricky case in Python assignment semantics.
-    int nrhs = Starlark.len(x);
     int nlhs = lhs.size();
-    if (nrhs < 0 || x instanceof String) { // strings are not iterable
+    // Read all elements before assigning to any target: evaluating a target, as in
+    // `d[l.pop()], y = l`, may mutate x. Tuples, such as those produced by zip, enumerate and
+    // dict.items, are immutable, so their elements can be read without a copy.
+    if (x instanceof Tuple tuple) {
+      checkUnpackLength(tuple.size(), nlhs);
+      for (int i = 0; i < nlhs; i++) {
+        assign(fr, lhs.get(i), tuple.get(i));
+      }
+      return;
+    }
+    int len = Starlark.len(x);
+    if (len < 0 || x instanceof String) { // strings are not iterable
       throw Starlark.errorf(
           "got '%s' in sequence assignment (want %d-element sequence)", Starlark.type(x), nlhs);
     }
-    Iterable<?> rhs = Starlark.toIterable(x);
-    if (nlhs != nrhs) {
-      throw Starlark.errorf(
-          "too %s values to unpack (got %d, want %d)", nrhs < nlhs ? "few" : "many", nrhs, nlhs);
+    // Checked before copying so that a large sequence such as range(1 << 30) fails without
+    // being materialized.
+    checkUnpackLength(len, nlhs);
+    Object[] elems = Starlark.toArray(x);
+    for (int i = 0; i < nlhs; i++) {
+      assign(fr, lhs.get(i), elems[i]);
     }
-    int i = 0;
-    for (Object item : rhs) {
-      assign(fr, lhs.get(i), item);
-      i++;
+  }
+
+  private static void checkUnpackLength(int len, int nlhs) throws EvalException {
+    if (len != nlhs) {
+      throw Starlark.errorf(
+          "too %s values to unpack (got %d, want %d)", len < nlhs ? "few" : "many", len, nlhs);
     }
   }
 

@@ -125,7 +125,7 @@ function test_cpp_with_msys_gcc() {
     --extra_execution_platforms=//platforms:x64_windows-msys-gcc \
     --compiler=msys-gcc
   assert_build_output \
-    ./bazel-bin/${cpp_pkg}/libhello-lib_fbaaaedd.so ${cpp_pkg}:hello-lib\
+    ./bazel-bin/${cpp_pkg}/libhello-lib_fbaaaedd.dll ${cpp_pkg}:hello-lib\
     --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows_msys \
     --extra_execution_platforms=//platforms:x64_windows-msys-gcc \
     --compiler=msys-gcc --output_groups=dynamic_library
@@ -148,7 +148,7 @@ function test_cpp_with_mingw_gcc() {
     --extra_execution_platforms=//platforms:x64_windows-mingw-gcc \
     --compiler=mingw-gcc --experimental_strict_action_env
   assert_build_output \
-    ./bazel-bin/${cpp_pkg}/libhello-lib_fbaaaedd.so ${cpp_pkg}:hello-lib\
+    ./bazel-bin/${cpp_pkg}/libhello-lib_fbaaaedd.dll ${cpp_pkg}:hello-lib\
     --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows_mingw \
     --extra_execution_platforms=//platforms:x64_windows-mingw-gcc \
     --compiler=mingw-gcc --output_groups=dynamic_library \

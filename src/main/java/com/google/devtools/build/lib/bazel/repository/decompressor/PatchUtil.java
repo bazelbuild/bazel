@@ -27,7 +27,10 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.Symlinks;
+import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -166,8 +169,27 @@ public class PatchUtil {
     return FileSystemUtils.readLines(file, UTF_8);
   }
 
-  private static void writeFile(Path file, List<String> content) throws IOException {
-    FileSystemUtils.writeLinesAs(file, UTF_8, content);
+  private static void writeFile(Path file, List<String> content, boolean crlf) throws IOException {
+    if (crlf) {
+      file.getParentDirectory().createDirectoryAndParents();
+      FileSystemUtils.asByteSink(file).asCharSink(UTF_8).writeLines(content, "\r\n");
+    } else {
+      FileSystemUtils.writeLinesAs(file, UTF_8, content);
+    }
+  }
+
+  /** Returns whether the first line of the file ends in CRLF. */
+  private static boolean startsWithCrlf(Path file) throws IOException {
+    try (InputStream in = new BufferedInputStream(file.getInputStream())) {
+      int previous = -1;
+      for (int c = in.read(); c != -1; c = in.read()) {
+        if (c == '\n') {
+          return previous == '\r';
+        }
+        previous = c;
+      }
+    }
+    return false;
   }
 
   private static boolean getReadPermission(int permission) {
@@ -209,10 +231,12 @@ public class PatchUtil {
     }
 
     ImmutableList<String> oldContent;
+    boolean crlf = false;
     if (inputFile == null) {
       oldContent = ImmutableList.of();
     } else {
       oldContent = readFile(inputFile);
+      crlf = startsWithCrlf(inputFile);
       // Preserve old file permission if no explicit permission is set.
       if (filePermission == -1) {
         filePermission = getFilePermissionValue(inputFile);
@@ -253,7 +277,10 @@ public class PatchUtil {
     boolean isDeleteFile = newFile == null && newContent.isEmpty();
 
     if (outputFile != null && !isDeleteFile) {
-      writeFile(outputFile, newContent);
+      if (outputFile.isSymbolicLink()) {
+        outputFile.delete();
+      }
+      writeFile(outputFile, newContent, crlf);
       if (filePermission != -1) {
         setFilePermission(outputFile, filePermission);
       }
@@ -313,31 +340,13 @@ public class PatchUtil {
       return null;
     }
     Path filePath = outputDirectory.getRelative(path);
-    if (!filePath.startsWith(outputDirectory)) {
-      throw new PatchFailedException(
-          String.format(
-              "Cannot patch file outside of external repository (%s), file path = \"%s\" at line"
-                  + " %d",
-              outputDirectory.getPathString(), path, loc));
-    }
     try {
-      Path realOutputDirectory = null;
-      for (Path ancestor = filePath;
-          ancestor != null && !ancestor.equals(outputDirectory);
-          ancestor = ancestor.getParentDirectory()) {
-        if (ancestor.isSymbolicLink()) {
-          if (realOutputDirectory == null) {
-            realOutputDirectory = outputDirectory.resolveSymbolicLinks();
-          }
-          Path resolved = ancestor.resolveSymbolicLinks();
-          if (!resolved.startsWith(realOutputDirectory)) {
-            throw new PatchFailedException(
-                String.format(
-                    "Cannot patch file outside of external repository (%s), file path = \"%s\" at"
-                        + " line %d (resolves to %s)",
-                    outputDirectory.getPathString(), path, loc, resolved.getPathString()));
-          }
-        }
+      if (!PathContainment.isWithinRoot(outputDirectory, filePath, /* checkLeaf= */ true)) {
+        throw new PatchFailedException(
+            String.format(
+                "Cannot patch file outside of external repository (%s), file path = \"%s\" at line"
+                    + " %d",
+                outputDirectory.getPathString(), path, loc));
       }
     } catch (IOException e) {
       throw new PatchFailedException(
@@ -389,7 +398,7 @@ public class PatchUtil {
     }
     if (newFile == null) {
       newFileError = ", new file name is not specified";
-    } else if (newFile.exists()) {
+    } else if (newFile.exists(Symlinks.NOFOLLOW)) {
       newFileError = String.format(", new file name (%s) already exists", newFileStr);
     }
     if (!oldFileError.isEmpty() || !newFileError.isEmpty()) {

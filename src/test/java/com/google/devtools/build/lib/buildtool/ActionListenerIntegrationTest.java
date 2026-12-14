@@ -185,11 +185,12 @@ public final class ActionListenerIntegrationTest extends BazelIntegrationTestCas
 
   @Test
   public void testBasicActionListener() throws Exception {
+    write("nobuild/Foo.java", "package nobuild; public class Foo {}");
     write(
         "nobuild/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'javalib',",
-        "             srcs=[])",
+        "             srcs=['Foo.java'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(OWNER_LABEL_DIGEST)_$(ACTION_ID).tst'],",
         "             cmd = "
@@ -212,11 +213,12 @@ public final class ActionListenerIntegrationTest extends BazelIntegrationTestCas
 
    @Test
    public void testActionListenerThatRequiresActionOutputs() throws Exception {
+    write("nobuild/Foo.java", "package nobuild; public class Foo {}");
     write(
         "nobuild/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'javalib',",
-        "             srcs=[])",
+        "             srcs=['Foo.java'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(OWNER_LABEL_DIGEST)_$(ACTION_ID).tst'],",
         "             requires_action_output = 1,",
@@ -240,12 +242,15 @@ public final class ActionListenerIntegrationTest extends BazelIntegrationTestCas
 
   @Test
   public void testFilteredActionListener() throws Exception {
+    write("filtered/A.java", "package filtered; public class A {}");
+    write("filtered/B.java", "package filtered; public class B {}");
     write(
         "filtered/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'a',",
-        "             srcs=[])",
+        "             srcs=['A.java'])",
         "java_library(name= 'b',",
+        "             srcs=['B.java'],",
         "             exports=[':a'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(OWNER_LABEL_DIGEST)_$(ACTION_ID).tst'],",
@@ -271,12 +276,15 @@ public final class ActionListenerIntegrationTest extends BazelIntegrationTestCas
 
   @Test
   public void testTopLevelOnlyActionListener() throws Exception {
+    write("filtered/A.java", "package filtered; public class A {}");
+    write("filtered/B.java", "package filtered; public class B {}");
     write(
         "filtered/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'a',",
-        "             srcs=[])",
+        "             srcs=['A.java'])",
         "java_library(name= 'b',",
+        "             srcs=['B.java'],",
         "             exports=[':a'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(OWNER_LABEL_DIGEST)_$(ACTION_ID).tst'],",
@@ -396,11 +404,12 @@ public final class ActionListenerIntegrationTest extends BazelIntegrationTestCas
 
   @Test
   public void testActionListenerNotEnabled() throws Exception {
+    write("nobuild/Foo.java", "package nobuild; public class Foo {}");
     write(
         "nobuild/BUILD",
         "load('@rules_java//java:defs.bzl', 'java_library')",
         "java_library(name= 'javalib',",
-        "             srcs=[])",
+        "             srcs=['Foo.java'])",
         "extra_action(name = 'baz',",
         "             out_templates = ['$(ACTION_ID).tst'],",
         "             cmd = " + "'echo $(EXTRA_ACTION_FILE)>$(output $(ACTION_ID).tst)')",
@@ -493,13 +502,14 @@ public final class ActionListenerIntegrationTest extends BazelIntegrationTestCas
    */
   @Test
   public void testNonUniqueOutputs() throws Exception {
+    write("nobuild/Foo.java", "package nobuild; public class Foo {}");
     write(
         "nobuild/BUILD",
         """
         load("@rules_java//java:defs.bzl", "java_library")
         java_library(
             name = "javalib",
-            srcs = [],
+            srcs = ["Foo.java"],
         )
 
         extra_action(

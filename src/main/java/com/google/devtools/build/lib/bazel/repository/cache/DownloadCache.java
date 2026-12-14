@@ -14,13 +14,13 @@
 
 package com.google.devtools.build.lib.bazel.repository.cache;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hasher;
 import com.google.common.io.BaseEncoding;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -39,7 +39,6 @@ public class DownloadCache {
 
   /** The types of cache keys used. */
   public enum KeyType {
-    SHA1("SHA-1", "\\p{XDigit}{40}", "sha1"),
     SHA256("SHA-256", "\\p{XDigit}{64}", "sha256"),
     SHA384("SHA-384", "\\p{XDigit}{96}", "sha384"),
     SHA512("SHA-512", "\\p{XDigit}{128}", "sha512"),
@@ -117,9 +116,16 @@ public class DownloadCache {
     return keyType.getCachePath(path).getChild(cacheKey).getChild(DEFAULT_CACHE_FILENAME).exists();
   }
 
+  private static String hashCanonicalId(KeyType keyType, String canonicalId) {
+    return keyType
+        .getHashFunction()
+        .hashBytes(StringUnsafe.getInternalStringBytes(canonicalId))
+        .toString();
+  }
+
   boolean hasCanonicalId(String cacheKey, KeyType keyType, String canonicalId) throws IOException {
     Preconditions.checkState(isEnabled());
-    String idHash = keyType.newHasher().putString(canonicalId, UTF_8).hash().toString();
+    String idHash = hashCanonicalId(keyType, canonicalId);
     return keyType.getCachePath(path).getChild(cacheKey).getChild(ID_PREFIX + idHash).exists();
   }
 
@@ -244,7 +250,7 @@ public class DownloadCache {
     FileSystemUtils.renameToleratingConcurrentCreation(tmpName, cacheValue);
 
     if (!Strings.isNullOrEmpty(canonicalId)) {
-      String idHash = keyType.newHasher().putBytes(canonicalId.getBytes(UTF_8)).hash().toString();
+      String idHash = hashCanonicalId(keyType, canonicalId);
       FileSystemUtils.touchFile(cacheEntry.getRelative(ID_PREFIX + idHash));
     }
   }
@@ -317,7 +323,7 @@ public class DownloadCache {
    *
    * @param expectedChecksum The expected checksum of the file.
    * @param filePath The path to the file.
-   * @param keyType The type of hash function. e.g. SHA-1, SHA-256
+   * @param keyType The type of hash function. e.g. SHA-256, SHA-512
    * @throws IOException If the checksum does not match or the file cannot be hashed, an exception
    *     is thrown.
    */
@@ -359,7 +365,7 @@ public class DownloadCache {
   /**
    * Obtain the checksum of a file.
    *
-   * @param keyType The type of hash function. e.g. SHA-1, SHA-256.
+   * @param keyType The type of hash function. e.g. SHA-256, SHA-512.
    * @param path The path to the file.
    */
   public static String getChecksum(KeyType keyType, Path path)

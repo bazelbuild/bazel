@@ -423,6 +423,23 @@ java_library(
 )
 
 java_library(
+    name = "live_output_streamer",
+    srcs = ["LiveOutputStreamer.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/remote/common",
+        "//src/main/java/com/google/devtools/build/lib/util/io",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//third_party/google/longrunning:operations_java_proto",
+        "//third_party/java/error_prone:annotations",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:concurrent",
+        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf",
+        "@remoteapis//:build_bazel_remote_execution_v2_remote_execution_java_proto",
+    ],
+)
+
+java_library(
     name = "remote_execution_cache",
     srcs = ["RemoteExecutionCache.java"],
     visibility = [
@@ -977,7 +994,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs/inmemoryfs",
         "//src/main/java/com/google/devtools/build/skyframe",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
-        "//src/main/java/net/starlark/java/syntax",
         "//src/main/protobuf:failure_details_java_proto",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
@@ -1169,9 +1185,7 @@ java_library(
     srcs = ["LazyMaterializer.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//src/main/java/net/starlark/java/syntax",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -1283,11 +1297,13 @@ java_library(
         "//src/tools/remote:__subpackages__",
     ],
     deps = [
+        ":ExecutionStatusException",
         ":ReferenceCountedChannel",
         ":Retrier",
         ":api_version",
         ":client_api_version",
         ":combined_cache",
+        ":live_output_streamer",
         ":platform_properties",
         ":remote_action",
         ":remote_action_file_system",
@@ -1327,6 +1343,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/remote/util:futures",
         "//src/main/java/com/google/devtools/build/lib/remote/util:tracing_metadata_utils",
         "//src/main/java/com/google/devtools/build/lib/remote/util:utils",
+        "//src/main/java/com/google/devtools/build/lib/unsafe:string",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
@@ -1348,6 +1365,7 @@ java_library(
         "//src/main/protobuf:cache_salt_java_proto",
         "//src/main/protobuf:failure_details_java_proto",
         "//third_party/google/protobuf:any_java_proto",
+        "//third_party/java/flogger",
         "//third_party/java/grpc:core",
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:base",

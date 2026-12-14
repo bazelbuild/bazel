@@ -531,7 +531,9 @@ public interface CommandLineArgsApi extends StarlarkValue {
             allowedTypes = {
               @ParamType(type = String.class),
             },
-            doc = "The name for the parameter file.")
+            doc =
+                "The filename for the parameter file, placed in the same directory as the action's"
+                    + " primary output. Cannot contain directory separators.")
       })
   CommandLineArgsApi setParamFileName(String path) throws EvalException;
 }

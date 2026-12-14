@@ -129,6 +129,7 @@ load("@rules_java//toolchains:default_java_toolchain.bzl", "default_java_toolcha
 default_java_toolchain(
     name = "fake_java_toolchain",
     bootclasspath = [":dummy.jar"],
+    deps_checker = None,
     genclass = ":dummy.jar",
     header_compiler = ":dummy.jar",
     header_compiler_direct = ":dummy.jar",
@@ -137,6 +138,7 @@ default_java_toolchain(
     java_runtime = "@local_jdk//:jdk",
     javabuilder = ":dummy.jar",
     oneversion = ":dummy.jar",
+    proguard_allowlister = None,
     singlejar = ":dummy.jar",
     source_version = "${JAVA_VERSION}",
     target_version = "${JAVA_VERSION}",

@@ -192,4 +192,26 @@ public class WindowsPathOperationsTest {
                 Paths.get(scratchRoot, "verylo~1.dir/file.txt").toString()))
         .endsWith("verylongname.dir/file.txt");
   }
+
+  @Test
+  public void testFormatSymlinkTarget() {
+    assertThat(WindowsPathOperations.formatSymlinkTarget("escape_dir\\.."))
+        .isEqualTo("escape_dir/..");
+    assertThat(WindowsPathOperations.formatSymlinkTarget("\\??\\C:\\repo\\sub\\.."))
+        .isEqualTo("C:/repo/sub/..");
+    assertThat(WindowsPathOperations.formatSymlinkTarget("\\\\?\\c:\\repo\\sub"))
+        .isEqualTo("c:/repo/sub");
+    assertThat(WindowsPathOperations.formatSymlinkTarget("\\??\\UNC\\127.0.0.1\\c$\\outside"))
+        .isEqualTo("//127.0.0.1/c$/outside");
+    assertThat(WindowsPathOperations.formatSymlinkTarget("\\\\?\\UNC\\server\\share\\outside"))
+        .isEqualTo("//server/share/outside");
+    assertThat(WindowsPathOperations.formatSymlinkTarget("\\??\\Volume{1234}\\outside"))
+        .isEqualTo("/??/Volume{1234}/outside");
+    assertThat(WindowsPathOperations.formatSymlinkTarget("\\\\?\\Volume{1234}\\outside"))
+        .isEqualTo("//?/Volume{1234}/outside");
+    assertThat(
+            WindowsPathOperations.formatSymlinkTarget(
+                "\\??\\GLOBALROOT\\Device\\HarddiskVolume1\\outside"))
+        .isEqualTo("/??/GLOBALROOT/Device/HarddiskVolume1/outside");
+  }
 }

@@ -22,7 +22,6 @@ import static java.util.Comparator.comparing;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
-import com.google.common.base.Utf8;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -74,6 +73,7 @@ import com.google.devtools.build.lib.server.FailureDetails.Crash;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
@@ -2138,9 +2138,23 @@ public abstract class SpawnLogContextTestBase {
   }
 
   protected static RunfilesTree createRunfilesTree(
+      PathFragment root, boolean cacheMapping, Artifact... artifacts) {
+    return createRunfilesTree(root, ImmutableMap.of(), ImmutableMap.of(), cacheMapping, artifacts);
+  }
+
+  protected static RunfilesTree createRunfilesTree(
       PathFragment root,
       Map<String, Artifact> symlinks,
       Map<String, Artifact> rootSymlinks,
+      NestedSet<Artifact> artifacts) {
+    return createRunfilesTree(root, symlinks, rootSymlinks, /* cacheMapping= */ false, artifacts);
+  }
+
+  protected static RunfilesTree createRunfilesTree(
+      PathFragment root,
+      Map<String, Artifact> symlinks,
+      Map<String, Artifact> rootSymlinks,
+      boolean cacheMapping,
       NestedSet<Artifact> artifacts) {
     Runfiles.Builder runfiles = new Runfiles.Builder(WORKSPACE_NAME);
     runfiles.addTransitiveArtifacts(artifacts);
@@ -2151,7 +2165,7 @@ public abstract class SpawnLogContextTestBase {
       runfiles.addRootSymlink(PathFragment.create(entry.getKey()), entry.getValue());
     }
     runfiles.setEmptyFilesSupplier(BazelPyBuiltins.GET_INIT_PY_FILES);
-    return new RunfilesSupport.RunfilesTreeImpl(root, runfiles.build());
+    return new RunfilesSupport.RunfilesTreeImpl(root, runfiles.build(), cacheMapping);
   }
 
   protected static RunfilesTree createRunfilesTree(
@@ -2163,7 +2177,27 @@ public abstract class SpawnLogContextTestBase {
         root,
         symlinks,
         rootSymlinks,
+        /* cacheMapping= */ false,
         NestedSetBuilder.wrap(Order.COMPILE_ORDER, Arrays.asList(artifacts)));
+  }
+
+  protected static RunfilesTree createRunfilesTree(
+      PathFragment root,
+      Map<String, Artifact> symlinks,
+      Map<String, Artifact> rootSymlinks,
+      boolean cacheMapping,
+      Artifact... artifacts) {
+    return createRunfilesTree(
+        root,
+        symlinks,
+        rootSymlinks,
+        cacheMapping,
+        NestedSetBuilder.wrap(Order.COMPILE_ORDER, Arrays.asList(artifacts)));
+  }
+
+  protected static RunfilesTree createCachedRunfilesTree(PathFragment root, Artifact... artifacts) {
+    return createRunfilesTree(
+        root, ImmutableMap.of(), ImmutableMap.of(), /* cacheMapping= */ true, artifacts);
   }
 
   protected static InputMetadataProvider createInputMetadataProvider(Artifact... artifacts)
@@ -2257,9 +2291,10 @@ public abstract class SpawnLogContextTestBase {
       ImmutableMap<String, String> platformProperties) throws IOException, InterruptedException;
 
   protected Digest getDigest(String content) {
+    byte[] bytes = StringUnsafe.getInternalStringBytes(content);
     return Digest.newBuilder()
-        .setHash(digestHashFunction.getHashFunction().hashString(content, UTF_8).toString())
-        .setSizeBytes(Utf8.encodedLength(content))
+        .setHash(digestHashFunction.getHashFunction().hashBytes(bytes).toString())
+        .setSizeBytes(bytes.length)
         .setHashFunctionName(digestHashFunction.toString())
         .build();
   }

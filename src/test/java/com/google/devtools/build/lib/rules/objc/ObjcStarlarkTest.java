@@ -47,7 +47,7 @@ public class ObjcStarlarkTest extends ObjcRuleTestCase {
       new StarlarkProvider.Key(
           keyForBuild(
               Label.parseCanonicalUnchecked(
-                  "//third_party/bazel_rules/rules_apple:apple_binary_starlark.bzl")),
+                  "//bazel_internal/test_rules/cc:apple_binary_starlark.bzl")),
           "AppleExecutableBinaryInfo");
 
   @Before

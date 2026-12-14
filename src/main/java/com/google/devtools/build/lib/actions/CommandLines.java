@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.actions;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
@@ -116,7 +117,12 @@ public abstract sealed class CommandLines {
           PathFragment paramFileExecPath;
           String paramFileName = paramFileInfo.getParamFileName();
           if (paramFileName != null) {
-            paramFileExecPath = paramFileBasePath.replaceName(paramFileName);
+            paramFileExecPath =
+                checkNotNull(
+                        paramFileBasePath.getParentDirectory(),
+                        "Param file base path %s has no parent directory",
+                        paramFileBasePath)
+                    .getChild(paramFileName);
           } else {
             paramFileExecPath =
                 ParameterFile.derivePath(paramFileBasePath, Integer.toString(paramFileNameSuffix));
