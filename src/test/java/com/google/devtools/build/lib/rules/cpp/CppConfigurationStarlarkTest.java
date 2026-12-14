@@ -103,6 +103,39 @@ public final class CppConfigurationStarlarkTest extends BuildViewTestCase {
   }
 
   @Test
+  public void rulesZigCanReadFdoInstrumentationPaths() throws Exception {
+    rewriteModuleDotBazel("module(name = 'rules_zig')");
+    writeRuleReturning("zig/private", "fdo.bzl", "fdo", "ctx.fragments.cpp.fdo_instrument()");
+    writeRuleReturning("zig/private", "cs.bzl", "cs", "ctx.fragments.cpp.cs_fdo_instrument()");
+
+    useConfiguration("--fdo_instrument=profiles");
+    assertThat(
+            getStarlarkProvider(getConfiguredTarget("//zig/private:fdo"), "Info")
+                .getValue("result", String.class))
+        .isEqualTo("profiles");
+
+    useConfiguration("--cs_fdo_instrument=cs_profiles");
+    assertThat(
+            getStarlarkProvider(getConfiguredTarget("//zig/private:cs"), "Info")
+                .getValue("result", String.class))
+        .isEqualTo("cs_profiles");
+  }
+
+  @Test
+  public void rulesZigFdoAccessIsLimitedToPrivatePackageAndInstrumentation() throws Exception {
+    rewriteModuleDotBazel("module(name = 'rules_zig')");
+    writeRuleReturning("zig", "fdo.bzl", "fdo", "ctx.fragments.cpp.fdo_instrument()");
+    writeRuleReturning("zig/private", "pic.bzl", "pic", "ctx.fragments.cpp.force_pic()");
+
+    assertBlockedFeature(
+        assertThrows(AssertionError.class, () -> getConfiguredTarget("//zig:fdo")),
+        "fdo_instrument");
+    assertBlockedFeature(
+        assertThrows(AssertionError.class, () -> getConfiguredTarget("//zig/private:pic")),
+        "force_pic");
+  }
+
+  @Test
   public void testExpandedApiBlocked() throws Exception {
     writeRuleReturning("foo", "pic.bzl", "pic", "ctx.fragments.cpp.force_pic()");
     writeRuleReturning("foo", "lcov.bzl", "lcov", "ctx.fragments.cpp.generate_llvm_lcov()");

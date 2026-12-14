@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.packages.BuiltinRestriction;
+import com.google.devtools.build.lib.packages.BuiltinRestriction.Allowlist;
 import com.google.devtools.build.lib.starlarkbuildapi.cpp.CppConfigurationApi;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -52,6 +53,9 @@ import net.starlark.java.eval.StarlarkThread;
 public final class CppConfiguration extends Fragment
     implements CppConfigurationApi<InvalidConfigurationException> {
   private static final String BAZEL_TOOLS_REPO = "@bazel_tools";
+  private static final Allowlist FDO_INSTRUMENTATION_ALLOWLIST =
+      Allowlist.defaultPlus(
+          BuiltinRestriction.externalRepoAllowlistEntry("rules_zig", "zig/private"));
 
   /** String constant for CC_FLAGS make variable name */
   public static final String CC_FLAGS_MAKE_VARIABLE_NAME = "CC_FLAGS";
@@ -644,7 +648,7 @@ public final class CppConfiguration extends Fragment
   @Nullable
   @Override
   public String csFdoInstrumentStarlark(StarlarkThread thread) throws EvalException {
-    CcModule.checkPrivateStarlarkificationAllowlist(thread);
+    BuiltinRestriction.failIfCalledOutsideAllowlist(thread, FDO_INSTRUMENTATION_ALLOWLIST);
     return getCSFdoInstrument();
   }
 
@@ -893,8 +897,14 @@ public final class CppConfiguration extends Fragment
 
   private static void checkInExpandedApiAllowlist(StarlarkThread thread, String feature)
       throws EvalException {
+    checkInExpandedApiAllowlist(
+        thread, feature, BuiltinRestriction.INTERNAL_STARLARK_API_ALLOWLIST);
+  }
+
+  private static void checkInExpandedApiAllowlist(
+      StarlarkThread thread, String feature, Allowlist allowlist) throws EvalException {
     try {
-      BuiltinRestriction.failIfCalledOutsideDefaultAllowlist(thread);
+      BuiltinRestriction.failIfCalledOutsideAllowlist(thread, allowlist);
     } catch (EvalException e) {
       throw Starlark.errorf("%s (feature '%s' in CppConfiguration)", e.getMessage(), feature);
     }
@@ -915,7 +925,7 @@ public final class CppConfiguration extends Fragment
   @Nullable
   @Override
   public String fdoInstrumentStarlark(StarlarkThread thread) throws EvalException {
-    checkInExpandedApiAllowlist(thread, "fdo_instrument");
+    checkInExpandedApiAllowlist(thread, "fdo_instrument", FDO_INSTRUMENTATION_ALLOWLIST);
     return getFdoInstrument();
   }
 
