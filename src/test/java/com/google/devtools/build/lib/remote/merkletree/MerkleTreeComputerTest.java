@@ -19,6 +19,7 @@ import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 
 import build.bazel.remote.execution.v2.Digest;
@@ -77,12 +78,16 @@ import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import com.google.testing.junit.testparameterinjector.TestParameterValuesProvider;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -401,7 +406,7 @@ public class MerkleTreeComputerTest {
     var secondFile = addTreeArtifactWithFile(fakeFileCache, "second_tree", "second content");
     var spawn =
         new SpawnBuilder().withInputs(firstFile.getParent(), secondFile.getParent()).build();
-    var firstSubtreeFailed = new CountDownLatch(1);
+    var firstUploadFailure = new UploadFailure();
     var secondSubtreeFinished = new CountDownLatch(1);
     var uploader =
         new CountingMerkleTreeUploader() {
@@ -411,13 +416,14 @@ public class MerkleTreeComputerTest {
               throws IOException, InterruptedException {
             var blobs = merkleTree.blobs();
             if (blobs.containsValue(firstFile)) {
-              firstSubtreeFailed.countDown();
+              firstUploadFailure.failing();
               throw lostInput(blobs, firstFile);
             }
             if (blobs.containsValue(secondFile)) {
-              // Only fail after the first subtree did so that a caller that doesn't wait for all
-              // subtrees would not learn about the second lost input.
-              firstSubtreeFailed.await();
+              // Only fail after the failure of the first subtree has been reported, so that a
+              // caller that doesn't wait for all subtrees wouldn't learn about the second lost
+              // input.
+              firstUploadFailure.awaitReported();
               try {
                 throw lostInput(blobs, secondFile);
               } finally {
@@ -454,17 +460,22 @@ public class MerkleTreeComputerTest {
     var spawn =
         new SpawnBuilder().withInputs(lostFile.getParent(), failingFile.getParent()).build();
     var otherFailure = new IOException("upload failed");
+    var lostInputUploadFailure = new UploadFailure();
     var uploader =
         new CountingMerkleTreeUploader() {
           @Override
           public void ensureInputsPresent(
               RemoteActionExecutionContext context, MerkleTree.Uploadable merkleTree, boolean force)
-              throws IOException {
+              throws IOException, InterruptedException {
             var blobs = merkleTree.blobs();
             if (blobs.containsValue(lostFile)) {
+              lostInputUploadFailure.failing();
               throw lostInput(blobs, lostFile);
             }
             if (blobs.containsValue(failingFile)) {
+              // Only fail after the lost input has been reported, so that a caller that reports the
+              // first failure would report the lost input.
+              lostInputUploadFailure.awaitReported();
               throw otherFailure;
             }
           }
@@ -483,6 +494,54 @@ public class MerkleTreeComputerTest {
                         MerkleTreeComputer.BlobPolicy.KEEP));
 
     assertThat(e).isSameInstanceAs(otherFailure);
+  }
+
+  @Test
+  public void failedSubtreeScheduling_scheduledSubtreesAwaited() throws Exception {
+    var fakeFileCache = new FakeActionInputFileCache();
+    var treeFile = addTreeArtifactWithFile(fakeFileCache, "tree", "content");
+    // Sorts after the tree artifact, so looking up its metadata fails after the subtree of the tree
+    // artifact has been scheduled.
+    var missingSourceDirectory =
+        ActionsTestUtil.createArtifactWithExecPath(
+            ArtifactRoot.asSourceRoot(Root.fromPath(execRoot)), PathFragment.create("src_dir"));
+    fakeFileCache.put(missingSourceDirectory, FileArtifactValue.MISSING_FILE_MARKER);
+    var spawn = new SpawnBuilder().withInputs(treeFile.getParent(), missingSourceDirectory).build();
+    var treeUploadStarted = new CountDownLatch(1);
+    var finishTreeUpload = new CountDownLatch(1);
+    var uploader =
+        new CountingMerkleTreeUploader() {
+          @Override
+          public void ensureInputsPresent(
+              RemoteActionExecutionContext context, MerkleTree.Uploadable merkleTree, boolean force)
+              throws InterruptedException {
+            treeUploadStarted.countDown();
+            finishTreeUpload.await();
+          }
+        };
+    var merkleTreeComputer = createMerkleTreeComputer(uploader);
+    var spawnExecutionContext = createSpawnExecutionContext(spawn, fakeFileCache);
+
+    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      var merkleTree =
+          executor.submit(
+              () ->
+                  merkleTreeComputer.buildForSpawn(
+                      spawn,
+                      ImmutableSet.of(),
+                      /* scrubber= */ null,
+                      spawnExecutionContext,
+                      MerkleTreeComputer.BlobPolicy.KEEP));
+      treeUploadStarted.await();
+
+      // The upload of the tree artifact still reads its files, so the failure must not be reported
+      // yet.
+      assertThrows(TimeoutException.class, () -> merkleTree.get(100, MILLISECONDS));
+
+      finishTreeUpload.countDown();
+      var e = assertThrows(ExecutionException.class, merkleTree::get);
+      assertThat(e).hasCauseThat().isInstanceOf(FileNotFoundException.class);
+    }
   }
 
   @Test
@@ -855,6 +914,26 @@ public class MerkleTreeComputerTest {
             .map(Map.Entry::getKey)
             .collect(onlyElement());
     return new BulkTransferException(new CacheNotFoundException(digest, input.getExecPath()));
+  }
+
+  /** Lets a subtree upload fail only once the failure of another one has been reported. */
+  private static final class UploadFailure {
+    private final CountDownLatch failing = new CountDownLatch(1);
+    private volatile Thread thread;
+
+    /** Called by the upload right before it fails. */
+    void failing() {
+      thread = Thread.currentThread();
+      failing.countDown();
+    }
+
+    /** Waits until the failure has been reported to all futures that depend on the upload. */
+    void awaitReported() throws InterruptedException {
+      failing.await();
+      // Every upload runs on a thread of its own, which completes the futures that depend on the
+      // upload before it terminates.
+      thread.join();
+    }
   }
 
   /** A {@link MerkleTreeUploader} that only counts calls to {@link #ensureInputsPresent}. */
