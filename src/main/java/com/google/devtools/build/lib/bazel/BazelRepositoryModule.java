@@ -40,6 +40,7 @@ import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModul
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelFetchAllFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileFunction.LockfileState;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModTidyFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionFunction;
@@ -49,6 +50,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionRepoMappingEntr
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleOverride;
 import com.google.devtools.build.lib.bazel.bzlmod.NonRegistryOverride;
+import com.google.devtools.build.lib.bazel.bzlmod.OwnLockfileWrites;
 import com.google.devtools.build.lib.bazel.bzlmod.RegistryFactoryImpl;
 import com.google.devtools.build.lib.bazel.bzlmod.RegistryFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.RepoSpecFunction;
@@ -160,11 +162,15 @@ public class BazelRepositoryModule extends BlazeModule {
       RequireRepoExtensionMetadataMode.FALSE;
   private Clock clock;
   private Instant lastRegistryInvalidation = Instant.EPOCH;
+  private LockfileState lockfileState = LockfileState.NONEXISTENT;
+  private long lockfileGeneration = 0;
+  private long registryInputsVersion = 0;
 
   private Optional<Path> vendorDirectory = Optional.empty();
   private List<String> allowedYankedVersions = ImmutableList.of();
   private RepositoryFetchFunction repositoryFetchFunction;
   private HiddenLockfileCache hiddenLockfileCache;
+  private OwnLockfileWrites ownLockfileWrites;
   private SingleExtensionEvalFunction singleExtensionEvalFunction;
   private ModuleFileFunction moduleFileFunction;
   private RepoSpecFunction repoSpecFunction;
@@ -228,9 +234,14 @@ public class BazelRepositoryModule extends BlazeModule {
             directories,
             repositoryCache.getRepoContentsCache());
     hiddenLockfileCache = new HiddenLockfileCache(directories.getOutputBase());
+    ownLockfileWrites = new OwnLockfileWrites();
     singleExtensionEvalFunction =
         new SingleExtensionEvalFunction(
-            directories, hiddenLockfileCache, repoEnvSupplier, nonstrictRepoEnvSupplier);
+            directories,
+            hiddenLockfileCache,
+            repoEnvSupplier,
+            nonstrictRepoEnvSupplier,
+            ownLockfileWrites);
 
     if (builtinModules == null) {
       builtinModules = ModuleFileFunction.getBuiltinModules();
@@ -249,7 +260,8 @@ public class BazelRepositoryModule extends BlazeModule {
         .addSkyFunction(SkyFunctions.MODULE_FILE, moduleFileFunction)
         .addSkyFunction(SkyFunctions.BAZEL_DEP_GRAPH, new BazelDepGraphFunction())
         .addSkyFunction(
-            SkyFunctions.BAZEL_LOCK_FILE, new BazelLockFileFunction(directories.getWorkspace()))
+            SkyFunctions.BAZEL_LOCK_FILE,
+            new BazelLockFileFunction(directories.getWorkspace(), ownLockfileWrites))
         .addSkyFunction(SkyFunctions.BAZEL_FETCH_ALL, new BazelFetchAllFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MOD_TIDY, new BazelModTidyFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MOD_REGISTRATIONS, new BazelModRegistrationsFunction())
@@ -262,7 +274,8 @@ public class BazelRepositoryModule extends BlazeModule {
             SkyFunctions.REGISTRY,
             new RegistryFunction(
                 new RegistryFactoryImpl(nonstrictRepoEnvSupplier, directories.getWorkspace()),
-                directories.getWorkspace()))
+                directories.getWorkspace(),
+                ownLockfileWrites))
         .addSkyFunction(SkyFunctions.REPO_SPEC, repoSpecFunction)
         .addSkyFunction(SkyFunctions.YANKED_VERSIONS, yankedVersionsFunction)
         .addSkyFunction(
@@ -278,6 +291,11 @@ public class BazelRepositoryModule extends BlazeModule {
 
   public HiddenLockfileCache getHiddenLockfileCache() {
     return hiddenLockfileCache;
+  }
+
+  /** Returns the record of this server's own writes to the workspace lockfile. */
+  public OwnLockfileWrites getOwnLockfileWrites() {
+    return ownLockfileWrites;
   }
 
   @Override
@@ -301,6 +319,9 @@ public class BazelRepositoryModule extends BlazeModule {
 
     repoEnvSupplier.set(env.getRepoEnv());
     nonstrictRepoEnvSupplier.set(env.getNonstrictRepoEnv());
+    lockfileState = ownLockfileWrites.stateToInject(env.getWorkspace());
+    lockfileGeneration = ownLockfileWrites.generation();
+    registryInputsVersion = ownLockfileWrites.registryInputsVersion();
     PackageOptions pkgOptions = env.getOptions().getOptions(PackageOptions.class);
     fetchDisabled = pkgOptions != null && !pkgOptions.getFetch();
 
@@ -869,6 +890,10 @@ public class BazelRepositoryModule extends BlazeModule {
             RepoMetadataRequirements.REQUIRE_REPO_EXTENSION_METADATA,
             requireRepoExtensionMetadataMode),
         PrecomputedValue.injected(BazelLockFileFunction.LOCKFILE_MODE, bazelLockfileMode),
+        PrecomputedValue.injected(BazelLockFileFunction.LOCKFILE_STATE, lockfileState),
+        PrecomputedValue.injected(OwnLockfileWrites.LOCKFILE_GENERATION, lockfileGeneration),
+        PrecomputedValue.injected(
+            OwnLockfileWrites.REGISTRY_INPUTS_VERSION, registryInputsVersion),
         PrecomputedValue.injected(RepositoryDirectoryValue.IS_VENDOR_COMMAND, false),
         PrecomputedValue.injected(RepositoryDirectoryValue.VENDOR_DIRECTORY, vendorDirectory),
         PrecomputedValue.injected(

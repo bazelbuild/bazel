@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.HiddenLockfileCache;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionRepoMappingEntriesFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.NonRegistryOverride;
+import com.google.devtools.build.lib.bazel.bzlmod.OwnLockfileWrites;
 import com.google.devtools.build.lib.bazel.bzlmod.RegistryFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.RepoSpecFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionEvalFunction;
@@ -244,7 +245,11 @@ public abstract class AnalysisMock extends LoadingMock {
         PrecomputedValue.injected(
             RepoMetadataRequirements.REQUIRE_REPO_EXTENSION_METADATA,
             RepositoryOptions.RequireRepoExtensionMetadataMode.FALSE),
-        PrecomputedValue.injected(BazelLockFileFunction.LOCKFILE_MODE, LockfileMode.UPDATE));
+        PrecomputedValue.injected(BazelLockFileFunction.LOCKFILE_MODE, LockfileMode.UPDATE),
+        PrecomputedValue.injected(
+            BazelLockFileFunction.LOCKFILE_STATE, BazelLockFileFunction.LockfileState.NONEXISTENT),
+        PrecomputedValue.injected(OwnLockfileWrites.LOCKFILE_GENERATION, 0L),
+        PrecomputedValue.injected(OwnLockfileWrites.REGISTRY_INPUTS_VERSION, 0L));
   }
 
   /** Returns the built-in modules. */

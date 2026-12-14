@@ -271,6 +271,7 @@ java_library(
         "ModuleExtensionEvaluationProgress.java",
         "ModuleExtensionRepoMappingEntriesFunction.java",
         "ModuleFileFunction.java",
+        "OwnLockfileWrites.java",
         "RegistryFunction.java",
         "RepoSpecFunction.java",
         "Selection.java",

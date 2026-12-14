@@ -97,9 +97,13 @@ public class BazelLockFileModule extends BlazeModule {
       // has already been reported at this point.
       return;
     }
-    HiddenLockfileCache hiddenLockfileCache =
-        env.getRuntime().getBlazeModule(BazelRepositoryModule.class).getHiddenLockfileCache();
+    BazelRepositoryModule repositoryModule =
+        env.getRuntime().getBlazeModule(BazelRepositoryModule.class);
+    HiddenLockfileCache hiddenLockfileCache = repositoryModule.getHiddenLockfileCache();
     BazelLockFileValue oldHiddenLockfile = hiddenLockfileCache.get();
+    OwnLockfileWrites ownLockfileWrites = repositoryModule.getOwnLockfileWrites();
+    // Skyframe may still hold the contents from before a previous write by this server.
+    oldLockfile = ownLockfileWrites.currentContents(oldLockfile);
 
     // All nodes corresponding to module extensions that have been evaluated in the current build
     // are done at this point. Look up entries by eval keys to record results even if validation
@@ -144,6 +148,7 @@ public class BazelLockFileModule extends BlazeModule {
     var relevantHiddenFactsVersions =
         filterRelevantFactsVersions(combinedHiddenFactsVersions, relevantHiddenFacts);
 
+    final BazelLockFileValue oldLockfileFinal = oldLockfile;
     Thread updateLockfile =
         Thread.startVirtualThread(
             () -> {
@@ -153,7 +158,7 @@ public class BazelLockFileModule extends BlazeModule {
               }
               var notReproducibleExtensionInfos =
                   combineModuleExtensions(
-                      oldLockfile.getModuleExtensions(),
+                      oldLockfileFinal.getModuleExtensions(),
                       newExtensionInfos,
                       /* hasUsages= */ depGraphValue.getExtensionUsagesTable()::containsRow,
                       /* reproducible= */ false);
@@ -186,8 +191,12 @@ public class BazelLockFileModule extends BlazeModule {
               // will be marked as dirty on the next build, which breaks commands such as `bazel
               // config` that rely on
               // com.google.devtools.build.skyframe.MemoizingEvaluator#getDoneValues.
-              if (!newLockfile.equals(oldLockfile)) {
-                updateLockfile(workspaceRoot, newLockfile);
+              if (!newLockfile.equals(oldLockfileFinal)) {
+                ownLockfileWrites.recordWrite(
+                    workspaceRoot,
+                    oldLockfileFinal,
+                    newLockfile,
+                    updateLockfile(workspaceRoot, newLockfile));
               }
             });
 
@@ -217,17 +226,10 @@ public class BazelLockFileModule extends BlazeModule {
           }
         });
 
-    // Always wait for the hidden lockfile writer, even when interrupted: it updates the cache that
-    // the next command reads.
+    // Always wait for both writers, even when interrupted: they update the hidden lockfile cache
+    // and the record of this server's own lockfile write, which the next command reads.
     Uninterruptibles.joinUninterruptibly(updateHiddenLockfile);
-    try {
-      updateLockfile.join();
-    } catch (InterruptedException e) {
-      // The workspace lockfile writer keeps running and finishes after the command returns.
-      Thread.currentThread().interrupt();
-      logger.atSevere().withCause(e).log(
-          "Interrupted while updating MODULE.bazel.lock file: %s", e.getMessage());
-    }
+    Uninterruptibles.joinUninterruptibly(updateLockfile);
   }
 
   private static ImmutableSortedMap<ModuleExtensionId, Facts> filterRelevantFacts(

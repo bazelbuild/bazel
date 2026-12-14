@@ -67,6 +67,7 @@ public class SingleExtensionEvalFunction implements SkyFunction {
   private final HiddenLockfileCache hiddenLockfileCache;
   private final Supplier<ImmutableMap<String, String>> repoEnvSupplier;
   private final Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier;
+  private final OwnLockfileWrites ownLockfileWrites;
 
   private double timeoutScaling = 1.0;
   @Nullable private ProcessWrapper processWrapper = null;
@@ -78,10 +79,25 @@ public class SingleExtensionEvalFunction implements SkyFunction {
       HiddenLockfileCache hiddenLockfileCache,
       Supplier<ImmutableMap<String, String>> repoEnvSupplier,
       Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier) {
+    this(
+        directories,
+        hiddenLockfileCache,
+        repoEnvSupplier,
+        nonstrictRepoEnvSupplier,
+        new OwnLockfileWrites());
+  }
+
+  public SingleExtensionEvalFunction(
+      BlazeDirectories directories,
+      HiddenLockfileCache hiddenLockfileCache,
+      Supplier<ImmutableMap<String, String>> repoEnvSupplier,
+      Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier,
+      OwnLockfileWrites ownLockfileWrites) {
     this.directories = directories;
     this.hiddenLockfileCache = hiddenLockfileCache;
     this.repoEnvSupplier = repoEnvSupplier;
     this.nonstrictRepoEnvSupplier = nonstrictRepoEnvSupplier;
+    this.ownLockfileWrites = ownLockfileWrites;
   }
 
   public void setDownloadManager(DownloadManager downloadManager) {
@@ -183,6 +199,11 @@ public class SingleExtensionEvalFunction implements SkyFunction {
     if (!lockfileMode.equals(LockfileMode.OFF)) {
       BazelLockFileValue workspaceLockfile =
           (BazelLockFileValue) env.getValue(BazelLockFileValue.KEY);
+      if (workspaceLockfile == null) {
+        return null;
+      }
+      // Skyframe may still hold the contents from before a previous write by this server.
+      workspaceLockfile = ownLockfileWrites.currentContents(env, workspaceLockfile);
       if (workspaceLockfile == null) {
         return null;
       }
