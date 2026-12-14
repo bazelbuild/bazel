@@ -42,7 +42,7 @@ import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 /**
- * Reads the contents of the lockfiles into {@link BazelLockFileValue}s.
+ * Reads the contents of the workspace lockfile into a {@link BazelLockFileValue}.
  *
  * <p>See {@link BazelLockFileValue} for more information.
  */
@@ -57,11 +57,9 @@ public class BazelLockFileFunction implements SkyFunction {
       Pattern.compile("<<<<<<<|=======|" + Pattern.quote("|||||||") + "|>>>>>>>");
 
   private final Path rootDirectory;
-  private final Path outputBase;
 
-  public BazelLockFileFunction(Path rootDirectory, Path outputBase) {
+  public BazelLockFileFunction(Path rootDirectory) {
     this.rootDirectory = rootDirectory;
-    this.outputBase = outputBase;
   }
 
   @Override
@@ -72,28 +70,17 @@ public class BazelLockFileFunction implements SkyFunction {
       return BazelLockFileValue.EMPTY_LOCKFILE;
     }
 
-    boolean forHiddenLockfile = skyKey == BazelLockFileValue.HIDDEN_KEY;
     RootedPath lockfilePath =
-        RootedPath.toRootedPath(
-            Root.fromPath(forHiddenLockfile ? outputBase : rootDirectory),
-            LabelConstants.MODULE_LOCKFILE_NAME);
+        RootedPath.toRootedPath(Root.fromPath(rootDirectory), LabelConstants.MODULE_LOCKFILE_NAME);
 
     // Add dependency on the lockfile to recognize changes to it
     if (env.getValue(FileValue.key(lockfilePath)) == null) {
       return null;
     }
 
-    try (SilentCloseable c =
-        Profiler.instance()
-            .profile(
-                ProfilerTask.BZLMOD,
-                forHiddenLockfile ? "parse hidden lockfile" : "parse lockfile")) {
-      return getLockfileValue(
-          lockfilePath, forHiddenLockfile ? LockfileMode.UPDATE : LOCKFILE_MODE.get(env));
+    try (SilentCloseable c = Profiler.instance().profile(ProfilerTask.BZLMOD, "parse lockfile")) {
+      return getLockfileValue(lockfilePath, LOCKFILE_MODE.get(env));
     } catch (IOException | JsonParseException | NullPointerException | IllegalArgumentException e) {
-      if (forHiddenLockfile) {
-        return BazelLockFileValue.EMPTY_LOCKFILE;
-      }
       String actionSuffix;
       if (e.getMessage() != null
           && POSSIBLE_MERGE_CONFLICT_PATTERN.matcher(e.getMessage()).find()) {
