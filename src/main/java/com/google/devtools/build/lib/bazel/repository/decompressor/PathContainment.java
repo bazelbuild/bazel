@@ -86,7 +86,7 @@ public final class PathContainment {
       current = current.getChild(segment);
       if (current.isSymbolicLink()) {
         if (++symlinksFollowed > FileSystem.MAX_SYMLINKS) {
-          throw new FileSymlinkLoopException(target + " (Too many levels of symbolic links)");
+          throw new FileSymlinkLoopException(target.asFragment());
         }
         current = followSymlink(root, canonicalRoot, current, remaining);
         if (current == null) {

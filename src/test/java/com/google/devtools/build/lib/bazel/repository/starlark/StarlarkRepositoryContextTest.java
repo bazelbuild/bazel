@@ -1054,7 +1054,7 @@ public final class StarlarkRepositoryContextTest {
 
   private Object download(StarlarkRepositoryContext ctx, String output) throws Exception {
     return ctx.download(
-        "http://localhost/" + output,
+        "https://localhost/" + output,
         output,
         /* sha256= */ "",
         /* executable= */ false,
