@@ -37,7 +37,9 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 /**
@@ -53,8 +55,11 @@ import javax.annotation.Nullable;
  * their values of a cached repo, and the directory {@code UUID} contains the cached repo contents.
  *
  * <p>On a cache hit (that is, the predeclared inputs hash matches, and recorded inputs are
- * up-to-date), the recorded inputs file has its mtime updated. Cached repos whose recorded inputs
- * file is older than {@code --repo_contents_cache_gc_max_age} are garbage collected.
+ * up-to-date) in a command that analyzes, the recorded inputs file has its mtime updated. Commands
+ * that only load packages, such as queries, load those of every {@code select()} branch, so their
+ * hits are updated only once a later command of the same server analyzes a target that depends on
+ * the repo (see {@link #refreshEntriesUsedBy}). Cached repos whose recorded inputs file is older
+ * than {@code --repo_contents_cache_gc_max_age} are garbage collected.
  */
 public final class LocalRepoContentsCache {
   public static final String RECORDED_INPUTS_SUFFIX = ".recorded_inputs";
@@ -81,6 +86,15 @@ public final class LocalRepoContentsCache {
   @Nullable private Path path;
   @Nullable private FileSystemLock sharedLock;
 
+  /** Whether the current command analyzes, which makes its cache hits update the entry's mtime. */
+  private boolean commandAnalyzes = true;
+
+  /**
+   * The entries that repos of this process link after a cache hit in a command that doesn't
+   * analyze, and whose mtime no command has updated since.
+   */
+  private final Map<String, CandidateRepo> notRefreshedEntryOfRepo = new HashMap<>();
+
   public void setPath(@Nullable Path path) {
     this.path = path;
   }
@@ -92,6 +106,11 @@ public final class LocalRepoContentsCache {
 
   public boolean isEnabled() {
     return path != null;
+  }
+
+  /** Sets whether the current command analyzes, see {@link #recordHit}. */
+  public synchronized void setCommandAnalyzes(boolean commandAnalyzes) {
+    this.commandAnalyzes = commandAnalyzes;
   }
 
   /** A candidate repo in the repo contents cache for one predeclared input hash. */
@@ -106,7 +125,7 @@ public final class LocalRepoContentsCache {
     }
 
     /** Updates the mtime of the recorded inputs file, to delay GC for this entry. */
-    public void touch() {
+    private void touch() {
       try {
         recordedInputsFile.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
       } catch (IOException e) {
@@ -141,6 +160,39 @@ public final class LocalRepoContentsCache {
       // don't outright fail; just treat it as if the cache is empty.
       return ImmutableList.of();
     }
+  }
+
+  /**
+   * Records that the repo {@code repoName} links the entry it got from a cache hit. A command that
+   * analyzes updates the entry's mtime, which garbage collection goes by. Other commands leave that
+   * to {@link #refreshEntriesUsedBy}, since a query loads the repos of every {@code select()}
+   * branch, including those of other platforms.
+   */
+  public synchronized void recordHit(String repoName, CandidateRepo entry) {
+    if (commandAnalyzes) {
+      entry.touch();
+      notRefreshedEntryOfRepo.remove(repoName);
+    } else {
+      notRefreshedEntryOfRepo.put(repoName, entry);
+    }
+  }
+
+  /**
+   * Updates the mtime of the entries that only commands without analysis got from the cache, whose
+   * repo {@code usedByAnalysis} accepts. Called at the end of a command that analyzes, as its
+   * targets may depend on a repo that an earlier command of the same server already linked.
+   */
+  public synchronized void refreshEntriesUsedBy(Predicate<String> usedByAnalysis) {
+    notRefreshedEntryOfRepo
+        .entrySet()
+        .removeIf(
+            repoAndEntry -> {
+              if (!usedByAnalysis.test(repoAndEntry.getKey())) {
+                return false;
+              }
+              repoAndEntry.getValue().touch();
+              return true;
+            });
   }
 
   private Path ensureTrashDir() throws IOException {
