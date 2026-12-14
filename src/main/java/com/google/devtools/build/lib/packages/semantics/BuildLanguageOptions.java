@@ -673,8 +673,11 @@ public abstract class BuildLanguageOptions extends OptionsBase {
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
       oldName = "experimental_starlark_static_type_checking",
       help =
-          "Enables static type checking in files and functions that contain type annotations or "
-              + "related syntax.")
+          "Enables static type checking in files and functions that contain type annotations or"
+              + " related syntax. When this flag is enabled, by default only .bzl files in the main"
+              + " repository are type-checked; but all .bzl files that contain type annotations"
+              + " (regardless of repository) have their exported globals' types inferred to allow"
+              + " type-checking load()-ed symbols used by the main repository.")
   public abstract boolean getExperimentalStarlarkTypeChecking();
 
   // TODO: b/350661266 - Delete this flag.

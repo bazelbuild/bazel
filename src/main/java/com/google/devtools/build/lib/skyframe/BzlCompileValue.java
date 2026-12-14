@@ -173,10 +173,19 @@ public abstract class BzlCompileValue implements NotComparableSkyValue {
    * Type-checking options.
    *
    * @param useTypeSyntax If true, permit type annotation syntax in the file.
+   * @param wantTypeExporting If true, BzlLoadFunction should run type tagging and export global
+   *     types (if the file uses type syntax at top level). Always true whenever {@code
+   *     wantTypeChecking} is true.
    * @param wantTypeChecking If true, BzlLoadFunction should perform static type checking.
    */
   @AutoCodec
-  public static record TypeOptions(boolean useTypeSyntax, boolean wantTypeChecking) {}
+  public static record TypeOptions(
+      boolean useTypeSyntax, boolean wantTypeExporting, boolean wantTypeChecking) {
+    public TypeOptions {
+      Preconditions.checkArgument(
+          !wantTypeChecking || wantTypeExporting, "static type checking requires type exporting");
+    }
+  }
 
   /** SkyKey for retrieving a compiled .bzl program. */
   @AutoCodec
