@@ -59,9 +59,6 @@ bool IsAbsoluteNormalizedWindowsPath(const wstring& p) {
   if (p.empty()) {
     return false;
   }
-  if (IsDevNull(p.c_str())) {
-    return true;
-  }
   if (p.find_first_of('/') != wstring::npos) {
     return false;
   }
