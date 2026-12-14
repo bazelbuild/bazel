@@ -54,6 +54,7 @@ import com.google.common.collect.Range;
 import com.google.common.collect.Sets;
 import com.google.common.eventbus.EventBus;
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionCacheChecker;
 import com.google.devtools.build.lib.actions.ActionConflictException;
@@ -1252,6 +1253,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     memoizingEvaluator.cleanupInterningPools();
     init();
   }
+
+  /** Sets a listener notified when a remotely cached action execution is injected. */
+  public void setActionInjectionListener(Consumer<Action> listener) {}
 
   /**
    * Notifies the executor that the command is complete.
