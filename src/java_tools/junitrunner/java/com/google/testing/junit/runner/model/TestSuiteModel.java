@@ -24,10 +24,8 @@ import com.google.testing.junit.runner.util.TestPropertyRunnerIntegration;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.StringWriter;
-import java.util.Collection;
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -45,7 +43,6 @@ import org.junit.runner.manipulation.Filter;
  */
 public class TestSuiteModel {
   private final TestSuiteNode rootNode;
-  private final Map<Description, TestCaseNode> testCaseMap;
   private final Map<Description, TestNode> testsMap;
   private final TestClock testClock;
   private final AtomicBoolean wroteXml = new AtomicBoolean(false);
@@ -55,7 +52,6 @@ public class TestSuiteModel {
   private TestSuiteModel(Builder builder) {
     rootNode = builder.rootNode;
     testsMap = builder.testsMap;
-    testCaseMap = filterTestCases(builder.testsMap);
     testClock = builder.testClock;
     shardingFilter = builder.shardingFilter;
     xmlResultWriter = builder.xmlResultWriter;
@@ -83,19 +79,26 @@ public class TestSuiteModel {
    * to throw a {@code NullPointerException} because JUnit4 would catch the exception and remove our
    * test listener!
    */
-  private TestCaseNode getTestCase(Description description) {
+  private @Nullable TestCaseNode getTestCase(Description description) {
     // The description shouldn't be null, but in the test runner code we avoid throwing exceptions.
-    return description == null ? null : testCaseMap.get(description);
+    TestNode node = description == null ? null : testsMap.get(description);
+    return node instanceof TestCaseNode ? (TestCaseNode) node : null;
   }
 
-  private TestNode getTest(Description description) {
+  private @Nullable TestNode getTest(Description description) {
     // The description shouldn't be null, but in the test runner code we avoid throwing exceptions.
     return description == null ? null : testsMap.get(description);
   }
 
   // VisibleForTesting
   public int getNumTestCases() {
-    return testCaseMap.size();
+    int count = 0;
+    for (TestNode node : testsMap.values()) {
+      if (node instanceof TestCaseNode) {
+        count++;
+      }
+    }
+    return count;
   }
 
   /**
@@ -194,7 +197,6 @@ public class TestSuiteModel {
                   .orElseThrow(() -> new IllegalStateException("expected to find test suite node"));
       TestCaseNode testCase = new TestCaseNode(description, testSuite);
       testsMap.put(description, testCase);
-      testCaseMap.put(description, testCase);
       testSuite.addTestCase(testCase);
       // since this is the first time we're learning of this, the timing data will be incorrect :(
       testCase.testFailure(throwable, now());
@@ -344,7 +346,7 @@ public class TestSuiteModel {
     }
 
     private Filter getShardingFilter(Description... topLevelSuites) {
-      Collection<Description> tests = new LinkedList<>();
+      List<Description> tests = new ArrayList<>();
       for (Description suite : topLevelSuites) {
         collectTests(suite, tests);
       }
@@ -352,7 +354,7 @@ public class TestSuiteModel {
       return shardingFilters.createShardingFilter(tests);
     }
 
-    private static void collectTests(Description desc, Collection<Description> tests) {
+    private static void collectTests(Description desc, List<Description> tests) {
       if (desc.isTest()) {
         tests.add(desc);
       } else {
@@ -382,27 +384,11 @@ public class TestSuiteModel {
       if (!testCaseDesc.isTest()) {
         throw new IllegalArgumentException();
       }
-      if (!shardingFilter.shouldRun(testCaseDesc)) {
-        return;
-      }
-      TestCaseNode testCase = new TestCaseNode(testCaseDesc, parentSuite);
-      testsMap.put(testCaseDesc, testCase);
-      parentSuite.addTestCase(testCase);
-    }
-  }
-
-  /**
-   * Converts the values of the Map from {@link TestNode} to {@link TestCaseNode} filtering out null
-   * values.
-   */
-  private static Map<Description, TestCaseNode> filterTestCases(Map<Description, TestNode> tests) {
-    Map<Description, TestCaseNode> filteredAndConvertedTests = new HashMap<>();
-    for (Description key : tests.keySet()) {
-      TestNode testNode = tests.get(key);
-      if (testNode instanceof TestCaseNode) {
-        filteredAndConvertedTests.put(key, (TestCaseNode) testNode);
+      if (shardingFilter.shouldRun(testCaseDesc)) {
+        TestCaseNode testCase = new TestCaseNode(testCaseDesc, parentSuite);
+        testsMap.put(testCaseDesc, testCase);
+        parentSuite.addTestCase(testCase);
       }
     }
-    return filteredAndConvertedTests;
   }
 }
