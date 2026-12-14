@@ -402,6 +402,9 @@ class MetricsCollector {
             WorkerProcessMetricsCollector.MAX_PUBLISHED_WORKER_METRICS);
 
     addSkyframeStats(buildGraphMetrics);
+    buildGraphMetrics.addAllAnalysisEvaluationsDuringExecution(
+        toEvaluationStats(
+            env.getSkyframeExecutor().getAndClearAnalysisEvaluationsDuringExecution()));
 
     RemoteAnalysisCacheStatistics remoteAnalysisCacheStatistics = collectRemoteAnalysisCacheStats();
 
@@ -478,6 +481,22 @@ class MetricsCollector {
 
     for (var entry : listener.getHitsBySkyFunctionName().entrySet()) {
       result.addCacheHitsBySkyfunction(
+          Entry.newBuilder()
+              .setKey(entry.getKey().getName())
+              .setValue(entry.getValue().get())
+              .build());
+    }
+
+    for (var entry : listener.getMissesDuringExecutionBySkyFunctionName().entrySet()) {
+      result.addAnalysisMissesDuringExecutionBySkyfunction(
+          Entry.newBuilder()
+              .setKey(entry.getKey().getName())
+              .setValue(entry.getValue().get())
+              .build());
+    }
+
+    for (var entry : listener.getHitsDuringExecutionBySkyFunctionName().entrySet()) {
+      result.addAnalysisHitsDuringExecutionBySkyfunction(
           Entry.newBuilder()
               .setKey(entry.getKey().getName())
               .setValue(entry.getValue().get())

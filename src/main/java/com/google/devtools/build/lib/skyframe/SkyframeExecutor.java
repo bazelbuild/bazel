@@ -41,12 +41,15 @@ import com.google.common.base.Stopwatch;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ClassToInstanceMap;
 import com.google.common.collect.Collections2;
+import com.google.common.collect.ConcurrentHashMultiset;
 import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Multiset;
+import com.google.common.collect.Multisets;
 import com.google.common.collect.Range;
 import com.google.common.collect.Sets;
 import com.google.common.eventbus.EventBus;
@@ -423,6 +426,20 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   private final ImmutableMap<SkyFunctionName, SkyFunction> extraSkyFunctions;
 
   SkyframeIncrementalBuildMonitor incrementalBuildMonitor = new SkyframeIncrementalBuildMonitor();
+
+  /**
+   * Analysis-phase {@link ActionLookupKey} and {@code PACKAGE} nodes built during this command's
+   * execution-phase evaluation, grouped by SkyFunction. Cleared in {@link
+   * #getAndClearAnalysisEvaluationsDuringExecution} and {@link #sync}.
+   */
+  private final ConcurrentHashMultiset<SkyFunctionName> analysisEvaluationsDuringExecution =
+      ConcurrentHashMultiset.create();
+
+  /**
+   * True while {@link #buildArtifacts} runs its non-interleaved execution-phase evaluation. Never
+   * set for Skymeld builds.
+   */
+  private volatile boolean inExecutionPhaseEvaluation = false;
 
   private final SkyFunction ignoredSubdirectoriesFunction;
 
@@ -2041,6 +2058,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       throws InterruptedException, AbruptExitException {
     checkActive();
     checkState(actionLogBufferPathGenerator != null);
+    checkState(
+        !isMergedSkyframeAnalysisExecution(), "buildArtifacts runs only for non-Skymeld builds");
 
     try (SilentCloseable c =
         Profiler.instance().profile("skyframeActionExecutor.prepareForExecution")) {
@@ -2065,14 +2084,30 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
               .setEventHandler(reporter)
               .setExecutionPhase()
               .build();
+      inExecutionPhaseEvaluation = true;
       return memoizingEvaluator.evaluate(
           Iterables.concat(targetKeys, aspectKeys, testKeys, Artifact.keys(artifactsToBuild)),
           evaluationContext);
     } finally {
+      inExecutionPhaseEvaluation = false;
       // Also releases thread locks.
       resourceManager.resetResourceUsage();
       cleanUpAfterSingleEvaluationWithActionExecution(reporter);
     }
+  }
+
+  /**
+   * Returns and clears the analysis-phase {@link ActionLookupKey} and {@code PACKAGE} nodes built
+   * during this command's execution-phase evaluation, grouped by SkyFunction in descending order of
+   * count. Only non-Skymeld builds run a non-interleaved execution-phase evaluation, so this is
+   * empty for Skymeld builds.
+   */
+  public ImmutableMap<SkyFunctionName, Integer> getAndClearAnalysisEvaluationsDuringExecution() {
+    ImmutableMap<SkyFunctionName, Integer> result =
+        Multisets.copyHighestCountFirst(analysisEvaluationsDuringExecution).entrySet().stream()
+            .collect(toImmutableMap(Multiset.Entry::getElement, Multiset.Entry::getCount));
+    analysisEvaluationsDuringExecution.clear();
+    return result;
   }
 
   public void setExecutionProgressReceiver(
@@ -3240,6 +3275,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     }
 
     incrementalBuildMonitor = new SkyframeIncrementalBuildMonitor();
+    analysisEvaluationsDuringExecution.clear();
     invalidateTransientErrors();
     sourceArtifactsSeen.reset();
     outputArtifactsSeen.reset();
@@ -3759,6 +3795,12 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
       if (state.versionChanged()) {
         skyKeyStateReceiver.evaluated(skyKey);
+        if (directDeps != null
+            && inExecutionPhaseEvaluation
+            && (isAnalysisPhaseActionLookupKey(skyKey)
+                || skyKey.functionName().equals(SkyFunctions.PACKAGE))) {
+          analysisEvaluationsDuringExecution.add(skyKey.functionName());
+        }
       }
       if (ignoreInvalidations) {
         return;

@@ -18,10 +18,13 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.eventbus.Subscribe;
+import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.InvalidationLookupMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.UploadPhaseTimings;
+import com.google.devtools.build.lib.buildtool.buildevent.ExecutionStartingEvent;
 import com.google.devtools.build.lib.concurrent.ThreadSafety;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
+import com.google.devtools.build.lib.skyframe.ActionTemplateExpansionValue.ActionTemplateExpansionKey;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
@@ -78,6 +81,11 @@ public class RemoteAnalysisCachingEventListener {
       new ConcurrentHashMap<>();
   private final ConcurrentHashMap<SkyFunctionName, AtomicLong> missesBySkyFunctionName =
       new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<SkyFunctionName, AtomicLong>
+      hitsDuringExecutionBySkyFunctionName = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<SkyFunctionName, AtomicLong>
+      missesDuringExecutionBySkyFunctionName = new ConcurrentHashMap<>();
+  private volatile boolean inExecutionPhase;
   private final ConcurrentHashMap<FunctionAndPhase, DecimalBucketer> hitLatenciesBySkyFunctionName =
       new ConcurrentHashMap<>();
   private final ConcurrentHashMap<FunctionAndPhase, DecimalBucketer>
@@ -206,6 +214,16 @@ public class RemoteAnalysisCachingEventListener {
                 .add(micros));
   }
 
+  /**
+   * Starts recording cache lookups in the during-execution hit and miss maps. Only non-Skymeld
+   * builds post {@link ExecutionStartingEvent}, so Skymeld builds leave those maps empty.
+   */
+  @Subscribe
+  @SuppressWarnings("unused")
+  public void onExecutionStarting(ExecutionStartingEvent event) {
+    inExecutionPhase = true;
+  }
+
   /** Returns the number of cache hits grouped by SkyFunction name. */
   public ImmutableMap<SkyFunctionName, AtomicLong> getHitsBySkyFunctionName() {
     return ImmutableMap.copyOf(hitsBySkyFunctionName);
@@ -214,6 +232,25 @@ public class RemoteAnalysisCachingEventListener {
   /** Returns the number of cache misses grouped by SkyFunction name. */
   public ImmutableMap<SkyFunctionName, AtomicLong> getMissesBySkyFunctionName() {
     return ImmutableMap.copyOf(missesBySkyFunctionName);
+  }
+
+  /**
+   * Returns true for analysis-phase {@link ActionLookupKey}s: every {@link ActionLookupKey} except
+   * {@link ActionTemplateExpansionKey}. This matches {@code
+   * SkyframeExecutor.isAnalysisPhaseActionLookupKey}.
+   */
+  private static boolean isAnalysisPhaseActionLookupKey(SkyKey key) {
+    return key instanceof ActionLookupKey && !(key instanceof ActionTemplateExpansionKey);
+  }
+
+  /** Returns the number of execution-phase cache hits grouped by SkyFunction name. */
+  public ImmutableMap<SkyFunctionName, AtomicLong> getHitsDuringExecutionBySkyFunctionName() {
+    return ImmutableMap.copyOf(hitsDuringExecutionBySkyFunctionName);
+  }
+
+  /** Returns the number of execution-phase cache misses grouped by SkyFunction name. */
+  public ImmutableMap<SkyFunctionName, AtomicLong> getMissesDuringExecutionBySkyFunctionName() {
+    return ImmutableMap.copyOf(missesDuringExecutionBySkyFunctionName);
   }
 
   /** Returns the latency distribution of cache hits grouped by SkyFunction name and Phase. */
@@ -267,6 +304,11 @@ public class RemoteAnalysisCachingEventListener {
     hitsBySkyFunctionName
         .computeIfAbsent(key.functionName(), k -> new AtomicLong())
         .incrementAndGet();
+    if (inExecutionPhase && isAnalysisPhaseActionLookupKey(key)) {
+      hitsDuringExecutionBySkyFunctionName
+          .computeIfAbsent(key.functionName(), k -> new AtomicLong())
+          .incrementAndGet();
+    }
     recordLatencies(hitLatenciesBySkyFunctionName, key.functionName(), phaseDurationMicros);
   }
 
@@ -280,6 +322,11 @@ public class RemoteAnalysisCachingEventListener {
     missesBySkyFunctionName
         .computeIfAbsent(key.functionName(), k -> new AtomicLong())
         .incrementAndGet();
+    if (inExecutionPhase && isAnalysisPhaseActionLookupKey(key)) {
+      missesDuringExecutionBySkyFunctionName
+          .computeIfAbsent(key.functionName(), k -> new AtomicLong())
+          .incrementAndGet();
+    }
     recordLatencies(missLatenciesBySkyFunctionName, key.functionName(), phaseDurationMicros);
 
     missesByReason.computeIfAbsent(reason, r -> new AtomicLong()).incrementAndGet();

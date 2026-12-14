@@ -35,8 +35,10 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Bui
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.CumulativeMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.Distribution;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.Entry;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.LatencyBySkyFunction;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.WorkerPoolMetrics.WorkerPoolStats;
+import com.google.devtools.build.lib.buildtool.buildevent.ExecutionStartingEvent;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -1506,5 +1508,46 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
                 throw new OutOfMemoryError();
               }
             }));
+  }
+
+  @Test
+  public void measuresAnalysisHitsAndMissesDuringExecution() throws Exception {
+    runtimeWrapper.newCommand();
+    var listener = getCommandEnvironment().getRemoteAnalysisCachingEventListener();
+    SkyKey analysisHitCt = configuredTargetKey("//a:analysis_hit");
+    SkyKey analysisMissCt = configuredTargetKey("//a:analysis_miss");
+    SkyKey analysisHitDuringExecution = configuredTargetKey("//a:exec_hit");
+    SkyKey analysisMissDuringExecution = configuredTargetKey("//a:exec_miss");
+    // Not an ActionLookupKey, so it never counts as analysis.
+    SkyKey executionMiss = () -> SkyFunctions.ACTION_EXECUTION;
+
+    // Lookups before ExecutionStartingEvent must not be attributed to the execution phase.
+    listener.recordRetrievalResult(new RetrievedValue(new SkyValue() {}), analysisHitCt, 25L);
+    listener.recordRetrievalResult(
+        NoCachedData.of(MissReason.MISS_REASON_SKYVALUE_MISS), analysisMissCt, 30L);
+
+    listener.onExecutionStarting(new ExecutionStartingEvent(ImmutableList.of()));
+
+    listener.recordRetrievalResult(
+        new RetrievedValue(new SkyValue() {}), analysisHitDuringExecution, 75L);
+    listener.recordRetrievalResult(
+        NoCachedData.of(MissReason.MISS_REASON_SKYVALUE_MISS), analysisMissDuringExecution, 100L);
+    listener.recordRetrievalResult(
+        NoCachedData.of(MissReason.MISS_REASON_SKYVALUE_MISS), executionMiss, 100L);
+
+    buildTarget("//foo:foo");
+
+    BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
+    assertThat(buildMetrics.getBuildGraphMetrics().getAnalysisEvaluationsDuringExecutionList())
+        .isEmpty();
+    RemoteAnalysisCacheStatistics stats = buildMetrics.getRemoteAnalysisCacheStatistics();
+    assertThat(stats.getAnalysisHitsDuringExecutionBySkyfunctionList())
+        .containsExactly(Entry.newBuilder().setKey("CONFIGURED_TARGET").setValue(1).build());
+    assertThat(stats.getAnalysisMissesDuringExecutionBySkyfunctionList())
+        .containsExactly(Entry.newBuilder().setKey("CONFIGURED_TARGET").setValue(1).build());
+  }
+
+  private static SkyKey configuredTargetKey(String label) {
+    return ConfiguredTargetKey.builder().setLabel(Label.parseCanonicalUnchecked(label)).build();
   }
 }
