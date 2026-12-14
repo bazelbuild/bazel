@@ -41,10 +41,21 @@ OUT_ERR_SRCS = [
 ]
 
 java_library(
+    name = "chunked_byte_string_output",
+    srcs = ["ChunkedByteStringOutput.java"],
+    deps = [
+        "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
+    ],
+)
+
+java_library(
     name = "io",
     srcs = glob(
         ["*.java"],
-        exclude = OUT_ERR_SRCS + IO_PROTO_SRCS,
+        exclude = OUT_ERR_SRCS + IO_PROTO_SRCS + ["ChunkedByteStringOutput.java"],
     ),
     deps = [
         ":io-proto",
