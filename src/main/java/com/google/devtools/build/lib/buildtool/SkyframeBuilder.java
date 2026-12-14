@@ -183,9 +183,12 @@ public class SkyframeBuilder implements Builder {
 
     // We need to extract out artifacts for the combined coverage report; these should only be built
     // after any exclusive tests have been run, otherwise the tests get run as part of the build.
+    // The baseline coverage report doesn't depend on any test and is thus built along with them.
+    Artifact baselineCoverageReport = skyframeExecutor.getBaselineCoverageReport();
     ImmutableSet<Artifact> coverageReportArtifacts =
         artifacts.stream()
             .filter(artifact -> artifact.getArtifactOwner().equals(COVERAGE_REPORT_KEY))
+            .filter(artifact -> !artifact.equals(baselineCoverageReport))
             .collect(toImmutableSet());
     Set<Artifact> artifactsToBuild = Sets.difference(artifacts, coverageReportArtifacts);
 

@@ -754,6 +754,12 @@ public final class SkyframeBuildView {
                         keepGoing))
             .collect(ImmutableSet.toImmutableSet());
     List<DetailedExitCode> detailedExitCodes = new ArrayList<>();
+    skyframeExecutor.setBaselineCoverageReport(null);
+    var coverageReportArtifacts =
+        new MemoizedCoverageReportArtifacts(
+            coverageReportActionsWrapperSupplier,
+            buildResultListener,
+            coverageArtifactsKnownCallback);
     MultiThreadPoolsQuiescingExecutor executor =
         (MultiThreadPoolsQuiescingExecutor) executors.getMergedAnalysisAndExecutionExecutor();
     Set<SkyKey> topLevelKeys =
@@ -782,6 +788,10 @@ public final class SkyframeBuildView {
                   /* shouldClearSyscallCache= */ shouldClearSyscallCache,
                   /* measuredAnalysisTime= */ buildResultListener.getAnalysisPhaseTimeInMillis(),
                   /* conflictCheckingMode= */ conflictCheckingMode);
+              // The baseline coverage report doesn't depend on any test and is thus requested while
+              // they are still running.
+              skyframeExecutor.setBaselineCoverageReport(
+                  coverageReportArtifacts.get().baselineReport());
             })) {
 
       try {
@@ -864,15 +874,9 @@ public final class SkyframeBuildView {
           if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedException();
           }
-          ImmutableSet<Artifact> coverageReportArtifacts =
-              coverageReportActionsWrapperSupplier.getCoverageReportArtifacts(
-                  buildResultListener.getAnalyzedTargets(), buildResultListener.getAnalyzedTests());
-          if (coverageArtifactsKnownCallback != null) {
-            coverageArtifactsKnownCallback.accept(coverageReportArtifacts);
-          }
           additionalArtifactsResult =
               skyframeExecutor.evaluate(
-                  Artifact.keys(coverageReportArtifacts),
+                  Artifact.keys(coverageReportArtifacts.get().outputs()),
                   keepGoing,
                   executors.executionParallelism(),
                   eventHandler);
@@ -1697,12 +1701,56 @@ public final class SkyframeBuildView {
     }
   }
 
-  /** Provides the list of coverage artifacts to be built. */
+  /**
+   * Creates the coverage report actions once all top-level targets have been analyzed or, if their
+   * analysis didn't conclude, after the tests have run.
+   */
+  private static final class MemoizedCoverageReportArtifacts {
+    private final CoverageReportActionsWrapperSupplier supplier;
+    private final BuildResultListener buildResultListener;
+    @Nullable private final Consumer<ImmutableSet<Artifact>> coverageArtifactsKnownCallback;
+    @Nullable private CoverageReportArtifacts artifacts;
+
+    MemoizedCoverageReportArtifacts(
+        CoverageReportActionsWrapperSupplier supplier,
+        BuildResultListener buildResultListener,
+        @Nullable Consumer<ImmutableSet<Artifact>> coverageArtifactsKnownCallback) {
+      this.supplier = supplier;
+      this.buildResultListener = buildResultListener;
+      this.coverageArtifactsKnownCallback = coverageArtifactsKnownCallback;
+    }
+
+    synchronized CoverageReportArtifacts get() throws InterruptedException {
+      if (artifacts == null) {
+        artifacts =
+            supplier.getCoverageReportArtifacts(
+                buildResultListener.getAnalyzedTargets(), buildResultListener.getAnalyzedTests());
+        if (coverageArtifactsKnownCallback != null) {
+          coverageArtifactsKnownCallback.accept(artifacts.outputs());
+        }
+      }
+      return artifacts;
+    }
+  }
+
+  /** Provides the coverage artifacts to be built. */
   @FunctionalInterface
   public interface CoverageReportActionsWrapperSupplier {
-    ImmutableSet<Artifact> getCoverageReportArtifacts(
+    CoverageReportArtifacts getCoverageReportArtifacts(
         Set<ConfiguredTarget> configuredTargets, Set<ConfiguredTarget> allTargetsToTest)
         throws InterruptedException;
+  }
+
+  /**
+   * The coverage artifacts to be built.
+   *
+   * @param outputs all outputs of the coverage report actions
+   * @param baselineReport the output that doesn't depend on any test, if any
+   */
+  public record CoverageReportArtifacts(
+      ImmutableSet<Artifact> outputs, @Nullable Artifact baselineReport) {
+    public static final CoverageReportArtifacts NONE =
+        new CoverageReportArtifacts(ImmutableSet.of(), /* baselineReport= */ null);
   }
 
   /** Encapsulates the context required to construct a test BuildDriverKey. */

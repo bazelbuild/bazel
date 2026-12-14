@@ -20,10 +20,10 @@ import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionConflictException;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.Actions;
-import com.google.devtools.build.lib.skyframe.PrecomputedValue.Precomputed;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 /**
@@ -31,12 +31,14 @@ import javax.annotation.Nullable;
  */
 public class CoverageReportFunction implements SkyFunction {
 
-  static final Precomputed<ImmutableList<ActionAnalysisMetadata>> COVERAGE_REPORT_KEY =
-      new Precomputed<>("coverage_report_actions");
   private final ActionKeyContext actionKeyContext;
+  private final Supplier<ImmutableList<ActionAnalysisMetadata>> actionsSupplier;
 
-  CoverageReportFunction(ActionKeyContext actionKeyContext) {
+  CoverageReportFunction(
+      ActionKeyContext actionKeyContext,
+      Supplier<ImmutableList<ActionAnalysisMetadata>> actionsSupplier) {
     this.actionKeyContext = actionKeyContext;
+    this.actionsSupplier = actionsSupplier;
   }
 
   @Override
@@ -48,10 +50,13 @@ public class CoverageReportFunction implements SkyFunction {
         CoverageReportValue.COVERAGE_REPORT_KEY,
         skyKey);
 
-    ImmutableList<ActionAnalysisMetadata> actions = COVERAGE_REPORT_KEY.get(env);
-    if (actions == null) {
+    // The actions are created anew for every build and, with merged analysis and execution, while
+    // the evaluation that executes them is already running.
+    if (PrecomputedValue.BUILD_ID.get(env) == null) {
       return null;
     }
+    ImmutableList<ActionAnalysisMetadata> actions =
+        Preconditions.checkNotNull(actionsSupplier.get());
 
     try {
       Actions.assignOwnersAndThrowIfConflictToleratingSharedActions(
