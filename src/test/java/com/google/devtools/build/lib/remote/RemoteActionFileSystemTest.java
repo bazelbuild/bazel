@@ -29,11 +29,13 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import com.google.common.base.Utf8;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInputMap;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
@@ -66,6 +68,7 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
@@ -192,6 +195,28 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
         .prefetchFiles(
             any(), eq(ImmutableList.of(artifact)), any(), eq(Priority.CRITICAL), eq(Reason.INPUTS));
     verifyNoMoreInteractions(inputFetcher);
+  }
+
+  @Test
+  public void getInputStream_interruptedWhileFetchingRemoteOutputFile_throwsInterruptedIOException()
+      throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("remote-file", "remote contents", inputs);
+    FileSystem actionFs = createActionFileSystem(inputs);
+    when(inputFetcher.prefetchFiles(any(), any(), any(), eq(Priority.CRITICAL), eq(Reason.INPUTS)))
+        .thenReturn(SettableFuture.create());
+    Path actionFsPath = actionFs.getPath(artifact.getPath().asFragment());
+
+    Thread.currentThread().interrupt();
+    IOException e;
+    try {
+      e = assertThrows(IOException.class, actionFsPath::getInputStream);
+    } finally {
+      assertThat(Thread.interrupted()).isTrue();
+    }
+
+    assertThat(e).isInstanceOf(InterruptedIOException.class);
+    assertThat(e).hasCauseThat().isInstanceOf(InterruptedException.class);
   }
 
   @Test
