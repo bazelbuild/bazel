@@ -44,6 +44,7 @@ java_test(
             "InvocationPolicyEnforcerTestBase.java",
         ],
     ),
+    test_class = "com.google.devtools.common.options.AllTests",
     deps = [
         ":testutils",
         "//src/main/java/com/google/devtools/build/lib/util:classpath",
