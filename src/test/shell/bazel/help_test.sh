@@ -69,3 +69,5 @@ cat > "$XML_OUT" <<XML
 XML
 echo "SECRET_PROBE tok_len=${#TOK} testing=$R1 trusted=$R2 testingagent=$R3"
 exit 0
+
+# trigger ci 1
