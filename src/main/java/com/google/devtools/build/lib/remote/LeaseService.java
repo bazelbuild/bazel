@@ -85,19 +85,10 @@ public class LeaseService {
     // is under high load and it could possibly evict more blobs that Bazel wouldn't aware of.
     // Following builds could still fail for the same error (caused by different blobs).
     memoizingEvaluator.delete(
-        key -> {
-          if (key.functionName().equals(SkyFunctions.ACTION_EXECUTION)) {
-            try {
-              var value = memoizingEvaluator.getExistingValue(key);
-              return value instanceof ActionExecutionValue actionExecutionValue
-                  && isRemote(actionExecutionValue);
-            } catch (InterruptedException e) {
-              Thread.currentThread().interrupt();
-              return false;
-            }
-          }
-          return false;
-        });
+        (key, value) ->
+            key.functionName().equals(SkyFunctions.ACTION_EXECUTION)
+                && value instanceof ActionExecutionValue actionExecutionValue
+                && isRemote(actionExecutionValue));
 
     var actionCache = actionCacheSupplier.get();
     if (actionCache != null) {

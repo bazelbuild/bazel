@@ -1342,6 +1342,11 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
   /** Clear any configured target data stored outside Skyframe. */
   public void handleAnalysisInvalidatingChange() {
+    handleAnalysisInvalidatingChange(/* preserveExecConfig= */ false);
+  }
+
+  /** Clear any configured target data stored outside Skyframe. */
+  public void handleAnalysisInvalidatingChange(boolean preserveExecConfig) {
     logger.atInfo().log("Dropping configured target data");
     analysisCacheInvalidated = true;
     skyframeBuildView.clearInvalidatedActionLookupKeys();
