@@ -308,12 +308,12 @@ public final class CppCompileActionBuilder implements StarlarkValue {
       // addDeclaredHeaders calls in discoverInputs below. Source headers from compiler_files are
       // skipped as they already resolve via source-artifact lookup and need not be prunable or
       // declared, avoiding unnecessary heap retention and array allocations in toList().
-      ImmutableList<Artifact> generatedCompilerFiles = ccToolchain.getGeneratedCompilerFiles();
+      NestedSet<Artifact> generatedCompilerFiles = ccToolchain.getGeneratedCompilerFiles();
       if (!generatedCompilerFiles.isEmpty()) {
         prunableHeaders =
             NestedSetBuilder.<Artifact>stableOrder()
                 .addTransitive(additionalPrunableHeaders)
-                .addAll(generatedCompilerFiles)
+                .addTransitive(generatedCompilerFiles)
                 .build();
       }
     }
