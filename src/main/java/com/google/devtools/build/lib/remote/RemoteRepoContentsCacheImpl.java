@@ -821,10 +821,8 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
 
     @Override
     public PathFragment localPathToExecPath(PathFragment localPath) {
-      // The marker file and the files of a repo fetched into a staging directory are outside the
-      // exec root and thus identified by their absolute paths.
-      if (localPath.equals(fetchedRepoMarkerFile.asFragment())
-          || !fetchedRepoDir.asFragment().endsWith(repoName.getExecPath())) {
+      // The marker file is outside the exec root and thus identified by its absolute path.
+      if (localPath.equals(fetchedRepoMarkerFile.asFragment())) {
         return localPath;
       }
       return repoName.getExecPath().getRelative(localPath.relativeTo(fetchedRepoDir.asFragment()));
