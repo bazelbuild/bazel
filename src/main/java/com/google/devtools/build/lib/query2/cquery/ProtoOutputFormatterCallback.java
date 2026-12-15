@@ -44,11 +44,14 @@ import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.query2.common.CqueryNode;
 import com.google.devtools.build.lib.query2.cquery.CqueryOptions.Transitions;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.TargetAccessor;
+import com.google.devtools.build.lib.query2.engine.QueryException;
 import com.google.devtools.build.lib.query2.proto.proto2api.Build;
 import com.google.devtools.build.lib.query2.proto.proto2api.Build.ConfiguredRuleInput;
 import com.google.devtools.build.lib.query2.proto.proto2api.Build.QueryResult;
 import com.google.devtools.build.lib.query2.query.aspectresolvers.AspectResolver;
 import com.google.devtools.build.lib.query2.query.output.ProtoOutputFormatter;
+import com.google.devtools.build.lib.server.FailureDetails.Query.Code;
+import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
@@ -268,6 +271,24 @@ class ProtoOutputFormatterCallback extends CqueryThreadsafeCallback {
   @Override
   public String getName() {
     return outputType.formatName();
+  }
+
+  @Override
+  public void process(Iterable<CqueryNode> partialResult)
+      throws QueryException, InterruptedException {
+    if (options.getExplicitAspects() && options.getProtoIncludeConfigurations()) {
+      for (CqueryNode node : partialResult) {
+        if (node instanceof AspectKey) {
+          throw new QueryException(
+              "--output="
+                  + getName()
+                  + " with --proto:include_configurations cannot represent explicit aspect nodes."
+                  + " Use --output=graph to inspect them.",
+              Code.OUTPUT_FORMAT_PREREQ_UNMET);
+        }
+      }
+    }
+    super.process(partialResult);
   }
 
   @Override
