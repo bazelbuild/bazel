@@ -1,0 +1,6 @@
+module(
+    name = "bazel_protos",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "protobuf", version = "27.2")

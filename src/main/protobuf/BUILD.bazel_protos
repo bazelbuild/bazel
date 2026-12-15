@@ -1,0 +1,102 @@
+# Keep in sync with BUILD.tools.
+
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+
+package(default_visibility = ["//visibility:public"])
+
+FILES = [
+    "action_cache",
+    "bazel_flags",
+    "builtin",
+    "crash_debugging",
+    "crosstool_config",
+    "deps",
+    "desugar_deps",
+    "execution_graph",
+    "execution_statistics",
+    "extra_actions_base",
+    "file_invalidation_data",
+    "java_compilation",
+    "memory_pressure",
+    "strategy_policy",
+    "test_status",
+    "worker_protocol",
+]
+
+[proto_library(
+    name = s + "_proto",
+    srcs = [s + ".proto"],
+) for s in FILES]
+
+proto_library(
+    name = "build_proto",
+    srcs = ["build.proto"],
+    deps = [":stardoc_output_proto"],
+)
+
+proto_library(
+    name = "analysis_v2_proto",
+    srcs = ["analysis_v2.proto"],
+    deps = [":build_proto"],
+)
+
+proto_library(
+    name = "command_server_proto",
+    srcs = ["command_server.proto"],
+    deps = [
+        ":failure_details_proto",
+        "@protobuf//:any_proto",
+    ],
+)
+
+proto_library(
+    name = "failure_details_proto",
+    srcs = ["failure_details.proto"],
+    deps = ["@protobuf//:descriptor_proto"],
+)
+
+proto_library(
+    name = "invocation_policy_proto",
+    srcs = ["invocation_policy.proto"],
+    deps = [":strategy_policy_proto"],
+)
+
+proto_library(
+    name = "option_filters_proto",
+    srcs = ["option_filters.proto"],
+)
+
+proto_library(
+    name = "command_line_proto",
+    srcs = ["command_line.proto"],
+    deps = [":option_filters_proto"],
+)
+
+proto_library(
+    name = "cache_salt_proto",
+    srcs = ["cache_salt.proto"],
+)
+
+proto_library(
+    name = "remote_scrubbing_proto",
+    srcs = ["remote_scrubbing.proto"],
+)
+
+proto_library(
+    name = "spawn_proto",
+    srcs = ["spawn.proto"],
+    deps = [
+        "@protobuf//:duration_proto",
+        "@protobuf//:timestamp_proto",
+    ],
+)
+
+proto_library(
+    name = "stardoc_output_proto",
+    srcs = ["stardoc_output.proto"],
+)
+
+proto_library(
+    name = "xcode_proto",
+    srcs = ["xcode_config.proto"],
+)
