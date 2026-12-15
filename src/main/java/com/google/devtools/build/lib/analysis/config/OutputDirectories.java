@@ -18,12 +18,10 @@ package com.google.devtools.build.lib.analysis.config;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
-import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
-import javax.annotation.Nullable;
 
 /**
  * Logic for figuring out what base directories to place outputs generated from a given
@@ -98,11 +96,7 @@ public class OutputDirectories {
 
   private final boolean mergeGenfilesDirectory;
 
-  OutputDirectories(
-      BlazeDirectories directories,
-      CoreOptions options,
-      @Nullable PlatformOptions platformOptions,
-      String mnemonic) {
+  OutputDirectories(BlazeDirectories directories, CoreOptions options, String mnemonic) {
     this.directories = directories;
     this.mnemonic = mnemonic;
 
