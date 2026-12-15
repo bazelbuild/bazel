@@ -753,6 +753,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/buildtool:__pkg__",
         "//src/test/java/com/google/devtools/build/lib/analysis/util:__pkg__",
         "//src/test/java/com/google/devtools/build/lib/skyframe:__pkg__",
+        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
         ":analysis_cache_invalidator",
@@ -796,6 +797,7 @@ java_library(
         "//src/main/java/com/google/devtools/common/options",
         "//src/main/protobuf:failure_details_java_proto",
         "//third_party/java/flogger",
+        "//third_party/java/guava:annotations",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
