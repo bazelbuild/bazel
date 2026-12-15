@@ -19,15 +19,15 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.StringEncoding;
-import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -182,14 +182,17 @@ public class ShowIncludesFilter {
     return filterShowIncludesOutputStream;
   }
 
-  public Collection<Path> getDependencies(Path root) {
-    Collection<Path> dependenciesInPath = new ArrayList<>();
-    if (filterShowIncludesOutputStream != null) {
-      for (String dep : filterShowIncludesOutputStream.getDependencies()) {
-        dependenciesInPath.add(root.getRelative(dep));
-      }
+  /**
+   * Returns the included files, parsed with the path semantics of {@code execOs}, the OS that ran
+   * the compiler. Relative paths are relative to the exec root.
+   */
+  public ImmutableList<PathFragment> getDependencies(OS execOs) {
+    if (filterShowIncludesOutputStream == null) {
+      return ImmutableList.of();
     }
-    return Collections.unmodifiableCollection(dependenciesInPath);
+    return filterShowIncludesOutputStream.getDependencies().stream()
+        .map(dep -> PathFragment.createForOs(dep, execOs))
+        .collect(toImmutableList());
   }
 
   public boolean sawPotentialUnsupportedShowIncludesLine() {
