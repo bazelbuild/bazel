@@ -48,7 +48,7 @@ public final class TestTargetExecutionSettings {
   private final Artifact runUnderExecutable;
   private final Artifact executable;
   private final boolean runfilesSymlinksCreated;
-  @Nullable private final Path runfilesDir;
+  private final Artifact runfilesTreeArtifact;
   private final Runfiles runfiles;
   private final Artifact runfilesInputManifest;
   private final Artifact instrumentedFileManifest;
@@ -81,7 +81,11 @@ public final class TestTargetExecutionSettings {
     this.testRunnerFailFast = testConfig.getTestRunnerFailFast();
     this.executable = executable;
     this.runfilesSymlinksCreated = runfilesSupport.getRunfilesTree().isBuildRunfileLinks();
-    this.runfilesDir = runfilesSupport.getRunfilesDirectory();
+    this.runfilesTreeArtifact =
+        Preconditions.checkNotNull(
+            runfilesSupport.getRunfilesTreeArtifact(),
+            "runfilesTreeArtifact for %s",
+            ruleContext.getLabel());
     this.runfiles = runfilesSupport.getRunfiles();
     this.runfilesInputManifest = runfilesSupport.getRunfilesInputManifest();
     this.instrumentedFileManifest = instrumentedFileManifest;
@@ -134,9 +138,8 @@ public final class TestTargetExecutionSettings {
   }
 
   /** Returns the directory of the runfiles. */
-  @Nullable
   public Path getRunfilesDir() {
-    return runfilesDir;
+    return runfilesTreeArtifact.getPath();
   }
 
   /** Returns the runfiles for the test. */
