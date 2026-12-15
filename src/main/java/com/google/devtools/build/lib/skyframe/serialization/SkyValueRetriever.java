@@ -19,6 +19,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.LookupAbandonedException;
 import com.google.devtools.build.lib.skyframe.serialization.SharedValueDeserializationContext.StateEvictedException;
@@ -131,7 +132,7 @@ public final class SkyValueRetriever {
 
     @CanIgnoreReturnValue
     public SerializationState transitionTo(SerializationState nextState) {
-      long now = System.nanoTime();
+      long now = BlazeClock.nanoTime();
       if (lastTransitionTimestampNanos != 0) {
         RetrievalPhase currentPhase = getPhase(this.state);
         if (currentPhase != null) {
@@ -181,7 +182,7 @@ public final class SkyValueRetriever {
       if (startTimestampNanos == 0) {
         return 0L;
       }
-      return (System.nanoTime() - startTimestampNanos) / 1000L;
+      return (BlazeClock.nanoTime() - startTimestampNanos) / 1000L;
     }
   }
 
