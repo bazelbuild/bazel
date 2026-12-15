@@ -419,11 +419,11 @@ public class ProjectFunction implements SkyFunction {
       // Default if unspecified.
       return EnforcementPolicy.WARN;
     }
-      try {
+    try {
       return EnforcementPolicy.fromString(enforcementPolicyRaw.toString().toLowerCase(Locale.ROOT));
-      } catch (IllegalArgumentException e) {
-        throw new ProjectFunctionException(
-            new TypecheckFailureException(e.getMessage() + " in " + projectFile));
+    } catch (IllegalArgumentException e) {
+      throw new ProjectFunctionException(
+          new TypecheckFailureException(e.getMessage() + " in " + projectFile));
     }
   }
 
@@ -439,20 +439,23 @@ public class ProjectFunction implements SkyFunction {
   private static Label maybeResolveAlias(
       Label originalProjectFile, Dict<?, ?> project, BzlLoadValue bzlLoadValue)
       throws ProjectFunctionException {
-    if (project.get("actual") == null) {
+    Object actual = project.get("actual");
+    if (actual == null) {
       return originalProjectFile;
-    } else if (!(project.get("actual") instanceof String)) {
+    }
+    if (!(actual instanceof String actualLabel)) {
       throw new ProjectFunctionException(
           new TypecheckFailureException(
-              String.format(
-                  "project[\"actual\"]: expected string, got %s", project.get("actual"))));
-    } else if (project.keySet().size() > 1) {
+              String.format("project[\"actual\"]: expected string, got %s", actual)));
+    }
+    if (project.keySet().size() > 1) {
       throw new ProjectFunctionException(
           new TypecheckFailureException(
               String.format(
                   "project[\"actual\"] is present, but other keys are present as well: %s",
                   project.keySet())));
-    } else if (bzlLoadValue.getModule().getGlobals().keySet().size() > 1) {
+    }
+    if (bzlLoadValue.getModule().getGlobals().keySet().size() > 1) {
       throw new ProjectFunctionException(
           new TypecheckFailureException(
               String.format(
@@ -460,7 +463,7 @@ public class ProjectFunction implements SkyFunction {
                   bzlLoadValue.getModule().getGlobals().keySet())));
     }
     try {
-      return Label.parseCanonical((String) project.get("actual"));
+      return Label.parseCanonical(actualLabel);
     } catch (LabelSyntaxException e) {
       throw new ProjectFunctionException(e);
     }
