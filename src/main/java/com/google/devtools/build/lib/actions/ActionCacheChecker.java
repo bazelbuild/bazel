@@ -22,6 +22,7 @@ import com.google.common.base.Predicate;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.Artifact.ArchivedTreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
@@ -33,7 +34,6 @@ import com.google.devtools.build.lib.actions.cache.Protos.ActionCacheStatistics.
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
-import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.events.EventKind;
@@ -470,7 +470,7 @@ public class ActionCacheChecker {
   @Nullable
   public Token getTokenIfNeedToExecute(
       Action action,
-      List<Artifact> resolvedCacheArtifacts,
+      @Nullable CachedInputs resolvedCacheArtifacts,
       Map<String, String> clientEnv,
       OutputPermissions outputPermissions,
       EventHandler handler,
@@ -502,15 +502,15 @@ public class ActionCacheChecker {
           action);
       // When inputs are pruned, the action cache stores all used inputs. Otherwise, it only stores
       // discovered inputs.
-      if (entry != null && !entry.isCorrupted() && entry.prunedInputs()) {
-        actionInputs = NestedSetBuilder.wrap(Order.STABLE_ORDER, resolvedCacheArtifacts);
-      } else {
-        actionInputs =
-            NestedSetBuilder.<Artifact>stableOrder()
-                .addTransitive(action.getMandatoryInputs())
-                .addAll(resolvedCacheArtifacts)
-                .build();
+      NestedSetBuilder<Artifact> actionInputsBuilder = NestedSetBuilder.stableOrder();
+      if (entry == null || entry.isCorrupted() || !entry.prunedInputs()) {
+        actionInputsBuilder.addTransitive(action.getMandatoryInputs());
       }
+      actionInputs =
+          actionInputsBuilder
+              .addAll(resolvedCacheArtifacts.directInputs())
+              .addAll(resolvedCacheArtifacts.schedulingDepInputs())
+              .build();
     }
 
     CachedOutputMetadata cachedOutputMetadata = null;
@@ -661,6 +661,16 @@ public class ActionCacheChecker {
     }
   }
 
+  /**
+   * Cached discovered inputs partitioned into direct inputs (which need direct Skyframe edges) and
+   * inputs tagged as beneath {@link Action#getSchedulingDependencies()}.
+   */
+  public record CachedInputs(
+      ImmutableList<Artifact> directInputs, ImmutableList<Artifact> schedulingDepInputs) {
+    public static final CachedInputs EMPTY =
+        new CachedInputs(ImmutableList.of(), ImmutableList.of());
+  }
+
   public void updateActionCache(
       Action action,
       Token token,
@@ -669,7 +679,8 @@ public class ActionCacheChecker {
       Map<String, String> clientEnv,
       OutputPermissions outputPermissions,
       String actionExecutionSalt,
-      boolean useArchivedTreeArtifacts)
+      boolean useArchivedTreeArtifacts,
+      ImmutableSet<Artifact> discoveredSchedulingDependencies)
       throws IOException, InterruptedException {
     checkState(cacheConfig.enabled(), "cache unexpectedly disabled, action: %s", action);
     Preconditions.checkArgument(token != null, "token unexpectedly null, action: %s", action);
@@ -730,12 +741,22 @@ public class ActionCacheChecker {
           action.discoversInputs() && !action.prunedInputs()
               ? action.getMandatoryInputs().toSet()
               : ImmutableSet.of();
+      NestedSet<Artifact> schedulingDependencies = action.getSchedulingDependencies();
+      boolean canTagSchedulingDeps =
+          !discoveredSchedulingDependencies.isEmpty()
+              && action.discoversInputs()
+              && !schedulingDependencies.isEmpty()
+              && !schedulingDependencies.isSingleton();
 
       for (Artifact input : action.getInputs().toList()) {
-        builder.addInputFile(
-            input,
-            getInputMetadataMaybe(inputMetadataProvider, input),
-            /* saveExecPath= */ !excludePathsFromActionCache.contains(input));
+        FileArtifactValue metadata = getInputMetadataMaybe(inputMetadataProvider, input);
+        if (action.discoversInputs() && !excludePathsFromActionCache.contains(input)) {
+          boolean isSchedulingDep =
+              canTagSchedulingDeps && discoveredSchedulingDependencies.contains(input);
+          builder.addDiscoveredInputFile(input, metadata, isSchedulingDep);
+        } else {
+          builder.addInputFile(input, metadata);
+        }
       }
     }
 
@@ -743,26 +764,16 @@ public class ActionCacheChecker {
   }
 
   @Nullable
-  public List<Artifact> getCachedInputs(Action action, PackageRootResolver resolver)
+  public CachedInputs getCachedInputs(Action action, PackageRootResolver resolver)
       throws PackageRootResolver.PackageRootException, InterruptedException {
     ActionCache.Entry entry = getCacheEntry(action);
-    if (entry == null || entry.isCorrupted()) {
-      return ImmutableList.of();
+    if (entry == null || entry.isCorrupted() || !entry.discoversInputs()) {
+      return CachedInputs.EMPTY;
     }
 
     List<PathFragment> outputs = new ArrayList<>();
     for (Artifact output : action.getOutputs()) {
       outputs.add(output.getExecPath());
-    }
-    List<PathFragment> inputExecPaths = new ArrayList<>();
-    if (entry.discoversInputs()) {
-      for (PathFragment execPath : entry.getDiscoveredInputPaths()) {
-        // Code assumes that action has only 1-2 outputs and ArrayList.contains() will be most
-        // efficient.
-        if (!outputs.contains(execPath)) {
-          inputExecPaths.add(execPath);
-        }
-      }
     }
 
     // Note that this method may trigger a violation of the desirable invariant that getInputs()
@@ -775,25 +786,65 @@ public class ActionCacheChecker {
       }
     }
 
-    ImmutableList.Builder<Artifact> inputArtifactsBuilder = ImmutableList.builder();
+    ImmutableList.Builder<Artifact> directArtifactsBuilder = ImmutableList.builder();
+    List<PathFragment> unresolvedDirect =
+        resolveDerivedOrCollectUnresolved(
+            entry.getDirectDiscoveredInputPaths(),
+            outputs,
+            allowedDerivedInputsMap,
+            directArtifactsBuilder);
+
+    ImmutableList.Builder<Artifact> schedulingDepArtifactsBuilder = ImmutableList.builder();
+    List<PathFragment> unresolvedSchedulingDeps =
+        resolveDerivedOrCollectUnresolved(
+            entry.getSchedulingDepDiscoveredInputPaths(),
+            outputs,
+            allowedDerivedInputsMap,
+            schedulingDepArtifactsBuilder);
+
+    if (!unresolvedDirect.isEmpty() || !unresolvedSchedulingDeps.isEmpty()) {
+      Map<PathFragment, SourceArtifact> resolvedArtifacts =
+          artifactResolver.resolveSourceArtifacts(
+              Iterables.concat(unresolvedDirect, unresolvedSchedulingDeps), resolver);
+      if (resolvedArtifacts == null) {
+        // We are missing some dependencies. We need to rerun this update later.
+        return null;
+      }
+      addResolvedSourceArtifacts(unresolvedDirect, resolvedArtifacts, directArtifactsBuilder);
+      addResolvedSourceArtifacts(
+          unresolvedSchedulingDeps, resolvedArtifacts, schedulingDepArtifactsBuilder);
+    }
+
+    return new CachedInputs(directArtifactsBuilder.build(), schedulingDepArtifactsBuilder.build());
+  }
+
+  private static List<PathFragment> resolveDerivedOrCollectUnresolved(
+      ImmutableList<PathFragment> cachedPaths,
+      List<PathFragment> outputs,
+      Map<PathFragment, Artifact> allowedDerivedInputsMap,
+      ImmutableList.Builder<Artifact> resolvedArtifacts) {
     List<PathFragment> unresolvedPaths = new ArrayList<>();
-    for (PathFragment execPath : inputExecPaths) {
+    for (PathFragment execPath : cachedPaths) {
+      // Code assumes that action has only 1-2 outputs and ArrayList.contains() will be most
+      // efficient.
+      if (outputs.contains(execPath)) {
+        continue;
+      }
       Artifact artifact = allowedDerivedInputsMap.get(execPath);
       if (artifact != null) {
-        inputArtifactsBuilder.add(artifact);
+        resolvedArtifacts.add(artifact);
       } else {
         // Remember this execPath, we will try to resolve it as a source artifact.
         unresolvedPaths.add(execPath);
       }
     }
+    return unresolvedPaths;
+  }
 
-    Map<PathFragment, SourceArtifact> resolvedArtifacts =
-        artifactResolver.resolveSourceArtifacts(unresolvedPaths, resolver);
-    if (resolvedArtifacts == null) {
-      // We are missing some dependencies. We need to rerun this update later.
-      return null;
-    }
-
+  private static void addResolvedSourceArtifacts(
+      List<PathFragment> unresolvedPaths,
+      Map<PathFragment, SourceArtifact> resolvedArtifacts,
+      ImmutableList.Builder<Artifact> artifactsBuilder) {
     for (PathFragment execPath : unresolvedPaths) {
       Artifact artifact = resolvedArtifacts.get(execPath);
       // If PathFragment cannot be resolved into the artifact, ignore it. This could happen if the
@@ -802,10 +853,9 @@ public class ActionCacheChecker {
       // ignore such paths because dependency checker would identify changes in inputs (ignored path
       // was used before) and will force action execution.
       if (artifact != null) {
-        inputArtifactsBuilder.add(artifact);
+        artifactsBuilder.add(artifact);
       }
     }
-    return inputArtifactsBuilder.build();
   }
 
   /**
@@ -813,7 +863,7 @@ public class ActionCacheChecker {
    */
   public Token getTokenUnconditionallyAfterFailureToRecordActionCacheHit(
       Action action,
-      List<Artifact> resolvedCacheArtifacts,
+      @Nullable CachedInputs resolvedCacheArtifacts,
       Map<String, String> clientEnv,
       OutputPermissions outputPermissions,
       EventHandler handler,

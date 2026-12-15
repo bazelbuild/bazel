@@ -18,6 +18,7 @@ import static java.util.Objects.requireNonNull;
 
 import com.google.auto.value.AutoBuilder;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import java.util.List;
 import java.util.function.Function;
 import javax.annotation.Nullable;
@@ -26,19 +27,34 @@ import javax.annotation.Nullable;
  * Holds the result(s) of an action's execution.
  *
  * @param spawnResults Returns the SpawnResults for the action.
+ * @param discoveredSchedulingDependencies Discovered inputs of this action that are guaranteed to
+ *     be beneath {@link Action#getSchedulingDependencies()}. Used when writing discovered inputs to
+ *     the action cache so that subsequent fresh-server builds can avoid adding redundant
+ *     per-artifact Skyframe edges without flattening {@link Action#getSchedulingDependencies()}.
+ *     <p>False negatives (omitting a discovered input that happens to be a scheduling dependency)
+ *     are allowed and merely result in a redundant direct Skyframe edge. False positives are
+ *     unsound and will cause stale builds. In particular, an action may only report a non-empty set
+ *     here if {@link Action#getSchedulingDependencies()} is fingerprinted in {@link Action#getKey};
+ *     otherwise, removing an artifact from {@link Action#getSchedulingDependencies()} would not
+ *     invalidate the action cache entry and Skyframe would omit the direct edge without a covering
+ *     scheduling dependency edge.
  */
 @SuppressWarnings("GoodTime")
-public record ActionResult(ImmutableList<SpawnResult> spawnResults) {
+public record ActionResult(
+    ImmutableList<SpawnResult> spawnResults,
+    ImmutableSet<Artifact> discoveredSchedulingDependencies) {
   public ActionResult {
     requireNonNull(spawnResults, "spawnResults");
+    requireNonNull(discoveredSchedulingDependencies, "discoveredSchedulingDependencies");
   }
 
   /** An empty ActionResult used by Actions that don't have any metadata to return. */
-  public static final ActionResult EMPTY = ActionResult.create(ImmutableList.of());
+  public static final ActionResult EMPTY = new ActionResult(ImmutableList.of(), ImmutableSet.of());
 
   /** Returns a builder that can be used to construct a {@link ActionResult} object. */
   public static Builder builder() {
-    return new AutoBuilder_ActionResult_Builder();
+    return new AutoBuilder_ActionResult_Builder()
+        .setDiscoveredSchedulingDependencies(ImmutableSet.of());
   }
 
   /**
@@ -277,12 +293,35 @@ public record ActionResult(ImmutableList<SpawnResult> spawnResults) {
     }
   }
 
+  /**
+   * Creates an ActionResult given a list of SpawnResults and the discovered inputs guaranteed to be
+   * beneath {@link Action#getSchedulingDependencies()}.
+   */
+  public static ActionResult create(
+      List<SpawnResult> spawnResults, ImmutableSet<Artifact> discoveredSchedulingDependencies) {
+    if (spawnResults == null && discoveredSchedulingDependencies.isEmpty()) {
+      return EMPTY;
+    }
+    return builder()
+        .setSpawnResults(
+            spawnResults == null ? ImmutableList.of() : ImmutableList.copyOf(spawnResults))
+        .setDiscoveredSchedulingDependencies(discoveredSchedulingDependencies)
+        .build();
+  }
+
   /** Builder for a {@link ActionResult} instance, which is immutable once built. */
   @AutoBuilder
   public abstract static class Builder {
 
     /** Sets the SpawnResults for the action. */
     public abstract Builder setSpawnResults(ImmutableList<SpawnResult> spawnResults);
+
+    /**
+     * Sets the discovered inputs guaranteed to be beneath {@link
+     * Action#getSchedulingDependencies()}.
+     */
+    public abstract Builder setDiscoveredSchedulingDependencies(
+        ImmutableSet<Artifact> discoveredSchedulingDependencies);
 
     /** Builds and returns an ActionResult object. */
     public abstract ActionResult build();

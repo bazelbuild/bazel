@@ -190,26 +190,26 @@ public class CompactPersistentActionCacheTest {
     cache.put(
         PathFragment.create("first"),
         builder("first", /* discoversInputs= */ true)
-            .addInputFile(a, metadata, /* saveExecPath= */ true)
-            .addInputFile(b, metadata, /* saveExecPath= */ true)
-            .addInputFile(c, metadata, /* saveExecPath= */ true)
+            .addDiscoveredInputFile(a, metadata, /* isSchedulingDep= */ false)
+            .addDiscoveredInputFile(b, metadata, /* isSchedulingDep= */ false)
+            .addDiscoveredInputFile(c, metadata, /* isSchedulingDep= */ false)
             .build());
     cache.put(
         PathFragment.create("second"),
         builder("second", /* discoversInputs= */ true)
-            .addInputFile(d, metadata, /* saveExecPath= */ true)
-            .addInputFile(c, metadata, /* saveExecPath= */ true)
-            .addInputFile(a, metadata, /* saveExecPath= */ true)
-            .addInputFile(c, metadata, /* saveExecPath= */ true)
+            .addDiscoveredInputFile(d, metadata, /* isSchedulingDep= */ false)
+            .addDiscoveredInputFile(c, metadata, /* isSchedulingDep= */ false)
+            .addDiscoveredInputFile(a, metadata, /* isSchedulingDep= */ false)
+            .addDiscoveredInputFile(c, metadata, /* isSchedulingDep= */ false)
             .build());
 
     ImmutableList<PathFragment> expectedFirst =
         ImmutableList.of(a.getExecPath(), b.getExecPath(), c.getExecPath());
     ImmutableList<PathFragment> expectedSecond =
         ImmutableList.of(d.getExecPath(), c.getExecPath(), a.getExecPath(), c.getExecPath());
-    assertThat(cache.get(PathFragment.create("first")).getDiscoveredInputPaths())
+    assertThat(cache.get(PathFragment.create("first")).getDirectDiscoveredInputPaths())
         .containsExactlyElementsIn(expectedFirst);
-    assertThat(cache.get(PathFragment.create("second")).getDiscoveredInputPaths())
+    assertThat(cache.get(PathFragment.create("second")).getDirectDiscoveredInputPaths())
         .containsExactlyElementsIn(expectedSecond);
 
     cache.save();
@@ -217,10 +217,47 @@ public class CompactPersistentActionCacheTest {
         CompactPersistentActionCache.create(
             cacheRoot, corruptedCacheRoot, tmpDir, clock, eventHandler);
     verify(eventHandler, never()).handle(any());
-    assertThat(newCache.get(PathFragment.create("first")).getDiscoveredInputPaths())
+    assertThat(newCache.get(PathFragment.create("first")).getDirectDiscoveredInputPaths())
         .containsExactlyElementsIn(expectedFirst);
-    assertThat(newCache.get(PathFragment.create("second")).getDiscoveredInputPaths())
+    assertThat(newCache.get(PathFragment.create("second")).getDirectDiscoveredInputPaths())
         .containsExactlyElementsIn(expectedSecond);
+  }
+
+  @Test
+  public void testSchedulingDepDiscoveredInputPathsRoundTrip() throws IOException {
+    Artifact direct1 = ActionsTestUtil.createArtifact(artifactRoot, "direct1.pcm");
+    Artifact direct2 = ActionsTestUtil.createArtifact(artifactRoot, "direct2.pcm");
+    Artifact sched1 = ActionsTestUtil.createArtifact(artifactRoot, "sched1.h");
+    Artifact sched2 = ActionsTestUtil.createArtifact(artifactRoot, "sched2.h");
+    FileArtifactValue metadata = createRemoteMetadata(direct1, "content");
+
+    PathFragment key = PathFragment.create("partitioned");
+    cache.put(
+        key,
+        builder("partitioned", /* discoversInputs= */ true)
+            .addDiscoveredInputFile(direct2, metadata, /* isSchedulingDep= */ false)
+            .addDiscoveredInputFile(sched2, metadata, /* isSchedulingDep= */ true)
+            .addDiscoveredInputFile(direct1, metadata, /* isSchedulingDep= */ false)
+            .addDiscoveredInputFile(sched1, metadata, /* isSchedulingDep= */ true)
+            .build());
+
+    ActionCache.Entry beforeSave = cache.get(key);
+    assertThat(beforeSave.getDirectDiscoveredInputPaths())
+        .containsExactly(direct1.getExecPath(), direct2.getExecPath());
+    assertThat(beforeSave.getSchedulingDepDiscoveredInputPaths())
+        .containsExactly(sched1.getExecPath(), sched2.getExecPath());
+
+    cache.save();
+    CompactPersistentActionCache newCache =
+        CompactPersistentActionCache.create(
+            cacheRoot, corruptedCacheRoot, tmpDir, clock, eventHandler);
+    verify(eventHandler, never()).handle(any());
+
+    ActionCache.Entry afterReload = newCache.get(key);
+    assertThat(afterReload.getDirectDiscoveredInputPaths())
+        .containsExactly(direct1.getExecPath(), direct2.getExecPath());
+    assertThat(afterReload.getSchedulingDepDiscoveredInputPaths())
+        .containsExactly(sched1.getExecPath(), sched2.getExecPath());
   }
 
   @Test

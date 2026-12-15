@@ -78,7 +78,7 @@ public class CompactPersistentActionCache implements ActionCache {
   // cache records.
   private static final int VALIDATION_KEY = -10;
 
-  private static final int VERSION = 27;
+  private static final int VERSION = 28;
 
   /**
    * A timestamp, represented as the number of minutes since the Unix epoch.
@@ -878,9 +878,12 @@ public class CompactPersistentActionCache implements ActionCache {
     if (entry.discoversInputs()) {
       maxDiscoveredInputsSize +=
           1 // pruned inputs presence marker
-              + VarInt.MAX_VARINT_SIZE // length
+              + VarInt.MAX_VARINT_SIZE // direct length
               + (VarInt.MAX_VARINT_SIZE // execPath
-                  * entry.getDiscoveredInputPaths().size());
+                  * entry.getDirectDiscoveredInputPaths().size())
+              + VarInt.MAX_VARINT_SIZE // scheduling dep length
+              + (VarInt.MAX_VARINT_SIZE // execPath
+                  * entry.getSchedulingDepDiscoveredInputPaths().size());
     }
 
     int estimatedOutputMetadataSize = 1; // presence marker
@@ -932,23 +935,8 @@ public class CompactPersistentActionCache implements ActionCache {
     VarInt.putVarInt(entry.discoversInputs() ? 1 : 0, sink);
     if (entry.discoversInputs()) {
       VarInt.putVarInt(entry.prunedInputs() ? 1 : 0, sink);
-      ImmutableList<PathFragment> discoveredInputPaths = entry.getDiscoveredInputPaths();
-      // The order of discovered inputs is irrelevant (the input digest is order-independent), so
-      // store the indices sorted and delta-encoded. Since the indexer hands out indices in
-      // insertion order, inputs that are commonly discovered together (e.g. the headers of a
-      // library) tend to have nearby indices, so most deltas fit into a single byte instead of the
-      // 3-4 bytes needed for an absolute index in a large build.
-      int[] indices = new int[discoveredInputPaths.size()];
-      for (int i = 0; i < indices.length; i++) {
-        indices[i] = indexer.getOrCreateIndex(discoveredInputPaths.get(i));
-      }
-      Arrays.sort(indices);
-      VarInt.putVarInt(indices.length, sink);
-      int previous = 0;
-      for (int index : indices) {
-        VarInt.putVarInt(index - previous, sink);
-        previous = index;
-      }
+      encodeDiscoveredInputPaths(entry.getDirectDiscoveredInputPaths(), sink);
+      encodeDiscoveredInputPaths(entry.getSchedulingDepDiscoveredInputPaths(), sink);
     }
 
     VarInt.putVarInt(entry.hasOutputMetadata() ? 1 : 0, sink);
@@ -1002,6 +990,48 @@ public class CompactPersistentActionCache implements ActionCache {
     return sink.toByteArray();
   }
 
+  private void encodeDiscoveredInputPaths(
+      ImmutableList<PathFragment> paths, UnsynchronizedByteArrayOutputStream sink)
+      throws IOException {
+    // The order of discovered inputs is irrelevant (the input digest is order-independent), so
+    // store the indices sorted and delta-encoded. Since the indexer hands out indices in
+    // insertion order, inputs that are commonly discovered together (e.g. the headers of a
+    // library) tend to have nearby indices, so most deltas fit into a single byte instead of the
+    // 3-4 bytes needed for an absolute index in a large build.
+    int[] indices = new int[paths.size()];
+    for (int i = 0; i < indices.length; i++) {
+      indices[i] = indexer.getOrCreateIndex(paths.get(i));
+    }
+    Arrays.sort(indices);
+    VarInt.putVarInt(indices.length, sink);
+    int previous = 0;
+    for (int index : indices) {
+      VarInt.putVarInt(index - previous, sink);
+      previous = index;
+    }
+  }
+
+  private ImmutableList<PathFragment> decodeDiscoveredInputPaths(ByteBuffer source)
+      throws IOException {
+    int numDiscoveredInputs = VarInt.getVarInt(source);
+    if (numDiscoveredInputs < 0) {
+      throw new IOException("Invalid discovered input count: " + numDiscoveredInputs);
+    }
+    ImmutableList.Builder<PathFragment> builder =
+        ImmutableList.builderWithExpectedSize(numDiscoveredInputs);
+    int id = 0;
+    for (int i = 0; i < numDiscoveredInputs; i++) {
+      int delta = VarInt.getVarInt(source);
+      if (delta < 0) {
+        throw new IOException("Invalid discovered input index delta: " + delta);
+      }
+      // An overflow results in a negative index, which getPathForIndex rejects.
+      id += delta;
+      builder.add(getPathForIndex(id));
+    }
+    return builder.build();
+  }
+
   private PathFragment getPathForIndex(int index) throws IOException {
     PathFragment path = indexer.getPathForIndex(index);
     if (path == null) {
@@ -1022,6 +1052,7 @@ public class CompactPersistentActionCache implements ActionCache {
       byte[] digest = MetadataDigestUtils.read(source);
 
       ImmutableList<PathFragment> discoveredInputPaths = null;
+      ImmutableList<PathFragment> schedulingDepDiscoveredInputPaths = null;
       boolean prunedInputs = false;
       int discoveredInputsPresenceMarker = VarInt.getVarInt(source);
       if (discoveredInputsPresenceMarker != 0) {
@@ -1036,23 +1067,8 @@ public class CompactPersistentActionCache implements ActionCache {
           }
           prunedInputs = true;
         }
-        int numDiscoveredInputs = VarInt.getVarInt(source);
-        if (numDiscoveredInputs < 0) {
-          throw new IOException("Invalid discovered input count: " + numDiscoveredInputs);
-        }
-        ImmutableList.Builder<PathFragment> builder =
-            ImmutableList.builderWithExpectedSize(numDiscoveredInputs);
-        int id = 0;
-        for (int i = 0; i < numDiscoveredInputs; i++) {
-          int delta = VarInt.getVarInt(source);
-          if (delta < 0) {
-            throw new IOException("Invalid discovered input index delta: " + delta);
-          }
-          // An overflow results in a negative index, which getPathForIndex rejects.
-          id += delta;
-          builder.add(getPathForIndex(id));
-        }
-        discoveredInputPaths = builder.build();
+        discoveredInputPaths = decodeDiscoveredInputPaths(source);
+        schedulingDepDiscoveredInputPaths = decodeDiscoveredInputPaths(source);
       }
 
       int outputMetadataPresenceMarker = VarInt.getVarInt(source);
@@ -1063,6 +1079,7 @@ public class CompactPersistentActionCache implements ActionCache {
         return new ActionCache.Entry(
             digest,
             discoveredInputPaths,
+            schedulingDepDiscoveredInputPaths,
             prunedInputs,
             /* outputFileMetadata= */ ImmutableMap.of(),
             /* outputTreeMetadata= */ ImmutableMap.of(),
@@ -1142,6 +1159,7 @@ public class CompactPersistentActionCache implements ActionCache {
       return new ActionCache.Entry(
           digest,
           discoveredInputPaths,
+          schedulingDepDiscoveredInputPaths,
           prunedInputs,
           outputFiles.buildOrThrow(),
           outputTrees.buildOrThrow(),
