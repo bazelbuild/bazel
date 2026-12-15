@@ -994,7 +994,7 @@ public class RemoteExecutionService {
       // Windows refuses to rename onto an existing directory, while POSIX rename replaces the
       // (empty) tree artifact directory Bazel created before the spawn ran.
       if (OS.getCurrent() == OS.WINDOWS && tmpPath.isDirectory(Symlinks.NOFOLLOW)) {
-        realPath.deleteTree();
+        realPath.delete();
       }
       FileSystemUtils.moveFile(tmpPath, realPath);
     }
