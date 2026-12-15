@@ -20,6 +20,7 @@ import static com.google.common.util.concurrent.Futures.getDone;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static java.util.Objects.requireNonNull;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -304,6 +305,13 @@ public final class RemoteAnalysisCacheFactory {
     return true;
   }
 
+  @VisibleForTesting
+  static RootCodecDependencies createRootCodecDependencies(BlazeDirectories directories) {
+    return new RootCodecDependencies(
+        ImmutableList.of(
+            Root.fromPath(directories.getWorkspace()), Root.fromPath(directories.getExecRoot())));
+  }
+
   private static ObjectCodecs initAnalysisObjectCodecs(
       ObjectCodecRegistry registry,
       RuleClassProvider ruleClassProvider,
@@ -311,18 +319,13 @@ public final class RemoteAnalysisCacheFactory {
       BlazeDirectories directories,
       BuildOptions topLevelOptions,
       SettablePlatformConfigurationProvider platformConfigurationProvider) {
-    var roots = ImmutableList.<Root>builder().add(Root.fromPath(directories.getWorkspace()));
-    if (directories.isBlaze()) {
-      roots.add(Root.fromPath(directories.getBlazeExecRoot()));
-    }
-
     ImmutableClassToInstanceMap.Builder<Object> serializationDeps =
         ImmutableClassToInstanceMap.builder()
             .put(
                 ArtifactSerializationContext.class,
                 skyframeExecutor.getSkyframeBuildView().getArtifactFactory()::getSourceArtifact)
             .put(RuleClassProvider.class, ruleClassProvider)
-            .put(RootCodecDependencies.class, new RootCodecDependencies(roots.build()))
+            .put(RootCodecDependencies.class, createRootCodecDependencies(directories))
             .put(PackagePathCodecDependencies.class, skyframeExecutor::getPackagePathEntries)
             // This is needed to determine TargetData for a ConfiguredTarget during serialization.
             .put(PrerequisitePackageFunction.class, skyframeExecutor::getExistingPackage)
