@@ -16,11 +16,15 @@ package com.google.devtools.build.lib.bazel.repository.starlark;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.bazel.repository.decompressor.DecompressorValue;
@@ -39,8 +43,11 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nullable;
@@ -584,5 +591,99 @@ public class StarlarkBaseExternalContextTest {
                 /* workspace= */ null,
                 outputBase))
         .isEqualTo("/workspace/defs.bzl:1:2");
+  }
+
+  @Test
+  public void download_caseVariantDuplicateAuthUrls_keepsLastEntry() throws Exception {
+    FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    Path testPath = fs.getPath("/test");
+    testPath.createDirectory();
+    testPath.getRelative("output").createDirectory();
+    when(environment.getListener()).thenReturn(extendedEventHandler);
+    when(downloadManager.startDownload(
+            /* executorService= */ any(),
+            /* originalUrls= */ any(),
+            /* headers= */ any(),
+            /* authHeaders= */ any(),
+            /* checksum= */ any(),
+            /* canonicalId= */ any(),
+            /* type= */ any(),
+            /* output= */ any(),
+            /* clientEnv= */ any(),
+            /* context= */ any(),
+            /* mayHardlink= */ anyBoolean()))
+        .thenReturn(new CompletableFuture<>());
+
+    Dict<String, Dict<String, Object>> auth =
+        Dict.<String, Dict<String, Object>>builder()
+            .put(
+                "HTTPS://FOO.EXAMPLE.ORG/x",
+                Dict.<String, Object>builder()
+                    .put("type", "basic")
+                    .put("login", "foouser")
+                    .put("password", "foopass")
+                    .buildImmutable())
+            .put(
+                "https://foo.example.org/x",
+                Dict.<String, Object>builder()
+                    .put("type", "basic")
+                    .put("login", "foouser")
+                    .put("password", "foopass")
+                    .buildImmutable())
+            .put(
+                "HTTPS://BAR.EXAMPLE.ORG/y",
+                Dict.<String, Object>builder()
+                    .put("type", "basic")
+                    .put("login", "firstuser")
+                    .put("password", "firstpass")
+                    .buildImmutable())
+            .put(
+                "https://bar.example.org/y",
+                Dict.<String, Object>builder()
+                    .put("type", "basic")
+                    .put("login", "seconduser")
+                    .put("password", "secondpass")
+                    .buildImmutable())
+            .buildImmutable();
+
+    try (StarlarkBaseExternalContext sbec = setupStarlarkContext(testPath)) {
+      Object unused =
+          sbec.download(
+              /* url= */ "https://foo.example.org/x",
+              /* output= */ "/test/output",
+              /* sha256= */ SHA256_EMPTY_FILE,
+              /* executable= */ false,
+              /* allowFail= */ false,
+              /* canonicalId= */ "id",
+              /* authUnchecked= */ auth,
+              /* headersUnchecked= */ Dict.<String, Dict<String, Object>>builder().buildImmutable(),
+              /* integrity= */ "",
+              /* block= */ false,
+              /* thread= */ starlarkThread);
+    }
+
+    String expectedFoo =
+        "Basic " + Base64.getEncoder().encodeToString("foouser:foopass".getBytes(UTF_8));
+    String expectedBar =
+        "Basic " + Base64.getEncoder().encodeToString("seconduser:secondpass".getBytes(UTF_8));
+    ImmutableMap<URI, Map<String, List<String>>> expectedAuthHeaders =
+        ImmutableMap.of(
+            URI.create("https://foo.example.org/x"),
+            ImmutableMap.of("Authorization", ImmutableList.of(expectedFoo)),
+            URI.create("https://bar.example.org/y"),
+            ImmutableMap.of("Authorization", ImmutableList.of(expectedBar)));
+    verify(downloadManager)
+        .startDownload(
+            /* executorService= */ any(),
+            /* originalUrls= */ any(),
+            /* headers= */ any(),
+            /* authHeaders= */ eq(expectedAuthHeaders),
+            /* checksum= */ any(),
+            /* canonicalId= */ any(),
+            /* type= */ any(),
+            /* output= */ any(),
+            /* clientEnv= */ any(),
+            /* context= */ any(),
+            /* mayHardlink= */ anyBoolean());
   }
 }
