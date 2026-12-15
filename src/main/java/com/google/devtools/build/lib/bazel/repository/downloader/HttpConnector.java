@@ -185,12 +185,6 @@ class HttpConnector {
           // Otherwise, treat it as a potentially transient network error and let it fall through
           // to the standard IOException handler for retries.
           throw e;
-        } catch (UnknownHostException e) {
-          String message = "Unknown host: " + e.getMessage();
-          eventHandler.handle(Event.progress(message));
-          IOException httpException = new UnrecoverableHttpException(message);
-          httpException.addSuppressed(e);
-          throw httpException;
         } catch (IllegalArgumentException e) {
           // This will happen if the user does something like specify a port greater than 2^16-1.
           throw new UnrecoverableHttpException(e.getMessage());
@@ -258,6 +252,13 @@ class HttpConnector {
           // connections to multiple mirrors simultaneously for a large file. We don't want to
           // download that large file twice.
           connection.disconnect();
+        }
+        if (e instanceof UnknownHostException) {
+          String message = "Unknown host: " + e.getMessage();
+          eventHandler.handle(Event.progress(message));
+          IOException failure = new UnrecoverableHttpException(message);
+          failure.addSuppressed(e);
+          throw failure;
         }
         // We don't respect the Retry-After header (RFC7231 § 7.1.3) because it's rarely used and
         // tends to be too conservative when it is. We're already being good citizens by using
