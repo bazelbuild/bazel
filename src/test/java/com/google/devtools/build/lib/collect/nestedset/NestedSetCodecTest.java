@@ -655,7 +655,7 @@ public final class NestedSetCodecTest {
     ListenableFuture<?> future = (ListenableFuture<?>) deserializedSet.children;
     assertThat(future.isDone()).isFalse();
 
-    deserializerStore.cancelPendingFetches();
+    deserializerStore.cleanUp();
 
     assertThat(future.isCancelled()).isTrue();
     assertThat(getFuture.isCancelled()).isTrue();
