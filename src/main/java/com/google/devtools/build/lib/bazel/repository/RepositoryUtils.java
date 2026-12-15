@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.skyframe.PackageLookupFunction;
 import com.google.devtools.build.lib.skyframe.PackageLookupValue;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -32,7 +33,7 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.Collection;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
@@ -129,7 +130,14 @@ public class RepositoryUtils {
     boolean symlinkTargetsSpelledExactly = true;
     var directoryEntries = new HashMap<Path, ImmutableSet<String>>();
     try {
-      Collection<Path> symlinks = FileSystemUtils.traverseTree(repoDir, Path::isSymbolicLink);
+      var symlinks = new ArrayList<Path>();
+      FileSystemUtils.traverseTree(
+          repoDir,
+          (directory, entry) -> {
+            if (entry.getType() == Dirent.Type.SYMLINK) {
+              symlinks.add(directory.getChild(entry.getName()));
+            }
+          });
       Path workspaceSymlinkUnderExternal = externalRepoRoot.getChild(WORKSPACE_SYMLINK_NAME);
       if (replantSymlinksIntoMainRepo) {
         FileSystemUtils.ensureSymbolicLink(workspaceSymlinkUnderExternal, workspace);

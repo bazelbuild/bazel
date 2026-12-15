@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
-import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -38,7 +37,6 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.io.IOException;
-import java.util.Collection;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.logging.Handler;
@@ -386,21 +384,20 @@ public class AbstractContainerizingSandboxedSpawnTest {
 
   /** Return a list of all entries under the provided directory recursively. */
   private static ImmutableList<PathEntry> listDirectory(Path directory) throws IOException {
-    Collection<Path> entries = FileSystemUtils.traverseTree(directory, ignored -> true);
-    ImmutableList.Builder<PathEntry> result = ImmutableList.builderWithExpectedSize(entries.size());
-    for (Path path : entries) {
-      PathFragment relativePath = path.asFragment().relativeTo(directory.asFragment());
-      FileStatus stat = path.stat(Symlinks.NOFOLLOW);
-      if (stat.isFile()) {
-        result.add(PathEntry.create(relativePath, PathEntry.Type.FILE));
-      } else if (stat.isDirectory()) {
-        result.add(PathEntry.create(relativePath, PathEntry.Type.DIRECTORY));
-      } else if (stat.isSymbolicLink()) {
-        result.add(PathEntry.create(relativePath, PathEntry.Type.SYMLINK));
-      } else {
-        throw new AssertionError("Unexpected file type for " + path);
-      }
-    }
+    ImmutableList.Builder<PathEntry> result = ImmutableList.builder();
+    FileSystemUtils.traverseTree(
+        directory,
+        (parent, entry) -> {
+          PathFragment relativePath = parent.relativeTo(directory).getChild(entry.getName());
+          PathEntry.Type type =
+              switch (entry.getType()) {
+                case FILE -> PathEntry.Type.FILE;
+                case DIRECTORY -> PathEntry.Type.DIRECTORY;
+                case SYMLINK -> PathEntry.Type.SYMLINK;
+                case UNKNOWN -> throw new AssertionError("Unexpected file type for " + relativePath);
+              };
+          result.add(PathEntry.create(relativePath, type));
+        });
     return result.build();
   }
 

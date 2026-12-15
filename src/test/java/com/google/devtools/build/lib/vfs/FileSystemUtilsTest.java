@@ -40,6 +40,7 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import org.junit.Before;
@@ -732,27 +733,27 @@ public class FileSystemUtilsTest {
   }
 
   @Test
-  public void testTraverseTree() throws IOException {
+  public void testTraverseTreeCanFilterByEntryType() throws IOException {
     createTestDirectoryTree();
 
-    Collection<Path> paths = traverseTree(topDir, p -> !p.getPathString().contains("a-dir"));
-    assertThat(paths).containsExactly(file1, file2, bDir, file5);
+    var symlinks = new ArrayList<Path>();
+    traverseTree(
+        topDir,
+        (directory, entry) -> {
+          if (entry.getType() == Dirent.Type.SYMLINK) {
+            symlinks.add(directory.getChild(entry.getName()));
+          }
+        });
+    assertThat(symlinks).containsExactly(link1, dirLink);
   }
 
   @Test
   public void testTraverseTreeDeep() throws IOException {
     createTestDirectoryTree();
 
-    Collection<Path> paths = traverseTree(topDir, ignored -> true);
-    assertThat(paths).containsExactly(aDir,
-        file3,
-        innerDir,
-        link1,
-        file1,
-        file2,
-        dirLink,
-        bDir,
-        file5);
+    var paths = new ArrayList<Path>();
+    traverseTree(topDir, (directory, entry) -> paths.add(directory.getChild(entry.getName())));
+    assertThat(paths).containsExactly(aDir, file3, innerDir, link1, file1, file2, dirLink, bDir, file5);
   }
 
   @Test
@@ -773,10 +774,12 @@ public class FileSystemUtilsTest {
     FileSystemUtils.createEmptyFile(linkedDirFile);  // created through the link
 
     // traverseTree doesn't follow links:
-    Collection<Path> paths = traverseTree(topDir, ignored -> true);
+    var paths = new ArrayList<Path>();
+    traverseTree(topDir, (directory, entry) -> paths.add(directory.getChild(entry.getName())));
     assertThat(paths).containsExactly(dirLink2);
 
-    paths = traverseTree(linkedDir, ignored -> true);
+    paths.clear();
+    traverseTree(linkedDir, (directory, entry) -> paths.add(directory.getChild(entry.getName())));
     assertThat(paths).containsExactly(fileSystem.getPath("/linked-dir/file"));
   }
 

@@ -825,7 +825,7 @@ public abstract class FileSystemTest {
         topDir.deleteTreesBelow();
         makeTreeReadable(topDir);
         assertThat(topDir.exists()).isTrue();
-        assertThat(FileSystemUtils.traverseTree(topDir, unused -> true)).isEmpty();
+        assertThat(topDir.getDirectoryEntries()).isEmpty();
         break;
     }
   }
@@ -873,7 +873,7 @@ public abstract class FileSystemTest {
         topDir.deleteTreesBelow();
         makeTreeReadable(topDir);
         assertThat(topDir.exists()).isTrue();
-        assertThat(FileSystemUtils.traverseTree(topDir, unused -> true)).isEmpty();
+        assertThat(topDir.getDirectoryEntries()).isEmpty();
         break;
     }
   }
@@ -922,7 +922,7 @@ public abstract class FileSystemTest {
         topDir.deleteTreesBelow();
         makeTreeReadable(topDir);
         assertThat(topDir.exists()).isTrue();
-        assertThat(FileSystemUtils.traverseTree(topDir, unused -> true)).isEmpty();
+        assertThat(topDir.getDirectoryEntries()).isEmpty();
         break;
     }
   }
@@ -974,7 +974,7 @@ public abstract class FileSystemTest {
         topDir.deleteTreesBelow();
         makeTreeReadable(topDir);
         assertThat(topDir.exists()).isTrue();
-        assertThat(FileSystemUtils.traverseTree(topDir, unused -> true)).isEmpty();
+        assertThat(topDir.getDirectoryEntries()).isEmpty();
         break;
     }
   }
