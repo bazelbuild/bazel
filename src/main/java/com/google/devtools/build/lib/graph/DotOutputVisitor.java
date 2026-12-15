@@ -15,7 +15,9 @@
 
 package com.google.devtools.build.lib.graph;
 
-import java.io.PrintWriter;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.io.Writer;
 
 /**
  *  <p> An implementation of GraphVisitor for displaying graphs in dot
@@ -29,38 +31,50 @@ public class DotOutputVisitor<T> implements GraphVisitor<T> {
    * <p>The visitor writes to writer 'out', and rendering node labels as strings using the specified
    * displayer, 'disp'.
    */
-  public DotOutputVisitor(PrintWriter out, String lineTerminator, LabelSerializer<T> disp) {
+  public DotOutputVisitor(Writer out, String lineTerminator, LabelSerializer<T> disp) {
     this.out = out;
     this.lineTerminator = lineTerminator;
     this.disp = disp;
   }
 
   private final LabelSerializer<T> disp;
-  protected final PrintWriter out;
+  private final Writer out;
   protected final String lineTerminator;
   private boolean closeAtEnd = false;
 
+  protected final void write(String text) {
+    try {
+      out.write(text);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
   @Override
   public void beginVisit() {
-    out.printf("digraph mygraph {%s", lineTerminator);
+    write("digraph mygraph {" + lineTerminator);
   }
 
   @Override
   public void endVisit() {
-    out.printf("}%s", lineTerminator);
-    out.flush();
-    if (closeAtEnd) {
-      out.close();
+    write("}" + lineTerminator);
+    try {
+      out.flush();
+      if (closeAtEnd) {
+        out.close();
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
     }
   }
 
   @Override
   public void visitEdge(Node<T> lhs, Node<T> rhs) {
-    out.printf("  \"%s\" -> \"%s\"%s", disp.serialize(lhs), disp.serialize(rhs), lineTerminator);
+    write("  \"" + disp.serialize(lhs) + "\" -> \"" + disp.serialize(rhs) + "\"" + lineTerminator);
   }
 
   @Override
   public void visitNode(Node<T> node) {
-    out.printf("  \"%s\"%s", disp.serialize(node), lineTerminator);
+    write("  \"" + disp.serialize(node) + "\"" + lineTerminator);
   }
 }

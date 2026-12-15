@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.buildtool;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
@@ -39,10 +40,23 @@ import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.commands.AqueryCommand;
 import com.google.devtools.build.lib.server.FailureDetails.ActionQuery.Code;
+import com.google.devtools.build.lib.server.FailureDetails.Query;
+import com.google.devtools.build.lib.skyframe.actiongraph.v2.AqueryOutputHandler.OutputType;
+import com.google.devtools.build.lib.skyframe.actiongraph.v2.StreamedConsumingOutputHandler;
 import com.google.devtools.build.lib.util.io.RecordingOutErr;
+import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.ExtensionRegistry;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -51,7 +65,33 @@ import org.junit.runners.JUnit4;
 /** Integration tests for aquery. */
 @RunWith(JUnit4.class)
 public class AqueryBuildToolTest extends BuildIntegrationTestCase {
+  private static final String FAILING_OUTPUT_FILE = "failing_output";
+
   private ImmutableMap<String, QueryFunction> functions;
+
+  @Override
+  protected FileSystem createFileSystem() throws Exception {
+    return new PathTransformingDelegateFileSystem(super.createFileSystem()) {
+      @Override
+      public OutputStream getOutputStream(PathFragment path, boolean append, boolean internal)
+          throws IOException {
+        if (path.getBaseName().equals(FAILING_OUTPUT_FILE)) {
+          return new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+              throw new IOException("disk full");
+            }
+
+            @Override
+            public void flush() throws IOException {
+              throw new IOException("disk full");
+            }
+          };
+        }
+        return super.getOutputStream(path, append, internal);
+      }
+    };
+  }
 
   @Before
   public final void setFunctions() {
@@ -553,5 +593,100 @@ public class AqueryBuildToolTest extends BuildIntegrationTestCase {
 
     assertThat(result.isSuccess()).isTrue();
     assertThat(outErr.outAsLatin1()).contains("FileWrite");
+  }
+
+  @Test
+  public void testOutputWriteFailureFailsAcrossFormatsAndKeepGoing() throws Exception {
+    write(
+        "io_err_test/BUILD",
+        """
+        genrule(
+            name = "a",
+            outs = ["a.txt"],
+            cmd = "echo a > $@",
+        )
+        """);
+    getRuntime().getCommandMap().put("aquery", new AqueryCommand());
+
+    ImmutableList<String> formats =
+        ImmutableList.of(
+            "proto", "streamed_proto", "textproto", "jsonproto", "text", "commands", "summary");
+
+    ImmutableList<String> baseOptions = runtimeWrapper.getOptions();
+    for (String format : formats) {
+      assertOutputWriteFails(baseOptions, ImmutableList.of("--output=" + format, "--keep_going"));
+    }
+    assertOutputWriteFails(baseOptions, ImmutableList.of("--output=text", "--nokeep_going"));
+  }
+
+  @Test
+  public void testStreamedOutputWriteFailureUnblocksProducerUnderBackpressure() throws Exception {
+    CountDownLatch consumerInWrite = new CountDownLatch(1);
+    CountDownLatch releaseConsumer = new CountDownLatch(1);
+    OutputStream failingOut =
+        new OutputStream() {
+          @Override
+          public void write(int b) throws IOException {
+            consumerInWrite.countDown();
+            try {
+              releaseConsumer.await();
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+            throw new IOException("disk full");
+          }
+        };
+    StreamedConsumingOutputHandler handler =
+        new StreamedConsumingOutputHandler(
+            OutputType.DELIMITED_BINARY,
+            failingOut,
+            CodedOutputStream.newInstance(failingOut),
+            /* maxQueueSize= */ 1);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    Thread blockedProducer = new Thread(() -> handler.outputAction(Action.getDefaultInstance()));
+    try {
+      Future<Void> consumerFuture = executor.submit(handler.startConsumer());
+      handler.outputAction(Action.getDefaultInstance());
+      assertThat(consumerInWrite.await(10, SECONDS)).isTrue();
+      // Consumer is blocked inside write #1; fill the single slot, then park a second producer.
+      handler.outputAction(Action.getDefaultInstance());
+      blockedProducer.start();
+      while (blockedProducer.getState() != Thread.State.WAITING) {
+        Thread.yield();
+      }
+
+      releaseConsumer.countDown();
+      blockedProducer.join(10_000);
+      assertThat(blockedProducer.isAlive()).isFalse();
+      handler.stopConsumer(/* discardRemainingTasks= */ false);
+      ExecutionException thrown =
+          assertThrows(ExecutionException.class, () -> consumerFuture.get(10, SECONDS));
+      assertThat(thrown).hasCauseThat().isInstanceOf(IOException.class);
+      assertThat(thrown).hasCauseThat().hasMessageThat().contains("disk full");
+    } finally {
+      releaseConsumer.countDown();
+      blockedProducer.interrupt();
+      executor.shutdownNow();
+    }
+  }
+
+  private void assertOutputWriteFails(
+      ImmutableList<String> baseOptions, ImmutableList<String> extraFlags) throws Exception {
+    BlazeCommandDispatcher dispatcher = new BlazeCommandDispatcher(getRuntime());
+    BlazeCommandResult result =
+        dispatcher.exec(
+            ImmutableList.<String>builder()
+                .add("aquery")
+                .addAll(baseOptions)
+                .addAll(extraFlags)
+                .add("--output_file=" + FAILING_OUTPUT_FILE, "//io_err_test:a")
+                .build(),
+            "test",
+            new RecordingOutErr());
+    assertThat(result.isSuccess()).isFalse();
+    assertThat(result.getExitCode().getNumericExitCode()).isEqualTo(36);
+    assertThat(result.getDetailedExitCode().getFailureDetail().getQuery().getCode())
+        .isEqualTo(Query.Code.OUTPUT_FORMATTER_IO_EXCEPTION);
+    assertThat(result.getDetailedExitCode().getFailureDetail().getMessage()).contains("disk full");
   }
 }

@@ -677,7 +677,7 @@ public class SequencedSkyframeExecutor extends SkyframeExecutor {
         throwIfUnchecked(cause);
         throw new IllegalStateException("Unexpected exception type: ", e);
       } finally {
-        executor.shutdown();
+        executor.shutdownNow();
       }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();

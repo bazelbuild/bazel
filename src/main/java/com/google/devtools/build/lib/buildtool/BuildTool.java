@@ -954,10 +954,9 @@ public class BuildTool {
     }
 
     try (OutputStream outputStream = initOutputStream(streamingContext, localOutputFilePath);
-        PrintStream printStream = new PrintStream(outputStream);
         AqueryOutputHandler aqueryOutputHandler =
             ActionGraphProtoOutputFormatterCallback.constructAqueryOutputHandler(
-                OutputType.fromString(format), outputStream, printStream)) {
+                OutputType.fromString(format), outputStream)) {
       // These options are fixed for simplicity. We'll add more configurability if the need arises.
       ActionGraphDump actionGraphDump =
           new ActionGraphDump(

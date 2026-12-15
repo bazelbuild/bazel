@@ -40,14 +40,12 @@ import com.google.devtools.build.lib.skyframe.actiongraph.v2.StreamedConsumingOu
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.PrintStream;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
-import java.util.concurrent.LinkedBlockingQueue;
 import javax.annotation.Nullable;
 
 /** Default output callback for aquery, prints proto output. */
@@ -78,7 +76,7 @@ public class ActionGraphProtoOutputFormatterCallback extends AqueryThreadsafeCal
     this.outputType = outputType;
 
     this.actionFilters = actionFilters;
-    this.aqueryOutputHandler = constructAqueryOutputHandler(outputType, out, printStream);
+    this.aqueryOutputHandler = constructAqueryOutputHandler(outputType, out);
     this.actionGraphDump =
         new ActionGraphDump(
             options.getIncludeCommandline(),
@@ -92,15 +90,14 @@ public class ActionGraphProtoOutputFormatterCallback extends AqueryThreadsafeCal
   }
 
   public static AqueryOutputHandler constructAqueryOutputHandler(
-      OutputType outputType, OutputStream out, PrintStream printStream) {
+      OutputType outputType, OutputStream out) {
     return switch (outputType) {
       case BINARY, DELIMITED_BINARY, TEXT ->
           new StreamedConsumingOutputHandler(
               outputType,
               out,
               CodedOutputStream.newInstance(out, OUTPUT_BUFFER_SIZE),
-              printStream,
-              new LinkedBlockingQueue<>(BLOCKING_QUEUE_SIZE));
+              BLOCKING_QUEUE_SIZE);
       case JSON -> new MonolithicOutputHandler(out);
     };
   }
@@ -196,7 +193,7 @@ public class ActionGraphProtoOutputFormatterCallback extends AqueryThreadsafeCal
         throwIfUnchecked(cause);
         throw new IllegalStateException("Unexpected exception type: ", e);
       } finally {
-        executor.shutdown();
+        executor.shutdownNow();
       }
     }
   }
