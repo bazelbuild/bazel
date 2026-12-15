@@ -139,11 +139,9 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
     }
   }
 
-  @Override
-  public Artifact declareFile(String filename, Object sibling) throws EvalException {
-    context.checkMutable("actions.declare_file");
-    RuleContext ruleContext = getRuleContext();
-
+  private PathFragment getOutputPath(
+      RuleContext ruleContext, String filename, Object sibling, String outputKind)
+      throws EvalException {
     PathFragment fragment;
     if (Starlark.NONE.equals(sibling)) {
       fragment = ruleContext.getPackageDirectory().getRelative(PathFragment.create(filename));
@@ -153,13 +151,26 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
               .getOutputDirRelativePath(
                   getSemantics().getBool(EXPERIMENTAL_SIBLING_REPOSITORY_LAYOUT));
       fragment = original.replaceName(filename);
+      if (fragment == null) {
+        throw Starlark.errorf(
+            "cannot declare output %s '%s' as a sibling of '%s', which has no parent directory",
+            outputKind, filename, original);
+      }
     }
-
-    if (!fragment.startsWith(ruleContext.getPackageDirectory())) {
+    if (fragment.containsUplevelReferences()
+        || !fragment.startsWith(ruleContext.getPackageDirectory())) {
       throw Starlark.errorf(
-          "the output artifact '%s' is not under package directory '%s' for target '%s'",
-          fragment, ruleContext.getPackageDirectory(), ruleContext.getLabel());
+          "the output %s '%s' is not under package directory '%s' for target '%s'",
+          outputKind, fragment, ruleContext.getPackageDirectory(), ruleContext.getLabel());
     }
+    return fragment;
+  }
+
+  @Override
+  public Artifact declareFile(String filename, Object sibling) throws EvalException {
+    context.checkMutable("actions.declare_file");
+    RuleContext ruleContext = getRuleContext();
+    PathFragment fragment = getOutputPath(ruleContext, filename, sibling, "artifact");
     return ruleContext.getDerivedArtifact(fragment, newFileRoot());
   }
 
@@ -167,23 +178,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
   public Artifact declareDirectory(String filename, Object sibling) throws EvalException {
     context.checkMutable("actions.declare_directory");
     RuleContext ruleContext = getRuleContext();
-    PathFragment fragment;
-
-    if (Starlark.NONE.equals(sibling)) {
-      fragment = ruleContext.getPackageDirectory().getRelative(PathFragment.create(filename));
-    } else {
-      PathFragment original =
-          ((Artifact) sibling)
-              .getOutputDirRelativePath(
-                  getSemantics().getBool(EXPERIMENTAL_SIBLING_REPOSITORY_LAYOUT));
-      fragment = original.replaceName(filename);
-    }
-
-    if (!fragment.startsWith(ruleContext.getPackageDirectory())) {
-      throw Starlark.errorf(
-          "the output directory '%s' is not under package directory '%s' for target '%s'",
-          fragment, ruleContext.getPackageDirectory(), ruleContext.getLabel());
-    }
+    PathFragment fragment = getOutputPath(ruleContext, filename, sibling, "directory");
 
     Artifact result = ruleContext.getTreeArtifact(fragment, newFileRoot());
     if (!result.isTreeArtifact()) {
@@ -204,21 +199,8 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
               + "use the --allow_unresolved_symlinks command line option");
     }
 
-    Artifact result;
-    PathFragment rootRelativePath;
-    if (Starlark.NONE.equals(sibling)) {
-      rootRelativePath = ruleContext.getPackageDirectory().getRelative(filename);
-    } else {
-      PathFragment original =
-          ((Artifact) sibling)
-              .getOutputDirRelativePath(
-                  getSemantics().getBool(EXPERIMENTAL_SIBLING_REPOSITORY_LAYOUT));
-      rootRelativePath = original.replaceName(filename);
-    }
-
-    result =
-        ruleContext.getAnalysisEnvironment().getSymlinkArtifact(rootRelativePath, newFileRoot());
-
+    PathFragment rootRelativePath = getOutputPath(ruleContext, filename, sibling, "symlink");
+    Artifact result = ruleContext.getSymlinkArtifact(rootRelativePath, newFileRoot());
     if (!result.isSymlink()) {
       throw Starlark.errorf(
           "'%s' has already been declared as something other than a symlink.", filename);

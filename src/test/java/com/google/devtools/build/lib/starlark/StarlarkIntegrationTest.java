@@ -4100,6 +4100,67 @@ public class StarlarkIntegrationTest extends BuildViewTestCase {
             + "'test/starlark' for target '//test/starlark:target'");
   }
 
+  // Verifies that declare_symlink rejects an uplevel path outside a non-root package.
+  @Test
+  public void declareSymlinkInvalidDirectory_noSibling() throws Exception {
+    scratch.file("defs/BUILD");
+    scratch.file(
+        "defs/test_rule.bzl",
+        """
+        def _my_rule_impl(ctx):
+          link = ctx.actions.declare_symlink('../../other/link')
+          ctx.actions.symlink(output = link, target_path = 'link_target')
+          return [DefaultInfo(files = depset([link]))]
+        my_rule = rule(implementation = _my_rule_impl)
+        """);
+    scratch.file(
+        "test/starlark/BUILD",
+        """
+        load('//defs:test_rule.bzl', 'my_rule')
+        my_rule(name = 'target')
+        """);
+    useConfiguration("--allow_unresolved_symlinks");
+
+    reporter.removeHandler(failFastHandler);
+    assertThat(getConfiguredTarget("//test/starlark:target")).isNull();
+    assertContainsEvent(
+        "the output symlink 'other/link' is not under package directory "
+            + "'test/starlark' for target '//test/starlark:target'");
+  }
+
+  // Verifies that declare_symlink rejects a sibling artifact from another package.
+  @Test
+  public void declareSymlinkInvalidDirectory_withSibling() throws Exception {
+    scratch.file("test/dep/test_file.txt", "Test file");
+    scratch.file("test/dep/BUILD", "exports_files(['test_file.txt'])");
+    scratch.file("defs/BUILD");
+    scratch.file(
+        "defs/test_rule.bzl",
+        """
+        def _my_rule_impl(ctx):
+          link = ctx.actions.declare_symlink('link', sibling = ctx.file.dep)
+          ctx.actions.symlink(output = link, target_path = 'link_target')
+          return [DefaultInfo(files = depset([link]))]
+        my_rule = rule(
+            implementation = _my_rule_impl,
+            attrs = {'dep': attr.label(allow_single_file = True)},
+        )
+        """);
+    scratch.file(
+        "test/starlark/BUILD",
+        """
+        load('//defs:test_rule.bzl', 'my_rule')
+        my_rule(name = 'target', dep = '//test/dep:test_file.txt')
+        """);
+    useConfiguration("--allow_unresolved_symlinks");
+
+    reporter.removeHandler(failFastHandler);
+    assertThat(getConfiguredTarget("//test/starlark:target")).isNull();
+    assertContainsEvent(
+        "the output symlink 'test/dep/link' is not under package directory "
+            + "'test/starlark' for target '//test/starlark:target'");
+  }
+
   @Test
   public void testCustomMallocUnset() throws Exception {
     setUpCustomMallocRule();

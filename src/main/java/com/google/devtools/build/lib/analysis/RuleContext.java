@@ -763,6 +763,18 @@ public class RuleContext extends TargetContext
     return getAnalysisEnvironment().getTreeArtifact(rootRelativePath, root);
   }
 
+  @Override
+  public SpecialArtifact getSymlinkArtifact(
+      PathFragment rootRelativePath, ArtifactRoot root) {
+    Preconditions.checkState(
+        rootRelativePath.startsWith(getPackageDirectory()),
+        "Output artifact '%s' not under package directory '%s' for target '%s'",
+        rootRelativePath,
+        getPackageDirectory(),
+        getLabel());
+    return getAnalysisEnvironment().getSymlinkArtifact(rootRelativePath, root);
+  }
+
   /**
    * Creates a tree artifact in a directory that is unique to the package that contains the rule,
    * thus guaranteeing that it never clashes with artifacts created by rules in other packages.
