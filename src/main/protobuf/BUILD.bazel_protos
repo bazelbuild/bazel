@@ -2,8 +2,6 @@
 
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
 
-package(default_visibility = ["//visibility:private"])
-
 FILES = [
     "action_cache",
     "bazel_flags",
@@ -113,3 +111,8 @@ proto_library(
     srcs = ["xcode_config.proto"],
     visibility = ["//visibility:public"],
 )
+
+# TODO: Add proto_library targets for the remaining 4 proto files
+# (bazel_output_service.proto, bazel_output_service_rev2.proto,
+# remote_execution_log.proto, and execution_graph_writer.proto) after
+# remoteapis is submitted to BCR.
