@@ -69,7 +69,9 @@ java_library(
         ":file_op_node_map",
         ":remote_analysis_metadata_writer",
         ":skycache_common_deps_provider",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
+        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -162,7 +164,6 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
-        ":event_listener",
         ":file_dependency_serializer",
         ":file_op_node_map",
         ":invalidation_data_reference_or_future",
@@ -825,6 +826,7 @@ java_library(
         ":skycache_channel_state_advisor",
         ":skycache_reader_deps_provider",
         ":skycache_writer_deps_provider",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",

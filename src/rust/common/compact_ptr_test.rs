@@ -85,6 +85,21 @@ fn compact_ptr_is_covariant_over_t() {
 }
 
 #[gtest]
+fn compact_ptr_cast_preserves_handle_and_address() {
+    #[repr(align(64))]
+    struct Aligned64 {}
+
+    let page = RegisteredPage::new();
+    let byte_ptr = CompactPtr::<u8>::from_lease(page.lease(), 64);
+    let cast_u64: CompactPtr<u64> = byte_ptr.cast();
+    let cast_aligned: CompactPtr<Aligned64> = byte_ptr.cast();
+    expect_eq!(cast_u64.page_id(), byte_ptr.page_id());
+    expect_eq!(cast_u64.byte_offset(), 64);
+    expect_eq!(cast_u64.as_ptr().addr(), byte_ptr.as_ptr().addr());
+    expect_eq!(cast_aligned.as_ptr().addr(), byte_ptr.as_ptr().addr());
+}
+
+#[gtest]
 fn register_and_drop_lease_update_bases_table() {
     let mut buf = Box::new(0u64);
     let base = box_base(&mut buf);

@@ -24,6 +24,7 @@ import com.google.common.eventbus.EventBus;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.UploadPhaseTimings;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
@@ -324,6 +325,7 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
                 frontierNodeVersion,
                 graph,
                 eventBus,
+                listener::recordSerializedNode,
                 versionGetter,
                 emitUploadedEvents,
                 fileOp);
@@ -371,6 +373,18 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       ImmutableMap<RetrievalPhase, Long> phaseDurationMicros) {
     checkEnabled();
     listener.recordSerializationException(e, key, phaseDurationMicros);
+  }
+
+  @Override
+  public void recordSerializedNode(SkyKey key) {
+    checkEnabled();
+    listener.recordSerializedNode(key);
+  }
+
+  @Override
+  public void recordUploadPhaseTimings(UploadPhaseTimings timings) {
+    checkEnabled();
+    listener.recordUploadPhaseTimings(timings);
   }
 
   @Override

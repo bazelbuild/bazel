@@ -675,6 +675,7 @@ public class BuildTool {
         result.setBuildConfiguration(analysisResult.getConfiguration());
         result.setActualTargets(analysisResult.getTargetsToBuild());
         result.setTestTargets(analysisResult.getTargetsToTest());
+        result.setCoverageReportArtifacts(analysisResult.getCoverageReportArtifacts());
 
         try (SilentCloseable c = Profiler.instance().profile("analysisPostProcessor.process")) {
           analysisPostProcessor.process(request, env, runtime, analysisResult);
@@ -815,6 +816,9 @@ public class BuildTool {
       BuildResultListener buildResultListener = env.getBuildResultListener();
       result.setActualTargets(buildResultListener.getAnalyzedTargets());
       result.setTestTargets(buildResultListener.getAnalyzedTests());
+      if (analysisAndExecutionResult != null) {
+        result.setCoverageReportArtifacts(analysisAndExecutionResult.getCoverageReportArtifacts());
+      }
 
       if (!hasCatastrophe) {
         executionTool.nonCatastrophicFinalizations(
@@ -1365,6 +1369,9 @@ public class BuildTool {
         ie = e;
       }
 
+      for (BlazeModule module : runtime.getBlazeModules()) {
+        module.buildComplete(result);
+      }
       env.getEventBus()
           .post(
               new BuildCompleteEvent(
@@ -1373,8 +1380,8 @@ public class BuildTool {
                       BuildEventIdUtil.buildToolLogs(), BuildEventIdUtil.buildMetrics())));
     }
     // Post the build tool logs event; the corresponding local files may be contributed from
-    // modules, and this has to happen after posting the BuildCompleteEvent because that's when
-    // modules add their data to the collection.
+    // modules, and this has to happen after calling BlazeModule#buildComplete and posting the
+    // BuildCompleteEvent because that's when modules add their data to the collection.
     env.getEventBus().post(result.getBuildToolLogCollection().freeze().toEvent());
     if (ie != null) {
       if (detailedExitCode.isSuccess()) {

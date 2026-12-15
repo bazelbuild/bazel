@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.exec.ExecutorBuilder;
@@ -384,6 +385,14 @@ public abstract class BlazeModule {
   public void registerSpawnStrategies(
       SpawnStrategyRegistry.Builder registryBuilder, CommandEnvironment env)
       throws AbruptExitException, InterruptedException {}
+
+  /**
+   * Called when a build completes normally (not crashed).
+   *
+   * <p>Modules may contribute entries to {@link BuildResult#getBuildToolLogCollection()} before the
+   * build tool logs event is posted.
+   */
+  public void buildComplete(BuildResult result) {}
 
   /**
    * Called after each command.

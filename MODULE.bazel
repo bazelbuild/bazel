@@ -330,7 +330,7 @@ maven.install(
         "org.openjdk.jmh:jmh-core:1.37",
         "org.openjdk.jmh:jmh-generator-annprocess:1.37",
         "org.openjdk.jol:jol-core:0.17",
-        "org.roaringbitmap:RoaringBitmap:1.6.22",
+        "org.roaringbitmap:RoaringBitmap:1.6.29",
         "org.threeten:threeten-extra:1.8.0",
         "org.tukaani:xz:1.9",
         # The following jars are for testing.

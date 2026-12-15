@@ -667,9 +667,9 @@ public final class FileDependencySerializerTest {
   }
 
   /**
-   * Regression test for RoaringBitmap's {@code BitmapContainer.contains(RunContainer)}, which tests
-   * each run as {@code [start, start + length)} and so ignores a run's last value. Reduction once
-   * used {@code union.contains(child)} and dropped such a child, losing its run-end bit.
+   * Regression test for RoaringBitmap's {@code BitmapContainer.contains(RunContainer)} off-by-one
+   * (fixed in 1.6.27). It tested each run as {@code [start, start + length)} and ignored the last
+   * value, causing {@code union.contains(child)} to drop the child and lose its run-end bit.
    */
   @Test
   public void mergeInto_childMissingOnlyRunEndFromBitmapUnion_mergesChild() {

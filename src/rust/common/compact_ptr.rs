@@ -133,6 +133,17 @@ impl<T> CompactPtr<T> {
         ((self.0.get() & PageTable::OFFSET_MASK) as usize) << PageTable::ALIGN_SHIFT
     }
 
+    /// Casts this pointer to another pointee type `U` without changing the encoded handle.
+    ///
+    /// Unlike [`Self::from_lease`], this does not restrict `align_of::<U>()` to
+    /// [`PageTable::ALIGN`], so over-aligned allocations can still be addressed through a
+    /// `CompactPtr` (just like [`NonNull::cast`]).
+    #[must_use]
+    #[inline]
+    pub const fn cast<U>(self) -> CompactPtr<U> {
+        CompactPtr(self.0, PhantomData)
+    }
+
     /// Decodes this 32-bit `CompactPtr` back into its 64-bit `*mut T` address via
     /// [`PageTable::global`].
     ///
