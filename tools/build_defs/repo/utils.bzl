@@ -60,6 +60,41 @@ def workspace_and_buildfile(ctx):
     elif ctx.attr.build_file_content:
         ctx.file("BUILD.bazel", ctx.attr.build_file_content)
 
+def apply_overlay(ctx, root, overlay_dir):
+    """Copies an in-repository overlay into the fetched source root.
+
+    Uses disjoint staging and the repository context's normal copy checks.
+    Overlay files are non-executable, like ordinary Bazel configuration files.
+
+    Args:
+      ctx: The repository context.
+      root: The materialized source root.
+      overlay_dir: A relative directory inside root.
+    """
+    if not overlay_dir:
+        return
+
+    if any([part in ("", ".", "..", ".git") for part in overlay_dir.split("/")]) or "\\" in overlay_dir or ":" in overlay_dir:
+        fail("overlay_dir must be a relative repository directory: " + overlay_dir)
+    source = root.get_child(overlay_dir)
+    if not source.is_dir or source.realpath != source:
+        fail("overlay_dir must name an existing directory: " + overlay_dir)
+
+    # Select a staging name that cannot collide with a fetched or overlaid entry.
+    names = {entry.basename.lower(): True for entry in root.readdir() + source.readdir()}
+    staging_name = ".bazel_overlay"
+    for _ in range(len(names) + 1):
+        if staging_name not in names:
+            break
+        staging_name += "_"
+    staging = root.get_child(staging_name)
+    ctx.copy(source, staging, executable = False, watch_src = "no")
+    for entry in staging.readdir():
+        if entry.basename.lower() == ".git":
+            fail("overlay_dir must not contain Git metadata")
+        ctx.copy(entry, root.get_child(entry.basename), executable = False, watch_src = "no")
+    ctx.delete(staging)
+
 def _is_windows(ctx):
     return ctx.os.name.lower().find("windows") != -1
 

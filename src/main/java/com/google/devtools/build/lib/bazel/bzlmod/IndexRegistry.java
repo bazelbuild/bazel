@@ -333,6 +333,7 @@ public class IndexRegistry implements Registry {
     List<String> mirrorUrls;
     String integrity;
     String stripPrefix;
+    String overlayDir;
     Map<String, String> patches;
     Map<String, String> overlay;
     int patchStrip;
@@ -355,6 +356,7 @@ public class IndexRegistry implements Registry {
     Map<String, String> patches;
     int patchStrip;
     String stripPrefix;
+    String overlayDir;
     String addPrefix;
   }
 
@@ -627,6 +629,7 @@ public class IndexRegistry implements Registry {
         .setUrls(urls.build())
         .setIntegrity(sourceJson.integrity)
         .setStripPrefix(Strings.nullToEmpty(sourceJson.stripPrefix))
+        .setOverlayDir(sourceJson.overlayDir)
         .setRemotePatches(remotePatches.buildKeepingLast())
         .setOverlay(overlay.buildOrThrow())
         .setRemoteModuleFile(
@@ -702,6 +705,7 @@ public class IndexRegistry implements Registry {
         .setInitSubmodules(sourceJson.initSubmodules)
         .setVerbose(sourceJson.verbose)
         .setStripPrefix(sourceJson.stripPrefix)
+        .setOverlayDir(sourceJson.overlayDir)
         .setAddPrefix(sourceJson.addPrefix)
         .setRemoteModuleFile(
             new RemoteFile(

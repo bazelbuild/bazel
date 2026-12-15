@@ -71,6 +71,11 @@ public class GitRepoSpecBuilder {
   }
 
   @CanIgnoreReturnValue
+  public GitRepoSpecBuilder setOverlayDir(String overlayDir) {
+    return setAttr("overlay_dir", overlayDir);
+  }
+
+  @CanIgnoreReturnValue
   public GitRepoSpecBuilder setAddPrefix(String addPrefix) {
     return setAttr("add_prefix", addPrefix);
   }

@@ -60,6 +60,14 @@ public class ArchiveRepoSpecBuilder {
   }
 
   @CanIgnoreReturnValue
+  public ArchiveRepoSpecBuilder setOverlayDir(String overlayDir) {
+    if (!Strings.isNullOrEmpty(overlayDir)) {
+      attrBuilder.put("overlay_dir", overlayDir);
+    }
+    return this;
+  }
+
+  @CanIgnoreReturnValue
   public ArchiveRepoSpecBuilder setPatches(ImmutableList<Label> patches) {
     attrBuilder.put("patches", StarlarkList.immutableCopyOf(patches));
     return this;

@@ -87,6 +87,9 @@ field, which defaults to `archive`.
         Integrity][subresource-integrity] checksum of the archive
     *   `strip_prefix`: A string, the directory prefix to strip when extracting
         the source archive
+    *   `overlay_dir`: A string, a directory inside the extracted source whose
+        contents are copied onto the source root before registry overlays and
+        patches are applied.
     *   `overlay`: A JSON object containing overlay files to layer on top of the
         extracted archive. The patch files are located under the
         `/modules/$MODULE/$VERSION/overlay` directory. The keys are the
@@ -108,7 +111,7 @@ field, which defaults to `archive`.
     *   The following fields are supported, and are directly forwarded to the
         underlying `git_repository` repo rule: `remote`, `commit`,
         `shallow_since`, `init_submodules`, `verbose`, and
-        `strip_prefix`, `patch_strip`.
+        `strip_prefix`, `overlay_dir`, `patch_strip`.
     *   `commit` must be set to a full 40- or 64-character commit hash, and
         `tag` must not be set. `MODULE.bazel.lock` only records the hashes of
         registry files, so only a full commit hash pins the fetched contents.

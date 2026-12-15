@@ -14,6 +14,7 @@
 # limitations under the License.
 # pylint: disable=g-long-ternary
 
+import json
 import os
 import pathlib
 import shutil
@@ -24,6 +25,7 @@ import tempfile
 from absl.testing import absltest
 from src.test.py.bazel import test_base
 from src.test.py.bazel.bzlmod.test_utils import BazelRegistry
+from src.test.py.bazel.bzlmod.test_utils import Module
 from src.test.py.bazel.bzlmod.test_utils import integrity
 from src.test.py.bazel.bzlmod.test_utils import read
 from src.test.py.bazel.bzlmod.test_utils import scratchFile
@@ -142,6 +144,86 @@ class BazelModuleTest(test_base.TestBase):
     )
     _, stdout, _ = self.RunBazel(['run', '//:main'])
     self.assertIn('main function => aaa@1.0', stdout)
+
+  def testRegistryArchiveOverlayDir(self):
+    src = pathlib.Path(self.registries_work_dir, 'overlay_source')
+    scratchFile(
+        src / 'MODULE.bazel', ['module(name = "overlayed", version = "1.0")']
+    )
+    scratchFile(src / 'pkg' / 'source.txt', ['source'])
+    scratchFile(src / 'pkg' / 'BUILD.bazel', ['filegroup(name = "original")'])
+    scratchFile(
+        src / 'build' / 'bazel' / 'pkg' / 'BUILD.bazel',
+        ['filegroup(name = "from_overlay", srcs = ["source.txt"])'],
+    )
+    archive = self.main_registry.createArchive('overlayed', '1.0', src)
+    module = Module('overlayed', '1.0')
+    module.set_source(archive.resolve().as_uri())
+    module.set_module_dot_bazel(src / 'MODULE.bazel')
+    self.main_registry.addModule(module)
+    source_json = self.main_registry.root.joinpath(
+        'modules', 'overlayed', '1.0', 'source.json'
+    )
+    source = json.loads(source_json.read_text())
+    source['overlay_dir'] = 'build/bazel'
+    source_json.write_text(json.dumps(source))
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "overlayed", version = "1.0")']
+    )
+    self.RunBazel(['build', '@overlayed//pkg:from_overlay'])
+    _, stdout, _ = self.RunBazel([
+        'query',
+        '--registry=' + self.main_registry.getURL(),
+        '--registry=https://bcr.bazel.build',
+        '@overlayed//pkg:*',
+    ])
+    self.assertNotIn('//pkg:original', '\n'.join(stdout))
+    self.assertEqual(
+        'filegroup(name = "original")\n',
+        (src / 'pkg' / 'BUILD.bazel').read_text(),
+    )
+
+  def testRegistryGitOverlayDir(self):
+    src = pathlib.Path(self.registries_work_dir, 'overlay_git_source')
+    scratchFile(
+        src / 'MODULE.bazel', ['module(name = "overlayed", version = "1.0")']
+    )
+    scratchFile(src / 'pkg' / 'source.txt', ['source'])
+    scratchFile(src / 'pkg' / 'BUILD.bazel', ['filegroup(name = "original")'])
+    scratchFile(
+        src / 'build' / 'bazel' / 'pkg' / 'BUILD.bazel',
+        ['filegroup(name = "from_overlay", srcs = ["source.txt"])'],
+    )
+    subprocess.check_output(['git', 'init'], cwd=src)
+    subprocess.check_output(['git', 'add', '--all'], cwd=src)
+    subprocess.check_output(
+        [
+            'git', '-c', 'user.email=example@bazel-dev.org',
+            '-c', 'user.name=example', 'commit', '-m', 'Initialize',
+        ],
+        cwd=src,
+    )
+    commit = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=src, universal_newlines=True
+    ).strip()
+    self.main_registry.createGitRepoModule(
+        'overlayed', '1.0', str(src), commit=commit, overlay_dir='build/bazel'
+    )
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "overlayed", version = "1.0")']
+    )
+    self.RunBazel(['build', '@overlayed//pkg:from_overlay'])
+    _, stdout, _ = self.RunBazel([
+        'query',
+        '--registry=' + self.main_registry.getURL(),
+        '--registry=https://bcr.bazel.build',
+        '@overlayed//pkg:*',
+    ])
+    self.assertNotIn('//pkg:original', '\n'.join(stdout))
+    self.assertEqual(
+        'filegroup(name = "original")\n',
+        (src / 'pkg' / 'BUILD.bazel').read_text(),
+    )
 
   def testSimpleTransitive(self):
     self.ScratchFile('MODULE.bazel', [
