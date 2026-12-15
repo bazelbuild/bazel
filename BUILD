@@ -55,6 +55,9 @@ filegroup(
         ".bazelrc",
         ".bazelversion",
     ] + glob(
+        [".bcr/**"],
+        allow_empty = True,
+    ) + glob(
         [".gemini/*"],
         allow_empty = True,
     ),
@@ -192,6 +195,9 @@ pkg_files(
     ] + glob(
         [".bazelci/*"],
         # allow_empty = True is needed in bootstrap.
+        allow_empty = True,
+    ) + glob(
+        [".bcr/**"],
         allow_empty = True,
     ) + glob(
         [".gemini/*"],
