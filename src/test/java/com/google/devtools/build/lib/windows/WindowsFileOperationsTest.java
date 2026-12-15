@@ -214,4 +214,21 @@ public class WindowsFileOperationsTest {
     assertThat(WindowsFileOperations.isSymlinkOrJunction(longPath)).isFalse();
     assertThat(WindowsFileOperations.isSymlinkOrJunction(shortPath)).isFalse();
   }
+
+  @Test
+  public void testRelativeSymlinkCreation() throws Exception {
+    testUtil.scratchFile("dir/file.txt", "hello");
+    testUtil.createJunctions(ImmutableMap.of("junc", "dir"));
+    String links = testUtil.scratchDir("links").toString();
+
+    WindowsFileOperations.createSymlink(
+        links + "\\file", "../junc/file.txt", /* isDirectory= */ false);
+    WindowsFileOperations.createSymlink(links + "\\dir", "../junc", /* isDirectory= */ true);
+
+    assertThat(WindowsFileOperations.readSymlinkOrJunction(links + "\\file"))
+        .isEqualTo("../junc/file.txt");
+    assertThat(WindowsFileOperations.readSymlinkOrJunction(links + "\\dir")).isEqualTo("../junc");
+    assertThat(Files.readAllLines(new File(links, "file").toPath())).containsExactly("hello");
+    assertThat(new File(links, "dir").list()).asList().containsExactly("file.txt");
+  }
 }

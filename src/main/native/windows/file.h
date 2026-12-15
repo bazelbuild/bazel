@@ -175,6 +175,7 @@ int CreateJunction(const wstring& junction_name, const wstring& junction_target,
                    wstring* error);
 
 // Creates a symlink at `symlink_name`, pointing to `symlink_target`.
+// A relative `symlink_target` is stored as is.
 // Returns CreateSymlinkResult::kSuccess if could create the symlink.
 // The caller must set `is_directory` to the target's type, or its expected type
 // if the target does not exist yet. When the function returns
