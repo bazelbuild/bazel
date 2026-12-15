@@ -232,11 +232,6 @@ public final class CcToolchainProvider {
 
   // LINT.ThenChange(//src/main/starlark/builtins_bzl/common/cc/cc_helper_internal.bzl)
 
-  /** Whether the toolchains supports header parsing. */
-  public boolean supportsHeaderParsing() throws EvalException {
-    return value.getValue("_supports_header_parsing", Boolean.class);
-  }
-
   /**
    * Returns true if headers should be parsed in this build.
    *
@@ -302,15 +297,6 @@ public final class CcToolchainProvider {
   public NestedSet<Artifact> getAllFiles() throws EvalException {
     try {
       return value.getValue("all_files", Depset.class).getSet(Artifact.class);
-    } catch (TypeException e) {
-      throw new EvalException(e);
-    }
-  }
-
-  /** Returns all the files in Crosstool + libc. */
-  public NestedSet<Artifact> getAllFilesIncludingLibc() throws EvalException {
-    try {
-      return value.getValue("_all_files_including_libc", Depset.class).getSet(Artifact.class);
     } catch (TypeException e) {
       throw new EvalException(e);
     }
@@ -443,13 +429,6 @@ public final class CcToolchainProvider {
   public static boolean supportsInterfaceSharedLibraries(
       FeatureConfiguration featureConfiguration) {
     return featureConfiguration.isEnabled(CppRuleClasses.SUPPORTS_INTERFACE_SHARED_LIBRARIES);
-  }
-
-  /** Return context-sensitive fdo instrumentation path. */
-  public String getCSFdoInstrument() throws EvalException {
-    CppConfiguration cppConfiguration =
-        value.getValue("_cpp_configuration", CppConfiguration.class);
-    return cppConfiguration.getCSFdoInstrument();
   }
 
   public CcToolchainVariables getBuildVars() throws EvalException {
