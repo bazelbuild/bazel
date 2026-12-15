@@ -35,11 +35,6 @@ public abstract class Util {
 
   // ---------- Label and Target related methods
 
-  /** Checks if a PathFragment contains a '-'. */
-  public static boolean containsHyphen(PathFragment path) {
-    return path.getPathString().indexOf('-') >= 0;
-  }
-
   // ---------- Implicit dependency extractor
 
   /**

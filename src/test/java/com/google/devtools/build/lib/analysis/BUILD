@@ -1148,17 +1148,6 @@ java_test(
 )
 
 java_test(
-    name = "UtilTest",
-    srcs = ["UtilTest.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//third_party/java/junit",
-        "//third_party/java/truth",
-    ],
-)
-
-java_test(
     name = "VisibilityProviderTest",
     srcs = ["VisibilityProviderTest.java"],
     deps = [
