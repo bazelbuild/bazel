@@ -26,6 +26,10 @@ import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache.DirentTypeWithSkip;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.util.Collection;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -170,5 +174,40 @@ public final class DefaultSyscallCacheTest {
 
     FileStatus status2 = cache.statIfFound(file, Symlinks.NOFOLLOW);
     assertThat(status2).isNotNull();
+  }
+
+  @Test
+  public void clear_concurrentWithReads_isThreadSafe() throws Exception {
+    Path dir = fs.getPath("/test/dir");
+    dir.createDirectoryAndParents();
+    Path file = dir.getChild("file.txt");
+    FileSystemUtils.writeContentAsLatin1(file, "content");
+
+    int iterations = 1_000;
+    CountDownLatch start = new CountDownLatch(1);
+    try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      Future<Void> clearer =
+          executor.submit(() -> {
+            start.await();
+            for (int i = 0; i < iterations; i++) {
+              cache.clear();
+            }
+            return null;
+          });
+      Future<Void> reader =
+          executor.submit(() -> {
+            start.await();
+            for (int i = 0; i < iterations; i++) {
+              assertThat(cache.readdir(dir)).hasSize(1);
+              assertThat(cache.getType(file, Symlinks.NOFOLLOW)).isEqualTo(DirentTypeWithSkip.FILE);
+              assertThat(cache.getType(file, Symlinks.FOLLOW)).isEqualTo(DirentTypeWithSkip.FILE);
+              assertThat(cache.statIfFound(file, Symlinks.FOLLOW)).isNotNull();
+            }
+            return null;
+          });
+      start.countDown();
+      assertThat(clearer.get()).isNull();
+      assertThat(reader.get()).isNull();
+    }
   }
 }
