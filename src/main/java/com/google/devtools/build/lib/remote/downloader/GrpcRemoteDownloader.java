@@ -206,7 +206,8 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
               type,
               context);
           return null;
-        });
+        },
+        /* warnOnNotFound= */ true);
   }
 
   @Override
@@ -242,7 +243,8 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
           return baos.toByteArray();
         },
         () ->
-            httpDownloader.downloadAndRead(urls, credentials, checksum, eventHandler, clientEnv));
+            httpDownloader.downloadAndRead(urls, credentials, checksum, eventHandler, clientEnv),
+        /* warnOnNotFound= */ false);
   }
 
   private <T> T fetchBlob(
@@ -254,7 +256,8 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
       ExtendedEventHandler eventHandler,
       String context,
       BlobReader<T> blobReader,
-      FallbackDownload<T> fallback)
+      FallbackDownload<T> fallback,
+      boolean warnOnNotFound)
       throws IOException, InterruptedException {
     // file: URLs can't use the gRPC downloader.
     if (urls.stream().anyMatch(url -> Objects.equals(url.getScheme(), "file"))) {
@@ -322,8 +325,13 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
         }
         throw e;
       }
-      eventHandler.handle(
-          Event.warn("Remote Cache: " + Utils.grpcAwareErrorMessage(e, verboseFailures)));
+      boolean isNotFound =
+          e instanceof StatusRuntimeException sre
+              && sre.getStatus().getCode() == Status.Code.NOT_FOUND;
+      if (warnOnNotFound || !isNotFound) {
+        eventHandler.handle(
+            Event.warn("Remote Cache: " + Utils.grpcAwareErrorMessage(e, verboseFailures)));
+      }
       return fallback.download();
     }
   }

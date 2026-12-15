@@ -1012,6 +1012,45 @@ public class GrpcRemoteDownloaderTest {
             ImmutableMap.of());
 
     assertThat(downloaded).isEqualTo(fallbackBytes);
+    assertThat(eventHandler.getEvents()).isEmpty();
+  }
+
+  @Test
+  public void testDownloadAndRead_localFallbackWarnsOnNonNotFound() throws Exception {
+    remoteOptions.setIncompatibleRemoteDownloaderForRegistries(true);
+    remoteOptions.setRemoteDownloaderLocalFallback(true);
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder()
+                    .setStatus(Status.newBuilder().setCode(Code.INTERNAL_VALUE))
+                    .build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    byte[] fallbackBytes = "fallback".getBytes(UTF_8);
+    Downloader fallbackDownloader = mock(Downloader.class);
+    when(fallbackDownloader.downloadAndRead(any(), any(), any(), any(), any()))
+        .thenReturn(fallbackBytes);
+
+    final GrpcRemoteDownloader downloader =
+        newDownloader(new InMemoryCacheClient(), fallbackDownloader);
+
+    byte[] downloaded =
+        downloader.downloadAndRead(
+            ImmutableList.of(URI.create("https://bcr.bazel.build/modules/foo/1.0/MODULE.bazel")),
+            StaticCredentials.EMPTY,
+            Optional.empty(),
+            eventHandler,
+            ImmutableMap.of());
+
+    assertThat(downloaded).isEqualTo(fallbackBytes);
+    assertThat(eventHandler.getEvents()).hasSize(1);
+    assertThat(eventHandler.getEvents().iterator().next().getMessage()).contains("Remote Cache:");
   }
 
   @Test
