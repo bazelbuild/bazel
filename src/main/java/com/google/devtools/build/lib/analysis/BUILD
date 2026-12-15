@@ -1705,7 +1705,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/skyframe:coverage_report_value",
         "//third_party/java/guava:collect",
-        "//third_party/java/guava:eventbus",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -2153,6 +2152,7 @@ java_library(
         ":analysis_core",
         ":configured_target",
         ":target_and_configuration",
+        ":test/coverage_report_action_factory",
         ":top_level_artifact_context",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
@@ -2321,6 +2321,7 @@ java_library(
         ":analysis_result",
         ":configured_target",
         ":target_and_configuration",
+        ":test/coverage_report_action_factory",
         ":top_level_artifact_context",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_configuration",

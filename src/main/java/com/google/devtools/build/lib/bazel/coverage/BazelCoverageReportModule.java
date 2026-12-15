@@ -16,18 +16,10 @@ package com.google.devtools.build.lib.bazel.coverage;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
-import com.google.common.eventbus.EventBus;
-import com.google.common.eventbus.Subscribe;
-import com.google.devtools.build.lib.actions.ActionKeyContext;
-import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.actions.ArtifactFactory;
-import com.google.devtools.build.lib.analysis.BlazeDirectories;
-import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory;
-import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportActionsWrapper;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
-import com.google.devtools.build.lib.events.EventHandler;
+import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
@@ -36,7 +28,6 @@ import com.google.devtools.common.options.OptionEffectTag;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsClass;
 import com.google.devtools.common.options.OptionsProvider;
-import java.util.Collection;
 import javax.annotation.Nullable;
 
 /** Adds support for coverage report generation. */
@@ -77,28 +68,34 @@ public class BazelCoverageReportModule extends BlazeModule {
   }
 
   @Override
+  public void buildComplete(BuildResult result) {
+    CoverageReportArtifacts artifacts = result.getCoverageReportArtifacts();
+    if (artifacts == null) {
+      return;
+    }
+    result
+        .getBuildToolLogCollection()
+        .addLocalFile("coverage_report.lcov", artifacts.coverageReport().getPath())
+        .addLocalFile("baseline_report.lcov", artifacts.baselineReport().getPath());
+  }
+
+  @Override
+  @Nullable
   public CoverageReportActionFactory getCoverageReportFactory(OptionsProvider commandOptions) {
     Options options = commandOptions.getOptions(Options.class);
-    return new CoverageReportActionFactory() {
-      @Override
-      @Nullable
-      public CoverageReportActionsWrapper createCoverageReportActionsWrapper(
-          EventHandler eventHandler,
-          EventBus eventBus,
-          BlazeDirectories directories,
-          Collection<ConfiguredTarget> configuredTargets,
-          Collection<ConfiguredTarget> targetsToTest,
-          ArtifactFactory artifactFactory,
-          ActionKeyContext actionKeyContext,
-          ActionLookupKey actionLookupKey)
-          throws InterruptedException {
-        if (options == null || options.getCombinedReport() == ReportType.NONE) {
-          return null;
-        }
-        Preconditions.checkArgument(options.getCombinedReport() == ReportType.LCOV);
-        CoverageReportActionBuilder builder = new CoverageReportActionBuilder();
-        CoverageReportActionsWrapper wrapper =
-            builder.createCoverageActionsWrapper(
+    if (options == null || options.getCombinedReport() == ReportType.NONE) {
+      return null;
+    }
+    Preconditions.checkArgument(options.getCombinedReport() == ReportType.LCOV);
+    return (eventHandler,
+        directories,
+        configuredTargets,
+        targetsToTest,
+        artifactFactory,
+        actionKeyContext,
+        actionLookupKey) ->
+        new CoverageReportActionBuilder()
+            .createCoverageActionsWrapper(
                 eventHandler,
                 directories,
                 configuredTargets,
@@ -108,13 +105,6 @@ public class BazelCoverageReportModule extends BlazeModule {
                 actionLookupKey,
                 new BazelCoverageHelper(),
                 /* htmlReport= */ null);
-        if (wrapper == null) {
-          return null;
-        }
-        eventBus.register(new CoverageReportCollector(wrapper));
-        return wrapper;
-      }
-    };
   }
 
   private static class BazelCoverageHelper implements CoverageReportActionBuilder.CoverageHelper {
@@ -127,8 +117,8 @@ public class BazelCoverageReportModule extends BlazeModule {
                   // A file that contains all the exec paths to the coverage artifacts
                   "--reports_file=" + args.lcovArtifact().getExecPathString(),
                   "--output_file=" + lcovOutput.getExecPathString());
-        return argsBuilder.build();
-      }
+      return argsBuilder.build();
+    }
 
     @Override
     public String getLocationMessage(CoverageArgs args, Artifact lcovOutput) {
@@ -136,17 +126,6 @@ public class BazelCoverageReportModule extends BlazeModule {
           + lcovOutput.getPath().getPathString()
           + "\n and execpath is "
           + lcovOutput.getExecPathString();
-    }
-  }
-
-  private record CoverageReportCollector(CoverageReportActionsWrapper wrapper) {
-    @Subscribe
-    public void buildComplete(BuildCompleteEvent event) {
-      event
-          .getResult()
-          .getBuildToolLogCollection()
-          .addLocalFile("coverage_report.lcov", wrapper.getCoverageReportArtifact().getPath())
-          .addLocalFile("baseline_report.lcov", wrapper.getBaselineReportArtifact().getPath());
     }
   }
 }

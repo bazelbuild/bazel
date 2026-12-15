@@ -50,6 +50,7 @@ import com.google.devtools.build.lib.analysis.constraints.RuleContextConstraintS
 import com.google.devtools.build.lib.analysis.constraints.TopLevelConstraintSemantics;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportActionsWrapper;
+import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.analysis.test.TestTrimmingTransitionFactory.TestTrimmingTransition;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
@@ -176,6 +177,7 @@ public class BuildView {
   private final ConfiguredRuleClassProvider ruleClassProvider;
 
   @Nullable private ImmutableSet<Artifact> memoizedCoverageArtifacts;
+  @Nullable private CoverageReportArtifacts memoizedCoverageReportArtifacts;
 
   /** A factory class to create the coverage report action. May be null. */
   @Nullable private final CoverageReportActionFactory coverageReportActionFactory;
@@ -420,7 +422,7 @@ public class BuildView {
                   checkNotNull(buildResultListener), // non-null for skymeld.
                   (configuredTargets, allTargetsToTest) ->
                       memoizedGetCoverageArtifactsHelper(
-                          configuredTargets, allTargetsToTest, eventHandler, eventBus),
+                          configuredTargets, allTargetsToTest, eventHandler),
                   coverageArtifactsKnownCallback,
                   keepGoing,
                   skipIncompatibleExplicitTargets,
@@ -470,7 +472,6 @@ public class BuildView {
         result =
             createResult(
                 eventHandler,
-                eventBus,
                 loadingResult,
                 topLevelConfig,
                 topLevelOptions,
@@ -516,7 +517,6 @@ public class BuildView {
         result =
             createResult(
                 eventHandler,
-                eventBus,
                 loadingResult,
                 topLevelConfig,
                 topLevelOptions,
@@ -671,7 +671,6 @@ public class BuildView {
 
   private AnalysisResult createResult(
       ExtendedEventHandler eventHandler,
-      EventBus eventBus,
       TargetPatternPhaseValue loadingResult,
       BuildConfigurationValue configuration,
       TopLevelArtifactContext topLevelOptions,
@@ -720,8 +719,7 @@ public class BuildView {
 
     // Coverage
     artifactsToBuild.addAll(
-        memoizedGetCoverageArtifactsHelper(
-            configuredTargets, allTargetsToTest, eventHandler, eventBus));
+        memoizedGetCoverageArtifactsHelper(configuredTargets, allTargetsToTest, eventHandler));
 
     // TODO(cparsons): If extra actions are ever removed, this filtering step can probably be
     //  removed as well: the only concern would be action conflicts involving coverage artifacts,
@@ -772,7 +770,8 @@ public class BuildView {
           exclusiveTests,
           exclusiveIfLocalTests,
           topLevelOptions,
-          skyframeAnalysisResult.getTargetsWithConfiguration());
+          skyframeAnalysisResult.getTargetsWithConfiguration(),
+          memoizedCoverageReportArtifacts);
     }
 
     WalkableGraph graph = skyframeAnalysisResult.getWalkableGraph();
@@ -815,7 +814,8 @@ public class BuildView {
         exclusiveIfLocalTests,
         topLevelOptions,
         skyframeAnalysisResult.getPackageRoots(),
-        skyframeAnalysisResult.getTargetsWithConfiguration());
+        skyframeAnalysisResult.getTargetsWithConfiguration(),
+        memoizedCoverageReportArtifacts);
   }
 
   /**
@@ -1073,12 +1073,11 @@ public class BuildView {
   private ImmutableSet<Artifact> memoizedGetCoverageArtifactsHelper(
       Set<ConfiguredTarget> configuredTargets,
       Set<ConfiguredTarget> allTargetsToTest,
-      EventHandler eventHandler,
-      EventBus eventBus)
+      EventHandler eventHandler)
       throws InterruptedException {
     if (memoizedCoverageArtifacts == null) {
       memoizedCoverageArtifacts =
-          constructCoverageArtifacts(configuredTargets, allTargetsToTest, eventHandler, eventBus);
+          constructCoverageArtifacts(configuredTargets, allTargetsToTest, eventHandler);
     }
     return memoizedCoverageArtifacts;
   }
@@ -1086,8 +1085,7 @@ public class BuildView {
   private ImmutableSet<Artifact> constructCoverageArtifacts(
       Set<ConfiguredTarget> configuredTargets,
       Set<ConfiguredTarget> allTargetsToTest,
-      EventHandler eventHandler,
-      EventBus eventBus)
+      EventHandler eventHandler)
       throws InterruptedException {
     if (coverageReportActionFactory == null) {
       return ImmutableSet.of();
@@ -1095,7 +1093,6 @@ public class BuildView {
     CoverageReportActionsWrapper actionsWrapper =
         coverageReportActionFactory.createCoverageReportActionsWrapper(
             eventHandler,
-            eventBus,
             directories,
             configuredTargets,
             allTargetsToTest,
@@ -1106,6 +1103,9 @@ public class BuildView {
       return ImmutableSet.of();
     }
     skyframeExecutor.injectCoverageReportData(actionsWrapper.getActions());
+    memoizedCoverageReportArtifacts =
+        new CoverageReportArtifacts(
+            actionsWrapper.getBaselineReportArtifact(), actionsWrapper.getCoverageReportArtifact());
     return ImmutableSet.copyOf(actionsWrapper.getCoverageOutputs());
   }
 

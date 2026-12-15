@@ -23,6 +23,7 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileCompression;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileType;
@@ -67,6 +68,7 @@ public final class BuildResult {
 
   private final BuildToolLogCollection buildToolLogCollection = new BuildToolLogCollection();
 
+  @Nullable private CoverageReportArtifacts coverageReportArtifacts;
   @Nullable private FailureDetail postBuildCallbackFailureDetail;
 
   public BuildResult(long startTimeMillis) {
@@ -218,6 +220,17 @@ public final class BuildResult {
   /** See #getSuccessfulAspects */
   void setSuccessfulAspects(ImmutableSet<AspectKey> successfulAspects) {
     this.successfulAspects = successfulAspects;
+  }
+
+  public void setCoverageReportArtifacts(
+      @Nullable CoverageReportArtifacts coverageReportArtifacts) {
+    this.coverageReportArtifacts = coverageReportArtifacts;
+  }
+
+  /** Returns the primary output artifacts of the coverage report actions, if any were created. */
+  @Nullable
+  public CoverageReportArtifacts getCoverageReportArtifacts() {
+    return coverageReportArtifacts;
   }
 
   void setPostBuildCallbackFailureDetail(FailureDetail failureDetail) {
