@@ -95,7 +95,6 @@ import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
-import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunctionException;
@@ -386,13 +385,13 @@ final class AspectFunction implements SkyFunction {
 
       ToolchainCollection<UnloadedToolchainContext> baseTargetUnloadedToolchainContexts = null;
       if (target.isRule()) {
-        Pair<ToolchainCollection<UnloadedToolchainContext>, Boolean> contextOrRestart =
+        BaseTargetUnloadedToolchainContextsResult contextOrRestart =
             getBaseTargetUnloadedToolchainContexts(
                 state, targetAndConfiguration, key.getBaseConfiguredTargetKey(), env);
-        if (contextOrRestart.second) {
+        if (contextOrRestart.needsRestart()) {
           return null; // Need Skyframe deps.
         } else {
-          baseTargetUnloadedToolchainContexts = contextOrRestart.first;
+          baseTargetUnloadedToolchainContexts = contextOrRestart.contexts();
         }
       }
 
@@ -575,6 +574,9 @@ final class AspectFunction implements SkyFunction {
     return targetContextsBuilder.build();
   }
 
+  private record BaseTargetUnloadedToolchainContextsResult(
+      @Nullable ToolchainCollection<UnloadedToolchainContext> contexts, boolean needsRestart) {}
+
   /**
    * Returns the {@link ToolchainCollection} of {@link UnloadedToolchainContext}s for the base
    * target and whether a Skyframe restart is needed.
@@ -586,17 +588,17 @@ final class AspectFunction implements SkyFunction {
    * state.baseTargetUnloadedToolchainContexts} is null because a Skyframe restart is needed and
    * when it is already evaluated to null.
    */
-  private Pair<ToolchainCollection<UnloadedToolchainContext>, Boolean>
-      getBaseTargetUnloadedToolchainContexts(
-          State state,
-          TargetAndConfiguration targetAndConfiguration,
-          ConfiguredTargetKey configuredTargetKey,
-          Environment env)
-          throws InterruptedException, ToolchainException, InvalidExecGroupException {
+  private BaseTargetUnloadedToolchainContextsResult getBaseTargetUnloadedToolchainContexts(
+      State state,
+      TargetAndConfiguration targetAndConfiguration,
+      ConfiguredTargetKey configuredTargetKey,
+      Environment env)
+      throws InterruptedException, ToolchainException, InvalidExecGroupException {
 
     // if the base target's toolchain contexts are already evaluated, return them.
     if (state.baseTargetUnloadedToolchainContexts != null || state.baseTargetHasNoToolchains) {
-      return Pair.of(state.baseTargetUnloadedToolchainContexts, false);
+      return new BaseTargetUnloadedToolchainContextsResult(
+          state.baseTargetUnloadedToolchainContexts, /* needsRestart= */ false);
     }
 
     // initiate evaluating the base target's toolchain contexts.
@@ -621,7 +623,8 @@ final class AspectFunction implements SkyFunction {
       state.baseTargetUnloadedToolchainContextsProducer = null;
     } else {
       // Skyframe restart is needed
-      return Pair.of(null, true);
+      return new BaseTargetUnloadedToolchainContextsResult(
+          /* contexts= */ null, /* needsRestart= */ true);
     }
     var error = state.baseTargetUnloadedToolchainContextsError;
     if (error != null) {
@@ -630,7 +633,8 @@ final class AspectFunction implements SkyFunction {
 
     // base target's toolchain contexts are evaluated in this iteration without requiring a
     // Skyframe restart.
-    return Pair.of(state.baseTargetUnloadedToolchainContexts, false);
+    return new BaseTargetUnloadedToolchainContextsResult(
+        state.baseTargetUnloadedToolchainContexts, /* needsRestart= */ false);
   }
 
   /** Populates {@code state.execGroupCollection} as a side effect. */
