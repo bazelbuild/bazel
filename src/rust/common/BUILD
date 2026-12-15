@@ -30,6 +30,27 @@ rust_test(
 )
 
 rust_library(
+    name = "compact_arc",
+    srcs = ["compact_arc.rs"],
+    deps = [
+        ":compact_alloc",
+        ":compact_ptr",
+    ],
+)
+
+rust_test(
+    name = "compact_arc_test",
+    srcs = ["compact_arc_test.rs"],
+    # Tests inspect the process-wide CompactAllocator and PageTable.
+    args = ["--test-threads=1"],
+    deps = [
+        ":compact_alloc",
+        ":compact_arc",
+        "@crates//googletest",
+    ],
+)
+
+rust_library(
     name = "compact_ptr",
     srcs = ["compact_ptr.rs"],
 )
