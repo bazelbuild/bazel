@@ -24,13 +24,15 @@ import javax.annotation.Nullable;
 /** Common base class for configured target values for rules and non-rules. */
 abstract class AbstractConfiguredTargetValue<T extends ConfiguredTarget>
     implements ConfiguredTargetValue {
+  private static final Object CLEARED_TRANSITIVE_PACKAGES = new Object();
+
   // This variable is non-final because it may be clear()ed to save memory. It is null only after
   // clear(true) is called.
   @Nullable private T configuredTarget;
 
-  // May be null after clearing; because transitive packages are not tracked; or after
-  // deserialization.
-  @Nullable private transient NestedSet<Package.Metadata> transitivePackages;
+  // Null when transitive packages are not tracked; a NestedSet<Package.Metadata> while live; or
+  // CLEARED_TRANSITIVE_PACKAGES after clear() on a tracked value.
+  @Nullable private transient Object transitivePackages;
 
   AbstractConfiguredTargetValue(
       T configuredTarget, @Nullable NestedSet<Package.Metadata> transitivePackages) {
@@ -46,8 +48,15 @@ abstract class AbstractConfiguredTargetValue<T extends ConfiguredTarget>
 
   @Nullable
   @Override
+  @SuppressWarnings("unchecked")
   public NestedSet<Package.Metadata> getTransitivePackages() {
-    return transitivePackages;
+    return transitivePackages instanceof NestedSet<?>
+        ? (NestedSet<Package.Metadata>) transitivePackages
+        : null;
+  }
+
+  boolean hasClearedTransitivePackages() {
+    return transitivePackages == CLEARED_TRANSITIVE_PACKAGES;
   }
 
   @Override
@@ -60,6 +69,8 @@ abstract class AbstractConfiguredTargetValue<T extends ConfiguredTarget>
     if (clearEverything) {
       this.configuredTarget = null;
     }
-    this.transitivePackages = null;
+    if (this.transitivePackages != null) {
+      this.transitivePackages = CLEARED_TRANSITIVE_PACKAGES;
+    }
   }
 }

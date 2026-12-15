@@ -25,6 +25,7 @@ import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.UnownedNestedSetCodec;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.Target;
@@ -68,14 +69,14 @@ public sealed class RemoteConfiguredTargetValue
     return configuredTarget;
   }
 
-  @Nullable // Never serialized.
+  @Nullable
   @Override
-  public final NestedSet<Package.Metadata> getTransitivePackages() {
+  public NestedSet<Package.Metadata> getTransitivePackages() {
     return null;
   }
 
   @Override
-  public final void clear(boolean clearEverything) {
+  public void clear(boolean clearEverything) {
     if (clearEverything) {
       configuredTarget = null;
       targetData = null;
@@ -86,6 +87,10 @@ public sealed class RemoteConfiguredTargetValue
   @Nullable // Null after clearing everything.
   public final TargetData getTargetData() {
     return targetData;
+  }
+
+  boolean tracksTransitivePackages() {
+    return false;
   }
 
   @Override
@@ -101,7 +106,37 @@ public sealed class RemoteConfiguredTargetValue
         .toString();
   }
 
-  private static final class RemoteRuleConfiguredTargetValue extends RemoteConfiguredTargetValue
+  private static final class RemoteConfiguredTargetValueWithTransitivePackages
+      extends RemoteConfiguredTargetValue {
+    @Nullable private NestedSet<Package.Metadata> transitivePackages;
+
+    RemoteConfiguredTargetValueWithTransitivePackages(
+        ConfiguredTarget configuredTarget,
+        TargetData targetData,
+        NestedSet<Package.Metadata> transitivePackages) {
+      super(configuredTarget, targetData);
+      this.transitivePackages = checkNotNull(transitivePackages);
+    }
+
+    @Nullable
+    @Override
+    public NestedSet<Package.Metadata> getTransitivePackages() {
+      return transitivePackages;
+    }
+
+    @Override
+    boolean tracksTransitivePackages() {
+      return true;
+    }
+
+    @Override
+    public void clear(boolean clearEverything) {
+      super.clear(clearEverything);
+      transitivePackages = null;
+    }
+  }
+
+  private static sealed class RemoteRuleConfiguredTargetValue extends RemoteConfiguredTargetValue
       implements ActionLookupValue {
     private final ImmutableList<ActionAnalysisMetadata> actions;
 
@@ -117,6 +152,36 @@ public sealed class RemoteConfiguredTargetValue
     }
   }
 
+  private static final class RemoteRuleConfiguredTargetValueWithTransitivePackages
+      extends RemoteRuleConfiguredTargetValue {
+    @Nullable private NestedSet<Package.Metadata> transitivePackages;
+
+    RemoteRuleConfiguredTargetValueWithTransitivePackages(
+        RuleConfiguredTarget ruleConfiguredTarget,
+        TargetData targetData,
+        NestedSet<Package.Metadata> transitivePackages) {
+      super(ruleConfiguredTarget, targetData);
+      this.transitivePackages = checkNotNull(transitivePackages);
+    }
+
+    @Nullable
+    @Override
+    public NestedSet<Package.Metadata> getTransitivePackages() {
+      return transitivePackages;
+    }
+
+    @Override
+    boolean tracksTransitivePackages() {
+      return true;
+    }
+
+    @Override
+    public void clear(boolean clearEverything) {
+      super.clear(clearEverything);
+      transitivePackages = null;
+    }
+  }
+
   public static ConfiguredTargetValueCodec codec() {
     return ConfiguredTargetValueCodec.INSTANCE;
   }
@@ -127,14 +192,17 @@ public sealed class RemoteConfiguredTargetValue
    * <p>This codec is crafted to serialize the minimal amount of data needed by its rdeps.
    *
    * <p>The serialized constituents are: the {@link ConfiguredTarget}, followed by its (compact)
-   * {@link TargetData}, if it already exists. Otherwise, the {@link TargetData} will be constructed
-   * from the {@link Target} in the {@link Package} dep.
+   * {@link TargetData} (constructed from the {@link Target} in the {@link Package} dep if not
+   * already present), followed by an optional unowned {@code NestedSet<Package.Metadata>} of
+   * transitive packages when transitive package tracking is enabled.
    */
   @Keep // Accessed reflectively.
   private static class ConfiguredTargetValueCodec
       extends DeferredObjectCodec<ConfiguredTargetValue> {
 
     private static final ConfiguredTargetValueCodec INSTANCE = new ConfiguredTargetValueCodec();
+    private static final UnownedNestedSetCodec<Package.Metadata> TRANSITIVE_PACKAGES_CODEC =
+        UnownedNestedSetCodec.forType(Package.Metadata.class);
 
     @Override
     public boolean autoRegister() {
@@ -151,7 +219,10 @@ public sealed class RemoteConfiguredTargetValue
       return ImmutableSet.of(
           RuleConfiguredTargetValue.class,
           NonRuleConfiguredTargetValue.class,
-          RemoteConfiguredTargetValue.class);
+          RemoteConfiguredTargetValue.class,
+          RemoteConfiguredTargetValueWithTransitivePackages.class,
+          RemoteRuleConfiguredTargetValue.class,
+          RemoteRuleConfiguredTargetValueWithTransitivePackages.class);
     }
 
     @Override
@@ -163,35 +234,57 @@ public sealed class RemoteConfiguredTargetValue
               obj.getConfiguredTarget(),
               "tried to serialize a cleared ConfiguredTargetValue? %s",
               obj);
+      if ((obj instanceof AbstractConfiguredTargetValue<?> actv
+              && actv.hasClearedTransitivePackages())
+          || (obj instanceof RemoteConfiguredTargetValue rctv
+              && rctv.tracksTransitivePackages()
+              && obj.getTransitivePackages() == null)) {
+        throw new NullPointerException(
+            "tried to serialize a partially cleared ConfiguredTargetValue? " + obj);
+      }
       context.serialize(configuredTarget, codedOut);
       TargetData targetData = obj.getTargetData();
       if (targetData != null) {
         context.serialize(targetData, codedOut);
-        return;
+      } else {
+        // Looks up the Target and serializes it as TargetData.
+        Label label = configuredTarget.getLabel();
+        var pkgFunction = context.getDependency(PrerequisitePackageFunction.class);
+        Package pkg;
+        try {
+          pkg = pkgFunction.getExistingPackage(label.getPackageIdentifier());
+        } catch (InterruptedException e) {
+          throw new SerializationException(
+              "serialization of ConfiguredTargetValue "
+                  + configuredTarget.getLabel()
+                  + " interrupted while looking up its package",
+              e);
+        }
+        if (pkg == null) {
+          throw new SerializationException(
+              "Missing package "
+                  + label.getPackageIdentifier()
+                  + " while serializing ConfiguredTargetValue "
+                  + label);
+        }
+
+        Target target;
+        try {
+          target = pkg.getTarget(label.getName());
+        } catch (NoSuchTargetException e) {
+          throw new IllegalStateException(
+              "The target associated with " + configuredTarget + " was unexpectedly missing", e);
+        }
+        context.serialize(target.reduceForSerialization(), codedOut);
       }
 
-      // Looks up the Target and serializes it as TargetData.
-      Label label = configuredTarget.getLabel();
-      var pkgFunction = context.getDependency(PrerequisitePackageFunction.class);
-      Package pkg;
-      try {
-        pkg = pkgFunction.getExistingPackage(label.getPackageIdentifier());
-      } catch (InterruptedException e) {
-        throw new SerializationException(
-            "serialization of ConfiguredTargetValue "
-                + configuredTarget.getLabel()
-                + " interrupted while looking up its package",
-            e);
+      NestedSet<Package.Metadata> transitivePackages = obj.getTransitivePackages();
+      if (transitivePackages == null) {
+        codedOut.writeBoolNoTag(false);
+      } else {
+        codedOut.writeBoolNoTag(true);
+        TRANSITIVE_PACKAGES_CODEC.serialize(context, transitivePackages, codedOut);
       }
-
-      Target target;
-      try {
-        target = pkg.getTarget(label.getName());
-      } catch (NoSuchTargetException e) {
-        throw new IllegalStateException(
-            "The target associated with " + configuredTarget + " was unexpectedly missing", e);
-      }
-      context.serialize(target.reduceForSerialization(), codedOut);
     }
 
     @Override
@@ -201,6 +294,10 @@ public sealed class RemoteConfiguredTargetValue
       var value = new DeserializationBuilder();
       context.deserialize(codedIn, value, DeserializationBuilder::setConfiguredTarget);
       context.deserialize(codedIn, value, DeserializationBuilder::setTargetData);
+      if (codedIn.readBool()) {
+        value.transitivePackagesDeferred =
+            TRANSITIVE_PACKAGES_CODEC.deserializeDeferred(context, codedIn);
+      }
       return value;
     }
 
@@ -208,6 +305,7 @@ public sealed class RemoteConfiguredTargetValue
         implements DeferredValue<RemoteConfiguredTargetValue> {
       private ConfiguredTarget configuredTarget;
       private TargetData targetData;
+      @Nullable private DeferredValue<NestedSet<Package.Metadata>> transitivePackagesDeferred;
 
       /**
        * Returns a new {@link RemoteConfiguredTargetValue} instance for every retrieval.
@@ -217,12 +315,21 @@ public sealed class RemoteConfiguredTargetValue
        * delegated nodes from independently deserialized ones.
        */
       @Override
-      public RemoteConfiguredTargetValue call() {
+      public RemoteConfiguredTargetValue call() throws SerializationException {
         checkNotNull(configuredTarget);
         checkNotNull(targetData);
-        return configuredTarget instanceof RuleConfiguredTarget ruleConfiguredTarget
-            ? new RemoteRuleConfiguredTargetValue(ruleConfiguredTarget, targetData)
-            : new RemoteConfiguredTargetValue(configuredTarget, targetData);
+        NestedSet<Package.Metadata> transitivePackages =
+            transitivePackagesDeferred == null ? null : transitivePackagesDeferred.call();
+        if (configuredTarget instanceof RuleConfiguredTarget ruleConfiguredTarget) {
+          return transitivePackages == null
+              ? new RemoteRuleConfiguredTargetValue(ruleConfiguredTarget, targetData)
+              : new RemoteRuleConfiguredTargetValueWithTransitivePackages(
+                  ruleConfiguredTarget, targetData, transitivePackages);
+        }
+        return transitivePackages == null
+            ? new RemoteConfiguredTargetValue(configuredTarget, targetData)
+            : new RemoteConfiguredTargetValueWithTransitivePackages(
+                configuredTarget, targetData, transitivePackages);
       }
 
       private static void setConfiguredTarget(DeserializationBuilder builder, Object value) {

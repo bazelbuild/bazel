@@ -184,6 +184,7 @@ public final class SerializationRegistrySetupHelpers {
               .add(new ValueSharingAdapter<>(Label.deferredCodec()))
               .add(ModuleCodec.moduleCodec())
               .add(new ValueSharingAdapter<>(PackageIdentifier.deferredCodec()))
+              .add(AspectValue.withTransitivePackagesCodec())
               .add(ConfiguredTargetKey.valueSharingCodec())
               .add(TransitiveInfoProviderMapImpl.valueSharingCodec())
               .add(RemoteConfiguredTargetValue.codec())
