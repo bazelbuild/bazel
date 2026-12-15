@@ -15,6 +15,7 @@
 package net.starlark.java.eval;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static net.starlark.java.syntax.TestUtils.assertContainsError;
 import static org.junit.Assert.assertThrows;
 
@@ -22,11 +23,15 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import javax.annotation.Nullable;
 import net.starlark.java.annot.Param;
+import net.starlark.java.annot.ParamType;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.annot.StarlarkLibrary;
 import net.starlark.java.annot.StarlarkMethod;
+import net.starlark.java.annot.StarlarkOperator;
 import net.starlark.java.syntax.ExpressionStatement;
 import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.ParserInput;
@@ -34,6 +39,7 @@ import net.starlark.java.syntax.Program;
 import net.starlark.java.syntax.StarlarkFile;
 import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.SyntaxError;
+import net.starlark.java.syntax.TokenKind;
 import net.starlark.java.syntax.TypeChecker;
 import net.starlark.java.syntax.TypeConstructor;
 import net.starlark.java.syntax.TypeContext;
@@ -43,7 +49,6 @@ import net.starlark.java.syntax.Types;
 import net.starlark.java.syntax.Types.CallableType;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /**
  * Integrated tests for static type checking of Starlark code.
@@ -54,7 +59,7 @@ import org.junit.runners.JUnit4;
  * types defined in the eval/ package. This includes for instance the machinery to generate type
  * information for {@link StarlarkBuiltin}s.
  */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public final class StaticTypeCheckTest {
 
   @SuppressWarnings("FieldCanBeFinal")
@@ -1065,5 +1070,297 @@ public final class StaticTypeCheckTest {
             "insert: (int, Any, /) -> None",
             "pop: ([int], /) -> Any",
             "remove: (Any, /) -> None");
+  }
+
+  // @StarlarkBuiltin-annotated classes tested by starlarkOperator_indexAndMembership below. For
+  // each class, we assert that its StarlarkBuiltinAutoType's indexing and membership test
+  // operations accept Starlark types compatible with the `key` arguments of `getIndex()` and
+  // `containsKey()` respectively (as specified by the @StarlarkOperator annotations); and similarly
+  // for the indexing operation's return type, which may also be specified by the Java return type
+  // of `getIndex()`.
+
+  @StarlarkBuiltin(name = "AnnotatedIndexable", documented = false)
+  private static class AnnotatedIndexable implements StarlarkIndexable {
+    @Override
+    @StarlarkOperator(
+        allowedKeyTypes = {@ParamType(type = String.class), @ParamType(type = StarlarkInt.class)},
+        returnTypes = {@ParamType(type = String.class), @ParamType(type = NoneType.class)})
+    public Object getIndex(StarlarkSemantics semantics, Object key) {
+      return Starlark.NONE;
+    }
+
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = String.class)})
+    public boolean containsKey(StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  @StarlarkBuiltin(name = "OverridingIndexable", documented = false)
+  private static final class OverridingIndexable extends AnnotatedIndexable {
+    @Override
+    @StarlarkOperator(
+        allowedKeyTypes = {@ParamType(type = StarlarkInt.class)},
+        returnTypes = {@ParamType(type = Sequence.class, generic1 = String.class)})
+    public Object getIndex(StarlarkSemantics semantics, Object key) {
+      return StarlarkList.empty();
+    }
+  }
+
+  // Return type of index expression inferred from Java return type of getIndex().
+  @StarlarkBuiltin(name = "CovariantJavaReturnIndexable", documented = false)
+  private static final class CovariantJavaReturnIndexable implements StarlarkIndexable {
+    @Override
+    @StarlarkOperator
+    public StarlarkInt getIndex(StarlarkSemantics semantics, Object key) {
+      return StarlarkInt.of(0);
+    }
+
+    @Override
+    public boolean containsKey(StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  @StarlarkBuiltin(name = "UnannotatedIndexable", documented = false)
+  private static final class UnannotatedIndexable implements StarlarkIndexable {
+    @Override
+    public Object getIndex(StarlarkSemantics semantics, Object key) {
+      return Starlark.NONE;
+    }
+
+    @Override
+    public boolean containsKey(StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  // Return type of index expression inferred from Java return type even without @StarlarkOperator.
+  @StarlarkBuiltin(name = "UnannotatedCovariantJavaReturnIndexable", documented = false)
+  private static final class UnannotatedCovariantJavaReturnIndexable implements StarlarkIndexable {
+    @Override
+    public StarlarkValue getIndex(StarlarkSemantics semantics, Object key) {
+      return Starlark.NONE;
+    }
+
+    @Override
+    public boolean containsKey(StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  @StarlarkBuiltin(name = "AnnotatedThreadedIndexable", documented = false)
+  private static final class AnnotatedThreadedIndexable
+      implements StarlarkValue, StarlarkIndexable.Threaded {
+    @Override
+    @StarlarkOperator(
+        allowedKeyTypes = {@ParamType(type = String.class)},
+        returnTypes = {@ParamType(type = StarlarkInt.class)})
+    public Object getIndex(StarlarkThread thread, StarlarkSemantics semantics, Object key) {
+      return StarlarkInt.of(0);
+    }
+
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = String.class)})
+    public boolean containsKey(StarlarkThread thread, StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  @StarlarkBuiltin(name = "AnnotatedIndexableApi", documented = false)
+  private interface AnnotatedIndexableApi extends StarlarkIndexable {
+    @Override
+    @StarlarkOperator(
+        allowedKeyTypes = {@ParamType(type = String.class)},
+        returnTypes = {@ParamType(type = String.class)})
+    Object getIndex(StarlarkSemantics semantics, Object key);
+  }
+
+  private static final class AnnotatedIndexableImpl implements AnnotatedIndexableApi {
+    @Override
+    public Object getIndex(StarlarkSemantics semantics, Object key) {
+      return "";
+    }
+
+    @Override
+    public boolean containsKey(StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  @StarlarkBuiltin(name = "SelfReferentialIndexable", documented = false)
+  private static final class SelfReferentialIndexable implements StarlarkIndexable {
+    @Override
+    @StarlarkOperator(
+        allowedKeyTypes = {@ParamType(type = SelfReferentialIndexable.class)},
+        returnTypes = {@ParamType(type = SelfReferentialIndexable.class)})
+    public Object getIndex(StarlarkSemantics semantics, Object key) {
+      return this;
+    }
+
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = SelfReferentialIndexable.class)})
+    public boolean containsKey(StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  @StarlarkBuiltin(name = "MembershipOnlyBuiltin", documented = false)
+  private static final class MembershipOnlyBuiltin implements StarlarkMembershipTestable {
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = String.class)})
+    public boolean containsKey(StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  @StarlarkBuiltin(name = "NonIndexableBuiltin", documented = false)
+  private static final class NonIndexableBuiltin implements StarlarkValue {}
+
+  /** Parametrization of the {@link #starlarkOperator_indexAndMembership} test. */
+  @SuppressWarnings("ImmutableEnumChecker") // test-only code
+  private enum StarlarkOperatorTestCase {
+    ANNOTATED(
+        AnnotatedIndexable.class,
+        /* expectedMembershipKey= */ Types.STR,
+        /* expectedIndexKey= */ Types.union(Types.STR, Types.INT),
+        /* expectedIndexReturn= */ Types.union(Types.STR, Types.NONE)),
+    OVERRIDING(
+        OverridingIndexable.class,
+        // Inherits containsKey annotation from AnnotatedIndexable.
+        /* expectedMembershipKey= */ Types.STR,
+        /* expectedIndexKey= */ Types.INT,
+        /* expectedIndexReturn= */ Types.sequence(Types.STR)),
+    COVARIANT_JAVA_RETURN(
+        CovariantJavaReturnIndexable.class,
+        /* expectedMembershipKey= */ Types.ANY,
+        /* expectedIndexKey= */ Types.ANY,
+        /* expectedIndexReturn= */ Types.INT),
+    UNANNOTATED(
+        UnannotatedIndexable.class,
+        /* expectedMembershipKey= */ Types.ANY,
+        /* expectedIndexKey= */ Types.ANY,
+        /* expectedIndexReturn= */ Types.ANY),
+    UNANNOTATED_COVARIANT_JAVA_RETURN(
+        UnannotatedCovariantJavaReturnIndexable.class,
+        /* expectedMembershipKey= */ Types.ANY,
+        /* expectedIndexKey= */ Types.ANY,
+        /* expectedIndexReturn= */ Types.OBJECT),
+    THREADED(
+        AnnotatedThreadedIndexable.class,
+        /* expectedMembershipKey= */ Types.STR,
+        /* expectedIndexKey= */ Types.STR,
+        /* expectedIndexReturn= */ Types.INT),
+    IMPLEMENTING_ANNOTATED_API(
+        AnnotatedIndexableImpl.class,
+        // Unannotated containsKey defaults to Any.
+        /* expectedMembershipKey= */ Types.ANY,
+        /* expectedIndexKey= */ Types.STR,
+        /* expectedIndexReturn= */ Types.STR),
+    SELF_REFERENTIAL(
+        SelfReferentialIndexable.class,
+        /* expectedMembershipKey= */ Starlark.getStarlarkTypeFromJavaType(
+            SelfReferentialIndexable.class, /* objectIsAny= */ false),
+        /* expectedIndexKey= */ Starlark.getStarlarkTypeFromJavaType(
+            SelfReferentialIndexable.class, /* objectIsAny= */ false),
+        /* expectedIndexReturn= */ Starlark.getStarlarkTypeFromJavaType(
+            SelfReferentialIndexable.class, /* objectIsAny= */ false)),
+    MEMBERSHIP_ONLY(
+        MembershipOnlyBuiltin.class,
+        /* expectedMembershipKey= */ Types.STR,
+        /* expectedIndexKey= */ null,
+        /* expectedIndexReturn= */ null),
+    NON_INDEXABLE(
+        NonIndexableBuiltin.class,
+        /* expectedMembershipKey= */ null,
+        /* expectedIndexKey= */ null,
+        /* expectedIndexReturn= */ null);
+
+    /** Class whose StarlarkBuiltinAutoType is being tested. */
+    final Class<?> clazz;
+
+    /**
+     * Expected Starlark type of LHS of {@code in} and {@code not in} operators, or null if
+     * membership testing is not supported.
+     */
+    @Nullable final StarlarkType expectedMembershipKey;
+
+    /**
+     * Expected Starlark type of the key argument to the {@code []} operator, or null if indexing is
+     * not supported.
+     */
+    @Nullable final StarlarkType expectedIndexKey;
+
+    /**
+     * Expected Starlark type of the return value of the {@code []} operator, or null if indexing is
+     * not supported.
+     */
+    @Nullable final StarlarkType expectedIndexReturn;
+
+    StarlarkOperatorTestCase(
+        Class<?> clazz,
+        @Nullable StarlarkType expectedMembershipKey,
+        @Nullable StarlarkType expectedIndexKey,
+        @Nullable StarlarkType expectedIndexReturn) {
+      this.clazz = clazz;
+      this.expectedMembershipKey = expectedMembershipKey;
+      this.expectedIndexKey = expectedIndexKey;
+      this.expectedIndexReturn = expectedIndexReturn;
+    }
+  }
+
+  @Test
+  public void starlarkOperator_indexAndMembership(@TestParameter StarlarkOperatorTestCase testCase)
+      throws Exception {
+    TypeContext typeContext = CallUtils.getBuiltinManager(StarlarkSemantics.DEFAULT);
+    StarlarkType type =
+        Starlark.getStarlarkTypeFromJavaType(testCase.clazz, /* objectIsAny= */ false);
+    // RHS types for `in` and `not in`, and argument types for `[]`, with which we probe
+    // testCase.clazz's StarlarkBuiltinAutoType. Depending on testCase.expected* fields, the use of
+    // some of the probe types will be expected to succeed, and of others, to fail.
+    ImmutableList<StarlarkType> probeKeyTypes =
+        ImmutableList.of(
+            Types.STR,
+            Types.INT,
+            Types.BOOL,
+            Types.ANY,
+            Starlark.getStarlarkTypeFromJavaType(
+                SelfReferentialIndexable.class, /* objectIsAny= */ false));
+
+    for (StarlarkType keyType : probeKeyTypes) {
+      if (testCase.expectedMembershipKey != null
+          && StarlarkType.assignableFrom(testCase.expectedMembershipKey, keyType, typeContext)) {
+        assertWithMessage("%s in %s", keyType, type)
+            .that(type.inferBinaryOperator(TokenKind.IN, keyType, false, typeContext))
+            .isEqualTo(Types.BOOL);
+        assertWithMessage("%s not in %s", keyType, type)
+            .that(type.inferBinaryOperator(TokenKind.NOT_IN, keyType, false, typeContext))
+            .isEqualTo(Types.BOOL);
+      } else {
+        assertWithMessage("%s in %s", keyType, type)
+            .that(type.inferBinaryOperator(TokenKind.IN, keyType, false, typeContext))
+            .isNull();
+        assertWithMessage("%s not in %s", keyType, type)
+            .that(type.inferBinaryOperator(TokenKind.NOT_IN, keyType, false, typeContext))
+            .isNull();
+      }
+
+      if (testCase.expectedIndexKey == null) {
+        assertWithMessage("%s[%s]", type, keyType)
+            .that(type.inferIndex(keyType, typeContext))
+            .isNull();
+      } else if (StarlarkType.assignableFrom(testCase.expectedIndexKey, keyType, typeContext)) {
+        assertWithMessage("%s[%s]", type, keyType)
+            .that(type.inferIndex(keyType, typeContext))
+            .isEqualTo(testCase.expectedIndexReturn);
+      } else {
+        StarlarkType.IndexException ex =
+            assertThrows(
+                String.format("expected %s[%s] to fail", type, keyType),
+                StarlarkType.IndexException.class,
+                () -> type.inferIndex(keyType, typeContext));
+        assertThat(ex.getSupportedKeyType()).isEqualTo(testCase.expectedIndexKey);
+      }
+    }
   }
 }

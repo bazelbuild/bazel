@@ -47,15 +47,17 @@ import net.starlark.java.annot.ParamType;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.annot.StarlarkLibrary;
 import net.starlark.java.annot.StarlarkMethod;
+import net.starlark.java.annot.StarlarkOperator;
 
 /**
- * Annotation processor for {@link StarlarkBuiltin}, {@link StarlarkLibrary}, and {@link
- * StarlarkMethod}. See those classes for requirements.
+ * Annotation processor for {@link StarlarkBuiltin}, {@link StarlarkLibrary}, {@link
+ * StarlarkMethod}, and {@link StarlarkOperator}. See those classes for requirements.
  *
  * <p>These properties can be relied upon at runtime without additional checks.
  */
 @SupportedAnnotationTypes({
   "net.starlark.java.annot.StarlarkMethod",
+  "net.starlark.java.annot.StarlarkOperator",
   "net.starlark.java.annot.StarlarkBuiltin",
   "net.starlark.java.annot.StarlarkLibrary"
 })
@@ -267,8 +269,110 @@ public class StarlarkMethodProcessor extends AbstractProcessor {
       }
     }
 
+    for (Element element : roundEnv.getElementsAnnotatedWith(StarlarkOperator.class)) {
+      checkStarlarkOperator((ExecutableElement) element);
+    }
+
     // Returning false allows downstream processors to work on the same annotations
     return false;
+  }
+
+  private void checkStarlarkOperator(ExecutableElement method) {
+    if (!method.getModifiers().contains(Modifier.PUBLIC)) {
+      errorf(method, "StarlarkOperator-annotated methods must be public.");
+    }
+    if (method.getModifiers().contains(Modifier.STATIC)) {
+      errorf(method, "StarlarkOperator-annotated methods cannot be static.");
+    }
+    if (method.getAnnotation(StarlarkMethod.class) != null) {
+      errorf(method, "@StarlarkOperator cannot be combined with @StarlarkMethod.");
+    }
+
+    TypeElement cls = (TypeElement) method.getEnclosingElement();
+    if (!typeElementIsAutoValueGenerated(cls) && cls.getAnnotation(StarlarkBuiltin.class) == null) {
+      errorf(
+          method,
+          "@StarlarkOperator must appear in a class or interface directly annotated with"
+              + " @StarlarkBuiltin.");
+    }
+
+    String methodName = method.getSimpleName().toString();
+    boolean isGetIndex = methodName.equals("getIndex");
+    boolean isContainsKey = methodName.equals("containsKey");
+    if (!isGetIndex && !isContainsKey) {
+      errorf(method, "@StarlarkOperator may only be applied to getIndex or containsKey methods.");
+      return;
+    }
+
+    TypeMirror objectType = getType("java.lang.Object");
+    TypeMirror semanticsType = getType("net.starlark.java.eval.StarlarkSemantics");
+    TypeMirror threadType = getType("net.starlark.java.eval.StarlarkThread");
+    List<? extends VariableElement> params = method.getParameters();
+    boolean isNonThreaded =
+        params.size() == 2
+            && types.isSameType(params.get(0).asType(), semanticsType)
+            && types.isSameType(params.get(1).asType(), objectType);
+    boolean isThreaded =
+        params.size() == 3
+            && types.isSameType(params.get(0).asType(), threadType)
+            && types.isSameType(params.get(1).asType(), semanticsType)
+            && types.isSameType(params.get(2).asType(), objectType);
+    if (!isNonThreaded && !isThreaded) {
+      errorf(
+          method,
+          "@StarlarkOperator-annotated method %s must have parameter types"
+              + " (StarlarkSemantics, Object) or (StarlarkThread, StarlarkSemantics, Object).",
+          methodName);
+      return;
+    }
+
+    String requiredInterface =
+        isThreaded
+            ? "net.starlark.java.eval.StarlarkIndexable.Threaded"
+            : isGetIndex
+                ? "net.starlark.java.eval.StarlarkIndexable"
+                : "net.starlark.java.eval.StarlarkMembershipTestable";
+    if (!types.isAssignable(types.erasure(cls.asType()), getType(requiredInterface))) {
+      errorf(
+          method,
+          "@StarlarkOperator on %s requires the enclosing class or interface to implement %s.",
+          methodName,
+          requiredInterface);
+    }
+
+    StarlarkOperator annot = method.getAnnotation(StarlarkOperator.class);
+    VariableElement keyParam = params.get(params.size() - 1);
+    for (ParamType paramTypeAnnot : annot.allowedKeyTypes()) {
+      TypeMirror t = getParamTypeType(paramTypeAnnot);
+      if (!types.isAssignable(t, types.erasure(keyParam.asType()))) {
+        errorf(
+            method,
+            "annotated allowedKeyTypes entry %s is not assignable to parameter of type %s",
+            t,
+            keyParam.asType());
+      }
+    }
+
+    if (isContainsKey) {
+      if (annot.returnTypes().length > 0) {
+        errorf(
+            method,
+            "@StarlarkOperator.returnTypes cannot be specified on containsKey (which always"
+                + " returns bool).");
+      }
+    } else {
+      TypeMirror returnType = method.getReturnType();
+      for (ParamType paramTypeAnnot : annot.returnTypes()) {
+        TypeMirror t = getParamTypeType(paramTypeAnnot);
+        if (!types.isAssignable(t, types.erasure(returnType))) {
+          errorf(
+              method,
+              "annotated returnTypes entry %s is not assignable to return type %s",
+              t,
+              returnType);
+        }
+      }
+    }
   }
 
   // TODO(adonovan): obviate these checks by separating field/method interfaces.
