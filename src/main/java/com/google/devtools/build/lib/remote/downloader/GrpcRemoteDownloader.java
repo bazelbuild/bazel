@@ -34,6 +34,7 @@ import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
 import com.google.devtools.build.lib.bazel.repository.downloader.Downloader;
 import com.google.devtools.build.lib.bazel.repository.downloader.HashOutputStream;
 import com.google.devtools.build.lib.bazel.repository.downloader.HttpDownloader;
+import com.google.devtools.build.lib.bazel.repository.downloader.HttpUtils;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.FetchId;
 import com.google.devtools.build.lib.buildeventstream.FetchEvent;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -62,7 +63,6 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -157,7 +157,7 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
       String context)
       throws IOException, InterruptedException {
     // file: URLs can't use the gRPC downloader.
-    if (urls.stream().anyMatch(url -> Objects.equals(url.getScheme(), "file"))) {
+    if (urls.stream().anyMatch(url -> HttpUtils.isProtocol(url, "file"))) {
       httpDownloader.download(
           urls,
           headers,

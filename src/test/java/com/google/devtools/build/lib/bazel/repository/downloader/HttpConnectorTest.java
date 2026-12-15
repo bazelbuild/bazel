@@ -42,6 +42,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.net.InetAddress;
+import java.net.MalformedURLException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -113,6 +114,37 @@ public class HttpConnectorTest {
                     .connect(createTempFile(fileContents).toURI(), url -> ImmutableMap.of())
                     .getInputStream()))
         .isEqualTo(fileContents);
+  }
+
+  @Test
+  public void localhostFileDownload() throws Exception {
+    byte[] fileContents = "this is a test".getBytes(UTF_8);
+    URI fileUri = createTempFile(fileContents).toURI();
+    URI localhostUri = new URI("file", "localhost", fileUri.getPath(), null);
+    assertThat(
+            connector
+                .connect(localhostUri, url -> ImmutableMap.of())
+                .getInputStream()
+                .readAllBytes())
+        .isEqualTo(fileContents);
+  }
+
+  @Test
+  public void remoteFileUrl_throwsIOException() {
+    ImmutableList<String> rejectedUrls =
+        ImmutableList.of(
+            "file://remote.example/share/archive.tar.gz",
+            "file://remote_host/share/archive.tar.gz",
+            "FILE://remote.example/share/archive.tar.gz");
+    for (String url : rejectedUrls) {
+      URI uri = URI.create(url);
+      IOException e =
+          assertThrows(
+              IOException.class, () -> connector.connect(uri, ignored -> ImmutableMap.of()));
+      assertThat(e).isNotInstanceOf(MalformedURLException.class);
+      assertThat(e).hasMessageThat().contains("Non-local file URLs are not supported");
+    }
+    verifyNoInteractions(proxyHelper);
   }
 
   @Test
