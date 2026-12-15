@@ -2,7 +2,7 @@
 
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
 
-package(default_visibility = ["//visibility:public"])
+package(default_visibility = ["//visibility:private"])
 
 FILES = [
     "action_cache",
@@ -26,23 +26,27 @@ FILES = [
 [proto_library(
     name = s + "_proto",
     srcs = [s + ".proto"],
+    visibility = ["//visibility:public"],
 ) for s in FILES]
 
 proto_library(
     name = "build_proto",
     srcs = ["build.proto"],
+    visibility = ["//visibility:public"],
     deps = [":stardoc_output_proto"],
 )
 
 proto_library(
     name = "analysis_v2_proto",
     srcs = ["analysis_v2.proto"],
+    visibility = ["//visibility:public"],
     deps = [":build_proto"],
 )
 
 proto_library(
     name = "command_server_proto",
     srcs = ["command_server.proto"],
+    visibility = ["//visibility:public"],
     deps = [
         ":failure_details_proto",
         "@protobuf//:any_proto",
@@ -52,39 +56,46 @@ proto_library(
 proto_library(
     name = "failure_details_proto",
     srcs = ["failure_details.proto"],
+    visibility = ["//visibility:public"],
     deps = ["@protobuf//:descriptor_proto"],
 )
 
 proto_library(
     name = "invocation_policy_proto",
     srcs = ["invocation_policy.proto"],
+    visibility = ["//visibility:public"],
     deps = [":strategy_policy_proto"],
 )
 
 proto_library(
     name = "option_filters_proto",
     srcs = ["option_filters.proto"],
+    visibility = ["//visibility:public"],
 )
 
 proto_library(
     name = "command_line_proto",
     srcs = ["command_line.proto"],
+    visibility = ["//visibility:public"],
     deps = [":option_filters_proto"],
 )
 
 proto_library(
     name = "cache_salt_proto",
     srcs = ["cache_salt.proto"],
+    visibility = ["//visibility:public"],
 )
 
 proto_library(
     name = "remote_scrubbing_proto",
     srcs = ["remote_scrubbing.proto"],
+    visibility = ["//visibility:public"],
 )
 
 proto_library(
     name = "spawn_proto",
     srcs = ["spawn.proto"],
+    visibility = ["//visibility:public"],
     deps = [
         "@protobuf//:duration_proto",
         "@protobuf//:timestamp_proto",
@@ -94,9 +105,11 @@ proto_library(
 proto_library(
     name = "stardoc_output_proto",
     srcs = ["stardoc_output.proto"],
+    visibility = ["//visibility:public"],
 )
 
 proto_library(
     name = "xcode_proto",
     srcs = ["xcode_config.proto"],
+    visibility = ["//visibility:public"],
 )
