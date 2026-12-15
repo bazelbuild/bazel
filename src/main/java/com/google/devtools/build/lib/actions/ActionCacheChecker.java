@@ -80,7 +80,21 @@ public class ActionCacheChecker {
   public abstract static class CacheConfig {
     abstract boolean enabled();
 
+    /**
+     * Whether to store remote and proxy output metadata in the action cache and load it back during
+     * cache checks.
+     */
     abstract boolean storeOutputMetadata();
+
+    /**
+     * Whether to reconstruct missing cached file metadata for {@link SymlinkOutputAction} instances
+     * from their primary input during cache checks. Only takes effect when {@link
+     * #storeOutputMetadata()} is enabled.
+     *
+     * <p>Separate from {@link #storeOutputMetadata()} because output services that still write
+     * symlinks to local disk must not synthesize a cache hit when a local symlink is missing.
+     */
+    abstract boolean reconstructOutputMetadata();
 
     /**
      * Targets for which all actions are unconditionally executed, as requested by {@code
@@ -90,6 +104,7 @@ public class ActionCacheChecker {
 
     public static Builder builder() {
       return new AutoValue_ActionCacheChecker_CacheConfig.Builder()
+          .setReconstructOutputMetadata(false)
           .setBustActionCachesTargets(ImmutableSet.of());
     }
 
@@ -99,6 +114,8 @@ public class ActionCacheChecker {
       public abstract Builder setEnabled(boolean value);
 
       public abstract Builder setStoreOutputMetadata(boolean value);
+
+      public abstract Builder setReconstructOutputMetadata(boolean value);
 
       public abstract Builder setBustActionCachesTargets(ImmutableSet<Label> value);
 
@@ -333,7 +350,10 @@ public class ActionCacheChecker {
       ImmutableMap<TreeArtifact, TreeArtifactValue> treeMetadata) {}
 
   private CachedOutputMetadata loadCachedOutputMetadata(
-      Action action, ActionCache.Entry entry, OutputMetadataStore outputMetadataStore)
+      Action action,
+      ActionCache.Entry entry,
+      InputMetadataProvider inputMetadataProvider,
+      OutputMetadataStore outputMetadataStore)
       throws InterruptedException {
     ImmutableMap.Builder<Artifact, FileArtifactValue> mergedFileMetadata = ImmutableMap.builder();
     ImmutableMap.Builder<TreeArtifact, TreeArtifactValue> mergedTreeMetadata =
@@ -409,6 +429,18 @@ public class ActionCacheChecker {
           }
         } else {
           cachedMetadata = entry.getOutputFile(artifact);
+        }
+
+        if (cachedMetadata == null
+            && cacheConfig.reconstructOutputMetadata()
+            && action instanceof SymlinkOutputAction symlinkAction) {
+          try {
+            cachedMetadata =
+                symlinkAction.reconstructOutputFileMetadata(artifact, inputMetadataProvider);
+          } catch (IOException e) {
+            logger.atWarning().withCause(e).log(
+                "Failed to reconstruct cached metadata for %s", artifact);
+          }
         }
 
         if (cachedMetadata == null) {
@@ -515,7 +547,8 @@ public class ActionCacheChecker {
 
     CachedOutputMetadata cachedOutputMetadata = null;
     if (entry != null && !entry.isCorrupted() && cacheConfig.storeOutputMetadata()) {
-      cachedOutputMetadata = loadCachedOutputMetadata(action, entry, outputMetadataStore);
+      cachedOutputMetadata =
+          loadCachedOutputMetadata(action, entry, inputMetadataProvider, outputMetadataStore);
     }
 
     Token token = new Token(action);

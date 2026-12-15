@@ -31,6 +31,7 @@ import com.google.devtools.build.lib.actions.Actions;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.SymlinkOutputAction;
 import com.google.devtools.build.lib.analysis.RuleContext;
 import com.google.devtools.build.lib.analysis.actions.ActionConstructionContext;
 import com.google.devtools.build.lib.analysis.actions.SymlinkAction;
@@ -60,7 +61,7 @@ import javax.annotation.Nullable;
  * relative to the $ORIGIN.
  */
 @Immutable
-public final class SolibSymlinkAction extends AbstractAction {
+public final class SolibSymlinkAction extends AbstractAction implements SymlinkOutputAction {
   private final Artifact symlink;
 
   private SolibSymlinkAction(ActionOwner owner, Artifact primaryInput, Artifact primaryOutput) {

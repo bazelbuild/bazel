@@ -307,6 +307,7 @@ java_library(
         "ActionCacheChecker.java",
         "ActionCacheUtils.java",
         "NotifyOnActionCacheHit.java",
+        "SymlinkOutputAction.java",
     ],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib:build_lib",

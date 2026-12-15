@@ -973,6 +973,8 @@ public class ExecutionTool {
                 .setEnabled(options.getUseActionCache())
                 .setStoreOutputMetadata(
                     outputService.shouldStoreRemoteOutputMetadataInActionCache())
+                .setReconstructOutputMetadata(
+                    !outputService.actionFileSystemType().shouldDoEagerActionPrep())
                 .setBustActionCachesTargets(options.getBustActionCachesTargets())
                 .build()),
         actionExecutionSalt,
