@@ -89,7 +89,7 @@ public class HttpDownloaderTest {
   // Scale timeouts down to make test fast.
   private final HttpDownloader httpDownloader = new HttpDownloader(0, Duration.ZERO, 8, .1f);
   private final DownloadManager downloadManager =
-      new DownloadManager(downloadCache, httpDownloader, httpDownloader, eventHandler);
+      new DownloadManager(downloadCache, httpDownloader, eventHandler);
 
   private final ExecutorService executor = Executors.newFixedThreadPool(2);
   private final JavaIoFileSystem fs;
@@ -190,7 +190,7 @@ public class HttpDownloaderTest {
   public void downloadFromOpaqueFileUrl_withExplicitOutput() throws Exception {
     Downloader downloader = mock(Downloader.class);
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     byte[] data = "content".getBytes(UTF_8);
     doAnswer(
             (Answer<Void>)
@@ -225,7 +225,7 @@ public class HttpDownloaderTest {
   public void downloadFromOpaqueFileUrl_withType() throws Exception {
     Downloader downloader = mock(Downloader.class);
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     byte[] data = "content".getBytes(UTF_8);
     doAnswer(
             (Answer<Void>)
@@ -261,7 +261,7 @@ public class HttpDownloaderTest {
   public void downloadFromOpaqueFileUrl_withEscapedQuestionMarkAndType() throws Exception {
     Downloader downloader = mock(Downloader.class);
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     byte[] data = "content".getBytes(UTF_8);
     doAnswer(
             (Answer<Void>)
@@ -311,7 +311,7 @@ public class HttpDownloaderTest {
         new UrlRewriter(
             ImmutableList.of("/dev/null"), ImmutableList.of(new StringReader("block *")));
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, httpDownloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, httpDownloader, eventHandler);
     downloadManager.setUrlRewriter(blockAll);
 
     byte[] data = "content".getBytes(UTF_8);
@@ -1101,11 +1101,39 @@ public class HttpDownloaderTest {
   }
 
   @Test
+  public void downloadAndReadOneUrlForBzlmod_delegatesToDownloader() throws Exception {
+    Downloader downloader = mock(Downloader.class);
+    DownloadManager downloadManager =
+        new DownloadManager(downloadCache, downloader, eventHandler);
+    URI url = URI.create("https://bcr.bazel.build/modules/foo/1.0/MODULE.bazel");
+    byte[] expected = "module(name = \"foo\")".getBytes(UTF_8);
+    when(downloader.downloadAndRead(
+            eq(ImmutableList.of(url)), any(), eq(Optional.empty()), any(), any()))
+        .thenReturn(expected);
+
+    byte[] actual =
+        downloadManager.downloadAndReadOneUrlForBzlmod(
+            url, Collections.emptyMap(), Optional.empty());
+
+    assertThat(actual).isEqualTo(expected);
+
+    URI missingUrl = URI.create("https://bcr.bazel.build/bazel_registry.json");
+    when(downloader.downloadAndRead(
+            eq(ImmutableList.of(missingUrl)), any(), eq(Optional.empty()), any(), any()))
+        .thenThrow(new FileNotFoundException("not found"));
+
+    assertThrows(
+        FileNotFoundException.class,
+        () ->
+            downloadManager.downloadAndReadOneUrlForBzlmod(
+                missingUrl, Collections.emptyMap(), Optional.empty()));
+  }
+
+  @Test
   public void download_contentLengthMismatch_propagateErrorIfNotRetry() throws Exception {
     Downloader downloader = mock(Downloader.class);
-    HttpDownloader httpDownloader = mock(HttpDownloader.class);
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     // do not retry
     downloadManager.setRetries(0);
     AtomicInteger times = new AtomicInteger(0);
@@ -1140,10 +1168,9 @@ public class HttpDownloaderTest {
   @Test
   public void download_contentLengthMismatch_retries() throws Exception {
     Downloader downloader = mock(Downloader.class);
-    HttpDownloader httpDownloader = mock(HttpDownloader.class);
     int retries = 5;
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     downloadManager.setRetries(retries);
     AtomicInteger times = new AtomicInteger(0);
     byte[] data = "content".getBytes(UTF_8);
@@ -1184,10 +1211,9 @@ public class HttpDownloaderTest {
   @Test
   public void download_contentLengthMismatchWithOtherErrors_retries() throws Exception {
     Downloader downloader = mock(Downloader.class);
-    HttpDownloader httpDownloader = mock(HttpDownloader.class);
     int retries = 5;
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     downloadManager.setRetries(retries);
     AtomicInteger times = new AtomicInteger(0);
     byte[] data = "content".getBytes(UTF_8);
@@ -1231,9 +1257,8 @@ public class HttpDownloaderTest {
   @Test
   public void download_connectException_doesNotRetry() throws Exception {
     Downloader downloader = mock(Downloader.class);
-    HttpDownloader httpDownloader = mock(HttpDownloader.class);
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     downloadManager.setRetries(5);
     AtomicInteger times = new AtomicInteger(0);
     doAnswer(
@@ -1268,10 +1293,9 @@ public class HttpDownloaderTest {
   @Test
   public void download_socketException_retries() throws Exception {
     Downloader downloader = mock(Downloader.class);
-    HttpDownloader httpDownloader = mock(HttpDownloader.class);
     int retries = 5;
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     downloadManager.setRetries(retries);
     AtomicInteger times = new AtomicInteger(0);
     byte[] data = "content".getBytes(UTF_8);
@@ -1312,10 +1336,9 @@ public class HttpDownloaderTest {
   @Test
   public void download_socketExceptionWithOtherErrors_retries() throws Exception {
     Downloader downloader = mock(Downloader.class);
-    HttpDownloader httpDownloader = mock(HttpDownloader.class);
     int retries = 5;
     DownloadManager downloadManager =
-        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+        new DownloadManager(downloadCache, downloader, eventHandler);
     downloadManager.setRetries(retries);
     AtomicInteger times = new AtomicInteger(0);
     byte[] data = "content".getBytes(UTF_8);
