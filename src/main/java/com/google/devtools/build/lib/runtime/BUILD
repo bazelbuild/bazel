@@ -277,7 +277,6 @@ java_library(
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
-        "//third_party/java/guava:eventbus",
     ],
 )
 

@@ -4275,7 +4275,6 @@ java_library(
         "//src/main/protobuf:memory_pressure_java_proto",
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
-        "//third_party/java/guava:eventbus",
     ],
 )
 
