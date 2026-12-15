@@ -155,10 +155,12 @@ final class MemoryPressureListener implements NotificationListener {
       return;
     }
 
+    String gcCause = gcInfo.getGcCause();
     MemoryPressureEvent event =
         MemoryPressureEvent.newBuilder()
-            .setWasManualGc(gcInfo.getGcCause().equals("System.gc()"))
-            .setWasGcLockerInitiatedGc(gcInfo.getGcCause().equals("GCLocker Initiated GC"))
+            .setWasManualGc(
+                gcCause.equals("System.gc()") || gcCause.equals("Heap Inspection Initiated GC"))
+            .setWasGcLockerInitiatedGc(gcCause.equals("GCLocker Initiated GC"))
             .setWasFullGc(GarbageCollectionMetricsUtils.isFullGc(gcInfo))
             .setTenuredSpaceUsedBytes(tenuredSpaceUsedBytes)
             .setTenuredSpaceMaxBytes(tenuredSpaceMaxBytes)

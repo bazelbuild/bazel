@@ -268,6 +268,65 @@ public class MemoryProfilerTest {
     assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(0L);
   }
 
+  @Test
+  public void prepareBeanAndGetLocalMinUsage_usesPostGcHeapSamplerWithoutExtraGc()
+      throws Exception {
+    MemoryProfiler profiler = MemoryProfiler.instance();
+    profiler.setStableMemoryParameters(
+        new MemoryProfileStableHeapParameters.Converter().convert("3,5"), FILLER_PATTERN);
+    profiler.start(ByteStreams.nullOutputStream());
+
+    MemoryMXBean bean = Mockito.mock(MemoryMXBean.class);
+    // Deliberately make raw MemoryMXBean used bytes disagree with same-GC filler-adjusted bytes:
+    // cycle 0: raw=100, adj=90; cycle 1: raw=150, adj=70 (true min); cycle 2: raw=110, adj=80.
+    when(bean.getHeapMemoryUsage())
+        .thenReturn(
+            new MemoryUsage(10, 100, 200, 300),
+            new MemoryUsage(10, 150, 200, 300),
+            new MemoryUsage(10, 110, 200, 300));
+    MemoryUsage expectedNonHeap = new MemoryUsage(2, 2, 2, 2);
+    when(bean.getNonHeapMemoryUsage())
+        .thenReturn(new MemoryUsage(1, 1, 1, 1), expectedNonHeap, new MemoryUsage(3, 3, 3, 3));
+
+    long[] usedSamples = {90L, 70L, 80L};
+    int[] calls = {0};
+    RecordingSleeper sleeper = new RecordingSleeper();
+
+    MemoryProfiler.HeapAndNonHeap result =
+        profiler.prepareBeanAndGetLocalMinUsage(
+            ProfilePhase.FINISH, bean, sleeper, () -> usedSamples[calls[0]++]);
+
+    assertThat(calls[0]).isEqualTo(3);
+    assertThat(result.heap().getUsed()).isEqualTo(70L);
+    assertThat(result.nonHeap()).isSameInstanceAs(expectedNonHeap);
+    verify(bean, times(0)).gc();
+    assertThat(sleeper.sleeps)
+        .containsExactly(Duration.ofSeconds(5), Duration.ofSeconds(5))
+        .inOrder();
+  }
+
+  @Test
+  public void prepareBeanAndGetLocalMinUsage_fallsBackToBeanGcWhenPostGcHeapSamplerFails()
+      throws Exception {
+    MemoryProfiler profiler = MemoryProfiler.instance();
+    profiler.setStableMemoryParameters(
+        new MemoryProfileStableHeapParameters.Converter().convert("2,1"), FILLER_PATTERN);
+    profiler.start(ByteStreams.nullOutputStream());
+
+    MemoryMXBean bean = Mockito.mock(MemoryMXBean.class);
+    MemoryUsage first = new MemoryUsage(0, 200, 500, 500);
+    MemoryUsage second = new MemoryUsage(0, 120, 500, 500);
+    when(bean.getHeapMemoryUsage()).thenReturn(first, second);
+    when(bean.getNonHeapMemoryUsage()).thenReturn(new MemoryUsage(0, 10, 10, 10));
+    RecordingSleeper sleeper = new RecordingSleeper();
+
+    MemoryProfiler.HeapAndNonHeap result =
+        profiler.prepareBeanAndGetLocalMinUsage(ProfilePhase.FINISH, bean, sleeper, () -> -1L);
+
+    assertThat(result.heap()).isSameInstanceAs(second);
+    verify(bean, times(2)).gc();
+  }
+
   private static class RecordingSleeper implements Sleeper {
     private final List<Duration> sleeps = new ArrayList<>();
 

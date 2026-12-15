@@ -76,8 +76,8 @@ public final class HeapOffsetHelperTest extends BuildIntegrationTestCase {
 
     Pattern badPattern = Pattern.compile("horse");
 
-    long offset = HeapOffsetHelper.getSizeOfFillerArrayOnHeap(badPattern, bugReporter);
-    assertThat(offset).isEqualTo(0);
+    long usedBytes = HeapOffsetHelper.getUsedHeapBytesAfterGc(badPattern, bugReporter);
+    assertThat(usedBytes).isGreaterThan(0L);
 
     assertThat(bugReporter.getExceptions()).hasSize(1);
     Throwable reported = Iterables.getOnlyElement(bugReporter.getExceptions());
@@ -108,14 +108,61 @@ public final class HeapOffsetHelperTest extends BuildIntegrationTestCase {
             .getJvmHeapHistogramInternalObjectPattern()
             .regexPattern();
 
-    long offset = HeapOffsetHelper.getSizeOfFillerArrayOnHeap(defaultOptionPattern, bugReporter);
+    long usedBytes = HeapOffsetHelper.getUsedHeapBytesAfterGc(defaultOptionPattern, bugReporter);
     bugReporter.assertNoExceptions();
 
-    assertThat(offset).isGreaterThan(0);
+    assertThat(usedBytes).isGreaterThan(0L);
   }
 
   @Test
-  public void getSizeOfFillerArrayOnHeap_parsesHistogramWithFourDigitLineNumbers()
+  public void parseUsedHeapBytes_noFillerInHistogram_reportsToInjectedBugReporter()
+      throws Exception {
+    RecordingBugReporter bugReporter = recordBugReportsAndReinitialize();
+
+    long usedBytes =
+        HeapOffsetHelper.parseUsedHeapBytes(
+            HISTOGRAM_WITHOUT_FILLER, 5_000_000L, FILLER_PATTERN, bugReporter);
+
+    assertThat(usedBytes).isEqualTo(5_000_000L);
+    assertThat(bugReporter.getExceptions()).hasSize(1);
+  }
+
+  @Test
+  public void parseUsedHeapBytes_noFillerInHistogram_defaultBugReporterDoesNotCrashTest() {
+    // The JVM does not always have a filler array on the heap. Code under test that uses the
+    // default bug reporter must not crash the test in that case.
+    long usedBytes =
+        HeapOffsetHelper.parseUsedHeapBytes(
+            HISTOGRAM_WITHOUT_FILLER, 5_000_000L, FILLER_PATTERN, BugReporter.defaultInstance());
+
+    assertThat(usedBytes).isEqualTo(5_000_000L);
+  }
+
+  @Test
+  public void parseUsedHeapBytes_usesCollectionUsageAndPreservesHumongousTail() throws Exception {
+    String histogram =
+        """
+         num     #instances         #bytes  class name (module)
+        -------------------------------------------------------
+           1:        123456      172193632  jdk.internal.vm.FillerArray (java.base@21.0.8)
+           2:         50000        4000000  [B (java.base@21.0.8)
+        1234:             5             80  jdk.internal.vm.FillerObject (java.base@21.0.8)
+        Total        173461      176193712
+        """;
+    RecordingBugReporter bugReporter = recordBugReportsAndReinitialize();
+    long continuesHumongousTailBytes = 33554432L;
+    long postGcHeapUsedBytes = 176193712L + continuesHumongousTailBytes;
+
+    long usedBytes =
+        HeapOffsetHelper.parseUsedHeapBytes(
+            histogram, postGcHeapUsedBytes, FILLER_PATTERN, bugReporter);
+
+    bugReporter.assertNoExceptions();
+    assertThat(usedBytes).isEqualTo(4000000L + continuesHumongousTailBytes);
+  }
+
+  @Test
+  public void parseUsedHeapBytes_fallsBackToHistogramTotalWhenCollectionUsageUnavailable()
       throws Exception {
     String histogram =
         """
@@ -127,35 +174,47 @@ public final class HeapOffsetHelperTest extends BuildIntegrationTestCase {
         Total        173461      176193712
         """;
     RecordingBugReporter bugReporter = recordBugReportsAndReinitialize();
-    Pattern pattern = Pattern.compile("jdk\\.internal\\.vm\\.Filler.+");
 
-    long offset = HeapOffsetHelper.getSizeOfFillerArrayOnHeap(histogram, pattern, bugReporter);
+    long usedBytes =
+        HeapOffsetHelper.parseUsedHeapBytes(histogram, -1L, FILLER_PATTERN, bugReporter);
 
     bugReporter.assertNoExceptions();
-    assertThat(offset).isEqualTo(172193632L + 80L);
+    assertThat(usedBytes).isEqualTo(4000000L);
   }
 
   @Test
-  public void getSizeOfFillerArrayOnHeap_noFillerInHistogram_reportsToInjectedBugReporter()
+  public void parseUsedHeapBytes_missingTotalReturnsNegativeOneEvenWithCollectionUsage()
       throws Exception {
+    String histogram =
+        """
+         num     #instances         #bytes  class name (module)
+        -------------------------------------------------------
+           1:        123456      172193632  jdk.internal.vm.FillerArray (java.base@21.0.8)
+        """;
     RecordingBugReporter bugReporter = recordBugReportsAndReinitialize();
 
-    long offset =
-        HeapOffsetHelper.getSizeOfFillerArrayOnHeap(
-            HISTOGRAM_WITHOUT_FILLER, FILLER_PATTERN, bugReporter);
+    long usedBytes =
+        HeapOffsetHelper.parseUsedHeapBytes(histogram, 200_000_000L, FILLER_PATTERN, bugReporter);
 
-    assertThat(offset).isEqualTo(0);
-    assertThat(bugReporter.getExceptions()).hasSize(1);
+    bugReporter.assertNoExceptions();
+    assertThat(usedBytes).isEqualTo(-1L);
   }
 
   @Test
-  public void getSizeOfFillerArrayOnHeap_noFillerInHistogram_defaultBugReporterDoesNotCrashTest() {
-    // The JVM does not always have a filler array on the heap. Code under test that uses the
-    // default bug reporter must not crash the test in that case.
-    long offset =
-        HeapOffsetHelper.getSizeOfFillerArrayOnHeap(
-            HISTOGRAM_WITHOUT_FILLER, FILLER_PATTERN, BugReporter.defaultInstance());
+  public void parseUsedHeapBytes_missingTotalAndNoCollectionUsageReturnsNegativeOne()
+      throws Exception {
+    String histogram =
+        """
+         num     #instances         #bytes  class name (module)
+        -------------------------------------------------------
+           1:        123456      172193632  jdk.internal.vm.FillerArray (java.base@21.0.8)
+        """;
+    RecordingBugReporter bugReporter = recordBugReportsAndReinitialize();
 
-    assertThat(offset).isEqualTo(0);
+    long usedBytes =
+        HeapOffsetHelper.parseUsedHeapBytes(histogram, -1L, FILLER_PATTERN, bugReporter);
+
+    bugReporter.assertNoExceptions();
+    assertThat(usedBytes).isEqualTo(-1L);
   }
 }

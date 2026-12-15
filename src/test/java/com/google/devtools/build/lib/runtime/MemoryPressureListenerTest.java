@@ -221,6 +221,45 @@ public final class MemoryPressureListenerTest {
   }
 
   @Test
+  public void heapInspectionInitiatedGcIsManualGc() {
+    MemoryPressureListener underTest =
+        MemoryPressureListener.createFromBeans(
+            ImmutableList.of(mockBean), directExecutor(), directExecutor());
+    underTest.initForInvocation(
+        ImmutableList.of(listener),
+        mock(GcThrashingDetector.class),
+        mock(GcChurningDetector.class));
+    verify(mockBean).addNotificationListener(underTest, null, null);
+
+    GcInfo mockGcInfo = mock(GcInfo.class);
+    MemoryUsage mockMemoryUsageForTenuredSpace = mock(MemoryUsage.class);
+    when(mockMemoryUsageForTenuredSpace.getUsed()).thenReturn(42L);
+    when(mockMemoryUsageForTenuredSpace.getMax()).thenReturn(100L);
+    when(mockGcInfo.getMemoryUsageAfterGc())
+        .thenReturn(ImmutableMap.of(TENURED_SPACE_NAME, mockMemoryUsageForTenuredSpace));
+    when(mockGcInfo.getDuration()).thenReturn(42_000L);
+
+    Notification notification =
+        new Notification(
+            GarbageCollectionNotificationInfo.GARBAGE_COLLECTION_NOTIFICATION, "test", 123);
+    notification.setUserData(
+        new GarbageCollectionNotificationInfo(
+                "gcName", "end of major GC", "Heap Inspection Initiated GC", mockGcInfo)
+            .toCompositeData(null));
+    underTest.handleNotification(notification, null);
+
+    assertThat(events)
+        .containsExactly(
+            MemoryPressureEvent.newBuilder()
+                .setWasManualGc(true)
+                .setWasFullGc(true)
+                .setTenuredSpaceUsedBytes(42L)
+                .setTenuredSpaceMaxBytes(100L)
+                .setDuration(Duration.ofSeconds(42))
+                .build());
+  }
+
+  @Test
   public void doesntInvokeHandlerWhenTenuredSpaceMaxSizeIsZero() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
