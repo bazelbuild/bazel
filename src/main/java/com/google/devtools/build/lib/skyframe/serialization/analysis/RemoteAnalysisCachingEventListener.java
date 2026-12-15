@@ -43,29 +43,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
-/** An {@link com.google.common.eventbus.EventBus} listener for remote analysis caching events. */
+/** Records remote analysis caching metrics and events for a command invocation. */
 @ThreadSafety.ThreadSafe
 public class RemoteAnalysisCachingEventListener {
-
-  /**
-   * An event for when a Skyframe node has been serialized, but its associated write futures (i.e.
-   * RPC latency) may not be done yet.
-   */
-  public record SerializedNodeEvent(SkyKey key) {
-    public SerializedNodeEvent {
-      checkNotNull(key);
-    }
-  }
-
-  /** An event carrying the phase timings of a synchronous upload. */
-  public record UploadPhaseTimingsEvent(UploadPhaseTimings timings) {
-    public UploadPhaseTimingsEvent {
-      checkNotNull(timings);
-    }
-  }
 
   /** A SkyFunction/retrieval phase pair for logging. */
   public record FunctionAndPhase(SkyFunctionName functionName, RetrievalPhase phase) {
@@ -111,10 +95,26 @@ public class RemoteAnalysisCachingEventListener {
   @Nullable
   private volatile Supplier<RemoteAnalysisCacheClient.Stats> liveRemoteAnalysisCacheStatsSupplier;
 
-  @Subscribe
-  @SuppressWarnings("unused")
-  public void onUploadPhaseTimings(UploadPhaseTimingsEvent event) {
-    uploadPhaseTimings.set(event.timings());
+  @Nullable private volatile Consumer<SkyKey> serializedNodeListener;
+
+  /** Records a serialized Skyframe node whose upload has been initiated. */
+  @ThreadSafe
+  public void recordSerializedNode(SkyKey key) {
+    checkNotNull(key);
+    Consumer<SkyKey> listener = serializedNodeListener;
+    if (listener != null) {
+      listener.accept(key);
+    }
+  }
+
+  @VisibleForTesting
+  public void setSerializedNodeListenerForTesting(@Nullable Consumer<SkyKey> listener) {
+    this.serializedNodeListener = listener;
+  }
+
+  /** Records the phase timings of a synchronous upload. */
+  public void recordUploadPhaseTimings(UploadPhaseTimings timings) {
+    uploadPhaseTimings.set(checkNotNull(timings));
   }
 
   /**

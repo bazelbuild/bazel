@@ -13,7 +13,9 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.UploadPhaseTimings;
 import com.google.devtools.build.lib.skyframe.serialization.KeyValueWriter;
+import com.google.devtools.build.skyframe.SkyKey;
 import java.util.concurrent.ExecutionException;
 import javax.annotation.Nullable;
 
@@ -32,6 +34,10 @@ public interface SkycacheWriterDepsProvider extends SkycacheCommonDepsProvider {
   FileOpNodeMemoizingLookup getFileOpNodes() throws InterruptedException;
 
   void waitForUploadCompletion() throws InterruptedException, ExecutionException;
+
+  void recordSerializedNode(SkyKey key);
+
+  void recordUploadPhaseTimings(UploadPhaseTimings timings);
 
   boolean getEmitUploadedEvents();
 }
