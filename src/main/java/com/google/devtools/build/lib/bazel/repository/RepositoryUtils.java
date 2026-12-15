@@ -27,11 +27,11 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
+import com.google.devtools.build.lib.windows.WindowsFileOperations;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -197,7 +197,8 @@ public class RepositoryUtils {
         }
         if (OS.getCurrent() == OS.WINDOWS) {
           // On Windows, FileSystemUtils.ensureSymbolicLink always resolves paths to absolute
-          // paths. Use Files.createSymbolicLink here instead to preserve the relative target path.
+          // paths. Use WindowsFileOperations.createSymlink here instead to preserve the relative
+          // target path.
           var symlinkNioPath = symlink.getFileSystem().getNioPath(symlink.asFragment());
           var newTargetNioPath = symlink.getFileSystem().getNioPath(newTarget);
           if (symlinkNioPath == null || newTargetNioPath == null) {
@@ -205,9 +206,12 @@ public class RepositoryUtils {
             symlinksResolveWithinRepo = false;
             continue;
           }
+          // The new target resolves to the same file as the original one.
+          boolean targetIsDirectory = symlink.isDirectory();
           symlink.delete();
           try {
-            Files.createSymbolicLink(symlinkNioPath, newTargetNioPath);
+            WindowsFileOperations.createSymlink(
+                symlinkNioPath.toString(), newTargetNioPath.toString(), targetIsDirectory);
           } catch (IOException e) {
             // Creating a real symlink failed (likely no Developer Mode or symlink privilege).
             // Restore the original symlink/junction and mark as non-portable. The absolute target
