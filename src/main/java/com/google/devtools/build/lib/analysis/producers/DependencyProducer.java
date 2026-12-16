@@ -36,6 +36,7 @@ import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.ConfigurationTransitionEvent;
 import com.google.devtools.build.lib.analysis.config.DependencyEvaluationException;
 import com.google.devtools.build.lib.analysis.config.transitions.ConfigurationTransition;
+import com.google.devtools.build.lib.analysis.config.transitions.NoTransition;
 import com.google.devtools.build.lib.analysis.config.transitions.TransitionCollector;
 import com.google.devtools.build.lib.analysis.config.transitions.TransitionFactory.TransitionCreationException;
 import com.google.devtools.build.lib.analysis.producers.DependencyMapProducer.MaterializerException;
@@ -72,6 +73,7 @@ import com.google.devtools.common.options.OptionsParsingException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import javax.annotation.Nullable;
 
 /**
@@ -145,6 +147,10 @@ final class DependencyProducer
 
   @Override
   public StateMachine step(Tasks tasks) {
+    return start(null);
+  }
+
+  StateMachine start(@Nullable NoTransitionBatch batch) {
     @Nullable Attribute attribute = kind.getAttribute();
 
     if (kind == VISIBILITY_DEPENDENCY
@@ -214,6 +220,10 @@ final class DependencyProducer
       return DONE;
     }
     sink.acceptTransition(kind, toLabel, attributeTransition);
+    if (batch != null && attributeTransition == NoTransition.INSTANCE) {
+      batch.edges.add(this);
+      return DONE;
+    }
     return new TransitionApplier(
         toLabel,
         configurationKey,
@@ -223,6 +233,78 @@ final class DependencyProducer
         (TransitionApplier.ResultSink) this,
         parameters.eventHandler(),
         /* runAfter= */ this::processTransitionResult);
+  }
+
+  /**
+   * Sibling no-op transitions start from identical options and flag details. Run the platform
+   * producer once in this dependency map's Skyframe environment. Keep edge-specific error
+   * reporting, project flag scopes, transition events and prerequisite lookups.
+   */
+  static final class NoTransitionBatch implements BuildConfigurationKeyProducer.ResultSink<Void> {
+    private final ArrayList<DependencyProducer> edges = new ArrayList<>();
+
+    void enqueue(Tasks tasks) {
+      if (edges.isEmpty()) {
+        return;
+      }
+      DependencyProducer first = edges.getFirst();
+      tasks.enqueue(
+          new BuildConfigurationKeyProducer<>(
+              this,
+              this::resume,
+              null,
+              first.parameters.configurationKey().getOptions(),
+              /* forBaseline= */ false,
+              first.parameters.starlarkFlagDetails(),
+              first.toLabel));
+    }
+
+    @Override
+    public void acceptTransitionedConfiguration(Void unused, BuildConfigurationKey key) {
+      var result = ImmutableMap.of(PATCH_TRANSITION_KEY, key);
+      for (var edge : edges) {
+        edge.transitionedConfigurations = result;
+      }
+    }
+
+    @Override
+    public void acceptScopedConfiguration(
+        Void unused, Label first, Function<Label, BuildConfigurationKey> resolve) {
+      for (var edge : edges) {
+        edge.transitionedConfigurations =
+            ImmutableMap.of(PATCH_TRANSITION_KEY, resolve.apply(edge.toLabel));
+      }
+    }
+
+    private StateMachine resume(Tasks tasks) {
+      for (var edge : edges) {
+        StateMachine next = edge.processTransitionResult(tasks);
+        if (next != DONE) {
+          tasks.enqueue(next);
+        }
+      }
+      return DONE;
+    }
+
+    @Override
+    public void acceptTransitionError(TransitionException e) {
+      edges.forEach(edge -> edge.acceptTransitionError(e));
+    }
+
+    @Override
+    public void acceptOptionsParsingError(OptionsParsingException e) {
+      edges.forEach(edge -> edge.acceptOptionsParsingError(e));
+    }
+
+    @Override
+    public void acceptPlatformMappingError(PlatformMappingException e) {
+      edges.forEach(edge -> edge.acceptPlatformMappingError(e));
+    }
+
+    @Override
+    public void acceptPlatformFlagsError(InvalidPlatformException e) {
+      edges.forEach(edge -> edge.acceptPlatformFlagsError(e));
+    }
   }
 
   @Override
@@ -270,12 +352,9 @@ final class DependencyProducer
       return DONE; // There was a previously reported error.
     }
 
-    boolean isNonconfigurableTargetInSamePackage = false;
+    @Nullable Target toTarget = null;
     try {
-      @Nullable Target toTarget = getTargetInSamePackageWithoutSkyframe(toLabel);
-      if (toTarget != null) {
-        isNonconfigurableTargetInSamePackage = !toTarget.isConfigurable();
-      }
+      toTarget = getTargetInSamePackageWithoutSkyframe(toLabel);
     } catch (NoSuchTargetException e) {
       Target parentTarget = parameters.target();
       parameters
@@ -289,7 +368,7 @@ final class DependencyProducer
                   TargetUtils.formatMissingEdge(parentTarget, toLabel, e, kind.getAttribute())));
     }
 
-    if (isNonconfigurableTargetInSamePackage) {
+    if (toTarget != null && !toTarget.isConfigurable()) {
       // The target is in the same package as the parent and non-configurable. In the general case
       // loading a child target would defeat Package-based sharding. However, when the target is in
       // the same Package, that concern no longer applies. This optimization means that delegation,
@@ -304,7 +383,8 @@ final class DependencyProducer
               : transitionedConfigurations.keySet().asList();
       return computePrerequisites(
           AttributeConfiguration.ofNullTransitionKeys(transitionKeys),
-          /* executionPlatformLabel= */ null);
+          /* executionPlatformLabel= */ null,
+          toTarget);
     }
 
     String parentChecksum = parameters.configurationKey().getOptionsChecksum();
@@ -335,15 +415,23 @@ final class DependencyProducer
 
   private StateMachine computePrerequisites(
       AttributeConfiguration configuration, @Nullable Label executionPlatformLabel) {
+    return computePrerequisites(configuration, executionPlatformLabel, /* localTarget= */ null);
+  }
+
+  private StateMachine computePrerequisites(
+      AttributeConfiguration configuration,
+      @Nullable Label executionPlatformLabel,
+      @Nullable Target localTarget) {
     return new PrerequisitesProducer(
-        parameters,
-        toLabel,
-        executionPlatformLabel,
-        configuration,
-        propagatingAspects,
-        (PrerequisitesProducer.ResultSink) this,
-        useBaseTargetPrerequisitesSupplier(),
-        this::evaluateMaterializerTargets);
+            parameters,
+            toLabel,
+            executionPlatformLabel,
+            configuration,
+            propagatingAspects,
+            (PrerequisitesProducer.ResultSink) this,
+            useBaseTargetPrerequisitesSupplier(),
+            this::evaluateMaterializerTargets)
+        .start(localTarget);
   }
 
   /**
@@ -434,6 +522,11 @@ final class DependencyProducer
       }
     }
 
+    // A non-materializer singleton cannot enqueue children or change the array.
+    // Avoid allocating the child sink, error list and continuation on this path.
+    if (prerequisiteValues.length == 1 && !prerequisiteValues[0].isMaterializerRule()) {
+      return emitResults(tasks);
+    }
     Attribute attribute = kind.getAttribute();
 
     MaterializerRuleDependencySink materializerRuleDependencySink =

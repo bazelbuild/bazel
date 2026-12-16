@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.analysis;
 
 import static java.util.Comparator.comparing;
 
+import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
@@ -26,6 +27,7 @@ import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.PrerequisitePackageFunction;
+import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.TreeMap;
@@ -33,6 +35,23 @@ import javax.annotation.Nullable;
 
 /** Groups state associated with transitive dependencies. */
 public final class TransitiveDependencyState {
+  // Per SkyFunction evaluation, just like the causes below. Set only by a successful
+  // direct lookup in TargetAndConfigurationProducer. That lookup already recorded the
+  // configuration edge on the evaluating target, including across Skyframe restarts.
+  @Nullable private BuildConfigurationKey requestedConfigurationKey;
+  @Nullable private BuildConfigurationValue requestedConfiguration;
+
+  public void recordRequestedConfiguration(
+      BuildConfigurationKey key, BuildConfigurationValue value) {
+    requestedConfigurationKey = key;
+    requestedConfiguration = value;
+  }
+
+  @Nullable
+  public BuildConfigurationValue getRequestedConfiguration(BuildConfigurationKey key) {
+    return key == requestedConfigurationKey ? requestedConfiguration : null;
+  }
+
   private final NestedSetBuilder<Cause> transitiveRootCauses;
 
   /**
@@ -124,13 +143,35 @@ public final class TransitiveDependencyState {
     if (packageCollector == null) {
       return;
     }
-    packageCollector.configuredTargetPackages.put(key, packages);
+    packageCollector.put(key, packages);
+  }
+
+  /** Records an immutable source file dependency on a package, possibly after a restart. */
+  public void recordSourcePackages(ConfiguredTargetKey key, NestedSet<Package.Metadata> packages) {
+    if (packageCollector == null) {
+      return;
+    }
+    if (packages.isSingleton()) {
+      // The stable-order builder hoists a singleton only at its first position. Source
+      // files in a package contribute the same metadata throughout an evaluation. Once
+      // a smaller key has contributed it, a larger key cannot affect the result.
+      if (packageCollector.sourcePackage == packages.getSingleton()
+          && ConfiguredTargetKey.ORDERING.compare(packageCollector.sourceKey, key) <= 0) {
+        return;
+      }
+      packageCollector.sourcePackage = packages.getSingleton();
+      packageCollector.sourceKey = key;
+    }
+    packageCollector.put(key, packages);
   }
 
   /** Adds to the set of transitive package metadata if {@link #storeTransitivePackages} is true. */
   public void updateTransitivePackages(AspectKey key, NestedSet<Package.Metadata> packages) {
     if (packageCollector == null) {
       return;
+    }
+    if (packageCollector.aspectPackages == null) {
+      packageCollector.aspectPackages = new TreeMap<>(AspectKey.ORDERING);
     }
     packageCollector.aspectPackages.put(key, packages);
   }
@@ -153,6 +194,9 @@ public final class TransitiveDependencyState {
    * order. This is required for determinism of {@link ActionKeyComputer#computeKey}.
    */
   private static class PackageCollector {
+    @Nullable private Package.Metadata sourcePackage;
+    @Nullable private ConfiguredTargetKey sourceKey;
+
     /**
      * Keeps packages that were added directly as a list.
      *
@@ -160,13 +204,27 @@ public final class TransitiveDependencyState {
      */
     private final ArrayList<Package.Metadata> packages = new ArrayList<>();
 
-    /** Stores transitive {@link Package.Metadata}s of {@link ConfiguredTargetValues}s. */
-    private final TreeMap<ConfiguredTargetKey, NestedSet<Package.Metadata>>
-        configuredTargetPackages = new TreeMap<>(ConfiguredTargetKey.ORDERING);
+    // A single dependency needs neither a map nor sorting. Keep the last value
+    // for the same key across Skyframe restarts, just as TreeMap.put does.
+    @Nullable private ConfiguredTargetKey firstKey;
+    @Nullable private NestedSet<Package.Metadata> firstValue;
+    @Nullable private TreeMap<ConfiguredTargetKey, NestedSet<Package.Metadata>> targets;
+    @Nullable private TreeMap<AspectKey, NestedSet<Package.Metadata>> aspectPackages;
 
-    /** Stores transitive {@link Package.Metadata}s of {@link AspectValue}s. */
-    private final TreeMap<AspectKey, NestedSet<Package.Metadata>> aspectPackages =
-        new TreeMap<>(AspectKey.ORDERING);
+    private void put(ConfiguredTargetKey key, NestedSet<Package.Metadata> packages) {
+      if (targets == null) {
+        if (firstKey == null || firstKey == key) {
+          firstKey = key;
+          firstValue = packages;
+          return;
+        }
+        targets = new TreeMap<>(ConfiguredTargetKey.ORDERING);
+        targets.put(firstKey, firstValue);
+        firstKey = null;
+        firstValue = null;
+      }
+      targets.put(key, packages);
+    }
 
     /**
      * Constructs the deterministically ordered result.
@@ -179,11 +237,17 @@ public final class TransitiveDependencyState {
       Collections.sort(packages, comparing(Package.Metadata::packageIdentifier));
       result.addAll(packages);
 
-      for (NestedSet<Package.Metadata> packageSet : configuredTargetPackages.values()) {
-        result.addTransitive(packageSet);
+      if (targets != null) {
+        for (NestedSet<Package.Metadata> packageSet : targets.values()) {
+          result.addTransitive(packageSet);
+        }
+      } else if (firstValue != null) {
+        result.addTransitive(firstValue);
       }
-      for (NestedSet<Package.Metadata> packageSet : aspectPackages.values()) {
-        result.addTransitive(packageSet);
+      if (aspectPackages != null) {
+        for (NestedSet<Package.Metadata> packageSet : aspectPackages.values()) {
+          result.addTransitive(packageSet);
+        }
       }
 
       // Built without an owner because transitivePackages is transient Skyframe bookkeeping that

@@ -155,6 +155,21 @@ public final class BuildOptionsTest {
       ImmutableList.of(DummyTestOptions.class);
 
   @Test
+  public void starlarkOptionCoverageDependsOnBothOptionsAndSourceLabels() {
+    Label a = Label.parseCanonicalUnchecked("//flags:a");
+    Label b = Label.parseCanonicalUnchecked("//flags:b");
+    Label c = Label.parseCanonicalUnchecked("//flags:c");
+    BuildOptions options = BuildOptions.of(ImmutableMap.of(a, "on", b, "off"));
+    ImmutableSet<Label> labels = ImmutableSet.of(a, b);
+    assertThat(options.starlarkOptionsCoveredBy(labels)).isTrue();
+    assertThat(options.starlarkOptionsCoveredBy(ImmutableSet.of(a, c))).isFalse();
+    assertThat(options.starlarkOptionsCoveredBy(labels)).isTrue();
+    BuildOptions changed = options.toBuilder().addStarlarkOption(c, "on").build();
+    assertThat(changed.starlarkOptionsCoveredBy(labels)).isFalse();
+    assertThat(changed.starlarkOptionsCoveredBy(ImmutableSet.of(a, b, c))).isTrue();
+  }
+
+  @Test
   public void optionSetCaching() {
     BuildOptions a =
         BuildOptions.of(

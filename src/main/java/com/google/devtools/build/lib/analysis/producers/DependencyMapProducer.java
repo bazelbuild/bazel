@@ -329,6 +329,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
   private StateMachine attributeResolutionStep(
       Tasks tasks, boolean forMaterializers, StateMachine next) throws InterruptedException {
 
+    var batch = new DependencyProducer.NoTransitionBatch();
     int index = 0;
     for (Map.Entry<DependencyKind, Collection<Label>> entry : dependencyLabels.asMap().entrySet()) {
 
@@ -402,7 +403,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
           // Both materializationResults and label will be null if there is an error in a
           // materializer function.
 
-          tasks.enqueue(
+          var edge =
               new DependencyProducer(
                   parameters,
                   kind,
@@ -410,11 +411,16 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
                   aspects,
                   (DependencyProducer.ResultSink) this,
                   /* originatingMaterializerTarget= */ null,
-                  currentIndex));
+                  currentIndex);
+          StateMachine continuation = edge.start(batch);
+          if (continuation != DONE) {
+            tasks.enqueue(continuation);
+          }
         }
       }
     }
 
+    batch.enqueue(tasks);
     return next;
   }
 

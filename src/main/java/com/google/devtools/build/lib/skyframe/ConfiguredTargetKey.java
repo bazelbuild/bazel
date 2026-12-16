@@ -69,12 +69,20 @@ public class ConfiguredTargetKey implements ActionLookupKey {
    */
   private static final SkyKey.SkyKeyInterner<ConfiguredTargetKey> interner = SkyKey.newInterner();
 
-  public static final Comparator<ConfiguredTargetKey> ORDERING =
-      comparing(ConfiguredTargetKey::getLabel)
-          .thenComparing(ConfiguredTargetKey::getExecutionPlatformLabel, nullsFirst(naturalOrder()))
+  private static final Comparator<ConfiguredTargetKey> CONFIGURATION_ORDERING =
+      comparing(ConfiguredTargetKey::getExecutionPlatformLabel, nullsFirst(naturalOrder()))
           .thenComparing(
               ConfiguredTargetKey::getConfigurationKey,
               nullsFirst(comparing(BuildConfigurationKey::getOptionsChecksum)));
+
+  public static final Comparator<ConfiguredTargetKey> ORDERING =
+      (left, right) -> {
+        if (left == right) {
+          return 0;
+        }
+        int order = left.getLabel().compareTo(right.getLabel());
+        return order != 0 ? order : CONFIGURATION_ORDERING.compare(left, right);
+      };
 
   private final Label label;
   @Nullable private final BuildConfigurationKey configurationKey;

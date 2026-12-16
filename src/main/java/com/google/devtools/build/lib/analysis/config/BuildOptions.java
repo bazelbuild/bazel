@@ -220,6 +220,23 @@ public final class BuildOptions implements Cloneable {
     return fragmentOptionsMap.keySet();
   }
 
+  // A transition often returns the same immutable options for many edges. Cache only a
+  // successful containment check, keyed by the identity of the immutable covering set.
+  @Nullable private transient volatile ImmutableSet<Label> lastCoveringSet;
+
+  /** Returns whether labels contains every Starlark option key, including feature flags. */
+  public boolean starlarkOptionsCoveredBy(ImmutableSet<Label> labels) {
+    if (labels == lastCoveringSet) {
+      return true;
+    }
+    if (labels.size() < starlarkOptionsMap.size()
+        || !labels.containsAll(starlarkOptionsMap.keySet())) {
+      return false;
+    }
+    lastCoveringSet = labels;
+    return true;
+  }
+
   /** Starlark options, sorted lexicographically by name. */
   public ImmutableMap<Label, Object> getStarlarkOptions() {
     return starlarkOptionsMap;

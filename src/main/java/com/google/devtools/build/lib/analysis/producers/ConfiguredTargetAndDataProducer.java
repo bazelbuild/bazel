@@ -19,6 +19,7 @@ import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.InconsistentNullConfigException;
 import com.google.devtools.build.lib.analysis.TransitiveDependencyState;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.packages.InputFile;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.NoSuchThingException;
 import com.google.devtools.build.lib.packages.Package;
@@ -73,6 +74,8 @@ public final class ConfiguredTargetAndDataProducer
   // -------------------- Output --------------------
   private final ResultSink sink;
   private final int outputIndex;
+  @Nullable private final Target localTarget;
+  private final StateMachine next;
 
   // -------------------- Internal State --------------------
   private ConfiguredTargetValue configuredTargetValue;
@@ -87,6 +90,28 @@ public final class ConfiguredTargetAndDataProducer
       ResultSink sink,
       int outputIndex,
       @Nullable BaseTargetPrerequisitesSupplier baseTargetPrerequisitesSupplier) {
+    this(
+        key,
+        transitionKeys,
+        transitiveState,
+        sink,
+        outputIndex,
+        baseTargetPrerequisitesSupplier,
+        /* localTarget= */ null,
+        DONE);
+  }
+
+  ConfiguredTargetAndDataProducer(
+      ConfiguredTargetKey key,
+      ImmutableList<String> transitionKeys,
+      TransitiveDependencyState transitiveState,
+      ResultSink sink,
+      int outputIndex,
+      @Nullable BaseTargetPrerequisitesSupplier baseTargetPrerequisitesSupplier,
+      @Nullable Target localTarget,
+      StateMachine next) {
+    this.next = next;
+    this.localTarget = localTarget;
     this.key = key;
     this.transitionKeys = transitionKeys;
     this.transitiveState = transitiveState;
@@ -121,9 +146,14 @@ public final class ConfiguredTargetAndDataProducer
   private void acceptValue(ConfiguredTargetValue configuredTargetValue) {
     this.configuredTargetValue = configuredTargetValue;
     if (transitiveState.storeTransitivePackages()) {
-      transitiveState.updateTransitivePackages(
-          ConfiguredTargetKey.fromConfiguredTarget(configuredTargetValue.getConfiguredTarget()),
-          configuredTargetValue.getTransitivePackages());
+      var actual =
+          ConfiguredTargetKey.fromConfiguredTarget(configuredTargetValue.getConfiguredTarget());
+      var packages = configuredTargetValue.getTransitivePackages();
+      if (localTarget instanceof InputFile) {
+        transitiveState.recordSourcePackages(actual, packages);
+      } else {
+        transitiveState.updateTransitivePackages(actual, packages);
+      }
     }
   }
 
@@ -155,7 +185,7 @@ public final class ConfiguredTargetAndDataProducer
 
   private StateMachine fetchConfigurationAndPackage(Tasks tasks) throws InterruptedException {
     if (configuredTargetValue == null) {
-      return DONE; // There was a previous error.
+      return next; // There was a previous error.
     }
 
     var configuredTarget = configuredTargetValue.getConfiguredTarget();
@@ -163,16 +193,29 @@ public final class ConfiguredTargetAndDataProducer
     if (configurationKey != null) {
       this.configurationValue =
           baseTargetPrerequisitesSupplier == null
-              ? null
+              ? transitiveState.getRequestedConfiguration(configurationKey)
               : baseTargetPrerequisitesSupplier.getPrerequisiteConfiguration(configurationKey);
       if (configurationValue == null) {
         tasks.lookUp(configurationKey, (Consumer<SkyValue>) this);
       }
     }
 
+    boolean waitingForConfiguration = configurationKey != null && configurationValue == null;
     if (configuredTargetValue instanceof RemoteConfiguredTargetValue) {
       // Skips package lookup. The RemoteConfiguredTargetValue includes its own TargetData.
-      return this::constructResult;
+      return waitingForConfiguration ? this::constructResult : constructResult(tasks);
+    }
+
+    // DependencyProducer already resolved this nonconfigurable prerequisite in the parent's
+    // package. Keep the normal path for aliases, package pieces and remote target data.
+    if (localTarget != null
+        && configurationKey == null
+        && localTarget.getPackageoid() instanceof Package
+        && localTarget.getLabel().equals(configuredTarget.getLabel())) {
+      sink.acceptConfiguredTargetAndData(
+          new ConfiguredTargetAndData(configuredTarget, localTarget, null, transitionKeys),
+          outputIndex);
+      return next;
     }
 
     // An alternative to this is to optimistically fetch the package using the label of the
@@ -187,9 +230,10 @@ public final class ConfiguredTargetAndDataProducer
       // causes A's re-evaluation, which causes this fetch to be performed for C. However, C has not
       // been evaluated this build.
       tasks.lookUp(packageId, (Consumer<SkyValue>) this);
+      return this::constructResult;
     }
 
-    return this::constructResult;
+    return waitingForConfiguration ? this::constructResult : constructResult(tasks);
   }
 
   @Override
@@ -212,7 +256,7 @@ public final class ConfiguredTargetAndDataProducer
           new ConfiguredTargetAndData(
               configuredTarget, remoteValue.getTargetData(), configurationValue, transitionKeys),
           outputIndex);
-      return DONE;
+      return next;
     }
 
     Target target;
@@ -226,6 +270,6 @@ public final class ConfiguredTargetAndDataProducer
     sink.acceptConfiguredTargetAndData(
         new ConfiguredTargetAndData(configuredTarget, target, configurationValue, transitionKeys),
         outputIndex);
-    return DONE;
+    return next;
   }
 }
