@@ -15,8 +15,6 @@
 
 package com.google.devtools.build.lib.analysis.actions;
 
-
-import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionOwner;
@@ -40,21 +38,18 @@ public final class LazyWritePathsFileAction extends AbstractFileWriteAction {
   private static final String GUID = "6be94d90-96f3-4bec-8104-1fb08abc2546";
 
   private final NestedSet<Artifact> files;
-  private final ImmutableSet<Artifact> filesToIgnore;
   private final boolean includeDerivedArtifacts;
 
   public LazyWritePathsFileAction(
       ActionOwner owner,
       Artifact output,
       NestedSet<Artifact> files,
-      ImmutableSet<Artifact> filesToIgnore,
       boolean includeDerivedArtifacts) {
     // We don't need to pass the given files as explicit inputs to this action; we don't care about
     // them, we only need their names, which we already know.
     super(owner, NestedSetBuilder.emptySet(Order.STABLE_ORDER), output);
     this.files = files;
     this.includeDerivedArtifacts = includeDerivedArtifacts;
-    this.filesToIgnore = filesToIgnore;
   }
 
   @Override
@@ -76,18 +71,11 @@ public final class LazyWritePathsFileAction extends AbstractFileWriteAction {
   private String getContents() {
     StringBuilder stringBuilder = new StringBuilder();
     for (Artifact file : files.toList()) {
-      if (filesToIgnore.contains(file)) {
-        continue;
-      }
       if (file.isSourceArtifact() || includeDerivedArtifacts) {
         stringBuilder.append(file.getExecPathString());
         stringBuilder.append("\n");
       }
     }
     return stringBuilder.toString();
-  }
-
-  public NestedSet<Artifact> getFiles() {
-    return files;
   }
 }

@@ -175,7 +175,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/unsafe:string",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:deterministic_writer",
-        "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
     ],
 )
