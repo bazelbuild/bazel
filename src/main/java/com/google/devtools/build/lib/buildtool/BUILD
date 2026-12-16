@@ -259,7 +259,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:instrumentation_output",
         "//src/main/java/com/google/devtools/build/lib/runtime:keep_going_option",
         "//src/main/java/com/google/devtools/build/lib/runtime:keep_state_after_build_option",
-        "//src/main/java/com/google/devtools/build/lib/runtime:starlark_options_parser",
         "//src/main/java/com/google/devtools/build/lib/runtime:thread_dump_module",
         "//src/main/java/com/google/devtools/build/lib/runtime:ui_options",
         "//src/main/java/com/google/devtools/build/lib/sandbox:sandbox_options",
