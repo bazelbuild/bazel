@@ -291,25 +291,29 @@ public abstract class CommandLineEvent implements BuildEventWithOrderConstraint 
     }
 
     /**
-     * Returns the literal command line options as received. These are not the final parsed values,
-     * but are passed as is from the client, so we do not have the full OptionDefinition
-     * information. In this form, only set the "combinedForm" field.
+     * Returns the literal command line options as received, after {@link SafeRequestLogging}
+     * processing. These are not the final parsed values, but are passed as is from the client, so
+     * we do not have the full OptionDefinition information. In this form, only set the
+     * "combinedForm" field.
      */
     private CommandLineSection getStartupOptionSection() {
       if (originalStartupOptions.isPresent()) {
-        List<Option> options = new ArrayList<>();
+        ImmutableList.Builder<String> cliStartupOptions = ImmutableList.builder();
         for (Pair<String, String> sourceToOptionPair : originalStartupOptions.get()) {
           // Only add the options that were added by the command line.
           // TODO(b/19881919) decide the format that option source information should take and then
           // add all options, tagged with the source, instead of filtering out the rc options.
           if (sourceToOptionPair.first != null && sourceToOptionPair.first.isEmpty()) {
-            options.add(
-                Option.newBuilder().setCombinedForm(sourceToOptionPair.getSecond()).build());
+            cliStartupOptions.add(sourceToOptionPair.getSecond());
           }
+        }
+        OptionList.Builder optionList = OptionList.newBuilder();
+        for (String startupOption : SafeRequestLogging.redactArguments(cliStartupOptions.build())) {
+          optionList.addOption(Option.newBuilder().setCombinedForm(startupOption));
         }
         return CommandLineSection.newBuilder()
             .setSectionLabel("startup options")
-            .setOptionList(OptionList.newBuilder().addAllOption(options))
+            .setOptionList(optionList)
             .build();
       } else {
         // If we were not provided with the startup options, fallback to reporting the active ones
