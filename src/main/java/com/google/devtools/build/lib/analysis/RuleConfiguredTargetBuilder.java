@@ -193,10 +193,10 @@ public final class RuleConfiguredTargetBuilder {
     // is actually present.
     if (TargetUtils.isTestRule(ruleContext.getTarget())) {
       ImmutableList<String> testTags = ImmutableList.copyOf(ruleContext.getRule().getRuleTags());
-      add(TestTagsProvider.class, new TestTagsProvider(testTags));
+      addProvider(TestTagsProvider.class, new TestTagsProvider(testTags));
       if (ruleContext.getConfiguration().hasFragment(TestConfiguration.class)) {
         if (runfilesSupport != null) {
-          add(TestProvider.class, initializeTestProvider(filesToRunProvider));
+          addProvider(TestProvider.class, initializeTestProvider(filesToRunProvider));
         } else {
           if (!allowAnalysisFailures) {
             throw new IllegalStateException("Test rules must have runfiles");
@@ -209,7 +209,7 @@ public final class RuleConfiguredTargetBuilder {
     if (!ruleContext.getConfiguration().getActionListeners().isEmpty()) {
       ExtraActionArtifactsProvider extraActionsProvider =
           createExtraActionProvider(actionsWithoutExtraAction, ruleContext);
-      add(ExtraActionArtifactsProvider.class, extraActionsProvider);
+      addProvider(ExtraActionArtifactsProvider.class, extraActionsProvider);
     }
 
     if (!outputGroupBuilders.isEmpty()) {
@@ -479,7 +479,7 @@ public final class RuleConfiguredTargetBuilder {
       Map<Label, RemovedEnvironmentCulprit> removedEnvironmentCulprits = new LinkedHashMap<>();
       constraintSemantics.checkConstraints(
           ruleContext, supportedEnvironments, refinedEnvironments, removedEnvironmentCulprits);
-      add(
+      addProvider(
           SupportedEnvironmentsProvider.class,
           SupportedEnvironments.create(
               supportedEnvironments, refinedEnvironments.build(), removedEnvironmentCulprits));
@@ -515,16 +515,6 @@ public final class RuleConfiguredTargetBuilder {
                 (ExecutionInfo) providersBuilder.getProvider(ExecutionInfo.PROVIDER.getKey()))
             .build();
     return new TestProvider(testParams);
-  }
-
-  /**
-   * Add a specific provider with a given value.
-   *
-   * @deprecated use {@link #addProvider}
-   */
-  @Deprecated
-  public <T extends TransitiveInfoProvider> RuleConfiguredTargetBuilder add(Class<T> key, T value) {
-    return addProvider(key, value);
   }
 
   /** Add a specific provider with a given value. */
