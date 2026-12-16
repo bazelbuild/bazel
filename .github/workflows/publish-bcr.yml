@@ -1,0 +1,35 @@
+name: Publish to BCR
+
+on:
+  release:
+    # Only trigger on published, non-prerelease releases (skips drafts and RCs).
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Git tag to publish to BCR (e.g. 10.0.0)
+        required: true
+        type: string
+      templates_ref:
+        description: Optional git ref to read .bcr templates from instead of tag_name
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  publish:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.release.prerelease }}
+    uses: bazel-contrib/publish-to-bcr/.github/workflows/publish.yaml@1ae09341a6014e9bea052879c42392ac6b8b632c # v1.7.0
+    with:
+      tag_name: ${{ inputs.tag_name || github.event.release.tag_name }}
+      templates_ref: ${{ inputs.templates_ref }}
+      tag_prefix: ""
+      registry_fork: bazel-io/bazel-central-registry
+      draft: false
+      attest: false
+      download_default_release_artifacts: false
+    permissions:
+      contents: read
+    secrets:
+      publish_token: ${{ secrets.BCR_PUBLISH_TOKEN }}

@@ -55,6 +55,9 @@ filegroup(
         ".bazelrc",
         ".bazelversion",
     ] + glob(
+        [".bcr/**"],
+        allow_empty = True,
+    ) + glob(
         [".gemini/*"],
         allow_empty = True,
     ),
@@ -194,6 +197,9 @@ pkg_files(
         # allow_empty = True is needed in bootstrap.
         allow_empty = True,
     ) + glob(
+        [".bcr/**"],
+        allow_empty = True,
+    ) + glob(
         [".gemini/*"],
         allow_empty = True,
     ),
@@ -285,6 +291,29 @@ genrule(
     tools = ["combine_distfiles_to_tar.sh"],
     # Public but bazel-only visibility.
     visibility = ["//:__subpackages__"],
+)
+
+pkg_files(
+    name = "bazel_protos_files",
+    srcs = [
+        "LICENSE",
+        "//src/main/protobuf:BUILD.bazel_protos",
+        "//src/main/protobuf:MODULE.bazel_protos",
+        "//src/main/protobuf:bazel_protos_srcs",
+    ],
+    attributes = pkg_attributes(mode = "0644"),
+    renames = {
+        "//src/main/protobuf:BUILD.bazel_protos": "src/main/protobuf/BUILD.bazel",
+        "//src/main/protobuf:MODULE.bazel_protos": "MODULE.bazel",
+    },
+    strip_prefix = "/",
+)
+
+pkg_tar(
+    name = "bazel_protos",
+    srcs = [":bazel_protos_files"],
+    extension = "tar.gz",
+    visibility = ["//visibility:public"],
 )
 
 constraint_setting(name = "machine_size")

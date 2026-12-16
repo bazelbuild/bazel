@@ -1,0 +1,28 @@
+{
+    "homepage": "https://github.com/bazelbuild/bazel",
+    "maintainers": [
+        {
+            "email": "wyverald@gmail.com",
+            "github": "Wyverald",
+            "github_user_id": 453203,
+            "name": "Xudong Yang"
+        },
+        {
+            "email": "pcloudy@google.com",
+            "github": "meteorcloudy",
+            "github_user_id": 4171702,
+            "name": "Yun Peng"
+        },
+        {
+            "email": "fabian@meumertzhe.im",
+            "github": "fmeum",
+            "github_user_id": 4312191,
+            "name": "Fabian Meumertzheim"
+        }
+    ],
+    "repository": [
+        "github:bazelbuild/bazel"
+    ],
+    "versions": [],
+    "yanked_versions": {}
+}
