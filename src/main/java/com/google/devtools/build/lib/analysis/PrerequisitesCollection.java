@@ -34,8 +34,10 @@ import com.google.devtools.build.lib.packages.RuleClass.ConfiguredTargetFactory.
 import com.google.devtools.build.lib.packages.StarlarkProviderWrapper;
 import com.google.devtools.build.lib.packages.Type.LabelClass;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 
 /** Collection of the attributes dependencies available in a {@link RuleContext}. */
@@ -96,6 +98,11 @@ public final class PrerequisitesCollection {
 
   boolean has(String attributeName) {
     return attributesMapper.getAttribute(attributeName) != null;
+  }
+
+  /** Visits populated prerequisite groups without copying the attribute map. */
+  void forEachPrerequisiteGroup(BiConsumer<String, Collection<ConfiguredTargetAndData>> visitor) {
+    attributeToPrerequisitesMap.asMap().forEach(visitor);
   }
 
   /** Returns a list of all prerequisites as {@code ConfiguredTarget} objects. */

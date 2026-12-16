@@ -69,6 +69,7 @@ public final class CachingAnalysisEnvironment implements AnalysisEnvironment {
   private final ActionLookupKey owner;
   private final boolean extendedSanityChecks;
   private final boolean allowAnalysisFailures;
+  private final boolean shouldCollectImplicitDeps;
   private final ActionKeyContext actionKeyContext;
 
   private boolean enabled = true;
@@ -99,6 +100,7 @@ public final class CachingAnalysisEnvironment implements AnalysisEnvironment {
       ActionLookupKey owner,
       boolean extendedSanityChecks,
       boolean allowAnalysisFailures,
+      boolean shouldCollectImplicitDeps,
       ExtendedEventHandler errorEventListener,
       SkyFunction.Environment env,
       StarlarkBuiltinsValue starlarkBuiltinsValue) {
@@ -107,6 +109,7 @@ public final class CachingAnalysisEnvironment implements AnalysisEnvironment {
     this.owner = checkNotNull(owner);
     this.extendedSanityChecks = extendedSanityChecks;
     this.allowAnalysisFailures = allowAnalysisFailures;
+    this.shouldCollectImplicitDeps = shouldCollectImplicitDeps;
     this.errorEventListener = errorEventListener;
     this.skyframeEnv = env;
     this.starlarkBuiltinsValue = starlarkBuiltinsValue;
@@ -335,6 +338,11 @@ public final class CachingAnalysisEnvironment implements AnalysisEnvironment {
   @Override
   public ImmutableList<ActionAnalysisMetadata> getRegisteredActions() {
     return ImmutableList.copyOf(actions);
+  }
+
+  @Override
+  public boolean shouldCollectImplicitDeps() {
+    return shouldCollectImplicitDeps;
   }
 
   @Override

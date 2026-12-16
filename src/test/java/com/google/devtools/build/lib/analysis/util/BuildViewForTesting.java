@@ -346,6 +346,7 @@ public class BuildViewForTesting {
                 .build(),
             targetConfig.extendedSanityChecks(),
             targetConfig.allowAnalysisFailures(),
+            skyframeExecutor.tracksStateForIncrementality(),
             eventHandler,
             skyframeEnv,
             starlarkBuiltinsValue);

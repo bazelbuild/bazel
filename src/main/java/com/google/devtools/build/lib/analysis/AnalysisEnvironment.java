@@ -111,6 +111,9 @@ public interface AnalysisEnvironment extends ActionRegistry {
    */
   ImmutableList<ActionAnalysisMetadata> getRegisteredActions();
 
+  /** Whether to build the implicit dependency index for post-analysis queries. */
+  boolean shouldCollectImplicitDeps();
+
   /**
    * Returns the Skyframe SkyFunction.Environment if available. Otherwise, null.
    *

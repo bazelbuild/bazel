@@ -174,6 +174,11 @@ public final class AnalysisTestUtil {
     }
 
     @Override
+    public boolean shouldCollectImplicitDeps() {
+      return original.shouldCollectImplicitDeps();
+    }
+
+    @Override
     public SkyFunction.Environment getSkyframeEnv() {
       return null;
     }
