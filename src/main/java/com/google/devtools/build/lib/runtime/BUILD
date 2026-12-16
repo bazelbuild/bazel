@@ -1087,7 +1087,6 @@ java_library(
         ":rc_chunk_of_args",
         ":repository_remote_helpers_factory",
         ":safe_request_logging",
-        ":starlark_options_parser",
         ":ui_event_handler",
         ":ui_options",
         "//src/main/java/com/google/devtools/build/lib/actions",

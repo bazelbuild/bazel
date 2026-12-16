@@ -17,7 +17,6 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
-import com.google.common.base.Preconditions;
 import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableListMultimap;
@@ -26,28 +25,21 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.ListMultimap;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters;
-import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
-import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.runtime.ConfigFlagDefinitions.ConfigDefinition;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.ConfigPolicy;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.Command.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
-import com.google.devtools.build.lib.server.FailureDetails.TargetPatterns;
-import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
-import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
-import com.google.devtools.build.lib.vfs.PathFragment;
-import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.common.options.GlobalRcUtils;
 import com.google.devtools.common.options.InvocationPolicyEnforcer;
 import com.google.devtools.common.options.IsolatedOptionsData;
@@ -62,10 +54,8 @@ import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.devtools.common.options.UnrecognizedOptionException;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -395,148 +385,17 @@ public final class BlazeOptionHandler {
   }
 
   /**
-   * {@link ExtendedEventHandler} override that passes through "normal" events but not events that
-   * would go to the build event proto.
-   *
-   * <p>Starlark flags are conceptually options but still need target pattern evaluation. If we pass
-   * {@link #post}able events from that evaluation, that would produce "target loaded" and "target
-   * configured" events in the build event proto output that consumers can confuse with actual
-   * targets requested by the build.
-   *
-   * <p>This is important because downstream services (like a continuous integration tool or build
-   * results dashboard) read these messages to reconcile which requested targets were built. If they
-   * determine Blaze tried to build {@code //foo //bar} then see a "target configured" message for
-   * some other target {@code //my_starlark_flag}, they might show misleading messages like "Built 3
-   * of 2 requested targets.".
-   *
-   * <p>Hence this class. By dropping those events, we restrict all info and error reporting logic
-   * to the options parsing pipeline.
-   */
-  private static class NonPostingEventHandler implements ExtendedEventHandler {
-    private final ExtendedEventHandler delegate;
-
-    NonPostingEventHandler(ExtendedEventHandler delegate) {
-      this.delegate = delegate;
-    }
-
-    @Override
-    public void handle(Event e) {
-      delegate.handle(e);
-    }
-
-    @Override
-    public void post(ExtendedEventHandler.Postable e) {
-      // Fetches of external repositories are not reported as BES events and important to surface
-      // in the CLI due to their long-running nature.
-      if (e instanceof FetchProgress) {
-        delegate.post(e);
-      }
-    }
-  }
-
-  /**
-   * Lets {@link StarlarkOptionsParser} convert flag names to {@link Target}s through {@link
-   * TargetPatternPhaseValue}.
-   *
-   * <p>This is used for top-level flag parsing, outside any {@link SkyFunction}.
-   */
-  public static class SkyframeExecutorTargetLoader
-      implements StarlarkOptionsParser.BuildSettingLoader {
-    private final SkyframeExecutor skyframeExecutor;
-    private final PathFragment relativeWorkingDirectory;
-    private final ExtendedEventHandler reporter;
-
-    public SkyframeExecutorTargetLoader(CommandEnvironment env) {
-      this.skyframeExecutor = env.getSkyframeExecutor();
-      this.relativeWorkingDirectory = env.getRelativeWorkingDirectory();
-      this.reporter = new NonPostingEventHandler(env.getReporter());
-    }
-
-    @VisibleForTesting
-    public SkyframeExecutorTargetLoader(
-        SkyframeExecutor skyframeExecutor,
-        PathFragment relativeWorkingDirectory,
-        ExtendedEventHandler reporter) {
-      this.skyframeExecutor = skyframeExecutor;
-      this.relativeWorkingDirectory = relativeWorkingDirectory;
-      this.reporter = new NonPostingEventHandler(reporter);
-    }
-
-    @Override
-    public Target loadBuildSetting(String targetLabel)
-        throws InterruptedException, TargetParsingException {
-      TargetPatternPhaseValue tpv =
-          skyframeExecutor.loadTargetPatternsWithoutFilters(
-              reporter,
-              Collections.singletonList(targetLabel),
-              relativeWorkingDirectory,
-              SkyframeExecutor.DEFAULT_THREAD_COUNT,
-              /* keepGoing= */ false);
-      ImmutableSet<Target> result = tpv.getTargets(reporter, skyframeExecutor.getPackageManager());
-      if (result.size() != 1) {
-        throw new TargetParsingException(
-            "user-defined flags must reference exactly one target",
-            TargetPatterns.Code.TARGET_FORMAT_INVALID);
-      }
-      return Iterables.getOnlyElement(result);
-    }
-
-    void prefetch(List<String> args) throws InterruptedException {
-      var labels = new LinkedHashSet<String>();
-      for (String arg : args) {
-        if (!arg.startsWith("--")) {
-          continue;
-        }
-        int equalsAt = arg.indexOf('=');
-        String name = equalsAt == -1 ? arg.substring(2) : arg.substring(2, equalsAt);
-        if (equalsAt == -1 && name.startsWith("no")) {
-          name = name.substring(2);
-        }
-        if (name.startsWith("@") || name.startsWith("//")) {
-          labels.add(name);
-        }
-      }
-      if (labels.size() < 2) {
-        return;
-      }
-      // Keep fetch progress visible; per-flag loads report diagnostics in argument order.
-      var prefetchReporter =
-          new ExtendedEventHandler() {
-            @Override
-            public void handle(Event event) {}
-
-            @Override
-            public void post(Postable event) {
-              reporter.post(event);
-            }
-          };
-      try {
-        skyframeExecutor.loadTargetPatternsWithoutFilters(
-            prefetchReporter,
-            ImmutableList.copyOf(labels),
-            relativeWorkingDirectory,
-            SkyframeExecutor.DEFAULT_THREAD_COUNT,
-            /* keepGoing= */ true);
-      } catch (TargetParsingException e) {
-        // The per-flag load will report the first invalid flag with its parsing context.
-      }
-    }
-  }
-
-  /**
    * TODO(bazel-team): When we move CoreOptions options to be defined in starlark, make sure they're
    * not passed in here during {@link #getOptionsResult}.
    */
   DetailedExitCode parseStarlarkOptions(CommandEnvironment env, List<String> args) {
     try {
-      var buildSettingLoader = new SkyframeExecutorTargetLoader(env);
-      buildSettingLoader.prefetch(optionsParser.getSkippedArgs());
-      StarlarkOptionsParser starlarkOptionsParser =
-          StarlarkOptionsParser.builder()
-              .buildSettingLoader(buildSettingLoader)
-              .nativeOptionsParser(optionsParser)
-              .build();
-      Preconditions.checkState(starlarkOptionsParser.parse());
+      env.getSkyframeExecutor()
+          .parseStarlarkOptions(
+              optionsParser,
+              optionsParser.getSkippedArgs(),
+              /* includeDefaultValues= */ false,
+              env.getReporter());
     } catch (OptionsParsingException e) {
       String logMessage = "Error parsing Starlark options";
       if (e.getInvalidArgument() != null) {

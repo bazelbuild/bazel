@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.runtime.commands;
 import static com.google.devtools.build.lib.runtime.Command.BuildPhase.NONE;
 
 import com.google.common.base.Joiner;
-import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
@@ -25,12 +24,10 @@ import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.BlazeCommandUtils;
-import com.google.devtools.build.lib.runtime.BlazeOptionHandler.SkyframeExecutorTargetLoader;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.Command;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser;
-import com.google.devtools.build.lib.runtime.StarlarkOptionsParser.BuildSettingLoader;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.CanonicalizeFlags;
@@ -206,15 +203,13 @@ public final class CanonicalizeCommand implements BlazeCommand {
           env, e.getMessage(), FailureDetails.Command.Code.OPTIONS_PARSE_FAILURE);
     }
 
-    BuildSettingLoader buildSettingLoader = new SkyframeExecutorTargetLoader(env);
-    StarlarkOptionsParser starlarkOptionsParser =
-        StarlarkOptionsParser.builder()
-            .buildSettingLoader(buildSettingLoader)
-            .nativeOptionsParser(parser)
-            .includeDefaultValues(canonicalizeOptions.getIncludeDefaultValues())
-            .build();
     try {
-      Preconditions.checkState(starlarkOptionsParser.parse());
+      env.getSkyframeExecutor()
+          .parseStarlarkOptions(
+              parser,
+              parser.getSkippedArgs(),
+              canonicalizeOptions.getIncludeDefaultValues(),
+              env.getReporter());
     } catch (OptionsParsingException e) {
       return reportAndCreateCommandFailure(
           env, e.getMessage(), FailureDetails.Command.Code.STARLARK_OPTIONS_PARSE_FAILURE);
@@ -256,7 +251,7 @@ public final class CanonicalizeCommand implements BlazeCommand {
       } else {
         // Otherwise, print out the canonical command line
         List<String> nativeResult = parser.canonicalize();
-        List<String> starlarkResult = starlarkOptionsParser.canonicalize();
+        List<String> starlarkResult = StarlarkOptionsParser.canonicalize(parser);
         ImmutableList.Builder<String> result =
             ImmutableList.<String>builder().addAll(nativeResult).addAll(starlarkResult);
         for (String piece : result.build()) {

@@ -22,6 +22,7 @@ import static java.util.stream.Collectors.joining;
 
 import com.google.auto.value.AutoBuilder;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -42,6 +43,7 @@ import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.common.options.Converter;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingException;
+import com.google.devtools.common.options.OptionsParsingResult;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -52,7 +54,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.SequencedSet;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
@@ -465,41 +466,24 @@ public class StarlarkOptionsParser {
     return ImmutableMap.copyOf(this.buildSettingDefaults);
   }
 
-  public boolean checkIfParsedOptionAllowsMultiple(String option) {
-    BuildSetting setting = parsedBuildSettings.get(option);
-    return setting.allowsMultiple() || setting.isRepeatableFlag();
-  }
-
-  public Type<?> getParsedOptionType(String option) {
-    return parsedBuildSettings.get(option).getType();
-  }
-
   @Nullable
   public Object getDefaultValue(String option) {
     return buildSettingDefaults.get(option);
   }
 
-  /** Return a canoncalized list of the starlark options and values that this parser has parsed. */
-  @SuppressWarnings("unchecked")
-  public List<String> canonicalize() {
-    ImmutableList.Builder<String> result = new ImmutableList.Builder<>();
-    for (Map.Entry<String, Object> starlarkOption : starlarkOptions.entrySet()) {
-      String starlarkOptionName = starlarkOption.getKey();
-      Object starlarkOptionValue = starlarkOption.getValue();
-      String starlarkOptionString = "--" + starlarkOptionName + "=";
-      if (checkIfParsedOptionAllowsMultiple(starlarkOptionName)) {
-        Preconditions.checkState(
-            starlarkOption.getValue() instanceof List || starlarkOption.getValue() instanceof Set,
-            "Found a starlark option value that isn't a list or set for an allow multiple option.");
-        for (Object singleValue : (Collection) starlarkOptionValue) {
-          result.add(starlarkOptionString + singleValue);
+  /** Returns a canonicalized list of the parsed Starlark options and values. */
+  public static List<String> canonicalize(OptionsParsingResult options) {
+    ImmutableList.Builder<String> result = ImmutableList.builder();
+    for (Map.Entry<String, Object> option : options.getStarlarkOptions().entrySet()) {
+      String prefix = "--" + option.getKey() + "=";
+      if (options.getStarlarkOptionsAllowingMultiple().contains(option.getKey())) {
+        for (Object value : (Collection<?>) option.getValue()) {
+          result.add(prefix + value);
         }
-      } else if (getParsedOptionType(starlarkOptionName).equals(Types.STRING_LIST)
-          || getParsedOptionType(starlarkOptionName).equals(Types.STRING_SET)) {
-        result.add(
-            starlarkOptionString + String.join(",", ((Iterable<String>) starlarkOptionValue)));
+      } else if (option.getValue() instanceof Collection<?> values) {
+        result.add(prefix + Joiner.on(",").join(values));
       } else {
-        result.add(starlarkOptionString + starlarkOptionValue);
+        result.add(prefix + option.getValue());
       }
     }
     return result.build();

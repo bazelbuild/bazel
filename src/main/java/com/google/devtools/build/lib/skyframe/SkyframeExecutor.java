@@ -281,7 +281,9 @@ import com.google.devtools.build.skyframe.WalkableGraph.WalkableGraphFactory;
 import com.google.devtools.build.skyframe.state.StateMachineEvaluatorForTesting;
 import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsBase;
+import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingException;
+import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.devtools.common.options.OptionsProvider;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.ForOverride;
@@ -1993,6 +1995,48 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     return BuildOptions.of(
         ruleClassProvider.getFragmentRegistry().getOptionsClasses(),
         parsedFlagsValue.parsingResult());
+  }
+
+  /** Parses Starlark flags in one evaluation, allowing independent packages to load in parallel. */
+  public void parseStarlarkOptions(
+      OptionsParser optionsParser,
+      List<String> args,
+      boolean includeDefaultValues,
+      ExtendedEventHandler eventHandler)
+      throws OptionsParsingException, InterruptedException {
+    if (args.isEmpty()) {
+      return;
+    }
+    RepositoryMapping repoMapping;
+    try {
+      repoMapping = getMainRepoMapping(eventHandler);
+    } catch (RepositoryMappingResolutionException e) {
+      throw new OptionsParsingException(e.getMessage(), e);
+    }
+    ParsedFlagsValue.Key key =
+        ParsedFlagsValue.Key.create(
+            ImmutableList.copyOf(args),
+            RepoContext.of(RepositoryName.MAIN, repoMapping).rootPackage(),
+            includeDefaultValues,
+            // The native parser has already expanded --flag_alias references.
+            ImmutableMap.of());
+    // Keep going so the parser can report the first invalid flag in argument order.
+    EvaluationResult<ParsedFlagsValue> result =
+        evaluate(ImmutableList.of(key), /* keepGoing= */ true, DEFAULT_THREAD_COUNT, eventHandler);
+    if (result.hasError()) {
+      ErrorInfo error = result.getError(key);
+      if (error.getException() != null) {
+        throwIfInstanceOf(error.getException(), OptionsParsingException.class);
+        throw new OptionsParsingException(
+            "Error loading Starlark options: " + error.getException().getMessage(),
+            error.getException());
+      }
+      cyclesReporter.reportCycles(error.getCycleInfo(), key, eventHandler);
+      throw new OptionsParsingException("Error loading Starlark options: cycle detected");
+    }
+    OptionsParsingResult parsedFlags = checkNotNull(result.get(key)).parsingResult();
+    optionsParser.setStarlarkOptions(
+        parsedFlags.getStarlarkOptions(), parsedFlags.getStarlarkOptionsAllowingMultiple());
   }
 
   /** Asks the Skyframe evaluator to build a {@link BuildConfigurationValue}. */

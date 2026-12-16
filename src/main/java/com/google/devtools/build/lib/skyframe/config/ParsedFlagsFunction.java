@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.skyframe.config;
 
 import static com.google.devtools.build.lib.server.FailureDetails.TargetPatterns.Code.DEPENDENCY_NOT_FOUND;
+import static com.google.devtools.build.lib.server.FailureDetails.TargetPatterns.Code.TARGET_FORMAT_INVALID;
 import static com.google.devtools.common.options.OptionsParser.STARLARK_SKIPPED_PREFIXES;
 
 import com.google.common.collect.ImmutableList;
@@ -132,6 +133,10 @@ public final class ParsedFlagsFunction implements SkyFunction {
         return null;
       }
     } catch (OptionsParsingException e) {
+      // An earlier flag may still be loading and take precedence over this error.
+      if (env.valuesMissing()) {
+        return null;
+      }
       throw new ParsedFlagsFunctionException(e);
     }
     if (key.allowNonFlagBuildSettings()) {
@@ -278,7 +283,7 @@ public final class ParsedFlagsFunction implements SkyFunction {
       try {
         asLabel = Label.parseWithPackageContext(name, packageContext);
       } catch (LabelSyntaxException e) {
-        throw new IllegalArgumentException(e);
+        throw new TargetParsingException(e.getMessage(), e, TARGET_FORMAT_INVALID);
       }
       try {
         SkyKey pkgKey = asLabel.getPackageIdentifier();
@@ -289,7 +294,7 @@ public final class ParsedFlagsFunction implements SkyFunction {
         return pkg.getPackage().getTarget(asLabel.getName());
       } catch (NoSuchPackageException | NoSuchTargetException e) {
         throw new TargetParsingException(
-            String.format("Failed to load %s", name), e, DEPENDENCY_NOT_FOUND);
+            String.format("Failed to load %s: %s", name, e.getMessage()), e, DEPENDENCY_NOT_FOUND);
       }
     }
   }

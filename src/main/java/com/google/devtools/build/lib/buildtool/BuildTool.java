@@ -76,7 +76,6 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.query2.aquery.ActionGraphProtoOutputFormatterCallback;
 import com.google.devtools.build.lib.runtime.BlazeModule;
-import com.google.devtools.build.lib.runtime.BlazeOptionHandler.SkyframeExecutorTargetLoader;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.CommandLineEvent;
@@ -84,8 +83,6 @@ import com.google.devtools.build.lib.runtime.CommandLineEvent.CanonicalCommandLi
 import com.google.devtools.build.lib.runtime.ExecRootEvent;
 import com.google.devtools.build.lib.runtime.KeepGoingOption;
 import com.google.devtools.build.lib.runtime.KeepStateAfterBuildOption;
-import com.google.devtools.build.lib.runtime.StarlarkOptionsParser;
-import com.google.devtools.build.lib.runtime.StarlarkOptionsParser.BuildSettingLoader;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.ActionQuery;
 import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration.Code;
@@ -330,20 +327,17 @@ public class BuildTool {
                 .filter(o -> STARLARK_SKIPPED_PREFIXES.stream().noneMatch(o::startsWith))
                 .collect(toImmutableList()));
         // Then parse the starlark options from the project file.
-        BuildSettingLoader buildSettingLoader = new SkyframeExecutorTargetLoader(env);
-        StarlarkOptionsParser starlarkOptionsParser =
-            StarlarkOptionsParser.builder()
-                .buildSettingLoader(buildSettingLoader)
-                .nativeOptionsParser(optionsParser)
-                .build();
-        Preconditions.checkState(
-            starlarkOptionsParser.parseGivenArgs(
+        env.getSkyframeExecutor()
+            .parseStarlarkOptions(
+                optionsParser,
                 Stream.concat(
                         projectEvaluationResult.buildOptions().stream()
                             .filter(
                                 o -> STARLARK_SKIPPED_PREFIXES.stream().anyMatch(o::startsWith)),
                         optionsParser.getSkippedArgs().stream())
-                    .collect(toImmutableList())));
+                    .collect(toImmutableList()),
+                /* includeDefaultValues= */ false,
+                env.getReporter());
 
         env.getEventBus()
             .post(
