@@ -3695,6 +3695,7 @@ java_library(
     name = "starlark_build_settings_details_function",
     srcs = ["StarlarkBuildSettingsDetailsFunction.java"],
     deps = [
+        ":package_lookup_value",
         ":package_value",
         ":project_files_lookup_value",
         ":project_value",
