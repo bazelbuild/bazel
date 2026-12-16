@@ -236,13 +236,43 @@ public class CommandLinePathFactoryTest {
   }
 
   @Test
-  public void pathLookupOnWindowsWithPathExtNotListingExtension() {
+  public void pathLookupOnWindowsWithPathExtNotListingExtension() throws Exception {
     CommandLinePathFactory factory =
         new CommandLinePathFactory(filesystem, ImmutableMap.of(), OS.WINDOWS);
+
+    // `.CMD` is one of the defaults, which don't apply if `PATHEXT` is set.
+    createExecutable("/bin/foo.CMD");
 
     var path = ImmutableMap.of("PATH", "/bin", "PATHEXT", ".com;.exe");
 
     assertThrows(FileNotFoundException.class, () -> factory.create(path, "foo"));
+  }
+
+  @Test
+  public void pathLookupOnWindowsSkipsMalformedPathExtEntries() throws Exception {
+    CommandLinePathFactory factory =
+        new CommandLinePathFactory(filesystem, ImmutableMap.of(), OS.WINDOWS);
+
+    createExecutable("/evil.exe");
+    createExecutable("/bin/foo.exe");
+
+    var path =
+        ImmutableMap.of("PATH", "/bin", "PATHEXT", "/../../evil.exe;\\..\\..\\evil.exe;.;.exe");
+
+    assertThat(factory.create(path, "foo")).isEqualTo(filesystem.getPath("/bin/foo.exe"));
+  }
+
+  @Test
+  public void pathLookupOnWindowsRejectsPathWithoutFileName() throws Exception {
+    CommandLinePathFactory factory =
+        new CommandLinePathFactory(filesystem, ImmutableMap.of(), OS.WINDOWS);
+
+    createExecutable("/bin/.EXE");
+
+    var path = ImmutableMap.of("PATH", "/bin");
+
+    assertThrows(CommandLinePathFactoryException.class, () -> factory.create(path, "."));
+    assertThrows(CommandLinePathFactoryException.class, () -> factory.create(path, "foo/.."));
   }
 
   @Test

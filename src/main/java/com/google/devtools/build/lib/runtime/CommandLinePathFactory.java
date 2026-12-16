@@ -134,12 +134,12 @@ public final class CommandLinePathFactory {
     // Since relative paths from the command-line are ambiguous to where they are relative to (i.e.,
     // relative to the workspace?, the directory Bazel is running in? relative to the `.bazelrc` the
     // flag is from?), we only allow relative paths with a single segment (i.e., no `/`) and treat
-    // it as relative to the user's `PATH`.
-    if (path.segmentCount() > 1) {
+    // it as relative to the user's `PATH`. Paths such as `.` normalize to zero segments.
+    if (path.segmentCount() != 1) {
       throw new CommandLinePathFactoryException(
           String.format(
               Locale.US,
-              "Path '%s' must either be absolute or not contain any path separators",
+              "Path '%s' must either be absolute or a file name without any path separators",
               value));
     }
 
@@ -156,7 +156,7 @@ public final class CommandLinePathFactory {
 
         Path lookupDirectory = fileSystem.getPath(lookupPathFragment);
         for (String candidateName : candidateNames) {
-          Path maybePath = lookupDirectory.getRelative(candidateName);
+          Path maybePath = lookupDirectory.getChild(candidateName);
           if (maybePath.exists(Symlinks.FOLLOW)
               && maybePath.isFile(Symlinks.FOLLOW)
               && maybePath.isExecutable()) {
@@ -200,6 +200,11 @@ public final class CommandLinePathFactory {
     return candidates.build();
   }
 
+  /**
+   * Returns the extensions listed in {@code PATHEXT}, each with a leading dot.
+   *
+   * <p>Malformed entries, such as those containing path separators, are skipped.
+   */
   private static ImmutableList<String> pathExtensions(Map<String, String> env) {
     String pathExtVariable = env.getOrDefault("PATHEXT", "");
     if (Strings.isNullOrEmpty(pathExtVariable)) {
@@ -208,7 +213,10 @@ public final class CommandLinePathFactory {
 
     ImmutableList.Builder<String> extensions = ImmutableList.builder();
     for (String extension : PATHEXT_SPLITTER.split(pathExtVariable)) {
-      if (extension.isEmpty()) {
+      if (extension.isEmpty()
+          || extension.equals(".")
+          || extension.contains("/")
+          || extension.contains("\\")) {
         continue;
       }
       extensions.add(extension.startsWith(".") ? extension : "." + extension);
