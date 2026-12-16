@@ -530,8 +530,7 @@ public class BazelRepositoryModule extends BlazeModule {
             overrideMap.remove(override.repositoryName());
             continue;
           }
-          String repoPath = getAbsolutePath(override.path(), env);
-          overrideMap.put(override.repositoryName(), PathFragment.create(repoPath));
+          overrideMap.put(override.repositoryName(), getAbsolutePath(override.path(), env));
         }
         ImmutableMap<String, PathFragment> newOverrides = ImmutableMap.copyOf(overrideMap);
         if (!Maps.difference(overrides, newOverrides).areEqual()) {
@@ -549,8 +548,7 @@ public class BazelRepositoryModule extends BlazeModule {
             injectionMap.remove(injection.apparentName());
             continue;
           }
-          String repoPath = getAbsolutePath(injection.path(), env);
-          injectionMap.put(injection.apparentName(), PathFragment.create(repoPath));
+          injectionMap.put(injection.apparentName(), getAbsolutePath(injection.path(), env));
         }
         ImmutableMap<String, PathFragment> newInjections = ImmutableMap.copyOf(injectionMap);
         if (!Maps.difference(injections, newInjections).areEqual()) {
@@ -567,10 +565,10 @@ public class BazelRepositoryModule extends BlazeModule {
             moduleOverrideMap.remove(override.moduleName());
             continue;
           }
-          String modulePath = getAbsolutePath(override.path(), env);
+          PathFragment modulePath = getAbsolutePath(override.path(), env);
           moduleOverrideMap.put(
               override.moduleName(),
-              new NonRegistryOverride(LocalPathRepoSpecs.create(modulePath)));
+              new NonRegistryOverride(LocalPathRepoSpecs.create(modulePath.getPathString())));
         }
         ImmutableMap<String, ModuleOverride> newModOverrides =
             ImmutableMap.copyOf(moduleOverrideMap);
@@ -588,8 +586,7 @@ public class BazelRepositoryModule extends BlazeModule {
             moduleInjectionMap.remove(injection.moduleName());
             continue;
           }
-          String modulePath = getAbsolutePath(injection.path(), env);
-          moduleInjectionMap.put(injection.moduleName(), PathFragment.create(modulePath));
+          moduleInjectionMap.put(injection.moduleName(), getAbsolutePath(injection.path(), env));
         }
         ImmutableMap<String, PathFragment> newModuleInjections =
             ImmutableMap.copyOf(moduleInjectionMap);
@@ -786,21 +783,18 @@ public class BazelRepositoryModule extends BlazeModule {
         .collect(toImmutableList());
   }
 
+  private static final PathFragment WORKSPACE_PREFIX = PathFragment.create("%workspace%");
+
   /**
    * If the given path is absolute path, leave it as it is. If the given path is a relative path, it
-   * is relative to the current working directory. If the given path starts with '%workspace%, it is
-   * relative to the workspace root, which is the output of `bazel info workspace`.
-   *
-   * @return Absolute Path
+   * is relative to the current working directory. If the given path starts with '%workspace%', it
+   * is relative to the workspace root, which is the output of `bazel info workspace`.
    */
-  private String getAbsolutePath(String path, CommandEnvironment env) {
-    if (env.getWorkspace() != null) {
-      path = path.replace("%workspace%", env.getWorkspace().getPathString());
+  private PathFragment getAbsolutePath(PathFragment path, CommandEnvironment env) {
+    if (env.getWorkspace() != null && path.startsWith(WORKSPACE_PREFIX)) {
+      return env.getWorkspace().asFragment().getRelative(path.relativeTo(WORKSPACE_PREFIX));
     }
-    if (!PathFragment.isAbsolute(path)) {
-      path = env.getWorkingDirectory().getRelative(path).getPathString();
-    }
-    return path;
+    return env.getWorkingDirectory().asFragment().getRelative(path);
   }
 
   /**
