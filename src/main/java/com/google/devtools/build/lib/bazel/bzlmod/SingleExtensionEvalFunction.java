@@ -39,7 +39,9 @@ import com.google.devtools.build.lib.runtime.ProcessWrapper;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalDeps.Code;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
+import com.google.devtools.build.lib.skyframe.rewinding.RepoRewinding;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyFunction.Reset;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -116,6 +118,13 @@ public class SingleExtensionEvalFunction implements SkyFunction {
             "module-extension-" + extensionId,
             (workerEnv) -> computeInternal(workerEnv, extensionId));
       } catch (ExecutionException e) {
+        // The extension may have read a file of a cached repo that the remote cache has lost.
+        // Rather than failing the build, refetch that repo and run the extension again. It aborts
+        // at the first lost file, so this repeats once per affected repo.
+        Reset reset = RepoRewinding.resetForLostRepoFile(skyKey, e);
+        if (reset != null) {
+          return reset;
+        }
         Throwables.throwIfInstanceOf(e.getCause(), SingleExtensionEvalFunctionException.class);
         Throwables.throwIfInstanceOf(e.getCause(), InterruptedException.class);
         Throwables.throwIfUnchecked(e.getCause());
@@ -253,6 +262,17 @@ public class SingleExtensionEvalFunction implements SkyFunction {
               lockfileFacts,
               requireRepoExtensionMetadataMode);
     } catch (EvalException e) {
+      if (RepoRewinding.isRecoverableLostRepoFile(e)) {
+        // Keep the lost file as the cause so that compute can recover it. Since the build recovers,
+        // this is not a failure to report.
+        throw new SingleExtensionEvalFunctionException(
+            ExternalDepsException.withCauseAndMessage(
+                Code.EXTENSION_EVAL_ERROR,
+                RepoRewinding.findLostRepoFile(e),
+                "error evaluating module extension %s",
+                extensionId),
+            Transience.TRANSIENT);
+      }
       var error =
           ExternalDepsException.withMessage(
               Code.EXTENSION_EVAL_ERROR, "error evaluating module extension %s", extensionId);

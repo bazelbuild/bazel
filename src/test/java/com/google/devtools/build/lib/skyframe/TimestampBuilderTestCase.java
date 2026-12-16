@@ -274,7 +274,8 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
                         new ActionRewindStrategy(
                             skyframeActionExecutor,
                             BugReporter.defaultInstance(),
-                            SkycacheDeps::createDisabled),
+                            SkycacheDeps::createDisabled,
+                            /* repoFileSystem= */ null),
                         skyframeActionExecutor,
                         evaluatorRef::get,
                         directories,

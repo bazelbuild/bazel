@@ -45,8 +45,9 @@ import javax.annotation.Nullable;
  * the build refers to it, so such a key costs the cache nothing, whereas an absolute path has to be
  * built and retained for the entry alone.
  *
- * <p>The methods taking a key verify that it identifies the path, which holds for every exec path
- * since a path is always its root followed by its exec path.
+ * <p>The methods taking a key only verify that an absolute key is the path itself. The path of an
+ * action input doesn't have to end with its exec path, e.g. while the external repository it belongs
+ * to is fetched into a staging directory.
  */
 public class DigestUtils {
   // Typical size for a digest byte array.
@@ -214,9 +215,7 @@ public class DigestUtils {
   public static byte[] manuallyComputeDigest(
       PathFragment cacheKey, Path path, @Nullable FileStatus status) throws IOException {
     checkArgument(
-        cacheKey.isAbsolute()
-            ? cacheKey.equals(path.asFragment())
-            : !cacheKey.isEmpty() && path.asFragment().endsWith(cacheKey),
+        cacheKey.isAbsolute() ? cacheKey.equals(path.asFragment()) : !cacheKey.isEmpty(),
         "digest cache key %s does not identify %s",
         cacheKey,
         path);

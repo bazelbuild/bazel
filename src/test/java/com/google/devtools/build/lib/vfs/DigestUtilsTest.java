@@ -189,15 +189,12 @@ public final class DigestUtilsTest {
     FileSystemUtils.writeContentAsLatin1(file, "some contents");
     FileStatus stat = file.stat();
 
-    // An exec path the path ends with and the path itself are accepted.
-    var unused1 =
-        DigestUtils.manuallyComputeDigest(PathFragment.create("pkg/file.txt"), file, stat);
-    var unused2 = DigestUtils.manuallyComputeDigest(file.asFragment(), file, stat);
+    // The path itself and an exec path, which the path doesn't have to end with, are accepted.
+    var unused1 = DigestUtils.manuallyComputeDigest(file.asFragment(), file, stat);
+    var unused2 =
+        DigestUtils.manuallyComputeDigest(PathFragment.create("other/file.txt"), file, stat);
 
-    // Any other key is rejected, since it would silently split or share an entry.
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> DigestUtils.manuallyComputeDigest(PathFragment.create("other/file.txt"), file, stat));
+    // Any other absolute path and the empty path are rejected.
     assertThrows(
         IllegalArgumentException.class,
         () ->
