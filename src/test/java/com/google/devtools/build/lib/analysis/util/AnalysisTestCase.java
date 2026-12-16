@@ -307,8 +307,14 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
     optionsParser.parse(TestConstants.PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS);
     optionsParser.parse(args);
 
-    skyframeExecutor.parseStarlarkOptions(
-        optionsParser, optionsParser.getSkippedArgs(), /* includeDefaultValues= */ false, reporter);
+    // Initial setup parses native defaults before creating the Skyframe executor.
+    if (!optionsParser.getSkippedArgs().isEmpty()) {
+      skyframeExecutor.parseStarlarkOptions(
+          optionsParser,
+          optionsParser.getSkippedArgs(),
+          /* includeDefaultValues= */ false,
+          reporter);
+    }
 
     buildOptions =
         BuildOptions.of(ruleClassProvider.getFragmentRegistry().getOptionsClasses(), optionsParser);
