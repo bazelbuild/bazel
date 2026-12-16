@@ -157,8 +157,11 @@ using std::vector;
 //   process indicated in it and starts up a new server.
 //
 // - The server stopped accepting connections but hasn't quit yet and a new
-//   client comes around: the new client will kill the server based on the
-//   PID file before a new server is started up.
+//   client comes around: if the server wrote its PID to the shutdown PID file,
+//   it is shutting down, and the new client waits for it to exit for the
+//   post-shutdown grace period. Otherwise, or if it doesn't exit in time, the
+//   new client kills the server based on the PID file before a new server is
+//   started up.
 //
 // Alternative implementations:
 //
@@ -503,6 +506,22 @@ static void ConnectOrDie(const OptionProcessor &option_processor,
       << startup_options.local_startup_timeout_secs << " seconds.";
 }
 
+// The server writes its PID to this file when it stops accepting connections
+// and deletes the file when it exits.
+static constexpr char kShutdownPidFile[] = "shutdown.pid.txt";
+
+// Returns whether the server with `server_pid` has stopped serving and is
+// shutting down. Comparing the PID ignores a file left behind by a server that
+// crashed.
+static bool ServerIsShuttingDown(const blaze_util::Path &server_dir,
+                                 int server_pid) {
+  string content;
+  int pid;
+  return blaze_util::ReadFile(server_dir.GetRelative(kShutdownPidFile),
+                              &content, 32) &&
+         absl::SimpleAtoi(content, &pid) && pid == server_pid;
+}
+
 // Ensures that any server previously associated with `server_dir` is no longer
 // running.
 static void EnsurePreviousServerProcessTerminated(
@@ -511,7 +530,12 @@ static void EnsurePreviousServerProcessTerminated(
   int server_pid = GetServerPid(server_dir);
   if (server_pid > 0) {
     if (VerifyServerProcess(server_pid, startup_options.output_base)) {
-      if (KillServerProcess(server_pid, startup_options.output_base)) {
+      if (ServerIsShuttingDown(server_dir, server_pid) &&
+          AwaitServerProcessTermination(server_pid, startup_options.output_base,
+                                        kPostShutdownGracePeriodSeconds)) {
+        BAZEL_LOG(INFO) << "Server process (pid=" << server_pid
+                        << ") finished shutting down";
+      } else if (KillServerProcess(server_pid, startup_options.output_base)) {
         BAZEL_LOG(USER) << "Killed non-responsive server process (pid="
                         << server_pid << ")";
         logging_info->SetRestartReasonIfNotSet(SERVER_UNRESPONSIVE);
@@ -555,6 +579,10 @@ static void StartServerAndConnect(
   // an unresponsive one), as that could cause major problems.
   EnsurePreviousServerProcessTerminated(server_dir, startup_options,
                                         logging_info);
+
+  // A server killed while shutting down leaves its shutdown PID file behind.
+  // Delete it so that it cannot match the new server if it reuses the PID.
+  (void)blaze_util::UnlinkPath(server_dir.GetRelative(kShutdownPidFile));
 
   // cmdline file is used to validate the server running in this server_dir.
   // There's no server running now so we're safe to unconditionally write this.
