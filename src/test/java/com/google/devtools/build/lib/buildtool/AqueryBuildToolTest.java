@@ -21,9 +21,22 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.analysis.AnalysisProtosV2.Action;
 import com.google.devtools.build.lib.analysis.AnalysisProtosV2.ActionGraphContainer;
+import com.google.devtools.build.lib.buildeventstream.ArtifactGroupNamer;
+import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile;
+import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileCompression;
+import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileType;
+import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader;
+import com.google.devtools.build.lib.buildeventstream.BuildEventContext;
+import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
+import com.google.devtools.build.lib.buildeventstream.BuildToolLogs;
+import com.google.devtools.build.lib.buildeventstream.BuildToolLogs.LogFileEntry;
+import com.google.devtools.build.lib.buildeventstream.PathConverter;
 import com.google.devtools.build.lib.buildtool.AqueryProcessor.AqueryActionFilterException;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.cmdline.TargetPattern;
@@ -37,7 +50,10 @@ import com.google.devtools.build.lib.query2.engine.QueryParser;
 import com.google.devtools.build.lib.query2.engine.QueryParser.ParserOptions;
 import com.google.devtools.build.lib.runtime.BlazeCommandDispatcher;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
+import com.google.devtools.build.lib.runtime.BlazeModule;
+import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
+import com.google.devtools.build.lib.runtime.ServerBuilder;
 import com.google.devtools.build.lib.runtime.commands.AqueryCommand;
 import com.google.devtools.build.lib.server.FailureDetails.ActionQuery.Code;
 import com.google.devtools.build.lib.server.FailureDetails.Query;
@@ -45,18 +61,27 @@ import com.google.devtools.build.lib.skyframe.actiongraph.v2.AqueryOutputHandler
 import com.google.devtools.build.lib.skyframe.actiongraph.v2.StreamedConsumingOutputHandler;
 import com.google.devtools.build.lib.util.io.RecordingOutErr;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
+import com.google.devtools.common.options.OptionsBase;
+import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.ExtensionRegistry;
+import io.netty.util.AbstractReferenceCounted;
+import io.netty.util.ReferenceCounted;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Supplier;
+import javax.annotation.Nullable;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -67,6 +92,7 @@ import org.junit.runners.JUnit4;
 public class AqueryBuildToolTest extends BuildIntegrationTestCase {
   private static final String FAILING_OUTPUT_FILE = "failing_output";
 
+  private final ByteArrayOutputStream streamedDumpOutput = new ByteArrayOutputStream();
   private ImmutableMap<String, QueryFunction> functions;
 
   @Override
@@ -91,6 +117,62 @@ public class AqueryBuildToolTest extends BuildIntegrationTestCase {
         return super.getOutputStream(path, append, internal);
       }
     };
+  }
+
+  @Override
+  protected BlazeRuntime.Builder getRuntimeBuilder() throws Exception {
+    return super.getRuntimeBuilder()
+        .addBlazeModule(
+            new BlazeModule() {
+              @Override
+              public void serverInit(OptionsParsingResult startupOptions, ServerBuilder builder) {
+                builder.addBuildEventArtifactUploaderFactory(
+                    (CommandEnvironment env) -> new TestStreamingArtifactUploader(),
+                    "test_streaming");
+              }
+
+              @Override
+              public ImmutableList<Class<? extends OptionsBase>> getCommonCommandOptions() {
+                return ImmutableList.of(BuildEventProtocolOptions.class);
+              }
+            });
+  }
+
+  private final class TestStreamingArtifactUploader extends AbstractReferenceCounted
+      implements BuildEventArtifactUploader {
+    @Override
+    public ListenableFuture<PathConverter> upload(Map<Path, LocalFile> files) {
+      return Futures.immediateFuture(PathConverter.NO_CONVERSION);
+    }
+
+    @Override
+    public UploadContext startUpload(
+        LocalFileType type, @Nullable Supplier<InputStream> inputSupplier) {
+      return new UploadContext() {
+        @Override
+        public OutputStream getOutputStream() {
+          return streamedDumpOutput;
+        }
+
+        @Override
+        public ListenableFuture<String> uriFuture() {
+          return Futures.immediateFuture("mem://aquery_dump.proto");
+        }
+      };
+    }
+
+    @Override
+    public boolean mayBeSlow() {
+      return false;
+    }
+
+    @Override
+    protected void deallocate() {}
+
+    @Override
+    public ReferenceCounted touch(Object hint) {
+      return this;
+    }
   }
 
   @Before
@@ -688,5 +770,70 @@ public class AqueryBuildToolTest extends BuildIntegrationTestCase {
     assertThat(result.getDetailedExitCode().getFailureDetail().getQuery().getCode())
         .isEqualTo(Query.Code.OUTPUT_FORMATTER_IO_EXCEPTION);
     assertThat(result.getDetailedExitCode().getFailureDetail().getMessage()).contains("disk full");
+  }
+
+  @Test
+  public void testAqueryDumpAfterBuild_addsLocalFileToBuildToolLogs() throws Exception {
+    write("aquery_dump_test/BUILD", "genrule(name = 'a', outs = ['a.out'], cmd = 'touch $@')");
+    addOptions(
+        "--experimental_aquery_dump_after_build_format=proto",
+        "--experimental_aquery_dump_after_build_output_file=dump.proto");
+
+    BuildResult result = buildTarget("//aquery_dump_test:a");
+
+    Path expectedDumpPath = getOutputBase().getRelative("dump.proto");
+    assertThat(expectedDumpPath.exists()).isTrue();
+    assertThat(result.getBuildToolLogCollection().getLocalFiles())
+        .containsExactly(
+            new LogFileEntry(
+                "dump.proto",
+                new LocalFile(
+                    expectedDumpPath,
+                    LocalFileType.LOG,
+                    LocalFileCompression.NONE,
+                    /* artifactMetadata= */ null)));
+  }
+
+  @Test
+  public void testAqueryDumpAfterBuild_streaming_addsUriFutureToBuildToolLogs() throws Exception {
+    write("aquery_dump_test/BUILD", "genrule(name = 'a', outs = ['a.out'], cmd = 'touch $@')");
+    addOptions(
+        "--experimental_aquery_dump_after_build_format=proto",
+        "--experimental_stream_log_file_uploads",
+        "--experimental_build_event_upload_strategy=test_streaming");
+
+    BuildResult result = buildTarget("//aquery_dump_test:a");
+
+    assertThat(result.getBuildToolLogCollection().getLocalFiles()).isEmpty();
+    BuildToolLogs buildToolLogs = result.getBuildToolLogCollection().toEvent();
+    BuildEventStreamProtos.BuildEvent event =
+        buildToolLogs.asStreamProto(
+            new BuildEventContext() {
+              @Override
+              public PathConverter pathConverter() {
+                return PathConverter.NO_CONVERSION;
+              }
+
+              @Override
+              public ArtifactGroupNamer artifactGroupNamer() {
+                throw new UnsupportedOperationException();
+              }
+
+              @Override
+              public BuildEventProtocolOptions getOptions() {
+                throw new UnsupportedOperationException();
+              }
+            });
+    assertThat(event.getBuildToolLogs().getLogList())
+        .containsExactly(
+            BuildEventStreamProtos.File.newBuilder()
+                .setName("aquery_dump.proto")
+                .setUri("mem://aquery_dump.proto")
+                .build());
+    assertThat(
+            ActionGraphContainer.parseFrom(
+                    streamedDumpOutput.toByteArray(), ExtensionRegistry.getEmptyRegistry())
+                .getActionsList())
+        .isNotEmpty();
   }
 }

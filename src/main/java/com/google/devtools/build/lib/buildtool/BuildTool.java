@@ -57,7 +57,6 @@ import com.google.devtools.build.lib.buildtool.buildevent.BuildInterruptedEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.NoExecutionEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.ReleaseReplaceableBuildEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.StartingAqueryDumpAfterBuildEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.UpdateOptionsEvent;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
@@ -710,6 +709,7 @@ public class BuildTool {
             && request.getBuildOptions().getAqueryDumpAfterBuildFormat() != null) {
           try (SilentCloseable c = Profiler.instance().profile("postExecutionDumpSkyframe")) {
             dumpSkyframeStateAfterBuild(
+                result,
                 request.getOptions(BuildEventProtocolOptions.class),
                 request.getBuildOptions().getAqueryDumpAfterBuildFormat(),
                 request.getBuildOptions().getAqueryDumpAfterBuildOutputFile());
@@ -918,6 +918,7 @@ public class BuildTool {
    * <p>There are 2 possible output channels: a local file or a remote FS.
    */
   private void dumpSkyframeStateAfterBuild(
+      BuildResult result,
       @Nullable BuildEventProtocolOptions besOptions,
       String format,
       @Nullable PathFragment outputFilePathFragment)
@@ -950,11 +951,10 @@ public class BuildTool {
 
     if (localOutputFilePath != null) {
       getReporter().handle(Event.info("Writing aquery dump to " + localOutputFilePath));
-      getReporter()
-          .post(new StartingAqueryDumpAfterBuildEvent(localOutputFilePath, outputFileName));
+      result.getBuildToolLogCollection().addLocalFile(outputFileName, localOutputFilePath);
     } else {
       getReporter().handle(Event.info("Streaming aquery dump."));
-      getReporter().post(new StartingAqueryDumpAfterBuildEvent(streamingContext, outputFileName));
+      result.getBuildToolLogCollection().addUriFuture(outputFileName, streamingContext.uriFuture());
     }
 
     try (OutputStream outputStream = initOutputStream(streamingContext, localOutputFilePath);
