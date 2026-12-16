@@ -599,9 +599,10 @@ final class Eval {
       case UNARY_OPERATOR:
         return evalUnaryOperator(fr, (UnaryOperatorExpression) expr);
       case ELLIPSIS:
+        return Starlark.ELLIPSIS;
       case TYPE_APPLICATION:
-        // fall through, these only appear in type expressions and should be unreachable from
-        // evaluated code.
+        // fall through, TypeApplication only appears in type expressions and should be unreachable
+        // from evaluated code.
     }
     throw new IllegalArgumentException("unexpected expression: " + expr.kind());
   }

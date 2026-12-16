@@ -205,6 +205,8 @@ public final class TypeChecker {
   public static StarlarkType fromJava(Type cls) {
     if (cls == NoneType.class || cls == void.class) {
       return Types.NONE;
+    } else if (cls == EllipsisValue.class) {
+      return Types.ELLIPSIS;
     } else if (cls == String.class) {
       return Types.STR;
     } else if (cls == Boolean.class || cls == boolean.class) {

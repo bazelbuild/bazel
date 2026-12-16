@@ -84,6 +84,22 @@ public class DynamicTypeCheckTest {
   }
 
   @Test
+  public void runtimeTypecheck_ellipsis() throws Exception {
+    // TODO: #27728 - No need to add to global environment once EllipsisType is in the universal
+    // block.
+    ev.update("EllipsisType", Starlark.NONE);
+    assertThat(TypeChecker.type(Starlark.ELLIPSIS)).isEqualTo(Types.ELLIPSIS);
+    assertThat(TypeChecker.fromJava(EllipsisValue.class)).isEqualTo(Types.ELLIPSIS);
+    assertThat(Types.ELLIPSIS.toString()).isEqualTo("EllipsisType");
+
+    ev.exec("def f(a: EllipsisType): pass", "f(...)");
+    assertExecThrows(EvalException.class, "def f(a: int): pass", "f(...)")
+        .isEqualTo("in call to f(), parameter 'a' got value of type 'EllipsisType', want 'int'");
+    assertExecThrows(EvalException.class, "def f(a: EllipsisType): pass", "f(1)")
+        .isEqualTo("in call to f(), parameter 'a' got value of type 'int', want 'EllipsisType'");
+  }
+
+  @Test
   public void runtimeTypecheck_list() throws Exception {
     ev.exec("def f(a: list[int]): pass", "f([1, 2])");
     ev.exec("def f(a: list[int]): pass", "f([])");

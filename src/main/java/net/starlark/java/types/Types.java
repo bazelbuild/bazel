@@ -48,6 +48,7 @@ public final class Types {
   public static final StarlarkType INT = new Int();
   public static final StarlarkType FLOAT = new FloatType();
   public static final StarlarkType STR = new Str();
+  public static final StarlarkType ELLIPSIS = new EllipsisType();
   public static final StarlarkType OBJECT = new ObjectType();
 
   // A frequently used function without parameters, that returns Any.
@@ -66,6 +67,7 @@ public final class Types {
         .put("int", INT)
         .put("float", FLOAT)
         .put("str", STR)
+        .put("EllipsisType", ELLIPSIS)
         .put("list", wrapTypeConstructor("list", Types::list))
         .put("dict", wrapTypeConstructor("dict", Types::dict))
         .put("set", wrapTypeConstructor("set", Types::set))
@@ -194,6 +196,27 @@ public final class Types {
     @Override
     public boolean equals(Object obj) {
       return obj instanceof Str;
+    }
+  }
+
+  private static final class EllipsisType extends StarlarkType {
+    // Singleton.
+    private EllipsisType() {}
+
+    @Override
+    public String toString() {
+      // Like in Python
+      return "EllipsisType";
+    }
+
+    @Override
+    public int hashCode() {
+      return EllipsisType.class.hashCode();
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      return obj instanceof EllipsisType;
     }
   }
 
