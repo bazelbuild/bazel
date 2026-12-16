@@ -94,6 +94,8 @@ public class CcStarlarkInternal implements StarlarkValue {
 
   public static final String NAME = "cc_internal";
 
+  @VisibleForTesting public static final int MAX_FILENAME_LENGTH = 255;
+
   @StarlarkMethod(
       name = "check_private_api",
       documented = false,
@@ -201,61 +203,6 @@ public class CcStarlarkInternal implements StarlarkValue {
     return new CcToolchainFeatures(
         CcToolchainConfigInfo.PROVIDER.wrap(ccToolchainConfigInfo),
         PathFragment.create(toolsDirectoryPathString));
-  }
-
-  @StarlarkMethod(
-      name = "is_package_headers_checking_mode_set",
-      documented = false,
-      parameters = {@Param(name = "ctx", positional = false, named = true)})
-  public boolean isPackageHeadersCheckingModeSetForStarlark(
-      StarlarkRuleContext starlarkRuleContext) {
-    return starlarkRuleContext
-        .getRuleContext()
-        .getRule()
-        .getPackageDeclarations()
-        .getPackageArgs()
-        .isDefaultHdrsCheckSet();
-  }
-
-  @StarlarkMethod(
-      name = "package_headers_checking_mode",
-      documented = false,
-      parameters = {@Param(name = "ctx", positional = false, named = true)})
-  public String getPackageHeadersCheckingModeForStarlark(StarlarkRuleContext starlarkRuleContext) {
-    return starlarkRuleContext
-        .getRuleContext()
-        .getRule()
-        .getPackageDeclarations()
-        .getPackageArgs()
-        .getDefaultHdrsCheck();
-  }
-
-  @StarlarkMethod(
-      name = "is_package_headers_checking_mode_set_for_aspect",
-      documented = false,
-      parameters = {@Param(name = "ctx", positional = false, named = true)})
-  public boolean isPackageHeadersCheckingModeSetForStarlarkAspect(
-      StarlarkRuleContext starlarkRuleContext) {
-    return starlarkRuleContext
-        .getRuleContext()
-        .getTarget()
-        .getPackageDeclarations()
-        .getPackageArgs()
-        .isDefaultHdrsCheckSet();
-  }
-
-  @StarlarkMethod(
-      name = "package_headers_checking_mode_for_aspect",
-      documented = false,
-      parameters = {@Param(name = "ctx", positional = false, named = true)})
-  public String getPackageHeadersCheckingModeForStarlarkAspect(
-      StarlarkRuleContext starlarkRuleContext) {
-    return starlarkRuleContext
-        .getRuleContext()
-        .getTarget()
-        .getPackageDeclarations()
-        .getPackageArgs()
-        .getDefaultHdrsCheck();
   }
 
   /**
@@ -543,28 +490,6 @@ public class CcStarlarkInternal implements StarlarkValue {
       })
   public boolean isTreeArtifact(Artifact artifact) {
     return artifact.isTreeArtifact();
-  }
-
-  @StarlarkMethod(
-      name = "compute_output_name_prefix_dir",
-      documented = false,
-      parameters = {
-        @Param(name = "configuration", positional = false, named = true),
-        @Param(name = "purpose", positional = false, named = true),
-      })
-  public String computeOutputNamePrefixDir(BuildConfigurationValue configuration, String purpose) {
-    String outputNamePrefixDir = null;
-    // purpose is only used by objc rules; if set it ends with either "_non_objc_arc" or
-    // "_objc_arc", and it is used to override configuration.getMnemonic() to prefix the output
-    // dir with "non_arc" or "arc".
-    String mnemonic = configuration.getMnemonic();
-    if (purpose != null) {
-      mnemonic = purpose;
-    }
-    if (mnemonic.endsWith("_objc_arc")) {
-      outputNamePrefixDir = mnemonic.endsWith("_non_objc_arc") ? "non_arc" : "arc";
-    }
-    return Objects.requireNonNullElse(outputNamePrefixDir, "");
   }
 
   @StarlarkMethod(
