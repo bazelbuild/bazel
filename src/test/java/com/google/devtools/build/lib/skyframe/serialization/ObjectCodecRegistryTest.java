@@ -734,4 +734,134 @@ public class ObjectCodecRegistryTest {
     assertThat(copy.maybeGetTagForConstant(constant3))
         .isEqualTo(WireType.ConstantWireType.STABLE_PRIVATE.getTypedTagNumber(1));
   }
+
+  @Test
+  public void testDuplicateStablePublicAndPrivateCodec_failsConstruction() {
+    SingletonCodec<String> publicCodec = SingletonCodec.of("public", "public_mnemonic");
+    SingletonCodec<String> privateCodec = SingletonCodec.of("private", "private_mnemonic");
+    SingletonCodec<String> unstableCodec = SingletonCodec.of("unstable", "unstable_mnemonic");
+
+    ObjectCodecRegistry.Builder publicThenPrivateBuilder =
+        ObjectCodecRegistry.newBuilder()
+            .setStablePublicCodecs(ImmutableList.of(publicCodec))
+            .setStablePrivateCodecs(ImmutableList.of(privateCodec));
+    IllegalStateException publicThenPrivate =
+        assertThrows(IllegalStateException.class, publicThenPrivateBuilder::build);
+    assertThat(publicThenPrivate).hasMessageThat().contains("registered for both public (");
+
+    ObjectCodecRegistry.Builder privateThenPublicBuilder =
+        ObjectCodecRegistry.newBuilder()
+            .setStablePrivateCodecs(ImmutableList.of(privateCodec))
+            .setStablePublicCodecs(ImmutableList.of(publicCodec));
+    IllegalStateException privateThenPublic =
+        assertThrows(IllegalStateException.class, privateThenPublicBuilder::build);
+    assertThat(privateThenPublic).hasMessageThat().contains("registered for both public (");
+
+    ObjectCodecRegistry.Builder withUnstableBuilder =
+        ObjectCodecRegistry.newBuilder()
+            .add(unstableCodec)
+            .setStablePublicCodecs(ImmutableList.of(publicCodec))
+            .setStablePrivateCodecs(ImmutableList.of(privateCodec));
+    IllegalStateException withUnstable =
+        assertThrows(IllegalStateException.class, withUnstableBuilder::build);
+    assertThat(withUnstable).hasMessageThat().contains("registered for both public (");
+  }
+
+  @Test
+  public void
+      testDuplicateStablePublicAndPrivateCodec_additionalEncodedClasses_failsConstruction() {
+    ObjectCodec<TestIntf> bCodec = new ClassB.Codec();
+    ObjectCodec<ClassA> aCodec = SingletonCodec.of(new ClassA(), "classA");
+
+    ObjectCodecRegistry.Builder publicAdditionalPrivatePrimaryBuilder =
+        ObjectCodecRegistry.newBuilder()
+            .setStablePublicCodecs(ImmutableList.of(bCodec))
+            .setStablePrivateCodecs(ImmutableList.of(aCodec));
+    IllegalStateException publicAdditionalPrivatePrimary =
+        assertThrows(IllegalStateException.class, publicAdditionalPrivatePrimaryBuilder::build);
+    assertThat(publicAdditionalPrivatePrimary)
+        .hasMessageThat()
+        .contains("registered for both public (");
+
+    ObjectCodecRegistry.Builder publicPrimaryPrivateAdditionalBuilder =
+        ObjectCodecRegistry.newBuilder()
+            .setStablePublicCodecs(ImmutableList.of(aCodec))
+            .setStablePrivateCodecs(ImmutableList.of(bCodec));
+    IllegalStateException publicPrimaryPrivateAdditional =
+        assertThrows(IllegalStateException.class, publicPrimaryPrivateAdditionalBuilder::build);
+    assertThat(publicPrimaryPrivateAdditional)
+        .hasMessageThat()
+        .contains("registered for both public (");
+  }
+
+  @Test
+  public void testDuplicateStablePublicAndPrivateReferenceConstant_failsConstruction() {
+    Object sharedConstant = new Object();
+
+    ObjectCodecRegistry.Builder publicThenPrivateBuilder =
+        ObjectCodecRegistry.newBuilder()
+            .setStablePublicReferenceConstants(ImmutableList.of(sharedConstant))
+            .setStablePrivateReferenceConstants(ImmutableList.of(sharedConstant));
+    IllegalStateException publicThenPrivate =
+        assertThrows(IllegalStateException.class, publicThenPrivateBuilder::build);
+    assertThat(publicThenPrivate)
+        .hasMessageThat()
+        .contains("registered for both public (tag 0) and private (tag 0) stable serialization");
+
+    ObjectCodecRegistry.Builder privateThenPublicBuilder =
+        ObjectCodecRegistry.newBuilder()
+            .setStablePrivateReferenceConstants(ImmutableList.of(sharedConstant))
+            .setStablePublicReferenceConstants(ImmutableList.of(sharedConstant));
+    IllegalStateException privateThenPublic =
+        assertThrows(IllegalStateException.class, privateThenPublicBuilder::build);
+    assertThat(privateThenPublic)
+        .hasMessageThat()
+        .contains("registered for both public (tag 0) and private (tag 0) stable serialization");
+
+    ObjectCodecRegistry.Builder withUnstableBuilder =
+        ObjectCodecRegistry.newBuilder()
+            .addReferenceConstant(sharedConstant)
+            .setStablePublicReferenceConstants(ImmutableList.of(sharedConstant))
+            .setStablePrivateReferenceConstants(ImmutableList.of(sharedConstant));
+    IllegalStateException withUnstable =
+        assertThrows(IllegalStateException.class, withUnstableBuilder::build);
+    assertThat(withUnstable)
+        .hasMessageThat()
+        .contains("registered for both public (tag 0) and private (tag 0) stable serialization");
+  }
+
+  @Test
+  public void testStableCodecsAndConstants_overrideUnstableAndAllowDuplicatesWithinSameList()
+      throws NoCodecException {
+    SingletonCodec<String> unstableStringCodec = SingletonCodec.of("unstable", "unstable_str");
+    SingletonCodec<String> stablePublicStringCodec = SingletonCodec.of("public", "public_str");
+    SingletonCodec<Integer> unstableIntCodec = SingletonCodec.of(1, "unstable_int");
+    SingletonCodec<Integer> stablePrivateIntCodec = SingletonCodec.of(2, "private_int");
+    Object constant1 = new Object();
+    Object constant2 = new Object();
+    Object repeatedDeprecatedConstant = new Object();
+
+    ObjectCodecRegistry underTest =
+        ObjectCodecRegistry.newBuilder()
+            .setAllowDefaultCodec(false)
+            .add(unstableStringCodec)
+            .add(unstableIntCodec)
+            .setStablePublicCodecs(ImmutableList.of(stablePublicStringCodec))
+            .setStablePrivateCodecs(ImmutableList.of(stablePrivateIntCodec))
+            .addReferenceConstant(constant1)
+            .addReferenceConstant(constant2)
+            .setStablePublicReferenceConstants(ImmutableList.of(constant1))
+            .setStablePrivateReferenceConstants(
+                ImmutableList.of(constant2, repeatedDeprecatedConstant, repeatedDeprecatedConstant))
+            .build();
+
+    assertThat(underTest.getCodecDescriptorForObject("hello").wireType())
+        .isEqualTo(WireType.CodecWireType.STABLE_PUBLIC);
+    assertThat(underTest.getCodecDescriptorForObject(42).wireType())
+        .isEqualTo(WireType.CodecWireType.STABLE_PRIVATE);
+    assertThat(underTest.maybeGetTagForConstant(constant1))
+        .isEqualTo(WireType.ConstantWireType.STABLE_PUBLIC.getTypedTagNumber(0));
+    assertThat(underTest.maybeGetTagForConstant(constant2))
+        .isEqualTo(WireType.ConstantWireType.STABLE_PRIVATE.getTypedTagNumber(0));
+  }
 }
