@@ -55,6 +55,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLConnection;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -120,6 +121,16 @@ public class HttpConnectorTest {
           openedProxies.put(url, proxy);
           return checkNotNull(stubConnections.get(url), "no stub connection for %s", url);
         }
+      };
+
+  /** The URLs that {@link #recordingCredentials} was asked for, in order. */
+  private final List<URI> credentialRequests = new ArrayList<>();
+
+  /** Stands in for a credential helper, which is asked for each URL before it is requested. */
+  private final HttpConnector.RequestHeadersProvider recordingCredentials =
+      url -> {
+        credentialRequests.add(url);
+        return ImmutableMap.of();
       };
 
   @Before
@@ -826,6 +837,22 @@ public class HttpConnectorTest {
     verifyNoProxyAuthorization(httpsConnection);
   }
 
+  @Test
+  public void httpsRedirectToHttp_isRefused() throws Exception {
+    // Cover every HTTP redirect status code followed by HttpConnector.connect:
+    // 301 Moved Permanently, 302 Found, 303 See Other, and 307 Temporary Redirect.
+    assertHttpsRedirectToHttpRefused(301);
+    assertHttpsRedirectToHttpRefused(302);
+    assertHttpsRedirectToHttpRefused(303);
+    assertHttpsRedirectToHttpRefused(307);
+  }
+
+  @Test
+  public void httpsRedirectToHttp_inRedirectChain_isRefused() throws Exception {
+    assertRedirectToHttpsThenHttpRefused("https://a.example/1");
+    assertRedirectToHttpsThenHttpRefused("http://a.example/1");
+  }
+
   /**
    * Asserts that a request for {@code url} through a proxy of the given type that requires
    * credentials opens the connection through that proxy and carries no Proxy-Authorization header.
@@ -851,6 +878,73 @@ public class HttpConnectorTest {
   private static void verifyNoProxyAuthorization(HttpURLConnection connection) {
     verify(connection, never()).setRequestProperty(matches("(?i)proxy-authorization"), any());
     verify(connection, never()).addRequestProperty(matches("(?i)proxy-authorization"), any());
+  }
+
+  /**
+   * Asserts that a redirect with the given status code from an https URL to an http URL fails
+   * without retries, and without requesting credentials for or connecting to the http URL.
+   */
+  private void assertHttpsRedirectToHttpRefused(int responseCode) throws Exception {
+    stubConnections.clear();
+    openedProxies.clear();
+    credentialRequests.clear();
+    URI httpsUrl = URI.create("https://a.example/file");
+    URI httpUrl = URI.create("http://b.example/file");
+    HttpURLConnection httpsConnection = stubRedirect(httpsUrl, responseCode, httpUrl.toString());
+    HttpURLConnection httpConnection = stubResponse(httpUrl, 200);
+
+    UnrecoverableHttpException e =
+        assertThrows(
+            UnrecoverableHttpException.class,
+            () -> stubConnector.connect(httpsUrl, recordingCredentials));
+
+    assertWithMessage("responseCode=%s", responseCode)
+        .that(e)
+        .hasMessageThat()
+        .contains("Refusing to follow redirect from https to http");
+    verify(httpsConnection).connect();
+    assertWithMessage("responseCode=%s", responseCode)
+        .that(clock.currentTimeMillis())
+        .isEqualTo(0L);
+    assertWithMessage("responseCode=%s", responseCode)
+        .that(credentialRequests)
+        .containsExactly(httpsUrl);
+    verifyNoInteractions(httpConnection);
+  }
+
+  /**
+   * Asserts that the redirect from {@code firstUrl} to an https URL is followed, but that the
+   * subsequent redirect to an http URL fails without requesting credentials for or connecting to
+   * the http URL.
+   */
+  private void assertRedirectToHttpsThenHttpRefused(String firstUrl) throws Exception {
+    stubConnections.clear();
+    openedProxies.clear();
+    credentialRequests.clear();
+    URI first = URI.create(firstUrl);
+    URI second = URI.create("https://b.example/2");
+    URI third = URI.create("http://c.example/3");
+    HttpURLConnection firstConnection = stubRedirect(first, 302, second.toString());
+    HttpURLConnection secondConnection = stubRedirect(second, 302, third.toString());
+    HttpURLConnection thirdConnection = stubResponse(third, 200);
+
+    UnrecoverableHttpException e =
+        assertThrows(
+            UnrecoverableHttpException.class,
+            () -> stubConnector.connect(first, recordingCredentials));
+
+    assertWithMessage("firstUrl=%s", firstUrl)
+        .that(e)
+        .hasMessageThat()
+        .contains("Refusing to follow redirect from https to http");
+    verify(firstConnection).connect();
+    verify(secondConnection).connect();
+    assertWithMessage("firstUrl=%s", firstUrl).that(clock.currentTimeMillis()).isEqualTo(0L);
+    assertWithMessage("firstUrl=%s", firstUrl)
+        .that(credentialRequests)
+        .containsExactly(first, second)
+        .inOrder();
+    verifyNoInteractions(thirdConnection);
   }
 
   /** Routes all requests through a proxy of the given type that requires credentials. */
