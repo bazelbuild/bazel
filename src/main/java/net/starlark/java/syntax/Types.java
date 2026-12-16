@@ -836,10 +836,21 @@ public final class Types {
 
     public abstract int getNumMandatoryParameters();
 
-    /** Returns the type of a non-residual parameter by index (in "run-time order"). */
+    /**
+     * Returns the type of a non-residual parameter by index (in "run-time order").
+     *
+     * @throws IndexOutOfBoundsException if {@code i} is not in the range [0, {@link
+     *     #getNumNonResidualParameters()}).
+     */
     public abstract StarlarkType getParameterType(int i);
 
-    /** Returns whether the non-residual parameter at the given index is mandatory. */
+    /**
+     * Returns whether the non-residual parameter at the given index (in "run-time order") is
+     * mandatory.
+     *
+     * @throws IndexOutOfBoundsException if {@code i} is not in the range [0, {@link
+     *     #getNumNonResidualParameters()}).
+     */
     public abstract boolean isMandatory(int i);
 
     @Nullable
@@ -917,7 +928,8 @@ public final class Types {
           if (i >= that.getNumPositionalOnlyParameters()) {
             // The mandatory parameter can be satisfied as a keyword.
             String name = that.getParameterNames().get(i);
-            if (isMandatory(getKeywordParameterIndex(name))) {
+            int thisParameterIndex = getKeywordParameterIndex(name);
+            if (thisParameterIndex >= 0 && isMandatory(thisParameterIndex)) {
               // ... and `this` is guaranteed to supply a keyword.
               continue;
             }
@@ -1113,7 +1125,7 @@ public final class Types {
 
     @Override
     public boolean isMandatory(int i) {
-      return false;
+      throw new IndexOutOfBoundsException(i);
     }
 
     @Nullable
@@ -1209,6 +1221,7 @@ public final class Types {
 
     @Override
     public boolean isMandatory(int i) {
+      checkElementIndex(i, getNumNonResidualParameters());
       return true;
     }
 
