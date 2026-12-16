@@ -165,12 +165,16 @@ public class AndroidStarlarkCommon implements StarlarkValue {
         CustomCommandLine.builder()
             .addPlaceholderTreeArtifactExecPath("--input", inputTree)
             .addPlaceholderTreeArtifactExecPath("--output", outputTree)
-            .add("--multidex=given_shard")
-            .addAll(
-                AndroidCommon.mergerDexopts(
-                    ruleContext,
-                    Iterables.filter(
-                        dexopts, Predicates.not(Predicates.equalTo("--minimal-main-dex")))));
+            .add("--multidex=given_shard");
+    if (ruleContext.getConfiguration().getFragment(AndroidConfiguration.class) == null) {
+      commandLine.addAll(dexopts);
+    } else {
+      commandLine.addAll(
+          AndroidCommon.mergerDexopts(
+              ruleContext,
+              Iterables.filter(
+                  dexopts, Predicates.not(Predicates.equalTo("--minimal-main-dex")))));
+    }
     if (minSdkVersion > 0) {
       commandLine.add("--min_sdk_version", Integer.toString(minSdkVersion));
     }
