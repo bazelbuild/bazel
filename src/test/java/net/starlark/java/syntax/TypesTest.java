@@ -608,6 +608,33 @@ public class TypesTest {
             null,
             null,
             Types.ANY));
+    // A callable with a mandatory ordinary or keyword-only parameter is not assignable to a
+    // callable that does not declare that parameter.
+    Types.CallableType mandatoryOrdinary =
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.INT),
+            0,
+            1,
+            ImmutableSet.of("x"),
+            null,
+            null,
+            Types.ANY);
+    Types.CallableType mandatoryKwOnly =
+        Types.generalCallable(
+            ImmutableList.of("kw"),
+            ImmutableList.of(Types.INT),
+            0,
+            0,
+            ImmutableSet.of("kw"),
+            null,
+            null,
+            Types.ANY);
+    Types.CallableType zeroArgSimple = Types.simpleCallable(ImmutableList.of(), false, Types.ANY);
+    assertNotLt(mandatoryOrdinary, zeroArgSimple);
+    assertNotLt(mandatoryKwOnly, zeroArgSimple);
+    assertNotLt(mandatoryOrdinary, Types.NO_PARAMS_CALLABLE);
+    assertNotLt(mandatoryKwOnly, Types.NO_PARAMS_CALLABLE);
 
     // Names of positional-only parameters don't matter
     assertLtAndGt(
