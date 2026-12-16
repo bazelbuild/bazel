@@ -15,6 +15,8 @@
 package com.google.devtools.build.lib.bazel.repository.downloader;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -129,6 +131,41 @@ public class HttpUtilsTest {
   }
 
   @Test
+  public void getLocation_httpsRedirectToHttp_isRefused() throws Exception {
+    assertRedirectRefused("https://example.com/a", "http://example.com/b", "http://example.com/b");
+    assertRedirectRefused("https://a.example/x", "http://b.example/y", "http://b.example/y");
+    assertRedirectRefused("HTTPS://a.example/x", "HTTP://b.example/y", "HTTP://b.example/y");
+    assertRedirectRefused("https://a.example/x", "Http://b.example/y", "Http://b.example/y");
+    // Without a host, the redirect stays on the original host but still switches to http.
+    assertRedirectRefused("https://a.example/x", "http:///y", "http://a.example/y");
+    assertRedirectRefused("https://a.example/x", "http:b.example/y", "http://a.example");
+  }
+
+  @Test
+  public void getLocation_httpsWithUserInfoRedirectToHttp_isRefusedWithoutUserInfoInMessage()
+      throws Exception {
+    assertRedirectRefused(
+        "https://user:pass@a.example/x", "http://a.example/y", "http://a.example/y");
+    assertRedirectRefused(
+        "https://a.example/x", "http://user:pass@b.example/y", "http://b.example/y");
+    assertRedirectRefused(
+        "https://a.example/x", "http://user:pass@foo_bar/y", "http://a.example/y");
+  }
+
+  @Test
+  public void getLocation_httpsRedirectStaysOnHttps_works() throws Exception {
+    when(connection.getURL()).thenReturn(URI.create("https://a.example/x").toURL());
+    when(connection.getHeaderField("Location")).thenReturn("/y");
+    assertThat(HttpUtils.getLocation(connection)).isEqualTo(URI.create("https://a.example/y"));
+    when(connection.getHeaderField("Location")).thenReturn("//b.example/y");
+    assertThat(HttpUtils.getLocation(connection)).isEqualTo(URI.create("https://b.example/y"));
+    when(connection.getHeaderField("Location")).thenReturn("https://b.example/y");
+    assertThat(HttpUtils.getLocation(connection)).isEqualTo(URI.create("https://b.example/y"));
+    when(connection.getHeaderField("Location")).thenReturn("HTTPS://b.example/y");
+    assertThat(HttpUtils.getLocation(connection)).isEqualTo(URI.create("HTTPS://b.example/y"));
+  }
+
+  @Test
   public void getLocation_preservesQuotingIfNotInheriting() throws Exception {
     String redirect =
         "http://redirected.example.org/foo?"
@@ -146,5 +183,17 @@ public class HttpUtilsTest {
     when(connection.getURL()).thenReturn(URI.create("http://a:b@original.example.org").toURL());
     when(connection.getHeaderField("Location")).thenReturn(redirect);
     assertThat(HttpUtils.getLocation(connection)).isEqualTo(URI.create(redirect));
+  }
+
+  private void assertRedirectRefused(String url, String location, String expectedInMessage)
+      throws Exception {
+    when(connection.getURL()).thenReturn(URI.create(url).toURL());
+    when(connection.getHeaderField("Location")).thenReturn(location);
+    UnrecoverableHttpException e =
+        assertThrows(UnrecoverableHttpException.class, () -> HttpUtils.getLocation(connection));
+    assertWithMessage("%s -> %s", url, location)
+        .that(e)
+        .hasMessageThat()
+        .isEqualTo("Refusing to follow redirect from https to http: " + expectedInMessage);
   }
 }
