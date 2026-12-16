@@ -93,7 +93,7 @@ public final class TestTrimmingTransitionFactory implements TransitionFactory<Ru
         return originalOptions.underlying();
       }
       // No context needed, use the constant Boolean.TRUE.
-      return TestTrimmingLogic.trim(originalOptions);
+      return TestTrimmingLogic.trim(originalOptions.underlying());
     }
   }
 
