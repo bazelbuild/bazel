@@ -651,6 +651,70 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
     assertThat(events.errors()).hasSize(keepGoing ? 3 : 2);
   }
 
+  /** How {@code //other:b} reaches the repo of a failing module extension. */
+  enum ExtensionRepoUse {
+    LOAD("load('@ext_repo//:defs.bzl', 'x')\nfilegroup(name = 'b')"),
+    LABEL("filegroup(name = 'b', srcs = ['@ext_repo//:x'])");
+
+    final String otherBuild;
+
+    ExtensionRepoUse(String otherBuild) {
+      this.otherBuild = otherBuild;
+    }
+  }
+
+  private void writeDepOnFailingModuleExtensionRepo(ExtensionRepoUse use) throws Exception {
+    write(
+        "MODULE.bazel",
+        """
+        ext = use_extension("//:ext.bzl", "ext")
+        use_repo(ext, "ext_repo")
+        """);
+    write("BUILD");
+    write(
+        "ext.bzl",
+        """
+        def _ext_impl(module_ctx):
+            fail("ext failed")
+
+        ext = module_extension(implementation = _ext_impl)
+        """);
+    write("pkg/BUILD", "filegroup(name = 'a', srcs = ['//other:b'])");
+    write("other/BUILD", use.otherBuild);
+  }
+
+  @Test
+  public void depOnFailingModuleExtensionRepo(
+      @TestParameter ExtensionRepoUse use, @TestParameter boolean keepGoing) throws Exception {
+    writeDepOnFailingModuleExtensionRepo(use);
+    if (keepGoing) {
+      options.add("--keep_going");
+    }
+
+    QueryOutput result = getQueryResult("deps(//pkg:a)");
+
+    events.assertContainsError("ext failed");
+    if (keepGoing) {
+      assertExitCode(result, ExitCode.PARTIAL_ANALYSIS_FAILURE);
+      events.assertContainsError("Evaluation of query \"deps(//pkg:a)\" failed: errors were ");
+    } else {
+      assertExitCode(result, ExitCode.ANALYSIS_FAILURE);
+      events.assertContainsError(
+          "Evaluation of query \"deps(//pkg:a)\" failed: preloading transitive closure failed: ");
+    }
+  }
+
+  @Test
+  public void boundedDepsOnFailingModuleExtensionRepo(@TestParameter ExtensionRepoUse use)
+      throws Exception {
+    writeDepOnFailingModuleExtensionRepo(use);
+
+    QueryOutput result = getQueryResult("deps(//pkg:a, 2)");
+
+    events.assertContainsError("ext failed");
+    assertExitCode(result, ExitCode.ANALYSIS_FAILURE);
+  }
+
   @Test
   public void invalidQueryFailsParsing() throws Exception {
     QueryOutput result = getQueryResult("deps(\"--bad_target_name_from_bad_script\")");

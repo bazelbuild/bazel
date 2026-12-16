@@ -3122,17 +3122,15 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       ErrorInfo error = result.getError(pkgName);
       if (error != null) {
         checkCycles(eventHandler, pkgName, pkgName, error);
-        Throwable e = checkNotNull(error.getException(), "%s %s", pkgName, error);
-        // PackageFunction should be catching, swallowing, and rethrowing all transitive errors as
-        // NoSuchPackageExceptions or constructing packages with errors, since we're in keep_going
-        // mode.
+        Exception e = checkNotNull(error.getException(), "%s %s", pkgName, error);
         Throwables.throwIfInstanceOf(e, NoSuchPackageException.class);
-        throw new IllegalStateException(
-            "Unexpected Exception type from PackageValue for '"
-                + pkgName
-                + "'' with error: "
-                + error,
-            e);
+        Throwables.throwIfUnchecked(e);
+        // In keep_going mode a package also takes the error of a transitive dep that no function on
+        // the path declared, such as a module extension that failed while a load() fetched its
+        // repo.
+        throw e instanceof DetailedException detailed
+            ? new NoSuchPackageException(pkgName, e.getMessage(), e, detailed.getDetailedExitCode())
+            : new NoSuchPackageException(pkgName, e.getMessage(), e);
       }
       return result.get(pkgName).getPackage();
     }
