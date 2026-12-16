@@ -2768,4 +2768,57 @@ public final class TypeCheckerTest {
             return
         """);
   }
+
+  @Test
+  public void callArguments_typeCheckedForAnyCallableAndNeverCallees() throws Exception {
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Any
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:9: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Any
+        f(k = 1 + "a")
+        """);
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Callable
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Never
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:4: argument after * must be an iterable, not 'str'",
+        """
+        f: Any
+        f(*"not an iterable")
+        """);
+    assertInvalid(
+        ":2:5: argument after ** must be a dict with string keys, not 'list[str]'",
+        """
+        f: Never
+        f(**["not a dict"])
+        """);
+  }
+
+  @Test
+  public void infer_call_kwargs_unionWithAny() throws Exception {
+    assertTypeGivenDecls(
+        "f(**any_or_dict_with_int_values)",
+        Types.INT,
+        """
+        def f(**kwargs: int) -> int:
+            return 0
+
+        any_or_dict_with_int_values: Any | dict[str, int]
+        """);
+  }
 }
