@@ -20,6 +20,7 @@ import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.After;
@@ -364,5 +365,23 @@ public final class DigestUtilsTest {
           String hex) {
     assertThat(DigestUtils.toHexByteString(HexFormat.of().parseHex(hex)).toStringUtf8())
         .isEqualTo(hex);
+  }
+
+  @Test
+  public void toHexByteString_allByteValues() {
+    byte[] bytes = new byte[256];
+    for (int i = 0; i < bytes.length; i++) {
+      bytes[i] = (byte) i;
+    }
+    assertThat(DigestUtils.toHexByteString(bytes).toStringUtf8())
+        .isEqualTo(HexFormat.of().formatHex(bytes));
+  }
+
+  @Test
+  public void toHexByteString_doesNotRetainInputArray() {
+    byte[] bytes = {0, 15, (byte) 128, (byte) 255};
+    var encoded = DigestUtils.toHexByteString(bytes);
+    Arrays.fill(bytes, (byte) 0);
+    assertThat(encoded.toStringUtf8()).isEqualTo("000f80ff");
   }
 }
