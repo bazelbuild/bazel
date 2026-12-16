@@ -345,23 +345,24 @@ public class BuildTool {
                         optionsParser.getSkippedArgs().stream())
                     .collect(toImmutableList())));
 
-        env.getEventBus()
-            .post(
-                new CanonicalCommandLineEvent(
-                    runtime.getProductName(),
-                    runtime.getStartupOptionsProvider(),
-                    request.getCommandName(),
-                    optionsParser.getResidue(),
-                    optionsParser
-                        .getOptions(BuildEventProtocolOptions.class)
-                        .getIncludeResidueInRunBepEvent(),
-                    optionsParser.getExplicitCommandLineStarlarkOptions(),
-                    optionsParser.getStarlarkOptions(),
-                    optionsParser.getStarlarkOptionsAllowingMultiple(),
-                    optionsParser.asListOfCanonicalOptions(),
-                    // This replaces the tentative CanonicalCommandLineEvent posted earlier in the
-                    // build in BlazeCommandDispatcher.
-                    /* replaceable= */ false));
+        CanonicalCommandLineEvent canonicalCommandLineEvent =
+            new CanonicalCommandLineEvent(
+                runtime.getProductName(),
+                runtime.getStartupOptionsProvider(),
+                request.getCommandName(),
+                optionsParser.getResidue(),
+                optionsParser
+                    .getOptions(BuildEventProtocolOptions.class)
+                    .getIncludeResidueInRunBepEvent(),
+                optionsParser.getExplicitCommandLineStarlarkOptions(),
+                optionsParser.getStarlarkOptions(),
+                optionsParser.getStarlarkOptionsAllowingMultiple(),
+                optionsParser.asListOfCanonicalOptions(),
+                // This replaces the tentative CanonicalCommandLineEvent posted earlier in the
+                // build in BlazeCommandDispatcher.
+                /* replaceable= */ false);
+        env.setCanonicalCommandLineEvent(canonicalCommandLineEvent);
+        env.getEventBus().post(canonicalCommandLineEvent);
         env.getEventBus().post(new UpdateOptionsEvent(optionsParser));
         maybeSetStopOnFirstFailure(optionsParser, result);
       } else {
