@@ -88,6 +88,28 @@ config_setting(
     self.assertNotIn("<var>", result)
     self.assertNotIn("</var>", result)
 
+  def test_html_href_extension_stripping_edge_cases(self):
+    md = (
+        "# Title\n\n"
+        "<a href='common-definitions.html#foo'>single</a>\n"
+        '<a href="page.html?q=1">query</a>\n'
+        '<a href="//example.com/page.html">proto-relative</a>\n'
+        '<a href="HTTPS://example.com/page.html">upper-scheme</a>\n'
+        '<a data-href="keep.html">data-attr</a>\n'
+        '<a href="page.html5">non-html-ext</a>\n'
+        '<a href="#section.html">fragment</a>\n'
+        '<a href="page?file=index.html">query-param</a>\n'
+    )
+    actual = docs2mdx._transform("example.md", md)
+    self.assertIn("href='common-definitions#foo'", actual)
+    self.assertIn('href="page?q=1"', actual)
+    self.assertIn('href="//example.com/page.html"', actual)
+    self.assertIn('href="HTTPS://example.com/page.html"', actual)
+    self.assertIn('data-href="keep.html"', actual)
+    self.assertIn('href="page.html5"', actual)
+    self.assertIn('href="#section.html"', actual)
+    self.assertIn('href="page?file=index.html"', actual)
+
 
 class Docs2MdxTableCellTest(parameterized.TestCase):
 
@@ -155,6 +177,36 @@ class Docs2MdxTableCellTest(parameterized.TestCase):
     actual = docs2mdx._html2md(html)
     self.assertIn(expected_substr, actual)
     self.assertNotIn(unexpected_substr, actual)
+
+  def testComplexTableCellStripsInternalHtmlHrefExtension(self):
+    html = """
+<table>
+  <tr><th>Family</th><th>Rules</th></tr>
+  <tr>
+    <td>Extra Actions</td>
+    <td>
+      <ul class="hlist">
+        <li><a href="extra-actions.html#action_listener">action_listener</a></li>
+        <li><a class="anchor" href="../core/function.html">function</a></li>
+        <li><a href="/reference/be/c-cpp.html#cc_binary">cc_binary</a></li>
+        <li><a href='common-definitions.html#configurable-attributes'>nonconfigurable</a></li>
+        <li><a href="http://docs.oracle.com/javase/7/docs/technotes/guides/jni/spec/invocation.html">JNI</a></li>
+        <li><a href="https://example.com/guide.html#section">Guide</a></li>
+      </ul>
+    </td>
+  </tr>
+</table>
+"""
+    actual = docs2mdx._transform("overview.html", html)
+    self.assertIn('href="extra-actions#action_listener"', actual)
+    self.assertIn('href="../core/function"', actual)
+    self.assertIn('href="/reference/be/c-cpp#cc_binary"', actual)
+    self.assertIn('href="common-definitions#configurable-attributes"', actual)
+    self.assertIn(
+        'href="http://docs.oracle.com/javase/7/docs/technotes/guides/jni/spec/invocation.html"',
+        actual,
+    )
+    self.assertIn('href="https://example.com/guide.html#section"', actual)
 
 
 class Docs2MdxHeadingAnchorTest(parameterized.TestCase):
