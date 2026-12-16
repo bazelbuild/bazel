@@ -2371,7 +2371,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/guava:collect",
-        "//third_party/java/guava:eventbus",
     ],
 )
 
@@ -4324,6 +4323,7 @@ java_library(
         ":sky_functions",
         ":sky_key_stats",
         ":skyframe_core",
+        ":skyframe_incremental_build_monitor",
         ":skyframe_stats",
         ":workspace_info",
         ":workspace_info_receiver",

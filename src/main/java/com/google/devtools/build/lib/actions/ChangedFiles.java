@@ -20,29 +20,26 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.Set;
 
 /**
- * A message sent conveying a set of changed files. This is sent over the event bus if a build is
- * discovered to have changed files. If many files have changed, the set of changed files will be
- * empty, but {@link #changedFileCount} will still return the correct number.
+ * Conveys changed-file statistics discovered during Skyframe diffing for an invocation. If many
+ * files have changed, {@link #changedFiles} will be empty, while {@link #changedFileCount} still
+ * reflects the total count.
  *
- * @param changedFiles Returns a set with one PathFragment for each file that was changed since the
- *     last build, or an empty set if the set is unknown or would be too big.
- * @param changedFileCount Returns the number of changed files. This will always be the correct
- *     number of files, even when {@link #changedFiles} might return an empty set, because the
- *     actual set would be too big.
- * @param invalidatedFileValueCount Returns the number of {@link FileValue} nodes invalidated in the
- *     build.
- *     <p>This is different from {@link #changedFiles} , in particular a single file change can
- *     result with multiple {@linkplain FileValue FVs} .
+ * @param changedFiles A set with one {@link PathFragment} for each file that changed since the last
+ *     build, or an empty set if the set is unknown or exceeded the tracking limit.
+ * @param changedFileCount The number of changed files since the last build.
+ * @param invalidatedFileValueCount The number of {@code FileValue} nodes invalidated in the build.
+ *     This can differ from {@link #changedFileCount}; in particular, a single file change can
+ *     invalidate multiple {@code FileValue} nodes.
  */
-public record ChangedFilesMessage(
+public record ChangedFiles(
     ImmutableSet<PathFragment> changedFiles, int changedFileCount, int invalidatedFileValueCount) {
-  public ChangedFilesMessage {
+  public ChangedFiles {
     requireNonNull(changedFiles, "changedFiles");
   }
 
-  public static ChangedFilesMessage create(
+  public static ChangedFiles create(
       Set<PathFragment> changedFiles, int changedFileCount, int invalidatedFileValueCount) {
-    return new ChangedFilesMessage(
+    return new ChangedFiles(
         ImmutableSet.copyOf(changedFiles), changedFileCount, invalidatedFileValueCount);
   }
 }

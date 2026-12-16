@@ -252,7 +252,10 @@ public class SequencedSkyframeExecutor extends SkyframeExecutor {
     public void dirtied(SkyKey skyKey, DirtyType dirtyType) {
       super.dirtied(skyKey, dirtyType);
       if (skyKey instanceof FileKey) {
-        incrementalBuildMonitor.reportInvalidatedFileValue();
+        SkyframeIncrementalBuildMonitor monitor = incrementalBuildMonitor;
+        if (monitor != null) {
+          monitor.reportInvalidatedFileValue();
+        }
       }
     }
   }

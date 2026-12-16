@@ -322,6 +322,7 @@ public class CommandEnvironment {
     this.commandStartTime = commandStartTime - commandOptions.getStartupTime();
     this.commandExtensions = ImmutableList.copyOf(commandExtensions);
     workspace.getSkyframeExecutor().setEventBus(eventBus);
+    workspace.getSkyframeExecutor().resetChangedFiles();
     eventBus.register(this);
     float httpTimeoutScaling = (float) commandOptions.getHttpTimeoutScaling();
     if (commandOptions.getHttpTimeoutScaling() <= 0) {
