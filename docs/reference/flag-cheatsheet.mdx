@@ -177,20 +177,11 @@ a server restart. Toggle these flags with caution.
     </td>
     <td>
 
-You can specify default Bazel options in <strong>.bazelrc</strong> files. If
-multiple <strong>.bazelrc</strong> files exist, you can select which
-<strong>.bazelrc</strong> file is used by adding <code>--bazelrc=<strong>&lt;path to
-the .bazelrc file&gt;</strong></code>.
+You can specify default Bazel options in <strong>.bazelrc</strong> files.
+To load an additional `.bazelrc` file, add `--bazelrc=<path>`.
 
-<aside class="tip">
-  <b>Tip:</b> <code>--bazelrc=<strong>dev/null</strong></code> disables the
-  search for <strong>.bazelrc</strong> files.
+To skip all `.bazelrc` files, use `--ignore_all_rc_files`.
 
-  <p>This is ideal for scenarios where you want to ensure a clean build
-  environment, such as release builds, and prevent any unintended configuration
-  changes from <strong>.bazelrc</strong> files</p>
-
-</aside>
 </td>
 </tr>
 
