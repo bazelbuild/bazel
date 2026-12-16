@@ -265,7 +265,6 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
               + " repeated. Adds to Bazel's built-in heuristic for credential-like names.")
   public abstract List<String> getRedactClientEnv();
 
-  @Deprecated
   @Option(
       name = "batch",
       defaultValue = "false",
@@ -274,12 +273,14 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
         OptionEffectTag.LOSES_INCREMENTAL_STATE,
         OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION
       },
-      metadataTags = {OptionMetadataTag.DEPRECATED},
       help =
-          "If set, Bazel will be run as just a client process without a server, instead of in "
-              + "the standard client/server mode. This is deprecated and will be removed, please "
-              + "prefer shutting down the server explicitly if you wish to avoid lingering "
-              + "servers.")
+          "If set, Bazel runs as a single-command process rather than starting or reusing a"
+              + " persistent background server, and shuts down any running server in the same"
+              + " output base first. Useful for single-shot invocations where no background"
+              + " process may outlive the command (such as ephemeral containers). Substantially"
+              + " slower across repeated commands because JVM warmup and in-memory caches are"
+              + " discarded; prefer --nokeep_state_after_build for state isolation or"
+              + " --max_idle_secs for multi-command scripts.")
   public abstract boolean getBatch();
 
   @Option(
@@ -358,6 +359,7 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
       defaultValue = "",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
       effectTags = {OptionEffectTag.CHANGES_INPUTS},
+      metadataTags = {OptionMetadataTag.FULLY_REDACTED_IN_LOGS},
       help =
           "A base64-encoded-binary-serialized or text-formatted "
               + "invocation_policy.InvocationPolicy proto. Unlike other options, it is an error to "
@@ -506,10 +508,22 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
       documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
       effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
       help =
-          "If true, real symbolic links will be created on Windows instead of file copying. "
+          "If true, real symbolic links will be created for files on Windows instead of copying"
+              + " them. Directory symlinks also require --windows_enable_directory_symlinks. "
               + "Requires Windows developer mode to be enabled and Windows 10 version 1703 or "
               + "greater.")
   public abstract boolean getEnableWindowsSymlinks();
+
+  @Option(
+      name = "windows_enable_directory_symlinks",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "If true, and --windows_enable_symlinks is also enabled, create directory symlinks on"
+              + " Windows instead of junctions. Existing links may be reused. Directory symlinks"
+              + " and junctions resolve nested relative symlinks differently.")
+  public abstract boolean getEnableWindowsDirectorySymlinks();
 
   @Option(
       name = "unix_digest_hash_attribute_name",

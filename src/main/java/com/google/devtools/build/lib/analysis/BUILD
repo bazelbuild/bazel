@@ -489,8 +489,6 @@ java_library(
         ":blaze_directories",
         ":configured_target",
         ":extra_action_artifacts_provider",
-        ":make_environment_event",
-        ":platform_options",
         ":provider_collection",
         ":test/coverage_report_action_factory",
         ":test/test_trimming_transition_factory",
@@ -507,8 +505,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_configuration",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_options",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:invalid_configuration_exception",
-        "//src/main/java/com/google/devtools/build/lib/analysis/constraints:platform_restrictions_result",
-        "//src/main/java/com/google/devtools/build/lib/analysis/constraints:rule_context_constraint_semantics",
         "//src/main/java/com/google/devtools/build/lib/analysis/constraints:top_level_constraint_semantics",
         "//src/main/java/com/google/devtools/build/lib/bugreport",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request_options",
@@ -529,11 +525,13 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_analysis_result",
         "//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_core",
         "//src/main/java/com/google/devtools/build/lib/skyframe:target_pattern_phase_value",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:transitive_target_counter",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:default_platform_configuration_provider",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:dependencies_provider",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:remote_analysis_cache_deps",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:remote_analysis_cache_manager",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:remote_analysis_cache_mode",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_coordinator",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_deps",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_reader_deps_provider",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
@@ -764,12 +762,6 @@ java_library(
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
     ],
-)
-
-java_library(
-    name = "make_environment_event",
-    srcs = ["MakeEnvironmentEvent.java"],
-    deps = ["//third_party/java/guava:collect"],
 )
 
 java_library(
@@ -1713,19 +1705,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/skyframe:coverage_report_value",
         "//third_party/java/guava:collect",
-        "//third_party/java/guava:eventbus",
         "//third_party/java/jsr305_annotations",
-    ],
-)
-
-java_library(
-    name = "test/coverage_artifacts_known_event",
-    srcs = ["test/CoverageArtifactsKnownEvent.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//third_party/java/auto:auto_value",
-        "//third_party/java/guava:collect",
     ],
 )
 
@@ -2172,6 +2152,7 @@ java_library(
         ":analysis_core",
         ":configured_target",
         ":target_and_configuration",
+        ":test/coverage_report_action_factory",
         ":top_level_artifact_context",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
@@ -2234,6 +2215,7 @@ java_library(
         ":toolchain_context",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_configuration",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_option_details",
+        "//src/main/java/com/google/devtools/build/lib/analysis/config:build_options",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:config_conditions",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:core_options",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:fragment",
@@ -2244,6 +2226,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/packages",
         "//src/main/java/com/google/devtools/build/lib/packages:configured_attribute_mapper",
         "//src/main/java/com/google/devtools/build/lib/skyframe:configured_target_and_data",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/config",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
@@ -2338,6 +2321,7 @@ java_library(
         ":analysis_result",
         ":configured_target",
         ":target_and_configuration",
+        ":test/coverage_report_action_factory",
         ":top_level_artifact_context",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_configuration",

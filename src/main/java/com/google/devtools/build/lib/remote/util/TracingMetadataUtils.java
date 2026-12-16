@@ -19,7 +19,9 @@ import build.bazel.remote.execution.v2.RequestMetadata;
 import build.bazel.remote.execution.v2.ToolDetails;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.analysis.BlazeVersionInfo;
+import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import io.grpc.ClientInterceptor;
 import io.grpc.Context;
 import io.grpc.Contexts;
@@ -48,13 +50,23 @@ public class TracingMetadataUtils {
 
   public static RequestMetadata buildMetadata(
       String buildRequestId, String commandId, String actionId) {
+    return buildMetadata(buildRequestId, commandId, actionId, /* actionMetadata= */ null);
+  }
+
+  public static RequestMetadata buildMetadata(
+      String buildRequestId,
+      String commandId,
+      String actionId,
+      @Nullable ActionExecutionMetadata actionMetadata) {
     return buildMetadata(
         buildRequestId,
         commandId,
         actionId,
-        /* mnemonic= */ null,
-        /* label= */ null,
-        /* configurationId= */ null);
+        actionMetadata != null ? actionMetadata.getMnemonic() : null,
+        actionMetadata != null && actionMetadata.getOwner().getLabel() != null
+            ? actionMetadata.getOwner().getLabel().getCanonicalForm()
+            : null,
+        actionMetadata != null ? actionMetadata.getOwner().getConfigurationChecksum() : null);
   }
 
   public static RequestMetadata buildMetadata(
@@ -131,24 +143,21 @@ public class TracingMetadataUtils {
     return metadata;
   }
 
-  public static ClientInterceptor newCacheHeadersInterceptor(
-      List<Entry<String, String>> remoteHeaders, List<Entry<String, String>> cacheHeaders) {
-    Metadata metadata = newMetadataForHeaders(remoteHeaders);
-    metadata.merge(newMetadataForHeaders(cacheHeaders));
+  public static ClientInterceptor newCacheHeadersInterceptor(RemoteOptions options) {
+    Metadata metadata = newMetadataForHeaders(options.getRemoteHeaders());
+    metadata.merge(newMetadataForHeaders(options.getRemoteCacheHeaders()));
     return MetadataUtils.newAttachHeadersInterceptor(metadata);
   }
 
-  public static ClientInterceptor newDownloaderHeadersInterceptor(
-      List<Entry<String, String>> remoteHeaders, List<Entry<String, String>> downloaderHeaders) {
-    Metadata metadata = newMetadataForHeaders(remoteHeaders);
-    metadata.merge(newMetadataForHeaders(downloaderHeaders));
+  public static ClientInterceptor newDownloaderHeadersInterceptor(RemoteOptions options) {
+    Metadata metadata = newMetadataForHeaders(options.getRemoteHeaders());
+    metadata.merge(newMetadataForHeaders(options.getRemoteDownloaderHeaders()));
     return MetadataUtils.newAttachHeadersInterceptor(metadata);
   }
 
-  public static ClientInterceptor newExecHeadersInterceptor(
-      List<Entry<String, String>> remoteHeaders, List<Entry<String, String>> execHeaders) {
-    Metadata metadata = newMetadataForHeaders(remoteHeaders);
-    metadata.merge(newMetadataForHeaders(execHeaders));
+  public static ClientInterceptor newExecHeadersInterceptor(RemoteOptions options) {
+    Metadata metadata = newMetadataForHeaders(options.getRemoteHeaders());
+    metadata.merge(newMetadataForHeaders(options.getRemoteExecHeaders()));
     return MetadataUtils.newAttachHeadersInterceptor(metadata);
   }
 

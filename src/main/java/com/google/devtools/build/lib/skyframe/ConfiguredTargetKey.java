@@ -393,15 +393,13 @@ public class ConfiguredTargetKey implements ActionLookupKey {
       codedOut.writeRawByte((byte) presenceMask);
 
       if (label != null) {
-        context.putSharedValue(label, /* distinguisher= */ null, Label.deferredCodec(), codedOut);
+        context.putSharedValue(label, Label.deferredCodec(), codedOut);
       }
       if (configurationKey != null) {
-        context.putSharedValue(
-            configurationKey, /* distinguisher= */ null, configurationKeyCodec, codedOut);
+        context.putSharedValue(configurationKey, configurationKeyCodec, codedOut);
       }
       if (executionPlatformLabel != null) {
-        context.putSharedValue(
-            executionPlatformLabel, /* distinguisher= */ null, Label.deferredCodec(), codedOut);
+        context.putSharedValue(executionPlatformLabel, Label.deferredCodec(), codedOut);
       }
     }
 
@@ -413,24 +411,15 @@ public class ConfiguredTargetKey implements ActionLookupKey {
       var builder = builder();
       if ((presenceMask & LABEL_MASK) != 0) {
         context.getSharedValue(
-            codedIn,
-            /* distinguisher= */ null,
-            Label.deferredCodec(),
-            builder,
-            ConfiguredTargetKeyCodec::setLabel);
+            codedIn, Label.deferredCodec(), builder, ConfiguredTargetKeyCodec::setLabel);
       }
       if ((presenceMask & CONFIGURATION_KEY_MASK) != 0) {
         context.getSharedValue(
-            codedIn,
-            /* distinguisher= */ null,
-            configurationKeyCodec,
-            builder,
-            ConfiguredTargetKeyCodec::setConfigurationKey);
+            codedIn, configurationKeyCodec, builder, ConfiguredTargetKeyCodec::setConfigurationKey);
       }
       if ((presenceMask & EXECUTION_PLATFORM_MASK) != 0) {
         context.getSharedValue(
             codedIn,
-            /* distinguisher= */ null,
             Label.deferredCodec(),
             builder,
             ConfiguredTargetKeyCodec::setExecutionPlatformLabel);

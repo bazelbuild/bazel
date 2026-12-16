@@ -126,7 +126,8 @@ public class RepositoryName {
    */
   @Nullable private final String didYouMeanSuffix;
 
-  private final int hashCode;
+  // Marked transient because Codec omits this derived field when serializing in AUTO_CODEC layout.
+  private final transient int hashCode;
 
   private RepositoryName(
       String name,
@@ -348,6 +349,11 @@ public class RepositoryName {
     @Override
     public Class<RepositoryName> getEncodedClass() {
       return RepositoryName.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override

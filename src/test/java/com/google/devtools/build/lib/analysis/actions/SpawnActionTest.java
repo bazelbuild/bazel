@@ -24,16 +24,21 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.AbstractAction;
 import com.google.devtools.build.lib.actions.Action;
+import com.google.devtools.build.lib.actions.ActionEnvironment;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildConfigurationEvent;
 import com.google.devtools.build.lib.actions.CommandLine;
+import com.google.devtools.build.lib.actions.CommandLines;
 import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
+import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.ParamFileInfo;
 import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
+import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.Spawn;
+import com.google.devtools.build.lib.actions.Spawn.UnmappedArgumentsResult;
 import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
 import com.google.devtools.build.lib.actions.extra.EnvironmentVariable;
@@ -579,6 +584,105 @@ public final class SpawnActionTest extends BuildViewTestCase {
             ImmutableMap.of("worker-key-mnemonic", "../../../ToolPoolMnemonic"));
     Spawn spawn = customMnemonicSpawn.getSpawnForTesting();
     assertThrows(IllegalArgumentException.class, () -> Spawns.getWorkerKeyMnemonic(spawn));
+  }
+
+  @Test
+  public void testWorkerMnemonicValidation_empty() throws Exception {
+    SpawnAction customMnemonicSpawn =
+        createWorkerSupportSpawn(ImmutableMap.of("worker-key-mnemonic", ""));
+    Spawn spawn = customMnemonicSpawn.getSpawnForTesting();
+    assertThrows(IllegalArgumentException.class, () -> Spawns.getWorkerKeyMnemonic(spawn));
+  }
+
+  @Test
+  public void testGetPathMapperOverrideUsedByGetArgumentsAndGetSpawn() throws Exception {
+    PathMapper customMapper = execPath -> PathFragment.create("mapped").getRelative(execPath);
+    SpawnAction action =
+        new SpawnAction(
+            nullOwnerWithTargetConfig(),
+            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            NestedSetBuilder.create(Order.STABLE_ORDER, welcomeArtifact),
+            ImmutableSet.of(destinationArtifact),
+            AbstractAction.DEFAULT_RESOURCE_SET,
+            CommandLines.builder()
+                .addSingleArgument(PathFragment.create("/bin/tool"))
+                .addCommandLine(CommandLine.of(ImmutableList.of()))
+                .addSingleArgument(destinationArtifact)
+                .build(),
+            ActionEnvironment.EMPTY,
+            ImmutableMap.of(),
+            "Testing custom PathMapper",
+            "Dummy") {
+          @Override
+          protected PathMapper getPathMapper(InputMetadataProvider inputMetadataProvider) {
+            return customMapper;
+          }
+        };
+
+    String expectedMappedOutput = "mapped/" + destinationArtifact.getExecPathString();
+    assertThat(action.getArguments()).containsExactly("/bin/tool", expectedMappedOutput).inOrder();
+
+    ActionExecutionContext actionExecutionContext =
+        new ActionExecutionContextBuilder()
+            .setMetadataProvider(new FakeActionInputFileCache())
+            .build();
+    Spawn spawn =
+        action.getSpawn(
+            actionExecutionContext, /* clientEnv= */ ImmutableMap.of(), /* reportOutputs= */ true);
+    assertThat(spawn.getPathMapper()).isSameInstanceAs(customMapper);
+    assertThat(spawn.getArguments()).containsExactly("/bin/tool", expectedMappedOutput).inOrder();
+    assertThat(
+            spawn.getUnmappedArguments(
+                /* expandParamFiles= */ false, actionExecutionContext.getInputMetadataProvider()))
+        .isEqualTo(
+            new UnmappedArgumentsResult.Available(
+                ImmutableList.of("/bin/tool", destinationArtifact.getExecPathString())));
+  }
+
+  @Test
+  public void testGetUnmappedArguments_withParamFiles() throws Exception {
+    PathMapper customMapper = execPath -> PathFragment.create("mapped").getRelative(execPath);
+    SpawnAction action =
+        new SpawnAction(
+            nullOwnerWithTargetConfig(),
+            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            NestedSetBuilder.create(Order.STABLE_ORDER, welcomeArtifact),
+            ImmutableSet.of(destinationArtifact),
+            AbstractAction.DEFAULT_RESOURCE_SET,
+            CommandLines.builder()
+                .addSingleArgument(PathFragment.create("/bin/tool"))
+                .addCommandLine(
+                    CustomCommandLine.builder().addExecPath("--out", destinationArtifact).build(),
+                    ParamFileInfo.builder(ParameterFileType.UNQUOTED).setUseAlways(true).build())
+                .build(),
+            ActionEnvironment.EMPTY,
+            ImmutableMap.of(),
+            "Testing custom PathMapper with param file",
+            "Dummy") {
+          @Override
+          protected PathMapper getPathMapper(InputMetadataProvider inputMetadataProvider) {
+            return customMapper;
+          }
+        };
+
+    ActionExecutionContext actionExecutionContext =
+        new ActionExecutionContextBuilder()
+            .setMetadataProvider(new FakeActionInputFileCache())
+            .build();
+    Spawn spawn =
+        action.getSpawn(
+            actionExecutionContext, /* clientEnv= */ ImmutableMap.of(), /* reportOutputs= */ true);
+
+    assertThat(
+            spawn.getUnmappedArguments(
+                /* expandParamFiles= */ false, actionExecutionContext.getInputMetadataProvider()))
+        .isEqualTo(UnmappedArgumentsResult.Unavailable.REQUIRES_PARAM_FILE_EXPANSION);
+    assertThat(
+            spawn.getUnmappedArguments(
+                /* expandParamFiles= */ true, actionExecutionContext.getInputMetadataProvider()))
+        .isEqualTo(
+            new UnmappedArgumentsResult.Available(
+                ImmutableList.of("/bin/tool", "--out", destinationArtifact.getExecPathString())));
   }
 
   private ActionOwner nullOwnerWithTargetConfig() {

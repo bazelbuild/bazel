@@ -26,8 +26,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableMultiset;
 import com.google.devtools.build.lib.actions.FileValue;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import com.google.devtools.build.lib.skyframe.AbstractNestedFileOpNodes;
 import com.google.devtools.build.lib.skyframe.AbstractNestedFileOpNodes.NestedFileOpNodesWithSource;
@@ -86,7 +84,6 @@ public final class FileDependencySerializerTest {
 
   private static final int THREAD_COUNT = 10;
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   private final ForkJoinPool forkJoinPool = new ForkJoinPool(THREAD_COUNT);
   private final SafeExecutorOwner executor = new SafeExecutorOwner(forkJoinPool);
@@ -173,7 +170,6 @@ public final class FileDependencySerializerTest {
         new FileDependencySerializer(
             versionGetter,
             graph,
-            COMPRESSION_SERVICE,
             writer,
             executor,
             profileCollector,
@@ -374,7 +370,6 @@ public final class FileDependencySerializerTest {
     return new FileDependencySerializer(
         versionGetter,
         graph,
-        COMPRESSION_SERVICE,
         writer,
         executor,
         /* profileCollector= */ null,
@@ -672,9 +667,9 @@ public final class FileDependencySerializerTest {
   }
 
   /**
-   * Regression test for RoaringBitmap's {@code BitmapContainer.contains(RunContainer)}, which tests
-   * each run as {@code [start, start + length)} and so ignores a run's last value. Reduction once
-   * used {@code union.contains(child)} and dropped such a child, losing its run-end bit.
+   * Regression test for RoaringBitmap's {@code BitmapContainer.contains(RunContainer)} off-by-one
+   * (fixed in 1.6.27). It tested each run as {@code [start, start + length)} and ignored the last
+   * value, causing {@code union.contains(child)} to drop the child and lose its run-end bit.
    */
   @Test
   public void mergeInto_childMissingOnlyRunEndFromBitmapUnion_mergesChild() {

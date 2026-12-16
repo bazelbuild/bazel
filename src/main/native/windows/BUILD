@@ -34,7 +34,7 @@ cc_library(
         "//src/main/tools:__pkg__",
         "//src/test/cpp:__subpackages__",
         "//src/test/native:__subpackages__",
-        "//src/tools/launcher/util:__pkg__",
+        "//src/tools/launcher:__subpackages__",
         "//tools/test:__pkg__",
     ],
 )
@@ -60,7 +60,6 @@ cc_binary(
         "jni-util.cc",
         "jni-util.h",
         "processes-jni.cc",
-        "sleep_prevention_jni.cc",
         "//src/main/native:jni.h",
         "//src/main/native:jni_md.h",
     ],

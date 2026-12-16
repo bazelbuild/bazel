@@ -38,7 +38,6 @@ import com.google.errorprone.annotations.Keep;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
-import javax.annotation.Nullable;
 
 /**
  * Codec implementations for {@link Artifact} subclasses.
@@ -268,8 +267,6 @@ public final class ArtifactCodecs {
       context.serialize(obj.getRoot(), codedOut);
       context.serialize(obj.getRootRelativePath(), codedOut);
       serializeOrOmitGeneratingActionKey(context, obj, codedOut);
-      context.serialize(obj.getParent(), codedOut);
-      context.serialize(obj.getParentRelativePath(), codedOut);
     }
 
     @Override
@@ -281,8 +278,6 @@ public final class ArtifactCodecs {
       context.deserialize(codedIn, builder, DeserializedTreeArtifactBuilder::setRootRelativePath);
       deserializeOrGetGeneratingActionKey(
           context, codedIn, builder, DeserializedTreeArtifactBuilder::setGeneratingActionKey);
-      context.deserialize(codedIn, builder, DeserializedTreeArtifactBuilder::setParent);
-      context.deserialize(codedIn, builder, DeserializedTreeArtifactBuilder::setParentRelativePath);
       return builder;
     }
   }
@@ -293,8 +288,6 @@ public final class ArtifactCodecs {
     private ArtifactRoot root;
     private PathFragment rootRelativePath;
     private ActionLookupData generatingActionKey;
-    @Nullable private TreeArtifact parent;
-    @Nullable private PathFragment parentRelativePath;
 
     private DeserializedTreeArtifactBuilder(AsyncDeserializationContext context) {
       this.context = context;
@@ -309,9 +302,7 @@ public final class ArtifactCodecs {
                   new TreeArtifact(
                       root,
                       getExecPathForDeserialization(root, rootRelativePath, generatingActionKey),
-                      generatingActionKey,
-                      parent,
-                      parentRelativePath),
+                      generatingActionKey),
                   context);
     }
 
@@ -326,15 +317,6 @@ public final class ArtifactCodecs {
     private static void setGeneratingActionKey(
         DeserializedTreeArtifactBuilder builder, Object value) {
       builder.generatingActionKey = (ActionLookupData) value;
-    }
-
-    private static void setParent(DeserializedTreeArtifactBuilder builder, Object value) {
-      builder.parent = (TreeArtifact) value;
-    }
-
-    private static void setParentRelativePath(
-        DeserializedTreeArtifactBuilder builder, Object value) {
-      builder.parentRelativePath = (PathFragment) value;
     }
   }
 

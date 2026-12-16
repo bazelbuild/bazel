@@ -20,6 +20,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.buildeventservice.client.BuildEventServiceProtoUtil;
 import com.google.devtools.build.lib.buildeventservice.client.CommandContext;
 import com.google.devtools.build.lib.buildeventservice.client.LifecycleEvent.InvocationStatus;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.v1.BuildEvent;
 import com.google.devtools.build.v1.BuildEvent.BuildComponentStreamFinished;
@@ -37,7 +38,6 @@ import com.google.devtools.build.v1.PublishLifecycleEventRequest.ServiceLevel;
 import com.google.devtools.build.v1.StreamId;
 import com.google.devtools.build.v1.StreamId.BuildComponent;
 import com.google.protobuf.Any;
-import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import java.time.Instant;
 import org.junit.Test;
@@ -54,7 +54,7 @@ public class BuildEventServiceProtoUtilTest {
   private static final String PROJECT_ID = "my_project";
   private static final ImmutableSet<String> KEYWORDS = ImmutableSet.of("foo=bar", "spam=eggs");
   private static final CommandContext COMMAND_CONTEXT =
-      CommandContextImpl.builder()
+      CommandContext.builder()
           .setBuildId(BUILD_REQUEST_ID)
           .setInvocationId(BUILD_INVOCATION_ID)
           .setAttemptNumber(ATTEMPT_NUMBER)
@@ -117,7 +117,7 @@ public class BuildEventServiceProtoUtilTest {
   @Test
   public void invocationAttemptStarted_attemptNumber() {
     var commandContext =
-        CommandContextImpl.builder()
+        CommandContext.builder()
             .setBuildId(BUILD_REQUEST_ID)
             .setInvocationId(BUILD_INVOCATION_ID)
             .setAttemptNumber(2)
@@ -213,10 +213,12 @@ public class BuildEventServiceProtoUtilTest {
   public void testStreamEvents() {
     clock.advanceMillis(100);
     Instant firstEventTimestamp = clock.now();
-    ByteString payload = ByteString.fromHex("deadbeef");
+    BuildEventStreamProtos.BuildEvent payload =
+        BuildEventStreamProtos.BuildEvent.newBuilder()
+            .setProgress(BuildEventStreamProtos.Progress.newBuilder().setStderr("stderr"))
+            .build();
     assertThat(
-            BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT, firstEventTimestamp, 1, payload.toByteArray()))
+            BuildEventServiceProtoUtil.bazelEvent(COMMAND_CONTEXT, firstEventTimestamp, 1, payload))
         .isEqualTo(
             PublishBuildToolEventStreamRequest.newBuilder()
                 .addAllNotificationKeywords(KEYWORDS)
@@ -236,7 +238,7 @@ public class BuildEventServiceProtoUtilTest {
                                     Any.newBuilder()
                                         .setTypeUrl(
                                             "type.googleapis.com/build_event_stream.BuildEvent")
-                                        .setValue(payload)))
+                                        .setValue(payload.toByteString())))
                         .build())
                 .build());
 
@@ -244,7 +246,7 @@ public class BuildEventServiceProtoUtilTest {
     Instant secondEventTimestamp = clock.now();
     assertThat(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT, secondEventTimestamp, 2, payload.toByteArray()))
+                COMMAND_CONTEXT, secondEventTimestamp, 2, payload))
         .isEqualTo(
             PublishBuildToolEventStreamRequest.newBuilder()
                 .setProjectId(PROJECT_ID)
@@ -263,7 +265,7 @@ public class BuildEventServiceProtoUtilTest {
                                     Any.newBuilder()
                                         .setTypeUrl(
                                             "type.googleapis.com/build_event_stream.BuildEvent")
-                                        .setValue(payload)))
+                                        .setValue(payload.toByteString())))
                         .build())
                 .build());
 
@@ -293,9 +295,12 @@ public class BuildEventServiceProtoUtilTest {
 
   @Test
   public void testStreamEventsWithCheckPrecedingLifecycleEventsEnabled() {
-    byte[] payload = ByteString.fromHex("deadbeef").toByteArray();
+    BuildEventStreamProtos.BuildEvent payload =
+        BuildEventStreamProtos.BuildEvent.newBuilder()
+            .setProgress(BuildEventStreamProtos.Progress.newBuilder().setStderr("stderr"))
+            .build();
     CommandContext commandContext =
-        CommandContextImpl.builder()
+        CommandContext.builder()
             .setBuildId(BUILD_REQUEST_ID)
             .setInvocationId(BUILD_INVOCATION_ID)
             .setAttemptNumber(ATTEMPT_NUMBER)

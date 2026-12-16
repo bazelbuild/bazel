@@ -183,17 +183,15 @@ public class WindowsSubprocessFactory implements SubprocessFactory {
   private static final ImmutableList<String> BATCH_EXTENSIONS =
       ImmutableList.of(".bat", ".cmd", ".btm");
 
-  static boolean isBatchFile(String path) {
-    int lastSep = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-    String filename = (lastSep != -1) ? path.substring(lastSep + 1) : path;
-    String lowerFilename = Ascii.toLowerCase(filename);
+  private static final CharMatcher TRAILING_PATH_CHARS = CharMatcher.anyOf(" .");
 
+  static boolean isBatchFile(String path) {
+    String normalized = Ascii.toLowerCase(TRAILING_PATH_CHARS.trimTrailingFrom(path));
     for (String ext : BATCH_EXTENSIONS) {
-      if (lowerFilename.endsWith(ext)) {
+      if (normalized.endsWith(ext)) {
         return true;
       }
     }
-
     return false;
   }
 

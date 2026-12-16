@@ -55,6 +55,9 @@ filegroup(
         ".bazelrc",
         ".bazelversion",
     ] + glob(
+        [".bcr/**"],
+        allow_empty = True,
+    ) + glob(
         [".gemini/*"],
         allow_empty = True,
     ),
@@ -194,6 +197,9 @@ pkg_files(
         # allow_empty = True is needed in bootstrap.
         allow_empty = True,
     ) + glob(
+        [".bcr/**"],
+        allow_empty = True,
+    ) + glob(
         [".gemini/*"],
         allow_empty = True,
     ),
@@ -287,6 +293,29 @@ genrule(
     visibility = ["//:__subpackages__"],
 )
 
+pkg_files(
+    name = "bazel_protos_files",
+    srcs = [
+        "LICENSE",
+        "//src/main/protobuf:BUILD.bazel_protos",
+        "//src/main/protobuf:MODULE.bazel_protos",
+        "//src/main/protobuf:bazel_protos_srcs",
+    ],
+    attributes = pkg_attributes(mode = "0644"),
+    renames = {
+        "//src/main/protobuf:BUILD.bazel_protos": "src/main/protobuf/BUILD.bazel",
+        "//src/main/protobuf:MODULE.bazel_protos": "MODULE.bazel",
+    },
+    strip_prefix = "/",
+)
+
+pkg_tar(
+    name = "bazel_protos",
+    srcs = [":bazel_protos_files"],
+    extension = "tar.gz",
+    visibility = ["//visibility:public"],
+)
+
 constraint_setting(name = "machine_size")
 
 # A machine with "high cpu count".
@@ -325,27 +354,27 @@ platform(
     parents = [":default_host_platform"],
 )
 
-# Default Windows host/execution platform: pairs the default hermetic MinGW
-# LLVM toolchain (MSVCRT) with the matching `windows-gnullvm` Rust toolchain
+# Default Windows host/execution platform: pairs the hermetic MSVC LLVM
+# toolchain (Microsoft STL) with the matching `windows-msvc` Rust toolchain
 # while inheriting host capabilities from `:default_host_platform`.
 platform(
     name = "windows_host_platform",
     constraint_values = [
-        "@llvm//constraints/windows/abi:gnullvm",
-        "@llvm//constraints/windows/crt:msvcrt",
+        "@llvm//constraints/windows/abi:msvc",
+        "@llvm//constraints/cxxstdlib:msvcstl",
     ],
     parents = [":default_host_platform"],
 )
 
-# Standalone Windows x86_64 target platform for cross-compiling
-# //src:bazel_windows_llvm from any host OS.
+# Standalone Windows x86_64 target platform (MSVC ABI + Microsoft STL) for
+# cross-compiling //src:bazel_windows_llvm from any host OS.
 platform(
     name = "windows_x86_64",
     constraint_values = [
         "@platforms//os:windows",
         "@platforms//cpu:x86_64",
-        "@llvm//constraints/windows/abi:gnullvm",
-        "@llvm//constraints/windows/crt:msvcrt",
+        "@llvm//constraints/windows/abi:msvc",
+        "@llvm//constraints/cxxstdlib:msvcstl",
     ],
     visibility = ["//visibility:public"],
 )
@@ -356,6 +385,7 @@ platform(
         "@platforms//os:windows",
         "@platforms//cpu:arm64",
         "@llvm//constraints/windows/abi:msvc",
+        "@llvm//constraints/cxxstdlib:msvcstl",
     ],
 )
 
@@ -366,6 +396,7 @@ REMOTE_PLATFORMS = ("rbe_ubuntu2404",)
         name = platform_name + "_platform",
         constraint_values = [
             "//:mount_capable",
+            "@llvm//constraints/libc:gnu.2.17",
         ],
         exec_properties = {
             "dockerNetwork": "standard",

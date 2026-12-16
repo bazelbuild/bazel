@@ -411,6 +411,7 @@ sh_test(
         "@bazel_tools//tools/bash/runfiles",
     ],
     tags = [
+        "cpu:4",
         # Bazel test requires sandboxing
         "no_windows",
     ],
@@ -933,6 +934,17 @@ sh_test(
 )
 
 sh_test(
+    name = "shared_action_test",
+    size = "small",
+    timeout = "long",
+    srcs = ["shared_action_test.sh"],
+    data = [
+        ":test-deps",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+)
+
+sh_test(
     name = "skyframe_integration_test",
     size = "medium",
     timeout = "long",
@@ -1128,6 +1140,17 @@ sh_test(
 )
 
 sh_test(
+    name = "treeartifact_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = ["treeartifact_test.sh"],
+    data = [
+        ":test-deps",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+)
+
+sh_test(
     name = "ui_test",
     size = "medium",
     timeout = "long",
@@ -1162,6 +1185,17 @@ sh_test(
     ],
     shard_count = 2,
     tags = ["no_windows"],
+)
+
+sh_test(
+    name = "version_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = ["version_test.sh"],
+    data = [
+        ":test-deps",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
 )
 
 sh_test(

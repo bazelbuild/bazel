@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.collect.nestedset;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -25,7 +26,7 @@ import javax.annotation.Nullable;
 import net.starlark.java.eval.StarlarkValue;
 
 /**
- * Interner for {@link NestedSet} children arrays.
+ * Interner for {@link NestedSet} children arrays and unowned {@link NestedSet}s.
  *
  * <p>We intern only the backing {@code Object[]} children arrays rather than the enclosing {@link
  * NestedSet} instances. {@link Depset} equality and hashing delegate directly to the underlying
@@ -34,6 +35,9 @@ import net.starlark.java.eval.StarlarkValue;
  * equality/hash comparisons in Starlark would become non-deterministic based on cache hits versus
  * evictions (b/544770151). Interning only the backing arrays achieves most of the memory savings
  * while maintaining deterministic instance identity.
+ *
+ * <p>{@link #internUnowned} interns whole sets for callers that never wrap them in a {@link
+ * Depset}.
  */
 public final class NestedSetInterner {
   private final Cache<Equivalence.Wrapper<Object[]>, Object[]> cache;
@@ -115,6 +119,8 @@ public final class NestedSetInterner {
               return Arrays.hashCode(array);
             }
           });
+  private static final Cache<Object, NestedSet<?>> unownedSets =
+      Caffeine.newBuilder().maximumSize(10000).build();
 
   private static boolean enabled() {
     // Since we use bounded caches, the efficacy of nested set interning is non-deterministic.
@@ -136,9 +142,32 @@ public final class NestedSetInterner {
     return interner.internImpl(children);
   }
 
+  /**
+   * Returns a canonical set with the same order and children as the given unowned set.
+   *
+   * <p>Only use this for sets that are never wrapped in a {@link Depset}, since Starlark compares
+   * depsets by the identity of their sets.
+   */
+  @SuppressWarnings("unchecked")
+  public static <E extends NestedSetsShouldBeInternedByEquality> NestedSet<E> internUnowned(
+      NestedSet<E> set) {
+    checkArgument(set.getOwner() == null, "Owned sets can't be interned");
+    if (!enabled() || set.isEmpty()) {
+      return set;
+    }
+    // A singleton is keyed by its element, which never equals a wrapped children array.
+    Object key =
+        set.children instanceof Object[] array
+            ? equalityInterner.equivalence.wrap(array)
+            : set.children;
+    NestedSet<?> canonical = unownedSets.get(key, unused -> set);
+    return canonical.getOrder() == set.getOrder() ? (NestedSet<E>) canonical : set;
+  }
+
   public static void clear() {
     identityInterner.clearImpl();
     equalityInterner.clearImpl();
+    unownedSets.invalidateAll();
   }
 
   @Nullable

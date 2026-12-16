@@ -21,10 +21,9 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableTable;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.skyframe.BzlLoadValue;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.skyframe.state.EnvironmentForUtilities;
@@ -52,7 +51,6 @@ public final class StarlarkProviderCodecTest {
   // contents, it might be possible to simplify these tests. They are left mostly intact in case the
   // implementation changes in the future.
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   private final BzlLoadValue.Key bzlLoadKey =
       keyForBuild(Label.parseCanonicalUnchecked("//foo.bzl"));
@@ -96,8 +94,7 @@ public final class StarlarkProviderCodecTest {
             .buildExported(providerKey);
 
     var deserialized =
-        (StarlarkProvider)
-            roundTripWithSkyframe(COMPRESSION_SERVICE, createFakeResultMap(provider), provider);
+        (StarlarkProvider) roundTripWithSkyframe(createFakeResultMap(provider), provider);
     assertThat(deserialized).isSameInstanceAs(provider);
   }
 
@@ -113,8 +110,7 @@ public final class StarlarkProviderCodecTest {
             .buildExported(providerKey);
 
     var deserialized =
-        (StarlarkProvider)
-            roundTripWithSkyframe(COMPRESSION_SERVICE, createFakeResultMap(provider), provider);
+        (StarlarkProvider) roundTripWithSkyframe(createFakeResultMap(provider), provider);
     assertThat(deserialized).isSameInstanceAs(provider);
   }
 
@@ -127,8 +123,7 @@ public final class StarlarkProviderCodecTest {
             .setInit(DUMMY_INIT)
             .buildExported(providerKey);
     var deserialized =
-        (StarlarkProvider)
-            roundTripWithSkyframe(COMPRESSION_SERVICE, createFakeResultMap(provider), provider);
+        (StarlarkProvider) roundTripWithSkyframe(createFakeResultMap(provider), provider);
     assertThat(deserialized).isSameInstanceAs(provider);
   }
 
@@ -142,8 +137,7 @@ public final class StarlarkProviderCodecTest {
             .setInit(DUMMY_INIT)
             .buildExported(providerKey);
     var deserialized =
-        (StarlarkProvider)
-            roundTripWithSkyframe(COMPRESSION_SERVICE, createFakeResultMap(provider), provider);
+        (StarlarkProvider) roundTripWithSkyframe(createFakeResultMap(provider), provider);
     assertThat(deserialized).isSameInstanceAs(provider);
   }
 
@@ -157,8 +151,7 @@ public final class StarlarkProviderCodecTest {
             .setSchema(fields)
             .buildExported(providerKey);
     var deserialized =
-        (StarlarkProvider)
-            roundTripWithSkyframe(COMPRESSION_SERVICE, createFakeResultMap(provider), provider);
+        (StarlarkProvider) roundTripWithSkyframe(createFakeResultMap(provider), provider);
     assertThat(deserialized).isSameInstanceAs(provider);
   }
 
@@ -171,8 +164,7 @@ public final class StarlarkProviderCodecTest {
             .setInit(DUMMY_INIT)
             .buildExported(providerKey);
     var deserialized =
-        (StarlarkProvider)
-            roundTripWithSkyframe(COMPRESSION_SERVICE, createFakeResultMap(provider), provider);
+        (StarlarkProvider) roundTripWithSkyframe(createFakeResultMap(provider), provider);
     assertThat(deserialized).isSameInstanceAs(provider);
   }
 
@@ -238,7 +230,7 @@ public final class StarlarkProviderCodecTest {
                 module,
                 /* transitiveDigest= */ new byte[0],
                 BzlVisibility.PUBLIC,
-                /* recordedRepoMappings= */ ImmutableTable.of()))
+                /* recordedRepoMappings= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER)))
         ::get;
   }
 }

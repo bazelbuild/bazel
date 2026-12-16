@@ -26,6 +26,7 @@ import com.google.common.io.BaseEncoding;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileArtifactValue.ConstantMetadataValue;
 import com.google.devtools.build.lib.actions.FileArtifactValue.ProxyFileArtifactValue;
 import com.google.devtools.build.lib.actions.MetadataDigestUtils;
 import com.google.devtools.build.lib.actions.cache.Protos.ActionCacheStatistics;
@@ -61,7 +62,7 @@ import javax.annotation.Nullable;
 public interface ActionCache {
 
   /** Updates the cache entry for the specified key. */
-  void put(String key, ActionCache.Entry entry);
+  void put(PathFragment key, ActionCache.Entry entry);
 
   /**
    * Returns the cache entry for the specified key, or null if not found.
@@ -71,19 +72,31 @@ public interface ActionCache {
    * entry.
    */
   @Nullable
-  ActionCache.Entry get(String key);
+  ActionCache.Entry get(PathFragment key);
 
   /** Removes entry from cache */
-  void remove(String key);
+  void remove(PathFragment key);
 
   /** Removes entry from cache that matches the predicate. */
   void removeIf(Predicate<ActionCache.Entry> predicate);
+
+  /**
+   * Returns a path fragment equal to {@code execPath} that this cache retains anyway, or {@code
+   * execPath} itself if there is none.
+   *
+   * <p>Artifacts created after the cache has been loaded from disk use this to share their exec
+   * paths with it.
+   */
+  default PathFragment canonicalizeExecPath(PathFragment execPath) {
+    return execPath;
+  }
 
   /** An action cache entry. */
   final class Entry {
     /** Unique instance standing for a corrupted cache entry. */
     public static final ActionCache.Entry CORRUPTED =
-        new Entry(null, null, false, ImmutableMap.of(), ImmutableMap.of(), ImmutableList.of());
+        new Entry(
+            null, null, null, false, ImmutableMap.of(), ImmutableMap.of(), ImmutableList.of());
 
     private static final byte[] EMPTY_DIGEST = new byte[1];
 
@@ -91,30 +104,40 @@ public interface ActionCache {
     // Null if the entry is corrupted.
     @Nullable private final byte[] digest;
 
-    // List of input paths discovered by the action.
+    // List of direct (non-scheduling-dependency) input paths discovered by the action.
     // Null if the action does not discover inputs.
-    @Nullable private final ImmutableList<String> discoveredInputPaths;
+    @Nullable private final ImmutableList<PathFragment> directDiscoveredInputPaths;
+
+    // List of discovered input paths that are beneath the action's scheduling dependencies.
+    // Null if the action does not discover inputs.
+    @Nullable private final ImmutableList<PathFragment> schedulingDepDiscoveredInputPaths;
 
     private final boolean prunedInputs;
 
     // Output metadata.
     // Only present when building without the bytes, and even then, only for remotely stored files.
-    private final ImmutableMap<String, FileArtifactValue> outputFileMetadata;
-    private final ImmutableMap<String, SerializableTreeArtifactValue> outputTreeMetadata;
-    private final ImmutableList<String> proxyOutputs;
+    private final ImmutableMap<PathFragment, FileArtifactValue> outputFileMetadata;
+    private final ImmutableMap<PathFragment, SerializableTreeArtifactValue> outputTreeMetadata;
+    private final ImmutableList<PathFragment> proxyOutputs;
 
     Entry(
         @Nullable byte[] digest,
-        @Nullable ImmutableList<String> discoveredInputPaths,
+        @Nullable ImmutableList<PathFragment> directDiscoveredInputPaths,
+        @Nullable ImmutableList<PathFragment> schedulingDepDiscoveredInputPaths,
         boolean prunedInputs,
-        ImmutableMap<String, FileArtifactValue> outputFileMetadata,
-        ImmutableMap<String, SerializableTreeArtifactValue> outputTreeMetadata,
-        ImmutableList<String> proxyOutputs) {
+        ImmutableMap<PathFragment, FileArtifactValue> outputFileMetadata,
+        ImmutableMap<PathFragment, SerializableTreeArtifactValue> outputTreeMetadata,
+        ImmutableList<PathFragment> proxyOutputs) {
       checkArgument(
-          !prunedInputs || discoveredInputPaths != null,
+          !prunedInputs || directDiscoveredInputPaths != null,
           "Action had unused inputs but no discovered inputs");
+      checkArgument(
+          (directDiscoveredInputPaths == null) == (schedulingDepDiscoveredInputPaths == null),
+          "directDiscoveredInputPaths and schedulingDepDiscoveredInputPaths must both be null or"
+              + " both non-null");
       this.digest = digest;
-      this.discoveredInputPaths = discoveredInputPaths;
+      this.directDiscoveredInputPaths = directDiscoveredInputPaths;
+      this.schedulingDepDiscoveredInputPaths = schedulingDepDiscoveredInputPaths;
       this.prunedInputs = prunedInputs;
       this.outputFileMetadata = outputFileMetadata;
       this.outputTreeMetadata = outputTreeMetadata;
@@ -138,14 +161,14 @@ public interface ActionCache {
     /** Returns whether the action discovers inputs. */
     public boolean discoversInputs() {
       checkState(!isCorrupted());
-      return discoveredInputPaths != null;
+      return directDiscoveredInputPaths != null;
     }
 
     /**
      * Whether the action detected unused inputs.
      *
-     * <p>If true, implies {@link #discoversInputs()}, and {@link #getDiscoveredInputPaths()}
-     * returns the used inputs.
+     * <p>If true, implies {@link #discoversInputs()}, and {@link #getDirectDiscoveredInputPaths()}
+     * / {@link #getSchedulingDepDiscoveredInputPaths()} return the used inputs.
      */
     public boolean prunedInputs() {
       checkState(!isCorrupted());
@@ -153,23 +176,34 @@ public interface ActionCache {
     }
 
     /**
-     * Returns the list of discovered input paths, or null if the action does not discover inputs.
+     * Returns the list of discovered input paths that are not tagged as scheduling dependencies, or
+     * null if the action does not discover inputs.
      */
     @Nullable
-    public ImmutableList<String> getDiscoveredInputPaths() {
+    public ImmutableList<PathFragment> getDirectDiscoveredInputPaths() {
       checkState(!isCorrupted());
-      return discoveredInputPaths;
+      return directDiscoveredInputPaths;
+    }
+
+    /**
+     * Returns the list of discovered input paths tagged as beneath the action's scheduling
+     * dependencies, or null if the action does not discover inputs.
+     */
+    @Nullable
+    public ImmutableList<PathFragment> getSchedulingDepDiscoveredInputPaths() {
+      checkState(!isCorrupted());
+      return schedulingDepDiscoveredInputPaths;
     }
 
     /** Gets the metadata of an output file. */
     @Nullable
     public FileArtifactValue getOutputFile(Artifact output) {
       checkState(!isCorrupted());
-      return outputFileMetadata.get(output.getExecPathString());
+      return outputFileMetadata.get(output.getExecPath());
     }
 
     /** Gets the metadata of all output files. */
-    public ImmutableMap<String, FileArtifactValue> getOutputFiles() {
+    public ImmutableMap<PathFragment, FileArtifactValue> getOutputFiles() {
       checkState(!isCorrupted());
       return outputFileMetadata;
     }
@@ -178,19 +212,17 @@ public interface ActionCache {
     @Nullable
     public SerializableTreeArtifactValue getOutputTree(TreeArtifact output) {
       checkState(!isCorrupted());
-      return outputTreeMetadata.get(output.getExecPathString());
+      return outputTreeMetadata.get(output.getExecPath());
     }
 
     /** Gets the metadata of all output trees. */
-    public ImmutableMap<String, SerializableTreeArtifactValue> getOutputTrees() {
+    public ImmutableMap<PathFragment, SerializableTreeArtifactValue> getOutputTrees() {
       checkState(!isCorrupted());
       return outputTreeMetadata;
     }
 
-    /**
-     * Returns a list of exec path strings for {@linkplain ProxyFileArtifactValue proxied} outputs.
-     */
-    public ImmutableList<String> getProxyOutputs() {
+    /** Returns a list of exec paths for {@linkplain ProxyFileArtifactValue proxied} outputs. */
+    public ImmutableList<PathFragment> getProxyOutputs() {
       checkState(!isCorrupted());
       return proxyOutputs;
     }
@@ -207,7 +239,8 @@ public interface ActionCache {
     public String toString() {
       return MoreObjects.toStringHelper(this)
           .add("digest", digest)
-          .add("discoveredInputPaths", discoveredInputPaths)
+          .add("directDiscoveredInputPaths", directDiscoveredInputPaths)
+          .add("schedulingDepDiscoveredInputPaths", schedulingDepDiscoveredInputPaths)
           .add("outputFileMetadata", outputFileMetadata)
           .add("outputTreeMetadata", outputTreeMetadata)
           .add("proxyOutputs", proxyOutputs)
@@ -220,23 +253,30 @@ public interface ActionCache {
         return;
       }
       out.format("  digest = %s\n", formatDigest(digest));
-      if (discoveredInputPaths != null) {
-        out.println("  discoveredInputPaths =");
-        for (String path : ImmutableList.sortedCopyOf(discoveredInputPaths)) {
+      if (directDiscoveredInputPaths != null) {
+        out.println("  directDiscoveredInputPaths =");
+        for (PathFragment path : ImmutableList.sortedCopyOf(directDiscoveredInputPaths)) {
+          out.format("    %s\n", path);
+        }
+      }
+      if (schedulingDepDiscoveredInputPaths != null
+          && !schedulingDepDiscoveredInputPaths.isEmpty()) {
+        out.println("  schedulingDepDiscoveredInputPaths =");
+        for (PathFragment path : ImmutableList.sortedCopyOf(schedulingDepDiscoveredInputPaths)) {
           out.format("    %s\n", path);
         }
       }
 
       if (!outputFileMetadata.isEmpty()) {
         out.println("  outputFileMetadata =");
-        for (String path : ImmutableList.sortedCopyOf(outputFileMetadata.keySet())) {
+        for (PathFragment path : ImmutableList.sortedCopyOf(outputFileMetadata.keySet())) {
           out.format("    %s = %s\n", path, outputFileMetadata.get(path));
         }
       }
 
       if (!outputTreeMetadata.isEmpty()) {
         out.println("  outputTreeMetadata =");
-        for (String path : ImmutableList.sortedCopyOf(outputTreeMetadata.keySet())) {
+        for (PathFragment path : ImmutableList.sortedCopyOf(outputTreeMetadata.keySet())) {
           out.format("    %s = %s\n", path, outputTreeMetadata.get(path));
         }
       }
@@ -295,8 +335,8 @@ public interface ActionCache {
       // which holds because an action cannot have an output among its own inputs. Note that the
       // per-map deduplication by exec path is load-bearing: an action's input set may contain
       // distinct Artifact objects sharing an exec path (see b/148692668).
-      private final HashMap<String, FileArtifactValue> outputMetadataMap = new HashMap<>();
-      @Nullable private HashMap<String, FileArtifactValue> inputMetadataMap;
+      private final HashMap<PathFragment, FileArtifactValue> outputMetadataMap = new HashMap<>();
+      @Nullable private HashMap<PathFragment, FileArtifactValue> inputMetadataMap;
       @Nullable private byte[] inputDigest;
 
       private final ImmutableMap<String, String> clientEnv;
@@ -305,15 +345,16 @@ public interface ActionCache {
 
       // Discovered inputs.
       // Null if the action does not discover inputs.
-      @Nullable private final ImmutableList.Builder<String> discoveredInputPaths;
+      @Nullable private final ImmutableList.Builder<PathFragment> directDiscoveredInputPaths;
+      @Nullable private final ImmutableList.Builder<PathFragment> schedulingDepDiscoveredInputPaths;
       private boolean prunedInputs = false;
 
-      private final ImmutableMap.Builder<String, FileArtifactValue> outputFileMetadata =
+      private final ImmutableMap.Builder<PathFragment, FileArtifactValue> outputFileMetadata =
           ImmutableMap.builder();
-      private final ImmutableMap.Builder<String, SerializableTreeArtifactValue> outputTreeMetadata =
-          ImmutableMap.builder();
+      private final ImmutableMap.Builder<PathFragment, SerializableTreeArtifactValue>
+          outputTreeMetadata = ImmutableMap.builder();
 
-      private final ImmutableList.Builder<String> proxyOutputs = ImmutableList.builder();
+      private final ImmutableList.Builder<PathFragment> proxyOutputs = ImmutableList.builder();
 
       // Settings that affect the outcome of an action but aren't captured in the file metadata.
       private final OutputPermissions outputPermissions;
@@ -336,33 +377,42 @@ public interface ActionCache {
         this.actionKey = actionKey;
         this.clientEnv = clientEnv;
         this.actionExecutionSalt = actionExecutionSalt;
-        this.discoveredInputPaths = discoversInputs ? ImmutableList.builder() : null;
+        this.directDiscoveredInputPaths = discoversInputs ? ImmutableList.builder() : null;
+        this.schedulingDepDiscoveredInputPaths = discoversInputs ? ImmutableList.builder() : null;
         this.outputPermissions = outputPermissions;
         this.useArchivedTreeArtifacts = useArchivedTreeArtifacts;
       }
 
-      /** Adds metadata of an input file. */
+      /** Adds metadata of an input file without recording its exec path as discovered. */
       @CanIgnoreReturnValue
       public Builder addInputFile(Artifact artifact, FileArtifactValue metadata) {
-        addInputFile(artifact, metadata, /* saveExecPath= */ false);
-        return this;
-      }
-
-      /** Adds metadata of an input file. */
-      @CanIgnoreReturnValue
-      public Builder addInputFile(
-          Artifact artifact, FileArtifactValue metadata, boolean saveExecPath) {
         checkState(
             inputDigest == null,
             "Cannot add input files when input digest is already set or computed");
         if (inputMetadataMap == null) {
           inputMetadataMap = new HashMap<>();
         }
-        String execPath = artifact.getExecPathString();
-        if (discoveredInputPaths != null && saveExecPath) {
-          discoveredInputPaths.add(execPath);
+        inputMetadataMap.put(artifact.getExecPath(), metadata);
+        return this;
+      }
+
+      /**
+       * Adds metadata of a discovered input file and records its exec path, optionally tagging it
+       * as beneath the action's scheduling dependencies.
+       */
+      @CanIgnoreReturnValue
+      public Builder addDiscoveredInputFile(
+          Artifact artifact, FileArtifactValue metadata, boolean isSchedulingDep) {
+        checkState(
+            directDiscoveredInputPaths != null,
+            "Cannot add discovered input files for an action that does not discover inputs");
+        addInputFile(artifact, metadata);
+        PathFragment execPath = artifact.getExecPath();
+        if (isSchedulingDep) {
+          schedulingDepDiscoveredInputPaths.add(execPath);
+        } else {
+          directDiscoveredInputPaths.add(execPath);
         }
-        inputMetadataMap.put(execPath, metadata);
         return this;
       }
 
@@ -376,7 +426,7 @@ public interface ActionCache {
       public Builder setInputDigest(byte[] inputDigest) {
         requireNonNull(inputDigest, "inputDigest");
         checkState(
-            discoveredInputPaths == null,
+            directDiscoveredInputPaths == null,
             "Cannot set input digest for an action that discovers inputs");
         checkState(
             this.inputDigest == null && (inputMetadataMap == null || inputMetadataMap.isEmpty()),
@@ -425,7 +475,7 @@ public interface ActionCache {
             !output.isTreeArtifact() && !output.isChildOfDeclaredDirectory(),
             "Must use addOutputTree to save tree artifacts and their children: %s",
             output);
-        String execPath = output.getExecPathString();
+        PathFragment execPath = output.getExecPath();
         // Only save remote and proxy file metadata.
         if (saveFileMetadata) {
           if (metadata.isRemote()) {
@@ -434,7 +484,10 @@ public interface ActionCache {
             proxyOutputs.add(execPath);
           }
         }
-        outputMetadataMap.put(execPath, metadata);
+        // Hash constant-metadata outputs with the constant sentinel so content changes do not
+        // invalidate the entry, while preserving any real remote/proxy metadata saved above.
+        outputMetadataMap.put(
+            execPath, output.isConstantMetadata() ? ConstantMetadataValue.INSTANCE : metadata);
         return this;
       }
 
@@ -448,12 +501,12 @@ public interface ActionCache {
       @CanIgnoreReturnValue
       public Builder addOutputTree(
           TreeArtifact output, TreeArtifactValue metadata, boolean saveTreeMetadata) {
-        String execPath = output.getExecPathString();
+        PathFragment execPath = output.getExecPath();
         if (saveTreeMetadata) {
           if (!metadata.getChildValues().isEmpty()
               && metadata.getChildValues().values().stream()
                   .allMatch(ProxyFileArtifactValue.class::isInstance)) {
-            proxyOutputs.add(output.getExecPathString());
+            proxyOutputs.add(execPath);
           } else {
             outputTreeMetadata.put(execPath, SerializableTreeArtifactValue.create(metadata));
           }
@@ -485,13 +538,16 @@ public interface ActionCache {
         return new Entry(
             computeDigest(
                 actionKey,
-                discoveredInputPaths != null,
+                directDiscoveredInputPaths != null,
                 combinedMetadataDigest,
                 clientEnv,
                 actionExecutionSalt,
                 outputPermissions,
                 useArchivedTreeArtifacts),
-            discoveredInputPaths != null ? discoveredInputPaths.build() : null,
+            directDiscoveredInputPaths != null ? directDiscoveredInputPaths.build() : null,
+            schedulingDepDiscoveredInputPaths != null
+                ? schedulingDepDiscoveredInputPaths.build()
+                : null,
             prunedInputs,
             outputFileMetadata.buildOrThrow(),
             outputTreeMetadata.buildOrThrow(),

@@ -27,7 +27,6 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.actions.TestExecException;
-import com.google.devtools.build.lib.analysis.AnalysisOptions;
 import com.google.devtools.build.lib.analysis.AnalysisPhaseCompleteEvent;
 import com.google.devtools.build.lib.analysis.AnalysisResult;
 import com.google.devtools.build.lib.analysis.BuildView;
@@ -61,17 +60,15 @@ import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
-import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
-import com.google.devtools.build.lib.skyframe.SkyframeTransitiveTargetCounter;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.AspectAnalyzedEvent;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TestAnalyzedEvent;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TopLevelTargetAnalyzedEvent;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TopLevelTargetSkippedEvent;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingDependenciesProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheCoordinator;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
@@ -95,8 +92,8 @@ public final class AnalysisPhaseRunner {
       BuildRequest request,
       TargetPatternPhaseValue targetPatternPhaseValue,
       BuildOptions buildOptions,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
       throws BuildFailedException,
           InterruptedException,
           ViewCreationFailedException,
@@ -120,7 +117,7 @@ public final class AnalysisPhaseRunner {
                   request,
                   targetPatternPhaseValue,
                   buildOptions,
-                  remoteAnalysisCachingDependenciesProvider,
+                  skycacheCoordinator,
                   remoteAnalysisCacheReaderDeps);
         } finally {
           env.getBuildResultListener().stopAnalysisTimer();
@@ -141,7 +138,6 @@ public final class AnalysisPhaseRunner {
       }
 
       postAbortedEventsForSkippedTargets(env, analysisResult.getTargetsToSkip());
-      countTransitiveTargets(env, analysisResult.getTargetsToBuild());
     } else {
       env.getReporter().handle(Event.progress("Loading complete."));
       env.getReporter().post(new NoAnalyzeEvent());
@@ -261,24 +257,6 @@ public final class AnalysisPhaseRunner {
     }
   }
 
-  private static void countTransitiveTargets(
-      CommandEnvironment env, Collection<ConfiguredTarget> targetsToBuild)
-      throws InterruptedException {
-    AnalysisOptions analysisOptions = env.getOptions().getOptions(AnalysisOptions.class);
-    if (analysisOptions == null || analysisOptions.getMaxTransitiveAnalysisNodes() <= 0) {
-      return;
-    }
-    try (SilentCloseable c = Profiler.instance().profile("countTransitiveTargets")) {
-      ImmutableSet<ConfiguredTargetKey> roots =
-          targetsToBuild.stream()
-              .map(ConfiguredTargetKey::fromConfiguredTarget)
-              .collect(toImmutableSet());
-      var _ =
-          SkyframeTransitiveTargetCounter.count(
-              env.getSkyframeExecutor().getEvaluator().getInMemoryGraph(), roots);
-    }
-  }
-
   /**
    * Performs the initial phases 0-2 of the build: Setup, Loading and Analysis.
    *
@@ -294,8 +272,8 @@ public final class AnalysisPhaseRunner {
       BuildRequest request,
       TargetPatternPhaseValue loadingResult,
       BuildOptions targetOptions,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
       throws InterruptedException,
           InvalidConfigurationException,
           RepositoryMappingResolutionException,
@@ -336,6 +314,7 @@ public final class AnalysisPhaseRunner {
               request.reportIncompatibleTargets(),
               env.getReporter(),
               env.getEventBus(),
+              env.getMakeEnvironmentListener(),
               env.getRuntime().getBugReporter(),
               /* includeExecutionPhase= */ false,
               /* resourceManager= */ null,
@@ -343,8 +322,9 @@ public final class AnalysisPhaseRunner {
               /* executionSetupCallback= */ null,
               /* buildConfigurationsCreatedCallback= */ null,
               /* buildDriverKeyTestContext= */ null,
+              /* coverageArtifactsKnownCallback= */ null,
               env.getAdditionalConfigurationChangeEvent(),
-              remoteAnalysisCachingDependenciesProvider,
+              skycacheCoordinator,
               remoteAnalysisCacheReaderDeps);
     } catch (BuildFailedException | TestExecException unexpected) {
       throw new IllegalStateException("Unexpected execution exception type: ", unexpected);

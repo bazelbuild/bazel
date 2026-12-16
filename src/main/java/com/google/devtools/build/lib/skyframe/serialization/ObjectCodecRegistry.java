@@ -133,9 +133,10 @@ public class ObjectCodecRegistry {
 
     if (stablePrivateCodecs != null) {
       for (CodecDescriptor codec : stablePrivateCodecs) {
-        classMappedCodecs.put(codec.codec().getEncodedClass(), codec);
+        registerStablePrivateCodecForClass(
+            classMappedCodecs, codec.codec().getEncodedClass(), codec);
         for (Class<?> otherClass : codec.codec().additionalEncodedClasses()) {
-          classMappedCodecs.put(otherClass, codec);
+          registerStablePrivateCodecForClass(classMappedCodecs, otherClass, codec);
         }
       }
       this.stablePrivateTagMappedCodecs = stablePrivateCodecs;
@@ -166,7 +167,15 @@ public class ObjectCodecRegistry {
     }
     if (stablePrivateReferenceConstants != null) {
       for (ConstantDescriptor constant : stablePrivateReferenceConstants) {
-        referenceConstantsMap.put(constant.constant(), constant.getTypedTagNumber());
+        Integer previousTag =
+            referenceConstantsMap.put(constant.constant(), constant.getTypedTagNumber());
+        if (previousTag != null && WireType.ConstantWireType.STABLE_PUBLIC.matches(previousTag)) {
+          throw new IllegalStateException(
+              String.format(
+                  "Constant %s registered for both public (tag %d) and private (tag %d) stable"
+                      + " serialization",
+                  constant.constant(), WireType.getTagNumber(previousTag), constant.tag()));
+        }
       }
       this.stablePrivateReferenceConstants = stablePrivateReferenceConstants;
     } else {
@@ -654,6 +663,19 @@ public class ObjectCodecRegistry {
     tagMappedCodecsBuilder.addAll(sortedCodecDescriptors);
 
     return nextTag + sortedCodecDescriptors.size();
+  }
+
+  private static void registerStablePrivateCodecForClass(
+      ConcurrentMap<Class<?>, CodecDescriptor> classMappedCodecs,
+      Class<?> clazz,
+      CodecDescriptor codec) {
+    CodecDescriptor previous = classMappedCodecs.put(clazz, codec);
+    checkState(
+        previous == null || previous.wireType() != WireType.CodecWireType.STABLE_PUBLIC,
+        "Class %s registered for both public (%s) and private (%s) stable serialization",
+        clazz,
+        previous,
+        codec);
   }
 
   private static IdentityHashMap<String, Supplier<CodecDescriptor>> createDynamicCodecs(

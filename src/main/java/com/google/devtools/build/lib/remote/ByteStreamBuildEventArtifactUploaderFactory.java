@@ -79,7 +79,6 @@ class ByteStreamBuildEventArtifactUploaderFactory implements BuildEventArtifactU
             env.getExecRoot().asFragment(),
             remoteBuildEventUploadMode,
             maximumOpenFiles);
-    env.getEventBus().register(uploader);
     return uploader;
   }
 

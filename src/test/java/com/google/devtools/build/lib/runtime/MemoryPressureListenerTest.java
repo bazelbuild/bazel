@@ -26,8 +26,6 @@ import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.eventbus.EventBus;
-import com.google.common.eventbus.Subscribe;
 import com.google.common.testing.TestLogHandler;
 import com.sun.management.GarbageCollectionNotificationInfo;
 import com.sun.management.GcInfo;
@@ -54,25 +52,14 @@ public final class MemoryPressureListenerTest {
   private static final String TENURED_SPACE_NAME = "CMS Old Gen";
   private final NotificationBean mockBean = mock(NotificationBean.class);
   private final NotificationBean mockUselessBean = mock(NotificationBean.class);
-  private final EventBus eventBus = new EventBus();
   private final List<MemoryPressureEvent> events = new ArrayList<>();
+  private final MemoryPressureEvent.Handler listener = events::add;
 
   @Before
   public void initMocks() {
     when(mockBean.getMemoryPoolNames())
         .thenReturn(new String[] {"not tenured", TENURED_SPACE_NAME});
     when(mockUselessBean.getMemoryPoolNames()).thenReturn(new String[] {"assistant", "adjunct"});
-  }
-
-  @Before
-  public void registerSubscriber() {
-    eventBus.register(
-        new Object() {
-          @Subscribe
-          public void handle(MemoryPressureEvent event) {
-            events.add(event);
-          }
-        });
   }
 
   @Test
@@ -89,7 +76,7 @@ public final class MemoryPressureListenerTest {
         IllegalStateException.class,
         () ->
             MemoryPressureListener.createFromBeans(
-                ImmutableList.of(mockUselessBean), directExecutor()));
+                ImmutableList.of(mockUselessBean), directExecutor(), directExecutor()));
   }
 
   @Test
@@ -99,10 +86,13 @@ public final class MemoryPressureListenerTest {
     logger.addHandler(handler);
     try {
       MemoryPressureListener underTest =
-          MemoryPressureListener.createFromBeans(ImmutableList.of(), directExecutor());
+          MemoryPressureListener.createFromBeans(
+              ImmutableList.of(), directExecutor(), directExecutor());
 
       underTest.initForInvocation(
-          eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
+          ImmutableList.of(listener),
+          mock(GcThrashingDetector.class),
+          mock(GcChurningDetector.class));
       underTest.reset();
 
       assertThat(handler.getStoredLogRecords()).hasSize(1);
@@ -119,34 +109,15 @@ public final class MemoryPressureListenerTest {
   public void simple() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockUselessBean, mockBean), directExecutor());
+            ImmutableList.of(mockUselessBean, mockBean), directExecutor(), directExecutor());
     underTest.initForInvocation(
-        eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
+        ImmutableList.of(listener),
+        mock(GcThrashingDetector.class),
+        mock(GcChurningDetector.class));
     verify(mockBean).addNotificationListener(underTest, null, null);
     verify(mockUselessBean, never()).addNotificationListener(any(), any(), any());
 
-    GcInfo mockGcInfo = mock(GcInfo.class);
-    String nonTenuredSpaceName = "nope";
-    MemoryUsage mockMemoryUsageForNonTenuredSpace = mock(MemoryUsage.class);
-    MemoryUsage mockMemoryUsageForTenuredSpace = mock(MemoryUsage.class);
-    when(mockMemoryUsageForTenuredSpace.getUsed()).thenReturn(42L);
-    when(mockMemoryUsageForTenuredSpace.getMax()).thenReturn(100L);
-    when(mockGcInfo.getMemoryUsageAfterGc())
-        .thenReturn(
-            ImmutableMap.of(
-                nonTenuredSpaceName,
-                mockMemoryUsageForNonTenuredSpace,
-                TENURED_SPACE_NAME,
-                mockMemoryUsageForTenuredSpace));
-    when(mockGcInfo.getDuration()).thenReturn(42_000L);
-
-    Notification notification =
-        new Notification(
-            GarbageCollectionNotificationInfo.GARBAGE_COLLECTION_NOTIFICATION, "test", 123);
-    notification.setUserData(
-        new GarbageCollectionNotificationInfo("gcName", "gcAction", "non-manual", mockGcInfo)
-            .toCompositeData(null));
-    underTest.handleNotification(notification, null);
+    handleTenuredSpaceGc(underTest);
 
     assertThat(events)
         .containsExactly(
@@ -159,15 +130,37 @@ public final class MemoryPressureListenerTest {
   }
 
   @Test
-  public void nullEventBus_doNotPublishEvent() {
+  public void noListeners_doNotPublishEvent() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockUselessBean, mockBean), directExecutor());
+            ImmutableList.of(mockUselessBean, mockBean), directExecutor(), directExecutor());
     verify(mockBean).addNotificationListener(underTest, null, null);
     verify(mockUselessBean, never()).addNotificationListener(any(), any(), any());
 
+    handleTenuredSpaceGc(underTest);
+
+    assertThat(events).isEmpty();
+  }
+
+  @Test
+  public void reset_clearsListeners() {
+    MemoryPressureListener underTest =
+        MemoryPressureListener.createFromBeans(
+            ImmutableList.of(mockBean), directExecutor(), directExecutor());
+    underTest.initForInvocation(
+        ImmutableList.of(listener),
+        mock(GcThrashingDetector.class),
+        mock(GcChurningDetector.class));
+    underTest.reset();
+
+    handleTenuredSpaceGc(underTest);
+
+    assertThat(events).isEmpty();
+  }
+
+  /** Simulates a non-manual GC that leaves the tenured space 42% (42 of 100 bytes) full. */
+  private static void handleTenuredSpaceGc(MemoryPressureListener underTest) {
     GcInfo mockGcInfo = mock(GcInfo.class);
-    String nonTenuredSpaceName = "nope";
     MemoryUsage mockMemoryUsageForNonTenuredSpace = mock(MemoryUsage.class);
     MemoryUsage mockMemoryUsageForTenuredSpace = mock(MemoryUsage.class);
     when(mockMemoryUsageForTenuredSpace.getUsed()).thenReturn(42L);
@@ -175,10 +168,11 @@ public final class MemoryPressureListenerTest {
     when(mockGcInfo.getMemoryUsageAfterGc())
         .thenReturn(
             ImmutableMap.of(
-                nonTenuredSpaceName,
+                "nope",
                 mockMemoryUsageForNonTenuredSpace,
                 TENURED_SPACE_NAME,
                 mockMemoryUsageForTenuredSpace));
+    when(mockGcInfo.getDuration()).thenReturn(42_000L);
 
     Notification notification =
         new Notification(
@@ -187,16 +181,17 @@ public final class MemoryPressureListenerTest {
         new GarbageCollectionNotificationInfo("gcName", "gcAction", "non-manual", mockGcInfo)
             .toCompositeData(null));
     underTest.handleNotification(notification, null);
-
-    assertThat(events).isEmpty();
   }
 
   @Test
   public void manualGc() {
     MemoryPressureListener underTest =
-        MemoryPressureListener.createFromBeans(ImmutableList.of(mockBean), directExecutor());
+        MemoryPressureListener.createFromBeans(
+            ImmutableList.of(mockBean), directExecutor(), directExecutor());
     underTest.initForInvocation(
-        eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
+        ImmutableList.of(listener),
+        mock(GcThrashingDetector.class),
+        mock(GcChurningDetector.class));
     verify(mockBean).addNotificationListener(underTest, null, null);
 
     GcInfo mockGcInfo = mock(GcInfo.class);
@@ -226,11 +221,53 @@ public final class MemoryPressureListenerTest {
   }
 
   @Test
+  public void heapInspectionInitiatedGcIsManualGc() {
+    MemoryPressureListener underTest =
+        MemoryPressureListener.createFromBeans(
+            ImmutableList.of(mockBean), directExecutor(), directExecutor());
+    underTest.initForInvocation(
+        ImmutableList.of(listener),
+        mock(GcThrashingDetector.class),
+        mock(GcChurningDetector.class));
+    verify(mockBean).addNotificationListener(underTest, null, null);
+
+    GcInfo mockGcInfo = mock(GcInfo.class);
+    MemoryUsage mockMemoryUsageForTenuredSpace = mock(MemoryUsage.class);
+    when(mockMemoryUsageForTenuredSpace.getUsed()).thenReturn(42L);
+    when(mockMemoryUsageForTenuredSpace.getMax()).thenReturn(100L);
+    when(mockGcInfo.getMemoryUsageAfterGc())
+        .thenReturn(ImmutableMap.of(TENURED_SPACE_NAME, mockMemoryUsageForTenuredSpace));
+    when(mockGcInfo.getDuration()).thenReturn(42_000L);
+
+    Notification notification =
+        new Notification(
+            GarbageCollectionNotificationInfo.GARBAGE_COLLECTION_NOTIFICATION, "test", 123);
+    notification.setUserData(
+        new GarbageCollectionNotificationInfo(
+                "gcName", "end of major GC", "Heap Inspection Initiated GC", mockGcInfo)
+            .toCompositeData(null));
+    underTest.handleNotification(notification, null);
+
+    assertThat(events)
+        .containsExactly(
+            MemoryPressureEvent.newBuilder()
+                .setWasManualGc(true)
+                .setWasFullGc(true)
+                .setTenuredSpaceUsedBytes(42L)
+                .setTenuredSpaceMaxBytes(100L)
+                .setDuration(Duration.ofSeconds(42))
+                .build());
+  }
+
+  @Test
   public void doesntInvokeHandlerWhenTenuredSpaceMaxSizeIsZero() {
     MemoryPressureListener underTest =
-        MemoryPressureListener.createFromBeans(ImmutableList.of(mockBean), directExecutor());
+        MemoryPressureListener.createFromBeans(
+            ImmutableList.of(mockBean), directExecutor(), directExecutor());
     underTest.initForInvocation(
-        eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
+        ImmutableList.of(listener),
+        mock(GcThrashingDetector.class),
+        mock(GcChurningDetector.class));
     verify(mockBean).addNotificationListener(underTest, null, null);
 
     GcInfo mockGcInfo = mock(GcInfo.class);
@@ -259,9 +296,11 @@ public final class MemoryPressureListenerTest {
 
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockBean, anotherMockBean), directExecutor());
+            ImmutableList.of(mockBean, anotherMockBean), directExecutor(), directExecutor());
     underTest.initForInvocation(
-        eventBus, mock(GcThrashingDetector.class), mock(GcChurningDetector.class));
+        ImmutableList.of(listener),
+        mock(GcThrashingDetector.class),
+        mock(GcChurningDetector.class));
     verify(mockBean).addNotificationListener(underTest, null, null);
     verify(anotherMockBean).addNotificationListener(underTest, null, null);
 
@@ -303,13 +342,14 @@ public final class MemoryPressureListenerTest {
   public void directlyInvokesGcThrashingDetectorAndGcChurnDetector() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockUselessBean, mockBean), directExecutor());
+            ImmutableList.of(mockUselessBean, mockBean), directExecutor(), directExecutor());
     verify(mockBean).addNotificationListener(underTest, null, null);
     verify(mockUselessBean, never()).addNotificationListener(any(), any(), any());
 
     GcThrashingDetector mockGcThrashingDetector = mock(GcThrashingDetector.class);
     GcChurningDetector mockGcChurningDetector = mock(GcChurningDetector.class);
-    underTest.initForInvocation(eventBus, mockGcThrashingDetector, mockGcChurningDetector);
+    underTest.initForInvocation(
+        ImmutableList.of(listener), mockGcThrashingDetector, mockGcChurningDetector);
 
     GcInfo mockGcInfo = mock(GcInfo.class);
     String nonTenuredSpaceName = "nope";
@@ -351,10 +391,11 @@ public final class MemoryPressureListenerTest {
   public void forwardsTargetParsingComplete() {
     MemoryPressureListener underTest =
         MemoryPressureListener.createFromBeans(
-            ImmutableList.of(mockUselessBean, mockBean), directExecutor());
+            ImmutableList.of(mockUselessBean, mockBean), directExecutor(), directExecutor());
 
     GcChurningDetector mockGcChurningDetector = mock(GcChurningDetector.class);
-    underTest.initForInvocation(eventBus, mock(GcThrashingDetector.class), mockGcChurningDetector);
+    underTest.initForInvocation(
+        ImmutableList.of(listener), mock(GcThrashingDetector.class), mockGcChurningDetector);
     underTest.targetParsingComplete(42);
 
     verify(mockGcChurningDetector).targetParsingComplete(eq(42));

@@ -78,6 +78,13 @@ message RunRequest {
   // block_for_lock is true, or abort immediately if block_for_lock is false.
   // If set to 0 (or <= 0), abort immediately when the lock is held.
   optional int64 block_for_lock_timeout_ms = 10;
+
+  // Whether the server should preserve the output base when this command
+  // triggers a shutdown, overriding --delete_output_base_on_shutdown. Set by
+  // the client when killing a server only to replace it (e.g., due to changed
+  // startup options, a version mismatch, batch mode, or a recreated workspace
+  // directory).
+  bool preserve_output_base = 11;
 }
 
 // Contains the a startup option with its source file. Uses bytes to preserve

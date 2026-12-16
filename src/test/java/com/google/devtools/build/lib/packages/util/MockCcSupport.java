@@ -22,8 +22,8 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.packages.util.Crosstool.CcToolchainConfig;
+import com.google.devtools.build.lib.rules.cpp.CppActionNames;
 import com.google.devtools.build.lib.rules.cpp.CppRuleClasses;
-import com.google.devtools.build.lib.rules.cpp.Link.LinkTargetType;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -39,12 +39,17 @@ public abstract class MockCcSupport {
   public static final Predicate<Artifact> CC_ARTIFACT_FILTER =
       artifact -> {
         String pathString = artifact.getExecPathString();
+        String toolsPathString =
+            pathString.startsWith("external/bazel_tools/")
+                ? pathString.substring("external/bazel_tools/".length())
+                : pathString;
         return !pathString.startsWith("third_party/crosstool/")
-            && !pathString.startsWith("tools/cpp/link_dynamic_library")
-            && !pathString.startsWith("tools/cpp/build_interface_so")
+            && !toolsPathString.startsWith("tools/cpp/mock_version/")
+            && !toolsPathString.startsWith("tools/cpp/link_dynamic_library")
+            && !toolsPathString.startsWith("tools/cpp/build_interface_so")
             && !pathString.startsWith("_bin/build_interface_so")
             && !pathString.endsWith(".cppmap")
-            && !pathString.startsWith("tools/cpp/grep-includes");
+            && !toolsPathString.startsWith("tools/cpp/grep-includes");
       };
 
   /** This feature will prevent bazel from patching the crosstool. */
@@ -88,7 +93,7 @@ public abstract class MockCcSupport {
       ImmutableList.of("static_library", "lib", ".a");
 
   public static final String EMPTY_EXECUTABLE_ACTION_CONFIG =
-      emptyActionConfigFor(LinkTargetType.EXECUTABLE.getActionName());
+      emptyActionConfigFor(CppActionNames.CPP_LINK_EXECUTABLE);
 
   public static final String EMPTY_CC_TOOLCHAIN =
       Joiner.on("\n")
@@ -525,8 +530,9 @@ public abstract class MockCcSupport {
             name = "toolchain",
             target_settings = [":include_runtimes_config"],
             toolchain = ":runtimes_toolchain",
-            toolchain_type = "//tools/cpp:cc_runtimes_toolchain_type",
+            toolchain_type = "%s//tools/cpp:cc_runtimes_toolchain_type",
         )
-        """);
+        """
+            .formatted(TestConstants.TOOLS_REPOSITORY));
   }
 }

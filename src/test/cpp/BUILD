@@ -51,6 +51,17 @@ cc_test(
 )
 
 cc_test(
+    name = "proc_stat_parse_test",
+    srcs = ["proc_stat_parse_test.cc"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//src/main/cpp:blaze_util",
+        "@abseil-cpp//absl/strings",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "rc_file_test",
     size = "small",
     srcs = ["rc_file_test.cc"],
@@ -75,7 +86,7 @@ cc_test(
     deps = [
         "//src/main/cpp:blaze_util",
         "//src/main/cpp:option_processor",
-        "//src/main/cpp:sem_ver",
+        "//src/main/cpp:rc_file",
         "//src/main/cpp:workspace_layout",
         "//src/main/cpp/util:filesystem",
         "@com_google_googletest//:gtest",

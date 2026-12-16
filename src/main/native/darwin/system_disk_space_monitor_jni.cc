@@ -28,7 +28,7 @@ const char *kNotifyVFSVeryLowDiskSpace = "com.apple.system.verylowdiskspace";
 namespace blaze_jni {
 
 // These need to be kept in sync with constants in
-// j/c/g/devtools/build/lib/platform/SystemDiskSpaceEvent.java
+// j/c/g/devtools/build/lib/platform/SystemDiskSpaceModule.java
 enum DiskSpaceLevel {
   DiskSpaceLevelLow = 0,
   DiskSpaceLevelVeryLow = 1,

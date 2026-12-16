@@ -336,6 +336,13 @@ public final class StarlarkBuildSettingsDetailsFunctionTest extends BuildViewTes
                 foo, "default", hostFoo, "host_default"));
     assertThat(detailsFromHostFlag.buildSettingToScopeType())
         .containsExactly(foo, new Scope.ScopeType("exec:--//test_flags:host_foo"));
+    assertThat(detailsFromHostFlag.covers(ImmutableSet.of(), ImmutableSet.of(hostFoo))).isTrue();
+    assertThat(detailsFromHostFlag.covers(ImmutableSet.of(foo), ImmutableSet.of(hostFoo))).isTrue();
+    assertThat(
+            detailsFromHostFlag.covers(
+                ImmutableSet.of(Label.parseCanonical("//test_flags:other")),
+                ImmutableSet.of(hostFoo)))
+        .isFalse();
 
     StarlarkBuildSettingsDetailsValue detailsFromBuildSetting =
         executeFunction(
@@ -348,6 +355,9 @@ public final class StarlarkBuildSettingsDetailsFunctionTest extends BuildViewTes
                 foo, "default", hostFoo, "host_default"));
     assertThat(detailsFromBuildSetting.buildSettingToScopeType())
         .containsExactly(foo, new Scope.ScopeType("exec:--//test_flags:host_foo"));
+    assertThat(detailsFromBuildSetting.covers(ImmutableSet.of(foo), ImmutableSet.of())).isTrue();
+    assertThat(detailsFromBuildSetting.covers(ImmutableSet.of(foo), ImmutableSet.of(hostFoo)))
+        .isFalse();
   }
 
   @Test

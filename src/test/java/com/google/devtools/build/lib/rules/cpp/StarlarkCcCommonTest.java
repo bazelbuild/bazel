@@ -13,9 +13,11 @@
 // limitations under the License.
 package com.google.devtools.build.lib.rules.cpp;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.TruthJUnit.assume;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.baseArtifactNames;
+import static com.google.devtools.build.lib.rules.cpp.CcStarlarkInternal.MAX_FILENAME_LENGTH;
 import static com.google.devtools.build.lib.rules.cpp.CcToolchainFeaturesLib.actionConfigFromStarlark;
 import static com.google.devtools.build.lib.rules.cpp.CcToolchainFeaturesLib.artifactNamePatternFromStarlark;
 import static com.google.devtools.build.lib.rules.cpp.CcToolchainFeaturesLib.envEntryFromStarlark;
@@ -28,7 +30,6 @@ import static com.google.devtools.build.lib.rules.cpp.CcToolchainFeaturesLib.too
 import static com.google.devtools.build.lib.rules.cpp.CcToolchainFeaturesLib.toolPathFromStarlark;
 import static com.google.devtools.build.lib.rules.cpp.CcToolchainFeaturesLib.variableWithValueFromStarlark;
 import static com.google.devtools.build.lib.rules.cpp.CcToolchainFeaturesLib.withFeatureSetFromStarlark;
-import static com.google.devtools.build.lib.rules.cpp.SolibSymlinkAction.MAX_FILENAME_LENGTH;
 import static com.google.devtools.build.lib.skyframe.BzlLoadValue.keyForBuild;
 import static org.junit.Assert.assertThrows;
 
@@ -1376,11 +1377,19 @@ public class StarlarkCcCommonTest extends BuildViewTestCase {
 
     ConfiguredTarget lib = getConfiguredTarget("//a:lib");
     CcCompilationContext ccCompilationContext = CcInfo.get(lib).getCcCompilationContext();
-    assertThat(
-            ccCompilationContext.getDeclaredIncludeSrcs().toList().stream()
-                .map(Artifact::getFilename)
-                .collect(ImmutableList.toImmutableList()))
-        .containsExactly("lib.h", "header.h", "dep1.h", "dep2.h");
+    ImmutableList<String> declaredIncludeSrcs =
+        ccCompilationContext.getDeclaredIncludeSrcs().toList().stream()
+            .map(Artifact::getFilename)
+            .collect(toImmutableList());
+    assertThat(declaredIncludeSrcs)
+        .containsExactly(
+            "lib.h",
+            "header.h",
+            "public_header.h",
+            "private_header.h",
+            "textual_header.h",
+            "dep1.h",
+            "dep2.h");
 
     StructImpl myInfo = getMyInfoFromTarget(getConfiguredTarget("//a:r"));
 
@@ -6439,7 +6448,7 @@ public class StarlarkCcCommonTest extends BuildViewTestCase {
     setupCcOutputsTest();
     reporter.removeHandler(failFastHandler);
 
-    for (String extension : Link.OBJECT_FILETYPES.getExtensions()) {
+    for (String extension : ImmutableList.of(".o", ".obj", ".pic.o", ".opb", ".bc")) {
       scratch.deleteFile("foo/BUILD");
       scratch.file(
           "foo/BUILD",

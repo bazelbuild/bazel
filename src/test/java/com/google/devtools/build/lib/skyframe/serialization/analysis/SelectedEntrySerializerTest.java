@@ -29,8 +29,6 @@ import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import com.google.devtools.build.lib.packages.Package.Metadata;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
@@ -72,6 +70,8 @@ import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Semaphore;
 import javax.annotation.Nullable;
@@ -87,7 +87,6 @@ import org.mockito.junit.MockitoRule;
 @RunWith(JUnit4.class)
 public final class SelectedEntrySerializerTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   @Rule public final MockitoRule mocks = MockitoJUnit.rule();
 
@@ -260,8 +259,7 @@ public final class SelectedEntrySerializerTest {
         SerializationContext context, TestSkyValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
       if (obj.sharedData != null) {
-        context.putSharedValue(
-            obj.sharedData, /* distinguisher= */ null, SharedStringCodec.INSTANCE, codedOut);
+        context.putSharedValue(obj.sharedData, SharedStringCodec.INSTANCE, codedOut);
       } else {
         codedOut.writeBoolNoTag(true);
       }
@@ -294,11 +292,11 @@ public final class SelectedEntrySerializerTest {
         codecs,
         FrontierNodeVersion.CONSTANT_FOR_TESTING,
         ImmutableSet.copyOf(keysToSerialize),
-        COMPRESSION_SERVICE,
         fingerprintValueService,
         invalidationStore,
         shouldDiscardMemory,
         eventBus,
+        /* onNodeSerialized= */ key -> {},
         /* profileCollector= */ null,
         new SelectedEntrySerializer.SerializationStats(),
         /* emitUploadedEvents= */ false,
@@ -404,11 +402,11 @@ public final class SelectedEntrySerializerTest {
             codecs,
             FrontierNodeVersion.CONSTANT_FOR_TESTING,
             ImmutableSet.of(targetKey),
-            COMPRESSION_SERVICE,
             customFingerprintValueService,
             invalidationStore,
             /* shouldDiscardMemory= */ true,
             eventBus,
+            /* onNodeSerialized= */ key -> {},
             /* profileCollector= */ null,
             new SelectedEntrySerializer.SerializationStats(),
             /* emitUploadedEvents= */ false,
@@ -464,11 +462,11 @@ public final class SelectedEntrySerializerTest {
             codecs,
             FrontierNodeVersion.CONSTANT_FOR_TESTING,
             ImmutableSet.of(targetKey),
-            COMPRESSION_SERVICE,
             customFingerprintValueService,
             invalidationStore,
             /* shouldDiscardMemory= */ true,
             eventBus,
+            /* onNodeSerialized= */ key -> {},
             /* profileCollector= */ null,
             new SelectedEntrySerializer.SerializationStats(),
             /* emitUploadedEvents= */ false,
@@ -524,5 +522,49 @@ public final class SelectedEntrySerializerTest {
     assertThat(errors).hasSize(1);
     assertThat(errors.get(0)).isInstanceOf(MissingSkyframeEntryException.class);
     assertThat(((MissingSkyframeEntryException) errors.get(0)).key()).isEqualTo(fileKey1);
+  }
+
+  @Test
+  public void uploadSelection_invokesNodeSerializedCallback() throws Exception {
+    FileKey fileKey1 = createFileKey("foo1.txt");
+    FileKey fileKey2 = createFileKey("foo2.txt");
+    ConfiguredTargetKey targetKey =
+        createConfiguredTarget("//test:target", null, ImmutableList.of(fileKey1, fileKey2));
+
+    Set<SkyKey> recordedKeys = ConcurrentHashMap.newKeySet();
+    var fileOpNodeMemoizingLookup =
+        new FileOpNodeMemoizingLookup(
+            new SafeExecutorOwner(new ForkJoinPool(4)),
+            graph,
+            ImmutableSet.of(),
+            /* shouldDiscardMemory= */ false,
+            /* referencedPackages= */ null);
+
+    var uploadFuture =
+        SelectedEntrySerializer.uploadSelection(
+            graph,
+            versionGetter,
+            codecs,
+            FrontierNodeVersion.CONSTANT_FOR_TESTING,
+            ImmutableSet.of(targetKey),
+            fingerprintValueService,
+            invalidationStore,
+            /* shouldDiscardMemory= */ false,
+            eventBus,
+            recordedKeys::add,
+            /* profileCollector= */ null,
+            new SelectedEntrySerializer.SerializationStats(),
+            /* emitUploadedEvents= */ false,
+            fileOpNodeMemoizingLookup);
+
+    invalidationStore.waitForPuts(3);
+    invalidationStore.getPutStatus(0).markSuccess();
+    invalidationStore.getPutStatus(1).markSuccess();
+    invalidationStore.getPutStatus(2).markSuccess();
+    valueStore.waitForPuts(1);
+    valueStore.getPutStatus(0).markSuccess();
+    assertThat(uploadFuture.get()).isEmpty();
+
+    assertThat(recordedKeys).containsExactly(targetKey);
   }
 }

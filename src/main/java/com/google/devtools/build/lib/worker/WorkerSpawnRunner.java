@@ -143,10 +143,16 @@ final class WorkerSpawnRunner implements SpawnRunner {
       return false;
     }
     // Note: `allowlist` is sorted, we could binary search.
-    if (workerOptions.getAllowlist() != null
-        && !workerOptions.getAllowlist().isEmpty()
-        && !workerOptions.getAllowlist().contains(Spawns.getWorkerKeyMnemonic(spawn))) {
-      return false;
+    if (workerOptions.getAllowlist() != null && !workerOptions.getAllowlist().isEmpty()) {
+      String workerKeyMnemonic;
+      try {
+        workerKeyMnemonic = Spawns.getWorkerKeyMnemonic(spawn);
+      } catch (IllegalArgumentException e) {
+        return false;
+      }
+      if (!workerOptions.getAllowlist().contains(workerKeyMnemonic)) {
+        return false;
+      }
     }
     if (spawn.getToolFiles().isEmpty()) {
       return false;

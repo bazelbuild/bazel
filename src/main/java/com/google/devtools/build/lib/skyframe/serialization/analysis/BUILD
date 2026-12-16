@@ -21,11 +21,13 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
-        ":client_id",
         ":remote_analysis_cache_client",
         ":remote_analysis_caching_services_supplier",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_key",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:action_template_expansion_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:fingerprint_value_store",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:frontier_node_version",
@@ -42,17 +44,14 @@ java_library(
 )
 
 java_library(
-    name = "serialization_dependencies_provider",
-    srcs = ["SerializationDependenciesProvider.java"],
+    name = "skycache_common_deps_provider",
+    srcs = ["SkycacheCommonDepsProvider.java"],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib:__subpackages__",
         "//src/test/java/com/google/devtools/build/lib:__subpackages__",
     ],
     deps = [
-        ":file_op_node_map",
         ":remote_analysis_cache_mode",
-        ":remote_analysis_metadata_writer",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:frontier_node_version",
         "//third_party/java/jsr305_annotations",
@@ -60,11 +59,48 @@ java_library(
 )
 
 java_library(
-    name = "dependencies_provider",
-    srcs = [
-        "RemoteAnalysisCacheReaderDepsProvider.java",
-        "RemoteAnalysisCachingDependenciesProvider.java",
+    name = "skycache_writer_deps_provider",
+    srcs = ["SkycacheWriterDepsProvider.java"],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:__subpackages__",
+        "//src/test/java/com/google/devtools/build/lib:__subpackages__",
     ],
+    deps = [
+        ":file_op_node_map",
+        ":remote_analysis_metadata_writer",
+        ":skycache_common_deps_provider",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
+        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "skycache_coordinator",
+    srcs = ["SkycacheCoordinator.java"],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib/analysis:__pkg__",
+        "//src/main/java/com/google/devtools/build/lib/buildtool:__pkg__",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:__pkg__",
+        "//src/test/java/com/google/devtools/build/lib/analysis/util:__pkg__",
+        "//src/test/java/com/google/devtools/build/lib/skyframe:__pkg__",
+        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
+    ],
+    deps = [
+        ":default_platform_configuration_provider",
+        ":remote_analysis_cache_mode",
+        ":remote_analysis_caching_server_state",
+        "//src/main/java/com/google/devtools/build/skyframe",
+        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "skycache_reader_deps_provider",
+    srcs = ["SkycacheReaderDepsProvider.java"],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib/analysis:__pkg__",
         "//src/main/java/com/google/devtools/build/lib/buildtool:__pkg__",
@@ -77,15 +113,11 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
-        ":default_platform_configuration_provider",
         ":frontier_serializer",
         ":remote_analysis_cache_client",
-        ":remote_analysis_cache_mode",
-        ":remote_analysis_caching_server_state",
+        ":skycache_common_deps_provider",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:frontier_node_version",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skyvalue_retriever",
-        "//src/main/java/com/google/devtools/build/skyframe",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
@@ -103,7 +135,6 @@ java_library(
     ],
     deps = [
         ":file_dependency_deserializer",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:fingerprint_value_store",
@@ -133,14 +164,13 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
-        ":event_listener",
         ":file_dependency_serializer",
         ":file_op_node_map",
         ":invalidation_data_reference_or_future",
         ":leaf_id_assignment",
         ":missing_skyframe_entry_exception",
         ":remote_analysis_cache_mode",
-        ":serialization_dependencies_provider",
+        ":skycache_writer_deps_provider",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_data",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_key",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
@@ -149,12 +179,10 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/profiler",
-        "//src/main/java/com/google/devtools/build/lib/profiler:counter_series_task_impl",
         "//src/main/java/com/google/devtools/build/lib/rules:alias",
         "//src/main/java/com/google/devtools/build/lib/skyframe:action_execution_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe:bzl_load_value",
@@ -253,11 +281,9 @@ java_library(
         ":value_or_future_map",
         "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
         "//src/main/java/com/google/devtools/build/lib/profiler",
-        "//src/main/java/com/google/devtools/build/lib/profiler:counter_series_task_impl",
         "//src/main/java/com/google/devtools/build/lib/skyframe:filesystem_keys",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:key_bytes_provider",
@@ -277,6 +303,7 @@ java_library(
         "//third_party/java/jsr305_annotations",
         "//third_party/java/protobuf:protobuf_lite",
         "//third_party/java/roaringbitmap",
+        "//third_party/java/zstd_jni",
     ],
 )
 
@@ -316,7 +343,6 @@ java_library(
         ":magic_bytes",
         ":value_or_future_map",
         ":versioned_changes",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/concurrent:settable_future_keyed_value",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
@@ -336,6 +362,7 @@ java_library(
         "//third_party/java/jsr305_annotations",
         "//third_party/java/protobuf",
         "//third_party/java/protobuf:protobuf_lite",
+        "//third_party/java/zstd_jni",
     ],
 )
 
@@ -517,7 +544,12 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_metadata_status_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_miss_reason_java_proto",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -535,27 +567,12 @@ java_library(
     ],
     deps = [
         ":lookup_result",
-        "//src/main/java/com/google/devtools/build/lib/util:bucket",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_metadata_status_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/util:decimal_bucketer",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
-    ],
-)
-
-java_library(
-    name = "lookup_result_impl",
-    srcs = [
-        "LookupResultImpl.java",
-        "LookupTopLevelTargetsResultImpl.java",
-    ],
-    visibility = [
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:__pkg__",
-        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization:__pkg__",
-        "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
-    ],
-    deps = [
-        ":lookup_result",
-        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -578,10 +595,9 @@ java_library(
         ":remote_analysis_metadata_writer",
         ":skycache_channel_state_advisor",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
-        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_service",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:fingerprint_value_store",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skycache_metadata_params",
-        "//src/main/java/com/google/devtools/build/lib/util:serialized_abrupt_exit_exception",
+        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
         "//src/main/java/com/google/devtools/common/options",
         "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
@@ -608,7 +624,6 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe/serialization/analysis:__pkg__",
     ],
     deps = [
-        ":client_id",
         ":event_listener",
         ":lookup_result",
         ":remote_analysis_cache_client",
@@ -618,20 +633,18 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/analysis:test/test_configuration",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/skyframe/config",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:frontier_node_version",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
         "//third_party/java/guava:math",
-        "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 
@@ -684,15 +697,16 @@ java_library(
     deps = [
         ":analysis_cache_invalidator",
         ":default_platform_configuration_provider",
-        ":dependencies_provider",
         ":frontier_serializer",
         ":lookup_result",
         ":remote_analysis_cache_client",
-        ":remote_analysis_cache_deps",
         ":remote_analysis_cache_mode",
         ":remote_analysis_caching_server_state",
-        ":serialization_dependencies_provider",
+        ":skycache_coordinator",
+        ":skycache_deps",
         ":skycache_metadata_query_result_event",
+        ":skycache_reader_deps_provider",
+        ":skycache_writer_deps_provider",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skycache_metadata_params",
@@ -748,10 +762,11 @@ java_library(
         ":event_listener",
         ":options",
         ":remote_analysis_cache_client",
-        ":remote_analysis_cache_deps",
         ":remote_analysis_cache_manager",
         ":remote_analysis_cache_mode",
+        ":remote_analysis_caching_server_state",
         ":remote_analysis_caching_services_supplier",
+        ":skycache_deps",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_directories",
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_version_info",
@@ -761,7 +776,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis/config:core_options",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:fragment_options",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/packages",
@@ -779,7 +793,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skycache_metadata_params",
         "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
-        "//src/main/java/com/google/devtools/build/lib/util:serialized_abrupt_exit_exception",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/common/options",
         "//src/main/protobuf:failure_details_java_proto",
@@ -793,8 +806,8 @@ java_library(
 )
 
 java_library(
-    name = "remote_analysis_cache_deps",
-    srcs = ["RemoteAnalysisCacheDeps.java"],
+    name = "skycache_deps",
+    srcs = ["SkycacheDeps.java"],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib/analysis:__pkg__",
         "//src/main/java/com/google/devtools/build/lib/buildtool:__pkg__",
@@ -803,7 +816,6 @@ java_library(
         "//src/test/java/com/google/devtools/build/lib/skyframe:__pkg__",
     ],
     deps = [
-        ":dependencies_provider",
         ":event_listener",
         ":file_op_node_map",
         ":frontier_serializer",
@@ -811,13 +823,14 @@ java_library(
         ":remote_analysis_cache_mode",
         ":remote_analysis_caching_services_supplier",
         ":remote_analysis_metadata_writer",
-        ":serialization_dependencies_provider",
         ":skycache_channel_state_advisor",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
+        ":skycache_reader_deps_provider",
+        ":skycache_writer_deps_provider",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
-        "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:fingerprint_value_store",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:frontier_node_version",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skyvalue_retriever",
         "//src/main/java/com/google/devtools/build/lib/versioning:long_version_getter",

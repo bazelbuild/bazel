@@ -51,6 +51,8 @@ platforms:
       - "--host_copt=-w"
       - "-c"
       - "opt"
+      - "--repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1"
+      - "--repo_env=BAZEL_WINDOWS_SDK_EULA=1"
     build_targets:
       - "//src:bazel.exe"
       - "//src:bazel_nojdk.exe"
@@ -61,6 +63,8 @@ platforms:
       - "-c"
       - "opt"
       - "--config=windows_arm64"
+      - "--repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1"
+      - "--repo_env=BAZEL_WINDOWS_SDK_EULA=1"
     build_targets:
       - "//src:bazel.exe"
       - "//src:bazel_nojdk.exe"

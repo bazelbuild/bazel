@@ -22,7 +22,6 @@ import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupSummaryKey;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteAnalysisCaching;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
@@ -38,6 +37,7 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /** Client for uploading to Skycache during computation. */
@@ -47,12 +47,12 @@ public final class SkycacheUploadClient {
   private final SelectedEntrySerializer.SerializationStatus writeStatuses;
 
   public SkycacheUploadClient(
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       ObjectCodecs codecs,
       FrontierNodeVersion frontierNodeVersion,
       InMemoryGraph graph,
       EventBus eventBus,
+      Consumer<SkyKey> onNodeSerialized,
       LongVersionGetter versionGetter,
       boolean emitUploadedEvents,
       FileOpNodeMemoizingLookup fileOpNodes) {
@@ -61,7 +61,6 @@ public final class SkycacheUploadClient {
         new FileDependencySerializer(
             versionGetter,
             graph,
-            compressionService,
             fingerprintValueService,
             fingerprintValueService.getExecutor(),
             /* profileCollector= */ null,
@@ -81,7 +80,6 @@ public final class SkycacheUploadClient {
             graph,
             codecs,
             frontierNodeVersion,
-            compressionService,
             fingerprintValueService,
             fileOpNodes,
             fileDependencySerializer,
@@ -89,6 +87,7 @@ public final class SkycacheUploadClient {
             /* shouldDiscardMemory= */ false,
             /* packageRefcounts= */ null,
             eventBus,
+            onNodeSerialized,
             /* profileCollector= */ null,
             serializationStats,
             emitUploadedEvents);

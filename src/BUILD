@@ -95,7 +95,7 @@ py_binary(
                "//src/conditions:embedded_tools",
                "//src/main/cpp/util:embedded_tools",
                "//src/main/native:embedded_tools",
-               "//src/main/protobuf:srcs",
+               "//src/main/protobuf:embedded_tools",
                "//src/tools/launcher:srcs",
                "//third_party:gpl-srcs",
                "//third_party/def_parser:srcs",
@@ -131,7 +131,7 @@ rule_size_test(
     # WARNING: Only adjust the number in `expect` if you are intentionally
     # adding or removing embedded tools. Know that the more embedded tools there
     # are in Bazel, the bigger the binary becomes and the slower Bazel starts.
-    expect = 250,
+    expect = 235,
     margin = 5,  # percentage
 )
 
@@ -182,11 +182,6 @@ copy_file(
 cc_binary(
     name = "read_manifest",
     srcs = ["read_manifest.cc"],
-    linkopts = select({
-        # MinGW requires -municode when using wmain.
-        "//src/conditions:windows_gcc_like": ["-municode"],
-        "//conditions:default": [],
-    }),
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:windows"],
     visibility = ["//src/java_tools:__subpackages__"],
@@ -196,11 +191,6 @@ cc_binary(
 cc_binary(
     name = "write_manifest",
     srcs = ["write_manifest.cc"],
-    linkopts = select({
-        # MinGW requires -municode when using wmain.
-        "//src/conditions:windows_gcc_like": ["-municode"],
-        "//conditions:default": [],
-    }),
     tags = ["manual"],
     visibility = ["//src/java_tools:__subpackages__"],
 )
@@ -493,6 +483,10 @@ genrule(
 
 rust_bootstrap_bundle(
     name = "bootstrap-rust",
+    cargo_lockfiles = [
+        "//src/rust:Cargo.lock",
+        "@com_google_protobuf//rust/bazel:Cargo.lock",
+    ],
     visibility = ["//:__pkg__"],
     deps = ["//src/main/java/com/google/devtools/build/lib/jni"],
 )

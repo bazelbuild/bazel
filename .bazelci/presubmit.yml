@@ -3,8 +3,8 @@ check_docs: 0
 tasks:
   rockylinux8:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
       - "--config=ci-linux"
     build_targets:
@@ -23,8 +23,8 @@ tasks:
       - test
   rockylinux8_arm64:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
       - "--config=ci-linux"
     build_targets:
@@ -43,8 +43,8 @@ tasks:
       - test
   fedora43:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
       - "--config=ci-linux"
     build_targets:
@@ -55,8 +55,8 @@ tasks:
   ubuntu2404:
     shards: 6
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
       - "--config=ci-linux"
     build_targets:
@@ -94,8 +94,8 @@ tasks:
       CC_CONFIGURE_DEBUG: 1
     name: "Clang"
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
       - "--config=ci-linux"
     build_targets:
@@ -112,8 +112,8 @@ tasks:
       - test
   ubuntu2204:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
       - "--config=ci-linux"
     build_targets:
@@ -168,9 +168,11 @@ tasks:
     test_targets:
       - "//:verify_module_bazel_lock"
       - "//src:embedded_tools_size_test"
+      - "//src/rust/..."
       - "//src/test/java/com/google/devtools/build/lib/rules/apple:AppleRulesTests"
       - "//src/test/java/com/google/devtools/build/lib/rules/objc:ObjcRulesTests"
       - "//src/test/java/com/google/devtools/build/lib/skyframe:MacOSXFsEventsDiffAwarenessTest"
+      - "//src/test/java/com/google/devtools/build/lib/skymetal/..."
       - "//src/test/py/bazel:bazel_module_test"
       - "//src/test/py/bazel:mod_command_test"
       - "//src/test/shell/bazel:bazel_example_test"
@@ -207,6 +209,7 @@ tasks:
       - "--test_tag_filters=-no_presubmit,-no_windows,-slow"
     test_targets:
       - "//src:embedded_tools_size_test"
+      - "//src/rust/..."
       - "//src/test/cpp/..."
       - "//src/test/java/com/google/devtools/build/lib/..."
       - "//src/test/java/com/google/devtools/build/skyframe/..."

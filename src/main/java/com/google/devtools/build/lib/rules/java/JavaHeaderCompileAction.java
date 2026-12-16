@@ -493,12 +493,6 @@ public final class JavaHeaderCompileAction extends SpawnAction {
         classpathMode = JavaClasspathMode.OFF;
       }
 
-      ActionEnvironment actionEnvironment =
-          ruleContext
-              .getConfiguration()
-              .getActionEnvironment()
-              .withAdditionalFixedVariables(utf8Environment);
-
       OnDemandString progressMessage =
           new JavaHeaderCompileProgressMessage(
               /* output= */ outputJar,
@@ -605,6 +599,12 @@ public final class JavaHeaderCompileAction extends SpawnAction {
               ? JavaCompileAction.SEPARATE_SPAWN_OUTPUT_DEPS_PROTO_FORMAT
               : "%s",
           outputDepsProto);
+
+      ActionEnvironment actionEnvironment =
+          ruleContext
+              .getConfiguration()
+              .getActionEnvironment(actionOwner.getExecutionPlatform())
+              .withAdditionalFixedVariables(utf8Environment);
 
       if (useDirectClasspath) {
         NestedSet<Artifact> classpath;

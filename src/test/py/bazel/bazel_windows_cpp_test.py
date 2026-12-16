@@ -1353,6 +1353,48 @@ class BazelWindowsCppTest(test_base.TestBase):
 
     self.RunBazel(['build', '//pkg:lib'])
 
+  def testWindowsSdkOnlyDetectedWhenResourceCompilerIsNeeded(self):
+    self.ScratchFile(
+        'defs.bzl',
+        [
+            'def _my_rule_impl(ctx):',
+            '    return []',
+            'my_rule = rule(',
+            '    implementation = _my_rule_impl,',
+            '    toolchains = [',
+            '        config_common.toolchain_type(',
+            '            "//:my_toolchain_type",',
+            '            mandatory = False,',
+            '        ),',
+            '    ],',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD',
+        [
+            'load("@bazel_tools//tools/res:win_res.bzl", "windows_resources")',
+            'load(":defs.bzl", "my_rule")',
+            'toolchain_type(name = "my_toolchain_type")',
+            'my_rule(name = "my_target")',
+            'windows_resources(',
+            '    name = "res",',
+            '    rc_files = ["res.rc"],',
+            ')',
+        ],
+    )
+    self.ScratchFile('res.rc')
+    _, stdout, _ = self.RunBazel(['info', 'output_base'])
+    winsdk_repo = os.path.join(stdout[0], 'external', '*local_config_winsdk')
+
+    # Running vcvarsall.bat to detect the Windows SDK is slow, so this must not
+    # happen just because registered toolchains are loaded.
+    self.RunBazel(['build', '//:my_target'])
+    self.assertEqual(glob.glob(winsdk_repo), [])
+
+    self.RunBazel(['build', '--nobuild', '//:res'])
+    self.assertNotEqual(glob.glob(winsdk_repo), [])
+
 
 if __name__ == '__main__':
   absltest.main()

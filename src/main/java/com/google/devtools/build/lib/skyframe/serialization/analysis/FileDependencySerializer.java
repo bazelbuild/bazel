@@ -32,6 +32,8 @@ import static com.google.devtools.build.lib.vfs.RootedPath.toRootedPath;
 import static java.lang.Math.max;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Function;
 import com.google.common.collect.ImmutableList;
@@ -42,14 +44,12 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider.BundledFileSystem;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.QuiescingFutureTask;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeFutures;
 import com.google.devtools.build.lib.profiler.CounterSeriesCollector;
 import com.google.devtools.build.lib.profiler.CounterSeriesTask;
 import com.google.devtools.build.lib.profiler.CounterSeriesTask.Color;
-import com.google.devtools.build.lib.profiler.CounterSeriesTaskImpl;
 import com.google.devtools.build.lib.skyframe.AbstractNestedFileOpNodes;
 import com.google.devtools.build.lib.skyframe.AbstractNestedFileOpNodes.NestedFileOpNodes;
 import com.google.devtools.build.lib.skyframe.AbstractNestedFileOpNodes.NestedFileOpNodesWithSource;
@@ -67,6 +67,9 @@ import com.google.devtools.build.lib.skyframe.serialization.StringKey;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatus;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses.WriteStatusBuilder;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.ConstantFileData;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.ConstantListingData;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.ConstantNodeData;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.FileDataInfo;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.FileDataInfoOrFuture;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.FileInvalidationDataInfo;
@@ -129,30 +132,29 @@ final class FileDependencySerializer {
     @VisibleForTesting final AtomicLong valueBytesUploaded = new AtomicLong();
 
     private static final CounterSeriesTask NODES_WAITING_FOR_DEPS =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Invalidation: Nodes: Pending", "Waiting for deps", Color.RAIL_LOAD);
     private static final CounterSeriesTask NODES_WAITING_FOR_UPLOAD =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Invalidation: Nodes: Pending", "Waiting for upload", Color.RAIL_LOAD);
     private static final CounterSeriesTask NODES_UPLOADED =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Invalidation: Nodes: Uploaded", "Uploaded", Color.RAIL_RESPONSE);
     private static final CounterSeriesTask NODES_WITH_PROCESSING_ERRORS =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Invalidation: Nodes: Processing Errors",
             "Processing Errors",
             Color.RAIL_RESPONSE);
 
     private static final CounterSeriesTask KEY_BYTES_WAITING_FOR_UPLOAD =
-        new CounterSeriesTaskImpl("Skycache: Invalidation: Bytes: Pending", "Key", Color.RAIL_LOAD);
+        new CounterSeriesTask("Skycache: Invalidation: Bytes: Pending", "Key", Color.RAIL_LOAD);
     private static final CounterSeriesTask VALUE_BYTES_WAITING_FOR_UPLOAD =
-        new CounterSeriesTaskImpl(
-            "Skycache: Invalidation: Bytes: Pending", "Value", Color.RAIL_LOAD);
+        new CounterSeriesTask("Skycache: Invalidation: Bytes: Pending", "Value", Color.RAIL_LOAD);
     private static final CounterSeriesTask KEY_BYTES_UPLOADED =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Invalidation: Bytes: Uploaded", "Key", Color.RAIL_RESPONSE);
     private static final CounterSeriesTask VALUE_BYTES_UPLOADED =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Invalidation: Bytes: Uploaded", "Value", Color.RAIL_RESPONSE);
 
     @Override
@@ -175,7 +177,6 @@ final class FileDependencySerializer {
           .reversed()
           .thenComparing(NodeInvalidationDataInfo::cacheKey);
 
-  private final CompressionService compressionService;
   private final LongVersionGetter versionGetter;
   private final InMemoryGraph graph;
   private final KeyValueWriter writer;
@@ -217,7 +218,6 @@ final class FileDependencySerializer {
   FileDependencySerializer(
       LongVersionGetter versionGetter,
       InMemoryGraph graph,
-      CompressionService compressionService,
       KeyValueWriter writer,
       SafeExecutor executor,
       @Nullable ProfileCollector profileCollector,
@@ -226,7 +226,6 @@ final class FileDependencySerializer {
     this.versionGetter = versionGetter;
     this.graph = graph;
     this.writer = writer;
-    this.compressionService = compressionService;
     this.executor = executor;
     this.counters = new Counters();
     this.profileCollector = profileCollector;
@@ -531,7 +530,7 @@ final class FileDependencySerializer {
     public ListenableFuture<Void> apply(FileDataInfo parentData) {
       RootedPath realParentPath =
           switch (parentData) {
-            case CONSTANT_FILE ->
+            case ConstantFileData _ ->
                 // Assumes that BundledFileSystem does not symlink outside of BundledFileSystem.
                 uploader.parentRootedPath;
             case FileInvalidationDataInfo parentReference -> {
@@ -754,7 +753,7 @@ final class FileDependencySerializer {
     public ListenableFuture<Void> apply(FileDataInfo realParentData) {
       RootedPath resolvedParentRootedPath;
       switch (realParentData) {
-        case CONSTANT_FILE ->
+        case ConstantFileData _ ->
             // Assumes that symlinks in BundledFileSystem do not escape.
             resolvedParentRootedPath = parentPath;
         case FileInvalidationDataInfo parentReference -> {
@@ -817,7 +816,7 @@ final class FileDependencySerializer {
       long fileMtsv;
       RootedPath realPath;
       switch (info) {
-        case CONSTANT_FILE -> {
+        case ConstantFileData _ -> {
           // reached only for the root directory
           realPath = rootedPath;
           fileMtsv = LongVersionGetter.MINIMAL;
@@ -875,12 +874,12 @@ final class FileDependencySerializer {
     return future.completeWith(task);
   }
 
-  OutputStream getCompressedOutputStream(OutputStream outputStream) throws IOException {
+  static OutputStream getCompressedOutputStream(OutputStream outputStream) throws IOException {
     // The default level and the fastest level (-7) results in 35% and 19% wall time overhead when
     // not using a threshold to compress, the default level provided a 2x better compression. Since
     // we do use a threshold and there is no wall time regression, we favor the better compression
     // ratio.
-    return compressionService.newZstdOutputStream(outputStream);
+    return new ZstdOutputStreamNoFinalizer(outputStream, RecyclingBufferPool.INSTANCE);
   }
 
   /**
@@ -952,7 +951,7 @@ final class FileDependencySerializer {
         switch (node.getAnalysisDependency(i)) {
           case AbstractNestedFileOpNodes nestedKeys -> {
             switch (getSuccessfulNodeDataInfo(nestedKeys)) {
-              case CONSTANT_NODE -> {} // Constant nodes have no invalidation dependencies.
+              case ConstantNodeData _ -> {} // Constant nodes have no invalidation dependencies.
               case NodeInvalidationDataInfo nodeInfo -> nodeDependencies.add(nodeInfo);
             }
           }
@@ -1060,7 +1059,7 @@ final class FileDependencySerializer {
           case FileKey fileKey -> {
             switch (getSuccessfulFileDataInfo(fileKey)) {
               // Constant files never change; no invalidation data needed.
-              case CONSTANT_FILE -> {}
+              case ConstantFileData _ -> {}
               case FileInvalidationDataInfo fileInfo -> {
                 int id = leafIds.getAnalysisId(fileKey);
                 if (union.checkedAdd(id)) {
@@ -1073,7 +1072,7 @@ final class FileDependencySerializer {
           case DirectoryListingKey listingKey -> {
             switch (getSuccessfulListingDataInfo(listingKey)) {
               // Constant listings never change; no invalidation data needed.
-              case CONSTANT_LISTING -> {}
+              case ConstantListingData _ -> {}
               case ListingInvalidationDataInfo listingInfo -> {
                 int id = leafIds.getAnalysisId(listingKey);
                 if (union.checkedAdd(id)) {
@@ -1095,7 +1094,7 @@ final class FileDependencySerializer {
         case NestedFileOpNodesWithSource withSource -> {
           FileKey source = withSource.source();
           switch (getSuccessfulFileDataInfo(source)) {
-            case CONSTANT_FILE -> {} // Source file is constant; no invalidation data needed.
+            case ConstantFileData _ -> {} // Source file is constant; no invalidation data needed.
             case FileInvalidationDataInfo fileInfo -> {
               int sourceLeafId = leafIds.getSourceId(source);
               if (union.checkedAdd(sourceLeafId)) {
@@ -1311,7 +1310,7 @@ final class FileDependencySerializer {
       try {
         MagicBytes.writeMagicBytes(outputStream);
         try (OutputStream compressedBytesStream =
-            compressionService.newZstdOutputStream(outputStream)) {
+            FileDependencySerializer.getCompressedOutputStream(outputStream)) {
           compressedBytesStream.write(nodeBytes);
         }
       } catch (IOException e) {

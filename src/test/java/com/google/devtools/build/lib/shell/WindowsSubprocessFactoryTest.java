@@ -27,14 +27,19 @@ public class WindowsSubprocessFactoryTest {
   @Test
   public void testIsBatchFile() {
     assertThat(WindowsSubprocessFactory.isBatchFile("foo.bat")).isTrue();
-    assertThat(WindowsSubprocessFactory.isBatchFile("foo.bat")).isTrue();
     assertThat(WindowsSubprocessFactory.isBatchFile("foo.cmd")).isTrue();
     assertThat(WindowsSubprocessFactory.isBatchFile("foo.btm")).isTrue();
     assertThat(WindowsSubprocessFactory.isBatchFile("FOO.BAT")).isTrue();
     assertThat(WindowsSubprocessFactory.isBatchFile("FOO.CMD")).isTrue();
     assertThat(WindowsSubprocessFactory.isBatchFile("FOO.BTM")).isTrue();
     assertThat(WindowsSubprocessFactory.isBatchFile("C:\\path\\to\\script.bat")).isTrue();
+    assertThat(WindowsSubprocessFactory.isBatchFile("foo.bat.")).isTrue();
+    assertThat(WindowsSubprocessFactory.isBatchFile("foo.bat ")).isTrue();
+    assertThat(WindowsSubprocessFactory.isBatchFile("foo.cmd . ")).isTrue();
 
+    assertThat(WindowsSubprocessFactory.isBatchFile("")).isFalse();
+    assertThat(WindowsSubprocessFactory.isBatchFile("...")).isFalse();
+    assertThat(WindowsSubprocessFactory.isBatchFile("C:\\foo.bat\\.")).isFalse();
     assertThat(WindowsSubprocessFactory.isBatchFile("cmd.exe")).isFalse();
     assertThat(WindowsSubprocessFactory.isBatchFile("cmd")).isFalse();
     assertThat(WindowsSubprocessFactory.isBatchFile("4nt.exe")).isFalse();

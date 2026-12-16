@@ -26,8 +26,6 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.OptionsDiff;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
@@ -45,7 +43,6 @@ import org.junit.runner.RunWith;
 @RunWith(TestParameterInjector.class)
 public final class ConfiguredTargetKeyTest extends BuildViewTestCase {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   @Test
   public void testCodec(@TestParameter boolean useSharedValues) throws Exception {
@@ -136,13 +133,9 @@ public final class ConfiguredTargetKeyTest extends BuildViewTestCase {
     assertThat(serializedOne).isEqualTo(serializedTwo);
 
     // Each invocation still reconstructs its own key from those identical bytes.
-    assertThat(
-            codecsOne.deserializeMemoizedAndBlocking(
-                COMPRESSION_SERVICE, serviceOne, serializedOne))
+    assertThat(codecsOne.deserializeMemoizedAndBlocking(serviceOne, serializedOne))
         .isEqualTo(keyOne);
-    assertThat(
-            codecsTwo.deserializeMemoizedAndBlocking(
-                COMPRESSION_SERVICE, serviceTwo, serializedTwo))
+    assertThat(codecsTwo.deserializeMemoizedAndBlocking(serviceTwo, serializedTwo))
         .isEqualTo(keyTwo);
   }
 
@@ -186,7 +179,7 @@ public final class ConfiguredTargetKeyTest extends BuildViewTestCase {
       ObjectCodecs codecs, ConfiguredTargetKey key, FingerprintValueService fingerprintValueService)
       throws Exception {
     SerializationResult<ByteString> result =
-        codecs.serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, key);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, key);
     ListenableFuture<?> futureToBlockWritesOn = result.getFutureToBlockWritesOn();
     if (futureToBlockWritesOn != null) {
       var _ = futureToBlockWritesOn.get();

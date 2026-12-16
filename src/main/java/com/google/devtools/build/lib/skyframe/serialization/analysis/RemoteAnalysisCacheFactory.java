@@ -14,7 +14,6 @@
 
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
-import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Strings.nullToEmpty;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.util.concurrent.Futures.getDone;
@@ -37,7 +36,6 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.FragmentOptions;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeFutures;
 import com.google.devtools.build.lib.events.Event;
@@ -61,10 +59,10 @@ import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.skyframe.serialization.PlatformConfigurationProvider;
 import com.google.devtools.build.lib.skyframe.serialization.SkycacheMetadataParams;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.LongVersionClientId;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId.SnapshotClientId;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheManager.AnalysisDeps;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Root.RootCodecDependencies;
 import com.google.devtools.common.options.OptionDefinition;
@@ -90,8 +88,9 @@ public final class RemoteAnalysisCacheFactory {
     var options = env.getOptions().getOptions(RemoteAnalysisCachingOptions.class);
     if (options == null
         || !env.getCommand().buildPhase().executes()
-        || options.getMode() == RemoteAnalysisCacheMode.OFF) {
-      RemoteAnalysisCacheDeps disabledDeps = RemoteAnalysisCacheDeps.createDisabled();
+        || options.getMode() == RemoteAnalysisCacheMode.OFF
+        || isDisabledForSnapshotWorkspace(env, options)) {
+      SkycacheDeps disabledDeps = SkycacheDeps.createDisabled();
       return new AnalysisDeps(
           RemoteAnalysisCacheManager.createDisabled(), disabledDeps, disabledDeps);
     }
@@ -164,32 +163,20 @@ public final class RemoteAnalysisCacheFactory {
             nullToEmpty(options.getAnalysisCacheKeyDistinguisherForTesting()),
             env.getUseFakeStampData(),
             workspaceInfoFromDiff.getSnapshot());
-    env.getRemoteAnalysisCachingEventListener().setClientId(clientId);
-    env.getRemoteAnalysisCachingEventListener()
-        .setUntrimmedConfigurationChecksum(untrimmedConfigurationChecksum);
     logger.atInfo().log(
         "Remote analysis caching SkyValue version: %s (actual evaluating version: %s)",
         frontierNodeVersion, workspaceInfoFromDiff.getEvaluatingVersion());
 
     // Create various objects we need
 
-    var compressionService =
-        checkNotNull(
-            env.getRuntime().getBlazeService(CompressionService.class),
-            "expected CompressionService to be available");
-
     RemoteAnalysisCachingServicesSupplier servicesSupplier =
         env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
-    try {
-      servicesSupplier.configure(
-          env.getOptions(),
-          options.getMode(),
-          clientId,
-          env.getCommandId().toString(),
-          env.getOriginatingUser());
-    } catch (SerializedAbruptExitException e) {
-      throw AbruptExitException.fromSerialized(e);
-    }
+    servicesSupplier.configure(
+        env.getOptions(),
+        options.getMode(),
+        clientId,
+        env.getCommandId().toString(),
+        env.getOriginatingUser());
 
     SafeExecutor commandExecutor = servicesSupplier.getCommandExecutor();
 
@@ -220,32 +207,31 @@ public final class RemoteAnalysisCacheFactory {
     // Create the return values
 
     var deps =
-        new RemoteAnalysisCacheDeps(
-            env.getReporter(),
+        new SkycacheDeps(
             options.getMode(),
-            options.getAnalysisCacheBailOnMissingFingerprint(),
             servicesSupplier,
             env.getRemoteAnalysisCachingEventListener(),
             objectCodecs,
-            compressionService,
             frontierNodeVersion,
             options.getSerializedFrontierProfile(),
             options.getSkycacheAnalysisOnly(),
             options.getEmitBepUploadEvents(),
+            options.getSerializationCacheMaxSize(),
             env.getBlazeWorkspace().getFingerprinterForAnalysisCaching(),
             env.getSkyframeExecutor().getEvaluator().getInMemoryGraph(),
             env.getEventBus(),
             env.getVersionGetter(),
             commandExecutor);
 
+    var currentInvocationState =
+        new RemoteAnalysisCachingServerState(
+            frontierNodeVersion, clientId, untrimmedConfigurationChecksum);
+
     ListenableFuture<AnalysisCacheInvalidator> analysisCacheInvalidator =
         createAnalysisCacheInvalidator(
             env.getReporter(),
-            clientId,
-            frontierNodeVersion,
-            untrimmedConfigurationChecksum,
+            currentInvocationState,
             objectCodecs,
-            compressionService,
             deps.getFingerprintValueServiceFuture(),
             servicesSupplier.getAnalysisCacheClient(),
             env.getRemoteAnalysisCachingEventListener(),
@@ -261,7 +247,8 @@ public final class RemoteAnalysisCacheFactory {
             topLevelTargets,
             options.getSkycacheMinimizeMemory(),
             env.getOptions().getOptions(KeepGoingOption.class).getKeepGoing(),
-            platformConfigurationProvider);
+            platformConfigurationProvider,
+            currentInvocationState);
 
     // Bail out if needed
 
@@ -278,15 +265,43 @@ public final class RemoteAnalysisCacheFactory {
                         + " specified). Falling back to local evaluation."));
         return new AnalysisDeps(
             RemoteAnalysisCacheManager.createDisabled(),
-            RemoteAnalysisCacheDeps.createDisabled(),
-            RemoteAnalysisCacheDeps.createDisabled());
+            SkycacheDeps.createDisabled(),
+            SkycacheDeps.createDisabled());
       }
     } else if (!options.getMode().serializesValues()) {
       throw new IllegalStateException("Unknown RemoteAnalysisCacheMode: " + options.getMode());
     }
 
-    env.getRemoteAnalysisCachingEventListener().recordSkyValueVersion(frontierNodeVersion);
+    RemoteAnalysisCachingEventListener eventListener = env.getRemoteAnalysisCachingEventListener();
+    eventListener.recordSkyValueVersion(frontierNodeVersion);
+    if (options.getMode().requiresBackendConnectivity()) {
+      eventListener.setLiveServiceStatsSuppliers(
+          deps::getFingerprintValueStoreStatsIfReady, deps::getAnalysisCacheClientStatsIfReady);
+    }
     return new AnalysisDeps(manager, deps, deps);
+  }
+
+  /**
+   * Returns true if the workspace is identified by a snapshot of its state and {@code
+   * --noskycache_in_snapshot_workspaces} was passed.
+   */
+  private static boolean isDisabledForSnapshotWorkspace(
+      CommandEnvironment env, RemoteAnalysisCachingOptions options) {
+    if (options.getSkycacheInSnapshotWorkspaces()) {
+      return false;
+    }
+    var workspaceInfoFromDiff = env.getWorkspaceInfoFromDiff();
+    if (workspaceInfoFromDiff == null) {
+      return false;
+    }
+    if (!(workspaceInfoFromDiff.getSnapshot().orElse(null) instanceof SnapshotClientId snapshot)) {
+      return false;
+    }
+    logger.atInfo().log(
+        "Skycache is disabled by --noskycache_in_snapshot_workspaces: workspace"
+            + " snapshot is %s",
+        snapshot);
+    return true;
   }
 
   private static ObjectCodecs initAnalysisObjectCodecs(
@@ -348,11 +363,8 @@ public final class RemoteAnalysisCacheFactory {
   @Nullable // In case we don't expect a connection to the analysis cache server
   private static ListenableFuture<AnalysisCacheInvalidator> createAnalysisCacheInvalidator(
       ExtendedEventHandler eventHandler,
-      ClientId clientId,
-      FrontierNodeVersion frontierNodeVersion,
-      String untrimmedConfigurationChecksum,
+      RemoteAnalysisCachingServerState currentInvocationState,
       ListenableFuture<? extends ObjectCodecs> objectCodecs,
-      CompressionService compressionService,
       ListenableFuture<? extends FingerprintValueService> fingerprintValueService,
       ListenableFuture<? extends RemoteAnalysisCacheClient> analysisCacheClient,
       RemoteAnalysisCachingEventListener eventListener,
@@ -366,11 +378,8 @@ public final class RemoteAnalysisCacheFactory {
             new AnalysisCacheInvalidator(
                 getDone(analysisCacheClient),
                 getDone(objectCodecs),
-                compressionService,
                 getDone(fingerprintValueService),
-                frontierNodeVersion,
-                clientId,
-                untrimmedConfigurationChecksum,
+                currentInvocationState,
                 eventHandler,
                 eventListener,
                 commandExecutor),

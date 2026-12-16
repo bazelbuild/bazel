@@ -74,6 +74,7 @@ import com.google.devtools.build.lib.profiler.MemoryProfiler;
 import com.google.devtools.build.lib.profiler.NetworkMetricsCollector;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
+import com.google.devtools.build.lib.runtime.CrashEvent;
 import com.google.devtools.build.lib.runtime.LocationPrinter;
 import com.google.devtools.build.lib.runtime.SpawnStats;
 import com.google.devtools.build.lib.skyframe.BuildResultListener;
@@ -87,8 +88,7 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Re
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingEventListener;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.TopLevelTargetsMatchStatus;
-import com.google.devtools.build.lib.util.Bucket;
+import com.google.devtools.build.lib.util.DecimalBucketer.Bucket;
 import com.google.devtools.build.lib.worker.WorkerProcessMetrics;
 import com.google.devtools.build.lib.worker.WorkerProcessMetricsCollector;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus;
@@ -112,6 +112,9 @@ import java.util.function.LongConsumer;
 import java.util.stream.Stream;
 
 class MetricsCollector {
+
+  private static final RemoteAnalysisCacheStatistics EMPTY_REMOTE_ANALYSIS_CACHE_STATISTICS =
+      collectRemoteAnalysisCacheStats(new RemoteAnalysisCachingEventListener());
 
   private final CommandEnvironment env;
   private final boolean recordMetricsForAllMnemonics;
@@ -141,6 +144,8 @@ class MetricsCollector {
 
   // Identify when the actual actions execution starts (excluding workspace status actions).
   private final AtomicBoolean executionStarted;
+
+  private final AtomicBoolean buildMetricsPosted = new AtomicBoolean(false);
 
   @CanIgnoreReturnValue
   private MetricsCollector(
@@ -310,12 +315,11 @@ class MetricsCollector {
   private ImmutableList<BuildMetrics.EvaluationStat> toEvaluationStats(
       ImmutableMap<SkyFunctionName, Integer> map) {
     return map.entrySet().stream()
-        .map(
-            e ->
-                BuildMetrics.EvaluationStat.newBuilder()
-                    .setSkyfunctionName(e.getKey().getName())
-                    .setCount(e.getValue())
-                    .build())
+        .map(e ->
+            BuildMetrics.EvaluationStat.newBuilder()
+                .setSkyfunctionName(e.getKey().getName())
+                .setCount(e.getValue())
+                .build())
         .collect(toImmutableList());
   }
 
@@ -336,7 +340,40 @@ class MetricsCollector {
   @SuppressWarnings("unused")
   @Subscribe
   public void onCommandPrecompleteEvent(CommandPrecompleteEvent event) {
-    env.getEventBus().post(new BuildMetricsEvent(createBuildMetrics()));
+    publishBuildMetrics(/* onCrash= */ false);
+  }
+
+  // On crashes and handled OOMs, CommandPrecompleteEvent is normally skipped, so publish remote
+  // analysis cache stats here when caching was active.
+  @SuppressWarnings("unused")
+  @Subscribe
+  public void onCrash(CrashEvent event) {
+    publishBuildMetrics(/* onCrash= */ true);
+  }
+
+  private void publishBuildMetrics(boolean onCrash) {
+    // An async crash on a background thread can race with afterCommand()'s
+    // CommandPrecompleteEvent. Claim buildMetricsPosted so BuildMetrics is recorded and posted at
+    // most once per command, and full metrics collection does not run after a crash has started.
+    if (!buildMetricsPosted.compareAndSet(false, true)) {
+      return;
+    }
+    BuildMetrics buildMetrics;
+    if (onCrash) {
+      RemoteAnalysisCacheStatistics remoteAnalysisCacheStatistics =
+          collectRemoteAnalysisCacheStats();
+      if (remoteAnalysisCacheStatistics.equals(EMPTY_REMOTE_ANALYSIS_CACHE_STATISTICS)) {
+        return;
+      }
+      buildMetrics =
+          BuildMetrics.newBuilder()
+              .setRemoteAnalysisCacheStatistics(remoteAnalysisCacheStatistics)
+              .build();
+    } else {
+      buildMetrics = createBuildMetrics();
+    }
+    env.setBuildMetrics(buildMetrics);
+    env.getEventBus().post(new BuildMetricsEvent(buildMetrics));
   }
 
   @Subscribe
@@ -365,6 +402,9 @@ class MetricsCollector {
             WorkerProcessMetricsCollector.MAX_PUBLISHED_WORKER_METRICS);
 
     addSkyframeStats(buildGraphMetrics);
+    buildGraphMetrics.addAllAnalysisEvaluationsDuringExecution(
+        toEvaluationStats(
+            env.getSkyframeExecutor().getAndClearAnalysisEvaluationsDuringExecution()));
 
     RemoteAnalysisCacheStatistics remoteAnalysisCacheStatistics = collectRemoteAnalysisCacheStats();
 
@@ -392,7 +432,7 @@ class MetricsCollector {
     return buildMetrics.build();
   }
 
-  private Distribution computeDistributionProto(List<Bucket> buckets) {
+  private static Distribution computeDistributionProto(List<Bucket> buckets) {
     Distribution.Builder result = Distribution.newBuilder();
 
     for (var b : buckets) {
@@ -408,10 +448,20 @@ class MetricsCollector {
 
   private RemoteAnalysisCacheStatistics collectRemoteAnalysisCacheStats() {
     RemoteAnalysisCachingEventListener listener = env.getRemoteAnalysisCachingEventListener();
+    RemoteAnalysisCachingServicesSupplier supplier =
+        env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
+    if (supplier != null && supplier.getPeers() != null) {
+      listener.recordPeers(supplier.getPeers());
+    }
+    return collectRemoteAnalysisCacheStats(listener);
+  }
+
+  private static RemoteAnalysisCacheStatistics collectRemoteAnalysisCacheStats(
+      RemoteAnalysisCachingEventListener listener) {
     RemoteAnalysisCacheStatistics.Builder result =
         RemoteAnalysisCacheStatistics.newBuilder()
-            .setCacheHits(listener.getCacheHits().size())
-            .setCacheMisses(listener.getCacheMisses().size());
+            .setCacheHits(listener.getCacheHitsCount())
+            .setCacheMisses(listener.getCacheMissesCount());
 
     for (var entry : listener.getMissesByReason().entrySet()) {
       result.addCacheMissesByReason(
@@ -431,6 +481,22 @@ class MetricsCollector {
 
     for (var entry : listener.getHitsBySkyFunctionName().entrySet()) {
       result.addCacheHitsBySkyfunction(
+          Entry.newBuilder()
+              .setKey(entry.getKey().getName())
+              .setValue(entry.getValue().get())
+              .build());
+    }
+
+    for (var entry : listener.getMissesDuringExecutionBySkyFunctionName().entrySet()) {
+      result.addAnalysisMissesDuringExecutionBySkyfunction(
+          Entry.newBuilder()
+              .setKey(entry.getKey().getName())
+              .setValue(entry.getValue().get())
+              .build());
+    }
+
+    for (var entry : listener.getHitsDuringExecutionBySkyFunctionName().entrySet()) {
+      result.addAnalysisHitsDuringExecutionBySkyfunction(
           Entry.newBuilder()
               .setKey(entry.getKey().getName())
               .setValue(entry.getValue().get())
@@ -457,8 +523,7 @@ class MetricsCollector {
               .build());
     }
 
-    FingerprintValueStore.Stats fvsStats =
-        env.getRemoteAnalysisCachingEventListener().getFingerprintValueStoreStats();
+    FingerprintValueStore.Stats fvsStats = listener.getFingerprintValueStoreStats();
     result
         .setValueStoreValueBytesReceived(fvsStats.valueBytesReceived())
         .setValueStoreValueBytesSent(fvsStats.valueBytesSent())
@@ -475,14 +540,7 @@ class MetricsCollector {
         .setValueStoreWriteBatchLatencyMicros(
             computeDistributionProto(fvsStats.setBatchLatencyMicros()));
 
-    RemoteAnalysisCacheClient.Stats raccStats =
-        env.getRemoteAnalysisCachingEventListener().getRemoteAnalysisCacheStats();
-    TopLevelTargetsMatchStatus matchStatus =
-        TopLevelTargetsMatchStatus.forNumber(raccStats.matchStatus());
-    if (matchStatus == null) {
-      // Possible version skew: the old LC doesn't know about the new enum value.
-      matchStatus = TopLevelTargetsMatchStatus.MATCH_STATUS_UNSPECIFIED;
-    }
+    RemoteAnalysisCacheClient.Stats raccStats = listener.getRemoteAnalysisCacheStats();
     result
         .setAnalysisCacheBytesReceived(raccStats.bytesReceived())
         .setAnalysisCacheKeyBytesSent(raccStats.bytesSent())
@@ -491,7 +549,7 @@ class MetricsCollector {
         .setAnalysisCacheReadLatencyMicros(computeDistributionProto(raccStats.latencyMicros()))
         .setAnalysisCacheReadBatchLatencyMicros(
             computeDistributionProto(raccStats.batchLatencyMicros()))
-        .setMetadataLookupResult(matchStatus);
+        .setMetadataLookupResult(raccStats.matchStatus());
 
     RemoteAnalysisCacheStatistics.InvalidationLookupMetrics invalidationMetrics =
         listener.getInvalidationLookupMetrics();
@@ -516,12 +574,6 @@ class MetricsCollector {
                   skyValueVersion.getReleaseVersionAndInstallationHash(BlazeVersionInfo.instance()))
               .setUseFakeStampData(skyValueVersion.getUseFakeStampData())
               .build());
-    }
-
-    RemoteAnalysisCachingServicesSupplier supplier =
-        env.getBlazeWorkspace().remoteAnalysisCachingServicesSupplier();
-    if (supplier != null && supplier.getPeers() != null) {
-      listener.recordPeers(supplier.getPeers());
     }
 
     for (var entry : listener.getPeers().entrySet()) {
@@ -598,16 +650,15 @@ class MetricsCollector {
     actionSummary.setActionsExecuted(spawnSummary.getOrDefault("total", 0));
     spawnSummary
         .entrySet()
-        .forEach(
-            e -> {
-              RunnerCount.Builder builder = RunnerCount.newBuilder();
-              builder.setName(e.getKey()).setCount(e.getValue());
-              String execKind = spawnStats.getExecKindFor(e.getKey());
-              if (execKind != null) {
-                builder.setExecKind(execKind);
-              }
-              actionSummary.addRunnerCount(builder.build());
-            });
+        .forEach(e -> {
+          RunnerCount.Builder builder = RunnerCount.newBuilder();
+          builder.setName(e.getKey()).setCount(e.getValue());
+          String execKind = spawnStats.getExecKindFor(e.getKey());
+          if (execKind != null) {
+            builder.setExecKind(execKind);
+          }
+          actionSummary.addRunnerCount(builder.build());
+        });
     return actionSummary.build();
   }
 
@@ -634,26 +685,24 @@ class MetricsCollector {
 
     skyframeStats
         .ruleStats()
-        .forEach(
-            a ->
-                builder.addRuleClass(
-                    RuleClassCount.newBuilder()
-                        .setKey(a.getKey())
-                        .setRuleClass(a.getName())
-                        .setCount(a.getCount())
-                        .setActionCount(a.getActionCount())
-                        .build()));
+        .forEach(a ->
+            builder.addRuleClass(
+                RuleClassCount.newBuilder()
+                    .setKey(a.getKey())
+                    .setRuleClass(a.getName())
+                    .setCount(a.getCount())
+                    .setActionCount(a.getActionCount())
+                    .build()));
     skyframeStats
         .aspectStats()
-        .forEach(
-            a ->
-                builder.addAspect(
-                    AspectCount.newBuilder()
-                        .setKey(a.getKey())
-                        .setAspectName(a.getName())
-                        .setCount(a.getCount())
-                        .setActionCount(a.getActionCount())
-                        .build()));
+        .forEach(a ->
+            builder.addAspect(
+                AspectCount.newBuilder()
+                    .setKey(a.getKey())
+                    .setAspectName(a.getName())
+                    .setCount(a.getCount())
+                    .setActionCount(a.getActionCount())
+                    .build()));
 
     ImmutableMultiset<StarlarkProvider> starlarkProviders = skyframeStats.starlarkProviders();
     StarlarkProviderStats.Builder providerStats =
@@ -663,25 +712,28 @@ class MetricsCollector {
             /* attemptToPrintRelativePaths= */ true,
             env.getDirectories().getWorkspace().asFragment());
     printer.packageLocatorCreated(env.getPackageLocator());
-    starlarkProviders.forEachEntry(
-        (provider, count) -> {
-          var providerBuilder =
-              providerStats
-                  .addProvidersBuilder()
-                  .setName(provider.getName())
-                  .setLocation(printer.getLocationString(provider.getLocation()))
-                  .setCount(count);
-          ImmutableMap<String, Integer> fields = provider.getFields();
-          if (fields != null) {
-            providerBuilder.getSchemaBuilder().setFieldCount(fields.size());
-          }
-        });
+    starlarkProviders.forEachEntry((provider, count) -> {
+      var providerBuilder =
+          providerStats
+              .addProvidersBuilder()
+              .setName(provider.getName())
+              .setLocation(printer.getLocationString(provider.getLocation()))
+              .setCount(count);
+      ImmutableMap<String, Integer> fields = provider.getFields();
+      if (fields != null) {
+        providerBuilder.getSchemaBuilder().setFieldCount(fields.size());
+      }
+    });
   }
 
   private static MemoryMetrics createMemoryMetrics() {
     MemoryMetrics.Builder memoryMetrics = MemoryMetrics.newBuilder();
     if (MemoryProfiler.instance().getHeapUsedMemoryAtFinish() > 0) {
       memoryMetrics.setUsedHeapSizePostBuild(MemoryProfiler.instance().getHeapUsedMemoryAtFinish());
+    }
+    if (MemoryProfiler.instance().getRustHeapUsedMemoryAtFinish() > 0) {
+      memoryMetrics.setUsedRustHeapSizePostBuild(
+          MemoryProfiler.instance().getRustHeapUsedMemoryAtFinish());
     }
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeap(), memoryMetrics::setPeakPostGcHeapSize);
@@ -693,12 +745,24 @@ class MetricsCollector {
     }
 
     setPeakHeapSize(
+        PostGCMemoryUseRecorder.get().getPeakPostGcRustHeap(),
+        memoryMetrics::setPeakPostGcRustHeapSize);
+
+    if (memoryMetrics.getPeakPostGcRustHeapSize() < memoryMetrics.getUsedRustHeapSizePostBuild()) {
+      memoryMetrics.setPeakPostGcRustHeapSize(memoryMetrics.getUsedRustHeapSizePostBuild());
+    }
+
+    setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapTenuredSpace(),
         memoryMetrics::setPeakPostGcTenuredSpaceHeapSize);
 
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapDuringExecution(),
         memoryMetrics::setPeakPostGcHeapSizeDuringExecution);
+
+    setPeakHeapSize(
+        PostGCMemoryUseRecorder.get().getPeakPostGcRustHeapDuringExecution(),
+        memoryMetrics::setPeakPostGcRustHeapSizeDuringExecution);
 
     setPeakHeapSize(
         PostGCMemoryUseRecorder.get().getPeakPostGcHeapTenuredSpaceDuringExecution(),
@@ -755,7 +819,7 @@ class MetricsCollector {
     for (WorkerProcessMetrics wpm : collectedWorkerProcessMetrics) {
       WorkerPoolStats poolStats =
           aggregatedPoolStats.computeIfAbsent(
-              wpm.getWorkerKeyHash(), (hash) -> new WorkerPoolStats(wpm.getMnemonic(), hash));
+              wpm.getWorkerKeyHash(), hash -> new WorkerPoolStats(wpm.getMnemonic(), hash));
       poolStats.update(wpm);
     }
     return WorkerPoolMetrics.newBuilder()

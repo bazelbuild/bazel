@@ -287,4 +287,68 @@ public class NestedSetFingerprintCacheTest {
 
     assertThat(digestBoth).isNotEqualTo(digestDifferent);
   }
+
+  @Test
+  public void testTwoCompoundTransitiveSetsFingerprintDeterministicAcrossInternerClear()
+      throws Exception {
+    // Depth-2 (flat) two-transitive merge with no direct elements.
+    NestedSet<String> flatA = NestedSetBuilder.<String>stableOrder().add("a").add("b").build();
+    NestedSet<String> flatB = NestedSetBuilder.<String>stableOrder().add("a").add("b").build();
+    assertThat(flatA.getChildren()).isSameInstanceAs(flatB.getChildren());
+    NestedSet<String> flatMergedHit =
+        NestedSetBuilder.<String>stableOrder().addTransitive(flatA).addTransitive(flatB).build();
+
+    NestedSetInterner.clear();
+    NestedSet<String> flatC = NestedSetBuilder.<String>stableOrder().add("a").add("b").build();
+    NestedSetInterner.clear();
+    NestedSet<String> flatD = NestedSetBuilder.<String>stableOrder().add("a").add("b").build();
+    assertThat(flatC.getChildren()).isNotSameInstanceAs(flatD.getChildren());
+    NestedSet<String> flatMergedMiss =
+        NestedSetBuilder.<String>stableOrder().addTransitive(flatC).addTransitive(flatD).build();
+
+    Fingerprint fFlatHit = new Fingerprint();
+    cache.addNestedSetToFingerprint(fFlatHit, flatMergedHit);
+    String hexFlatHit = fFlatHit.hexDigestAndReset();
+
+    Fingerprint fFlatMiss = new Fingerprint();
+    cache.addNestedSetToFingerprint(fFlatMiss, flatMergedMiss);
+    String hexFlatMiss = fFlatMiss.hexDigestAndReset();
+
+    assertThat(hexFlatHit).isEqualTo(hexFlatMiss);
+
+    // Depth-3 (nested compound children) two-transitive merge across inner and outer evictions.
+    NestedSet<String> inner1 = NestedSetBuilder.<String>stableOrder().add("x").add("y").build();
+    NestedSet<String> inner2 = NestedSetBuilder.<String>stableOrder().add("z").add("w").build();
+    NestedSet<String> deepA =
+        NestedSetBuilder.<String>stableOrder().addTransitive(inner1).addTransitive(inner2).build();
+    NestedSet<String> deepB =
+        NestedSetBuilder.<String>stableOrder().addTransitive(inner1).addTransitive(inner2).build();
+    assertThat(deepA.getChildren()).isSameInstanceAs(deepB.getChildren());
+    NestedSet<String> deepMergedHit =
+        NestedSetBuilder.<String>stableOrder().addTransitive(deepA).addTransitive(deepB).build();
+
+    NestedSetInterner.clear();
+    NestedSet<String> inner3 = NestedSetBuilder.<String>stableOrder().add("x").add("y").build();
+    NestedSet<String> inner4 = NestedSetBuilder.<String>stableOrder().add("z").add("w").build();
+    NestedSet<String> deepC =
+        NestedSetBuilder.<String>stableOrder().addTransitive(inner3).addTransitive(inner4).build();
+    NestedSetInterner.clear();
+    NestedSet<String> inner5 = NestedSetBuilder.<String>stableOrder().add("x").add("y").build();
+    NestedSet<String> inner6 = NestedSetBuilder.<String>stableOrder().add("z").add("w").build();
+    NestedSet<String> deepD =
+        NestedSetBuilder.<String>stableOrder().addTransitive(inner5).addTransitive(inner6).build();
+    assertThat(deepC.getChildren()).isNotSameInstanceAs(deepD.getChildren());
+    NestedSet<String> deepMergedMiss =
+        NestedSetBuilder.<String>stableOrder().addTransitive(deepC).addTransitive(deepD).build();
+
+    Fingerprint fDeepHit = new Fingerprint();
+    cache.addNestedSetToFingerprint(fDeepHit, deepMergedHit);
+    String hexDeepHit = fDeepHit.hexDigestAndReset();
+
+    Fingerprint fDeepMiss = new Fingerprint();
+    cache.addNestedSetToFingerprint(fDeepMiss, deepMergedMiss);
+    String hexDeepMiss = fDeepMiss.hexDigestAndReset();
+
+    assertThat(hexDeepHit).isEqualTo(hexDeepMiss);
+  }
 }

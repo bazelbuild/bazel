@@ -15,6 +15,7 @@
 
 package com.google.devtools.build.lib.bazel.bzlmod;
 
+import static com.google.common.base.Strings.isNullOrEmpty;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
@@ -57,6 +58,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
@@ -96,7 +98,16 @@ public class IndexRegistry implements Registry {
     ENFORCE
   }
 
+  /**
+   * The registry URL as configured, which may contain {@code %workspace%}. Repo rule attributes
+   * refer to files in the registry through this URL so that they don't depend on the location of
+   * the workspace.
+   */
+  private final String url;
+
+  /** The URI registry files are fetched from, with {@code %workspace%} expanded. */
   private final URI uri;
+
   private final Map<String, String> clientEnv;
   private final Gson gson;
   private final ImmutableMap<String, Optional<Checksum>> knownFileHashes;
@@ -111,6 +122,10 @@ public class IndexRegistry implements Registry {
   private static final String SOURCE_JSON_FILENAME = "source.json";
   private static final ImmutableList<String> ALLOWED_GIT_SCHEMES =
       ImmutableList.of("https://", "ssh://", "git://", "file://", "git@");
+
+  /** A full SHA-1 or SHA-256 Git object name. */
+  private static final Pattern FULL_GIT_COMMIT_HASH =
+      Pattern.compile("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}");
 
   /** Reads JSON strings, which are Unicode, as internal strings. */
   private static final TypeAdapter<String> INTERNAL_STRING_ADAPTER =
@@ -127,6 +142,7 @@ public class IndexRegistry implements Registry {
       }.nullSafe();
 
   public IndexRegistry(
+      String url,
       URI uri,
       Map<String, String> clientEnv,
       ImmutableMap<String, Optional<Checksum>> knownFileHashes,
@@ -134,6 +150,7 @@ public class IndexRegistry implements Registry {
       ImmutableMap<ModuleKey, String> previouslySelectedYankedVersions,
       Optional<Path> vendorDir,
       ImmutableSet<URI> moduleMirrors) {
+    this.url = url;
     this.uri = uri;
     this.clientEnv = clientEnv;
     this.gson =
@@ -150,6 +167,10 @@ public class IndexRegistry implements Registry {
 
   @Override
   public String getUrl() {
+    return url;
+  }
+
+  private String getFetchUrl() {
     return unicodeToInternal(uri.toString());
   }
 
@@ -285,13 +306,14 @@ public class IndexRegistry implements Registry {
   public ModuleFile getModuleFile(
       ModuleKey key, ExtendedEventHandler eventHandler, DownloadManager downloadManager)
       throws IOException, InterruptedException, NotFoundException {
-    String url = constructModuleFileUrl(key);
+    String url = constructModuleFileUrl(getFetchUrl(), key);
     byte[] content = grabFile(url, eventHandler, downloadManager, /* useChecksum= */ true);
     return ModuleFile.create(content, url);
   }
 
-  private String constructModuleFileUrl(ModuleKey key) {
-    return constructUrl(getUrl(), "modules", key.name(), key.version().toString(), "MODULE.bazel");
+  private String constructModuleFileUrl(String registryUrl, ModuleKey key) {
+    return constructUrl(
+        registryUrl, "modules", key.name(), key.version().toString(), "MODULE.bazel");
   }
 
   /** Represents fields available in {@code bazel_registry.json} for the registry. */
@@ -403,11 +425,10 @@ public class IndexRegistry implements Registry {
       case "archive" -> {
         ArchiveSourceJson typedSourceJson =
             parseJson(jsonString.get(), jsonUrl, ArchiveSourceJson.class);
-        var moduleFileUrl = constructModuleFileUrl(key);
-        var moduleFileChecksum = moduleFileHashes.get(moduleFileUrl).get();
+        var moduleFileChecksum =
+            moduleFileHashes.get(constructModuleFileUrl(getFetchUrl(), key)).get();
         yield createArchiveRepoSpec(
             typedSourceJson,
-            moduleFileUrl,
             moduleFileChecksum,
             getBazelRegistryJson(eventHandler, downloadManager),
             key);
@@ -421,9 +442,9 @@ public class IndexRegistry implements Registry {
       case "git_repository" -> {
         GitRepoSourceJson typedSourceJson =
             parseJson(jsonString.get(), jsonUrl, GitRepoSourceJson.class);
-        var moduleFileUrl = constructModuleFileUrl(key);
-        var moduleFileChecksum = moduleFileHashes.get(moduleFileUrl).get();
-        yield createGitRepoSpec(typedSourceJson, moduleFileUrl, moduleFileChecksum, key);
+        var moduleFileChecksum =
+            moduleFileHashes.get(constructModuleFileUrl(getFetchUrl(), key)).get();
+        yield createGitRepoSpec(typedSourceJson, moduleFileChecksum, key);
       }
       default ->
           throw new IOException(
@@ -433,7 +454,7 @@ public class IndexRegistry implements Registry {
 
   private String getSourceJsonUrl(ModuleKey key) {
     return constructUrl(
-        getUrl(), "modules", key.name(), key.version().toString(), SOURCE_JSON_FILENAME);
+        getFetchUrl(), "modules", key.name(), key.version().toString(), SOURCE_JSON_FILENAME);
   }
 
   private Optional<BazelRegistryJson> getBazelRegistryJson(
@@ -446,7 +467,7 @@ public class IndexRegistry implements Registry {
           var storedEventHandler = new StoredEventHandler();
           bazelRegistryJson =
               grabJson(
-                  constructUrl(getUrl(), "bazel_registry.json"),
+                  constructUrl(getFetchUrl(), "bazel_registry.json"),
                   BazelRegistryJson.class,
                   storedEventHandler,
                   downloadManager,
@@ -510,7 +531,6 @@ public class IndexRegistry implements Registry {
 
   private RepoSpec createArchiveRepoSpec(
       ArchiveSourceJson sourceJson,
-      String moduleFileUrl,
       Checksum moduleFileChecksum,
       Optional<BazelRegistryJson> bazelRegistryJson,
       ModuleKey key)
@@ -611,18 +631,15 @@ public class IndexRegistry implements Registry {
         .setOverlay(overlay.buildOrThrow())
         .setRemoteModuleFile(
             new RemoteFile(
-                moduleFileChecksum.toSubresourceIntegrity(), ImmutableList.of(moduleFileUrl)))
+                moduleFileChecksum.toSubresourceIntegrity(),
+                ImmutableList.of(constructModuleFileUrl(getUrl(), key))))
         .setRemotePatchStrip(sourceJson.patchStrip)
         .setArchiveType(sourceJson.archiveType)
         .build();
   }
 
   private RepoSpec createGitRepoSpec(
-      GitRepoSourceJson sourceJson,
-      String moduleFileUrl,
-      Checksum moduleFileChecksum,
-      ModuleKey key)
-      throws IOException {
+      GitRepoSourceJson sourceJson, Checksum moduleFileChecksum, ModuleKey key) throws IOException {
     if (sourceJson.remote == null) {
       throw new IOException(
           String.format("Missing remote in git_repository source for module %s", key));
@@ -633,16 +650,29 @@ public class IndexRegistry implements Registry {
               "Invalid remote URL scheme: \"%s\" for module %s. Only %s are allowed.",
               sourceJson.remote, key, String.join(", ", ALLOWED_GIT_SCHEMES)));
     }
-    if (sourceJson.commit != null && !sourceJson.commit.matches("^[0-9a-fA-F]{7,64}$")) {
+    if (sourceJson.tag != null) {
       throw new IOException(
           String.format(
-              "Invalid commit: \"%s\" for module %s. Must be a valid commit hash.",
-              sourceJson.commit, key));
+              "Unsupported tag: \"%s\" for module %s. git_repository sources in a registry must be"
+                  + " pinned with a full commit hash in \"commit\" instead of a tag.",
+              sourceJson.tag, key));
     }
-    if (sourceJson.tag != null && sourceJson.tag.startsWith("-")) {
+    if (isNullOrEmpty(sourceJson.commit)) {
       throw new IOException(
           String.format(
-              "Invalid tag: \"%s\" for module %s. Cannot start with '-'.", sourceJson.tag, key));
+              "Missing commit in git_repository source for module %s. Must be a full 40- or"
+                  + " 64-character commit hash.",
+              key));
+    }
+    // MODULE.bazel.lock only records the hashes of registry files such as source.json, so only a
+    // full commit hash pins the fetched contents. Abbreviated hashes are resolved against whatever
+    // the remote serves.
+    if (!FULL_GIT_COMMIT_HASH.matcher(sourceJson.commit).matches()) {
+      throw new IOException(
+          String.format(
+              "Invalid commit: \"%s\" for module %s. Must be a full 40- or 64-character commit"
+                  + " hash.",
+              sourceJson.commit, key));
     }
 
     // Build remote patches as key-value pairs of "url" => "integrity".
@@ -669,14 +699,14 @@ public class IndexRegistry implements Registry {
         .setRemote(sourceJson.remote)
         .setCommit(sourceJson.commit)
         .setShallowSince(sourceJson.shallowSince)
-        .setTag(sourceJson.tag)
         .setInitSubmodules(sourceJson.initSubmodules)
         .setVerbose(sourceJson.verbose)
         .setStripPrefix(sourceJson.stripPrefix)
         .setAddPrefix(sourceJson.addPrefix)
         .setRemoteModuleFile(
             new RemoteFile(
-                moduleFileChecksum.toSubresourceIntegrity(), ImmutableList.of(moduleFileUrl)))
+                moduleFileChecksum.toSubresourceIntegrity(),
+                ImmutableList.of(constructModuleFileUrl(getUrl(), key))))
         .setRemotePatches(remotePatches.buildKeepingLast())
         .setRemotePatchStrip(sourceJson.patchStrip)
         .build();
@@ -688,7 +718,7 @@ public class IndexRegistry implements Registry {
       throws IOException, InterruptedException {
     Optional<MetadataJson> metadataJson =
         grabJson(
-            constructUrl(getUrl(), "modules", moduleName, "metadata.json"),
+            constructUrl(getFetchUrl(), "modules", moduleName, "metadata.json"),
             MetadataJson.class,
             eventHandler,
             downloadManager,

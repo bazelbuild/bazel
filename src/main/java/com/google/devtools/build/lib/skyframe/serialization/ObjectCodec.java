@@ -81,6 +81,41 @@ public interface ObjectCodec<T> extends ProfilerLocationProvider {
   }
 
   /**
+   * Describes the wire layout produced by an {@link ObjectCodec}'s {@link #serialize} method.
+   *
+   * <p>External deserializers can use this to verify that a codec writes an object's fields in a
+   * known, predictable order without custom framing.
+   */
+  public enum SerializationLayout {
+    /**
+     * Fields are written in {@code @AutoCodec} layout: instantiator parameter order (for {@code
+     * DeferredObjectCodec}-based generated codecs) or superclass-first declaration order of
+     * non-static, non-transient fields (for interning generated codecs and opt-in handwritten
+     * codecs that write those fields directly without custom framing).
+     */
+    AUTO_CODEC,
+    /**
+     * Fields are written in {@link DynamicCodec} layout: all non-static, non-transient fields
+     * sorted alphabetically by declaring class name, then field name.
+     */
+    DYNAMIC_CODEC,
+    /** Custom or unspecified wire layout. */
+    OTHER
+  }
+
+  /**
+   * Returns the wire {@link SerializationLayout} produced by this codec.
+   *
+   * <p>Defaults to {@link SerializationLayout#OTHER}. Handwritten codecs must only override this to
+   * return {@link SerializationLayout#AUTO_CODEC} or {@link SerializationLayout#DYNAMIC_CODEC} if
+   * their {@link #serialize} implementation writes the corresponding field sequence directly to
+   * {@code codedOut} without extra framing bytes.
+   */
+  default SerializationLayout getSerializationLayout() {
+    return SerializationLayout.OTHER;
+  }
+
+  /**
    * The type of codec to generate.
    *
    * <p>This determines how the codec is registered in the {@link

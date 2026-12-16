@@ -918,5 +918,116 @@ EOF
   fi
 }
 
+# Creates a Git repository with the given object format at the given path with
+# two commits:
+#   * the first one, tagged "v1" and branched as "feature", has an "info" file
+#     with contents "tagged";
+#   * the second one, at the default branch, has an "info" file with contents
+#     "head".
+# Returns 1 if the installed version of Git doesn't support the object format.
+function create_repo_with_object_format() {
+  local repo_dir="$1"
+  local object_format="$2"
+  mkdir -p "$repo_dir"
+  git -C "$repo_dir" init -q --object-format="$object_format" || return 1
+  cat > "$repo_dir/BUILD.bazel" <<'EOF'
+exports_files(["info"])
+EOF
+  echo "tagged" > "$repo_dir/info"
+  git -C "$repo_dir" add .
+  git -C "$repo_dir" -c user.name=bazel -c user.email=bazel@example.com \
+    commit -qm tagged
+  git -C "$repo_dir" tag v1
+  git -C "$repo_dir" branch feature
+  echo "head" > "$repo_dir/info"
+  git -C "$repo_dir" -c user.name=bazel -c user.email=bazel@example.com \
+    commit -qam head
+}
+
+# Fetches a repository with the given object format ("sha1" or "sha256") by
+# commit, tag and branch and checks the fetched contents. The remaining
+# arguments are passed to `bazel build`, which must make Git's default object
+# format differ from the given one so that the test fails if the local
+# repository isn't initialized with the object format of the remote.
+#
+# With "with_remote_head", the repository is also fetched at its default
+# branch, which requires `git ls-remote` to report the object format via the
+# remote's HEAD.
+#
+# With "without_remote_head", the remote's HEAD points to an unborn branch, so
+# `git ls-remote` can't report the object format via HEAD. This verifies that
+# the format is derived from the length of the full commit hash for `commit`
+# and queried via the specific ref for `tag` and `branch`.
+function do_object_format_test() {
+  local object_format="$1"
+  local remote_head="$2"
+  shift 2
+
+  local repo_dir="$TEST_TMPDIR/repos/$object_format"
+  if ! create_repo_with_object_format "$repo_dir" "$object_format"; then
+    echo "Git $(git --version) doesn't support --object-format=$object_format. Skipping test."
+    return
+  fi
+  local commit_hash
+  commit_hash="$(git -C "$repo_dir" rev-parse HEAD)"
+  local expected_length=40
+  [[ "$object_format" == sha256 ]] && expected_length=64
+  [[ ${#commit_hash} -eq $expected_length ]] \
+    || fail "Expected a $object_format commit hash, got $commit_hash"
+
+  cat >> MODULE.bazel <<EOF
+git_repository = use_repo_rule('@bazel_tools//tools/build_defs/repo:git.bzl', 'git_repository')
+git_repository(name = "by_commit", remote = "$repo_dir", commit = "$commit_hash")
+git_repository(name = "by_tag", remote = "$repo_dir", tag = "v1")
+git_repository(name = "by_branch", remote = "$repo_dir", branch = "feature")
+EOF
+  local srcs='"@by_commit//:info", "@by_tag//:info", "@by_branch//:info"'
+  printf '%s\n' head tagged tagged > expected.txt
+  if [[ "$remote_head" == with_remote_head ]]; then
+    cat >> MODULE.bazel <<EOF
+git_repository(name = "by_default_branch", remote = "$repo_dir")
+EOF
+    srcs+=', "@by_default_branch//:info"'
+    echo head >> expected.txt
+  else
+    git -C "$repo_dir" symbolic-ref HEAD refs/heads/unborn
+    [[ -z "$(git ls-remote -- "$repo_dir" HEAD)" ]] \
+      || fail "Expected the remote's HEAD to be unborn"
+  fi
+  cat > BUILD.bazel <<EOF
+genrule(
+    name = "info",
+    srcs = [$srcs],
+    outs = ["info.txt"],
+    cmd = "cat \$(SRCS) > \$@",
+)
+EOF
+
+  bazel build "$@" //:info >& "$TEST_log" || fail "Expected build to succeed"
+  diff bazel-bin/info.txt expected.txt || fail "Unexpected contents of info.txt"
+}
+
+function test_git_repository_sha256_object_format() {
+  # Git's default object format is SHA-1.
+  do_object_format_test sha256 with_remote_head
+}
+
+function test_git_repository_sha256_object_format_without_remote_head() {
+  # Git's default object format is SHA-1.
+  do_object_format_test sha256 without_remote_head
+}
+
+# Git 3.0 will default to SHA-256 for new repositories, which must not affect
+# fetching SHA-1 repositories.
+function test_git_repository_sha1_object_format_with_sha256_default() {
+  do_object_format_test sha1 with_remote_head \
+    --repo_env=GIT_DEFAULT_HASH=sha256
+}
+
+function test_git_repository_sha1_object_format_with_sha256_default_without_remote_head() {
+  do_object_format_test sha1 without_remote_head \
+    --repo_env=GIT_DEFAULT_HASH=sha256
+}
+
 run_suite "Starlark git_repository tests"
 

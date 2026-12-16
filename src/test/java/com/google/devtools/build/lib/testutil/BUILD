@@ -328,29 +328,12 @@ java_library(
 )
 
 java_library(
-    name = "TestServices",
-    testonly = True,
-    srcs = [
-        "TestServices.java",
-    ],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/bazel:bazel_services",
-        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_service",
-        "//third_party/java/guava:collect",
-    ],
-)
-
-java_library(
     name = "SkyframeExecutorTestHelper",
     srcs = [
         "SkyframeExecutorTestHelper.java",
     ],
     visibility = ["//visibility:public"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service_impl",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_core",
-    ],
+    deps = ["//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_core"],
 )
 
 java_library(

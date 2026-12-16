@@ -431,6 +431,48 @@ class BazelModuleTest(test_base.TestBase):
         stderr,
     )
 
+  def testFailedExtensionIsRetriedOnNextBuild(self):
+    state = pathlib.Path(self._temp, 'extension_state')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:extension.bzl", "ext")',
+            'use_repo(ext, "result")',
+        ],
+    )
+    self.ScratchFile('BUILD')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def _repo(ctx):',
+            '    ctx.file("BUILD", \'filegroup(name = "ok")\')',
+            'repo = repository_rule(implementation = _repo)',
+            'def _ext(ctx):',
+            '    state = ctx.read(%r, watch = "no")' % state.as_posix(),
+            '    if state != "ready":',
+            '        fail("extension saw " + state)',
+            '    repo(name = "result")',
+            'ext = module_extension(implementation = _ext)',
+        ],
+    )
+    args = ['build', '--noanalyze', '--lockfile_mode=off', '@result//:ok']
+    _, server_pid, _ = self.RunBazel(['info', 'server_pid'])
+
+    for value in ('first failure', 'second failure'):
+      state.write_text(value, encoding='utf-8')
+      exit_code, _, stderr = self.RunBazel(args, allow_failure=True)
+      self.AssertExitCode(exit_code, 48, stderr)
+      self.assertIn('extension saw ' + value, '\n'.join(stderr))
+
+    state.write_text('ready', encoding='utf-8')
+    self.RunBazel(args)
+    # The successful result remains valid because the extension did not watch
+    # state.
+    state.write_text('unexpected retry', encoding='utf-8')
+    self.RunBazel(args)
+    _, final_pid, _ = self.RunBazel(['info', 'server_pid'])
+    self.assertEqual(server_pid, final_pid)
+
   def testDownload(self):
     data_path = self.ScratchFile('data.txt', ['some data'])
     data_url = pathlib.Path(data_path).resolve().as_uri()
@@ -1537,6 +1579,143 @@ class BazelModuleTest(test_base.TestBase):
     self.ScratchFile('foo_deps.txt')
     self.ScratchFile('bar_deps.txt', ['@foo//:output.txt'])
     self.RunBazel(['build', repo_contents_cache, '@foo//:output.txt'])
+
+  def testRefetchedRepoOnlyReloadsChangedPackages(self):
+    self.ScratchFile(
+        'BUILD', ['filegroup(name = "all", srcs = ["@my_repo//:all"])']
+    )
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _impl(ctx):',
+            '    print("JUST FETCHED")',
+            (
+                '    ctx.file("REPO.bazel", "repo(default_visibility ='
+                " ['//visibility:public'])\")"
+            ),
+            '    ctx.file("defs.bzl", "NAME = \'lib\'")',
+            (
+                '    ctx.file("BUILD", "filegroup(name = \'all\', srcs ='
+                " ['//a:lib', '//b:lib'])\")"
+            ),
+            (
+                "    content = \"load('//:defs.bzl', 'NAME')\\nfilegroup(name ="
+                ' NAME)\\n"'
+            ),
+            (
+                '    ctx.file("a/BUILD", "# " + ctx.attr.comment + "\\n" +'
+                ' content)'
+            ),
+            '    ctx.file("b/BUILD", content)',
+            'my_repo = repository_rule(',
+            '    _impl,',
+            '    attrs = {"unused": attr.string(), "comment": attr.string()},',
+            ')',
+        ],
+    )
+
+    def write_module_file(unused, comment):
+      self.ScratchFile(
+          'MODULE.bazel',
+          [
+              'my_repo = use_repo_rule("//:repo.bzl", "my_repo")',
+              'my_repo(name = "my_repo", unused = "%s", comment = "%s")'
+              % (unused, comment),
+          ],
+      )
+
+    write_module_file(unused='1', comment='1')
+    self.RunBazel(['build', '--nobuild', '//:all'])
+
+    # The repo is fetched again, but its files have the same contents.
+    write_module_file(unused='2', comment='1')
+    _, _, stderr = self.RunBazel(['build', '--nobuild', '//:all'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn(
+        'Analyzed target //:all (0 packages loaded, 0 targets configured).',
+        stderr,
+    )
+
+    # The repo is fetched again and a single BUILD file has new contents.
+    write_module_file(unused='2', comment='2')
+    _, _, stderr = self.RunBazel(['build', '--nobuild', '//:all'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn(
+        'Analyzed target //:all (1 packages loaded, 3 targets configured).',
+        stderr,
+    )
+
+  def testReevaluatedModuleExtensionOnlyReloadsChangedPackages(self):
+    self.ScratchFile(
+        'BUILD', ['filegroup(name = "all", srcs = ["@hub//a", "@hub//b"])']
+    )
+    ext_bzl = [
+        'def _hub_impl(ctx):',
+        '    print("JUST FETCHED")',
+        (
+            '    ctx.file("REPO.bazel", "repo(default_visibility ='
+            " ['//visibility:public'])\")"
+        ),
+        '    ctx.file("BUILD")',
+        '    for package in ctx.attr.packages:',
+        (
+            '        ctx.file(package + "/BUILD", "filegroup(name = \'%s\')" %'
+            ' package)'
+        ),
+        (
+            '_hub = repository_rule(_hub_impl, attrs = {"packages":'
+            ' attr.string_list()})'
+        ),
+        'def _ext_impl(ctx):',
+        '    print("JUST EVALUATED")',
+        '    _hub(',
+        '        name = "hub",',
+        (
+            '        packages = [t.name for m in ctx.modules for t in'
+            ' m.tags.package],'
+        ),
+        '    )',
+        'ext = module_extension(',
+        '    _ext_impl,',
+        (
+            '    tag_classes = {"package": tag_class(attrs = {"name":'
+            ' attr.string()})},'
+        ),
+        ')',
+    ]
+    self.ScratchFile('ext.bzl', ext_bzl)
+    module_file = [
+        'ext = use_extension("//:ext.bzl", "ext")',
+        'use_repo(ext, "hub")',
+        'ext.package(name = "a")',
+        'ext.package(name = "b")',
+    ]
+    self.ScratchFile('MODULE.bazel', module_file)
+    self.RunBazel(['build', '--nobuild', '//:all'])
+
+    # The hub repo gains a package, which leaves the existing ones untouched.
+    self.ScratchFile('MODULE.bazel', module_file + ['ext.package(name = "c")'])
+    _, _, stderr = self.RunBazel(['build', '--nobuild', '//:all'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST EVALUATED', stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn(
+        'Analyzed target //:all (0 packages loaded, 0 targets configured).',
+        stderr,
+    )
+
+    # An update of the extension doesn't change what the hub repo contains.
+    self.ScratchFile('ext.bzl', ['# A comment.'] + ext_bzl)
+    _, _, stderr = self.RunBazel(['build', '--nobuild', '//:all'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST EVALUATED', stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertIn(
+        'Analyzed target //:all (0 packages loaded, 0 targets configured).',
+        stderr,
+    )
 
 
 if __name__ == '__main__':

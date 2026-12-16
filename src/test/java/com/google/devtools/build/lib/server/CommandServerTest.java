@@ -83,13 +83,18 @@ public final class CommandServerTest {
   record ServerAndStub(CommandServer server, CommandServerStub stub) {}
 
   private ServerAndStub createServerAndStub(CommandDispatcher dispatcher) throws Exception {
+    return createServerAndStub(dispatcher, ShutdownHooks.createUnregistered());
+  }
+
+  private ServerAndStub createServerAndStub(
+      CommandDispatcher dispatcher, ShutdownHooks shutdownHooks) throws Exception {
     Path serverDirectory = fileSystem.getPath("/bazel_server_directory");
     serverDirectory.createDirectoryAndParents();
 
     String name = InProcessServerBuilder.generateName();
 
     GrpcCommandServer grpcCommandServer =
-        new GrpcCommandServerImpl() {
+        new GrpcCommandServer() {
           @Override
           protected Server bind(int port) throws IOException {
             return InProcessServerBuilder.forName(name)
@@ -104,7 +109,7 @@ public final class CommandServerTest {
         new CommandServer(
             grpcCommandServer,
             dispatcher,
-            ShutdownHooks.createUnregistered(),
+            shutdownHooks,
             new PidFileWatcher(fileSystem.getPath("/thread-not-running-dont-need"), SERVER_PID),
             new JavaClock(),
             /* port= */ 0,
@@ -1173,6 +1178,67 @@ public final class CommandServerTest {
             idleTaskResults.get().stream()
                 .map(s -> new IdleTask.Result(s.name(), s.status(), Duration.ZERO)))
         .containsExactly(new IdleTask.Result("task", IdleTask.Status.SUCCESS, Duration.ZERO));
+  }
+
+  private List<String> runCommandWithOutputBaseCleanup(
+      BlazeCommandResult commandResult, boolean preserveOutputBase, Path... filesToDeleteAtExit)
+      throws Exception {
+    ShutdownHooks shutdownHooks = ShutdownHooks.createUnregistered();
+    for (Path file : filesToDeleteAtExit) {
+      shutdownHooks.deleteAtExit(file);
+    }
+    List<String> cleanupsRan = new ArrayList<>();
+    shutdownHooks.deleteOutputBaseAtExit(() -> cleanupsRan.add("deleteOutputBase"));
+
+    CommandDispatcher dispatcher =
+        (policy, args, outErr, timeout, verbosity, desc, startMs, opts, idle, exts, reporter) ->
+            commandResult;
+    ServerAndStub serverAndStub = createServerAndStub(dispatcher, shutdownHooks);
+
+    CountDownLatch done = new CountDownLatch(1);
+    serverAndStub
+        .stub()
+        .run(
+            createRequest("shutdown").toBuilder().setPreserveOutputBase(preserveOutputBase).build(),
+            createResponseObserver(new ArrayList<>(), done));
+    done.await();
+    if (!commandResult.shutdown()) {
+      serverAndStub.server().shutdown();
+    }
+    serverAndStub.server().awaitTermination();
+    shutdownHooks.runHooks();
+    return cleanupsRan;
+  }
+
+  @Test
+  public void testPreserveOutputBaseCancelsDeletionOnShutdown() throws Exception {
+    Path registeredFile = fileSystem.getPath("/server_status_file");
+    registeredFile.createDirectoryAndParents();
+
+    assertThat(
+            runCommandWithOutputBaseCleanup(
+                BlazeCommandResult.shutdownOnSuccess(),
+                /* preserveOutputBase= */ true,
+                registeredFile))
+        .isEmpty();
+    assertThat(registeredFile.exists()).isFalse();
+  }
+
+  @Test
+  public void testShutdownWithoutPreserveOutputBaseRunsDeletion() throws Exception {
+    assertThat(
+            runCommandWithOutputBaseCleanup(
+                BlazeCommandResult.shutdownOnSuccess(), /* preserveOutputBase= */ false))
+        .containsExactly("deleteOutputBase");
+  }
+
+  @Test
+  public void testPreserveOutputBaseDoesNotCancelDeletionWhenCommandDoesNotShutDown()
+      throws Exception {
+    assertThat(
+            runCommandWithOutputBaseCleanup(
+                BlazeCommandResult.success(), /* preserveOutputBase= */ true))
+        .containsExactly("deleteOutputBase");
   }
 
   private static StreamObserver<RunResponse> createResponseObserver(

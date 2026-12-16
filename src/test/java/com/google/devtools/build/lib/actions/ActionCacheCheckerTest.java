@@ -65,6 +65,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -124,11 +125,20 @@ public final class ActionCacheCheckerTest {
   }
 
   private ActionCacheChecker createActionCacheChecker(boolean storeOutputMetadata) {
-    return createActionCacheChecker(storeOutputMetadata, ImmutableSet.of());
+    return createActionCacheChecker(
+        storeOutputMetadata, /* reconstructOutputMetadata= */ false, ImmutableSet.of());
   }
 
   private ActionCacheChecker createActionCacheChecker(
       boolean storeOutputMetadata, ImmutableSet<Label> bustActionCachesTargets) {
+    return createActionCacheChecker(
+        storeOutputMetadata, /* reconstructOutputMetadata= */ false, bustActionCachesTargets);
+  }
+
+  private ActionCacheChecker createActionCacheChecker(
+      boolean storeOutputMetadata,
+      boolean reconstructOutputMetadata,
+      ImmutableSet<Label> bustActionCachesTargets) {
     return new ActionCacheChecker(
         cache,
         new FakeArtifactResolverBase(),
@@ -138,6 +148,7 @@ public final class ActionCacheCheckerTest {
         ActionCacheChecker.CacheConfig.builder()
             .setEnabled(true)
             .setStoreOutputMetadata(storeOutputMetadata)
+            .setReconstructOutputMetadata(reconstructOutputMetadata)
             .setBustActionCachesTargets(bustActionCachesTargets)
             .build());
   }
@@ -307,8 +318,9 @@ public final class ActionCacheCheckerTest {
 
       // Real action execution would happen here.
       ActionExecutionContext context = mock(ActionExecutionContext.class);
+      when(context.getInputMetadataProvider()).thenReturn(inputMetadataProvider);
       when(context.getOutputMetadataStore()).thenReturn(outputMetadataStore);
-      action.execute(context);
+      ActionResult result = action.execute(context);
 
       cacheChecker.updateActionCache(
           action,
@@ -318,7 +330,8 @@ public final class ActionCacheCheckerTest {
           clientEnv,
           OutputPermissions.READONLY,
           actionExecutionSalt,
-          useArchivedTreeArtifacts);
+          useArchivedTreeArtifacts,
+          result != null ? result.discoveredSchedulingDependencies() : ImmutableSet.of());
     }
   }
 
@@ -652,7 +665,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isEqualTo(createRemoteMetadata(content));
     assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
@@ -668,7 +681,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isTrue();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isNull();
     assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
@@ -693,7 +706,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isTrue();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isEqualTo(createRemoteMetadata(""));
     assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
@@ -708,7 +721,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isNull();
     assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
@@ -738,7 +751,7 @@ public final class ActionCacheCheckerTest {
 
     assertThat(output.getPath().exists()).isFalse();
     assertThat(token).isNull();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isEqualTo(createRemoteMetadata(content));
     assertThat(metadataHandler.getOutputMetadata(output)).isEqualTo(createRemoteMetadata(content));
@@ -772,7 +785,7 @@ public final class ActionCacheCheckerTest {
 
     assertThat(output.getPath().exists()).isFalse();
     assertThat(token).isNotNull();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNull();
   }
 
@@ -801,7 +814,7 @@ public final class ActionCacheCheckerTest {
 
     assertThat(output.getPath().exists()).isFalse();
     assertThat(token).isNotNull();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNull();
   }
 
@@ -823,7 +836,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isEqualTo(createRemoteMetadata(content, resolvedPath));
   }
@@ -877,7 +890,7 @@ public final class ActionCacheCheckerTest {
             .set(MissReason.NOT_CACHED, 1)
             .set(MissReason.DIGEST_MISMATCH, 1)
             .build());
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isEqualTo(createRemoteMetadata(content2));
   }
@@ -902,7 +915,7 @@ public final class ActionCacheCheckerTest {
     assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
     assertThat(fakeOutputMetadataStore.fileMetadata).containsExactly(output, metadata);
 
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isEqualTo(metadata);
   }
@@ -936,7 +949,7 @@ public final class ActionCacheCheckerTest {
             .set(MissReason.DIGEST_MISMATCH, 1)
             .build());
 
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputFile(output)).isEqualTo(metadata);
   }
@@ -962,7 +975,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(
@@ -990,7 +1003,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(
@@ -1018,7 +1031,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(
@@ -1059,7 +1072,7 @@ public final class ActionCacheCheckerTest {
 
     assertThat(token).isNull();
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(
@@ -1093,7 +1106,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(
@@ -1123,7 +1136,7 @@ public final class ActionCacheCheckerTest {
     runAction(action);
 
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output).archivedFileValue()).isEmpty();
     assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
@@ -1170,7 +1183,7 @@ public final class ActionCacheCheckerTest {
             /* resolvedPath= */ Optional.empty());
     assertThat(token).isNull();
     assertThat(output.getPath().exists()).isFalse();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(SerializableTreeArtifactValue.create(expectedMetadata));
@@ -1251,7 +1264,7 @@ public final class ActionCacheCheckerTest {
                 "file2", createRemoteMetadata("modified_remote")),
             /* archivedArtifactValue= */ Optional.empty(),
             /* resolvedPath= */ Optional.empty());
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(SerializableTreeArtifactValue.create(expectedMetadata));
@@ -1318,7 +1331,7 @@ public final class ActionCacheCheckerTest {
             ImmutableMap.of(),
             Optional.of(createRemoteMetadata("modified")),
             /* resolvedPath= */ Optional.empty());
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(SerializableTreeArtifactValue.create(expectedMetadata));
@@ -1364,7 +1377,7 @@ public final class ActionCacheCheckerTest {
 
     assertThat(output.getPath().exists()).isFalse();
     assertThat(token).isNotNull();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNull();
   }
 
@@ -1408,7 +1421,7 @@ public final class ActionCacheCheckerTest {
 
     assertThat(output.getPath().exists()).isFalse();
     assertThat(token).isNotNull();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNull();
   }
 
@@ -1443,7 +1456,7 @@ public final class ActionCacheCheckerTest {
         OutputChecker.TRUST_ALL,
         initiallyEnabled);
 
-    assertThat(cache.get(output.getExecPathString())).isNotNull();
+    assertThat(cache.get(output.getExecPath())).isNotNull();
 
     Token token =
         cacheChecker.getTokenIfNeedToExecute(
@@ -1459,7 +1472,7 @@ public final class ActionCacheCheckerTest {
             !initiallyEnabled);
 
     assertThat(token).isNotNull();
-    assertThat(cache.get(output.getExecPathString())).isNull();
+    assertThat(cache.get(output.getExecPath())).isNull();
   }
 
   private static void writeContentAsLatin1(Path path, String content) throws IOException {
@@ -1505,7 +1518,7 @@ public final class ActionCacheCheckerTest {
     assertThat(token).isNull();
     assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
     assertThat(output.getPath().exists()).isTrue();
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(
@@ -1549,7 +1562,7 @@ public final class ActionCacheCheckerTest {
     runAction(action, metadataHandler, metadataHandler);
 
     assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(output))
         .isEqualTo(
@@ -1595,7 +1608,7 @@ public final class ActionCacheCheckerTest {
     assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
     assertThat(fakeOutputMetadataStore.treeMetadata).containsExactly(tree, treeMetadata);
 
-    ActionCache.Entry entry = cache.get(tree.getExecPathString());
+    ActionCache.Entry entry = cache.get(tree.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(tree))
         .isEqualTo(
@@ -1631,7 +1644,7 @@ public final class ActionCacheCheckerTest {
     assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
     assertThat(fakeOutputMetadataStore.treeMetadata).containsExactly(tree, treeMetadata);
 
-    ActionCache.Entry entry = cache.get(tree.getExecPathString());
+    ActionCache.Entry entry = cache.get(tree.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(tree))
         .isEqualTo(
@@ -1677,7 +1690,7 @@ public final class ActionCacheCheckerTest {
             .set(MissReason.DIGEST_MISMATCH, 1)
             .build());
 
-    ActionCache.Entry entry = cache.get(tree.getExecPathString());
+    ActionCache.Entry entry = cache.get(tree.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.getOutputTree(tree))
         .isEqualTo(
@@ -1713,9 +1726,9 @@ public final class ActionCacheCheckerTest {
     assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
     assertThat(fakeOutputMetadataStore.fileMetadata).containsExactly(output, metadata);
 
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
-    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPathString());
+    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPath());
   }
 
   @Test
@@ -1749,9 +1762,9 @@ public final class ActionCacheCheckerTest {
             .set(MissReason.DIGEST_MISMATCH, 1)
             .build());
 
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
-    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPathString());
+    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPath());
   }
 
   @Test
@@ -1784,9 +1797,9 @@ public final class ActionCacheCheckerTest {
             .set(MissReason.DIGEST_MISMATCH, 1)
             .build());
 
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
-    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPathString());
+    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPath());
   }
 
   @Test
@@ -1819,9 +1832,139 @@ public final class ActionCacheCheckerTest {
             .set(MissReason.DIGEST_MISMATCH, 1)
             .build());
 
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
-    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPathString());
+    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPath());
+  }
+
+  @Test
+  public void saveOutputMetadata_constantMetadataRemoteOutput_cachedAndInjected() throws Exception {
+    cacheChecker = createActionCacheChecker(/* storeOutputMetadata= */ true);
+    ConstantMetadataArtifact output =
+        ConstantMetadataArtifact.create(
+            artifactRoot, PathFragment.create("bin/volatile"), NULL_ARTIFACT_OWNER);
+    FileArtifactValue metadata = createRemoteMetadata("content");
+    Action action = new InjectOutputFileMetadataAction(output, metadata, metadata);
+    runAction(action);
+    assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+
+    ActionCache.Entry entry = cache.get(output.getExecPath());
+    assertThat(entry).isNotNull();
+    assertThat(entry.getOutputFile(output)).isEqualTo(metadata);
+
+    FakeInputMetadataHandler fakeOutputMetadataStore = new FakeInputMetadataHandler();
+    // Hide the local metadata from the OutputMetadataStore, emulating an action file system.
+    fakeOutputMetadataStore.fileMetadata.put(output, null);
+
+    runAction(
+        action,
+        /* clientEnv= */ ImmutableMap.of(),
+        /* actionExecutionSalt= */ "",
+        new FakeInputMetadataHandler(),
+        fakeOutputMetadataStore);
+
+    assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+    assertThat(fakeOutputMetadataStore.fileMetadata).containsExactly(output, metadata);
+  }
+
+  @Test
+  public void saveOutputMetadata_constantMetadataRemoteOutput_untrusted_notCached()
+      throws Exception {
+    cacheChecker = createActionCacheChecker(/* storeOutputMetadata= */ true);
+    ConstantMetadataArtifact output =
+        ConstantMetadataArtifact.create(
+            artifactRoot, PathFragment.create("bin/volatile"), NULL_ARTIFACT_OWNER);
+    FileArtifactValue metadata = createRemoteMetadata("content");
+    Action action = new InjectOutputFileMetadataAction(output, metadata, metadata);
+    runAction(action);
+    assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+
+    OutputChecker outputChecker = mock(OutputChecker.class);
+    when(outputChecker.shouldTrustCachedMetadata(output, metadata)).thenReturn(false);
+    FakeInputMetadataHandler fakeOutputMetadataStore = new FakeInputMetadataHandler();
+    fakeOutputMetadataStore.fileMetadata.put(output, null);
+
+    runAction(
+        action,
+        /* clientEnv= */ ImmutableMap.of(),
+        /* actionExecutionSalt= */ "",
+        new FakeInputMetadataHandler(),
+        fakeOutputMetadataStore,
+        outputChecker);
+
+    assertStatistics(
+        0,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 1)
+            .build());
+    verify(outputChecker).shouldTrustCachedMetadata(output, metadata);
+  }
+
+  @Test
+  public void saveOutputMetadata_constantMetadataProxyOutput_modifiedContent_cachedAndInjected()
+      throws Exception {
+    cacheChecker = createActionCacheChecker(/* storeOutputMetadata= */ true);
+    ConstantMetadataArtifact output =
+        ConstantMetadataArtifact.create(
+            artifactRoot, PathFragment.create("bin/volatile"), NULL_ARTIFACT_OWNER);
+    ProxyFileArtifactValue originalMetadata = createProxyMetadata(output, "content");
+    Action action = new InjectOutputFileMetadataAction(output, originalMetadata, originalMetadata);
+    runAction(action);
+    assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+
+    ActionCache.Entry entry = cache.get(output.getExecPath());
+    assertThat(entry).isNotNull();
+    assertThat(entry.getProxyOutputs()).containsExactly(output.getExecPath());
+
+    // Modified content on disk should still be an action cache hit for constant metadata, with the
+    // updated proxy metadata injected.
+    ProxyFileArtifactValue updatedMetadata = createProxyMetadata(output, "changed");
+    when(proxyMetadataFactory.createProxyMetadata(output)).thenReturn(updatedMetadata);
+    FakeInputMetadataHandler fakeOutputMetadataStore = new FakeInputMetadataHandler();
+    // Hide the local metadata from the OutputMetadataStore, emulating an action file system.
+    fakeOutputMetadataStore.fileMetadata.put(output, null);
+
+    runAction(
+        action,
+        /* clientEnv= */ ImmutableMap.of(),
+        /* actionExecutionSalt= */ "",
+        new FakeInputMetadataHandler(),
+        fakeOutputMetadataStore);
+
+    assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+    assertThat(fakeOutputMetadataStore.fileMetadata).containsExactly(output, updatedMetadata);
+  }
+
+  @Test
+  public void saveOutputMetadata_constantMetadataProxyOutput_missing_notCached() throws Exception {
+    cacheChecker = createActionCacheChecker(/* storeOutputMetadata= */ true);
+    ConstantMetadataArtifact output =
+        ConstantMetadataArtifact.create(
+            artifactRoot, PathFragment.create("bin/volatile"), NULL_ARTIFACT_OWNER);
+    ProxyFileArtifactValue metadata = createProxyMetadata(output, "content");
+    Action action = new InjectOutputFileMetadataAction(output, metadata, metadata);
+    runAction(action);
+    assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+
+    when(proxyMetadataFactory.createProxyMetadata(output)).thenThrow(new IOException("missing"));
+    FakeInputMetadataHandler fakeOutputMetadataStore = new FakeInputMetadataHandler();
+    fakeOutputMetadataStore.fileMetadata.put(output, null);
+
+    runAction(
+        action,
+        /* clientEnv= */ ImmutableMap.of(),
+        /* actionExecutionSalt= */ "",
+        new FakeInputMetadataHandler(),
+        fakeOutputMetadataStore);
+
+    assertStatistics(
+        0,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 1)
+            .build());
+    verify(proxyMetadataFactory).createProxyMetadata(output);
   }
 
   /**
@@ -1835,15 +1978,15 @@ public final class ActionCacheCheckerTest {
    */
   @Test
   public void metadataDigest_splitIntoInputsAndOutputs_matchesSingleCombinedMap() {
-    ImmutableMap<String, FileArtifactValue> outputs =
+    ImmutableMap<PathFragment, FileArtifactValue> outputs =
         ImmutableMap.of(
-            "bin/out1", createRemoteMetadata("out1_content"),
-            "bin/out2", createRemoteMetadata("out2_content"));
-    ImmutableMap<String, FileArtifactValue> inputs =
+            PathFragment.create("bin/out1"), createRemoteMetadata("out1_content"),
+            PathFragment.create("bin/out2"), createRemoteMetadata("out2_content"));
+    ImmutableMap<PathFragment, FileArtifactValue> inputs =
         ImmutableMap.of(
-            "bin/in1", createRemoteMetadata("in1_content"),
-            "bin/in2", createRemoteMetadata("in2_content"));
-    ImmutableMap<String, FileArtifactValue> noneAtAll = ImmutableMap.of();
+            PathFragment.create("bin/in1"), createRemoteMetadata("in1_content"),
+            PathFragment.create("bin/in2"), createRemoteMetadata("in2_content"));
+    ImmutableMap<PathFragment, FileArtifactValue> noneAtAll = ImmutableMap.of();
 
     // All four emptiness permutations: an empty map digests to a single zero byte rather than a
     // full-length digest, so the combination has to absorb it as an identity.
@@ -1855,7 +1998,7 @@ public final class ActionCacheCheckerTest {
 
   /** Digests outputs and inputs separately and combines them, as {@code Entry.Builder} does. */
   private static byte[] splitDigest(
-      Map<String, FileArtifactValue> outputs, Map<String, FileArtifactValue> inputs) {
+      Map<PathFragment, FileArtifactValue> outputs, Map<PathFragment, FileArtifactValue> inputs) {
     byte[] outputDigest = MetadataDigestUtils.fromMetadata(outputs);
     byte[] inputDigest = MetadataDigestUtils.fromMetadata(inputs);
     return outputDigest.length >= inputDigest.length
@@ -1865,8 +2008,8 @@ public final class ActionCacheCheckerTest {
 
   /** Digests outputs and inputs as one map, the way the action cache did before they were split. */
   private static byte[] combinedDigest(
-      Map<String, FileArtifactValue> outputs, Map<String, FileArtifactValue> inputs) {
-    Map<String, FileArtifactValue> combined = new HashMap<>();
+      Map<PathFragment, FileArtifactValue> outputs, Map<PathFragment, FileArtifactValue> inputs) {
+    Map<PathFragment, FileArtifactValue> combined = new HashMap<>();
     combined.putAll(outputs);
     combined.putAll(inputs);
     return MetadataDigestUtils.fromMetadata(combined);
@@ -1997,7 +2140,7 @@ public final class ActionCacheCheckerTest {
     // Initial execution: miss (not cached) -> cached via clean-build fallback
     runAction(action);
     assertStatistics(0, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
-    ActionCache.Entry entryV1 = cache.get(output.getExecPathString());
+    ActionCache.Entry entryV1 = cache.get(output.getExecPath());
     assertThat(entryV1).isNotNull();
 
     // Immediate rerun: hit
@@ -2013,7 +2156,7 @@ public final class ActionCacheCheckerTest {
             .set(MissReason.NOT_CACHED, 1)
             .set(MissReason.DIGEST_MISMATCH, 1)
             .build());
-    ActionCache.Entry entryV2 = cache.get(output.getExecPathString());
+    ActionCache.Entry entryV2 = cache.get(output.getExecPath());
     assertThat(entryV2).isNotNull();
     assertThat(entryV2.getDigest()).isNotEqualTo(entryV1.getDigest());
 
@@ -2063,12 +2206,141 @@ public final class ActionCacheCheckerTest {
 
     runAction(action);
 
-    ActionCache.Entry entry = cache.get(output.getExecPathString());
+    ActionCache.Entry entry = cache.get(output.getExecPath());
     assertThat(entry).isNotNull();
     assertThat(entry.discoversInputs()).isTrue();
     // Mandatory inputs are derivable from the action itself and are deliberately not stored.
-    assertThat(entry.getDiscoveredInputPaths())
-        .containsExactly(discoveredInput.getExecPathString());
+    assertThat(entry.getDirectDiscoveredInputPaths())
+        .containsExactly(discoveredInput.getExecPath());
+    assertThat(entry.getSchedulingDepDiscoveredInputPaths()).isEmpty();
+  }
+
+  @Test
+  public void updateActionCache_discoversInputs_separatesSchedulingDepDiscoveredInputs()
+      throws Exception {
+    Artifact mandatoryInput = createArtifact(artifactRoot, "bin/mandatory");
+    Artifact sched1 = createArtifact(artifactRoot, "bin/sched1");
+    Artifact sched2 = createArtifact(artifactRoot, "bin/sched2");
+    Artifact otherDiscovered = createArtifact(artifactRoot, "bin/other");
+    Artifact output = createArtifact(artifactRoot, "bin/sched_output");
+
+    writeContentAsLatin1(mandatoryInput.getPath(), "mandatory");
+    writeContentAsLatin1(sched1.getPath(), "sched1");
+    writeContentAsLatin1(sched2.getPath(), "sched2");
+    writeContentAsLatin1(otherDiscovered.getPath(), "other");
+    writeContentAsLatin1(output.getPath(), "output");
+
+    NestedSet<Artifact> schedulingDeps =
+        NestedSetBuilder.create(Order.STABLE_ORDER, sched1, sched2);
+    Action action =
+        new NullAction(ImmutableList.of(mandatoryInput, sched1, sched2, otherDiscovered), output) {
+          @Override
+          public boolean discoversInputs() {
+            return true;
+          }
+
+          @Override
+          protected boolean inputsDiscovered() {
+            return true;
+          }
+
+          @Override
+          public NestedSet<Artifact> getMandatoryInputs() {
+            return NestedSetBuilder.create(Order.STABLE_ORDER, mandatoryInput);
+          }
+
+          @Override
+          public NestedSet<Artifact> getSchedulingDependencies() {
+            return schedulingDeps;
+          }
+
+          @Override
+          public ActionResult execute(ActionExecutionContext actionExecutionContext) {
+            return ActionResult.create(ImmutableList.of(), ImmutableSet.of(mandatoryInput, sched1));
+          }
+        };
+
+    runAction(action);
+
+    ActionCache.Entry entry = cache.get(output.getExecPath());
+    assertThat(entry).isNotNull();
+    assertThat(entry.getSchedulingDepDiscoveredInputPaths()).containsExactly(sched1.getExecPath());
+    assertThat(entry.getDirectDiscoveredInputPaths())
+        .containsExactly(sched2.getExecPath(), otherDiscovered.getExecPath());
+  }
+
+  @Test
+  public void reconstructOutputFileMetadata() throws Exception {
+    cacheChecker =
+        createActionCacheChecker(
+            /* storeOutputMetadata= */ true,
+            /* reconstructOutputMetadata= */ true,
+            ImmutableSet.of());
+    Artifact input = createArtifact(ArtifactRoot.asSourceRoot(Root.fromPath(execRoot)), "src.txt");
+    writeContentAsLatin1(input.getPath(), "v1");
+    Artifact output = createArtifact(artifactRoot, "out.link");
+    final class FakeSymlinkAction extends NullAction implements SymlinkOutputAction {
+      FakeSymlinkAction() {
+        super(ImmutableList.of(input), output);
+      }
+
+      @Override
+      public ActionResult execute(ActionExecutionContext ctx) {
+        try {
+          ctx.getOutputMetadataStore()
+              .injectFile(
+                  output, reconstructOutputFileMetadata(output, ctx.getInputMetadataProvider()));
+        } catch (IOException e) {
+          throw new IllegalStateException(e);
+        }
+        return super.execute(ctx);
+      }
+    }
+    Action action = new FakeSymlinkAction();
+
+    // Populate the cache; non-remote resolved metadata is not stored in the cache entry.
+    runAction(action);
+    assertThat(cache.get(output.getExecPath()).getOutputFile(output)).isNull();
+
+    // Cold reload with missing output on filesystem reconstructs metadata and hits the cache.
+    FakeInputMetadataHandler coldOutput = new FakeInputMetadataHandler();
+    coldOutput.fileMetadata.put(output, null);
+    runAction(action, new FakeInputMetadataHandler(), coldOutput);
+    assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+    assertThat(coldOutput.fileMetadata)
+        .containsExactly(
+            output,
+            FileArtifactValue.createFromExistingWithResolvedPath(
+                FileArtifactValue.createForTesting(input), input.getPath().asFragment()));
+
+    // With reconstruction disabled, the missing output misses the cache.
+    cacheChecker = createActionCacheChecker(/* storeOutputMetadata= */ true);
+    FakeInputMetadataHandler disabledOutput = new FakeInputMetadataHandler();
+    disabledOutput.fileMetadata.put(output, null);
+    runAction(action, new FakeInputMetadataHandler(), disabledOutput);
+    assertStatistics(
+        1,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 1)
+            .build());
+
+    // Editing the source input invalidates the entry even with reconstruction enabled.
+    cacheChecker =
+        createActionCacheChecker(
+            /* storeOutputMetadata= */ true,
+            /* reconstructOutputMetadata= */ true,
+            ImmutableSet.of());
+    writeContentAsLatin1(input.getPath(), "v2");
+    FakeInputMetadataHandler modifiedOutput = new FakeInputMetadataHandler();
+    modifiedOutput.fileMetadata.put(output, null);
+    runAction(action, new FakeInputMetadataHandler(), modifiedOutput);
+    assertStatistics(
+        1,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 2)
+            .build());
   }
 
   // TODO(tjgq): Add tests for cached tree artifacts with a materialization path. They should take
@@ -2092,17 +2364,17 @@ public final class ActionCacheCheckerTest {
     }
 
     @Override
-    public Entry get(String key) {
+    public Entry get(PathFragment key) {
       return corrupted ? ActionCache.Entry.CORRUPTED : delegate.get(key);
     }
 
     @Override
-    public void put(String key, Entry entry) {
+    public void put(PathFragment key, Entry entry) {
       delegate.put(key, entry);
     }
 
     @Override
-    public void remove(String key) {
+    public void remove(PathFragment key) {
       delegate.remove(key);
     }
 

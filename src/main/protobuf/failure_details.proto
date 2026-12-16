@@ -1310,6 +1310,9 @@ message Analysis {
     ANALYSIS_CACHE_DISCARDED = 21 [(metadata) = { exit_code: 1 }];
     INVALID_RUNFILES_TREE = 22 [(metadata) = { exit_code: 1 }];
     UNKNOWN_OUTPUT_GROUP = 23 [(metadata) = { exit_code: 1 }];
+    // A top-level target exceeds a limit on its transitive analysis nodes or
+    // actions.
+    ANALYSIS_LIMIT_EXCEEDED = 24 [(metadata) = { exit_code: 1 }];
   }
 
   Code code = 1;

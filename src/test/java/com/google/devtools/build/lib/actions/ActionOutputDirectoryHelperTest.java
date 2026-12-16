@@ -28,12 +28,12 @@ import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.testing.common.DirectoryListingHelper;
 import com.google.devtools.build.lib.testutil.Scratch;
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
@@ -221,7 +221,7 @@ public class ActionOutputDirectoryHelperTest {
         createFileSystemInjectingException(outputRootPath.getRelative("dir"), injectedException);
     ArtifactRoot rootWithFailure = createOutputRoot(fsWithFailures.getPath(execRoot.asFragment()));
     ImmutableSet<Artifact> outputs = ImmutableSet.of(createOutput(rootWithFailure, "dir/file"));
-    FileSystem actionFileSystem = new DelegateFileSystem(fsWithFailures) {};
+    FileSystem actionFileSystem = new PathTransformingDelegateFileSystem(fsWithFailures) {};
     ArtifactPathResolver pathResolver =
         ArtifactPathResolver.createPathResolver(actionFileSystem, execRoot);
 
@@ -255,7 +255,7 @@ public class ActionOutputDirectoryHelperTest {
 
   private FileSystem createFileSystemInjectingException(
       PathFragment failingPath, IOException injectedException) {
-    return new DelegateFileSystem(execRoot.getFileSystem()) {
+    return new PathTransformingDelegateFileSystem(execRoot.getFileSystem()) {
       @Override
       public boolean createDirectory(PathFragment path) throws IOException {
         if (path.equals(failingPath)) {

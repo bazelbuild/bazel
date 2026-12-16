@@ -86,6 +86,16 @@ public class StarlarkDocumentationTest {
     checkStarlarkTopLevelEnvItemsAreDocumented(StarlarkGlobalsImpl.INSTANCE.getFixedBzlToplevels());
   }
 
+  @Test
+  public void testCoreLibModulesDocumentedAsTopLevelModules() throws Exception {
+    ImmutableMap<Category, ImmutableList<StarlarkDocPage>> allPages =
+        StarlarkDocumentationCollector.getAllDocPages(expander, ImmutableList.of());
+    assertThat(allPages.get(Category.TOP_LEVEL_MODULE).stream().map(StarlarkDocPage::getName))
+        .contains("json");
+    assertThat(allPages.get(Category.CORE).stream().map(StarlarkDocPage::getName))
+        .doesNotContain("json");
+  }
+
   private void checkStarlarkTopLevelEnvItemsAreDocumented(Map<String, Object> globals)
       throws Exception {
     ImmutableMap<Category, ImmutableList<StarlarkDocPage>> allPages =
@@ -906,7 +916,7 @@ public class StarlarkDocumentationTest {
   private ImmutableList<Class<?>> getCoreStarlarkClasses() throws ClassPathException {
     ImmutableList.Builder<Class<?>> classes = ImmutableList.builder();
     return classes
-        .addAll(Classpath.findClasses("net/starlark/java"))
+        .addAll(Classpath.findClasses("net/starlark/java/eval"))
         .add(ProviderApi.class)
         .build();
   }

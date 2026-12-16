@@ -13,18 +13,23 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 
+import static com.google.devtools.build.lib.skyframe.serialization.autocodec.CodecGenerator.LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.getErasure;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.resolveBaseArrayComponentType;
 
 import com.google.devtools.build.lib.skyframe.serialization.ArrayProcessor;
 import com.google.devtools.build.lib.skyframe.serialization.CodecHelpers;
-import com.google.devtools.build.lib.unsafe.UnsafeProvider;
+import com.google.devtools.build.lib.skyframe.serialization.FieldAccessUtils;
 import com.squareup.javapoet.ClassName;
+import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
 import com.squareup.javapoet.WildcardTypeName;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.VarHandle;
+import java.lang.reflect.Field;
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
@@ -43,7 +48,11 @@ abstract class InterningObjectCodecFieldGenerators {
    *     is used to create unique names without risk of shadowing.
    */
   static FieldGenerator create(
-      VariableElement variable, int hierarchyLevel, ProcessingEnvironment env)
+      VariableElement variable,
+      int hierarchyLevel,
+      String codecClassName,
+      TypeName encodedTypeName,
+      ProcessingEnvironment env)
       throws SerializationProcessingException {
     TypeMirror type = variable.asType();
     TypeName typeName = getErasure(type, env);
@@ -73,7 +82,9 @@ abstract class InterningObjectCodecFieldGenerators {
       case INT -> new IntFieldGenerator(variable, typeName, hierarchyLevel);
       case LONG -> new LongFieldGenerator(variable, typeName, hierarchyLevel);
       case SHORT -> new ShortFieldGenerator(variable, typeName, hierarchyLevel);
-      case TYPEVAR, DECLARED -> new ObjectFieldGenerator(variable, typeName, hierarchyLevel);
+      case TYPEVAR, DECLARED ->
+          new ObjectFieldGenerator(
+              variable, typeName, hierarchyLevel, codecClassName, encodedTypeName);
       default -> {
         // There are other TypeKinds, for example, NONE, NULL, VOID and WILDCARD, (and more,
         // depending on the JDK version), but none are known to occur in code that defines the type
@@ -89,30 +100,84 @@ abstract class InterningObjectCodecFieldGenerators {
     };
   }
 
-  /** Implementation that uses field offsets as handles. */
-  private abstract static class OffsetFieldGenerator extends FieldGenerator {
-    private OffsetFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
+  /**
+   * Implementation that reads fields via {@link VarHandle} and writes them via setter {@link
+   * MethodHandle}s (supporting {@code final} fields on {@code allocateInstance} objects).
+   *
+   * <p>The setters take the field's declaring class as the target type, which the generated codec
+   * can name because it already refers to that class, so the target needs no cast. Reference values
+   * stay erased to {@code Object} and are cast inside the setter, because the field's type may not
+   * be accessible from the codec's package.
+   */
+  private abstract static class HandleFieldGenerator extends FieldGenerator {
+    private final Class<?> adaptedValueType;
+
+    private HandleFieldGenerator(
+        VariableElement variable,
+        TypeName typeName,
+        int hierarchyLevel,
+        Class<?> adaptedValueType) {
       super(
           variable.getSimpleName(),
           variable.asType(),
           typeName,
-          ClassName.get(((TypeElement) variable.getEnclosingElement())),
+          ClassName.get((TypeElement) variable.getEnclosingElement()),
           hierarchyLevel);
+      this.adaptedValueType = adaptedValueType;
+    }
+
+    final String getFieldLocalName() {
+      return getNamePrefix() + "_field";
+    }
+
+    final String getSetterName() {
+      return getNamePrefix() + "_setter";
+    }
+
+    /**
+     * Returns the target receiver expression for {@code MethodHandle.invokeExact}.
+     *
+     * <p>The setter handle's receiver type is the field's declaring class ({@link #getParentName})
+     * so primitive setters remain adapter-free {@code DirectMethodHandle}s. For inherited fields
+     * ({@code hierarchyLevel > 0}), {@code instance} has the subclass type, so an explicit upcast
+     * is required to match the exact call-site descriptor without emitting a {@code checkcast}.
+     */
+    final CodeBlock getTargetExpr() {
+      return getHierarchyLevel() == 0
+          ? CodeBlock.of("instance")
+          : CodeBlock.of("($T) instance", getParentName());
     }
 
     @Override
-    final void generateHandleMember(TypeSpec.Builder classBuilder, MethodSpec.Builder constructor) {
-      classBuilder.addField(long.class, getHandleName(), Modifier.PRIVATE, Modifier.FINAL);
-      constructor.addStatement(
-          "this.$L = $T.unsafe().objectFieldOffset($T.class.getDeclaredField(\"$L\"))",
-          getHandleName(),
-          UnsafeProvider.class,
-          getParentName(),
-          getParameterName());
+    final void generateStaticHandles(
+        TypeSpec.Builder classBuilder, CodeBlock.Builder staticInitializer) {
+      classBuilder.addField(
+          VarHandle.class, getHandleName(), Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL);
+      classBuilder.addField(
+          MethodHandle.class, getSetterName(), Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL);
+      staticInitializer
+          .addStatement(
+              "$T $L = $T.class.getDeclaredField($S)",
+              Field.class,
+              getFieldLocalName(),
+              getParentName(),
+              getParameterName())
+          .addStatement(
+              "$L = $L.unreflectVarHandle($L)",
+              getHandleName(),
+              LOOKUP_NAME + getHierarchyLevel(),
+              getFieldLocalName())
+          .addStatement(
+              "$L = $T.unreflectTypedSetter($L, $T.class, $T.class)",
+              getSetterName(),
+              FieldAccessUtils.class,
+              getFieldLocalName(),
+              getParentName(),
+              adaptedValueType);
     }
   }
 
-  private static final class NestedArrayFieldGenerator extends OffsetFieldGenerator {
+  private static final class NestedArrayFieldGenerator extends HandleFieldGenerator {
     private final String processorName;
 
     private NestedArrayFieldGenerator(
@@ -120,7 +185,7 @@ abstract class InterningObjectCodecFieldGenerators {
         TypeName typeName,
         int hierarchyLevel,
         TypeKind baseComponentKind) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, Object.class);
       this.processorName =
           switch (baseComponentKind) {
             case BOOLEAN, BYTE, CHAR, DOUBLE, FLOAT, INT, LONG, SHORT ->
@@ -143,54 +208,47 @@ abstract class InterningObjectCodecFieldGenerators {
     }
 
     @Override
-    void generateAdditionalMemberVariables(TypeSpec.Builder builder) {
-      builder.addField(
+    void generateAuxiliaryStaticMembers(
+        TypeSpec.Builder classBuilder, CodeBlock.Builder staticInitializer) {
+      classBuilder.addField(
           // Specifies Class<?> type.
           ParameterizedTypeName.get(
               ClassName.get(Class.class), WildcardTypeName.subtypeOf(Object.class)),
           getTypeMemberName(),
           Modifier.PRIVATE,
+          Modifier.STATIC,
           Modifier.FINAL);
-    }
-
-    @Override
-    void generateConstructorCode(MethodSpec.Builder constructor) {
-      constructor.addStatement(
-          "this.$L = $T.class.getDeclaredField(\"$L\").getType()",
-          getTypeMemberName(),
-          getParentName(),
-          getParameterName());
+      staticInitializer.addStatement("$L = $L.getType()", getTypeMemberName(), getFieldLocalName());
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
       serialize.addStatement(
-          "$T.$L.serialize(context, codedOut, $L, $T.unsafe().getObject(obj, $L))",
+          "$T.$L.serialize(context, codedOut, $L, $L.get(obj))",
           ArrayProcessor.class,
           processorName,
           getTypeMemberName(),
-          UnsafeProvider.class,
           getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putObject(instance, $L, $T.$L.deserialize(context, codedIn, $L))",
-          UnsafeProvider.class,
-          getHandleName(),
+          "$L.invokeExact($L, $T.$L.deserialize(context, codedIn, $L))",
+          getSetterName(),
+          getTargetExpr(),
           ArrayProcessor.class,
           processorName,
           getTypeMemberName());
     }
   }
 
-  private static class PrimitiveArrayFieldGenerator extends OffsetFieldGenerator {
+  private static final class PrimitiveArrayFieldGenerator extends HandleFieldGenerator {
     private final TypeKind componentType;
 
     private PrimitiveArrayFieldGenerator(
         VariableElement variable, TypeName typeName, TypeKind componentType, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, Object.class);
       this.componentType = componentType;
     }
 
@@ -202,12 +260,7 @@ abstract class InterningObjectCodecFieldGenerators {
     void generateSerializeCode(MethodSpec.Builder serialize) {
       String objName = getNamePrefix() + "_obj";
       serialize
-          .addStatement(
-              "$T $L = $T.unsafe().getObject(obj, $L)",
-              Object.class,
-              objName,
-              UnsafeProvider.class,
-              getHandleName())
+          .addStatement("$T $L = $L.get(obj)", Object.class, objName, getHandleName())
           .beginControlFlow("if ($L == null)", objName)
           .addStatement("codedOut.writeInt32NoTag(0)")
           .nextControlFlow("else")
@@ -227,9 +280,9 @@ abstract class InterningObjectCodecFieldGenerators {
           .beginControlFlow("if ($L > 0)", lengthName)
           .addStatement("$L--", lengthName)
           .addStatement(
-              "$T.unsafe().putObject(instance, $L, $T.$L.deserializeArrayData(codedIn, $L))",
-              UnsafeProvider.class,
-              getHandleName(),
+              "$L.invokeExact($L, $T.$L.deserializeArrayData(codedIn, $L))",
+              getSetterName(),
+              getTargetExpr(),
               ArrayProcessor.class,
               getProcessorName(),
               lengthName)
@@ -237,7 +290,7 @@ abstract class InterningObjectCodecFieldGenerators {
     }
   }
 
-  private static class ObjectArrayFieldGenerator extends OffsetFieldGenerator {
+  private static final class ObjectArrayFieldGenerator extends HandleFieldGenerator {
     private final TypeName componentTypeName;
 
     private ObjectArrayFieldGenerator(
@@ -245,7 +298,7 @@ abstract class InterningObjectCodecFieldGenerators {
         TypeName typeName,
         int hierarchyLevel,
         TypeName componentTypeName) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, Object.class);
       this.componentTypeName = componentTypeName;
     }
 
@@ -253,12 +306,7 @@ abstract class InterningObjectCodecFieldGenerators {
     void generateSerializeCode(MethodSpec.Builder serialize) {
       String arrName = getNamePrefix() + "_arr";
       serialize
-          .addStatement(
-              "$T $L = $T.unsafe().getObject(obj, $L)",
-              Object.class,
-              arrName,
-              UnsafeProvider.class,
-              getHandleName())
+          .addStatement("$T $L = $L.get(obj)", Object.class, arrName, getHandleName())
           .beginControlFlow("if ($L == null)", arrName)
           .addStatement("codedOut.writeInt32NoTag(0)")
           .nextControlFlow("else")
@@ -278,9 +326,10 @@ abstract class InterningObjectCodecFieldGenerators {
           .addStatement(
               "$T[] $L = new $T[$L]", componentTypeName, arrName, componentTypeName, lengthName)
           .addStatement(
-              "$T.unsafe().putObject(instance, $L, $L)",
-              UnsafeProvider.class,
-              getHandleName(),
+              "$L.invokeExact($L, ($T) $L)",
+              getSetterName(),
+              getTargetExpr(),
+              Object.class,
               arrName)
           .addStatement(
               "$T.deserializeObjectArray(context, codedIn, $L, $L)",
@@ -291,202 +340,199 @@ abstract class InterningObjectCodecFieldGenerators {
     }
   }
 
-  private static class BooleanFieldGenerator extends OffsetFieldGenerator {
+  private static final class BooleanFieldGenerator extends HandleFieldGenerator {
     private BooleanFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, boolean.class);
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeBoolNoTag($T.unsafe().getBoolean(obj, $L))",
-          UnsafeProvider.class,
-          getHandleName());
+      serialize.addStatement("codedOut.writeBoolNoTag((boolean) $L.get(obj))", getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putBoolean(instance, $L, codedIn.readBool())",
-          UnsafeProvider.class,
-          getHandleName());
+          "$L.invokeExact($L, codedIn.readBool())", getSetterName(), getTargetExpr());
     }
   }
 
-  private static class ByteFieldGenerator extends OffsetFieldGenerator {
+  private static final class ByteFieldGenerator extends HandleFieldGenerator {
     private ByteFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, byte.class);
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeRawByte($T.unsafe().getByte(obj, $L))",
-          UnsafeProvider.class,
-          getHandleName());
+      serialize.addStatement("codedOut.writeRawByte((byte) $L.get(obj))", getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putByte(instance, $L, codedIn.readRawByte())",
-          UnsafeProvider.class,
-          getHandleName());
+          "$L.invokeExact($L, codedIn.readRawByte())", getSetterName(), getTargetExpr());
     }
   }
 
-  private static class CharFieldGenerator extends OffsetFieldGenerator {
+  private static final class CharFieldGenerator extends HandleFieldGenerator {
     private CharFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, char.class);
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
       serialize.addStatement(
-          "$T.writeChar(codedOut, $T.unsafe().getChar(obj, $L))",
-          CodecHelpers.class,
-          UnsafeProvider.class,
-          getHandleName());
+          "$T.writeChar(codedOut, (char) $L.get(obj))", CodecHelpers.class, getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putChar(instance, $L, $T.readChar(codedIn))",
-          UnsafeProvider.class,
-          getHandleName(),
+          "$L.invokeExact($L, $T.readChar(codedIn))",
+          getSetterName(),
+          getTargetExpr(),
           CodecHelpers.class);
     }
   }
 
-  private static class DoubleFieldGenerator extends OffsetFieldGenerator {
+  private static final class DoubleFieldGenerator extends HandleFieldGenerator {
     private DoubleFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, double.class);
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeDoubleNoTag($T.unsafe().getDouble(obj, $L))",
-          UnsafeProvider.class,
-          getHandleName());
+      serialize.addStatement("codedOut.writeDoubleNoTag((double) $L.get(obj))", getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putDouble(instance, $L, codedIn.readDouble())",
-          UnsafeProvider.class,
-          getHandleName());
+          "$L.invokeExact($L, codedIn.readDouble())", getSetterName(), getTargetExpr());
     }
   }
 
-  private static class FloatFieldGenerator extends OffsetFieldGenerator {
+  private static final class FloatFieldGenerator extends HandleFieldGenerator {
     private FloatFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, float.class);
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeFloatNoTag($T.unsafe().getFloat(obj, $L))",
-          UnsafeProvider.class,
-          getHandleName());
+      serialize.addStatement("codedOut.writeFloatNoTag((float) $L.get(obj))", getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putFloat(instance, $L, codedIn.readFloat())",
-          UnsafeProvider.class,
-          getHandleName());
+          "$L.invokeExact($L, codedIn.readFloat())", getSetterName(), getTargetExpr());
     }
   }
 
-  private static class IntFieldGenerator extends OffsetFieldGenerator {
+  private static final class IntFieldGenerator extends HandleFieldGenerator {
     private IntFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, int.class);
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeInt32NoTag($T.unsafe().getInt(obj, $L))",
-          UnsafeProvider.class,
-          getHandleName());
+      serialize.addStatement("codedOut.writeInt32NoTag((int) $L.get(obj))", getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putInt(instance, $L, codedIn.readInt32())",
-          UnsafeProvider.class,
-          getHandleName());
+          "$L.invokeExact($L, codedIn.readInt32())", getSetterName(), getTargetExpr());
     }
   }
 
-  private static class LongFieldGenerator extends OffsetFieldGenerator {
+  private static final class LongFieldGenerator extends HandleFieldGenerator {
     private LongFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, long.class);
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "codedOut.writeInt64NoTag($T.unsafe().getLong(obj, $L))",
-          UnsafeProvider.class,
-          getHandleName());
+      serialize.addStatement("codedOut.writeInt64NoTag((long) $L.get(obj))", getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putLong(instance, $L, codedIn.readInt64())",
-          UnsafeProvider.class,
-          getHandleName());
+          "$L.invokeExact($L, codedIn.readInt64())", getSetterName(), getTargetExpr());
     }
   }
 
-  private static class ShortFieldGenerator extends OffsetFieldGenerator {
+  private static final class ShortFieldGenerator extends HandleFieldGenerator {
     private ShortFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+      super(variable, typeName, hierarchyLevel, short.class);
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
       serialize.addStatement(
-          "$T.writeShort(codedOut, $T.unsafe().getShort(obj, $L))",
-          CodecHelpers.class,
-          UnsafeProvider.class,
-          getHandleName());
+          "$T.writeShort(codedOut, (short) $L.get(obj))", CodecHelpers.class, getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$T.unsafe().putShort(instance, $L, $T.readShort(codedIn))",
-          UnsafeProvider.class,
-          getHandleName(),
+          "$L.invokeExact($L, $T.readShort(codedIn))",
+          getSetterName(),
+          getTargetExpr(),
           CodecHelpers.class);
     }
   }
 
-  private static class ObjectFieldGenerator extends OffsetFieldGenerator {
-    private ObjectFieldGenerator(VariableElement variable, TypeName typeName, int hierarchyLevel) {
-      super(variable, typeName, hierarchyLevel);
+  private static final class ObjectFieldGenerator extends HandleFieldGenerator {
+    private final String codecClassName;
+    private final TypeName encodedTypeName;
+
+    private ObjectFieldGenerator(
+        VariableElement variable,
+        TypeName typeName,
+        int hierarchyLevel,
+        String codecClassName,
+        TypeName encodedTypeName) {
+      super(variable, typeName, hierarchyLevel, Object.class);
+      this.codecClassName = codecClassName;
+      this.encodedTypeName = encodedTypeName;
+    }
+
+    private String getSetterMethodName() {
+      return "set_" + getNamePrefix();
     }
 
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
-      serialize.addStatement(
-          "context.serialize($T.unsafe().getObject(obj, $L), codedOut)",
-          UnsafeProvider.class,
-          getHandleName());
+      serialize.addStatement("context.serialize($L.get(obj), codedOut)", getHandleName());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
-      deserialize.addStatement("context.deserialize(codedIn, instance, $L)", getHandleName());
+      deserialize.addStatement(
+          "context.deserialize(codedIn, instance, $L::$L)", codecClassName, getSetterMethodName());
+    }
+
+    @Override
+    void generateAuxiliaryStaticMethods(TypeSpec.Builder classBuilder) {
+      // MethodHandle.invokeExact declares throws Throwable, which FieldSetter does not allow.
+      // Field setters never throw checked exceptions, so propagate unchecked exceptions/errors
+      // as-is and wrap any impossible checked Throwable in AssertionError.
+      classBuilder.addMethod(
+          MethodSpec.methodBuilder(getSetterMethodName())
+              .addModifiers(Modifier.PRIVATE, Modifier.STATIC)
+              .returns(void.class)
+              .addParameter(encodedTypeName, "instance")
+              .addParameter(Object.class, "value")
+              .beginControlFlow("try")
+              .addStatement("$L.invokeExact($L, value)", getSetterName(), getTargetExpr())
+              .nextControlFlow("catch ($T|$T e)", RuntimeException.class, Error.class)
+              .addStatement("throw e")
+              .nextControlFlow("catch ($T t)", Throwable.class)
+              .addStatement("throw new $T(t)", AssertionError.class)
+              .endControlFlow()
+              .build());
     }
   }
 }

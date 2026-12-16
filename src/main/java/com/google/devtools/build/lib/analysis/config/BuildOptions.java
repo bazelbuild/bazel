@@ -470,8 +470,8 @@ public final class BuildOptions implements Cloneable {
     public void serialize(
         SerializationContext context, BuildOptions options, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(options.fragmentOptionsMap, null, IMMUTABLE_MAP_CODEC, codedOut);
-      context.putSharedValue(options.starlarkOptionsMap, null, IMMUTABLE_MAP_CODEC, codedOut);
+      context.putSharedValue(options.fragmentOptionsMap, IMMUTABLE_MAP_CODEC, codedOut);
+      context.putSharedValue(options.starlarkOptionsMap, IMMUTABLE_MAP_CODEC, codedOut);
     }
 
     @Override
@@ -480,17 +480,9 @@ public final class BuildOptions implements Cloneable {
         throws SerializationException, IOException {
       var builder = new DeserializationBuilder();
       context.getSharedValue(
-          codedIn,
-          null,
-          IMMUTABLE_MAP_CODEC,
-          builder,
-          DeserializationBuilder::setFragmentOptionsMap);
+          codedIn, IMMUTABLE_MAP_CODEC, builder, DeserializationBuilder::setFragmentOptionsMap);
       context.getSharedValue(
-          codedIn,
-          null,
-          IMMUTABLE_MAP_CODEC,
-          builder,
-          DeserializationBuilder::setStarlarkOptionsMap);
+          codedIn, IMMUTABLE_MAP_CODEC, builder, DeserializationBuilder::setStarlarkOptionsMap);
       return builder;
     }
 

@@ -33,6 +33,8 @@ import com.google.common.base.Strings;
 import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
 import com.google.devtools.build.lib.bazel.repository.downloader.Downloader;
 import com.google.devtools.build.lib.bazel.repository.downloader.HashOutputStream;
+import com.google.devtools.build.lib.bazel.repository.downloader.HttpDownloader;
+import com.google.devtools.build.lib.bazel.repository.downloader.HttpUtils;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.FetchId;
 import com.google.devtools.build.lib.buildeventstream.FetchEvent;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -61,7 +63,6 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -156,7 +157,7 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
       String context)
       throws IOException, InterruptedException {
     // file: URLs can't use the gRPC downloader.
-    if (urls.stream().anyMatch(url -> Objects.equals(url.getScheme(), "file"))) {
+    if (urls.stream().anyMatch(url -> HttpUtils.isProtocol(url, "file"))) {
       httpDownloader.download(
           urls,
           headers,
@@ -215,13 +216,17 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
           Profiler.instance().profile(ProfilerTask.REMOTE_NETWORK, "Remote Asset CAS read")) {
         var unused =
             retrier.execute(() -> {
-              try (OutputStream out = newOutputStream(destination, checksum)) {
-                getFromFuture(
-                    cacheClient.downloadBlob(remoteActionExecutionContext, blobDigest, out));
-              } catch (OutputDigestMismatchException e) {
-                e.setOutputPath(destination.getPathString());
-                throw e;
-              }
+              HttpDownloader.stageAndRename(
+                  destination,
+                  tempDestination -> {
+                    try (OutputStream out = newOutputStream(tempDestination, checksum)) {
+                      getFromFuture(
+                          cacheClient.downloadBlob(remoteActionExecutionContext, blobDigest, out));
+                    } catch (OutputDigestMismatchException e) {
+                      e.setOutputPath(destination.getPathString());
+                      throw e;
+                    }
+                  });
               return null;
             });
       }
@@ -335,9 +340,7 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
     return FetchGrpc.newBlockingStub(channel)
         .withInterceptors(
             TracingMetadataUtils.attachMetadataInterceptor(context.getRequestMetadata()))
-        .withInterceptors(
-            TracingMetadataUtils.newDownloaderHeadersInterceptor(
-                options.getRemoteHeaders(), options.getRemoteDownloaderHeaders()))
+        .withInterceptors(TracingMetadataUtils.newDownloaderHeadersInterceptor(options))
         .withCallCredentials(credentials.orElse(null));
   }
 

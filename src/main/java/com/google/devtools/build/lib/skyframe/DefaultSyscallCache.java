@@ -44,10 +44,13 @@ public final class DefaultSyscallCache implements SyscallCache {
   private final Supplier<LoadingCache<Path, Object>> statCacheSupplier;
   private final Supplier<LoadingCache<Path, Object>> readdirCacheSupplier;
 
-  private LoadingCache<Path, Object> statCache;
+  // Volatile because clear() replaces this cache at the end of analysis while concurrent lookups
+  // still run under Skymeld.
+  private volatile LoadingCache<Path, Object> statCache;
 
   /* Caches the result of readdir(<path>, Symlinks.NOFOLLOW) calls. */
-  private LoadingCache<Path, Object> readdirCache;
+  // Volatile for the same reason as statCache.
+  private volatile LoadingCache<Path, Object> readdirCache;
 
   private static final FileStatus NO_STATUS = new FakeFileStatus();
 

@@ -16,7 +16,6 @@
 #define BAZEL_SRC_MAIN_CPP_OPTION_PROCESSOR_H_
 
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -198,7 +197,6 @@ class OptionProcessor {
 blaze_exit_code::ExitCode ParseRcFile(
     const WorkspaceLayout* workspace_layout, const std::string& workspace,
     const std::string& rc_file_path, const std::string& build_label,
-    const std::optional<SemVer>& sem_ver,
     std::unique_ptr<RcFile>* result_rc_file, std::string* error,
     int max_import_depth = OptionProcessor::MaxImportDepth);
 

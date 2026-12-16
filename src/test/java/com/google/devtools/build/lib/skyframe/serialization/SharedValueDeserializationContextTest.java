@@ -26,8 +26,6 @@ import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListenableFutureTask;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import com.google.devtools.build.lib.skyframe.serialization.NotNestedSet.NestedArrayCodec;
 import com.google.devtools.build.lib.skyframe.serialization.NotNestedSet.NotNestedSetCodec;
@@ -44,6 +42,7 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import com.google.testing.junit.testparameterinjector.TestParameters;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Objects;
@@ -51,6 +50,7 @@ import java.util.Random;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -89,7 +89,6 @@ public final class SharedValueDeserializationContextTest {
     // should not block each other.
 
     GetRecordingStore store = new GetRecordingStore();
-    var compressionService = new CompressionServiceImpl();
     FingerprintValueService fingerprintValueService =
         FingerprintValueService.createForTesting(store);
     ObjectCodecs codecs = createObjectCodecs();
@@ -103,7 +102,7 @@ public final class SharedValueDeserializationContextTest {
             });
 
     SerializationResult<ByteString> serialized =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, subject);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject);
     ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
     if (writeStatus != null) {
       // If it is asynchronous, writing should complete without throwing any exceptions.
@@ -111,8 +110,7 @@ public final class SharedValueDeserializationContextTest {
     }
 
     ListenableFuture<Object> result =
-        deserializeWithExecutor(
-            codecs, compressionService, fingerprintValueService, serialized.getObject());
+        deserializeWithExecutor(codecs, fingerprintValueService, serialized.getObject());
 
     // There are 4 nested arrays. The top-level one and its 3 child arrays. The child arrays aren't
     // requested until the top-level array is requested. Completes the top-level request.
@@ -146,7 +144,6 @@ public final class SharedValueDeserializationContextTest {
     int testChunkSize = 600;
     ChunkedValueSerialization.setChunkSizeForTesting(testChunkSize);
     try {
-      var compressionService = new CompressionServiceImpl();
       var readCount = new AtomicInteger();
       var store =
           new InMemoryFingerprintValueStore() {
@@ -163,7 +160,7 @@ public final class SharedValueDeserializationContextTest {
       NotNestedSet subject = createDeterministicNotNestedSet();
 
       SerializationResult<ByteString> serialized =
-          codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, subject);
+          codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject);
       ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
       if (writeStatus != null) {
         writeStatus.get();
@@ -173,8 +170,7 @@ public final class SharedValueDeserializationContextTest {
       assertThat(store.fingerprintToContents).hasSize(3);
 
       ListenableFuture<Object> result =
-          deserializeWithExecutor(
-              codecs, compressionService, fingerprintValueService, serialized.getObject());
+          deserializeWithExecutor(codecs, fingerprintValueService, serialized.getObject());
 
       verifyDeserializedNotNestedSet(subject, (NotNestedSet) result.get());
       // Deserialization reads the 1 reference blob plus exactly 2 chunks.
@@ -189,7 +185,6 @@ public final class SharedValueDeserializationContextTest {
     int testChunkSize = 600;
     ChunkedValueSerialization.setChunkSizeForTesting(testChunkSize);
     try {
-      var compressionService = new CompressionServiceImpl();
       var store = new InMemoryFingerprintValueStore(/* useNullForMissingValues= */ true);
       FingerprintValueService fingerprintValueService =
           FingerprintValueService.createForTesting(store);
@@ -198,7 +193,7 @@ public final class SharedValueDeserializationContextTest {
       NotNestedSet subject = createDeterministicNotNestedSet();
 
       SerializationResult<ByteString> serialized =
-          codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, subject);
+          codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject);
       ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
       if (writeStatus != null) {
         writeStatus.get();
@@ -224,8 +219,7 @@ public final class SharedValueDeserializationContextTest {
       store.fingerprintToContents.remove(ByteString.copyFrom(missingChunk.toBytes()));
 
       ListenableFuture<Object> result =
-          deserializeWithExecutor(
-              codecs, compressionService, fingerprintValueService, serialized.getObject());
+          deserializeWithExecutor(codecs, fingerprintValueService, serialized.getObject());
 
       var thrown =
           (MissingSharedValueBytesException)
@@ -377,7 +371,6 @@ public final class SharedValueDeserializationContextTest {
   public void
       distinctClassesWithIdenticalSerializedBytes_haveDistinctFingerprintsAndDeserializeCorrectly()
           throws Exception {
-    var compressionService = new CompressionServiceImpl();
     FingerprintValueService fingerprintValueService =
         FingerprintValueService.createForTesting(FingerprintValueCache.SyncMode.LINKED);
     ObjectCodecs codecs =
@@ -393,13 +386,13 @@ public final class SharedValueDeserializationContextTest {
 
     // Both SharedElement(42) and OtherSharedElement(42) serialize to identical bytes (int32 42).
     SerializationResult<ByteString> serializedFirst =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, first);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, first);
     if (serializedFirst.getFutureToBlockWritesOn() != null) {
       serializedFirst.getFutureToBlockWritesOn().get();
     }
 
     SerializationResult<ByteString> serializedSecond =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, second);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, second);
     if (serializedSecond.getFutureToBlockWritesOn() != null) {
       serializedSecond.getFutureToBlockWritesOn().get();
     }
@@ -409,20 +402,17 @@ public final class SharedValueDeserializationContextTest {
 
     // Deserializing `second` retrieves from the cache or deserializes without ClassCastException.
     ListenableFuture<Object> deserializedSecond =
-        deserializeWithExecutor(
-            codecs, compressionService, fingerprintValueService, serializedSecond.getObject());
+        deserializeWithExecutor(codecs, fingerprintValueService, serializedSecond.getObject());
     assertThat(((ContainerB) deserializedSecond.get()).element.value).isEqualTo(42);
 
     ListenableFuture<Object> deserializedFirst =
-        deserializeWithExecutor(
-            codecs, compressionService, fingerprintValueService, serializedFirst.getObject());
+        deserializeWithExecutor(codecs, fingerprintValueService, serializedFirst.getObject());
     assertThat(((ContainerA) deserializedFirst.get()).element.value).isEqualTo(42);
   }
 
   @Test
   public void missingSharedValueData_producesSpecificError() throws Exception {
     GetRecordingStore store = new GetRecordingStore();
-    var compressionService = new CompressionServiceImpl();
     FingerprintValueService fingerprintValueService =
         FingerprintValueService.createForTesting(store);
     ObjectCodecs codecs = createObjectCodecs();
@@ -431,7 +421,7 @@ public final class SharedValueDeserializationContextTest {
     var subject = new NotNestedSet(new Object[] {createRandomLeafArray(rng, Random::nextInt)});
 
     SerializationResult<ByteString> serialized =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, subject);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject);
     ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
     if (writeStatus != null) {
       // If it is asynchronous, writing should complete without throwing any exceptions.
@@ -439,8 +429,7 @@ public final class SharedValueDeserializationContextTest {
     }
 
     ListenableFuture<Object> result =
-        deserializeWithExecutor(
-            codecs, compressionService, fingerprintValueService, serialized.getObject());
+        deserializeWithExecutor(codecs, fingerprintValueService, serialized.getObject());
 
     // Completes the request for shared value bytes with null bytes, indicating missing data.
     store.takeFirstRequest().completeWithNullBytes();
@@ -454,7 +443,6 @@ public final class SharedValueDeserializationContextTest {
   @Test
   public void getSharedValue_missingBytesFromCache_notifiesLookupCollector() throws Exception {
     GetRecordingStore store = new GetRecordingStore();
-    var compressionService = new CompressionServiceImpl();
     FingerprintValueService fingerprintValueService =
         FingerprintValueService.createForTesting(store);
     ObjectCodecs codecs = createObjectCodecs();
@@ -463,7 +451,7 @@ public final class SharedValueDeserializationContextTest {
     var subject = new NotNestedSet(new Object[] {createRandomLeafArray(rng, Random::nextInt)});
 
     SerializationResult<ByteString> serialized =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, subject);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject);
     ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
     if (writeStatus != null) {
       // If the write is asynchronous, writing should complete without throwing any exceptions.
@@ -476,7 +464,6 @@ public final class SharedValueDeserializationContextTest {
             SharedValueDeserializationContext.deserializeWithSkyframe(
                 codecs.getCodecRegistry(),
                 ImmutableClassToInstanceMap.of(),
-                compressionService,
                 fingerprintValueService,
                 serialized.getObject().newCodedInput());
 
@@ -527,7 +514,6 @@ public final class SharedValueDeserializationContextTest {
           @TestParameter boolean nested)
           throws Exception {
     GetRecordingStore store = new GetRecordingStore();
-    var compressionService = new CompressionServiceImpl();
     FingerprintValueService fingerprintValueService =
         FingerprintValueService.createForTesting(store);
 
@@ -549,7 +535,7 @@ public final class SharedValueDeserializationContextTest {
             new NotNestedSet(firstContents), new NotNestedSet(secondContents));
 
     SerializationResult<ByteString> serialized =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, subject);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject);
     ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
     if (writeStatus != null) {
       writeStatus.get();
@@ -561,7 +547,6 @@ public final class SharedValueDeserializationContextTest {
             SharedValueDeserializationContext.deserializeWithSkyframe(
                 codecs.getCodecRegistry(),
                 ImmutableClassToInstanceMap.of(),
-                compressionService,
                 fingerprintValueService,
                 serialized.getObject().newCodedInput());
 
@@ -593,7 +578,6 @@ public final class SharedValueDeserializationContextTest {
   @Test
   public void sharedValueIsDecompressed(@TestParameter boolean compress) throws Exception {
     GetRecordingStore store = new GetRecordingStore();
-    var compressionService = new CompressionServiceImpl();
     FingerprintValueService fingerprintValueService =
         FingerprintValueService.createForTesting(store);
     ObjectCodecs codecs = createObjectCodecs();
@@ -605,15 +589,14 @@ public final class SharedValueDeserializationContextTest {
             });
 
     SerializationResult<ByteString> serialized =
-        codecs.serializeMemoizedAndBlocking(compressionService, fingerprintValueService, subject);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, subject);
     ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
     if (writeStatus != null) {
       writeStatus.get();
     }
 
     ListenableFuture<Object> result =
-        deserializeWithExecutor(
-            codecs, compressionService, fingerprintValueService, serialized.getObject());
+        deserializeWithExecutor(codecs, fingerprintValueService, serialized.getObject());
 
     ImmutableList<byte[]> storeValues =
         ImmutableList.copyOf(store.getFingerprintToContents().values());
@@ -630,20 +613,16 @@ public final class SharedValueDeserializationContextTest {
     int depth = 4_000;
     Object[][] nodes = createNestedArrayNodes(depth);
     var subject = new NotNestedSet(nodes[0]);
-    var compressionService = new CompressionServiceImpl();
     ObjectCodecs codecs = createObjectCodecs();
 
     // Populate the store bottom-up so each putSharedValue call stays at depth 1 even without the
     // writer-side offloading fix, then deserialize with fresh cold readers.
     var store = new InMemoryFingerprintValueStore();
-    ByteString serializedRoot =
-        serializeBottomUp(codecs, compressionService, store, nodes, subject);
+    ByteString serializedRoot = serializeBottomUp(codecs, store, nodes, subject);
 
     var singleThreadedReader = FingerprintValueService.createForTesting(store);
     NotNestedSet singleDeserialized =
-        (NotNestedSet)
-            codecs.deserializeMemoizedAndBlocking(
-                compressionService, singleThreadedReader, serializedRoot);
+        (NotNestedSet) codecs.deserializeMemoizedAndBlocking(singleThreadedReader, serializedRoot);
     verifyNestedArrayChain(singleDeserialized.getContents(), depth);
 
     var safeExecutor = new SafeExecutorOwner(new ForkJoinPool(/* parallelism= */ 4));
@@ -655,9 +634,7 @@ public final class SharedValueDeserializationContextTest {
               new FingerprintValueCache(FingerprintValueCache.SyncMode.NOT_LINKED),
               FingerprintValueService.NONPROD_FINGERPRINTER);
       NotNestedSet multiDeserialized =
-          (NotNestedSet)
-              codecs.deserializeMemoizedAndBlocking(
-                  compressionService, multiThreadedReader, serializedRoot);
+          (NotNestedSet) codecs.deserializeMemoizedAndBlocking(multiThreadedReader, serializedRoot);
       verifyNestedArrayChain(multiDeserialized.getContents(), depth);
     } finally {
       safeExecutor.shutdownNow();
@@ -667,7 +644,6 @@ public final class SharedValueDeserializationContextTest {
 
   private static ByteString serializeBottomUp(
       ObjectCodecs codecs,
-      CompressionService compressionService,
       InMemoryFingerprintValueStore store,
       Object[][] nodes,
       NotNestedSet subject)
@@ -675,15 +651,14 @@ public final class SharedValueDeserializationContextTest {
     var writerService = FingerprintValueService.createForTesting(store);
     for (int i = nodes.length - 1; i > 0; i--) {
       SerializationResult<ByteString> intermediate =
-          codecs.serializeMemoizedAndBlocking(
-              compressionService, writerService, new NotNestedSet(nodes[i]));
+          codecs.serializeMemoizedAndBlocking(writerService, new NotNestedSet(nodes[i]));
       ListenableFuture<?> intermediateWriteStatus = intermediate.getFutureToBlockWritesOn();
       if (intermediateWriteStatus != null) {
         var _ = intermediateWriteStatus.get(WAIT_TIMEOUT_SECONDS, SECONDS);
       }
     }
     SerializationResult<ByteString> serialized =
-        codecs.serializeMemoizedAndBlocking(compressionService, writerService, subject);
+        codecs.serializeMemoizedAndBlocking(writerService, subject);
     ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
     if (writeStatus != null) {
       var _ = writeStatus.get(WAIT_TIMEOUT_SECONDS, SECONDS);
@@ -708,6 +683,64 @@ public final class SharedValueDeserializationContextTest {
       current = (Object[]) current[1];
     }
     assertThat(current).asList().containsExactly(depth - 1);
+  }
+
+  @Test
+  public void uncompressedSharedValue_decodesDirectlyFromStoredBytes() throws Exception {
+    GetRecordingStore store = new GetRecordingStore();
+    var captured = new AtomicReference<ByteBuffer>();
+    ObjectCodecs codecs =
+        new ObjectCodecs(
+            AutoRegistry.get()
+                .getBuilder()
+                .add(getDefaultNotNestedSetCodec())
+                .add(
+                    new ByteArrayCodec() {
+                      @Override
+                      public byte[] deserialize(
+                          LeafDeserializationContext context, CodedInputStream codedIn)
+                          throws IOException {
+                        codedIn.enableAliasing(true);
+                        ByteBuffer buf = codedIn.readByteBuffer();
+                        captured.set(buf);
+                        return ByteString.copyFrom(buf.slice()).toByteArray();
+                      }
+                    })
+                .build());
+    byte[] payload = new byte[1000];
+    rng.nextBytes(payload);
+    NotNestedSet subject = new NotNestedSet(new Object[] {payload});
+
+    SerializationResult<ByteString> serialized =
+        codecs.serializeMemoizedAndBlocking(
+            FingerprintValueService.createForTesting(store), subject);
+    ListenableFuture<?> writeStatus = serialized.getFutureToBlockWritesOn();
+    if (writeStatus != null) {
+      var _ = writeStatus.get(WAIT_TIMEOUT_SECONDS, SECONDS);
+    }
+
+    ImmutableList<byte[]> storeValues =
+        ImmutableList.copyOf(store.getFingerprintToContents().values());
+    assertThat(storeValues).hasSize(1);
+    byte[] storedBytes = storeValues.get(0);
+    assertThat(storedBytes[0]).isEqualTo(ChunkedValueSerialization.UNCOMPRESSED);
+
+    ListenableFuture<Object> result =
+        deserializeWithExecutor(
+            codecs, FingerprintValueService.createForTesting(store), serialized.getObject());
+    store.takeFirstRequest().complete();
+
+    verifyDeserializedNotNestedSet(
+        subject, (NotNestedSet) result.get(WAIT_TIMEOUT_SECONDS, SECONDS));
+    ByteBuffer deserialized = captured.get();
+    assertThat(deserialized).isNotNull();
+    // CodedInputStream.enableAliasing(true) only returns a view over the backing byte[] for
+    // ArrayDecoder (CodedInputStream.newInstance(byte[], ...)); StreamDecoder (wrapping an
+    // InputStream, e.g. ZstdInputStreamNoFinalizer or ByteArrayInputStream) always copies.
+    assertThat(deserialized.hasArray()).isTrue();
+    @SuppressWarnings("ByteBufferBackingArray") // Intentionally checking backing array identity.
+    byte[] backingArray = deserialized.array();
+    assertThat(backingArray).isSameInstanceAs(storedBytes);
   }
 
   /**
@@ -769,8 +802,7 @@ public final class SharedValueDeserializationContextTest {
     public void serialize(
         SerializationContext context, InternedValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.value, /* distinguisher= */ null, DeferredSharedElementCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.value, DeferredSharedElementCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -780,7 +812,6 @@ public final class SharedValueDeserializationContextTest {
       InternedValue value = new InternedValue();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           DeferredSharedElementCodec.INSTANCE,
           value,
           (parent, v) -> parent.value = (SharedElement) v);
@@ -879,8 +910,7 @@ public final class SharedValueDeserializationContextTest {
     @Override
     public void serialize(SerializationContext context, ContainerA obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.element, /* distinguisher= */ null, DeferredSharedElementCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.element, DeferredSharedElementCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -890,7 +920,6 @@ public final class SharedValueDeserializationContextTest {
       ContainerA container = new ContainerA(null);
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           DeferredSharedElementCodec.INSTANCE,
           container,
           (parent, v) -> parent.element = (SharedElement) v);
@@ -915,11 +944,7 @@ public final class SharedValueDeserializationContextTest {
     @Override
     public void serialize(SerializationContext context, ContainerB obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.element,
-          /* distinguisher= */ null,
-          DeferredOtherSharedElementCodec.INSTANCE,
-          codedOut);
+      context.putSharedValue(obj.element, DeferredOtherSharedElementCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -929,7 +954,6 @@ public final class SharedValueDeserializationContextTest {
       ContainerB container = new ContainerB(null);
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           DeferredOtherSharedElementCodec.INSTANCE,
           container,
           (parent, v) -> parent.element = (OtherSharedElement) v);
@@ -939,14 +963,11 @@ public final class SharedValueDeserializationContextTest {
 
   private ListenableFuture<Object> deserializeWithExecutor(
       ObjectCodecs codecs,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       ByteString data) {
     var task =
         ListenableFutureTask.create(
-            () ->
-                codecs.deserializeMemoizedAndBlocking(
-                    compressionService, fingerprintValueService, data));
+            () -> codecs.deserializeMemoizedAndBlocking(fingerprintValueService, data));
     executor.execute(task);
     return task;
   }
@@ -1031,10 +1052,8 @@ public final class SharedValueDeserializationContextTest {
     public void serialize(
         SerializationContext context, NotNestedSetContainer container, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          container.first.getContents(), /* distinguisher= */ null, firstArrayCodec, codedOut);
-      context.putSharedValue(
-          container.second.getContents(), /* distinguisher= */ null, nestedArrayCodec, codedOut);
+      context.putSharedValue(container.first.getContents(), firstArrayCodec, codedOut);
+      context.putSharedValue(container.second.getContents(), nestedArrayCodec, codedOut);
     }
 
     @Override
@@ -1044,7 +1063,6 @@ public final class SharedValueDeserializationContextTest {
       var container = new NotNestedSetContainer();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           firstArrayCodec,
           container,
           (c, v) -> {
@@ -1055,7 +1073,6 @@ public final class SharedValueDeserializationContextTest {
           });
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           nestedArrayCodec,
           container,
           (c, v) -> c.second = new NotNestedSet((Object[]) v));

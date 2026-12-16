@@ -434,4 +434,21 @@ public class WorkerParserTest {
         UserExecException.class,
         () -> parser.splitSpawnArgsIntoWorkerArgsAndFlagFiles(spawn, new ArrayList<>()));
   }
+
+  @Test
+  public void compute_invalidWorkerKeyMnemonicThrowsUserExecException() {
+    WorkerOptions options = Options.getDefaults(WorkerOptions.class);
+    WorkerParser parser =
+        new WorkerParser(
+            fs.getPath("/outputbase/execroot"),
+            options,
+            LocalEnvProvider.NOOP,
+            /* binTools= */ null);
+    SpawnExecutionContext context = mock(SpawnExecutionContext.class);
+    Spawn spawn = createWorkerSpawn("../InvalidMnemonic");
+
+    UserExecException e =
+        assertThrows(UserExecException.class, () -> parser.compute(spawn, context));
+    assertThat(e).hasMessageThat().contains("worker-key-mnemonic");
+  }
 }

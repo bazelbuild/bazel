@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
@@ -219,10 +220,9 @@ final class RegularRunnableExtension implements RunnableExtension {
       SingleExtensionUsagesValue usagesValue,
       StarlarkSemantics starlarkSemantics,
       ModuleExtensionId extensionId,
-      RepositoryMapping mainRepositoryMapping,
       Facts facts,
       RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode)
-      throws InterruptedException, ExternalDepsException {
+      throws InterruptedException, ExternalDepsException, EvalException {
     env.getListener().post(ModuleExtensionEvaluationProgress.ongoing(extensionId, "starting"));
     ModuleExtensionEvalStarlarkThreadContext threadContext =
         new ModuleExtensionEvalStarlarkThreadContext(
@@ -231,7 +231,7 @@ final class RegularRunnableExtension implements RunnableExtension {
             extensionId.bzlFileLabel().getPackageIdentifier(),
             BazelModuleContext.of(bzlLoadValue.getModule()).repoMapping(),
             usagesValue.getRepoOverrides(),
-            mainRepositoryMapping,
+            env,
             env.getListener());
     ModuleExtensionMetadata moduleExtensionMetadata;
     try (Mutability mu =
@@ -279,17 +279,10 @@ final class RegularRunnableExtension implements RunnableExtension {
       }
       moduleContext.markSuccessful();
       env.getListener().post(ModuleExtensionEvaluationProgress.finished(extensionId));
+      var repoSpecs =
+          threadContext.createRepos(thread.getThreadLocal(Label.RepoMappingRecorder.class));
       return new RunModuleExtensionResult(
-          moduleContext.getRecordedInputs(), threadContext.createRepos(), moduleExtensionMetadata);
-    } catch (EvalException e) {
-      if (!(e.getCause() instanceof ExternalDepsException)) {
-        // ExternalDepsException events should already have been reported.
-        env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
-      }
-      throw ExternalDepsException.withMessage(
-          ExternalDeps.Code.EXTENSION_EVAL_ERROR,
-          "error evaluating module extension %s",
-          extensionId);
+          moduleContext.getRecordedInputs(), repoSpecs, moduleExtensionMetadata);
     } catch (IOException e) {
       throw ExternalDepsException.withCauseAndMessage(
           ExternalDeps.Code.EXTERNAL_DEPS_UNKNOWN,
@@ -317,25 +310,32 @@ final class RegularRunnableExtension implements RunnableExtension {
       BzlLoadValue bzlLoadValue)
       throws ExternalDepsException {
     var staticRepoMappingRecorder = new Label.SimpleRepoMappingRecorder();
-    staticRepoMappingRecorder.record(bzlLoadValue.getRecordedRepoMappings());
+    staticRepoMappingRecorder.recordTransitive(bzlLoadValue.getRecordedRepoMappings());
     Path workingDirectory =
         directories
             .getOutputBase()
             .getRelative(LabelConstants.MODULE_EXTENSION_WORKING_DIRECTORY_LOCATION)
             .getRelative(usagesValue.getExtensionUniqueName());
     ArrayList<StarlarkBazelModule> modules = new ArrayList<>();
+    @Nullable StarlarkBazelModule definingModule = null;
+    RepositoryName definingRepo = extensionId.bzlFileLabel().getRepository();
     ImmutableList<AbridgedModule> abridgedModules = usagesValue.getAbridgedModules();
     for (int i = 0; i < abridgedModules.size(); i++) {
       var abridgedModule = abridgedModules.get(i);
       var moduleKey = abridgedModule.getKey();
-      modules.add(
+      RepositoryMapping repoMapping = usagesValue.getRepoMappings().get(moduleKey);
+      StarlarkBazelModule module =
           StarlarkBazelModule.create(
               abridgedModule,
               extension,
-              usagesValue.getRepoMappings().get(moduleKey),
+              repoMapping,
               usagesValue.getExtensionUsages().get(moduleKey),
               staticRepoMappingRecorder,
-              i));
+              i);
+      modules.add(module);
+      if (repoMapping.contextRepo().equals(definingRepo)) {
+        definingModule = module;
+      }
     }
     ModuleExtensionUsage rootUsage = usagesValue.getExtensionUsages().get(ModuleKey.ROOT);
     boolean rootModuleHasNonDevDependency =
@@ -353,6 +353,7 @@ final class RegularRunnableExtension implements RunnableExtension {
         repositoryRemoteExecutor,
         extensionId,
         StarlarkList.immutableCopyOf(modules),
+        definingModule,
         facts,
         rootModuleHasNonDevDependency,
         staticEnvVars,

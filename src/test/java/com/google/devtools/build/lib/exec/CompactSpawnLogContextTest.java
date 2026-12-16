@@ -43,7 +43,6 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.exec.Protos.ExecLogEntry;
 import com.google.devtools.build.lib.exec.Protos.File;
 import com.google.devtools.build.lib.exec.Protos.SpawnExec;
@@ -51,12 +50,12 @@ import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.common.options.Options;
 import com.google.testing.junit.testparameterinjector.TestParameter;
@@ -202,7 +201,7 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
     Artifact toolRunfiles = ActionsTestUtil.createRunfilesArtifact(outputDir, "tool.runfiles");
 
     PathFragment runfilesRoot = outputDir.getExecPath().getRelative("foo.runfiles");
-    RunfilesTree runfilesTree = createRunfilesTree(runfilesRoot, tool);
+    RunfilesTree runfilesTree = createCachedRunfilesTree(runfilesRoot, tool);
 
     Artifact firstInput = ActionsTestUtil.createArtifact(rootDir, "first_input");
     writeFile(firstInput, "def");
@@ -429,7 +428,6 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
             Options.getDefaults(RemoteOptions.class),
             DigestHashFunction.SHA256,
             SyscallCache.NO_CACHE,
-            new CompressionServiceImpl(),
             UUID.fromString("00000000-0000-0000-0000-000000000000"),
             storedEventHandler,
             /* logSpawnPredicate= */ s -> true,
@@ -788,7 +786,7 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
    * A filesystem on which the first attempt to stat a given path blocks until {@link #unblock} is
    * called, and then optionally fails.
    */
-  private static final class BlockingFileSystem extends DelegateFileSystem {
+  private static final class BlockingFileSystem extends PathTransformingDelegateFileSystem {
     private final PathFragment blockingPath;
     @Nullable private final IOException failure;
     private final CountDownLatch blocked = new CountDownLatch(1);
@@ -1044,7 +1042,6 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
         remoteOptions,
         DigestHashFunction.SHA256,
         SyscallCache.NO_CACHE,
-        new CompressionServiceImpl(),
         UUID.fromString("00000000-0000-0000-0000-000000000000"),
         storedEventHandler,
         logSpawnPredicate,

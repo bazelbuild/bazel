@@ -18,6 +18,8 @@ import static com.google.common.base.Preconditions.checkState;
 import static com.google.devtools.build.lib.profiler.ProfilerTask.SPAWN_LOG;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.flogger.GoogleLogger;
@@ -38,7 +40,6 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.ObjectToIntMap;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor;
 import com.google.devtools.build.lib.concurrent.ErrorClassifier;
 import com.google.devtools.build.lib.concurrent.NamedForkJoinPool;
@@ -153,7 +154,6 @@ public class CompactSpawnLogContext extends SpawnLogContext {
     ExecLogEntry.Builder get() throws IOException, InterruptedException;
   }
 
-  private final CompressionService compressionService;
   private final PathFragment execRoot;
   @Nullable private final RemoteOptions remoteOptions;
   private final DigestHashFunction digestHashFunction;
@@ -222,7 +222,6 @@ public class CompactSpawnLogContext extends SpawnLogContext {
       @Nullable RemoteOptions remoteOptions,
       DigestHashFunction digestHashFunction,
       XattrProvider xattrProvider,
-      CompressionService compressionService,
       UUID invocationId,
       ExtendedEventHandler reporter,
       Predicate<Spawn> logSpawnPredicate,
@@ -233,7 +232,6 @@ public class CompactSpawnLogContext extends SpawnLogContext {
     this.remoteOptions = remoteOptions;
     this.digestHashFunction = digestHashFunction;
     this.xattrProvider = xattrProvider;
-    this.compressionService = compressionService;
     this.invocationId = invocationId;
     this.reporter = reporter;
     this.outputStream = getOutputStream(out, displayName);
@@ -241,11 +239,12 @@ public class CompactSpawnLogContext extends SpawnLogContext {
     logInvocation();
   }
 
-  private MessageOutputStream<ExecLogEntry> getOutputStream(OutputStream out, String name)
+  private static MessageOutputStream<ExecLogEntry> getOutputStream(OutputStream out, String name)
       throws IOException {
     // Use an AsynchronousMessageOutputStream so that compression and I/O occur in a separate
     // thread. This ensures concurrent writes don't tear and avoids blocking execution.
-    return new AsynchronousMessageOutputStream<>(name, compressionService.newZstdOutputStream(out));
+    return new AsynchronousMessageOutputStream<>(
+        name, new ZstdOutputStreamNoFinalizer(out, RecyclingBufferPool.INSTANCE));
   }
 
   private void logInvocation() throws IOException, InterruptedException {
@@ -343,6 +342,10 @@ public class CompactSpawnLogContext extends SpawnLogContext {
       builder.setTimeoutMillis(timeout.toMillis());
       builder.setMetrics(getSpawnMetricsProto(result));
 
+      if (result.getExecutorHostName() != null) {
+        builder.setExecutorHostname(internalToUnicode(result.getExecutorHostName()));
+      }
+
       logEntryWithoutId(() -> ExecLogEntry.newBuilder().setSpawn(builder));
     }
   }
@@ -385,8 +388,7 @@ public class CompactSpawnLogContext extends SpawnLogContext {
         spawn.getInputFiles().asNestedSet(),
         inputMetadataProvider,
         fileSystem,
-        /* shared= */ false,
-        "TestRunner".equals(spawn.getMnemonic()));
+        /* shared= */ false);
   }
 
   /**
@@ -398,12 +400,7 @@ public class CompactSpawnLogContext extends SpawnLogContext {
   private int logTools(
       Spawn spawn, InputMetadataProvider inputMetadataProvider, FileSystem fileSystem)
       throws IOException, InterruptedException {
-    return logInputSet(
-        spawn.getToolFiles(),
-        inputMetadataProvider,
-        fileSystem,
-        /* shared= */ true,
-        "TestRunner".equals(spawn.getMnemonic()));
+    return logInputSet(spawn.getToolFiles(), inputMetadataProvider, fileSystem, /* shared= */ true);
   }
 
   /**
@@ -411,7 +408,6 @@ public class CompactSpawnLogContext extends SpawnLogContext {
    *
    * @param set the nested set
    * @param shared whether this nested set is likely to be a transitive member of other sets
-   * @param isTestRunnerSpawn whether this nested set is logged for a test runner spawn
    * @return the entry ID of the {@link ExecLogEntry.InputSet} describing the nested set, or 0 if
    *     the nested set is empty.
    */
@@ -419,8 +415,7 @@ public class CompactSpawnLogContext extends SpawnLogContext {
       NestedSet<? extends ActionInput> set,
       InputMetadataProvider inputMetadataProvider,
       FileSystem fileSystem,
-      boolean shared,
-      boolean isTestRunnerSpawn)
+      boolean shared)
       throws IOException, InterruptedException {
     if (set.isEmpty()) {
       return 0;
@@ -434,12 +429,7 @@ public class CompactSpawnLogContext extends SpawnLogContext {
           for (NestedSet<? extends ActionInput> transitive : set.getNonLeaves()) {
             checkState(!transitive.isEmpty());
             builder.addTransitiveSetIds(
-                logInputSet(
-                    transitive,
-                    inputMetadataProvider,
-                    fileSystem,
-                    /* shared= */ true,
-                    isTestRunnerSpawn));
+                logInputSet(transitive, inputMetadataProvider, fileSystem, /* shared= */ true));
           }
 
           for (ActionInput input : set.getLeaves()) {
@@ -451,11 +441,9 @@ public class CompactSpawnLogContext extends SpawnLogContext {
                       runfilesTree,
                       inputMetadataProvider,
                       fileSystem,
-                      // Runfiles of non-test spawns are tool inputs and thus potentially reused
-                      // between spawns. Runfiles of test spawns are reused if the test is attempted
-                      // multiple times in the same build; in this case, the runfiles tree caches
-                      // its mapping.
-                      !isTestRunnerSpawn || runfilesTree.isMappingCached()));
+                      // Only share runfiles trees when their mapping is cached; otherwise the
+                      // mapping can vary per spawn and should be treated as unique.
+                      runfilesTree.isMappingCached()));
               continue;
             }
 
@@ -623,10 +611,7 @@ public class CompactSpawnLogContext extends SpawnLogContext {
                   fileSystem,
                   // The runfiles tree itself is shared, but the nested set is unique to the tree as
                   // it contains the executable.
-                  /* shared= */ false,
-                  // This value only matters for nested sets that may contain runfiles trees, but
-                  // these are never nested.
-                  /* isTestRunnerSpawn= */ false));
+                  /* shared= */ false));
           builder.setSymlinksId(
               logSymlinkEntries(
                   runfilesTree.getSymlinksForLogging(), inputMetadataProvider, fileSystem));

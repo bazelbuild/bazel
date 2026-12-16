@@ -57,7 +57,6 @@ import com.google.devtools.build.lib.testing.common.DirectoryListingHelper;
 import com.google.devtools.build.lib.testutil.BlazeTestUtils;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestUtils;
-import com.google.devtools.build.lib.unix.NativePosixFilesServiceImpl;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.util.NetUtil;
 import com.google.devtools.build.lib.util.OS;
@@ -105,6 +104,22 @@ public class LocalSpawnRunnerTest {
         ResourceManager resourceManager,
         ProcessWrapper processWrapper,
         LocalEnvProvider localEnvProvider) {
+      this(
+          execRoot,
+          localExecutionOptions,
+          resourceManager,
+          processWrapper,
+          localEnvProvider,
+          SubprocessLocalProcessExecutor.INSTANCE);
+    }
+
+    TestedLocalSpawnRunner(
+        Path execRoot,
+        LocalExecutionOptions localExecutionOptions,
+        ResourceManager resourceManager,
+        ProcessWrapper processWrapper,
+        LocalEnvProvider localEnvProvider,
+        LocalProcessExecutor localProcessExecutor) {
       super(
           execRoot,
           localExecutionOptions,
@@ -112,7 +127,8 @@ public class LocalSpawnRunnerTest {
           localEnvProvider,
           /* binTools= */ null,
           processWrapper,
-          Mockito.mock(RunfilesTreeUpdater.class));
+          Mockito.mock(RunfilesTreeUpdater.class),
+          localProcessExecutor);
     }
 
     // Rigged to act on supplied filesystem (e.g. InMemoryFileSystem) for testing purposes
@@ -851,11 +867,7 @@ public class LocalSpawnRunnerTest {
     // TODO(b/62588075) Currently no process-wrapper or execution statistics support in Windows.
     assumeTrue(OS.getCurrent() != OS.WINDOWS);
 
-    FileSystem fs =
-        new UnixFileSystem(
-            DigestHashFunction.SHA256,
-            /* hashAttributeName= */ "",
-            new NativePosixFilesServiceImpl());
+    FileSystem fs = new UnixFileSystem(DigestHashFunction.SHA256, /* hashAttributeName= */ "");
 
     LocalExecutionOptions options = Options.getDefaults(LocalExecutionOptions.class);
 
@@ -955,5 +967,38 @@ public class LocalSpawnRunnerTest {
     verify(factory).create(any(SubprocessBuilder.class));
 
     assertThat(captor.getValue().getArgv()).containsExactly("/execroot/foo/bar", "Hi!");
+  }
+
+  @Test
+  public void customProcessExecutorSeam_handlesTimeoutWithoutSubprocessBuilder() throws Exception {
+    FileSystem fs = setupEnvironmentForFakeExecution();
+    Path execRoot = fs.getPath("/execroot");
+    assertThat(execRoot.createDirectory()).isTrue();
+
+    LocalProcessExecutor fakeExecutor =
+        request -> {
+          assertThat(request.argv()).containsExactly("echo", "Hi!");
+          assertThat(request.env()).containsExactly("VARIABLE", "value");
+          assertThat(request.timeout()).isEqualTo(Duration.ofSeconds(42));
+          assertThat(request.workingDirectory()).isEqualTo(execRoot);
+          return new LocalProcessExecutor.Result(/* rawExitCode= */ 143, /* timedOut= */ true);
+        };
+
+    LocalSpawnRunner runner =
+        new TestedLocalSpawnRunner(
+            execRoot,
+            Options.getDefaults(LocalExecutionOptions.class),
+            resourceManager,
+            /* processWrapper= */ null,
+            LocalSpawnRunnerTest::keepLocalEnvUnchanged,
+            fakeExecutor);
+
+    FileOutErr fileOutErr = new FileOutErr(fs.getPath("/out/stdout"), fs.getPath("/out/stderr"));
+    Spawn spawn = new SpawnBuilder("echo", "Hi!").withEnvironment("VARIABLE", "value").build();
+    SpawnExecutionContextForTesting context =
+        new SpawnExecutionContextForTesting(spawn, fileOutErr, Duration.ofSeconds(42));
+    SpawnResult result = runner.exec(spawn, context);
+    assertThat(result.status()).isEqualTo(Status.TIMEOUT);
+    assertThat(result.exitCode()).isEqualTo(SpawnResult.POSIX_TIMEOUT_EXIT_CODE);
   }
 }

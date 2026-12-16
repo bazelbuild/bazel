@@ -66,7 +66,7 @@ import com.google.devtools.build.lib.skyframe.proto.ActionRewind.ActionRewindEve
 import com.google.devtools.build.lib.skyframe.proto.ActionRewind.LostInput;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException.FallbackToBuildRewindingException;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException.GenericActionRewindException;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyFunction.Reset;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -109,12 +109,12 @@ public final class ActionRewindStrategy {
       Collections.synchronizedList(new ArrayList<>(MAX_ACTION_REWIND_EVENTS));
   private final AtomicInteger rewindEventSampleCounter = new AtomicInteger();
 
-  private final Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier;
+  private final Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier;
 
   public ActionRewindStrategy(
       SkyframeActionExecutor skyframeActionExecutor,
       BugReporter bugReporter,
-      Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier) {
+      Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier) {
     this.skyframeActionExecutor = checkNotNull(skyframeActionExecutor);
     this.bugReporter = checkNotNull(bugReporter);
     this.cachingDependenciesSupplier = cachingDependenciesSupplier;
@@ -675,14 +675,8 @@ public final class ActionRewindStrategy {
     for (ActionInput lostInput : lostInputs) {
       lostInputsAndOwners.add(lostInput);
       if (lostInput instanceof Artifact artifact && artifact.hasParent()) {
-        Artifact parent = artifact.getParent();
-        lostInputsAndOwners.add(parent);
-        owners.put(artifact, parent);
-        if (parent.isSubTreeArtifact()) {
-          Artifact grandparent = parent.getParent();
-          lostInputsAndOwners.add(grandparent);
-          owners.put(parent, grandparent);
-        }
+        lostInputsAndOwners.add(artifact.getParent());
+        owners.put(artifact, artifact.getParent());
       }
     }
 
@@ -749,18 +743,6 @@ public final class ActionRewindStrategy {
         Set<Artifact> transitiveOwners = owners.get(directOwner);
         for (Artifact transitiveOwner : transitiveOwners) {
           checkDerived(transitiveOwner);
-
-          // The lost input may be included in a subtree artifact of a tree artifact that is
-          // included by a runfiles tree that the action directly depends on. Note that subtree
-          // artifacts cannot be nested, so one additional level is sufficient.
-          for (Artifact outerOwner : owners.get(transitiveOwner)) {
-            checkDerived(outerOwner);
-
-            if (expandedDeps.contains(Artifact.key(outerOwner))) {
-              lostInputOwningDirectDeps.add((DerivedArtifact) outerOwner);
-              foundLostInputDepOwner = true;
-            }
-          }
 
           if (expandedDeps.contains(Artifact.key(transitiveOwner))) {
             // The lost input is included in an aggregation artifact (e.g. a tree artifact or

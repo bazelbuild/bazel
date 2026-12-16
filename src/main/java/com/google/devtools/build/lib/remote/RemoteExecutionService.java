@@ -433,6 +433,15 @@ public class RemoteExecutionService {
   private final Semaphore remoteActionBuildingSemaphore =
       new Semaphore(Runtime.getRuntime().availableProcessors(), true);
 
+  /**
+   * Semaphore for limiting the number of actions that upload their inputs concurrently.
+   *
+   * <p>Uploads mostly wait on the network. They don't share a semaphore with buildRemoteAction() so
+   * that actions that only check the remote cache don't have to wait for them.
+   */
+  private final Semaphore inputUploadSemaphore =
+      new Semaphore(Runtime.getRuntime().availableProcessors(), true);
+
   @Nullable
   private ToolSignature getToolSignature(Spawn spawn, SpawnExecutionContext context)
       throws IOException, ExecException, InterruptedException {
@@ -443,23 +452,22 @@ public class RemoteExecutionService {
         : null;
   }
 
-  private void maybeAcquireRemoteActionBuildingSemaphore(ProfilerTask task)
-      throws InterruptedException {
+  private void maybeAcquire(Semaphore semaphore, ProfilerTask task) throws InterruptedException {
     if (!remoteOptions.getThrottleRemoteActionBuilding()) {
       return;
     }
 
     try (var c = Profiler.instance().profile(task, "acquiring semaphore")) {
-      remoteActionBuildingSemaphore.acquire();
+      semaphore.acquire();
     }
   }
 
-  private void maybeReleaseRemoteActionBuildingSemaphore() {
+  private void maybeRelease(Semaphore semaphore) {
     if (!remoteOptions.getThrottleRemoteActionBuilding()) {
       return;
     }
 
-    remoteActionBuildingSemaphore.release();
+    semaphore.release();
   }
 
   private boolean useOutputPaths() {
@@ -536,7 +544,7 @@ public class RemoteExecutionService {
   public RemoteAction buildRemoteAction(
       Spawn spawn, SpawnExecutionContext context, MerkleTreeComputer.BlobPolicy blobPolicy)
       throws IOException, ExecException, InterruptedException {
-    maybeAcquireRemoteActionBuildingSemaphore(ProfilerTask.REMOTE_SETUP);
+    maybeAcquire(remoteActionBuildingSemaphore, ProfilerTask.REMOTE_SETUP);
     try {
       // Create a remote path resolver that is aware of the spawn's path mapper, which rewrites
       // the paths of the inputs and outputs as well as paths appearing in the command line for
@@ -596,17 +604,9 @@ public class RemoteExecutionService {
 
       ActionKey actionKey = digestUtil.computeActionKey(action);
 
-      ActionExecutionMetadata actionMetadata = spawn.getResourceOwner();
       RequestMetadata metadata =
           TracingMetadataUtils.buildMetadata(
-              buildRequestId,
-              commandId,
-              actionKey.digest().getHash(),
-              actionMetadata != null ? actionMetadata.getMnemonic() : null,
-              actionMetadata != null && actionMetadata.getOwner().getLabel() != null
-                  ? actionMetadata.getOwner().getLabel().getCanonicalForm()
-                  : null,
-              actionMetadata != null ? actionMetadata.getOwner().getConfigurationChecksum() : null);
+              buildRequestId, commandId, actionKey.digest().getHash(), spawn.getResourceOwner());
       RemoteActionExecutionContext remoteActionExecutionContext =
           RemoteActionExecutionContext.create(
               spawn, context, metadata, getWriteCachePolicy(spawn), getReadCachePolicy(spawn));
@@ -621,7 +621,7 @@ public class RemoteExecutionService {
           action,
           actionKey);
     } finally {
-      maybeReleaseRemoteActionBuildingSemaphore();
+      maybeRelease(remoteActionBuildingSemaphore);
     }
   }
 
@@ -919,18 +919,17 @@ public class RemoteExecutionService {
     checkNotNull(combinedCache, "combinedCache can't be null");
 
     try {
+      String outputPath = remotePathResolver.localPathToOutputPath(file.path());
       ListenableFuture<Void> future =
           combinedCache.downloadFile(
               context,
-              remotePathResolver.localPathToOutputPath(file.path()),
+              outputPath,
               remotePathResolver.localPathToExecPath(file.path().asFragment()),
               tmpPath,
               /* finalPath= */ file.path(),
               file.digest(),
               new CombinedCache.DownloadProgressReporter(
-                  progressStatusListener,
-                  remotePathResolver.localPathToOutputPath(file.path()),
-                  file.digest().getSizeBytes()));
+                  progressStatusListener, outputPath, file.digest().getSizeBytes()));
       return transform(future, (d) -> file, directExecutor());
     } catch (IOException e) {
       return immediateFailedFuture(e);
@@ -946,13 +945,8 @@ public class RemoteExecutionService {
             try {
               String outputPath = ((OutputDigestMismatchException) suppressed).getOutputPath();
               Path localPath = ((OutputDigestMismatchException) suppressed).getLocalPath();
-              Path dst = captureCorruptedOutputsDir.getRelative(outputPath);
-              dst.createDirectoryAndParents();
-
-              // Make sure dst is still under captureCorruptedOutputsDir, otherwise
-              // IllegalArgumentException will be thrown.
-              dst.relativeTo(captureCorruptedOutputsDir);
-
+              Path dst = captureCorruptedOutputsDir.getRelativeDescendant(outputPath);
+              dst.getParentDirectory().createDirectoryAndParents();
               FileSystemUtils.copyFile(localPath, dst);
             } catch (Exception ee) {
               e.addSuppressed(ee);
@@ -997,19 +991,21 @@ public class RemoteExecutionService {
     for (Path realPath : localOutputs) {
       Path tmpPath = Preconditions.checkNotNull(realToTmpPath.get(realPath));
       realPath.getParentDirectory().createDirectoryAndParents();
+      // Windows refuses to rename onto an existing directory, while POSIX rename replaces the
+      // (empty) tree artifact directory Bazel created before the spawn ran.
+      if (OS.getCurrent() == OS.WINDOWS && tmpPath.isDirectory(Symlinks.NOFOLLOW)) {
+        realPath.delete();
+      }
       FileSystemUtils.moveFile(tmpPath, realPath);
     }
   }
 
   private void createSymlinks(Iterable<SymlinkMetadata> symlinks) throws IOException {
     for (SymlinkMetadata symlink : symlinks) {
-      // Ensure the symlink is materialized inside the exec root. The local path is derived from an
-      // ActionResult output symlink path via execRoot.getRelative(...), which returns an absolute
-      // path verbatim, so without this check an absolute (or otherwise escaping) symlink path would
-      // be created outside the output tree. Output files already enforce containment via
-      // file.path.relativeTo(execRoot) in downloadOutputs(); apply the same guarantee to output
-      // symlinks (including tree-nested symlinks, which also flow through here).
-      if (!symlink.path().startsWith(execRoot)) {
+      // Defense-in-depth: ensure the symlink is a strict descendant of the exec root even though
+      // parseActionResultMetadata already confines output paths to declared spawn outputs and
+      // single-segment Tree children.
+      if (!symlink.path().startsWith(execRoot) || symlink.path().equals(execRoot)) {
         throw new IOException(
             String.format(
                 "Failed to create symlink %s: the output path escapes the output tree %s",
@@ -1149,6 +1145,28 @@ public class RemoteExecutionService {
     }
   }
 
+  private static Path resolveDeclaredOutputPath(
+      String outputPath,
+      RemotePathResolver remotePathResolver,
+      Predicate<PathFragment> allowExecPath)
+      throws IOException {
+    Path localPath;
+    try {
+      localPath = remotePathResolver.outputPathToLocalPath(outputPath);
+    } catch (IllegalArgumentException e) {
+      throw new IOException(
+          String.format("Action result output path '%s' is invalid", outputPath), e);
+    }
+    PathFragment execPath = remotePathResolver.localPathToExecPath(localPath.asFragment());
+    if (!allowExecPath.test(execPath)) {
+      throw new IOException(
+          String.format(
+              "Action result contains undeclared or colliding output path '%s' (resolved to '%s')",
+              outputPath, execPath));
+    }
+    return localPath;
+  }
+
   private static DirectoryMetadata parseDirectory(
       Path parent, Directory dir, Map<Digest, Directory> childDirectoriesMap) throws IOException {
     ImmutableList.Builder<FileMetadata> filesBuilder = ImmutableList.builder();
@@ -1205,11 +1223,18 @@ public class RemoteExecutionService {
       throws IOException, InterruptedException {
     checkNotNull(combinedCache, "combinedCache can't be null");
 
+    Spawn spawn = context.getSpawn();
+    Set<PathFragment> remainingDeclaredOutputs =
+        new HashSet<>(
+            Collections2.transform(outputsExcludingStdout(spawn), ActionInput::getExecPath));
+
     Map<Path, ListenableFuture<Tree>> dirMetadataDownloads =
         Maps.newHashMapWithExpectedSize(result.getOutputDirectoriesCount());
     for (OutputDirectory dir : result.getOutputDirectoriesList()) {
       var outputPath = unicodeToInternal(dir.getPath());
-      var localPath = remotePathResolver.outputPathToLocalPath(outputPath);
+      var localPath =
+          resolveDeclaredOutputPath(
+              outputPath, remotePathResolver, remainingDeclaredOutputs::remove);
       if (dir.getTreeDigest().getSizeBytes() == 2) {
         // A valid Tree message contains at least a non-empty root field. The only way for a Tree
         // message to have a size of 2 bytes is if the root field is the only non-empty field and
@@ -1252,7 +1277,10 @@ public class RemoteExecutionService {
     ImmutableMap.Builder<Path, FileMetadata> files = ImmutableMap.builder();
     for (OutputFile outputFile : result.getOutputFilesList()) {
       Path localPath =
-          remotePathResolver.outputPathToLocalPath(unicodeToInternal(outputFile.getPath()));
+          resolveDeclaredOutputPath(
+              unicodeToInternal(outputFile.getPath()),
+              remotePathResolver,
+              remainingDeclaredOutputs::remove);
       files.put(
           localPath,
           new FileMetadata(
@@ -1262,7 +1290,7 @@ public class RemoteExecutionService {
               outputFile.getContents()));
     }
 
-    Artifact stdoutArtifact = context.getSpawn().getStdout();
+    Artifact stdoutArtifact = spawn.getStdout();
     if (stdoutArtifact != null) {
       Path localPath = stdoutArtifact.getPath();
       files.put(
@@ -1282,7 +1310,10 @@ public class RemoteExecutionService {
             result.getOutputSymlinksList());
     for (var symlink : outputSymlinks) {
       var localPath =
-          remotePathResolver.outputPathToLocalPath(unicodeToInternal(symlink.getPath()));
+          resolveDeclaredOutputPath(
+              unicodeToInternal(symlink.getPath()),
+              remotePathResolver,
+              remainingDeclaredOutputs::contains);
       var target = PathFragment.create(unicodeToInternal(symlink.getTarget()));
       var existingMetadata = symlinkMap.get(localPath);
       if (existingMetadata != null) {
@@ -2065,7 +2096,7 @@ public class RemoteExecutionService {
       FileArtifactValue metadata =
           action.getSpawnExecutionContext().getInputMetadataProvider().getInputMetadata(input);
       Path path = execRoot.getRelative(input.getExecPath());
-      if (metadata.wasModifiedSinceDigest(path)) {
+      if (metadata.wasModifiedSinceDigest(input.getExecPath(), path)) {
         throw new IOException(path + " was modified during execution");
       }
     }
@@ -2102,7 +2133,7 @@ public class RemoteExecutionService {
     // concurrency. This prevents memory exhaustion. We assume that
     // ensureInputsPresent() provides enough parallelism to saturate the
     // network connection.
-    maybeAcquireRemoteActionBuildingSemaphore(ProfilerTask.UPLOAD_TIME);
+    maybeAcquire(inputUploadSemaphore, ProfilerTask.UPLOAD_TIME);
     try {
       MerkleTree.Uploadable merkleTree;
       if (action.getMerkleTree() instanceof MerkleTree.Uploadable uploadable && !force) {
@@ -2134,7 +2165,7 @@ public class RemoteExecutionService {
           additionalInputs,
           force);
     } finally {
-      maybeReleaseRemoteActionBuildingSemaphore();
+      maybeRelease(inputUploadSemaphore);
     }
   }
 
@@ -2280,15 +2311,15 @@ public class RemoteExecutionService {
       for (Map.Entry<String, LogFile> e : resp.getServerLogsMap().entrySet()) {
         if (e.getValue().getHumanReadable()) {
           String key = unicodeToInternal(e.getKey());
-          Path lastLogPath = serverLogs.directory.getRelative(key);
-          if (!lastLogPath.startsWith(serverLogs.directory)) {
+          try {
+            serverLogs.lastLogPath = serverLogs.directory.getRelativeDescendant(key);
+          } catch (IllegalArgumentException ex) {
             throw new IOException(
                 String.format(
-                    "Path traversal detected in server log key: %s (resolved: %s, expected"
-                        + " descendant of %s)",
-                    key, lastLogPath, serverLogs.directory));
+                    "Path traversal detected in server log key: %s (expected descendant of %s)",
+                    key, serverLogs.directory),
+                ex);
           }
-          serverLogs.lastLogPath = lastLogPath;
           serverLogs.logCount++;
           getFromFuture(
               combinedCache.downloadFile(

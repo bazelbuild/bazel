@@ -400,8 +400,26 @@ public abstract sealed class CompactImmutableDict<K, V> extends Dict<K, V> {
     }
 
     @Override
-    public ImmutableSet<Entry<K, V>> entrySet() {
-      return ImmutableSet.of(Maps.immutableEntry(k1, v1), Maps.immutableEntry(k2, v2));
+    public Set<Entry<K, V>> entrySet() {
+      return new AbstractSet<>() {
+        @Override
+        public Iterator<Entry<K, V>> iterator() {
+          return Iterators.forArray(Maps.immutableEntry(k1, v1), Maps.immutableEntry(k2, v2));
+        }
+
+        @Override
+        public int size() {
+          return 2;
+        }
+
+        @Override
+        public boolean contains(Object o) {
+          if (!(o instanceof Map.Entry<?, ?> e) || e.getValue() == null) {
+            return false;
+          }
+          return e.getValue().equals(get(e.getKey()));
+        }
+      };
     }
 
     @Override

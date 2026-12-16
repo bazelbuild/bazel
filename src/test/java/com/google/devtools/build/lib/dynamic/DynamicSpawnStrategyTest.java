@@ -23,7 +23,6 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
-import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.actions.ActionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
@@ -85,7 +84,6 @@ import org.junit.runners.JUnit4;
 /** Tests for {@link DynamicSpawnStrategy}. */
 @RunWith(JUnit4.class)
 public class DynamicSpawnStrategyTest {
-  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   private Path testRoot;
   private ExecutorService executorServiceForCleanup;
@@ -858,183 +856,6 @@ public class DynamicSpawnStrategyTest {
 
     assertThat(outErr.getOutputPath().exists()).isFalse();
     assertThat(outErr.getErrorPath().exists()).isFalse();
-  }
-
-  /** Hook to validate the result of the strategy's execution. */
-  @FunctionalInterface
-  interface CheckExecResult {
-    void check(@Nullable Exception e) throws Exception;
-  }
-
-  /**
-   * Runs a test to check that both spawns finished under various conditions before the strategy's
-   * {@code exec} method returns control.
-   *
-   * @param executionFails causes one of the branches in the execution to terminate with an
-   *     execution exception
-   * @param interruptThread causes the strategy's execution to be interrupted while it is waiting
-   *     for its branches to complete
-   * @param checkExecResult a lambda to validate the result of the execution. Receives null if the
-   *     execution completed successfully, or else the raised exception.
-   */
-  private void assertThatStrategyWaitsForBothSpawnsToFinish(
-      boolean executionFails, boolean interruptThread, CheckExecResult checkExecResult)
-      throws Exception {
-    if (true) {
-      // TODO(b/177406907): jmmv@: I spent *days* trying to make these tests work reliably with the
-      // new dynamic spawn scheduler implementation but I keep encountering tricky race conditions
-      // everywhere. I have strong reasons to believe that the races are due to inherent problems in
-      // these tests, not in the actual DynamicSpawnScheduler implementation. So whatever. We should
-      // revisit these as a new set of tests now that the legacy spawn scheduler has gone away.
-      logger.atInfo().log("Skipping test");
-      return;
-    }
-    AtomicBoolean stopLocal = new AtomicBoolean(false);
-    CountDownLatch executionCanProceed = new CountDownLatch(2);
-    CountDownLatch remoteDone = new CountDownLatch(1);
-
-    MockSpawnStrategy localStrategy =
-        new MockSpawnStrategy(
-            "MockLocalSpawnStrategy",
-            (self, spawn, actionExecutionContext) -> {
-              executionCanProceed.countDown();
-
-              // We cannot use a synchronization primitive to block termination of this thread
-              // because we expect to be interrupted by the remote strategy, and even in that case
-              // we want to control exactly when this finishes. We could wait for and swallow the
-              // interrupt before waiting again on a latch here... but swallowing the interrupt can
-              // lead to race conditions.
-              while (!stopLocal.get()) {
-                Uninterruptibles.sleepUninterruptibly(1, TimeUnit.MILLISECONDS);
-              }
-              throw new InterruptedException("Local stopped");
-            },
-            DoExec.NOTHING);
-
-    MockSpawnStrategy remoteStrategy =
-        new MockSpawnStrategy(
-            "MockRemoteSpawnStrategy",
-            (self, spawn, actionExecutionContext) -> {
-              try {
-                // Wait until the local branch has started so that our completion causes it to be
-                // interrupted in a known location.
-                countDownAndWait(executionCanProceed);
-
-                if (executionFails) {
-                  self.failExecution(actionExecutionContext);
-                  throw new AssertionError("Not reachable");
-                }
-              } finally {
-                remoteDone.countDown();
-              }
-            },
-            DoExec.NOTHING);
-
-    StrategyAndContext strategyAndContext = createSpawnStrategy(localStrategy, remoteStrategy);
-    TestThread testThread =
-        new TestThread(
-            () -> {
-              try {
-                Spawn spawn = newDynamicSpawn();
-                strategyAndContext.exec(spawn);
-                checkExecResult.check(null);
-              } catch (Exception e) {
-                checkExecResult.check(e);
-              }
-            });
-    testThread.start();
-    try {
-      remoteDone.await();
-      // At this point, the remote branch is done and the local branch is waiting until we allow it
-      // to complete later on. This is necessary to let us assert the state of the thread's
-      // liveliness.
-      //
-      // However, note that "done" just means that our DoExec hook for remoteStrategy finished.
-      // Any exception raised from within it may still be propagating up, so the interrupt below
-      // races with that (and thus an InterruptedException can "win" over our own exception). There
-      // is no way to handle this condition in the test other than having to acknowledge that it may
-      // happen.
-
-      if (interruptThread) {
-        testThread.interrupt();
-      }
-
-      // The thread running the exec via the strategy must still be alive regardless of our
-      // interrupt request (because the local branch is stuck). Wait for a little bit to ensure
-      // this is true; any multi-second wait should be sufficient to catch the majority of the
-      // bugs.
-      testThread.join(2000);
-      assertThat(testThread.isAlive()).isTrue();
-    } finally {
-      // Unblocking the local branch allows the strategy to collect its result and then unblock the
-      // thread.
-      stopLocal.set(true);
-      testThread.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
-    }
-  }
-
-  @Test
-  public void strategyWaitsForBothSpawnsToFinish() throws Exception {
-    assertThatStrategyWaitsForBothSpawnsToFinish(
-        /* executionFails= */ false,
-        /* interruptThread= */ false,
-        (e) -> {
-          if (e != null) {
-            throw new IllegalStateException("Expected exec to finish successfully", e);
-          }
-        });
-  }
-
-  @Test
-  public void strategyWaitsForBothSpawnsToFinishEvenIfInterrupted() throws Exception {
-    assertThatStrategyWaitsForBothSpawnsToFinish(
-        /* executionFails= */ false,
-        /* interruptThread= */ true,
-        (e) -> {
-          if (e == null) {
-            fail("No exception raised");
-          } else if (e instanceof InterruptedException) {
-            assertThat(Thread.currentThread().isInterrupted()).isFalse();
-          } else {
-            throw e;
-          }
-        });
-  }
-
-  @Test
-  public void strategyWaitsForBothSpawnsToFinishOnFailure() throws Exception {
-    assertThatStrategyWaitsForBothSpawnsToFinish(
-        /* executionFails= */ true,
-        /* interruptThread= */ false,
-        (e) -> {
-          if (e == null) {
-            fail("No exception raised");
-          } else if (e instanceof ExecException) {
-            assertThat(Thread.currentThread().isInterrupted()).isFalse();
-          } else {
-            throw e;
-          }
-        });
-  }
-
-  @Test
-  public void strategyWaitsForBothSpawnsToFinishOnFailureEvenIfInterrupted() throws Exception {
-    assertThatStrategyWaitsForBothSpawnsToFinish(
-        /* executionFails= */ true,
-        /* interruptThread= */ true,
-        (e) -> {
-          if (e == null) {
-            fail("No exception raised");
-          } else if (e instanceof InterruptedException) {
-            // See comment in strategyWaitsForBothSpawnsToFinish regarding the race between the
-            // exception we raise on failure and the interrupt. We have to handle this case even
-            // though it is supposedly rare.
-          } else if (e instanceof ExecException) {
-            assertThat(Thread.currentThread().isInterrupted()).isTrue();
-          } else {
-            throw e;
-          }
-        });
   }
 
   private void assertThatStrategyPropagatesException(

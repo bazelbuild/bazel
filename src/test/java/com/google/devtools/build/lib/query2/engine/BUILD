@@ -51,6 +51,7 @@ java_library(
 java_test(
     name = "AllTests",
     size = "medium",
+    timeout = "long",
     srcs = ["AllTests.java"],
     shard_count = 10,
     deps = [

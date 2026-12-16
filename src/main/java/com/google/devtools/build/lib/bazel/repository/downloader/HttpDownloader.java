@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.util.JavaSleeper;
 import com.google.devtools.build.lib.util.Sleeper;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
@@ -41,6 +42,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.function.Function;
@@ -116,12 +118,47 @@ public class HttpDownloader implements Downloader {
             downloadLimiter,
             /* reportProgressEvents= */ true,
             payload -> {
-              try (OutputStream out = destination.getOutputStream()) {
-                payload.transferTo(out);
-              }
+              stageAndRename(
+                  destination,
+                  tempDestination -> {
+                    try (OutputStream out = tempDestination.getOutputStream()) {
+                      payload.transferTo(out);
+                    }
+                  });
               return null;
             },
             ioExceptions -> aggregatedDownloadException(urls, destination, ioExceptions));
+  }
+
+  /** Functional interface for writing a download payload to a staged temporary path. */
+  @FunctionalInterface
+  public interface StagedDownloadWriter {
+    void writeTo(Path tempDestination) throws IOException, InterruptedException;
+  }
+
+  /**
+   * Stages a download in a sibling temporary file and atomically renames it to {@code destination}
+   * on completion, cleaning up the temporary file in all cases.
+   */
+  public static void stageAndRename(Path destination, StagedDownloadWriter writer)
+      throws IOException, InterruptedException {
+    Path parent = destination.getParentDirectory();
+    if (parent != null) {
+      parent.createDirectoryAndParents();
+    }
+    Path tempDestination =
+        (parent != null ? parent : destination.getFileSystem().getPath("/"))
+            .getChild(".bazel-download-" + UUID.randomUUID() + ".tmp");
+    try {
+      writer.writeTo(tempDestination);
+      tempDestination.renameTo(destination);
+    } finally {
+      try {
+        tempDestination.delete();
+      } catch (IOException ignored) {
+        // Best-effort cleanup of the staging file.
+      }
+    }
   }
 
   /**
@@ -130,9 +167,8 @@ public class HttpDownloader implements Downloader {
    * <p>As with {@link #download}, the URLs are tried in order, falling back to the next one if the
    * previous one fails; callers typically pass the rewritten URLs of a single logical resource
    * (e.g. a mirror/proxy URL followed by the direct URL as a fallback). If all of them fail, the
-   * last failure is rethrown with its original type preserved (so callers can still distinguish
-   * e.g. {@link java.io.FileNotFoundException}), and the earlier failures are attached to it as
-   * suppressed exceptions.
+   * thrown exception carries the last failure's message and has every failure attached as a
+   * suppressed exception. It is a {@link FileNotFoundException} if the last failure is one.
    */
   public byte[] downloadAndRead(
       List<URI> urls,
@@ -143,7 +179,7 @@ public class HttpDownloader implements Downloader {
       throws IOException, InterruptedException {
     checkArgument(!urls.isEmpty(), "Cannot download from an empty list of URLs");
     // Buffer the (small) registry file in memory and return the bytes. Unlike download(), this
-    // posts no progress events and preserves the type of the failing exception for the caller.
+    // posts no progress events and doesn't mention a destination in the failure message.
     return downloadFromUrls(
         urls,
         ImmutableMap.of(),
@@ -187,7 +223,7 @@ public class HttpDownloader implements Downloader {
   /** Consumes a successfully connected {@link HttpStream}, producing the download's result. */
   @FunctionalInterface
   private interface StreamProcessor<T> {
-    T process(HttpStream payload) throws IOException;
+    T process(HttpStream payload) throws IOException, InterruptedException;
   }
 
   /**
@@ -303,18 +339,24 @@ public class HttpDownloader implements Downloader {
   }
 
   /**
-   * Builds the exception thrown by {@link #downloadAndRead} when every URL failed: the last failure
-   * itself, so its original type is preserved (letting callers distinguish e.g. {@link
-   * java.io.FileNotFoundException}), with the earlier failures attached as suppressed exceptions.
-   * The list is non-empty: {@link #downloadAndRead} rejects an empty URL list, and the loop records
-   * a failure for every URL it attempts.
+   * Builds the exception thrown by {@link #downloadAndRead} when every URL failed. Like {@link
+   * #aggregatedDownloadException}, this is a new exception with each per-URL failure attached as a
+   * suppressed exception, so that {@link DownloadManager} sees the same structure for both methods
+   * when deciding whether to retry. It carries the last failure's message and is a {@link
+   * FileNotFoundException} if the last failure is one, which lets callers detect a missing registry
+   * file. The list is non-empty: {@link #downloadAndRead} rejects an empty URL list, and the loop
+   * records a failure for every URL it attempts.
    */
   private static IOException lastDownloadException(List<IOException> ioExceptions) {
     IOException last = Iterables.getLast(ioExceptions);
-    for (IOException e : ioExceptions.subList(0, ioExceptions.size() - 1)) {
-      last.addSuppressed(e);
+    IOException exception =
+        last instanceof FileNotFoundException
+            ? new FileNotFoundException(last.getMessage())
+            : new IOException(last.getMessage());
+    for (IOException e : ioExceptions) {
+      exception.addSuppressed(e);
     }
-    return last;
+    return exception;
   }
 
   private HttpConnectorMultiplexer setUpConnectorMultiplexer(

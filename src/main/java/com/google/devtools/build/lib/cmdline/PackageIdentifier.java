@@ -117,6 +117,27 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
   }
 
   /**
+   * Returns the repository of the package identifier that {@link #discoverFromExecPath} returns for
+   * a file with the given exec path, or {@link Optional#empty()} if the path corresponds to an
+   * invalid label.
+   */
+  public static Optional<RepositoryName> discoverRepositoryFromExecPath(PathFragment execPath) {
+    Preconditions.checkArgument(!execPath.isAbsolute(), execPath);
+    if (!execPath.startsWith(LabelConstants.EXTERNAL_PATH_PREFIX)) {
+      return Optional.of(RepositoryName.MAIN);
+    }
+    if (!execPath.isMultiSegment()) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(RepositoryName.create(execPath.getSegment(1)));
+    } catch (LabelSyntaxException e) {
+      // The path corresponds to an invalid label.
+      return Optional.empty();
+    }
+  }
+
+  /**
    * The identifier for this repository. This is either "" or prefixed with an "@", e.g., "@myrepo".
    */
   private final RepositoryName repository;
@@ -128,7 +149,9 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
    * Precomputed hash code. Hash/equality is based on repository and pkgName. Note that due to weak
    * interning, x.equals(y) usually implies x==y.
    */
-  private final int hashCode;
+  // Marked transient because PackageIdentifierLeafCodec omits this derived field when serializing
+  // in AUTO_CODEC layout.
+  private final transient int hashCode;
 
   private PackageIdentifier(RepositoryName repository, PathFragment pkgName) {
     this.repository = Preconditions.checkNotNull(repository);
@@ -344,6 +367,11 @@ public final class PackageIdentifier implements SkyKey, Comparable<PackageIdenti
     @Override
     public Class<PackageIdentifier> getEncodedClass() {
       return PackageIdentifier.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override

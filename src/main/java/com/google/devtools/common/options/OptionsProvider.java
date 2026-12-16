@@ -13,9 +13,8 @@
 // limitations under the License.
 package com.google.devtools.common.options;
 
-import java.util.Collections;
-import java.util.Map;
-import java.util.Set;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import javax.annotation.Nullable;
 
 /**
@@ -31,27 +30,24 @@ public interface OptionsProvider {
           return null;
         }
 
-        @SuppressWarnings("EmptyMap") // no Guava in skybridge interfaces
         @Override
-        public Map<String, Object> getStarlarkOptions() {
-          return Collections.emptyMap();
+        public ImmutableMap<String, Object> getStarlarkOptions() {
+          return ImmutableMap.of();
         }
 
         @Override
-        public Map<String, Object> getExplicitCommandLineStarlarkOptions() {
-          return Collections.emptyMap();
+        public ImmutableMap<String, Object> getExplicitCommandLineStarlarkOptions() {
+          return ImmutableMap.of();
         }
 
-        @SuppressWarnings("EmptySet") // no Guava in skybridge interfaces
         @Override
-        public Set<String> getStarlarkOptionsAllowingMultiple() {
-          return Collections.emptySet();
+        public ImmutableSet<String> getStarlarkOptionsAllowingMultiple() {
+          return ImmutableSet.of();
         }
 
-        @SuppressWarnings("EmptyMap") // no Guava in skybridge interface
         @Override
-        public Map<String, String> getUserOptions() {
-          return Collections.emptyMap();
+        public ImmutableMap<String, String> getUserOptions() {
+          return ImmutableMap.of();
         }
       };
 
@@ -74,13 +70,13 @@ public interface OptionsProvider {
    * targets and are identified by their package path. But in the future when we implement short
    * names for starlark options, this will need to change.
    */
-  Map<String, Object> getStarlarkOptions();
+  ImmutableMap<String, Object> getStarlarkOptions();
 
   /**
    * Variant of {@link #getStarlarkOptions()} that only returns Starlark that were explicitly set in
    * the command line.
    */
-  Map<String, Object> getExplicitCommandLineStarlarkOptions();
+  ImmutableMap<String, Object> getExplicitCommandLineStarlarkOptions();
 
   /**
    * Returns the names of Starlark options allowing multiple option instances on the command line,
@@ -88,11 +84,11 @@ public interface OptionsProvider {
    * to obtain the original command line). Corresponds to {@code allow_multiple = True} or {@code
    * repeatable = True} in the {@code config} API in Starlark.
    */
-  Set<String> getStarlarkOptionsAllowingMultiple();
+  ImmutableSet<String> getStarlarkOptionsAllowingMultiple();
 
   /**
    * Returns the options that were parsed from either a user blazerc file or the command line as a
    * map of option name to the option's {@code expandedFrom}, or "" if the option was not expanded.
    */
-  Map<String, String> getUserOptions();
+  ImmutableMap<String, String> getUserOptions();
 }

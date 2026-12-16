@@ -17,16 +17,21 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableTable;
 import com.google.common.collect.Tables;
 import com.google.common.testing.EqualsTester;
 import com.google.devtools.build.lib.cmdline.Label.PackageContext;
 import com.google.devtools.build.lib.cmdline.Label.RepoContext;
+import com.google.devtools.build.lib.cmdline.Label.RepoMappingEntry;
+import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.regex.Pattern;
+import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Mutability;
+import net.starlark.java.eval.Printer;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
@@ -472,6 +477,51 @@ public class LabelTest {
         .isEqualTo("Label(\"@@hello//x:x\")");
   }
 
+  private static String debugPrint(Label label, @Nullable RepositoryMapping mainRepoMapping) {
+    try (Mutability mu = Mutability.create("test")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, StarlarkSemantics.DEFAULT);
+      if (mainRepoMapping != null) {
+        new StarlarkThreadContext() {
+          @Override
+          public RepositoryMapping getMainRepoMapping() {
+            return mainRepoMapping;
+          }
+        }.storeInThread(thread);
+      }
+      return new Printer().debugPrint(label, thread).toString();
+    }
+  }
+
+  @Test
+  public void starlarkDebugPrint_withoutMainRepoMapping_usesCanonicalRepoNames() throws Exception {
+    assertThat(debugPrint(Label.parseCanonical("//foo/bar:bar"), null)).isEqualTo("//foo/bar");
+    assertThat(debugPrint(Label.parseCanonical("//foo/bar:baz"), null)).isEqualTo("//foo/bar:baz");
+    assertThat(debugPrint(Label.parseCanonical("@@other//bar:bar"), null))
+        .isEqualTo("@@other//bar");
+    assertThat(debugPrint(Label.parseCanonical("@@other//bar:baz"), null))
+        .isEqualTo("@@other//bar:baz");
+    assertThat(debugPrint(Label.parseCanonical("@@other//:other"), null)).isEqualTo("@@other");
+  }
+
+  @Test
+  public void starlarkDebugPrint_withMainRepoMapping_usesApparentRepoNames() throws Exception {
+    RepositoryMapping mainRepoMapping =
+        RepositoryMapping.create(
+            ImmutableMap.of("", RepositoryName.MAIN, "local", RepositoryName.create("canonical")),
+            RepositoryName.MAIN);
+
+    assertThat(debugPrint(Label.parseCanonical("//foo/bar:bar"), mainRepoMapping))
+        .isEqualTo("//foo/bar");
+    assertThat(debugPrint(Label.parseCanonical("@@canonical//bar:bar"), mainRepoMapping))
+        .isEqualTo("@local//bar");
+    assertThat(debugPrint(Label.parseCanonical("@@canonical//bar:baz"), mainRepoMapping))
+        .isEqualTo("@local//bar:baz");
+    assertThat(debugPrint(Label.parseCanonical("@@canonical//:local"), mainRepoMapping))
+        .isEqualTo("@local");
+    assertThat(debugPrint(Label.parseCanonical("@@other//bar:baz"), mainRepoMapping))
+        .isEqualTo("@@other//bar:baz");
+  }
+
   @Test
   public void starlarkStrAndRepr_ambiguous() throws Exception {
     StarlarkSemantics semantics =
@@ -531,6 +581,60 @@ public class LabelTest {
             Tables.immutableCell(bar, "foo", quux),
             Tables.immutableCell(bar, "quux", foo),
             Tables.immutableCell(foo, "bar", quux))
+        .inOrder();
+  }
+
+  @Test
+  public void simpleRepoMappingRecorder_sharesTransitiveEntries() {
+    var a = RepositoryName.createUnvalidated("a");
+    var b = RepositoryName.createUnvalidated("b");
+    var c = RepositoryName.createUnvalidated("c");
+
+    var common = new Label.SimpleRepoMappingRecorder();
+    common.record(c, "z", a);
+    NestedSet<RepoMappingEntry> commonEntries = common.recordedEntrySet();
+    var left = new Label.SimpleRepoMappingRecorder();
+    left.recordTransitive(commonEntries);
+    left.record(b, "y", c);
+    var right = new Label.SimpleRepoMappingRecorder();
+    right.recordTransitive(commonEntries);
+    right.record(b, "y", c);
+    right.record(a, "x", b);
+
+    var recorder = new Label.SimpleRepoMappingRecorder();
+    recorder.recordTransitive(left.recordedEntrySet());
+    recorder.recordTransitive(right.recordedEntrySet());
+    recorder.record(c, "z", a);
+    recorder.record(c, "z", a);
+
+    assertThat(recorder.recordedEntrySet().toList())
+        .containsExactly(
+            new RepoMappingEntry(a, "x", b),
+            new RepoMappingEntry(b, "y", c),
+            new RepoMappingEntry(c, "z", a));
+    assertThat(recorder.recordedEntries().cellSet())
+        .containsExactly(
+            Tables.immutableCell(a, "x", b),
+            Tables.immutableCell(b, "y", c),
+            Tables.immutableCell(c, "z", a))
+        .inOrder();
+  }
+
+  @Test
+  public void simpleRepoMappingRecorder_earlierSnapshotsDontChange() {
+    var a = RepositoryName.createUnvalidated("a");
+    var b = RepositoryName.createUnvalidated("b");
+
+    var recorder = new Label.SimpleRepoMappingRecorder();
+    recorder.record(b, "y", a);
+    NestedSet<RepoMappingEntry> entrySet = recorder.recordedEntrySet();
+    ImmutableTable<RepositoryName, String, RepositoryName> entries = recorder.recordedEntries();
+    recorder.record(a, "x", b);
+
+    assertThat(entrySet.toList()).containsExactly(new RepoMappingEntry(b, "y", a));
+    assertThat(entries.cellSet()).containsExactly(Tables.immutableCell(b, "y", a));
+    assertThat(recorder.recordedEntries().cellSet())
+        .containsExactly(Tables.immutableCell(a, "x", b), Tables.immutableCell(b, "y", a))
         .inOrder();
   }
 

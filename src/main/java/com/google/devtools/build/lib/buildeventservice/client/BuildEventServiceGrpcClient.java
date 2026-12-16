@@ -23,6 +23,7 @@ import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.v1.PublishBuildEventGrpc;
 import com.google.devtools.build.v1.PublishBuildEventGrpc.PublishBuildEventBlockingStub;
@@ -36,6 +37,8 @@ import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.AbstractStub;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
 import java.time.Duration;
 import javax.annotation.Nullable;
@@ -47,6 +50,12 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
 
   /** Max wait time for a single non-streaming RPC to finish */
   private static final Duration RPC_TIMEOUT = Duration.ofSeconds(15);
+
+  /**
+   * How many ACKs to request at a time. Requesting them in batches, ahead of the ones received,
+   * keeps a round trip to the transport thread out of each ACK while keeping flow control bounded.
+   */
+  private static final int ACK_REQUEST_BATCH = 2048;
 
   private final ManagedChannel channel;
 
@@ -122,10 +131,27 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
                           commandContext.invocationId(),
                           "publish_build_tool_event_stream")))
               .publishBuildToolEventStream(
-                  new StreamObserver<PublishBuildToolEventStreamResponse>() {
+                  new ClientResponseObserver<
+                      PublishBuildToolEventStreamRequest, PublishBuildToolEventStreamResponse>() {
+                    private ClientCallStreamObserver<PublishBuildToolEventStreamRequest>
+                        requestStream;
+                    private int acksSinceLastRequest;
+
+                    @Override
+                    public void beforeStart(
+                        ClientCallStreamObserver<PublishBuildToolEventStreamRequest>
+                            requestStream) {
+                      this.requestStream = requestStream;
+                      requestStream.disableAutoRequestWithInitial(2 * ACK_REQUEST_BATCH);
+                    }
+
                     @Override
                     public void onNext(PublishBuildToolEventStreamResponse response) {
                       ackCallback.apply(response.getSequenceNumber());
+                      if (++acksSinceLastRequest == ACK_REQUEST_BATCH) {
+                        acksSinceLastRequest = 0;
+                        requestStream.request(ACK_REQUEST_BATCH);
+                      }
                     }
 
                     @Override
@@ -171,14 +197,11 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
 
     @Override
     public void abortStream(AbortReason reason, @Nullable String description) {
-      Status status;
-      if (reason == AbortReason.CANCELLED) {
-        status = Status.CANCELLED;
-      } else if (reason == AbortReason.FAILED_PRECONDITION) {
-        status = Status.FAILED_PRECONDITION;
-      } else {
-        status = Status.UNKNOWN;
-      }
+      Status status =
+          switch (reason) {
+            case CANCELLED -> Status.CANCELLED;
+            case FAILED_PRECONDITION -> Status.FAILED_PRECONDITION;
+          };
       if (description != null) {
         status = status.withDescription(description);
       }
@@ -250,6 +273,14 @@ public class BuildEventServiceGrpcClient implements BuildEventServiceClient {
       sb.append(status.getCode().name());
       if (!Strings.isNullOrEmpty(status.getDescription())) {
         sb.append(": ").append(status.getDescription());
+      }
+      // gRPC hides the credential helper's message, including its stderr, behind a generic
+      // description.
+      for (Throwable t = status.getCause(); t != null; t = t.getCause()) {
+        if (t instanceof CredentialHelperException) {
+          sb.append(": ").append(t.getMessage());
+          break;
+        }
       }
       return sb.toString();
     }

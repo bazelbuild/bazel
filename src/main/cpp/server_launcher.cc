@@ -142,6 +142,9 @@ vector<string> GetServerExeArgs(const blaze_util::Path& jvm_path,
   // access private fields in java.lang.String. The Bazel server requires Java
   // 11, so this option is known to be supported.
   result.push_back("--add-opens=java.base/java.lang=ALL-UNNAMED");
+  // Avoid JDK 24+ restricted-method warnings (JEP 454 / JEP 472) for JNI and
+  // java.lang.foreign calls when running on a non-embedded JDK.
+  result.push_back("--enable-native-access=ALL-UNNAMED");
 
   result.push_back("-XX:+UnlockDiagnosticVMOptions");
   result.push_back("-XX:-BytecodeVerificationLocal");
@@ -318,6 +321,11 @@ vector<string> GetServerExeArgs(const blaze_util::Path& jvm_path,
     result.push_back("--windows_enable_symlinks");
   } else {
     result.push_back("--nowindows_enable_symlinks");
+  }
+  if (startup_options.windows_enable_directory_symlinks) {
+    result.push_back("--windows_enable_directory_symlinks");
+  } else {
+    result.push_back("--nowindows_enable_directory_symlinks");
   }
   if (startup_options.delete_output_base_on_shutdown) {
     result.push_back("--delete_output_base_on_shutdown");
@@ -616,7 +624,7 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
   for (const auto& var :
        {"_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS"}) {
     if (blaze::ExistsEnv(var)) {
-      BAZEL_LOG(WARNING) << "ignoring " << var << " in environment.";
+      BAZEL_LOG(INFO) << "ignoring " << var << " in environment.";
       result[var] = EnvVarValue(EnvVarAction::UNSET, "");
     }
   }

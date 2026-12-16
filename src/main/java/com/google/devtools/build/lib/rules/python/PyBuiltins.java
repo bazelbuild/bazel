@@ -45,7 +45,6 @@ import com.google.devtools.build.lib.packages.BuiltinRestriction;
 import com.google.devtools.build.lib.util.DeterministicWriter;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
-import com.google.devtools.build.lib.vfs.PathFragment;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.Immutable;
 import net.starlark.java.annot.Param;
@@ -270,8 +269,7 @@ public abstract class PyBuiltins implements StarlarkValue {
     return ctx.getRuleContext()
         .getAnalysisEnvironment()
         .getConstantMetadataArtifact(
-            ctx.getRuleContext().getPackageDirectory().getRelative(PathFragment.create(name)),
-            root);
+            ctx.getRuleContext().getPackageDirectory().getRelative(name), root);
   }
 
   @StarlarkMethod(

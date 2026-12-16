@@ -83,6 +83,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
+import com.google.protobuf.Any;
 import com.google.protobuf.util.JsonFormat.TypeRegistry;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -869,7 +870,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
     }
 
     CommandContext commandContext =
-        CommandContextImpl.builder()
+        CommandContext.builder()
             .setBuildId(buildRequestId)
             .setInvocationId(invocationId)
             .setAttemptNumber(cmdEnv.getAttemptNumber())
@@ -1048,7 +1049,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
       @Nullable OptionsParsingResult startupOptionsProvider);
 
   /** Returns arbitrary metadata to be sent to the Build Event Service upon stream creation. */
-  protected List<byte[]> getStreamMetadata(CommandEnvironment cmdEnv) {
+  protected ImmutableList<Any> getStreamMetadata(CommandEnvironment cmdEnv) {
     return ImmutableList.of();
   }
 

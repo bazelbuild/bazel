@@ -1317,6 +1317,16 @@ public final class BazelRulesModule extends BlazeModule {
         metadataTags = {OptionMetadataTag.DEPRECATED},
         help = "Deprecated no-op.")
     public abstract boolean getExperimentalEnableAndroidMigrationApis();
+
+    @Deprecated
+    @Option(
+        name = "experimental_starlark_dynamic_type_checking",
+        defaultValue = "false",
+        documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+        effectTags = {OptionEffectTag.NO_OP},
+        metadataTags = {OptionMetadataTag.DEPRECATED},
+        help = "Deprecated no-op.")
+    public abstract boolean getExperimentalStarlarkDynamicTypeChecking();
   }
 
   @Override

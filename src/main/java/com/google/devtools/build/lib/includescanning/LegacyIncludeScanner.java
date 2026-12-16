@@ -348,23 +348,30 @@ public class LegacyIncludeScanner implements IncludeScanner {
         return result;
       }
       // If the previous computation for this inclusion had a different pathToDeclaredHeader
-      // map, result may not be valid for this lookup. Only reuse the cached result when no
-      // illegal output file was viewed earlier on the search path, and either no file was found,
-      // the found file is a source artifact, or the found output artifact matches the current
-      // action's declared header.
-      if (!result.viewedIllegalOutputFile
-          && (result.path == null
-              || result.path.isSourceArtifact()
-              || result.path.equals(headerData.getHeaderArtifact(result.path.getExecPath())))) {
+      // map, result may not be valid for this lookup. Because this is a hot spot, we tolerate a
+      // known correctness bug but try to catch most issues.
+      // (1) [correct]: The prior computation found an output file, but that file is not in the
+      // current lookup's inputs. We don't reuse the computation. b/149935208.
+      // (2) [correct]: The prior computation checked an output path not in its legal outputs, and
+      // then didn't find a file anywhere. However, that output file is a legal input for this
+      // lookup. We don't reuse the computation. b/2097998.
+      // (3) [INCORRECT]: Same as (2), except that the prior computation found a file after checking
+      // the output path not in its legal inputs. We incorrectly cache this computation, assuming it
+      // is very rare. b/150307245.
+      if (result.path != null) {
+        if (result.path.isSourceArtifact()
+            || result.path.equals(headerData.getHeaderArtifact(result.path.getExecPath()))) {
+          return result;
+        }
+      } else if (!result.viewedIllegalOutputFile) {
         return result;
       }
 
-      // When the cached lookup found an artifact, it stopped before later search paths, so the
-      // fallback header may be a source file; only skip source paths when nothing was found.
-      result = locateOnPaths(inclusion, headerData, /* onlyCheckGenerated= */ result.path == null);
-      if (!result.viewedIllegalOutputFile) {
-        // Only update the cache when no illegal output file was viewed, so a fast-path-eligible
-        // entry isn't overwritten by one that always requires re-scanning.
+      result = locateOnPaths(inclusion, headerData, true);
+      if (result.path != null || !result.viewedIllegalOutputFile) {
+        // In this case, the result is now cachable either because a file has been found or
+        // because there are no more illegal output files. This is rare in practice. Avoid
+        // creating a future and modifying the cache in the common case.
         cache.put(inclusion, result);
       }
       return result;
@@ -710,7 +717,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
           sync();
         }
 
-        processBulkAsync(sources, includes);
+        processBulkAsync(sources, includes, /* checkLegalHeader= */ false);
         sync();
 
         // Process include hints
@@ -718,7 +725,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
         Hints hints = parser.getHints();
         if (hints != null) {
           // Follow "path" hints.
-          processBulkAsync(pathHints, includes);
+          processBulkAsync(pathHints, includes, /* checkLegalHeader= */ true);
           // Follow "file" hints for the primary sources.
           for (Artifact source : sources) {
             processFileLevelHintsAsync(hints, source, includes);
@@ -920,9 +927,13 @@ public class LegacyIncludeScanner implements IncludeScanner {
      * @param sources the files to process and add to the set
      * @param visited the set to receive the files that are transitively included by {@code sources}
      */
-    private void processBulkAsync(Collection<Artifact> sources, final Set<Artifact> visited)
+    private void processBulkAsync(
+        Collection<Artifact> sources, final Set<Artifact> visited, boolean checkLegalHeader)
         throws IOException, ExecException, InterruptedException {
       for (final Artifact source : sources) {
+        if (checkLegalHeader && !headerData.isLegalHeader(source)) {
+          continue;
+        }
         // TODO(djasper): This looks suspicious. We should only stop based on visitedInclusions.
         if (!visited.add(source)) {
           continue;
@@ -939,19 +950,17 @@ public class LegacyIncludeScanner implements IncludeScanner {
       if (sources.isEmpty()) {
         return;
       }
-      super.execute(
-          () -> {
-            try (SilentCloseable ignored =
-                actionExecutionContext.getThreadStateReceiverForMetrics().started()) {
-              processBulkAsync(sources, alsoVisited);
-            } catch (IOException e) {
-              throw new UncheckedIOException(e);
-            } catch (ExecException e) {
-              throw new ExecRuntimeException(e);
-            } catch (InterruptedException e) {
-              throw new InterruptedRuntimeException(e);
-            }
-          });
+      super.execute(() -> {
+        try (var _ = actionExecutionContext.getThreadStateReceiverForMetrics().started()) {
+          processBulkAsync(sources, alsoVisited, /* checkLegalHeader= */ true);
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        } catch (ExecException e) {
+          throw new ExecRuntimeException(e);
+        } catch (InterruptedException e) {
+          throw new InterruptedRuntimeException(e);
+        }
+      });
     }
   }
 

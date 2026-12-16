@@ -15,16 +15,9 @@ filegroup(
 )
 
 java_library(
-    name = "bucket",
-    srcs = ["Bucket.java"],
-)
-
-java_library(
     name = "decimal_bucketer",
     srcs = ["DecimalBucketer.java"],
     deps = [
-        ":bucket",
-        "//third_party/java/guava:annotations",
         "//third_party/java/guava:collect",
     ],
 )
@@ -136,23 +129,7 @@ java_library(
 java_library(
     name = "debug-logger-configurator",
     srcs = ["DebugLoggerConfigurator.java"],
-)
-
-java_library(
-    name = "server_log_path_service",
-    srcs = ["ServerLogPathService.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_service",
-    ],
-)
-
-java_library(
-    name = "server_log_path_service_impl",
-    srcs = ["ServerLogPathServiceImpl.java"],
-    deps = [
-        ":server_log_path_service",
-        ":util",
-    ],
+    deps = [":util"],
 )
 
 java_library(
@@ -320,7 +297,6 @@ java_library(
         "RegexFilter.java",
         "ResourceFileLoader.java",
         "Sleeper.java",
-        "StringIndexer.java",
         "ThreadUtils.java",
         "TimeUtilities.java",
         "UserUtils.java",
@@ -414,6 +390,7 @@ java_library(
         "ResourceUsage.java",
     ],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/unix:procmeminfo_parser",
         "//third_party/java/guava:base",
         "//third_party/java/guava:io",
@@ -465,16 +442,8 @@ java_library(
     deps = [
         ":detailed_exit_code",
         ":exit_code",
-        ":serialized_abrupt_exit_exception",
-        "//src/main/protobuf:failure_details_java_proto",
         "//third_party/java/jsr305_annotations",
-        "//third_party/java/protobuf:protobuf_lite",
     ],
-)
-
-java_library(
-    name = "serialized_abrupt_exit_exception",
-    srcs = ["SerializedAbruptExitException.java"],
 )
 
 java_library(
@@ -545,6 +514,7 @@ java_library(
         "//third_party/java/flogger",
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:base",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 

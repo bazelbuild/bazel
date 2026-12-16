@@ -33,6 +33,7 @@ filegroup(
         "//third_party/java/auth_kit:srcs",
         "//third_party/java/auto:srcs",
         "//third_party/java/auto_value_gson:srcs",
+        "//third_party/java/bytebuddy:srcs",
         "//third_party/java/caffeine:srcs",
         "//third_party/java/checker_framework_annotations:srcs",
         "//third_party/java/commonmark:srcs",
@@ -546,6 +547,12 @@ alias(
 )
 
 # Testing
+
+alias(
+    name = "bytebuddy",
+    testonly = 1,
+    actual = "@maven//:net_bytebuddy_byte_buddy",
+)
 
 alias(
     name = "compile_testing",

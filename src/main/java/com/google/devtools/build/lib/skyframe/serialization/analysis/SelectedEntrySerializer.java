@@ -17,7 +17,6 @@ import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.common.util.concurrent.Futures.whenAllSucceed;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor.safeDirectExecutor;
-import static com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.EmptyFileOpNode.EMPTY_FILE_OP_NODE;
 import static com.google.devtools.build.lib.skyframe.serialization.proto.DataType.DATA_TYPE_ANALYSIS_NODE;
 import static com.google.devtools.build.lib.skyframe.serialization.proto.DataType.DATA_TYPE_EXECUTION_NODE;
 
@@ -36,16 +35,15 @@ import com.google.devtools.build.lib.actions.ActionLookupSummaryKey;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.QuiescingFuture;
 import com.google.devtools.build.lib.concurrent.safeexecutor.RejectionHandlingRunnable;
 import com.google.devtools.build.lib.profiler.CounterSeriesCollector;
 import com.google.devtools.build.lib.profiler.CounterSeriesTask;
 import com.google.devtools.build.lib.profiler.CounterSeriesTask.Color;
-import com.google.devtools.build.lib.profiler.CounterSeriesTaskImpl;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture;
+import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.EmptyFileOpNode;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.FileOpNode;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.FileOpNodeOrEmpty;
 import com.google.devtools.build.lib.skyframe.FileOpNodeOrFuture.FutureFileOpNode;
@@ -65,7 +63,6 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.Invalidatio
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.FutureNodeDataInfo;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.InvalidationDataInfo;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.NodeInvalidationDataInfo;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingEventListener.SerializedNodeEvent;
 import com.google.devtools.build.lib.versioning.LongVersionGetter;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
@@ -86,6 +83,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -128,40 +126,38 @@ final class SelectedEntrySerializer {
     private final AtomicLong valueBytesUploaded = new AtomicLong();
 
     private static final CounterSeriesTask ENTRIES_WAITING_FOR_KEY_BYTES =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: SkyValues: Waiting for key bytes", "SkyValues", Color.RAIL_LOAD);
 
     private static final CounterSeriesTask ENTRIES_WAITING_FOR_VALUE_BYTES =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: SkyValues: Waiting for value bytes", "SkyValues", Color.RAIL_LOAD);
 
     private static final CounterSeriesTask ENTRIES_WAITING_FOR_INVALIDATION_INFO =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: SkyValues: Waiting for invalidation info", "SkyValues", Color.RAIL_LOAD);
 
     private static final CounterSeriesTask ENTRIES_WAITING_FOR_INVALIDATION_BYTES =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: SkyValues: Waiting for invalidation bytes", "SkyValues", Color.RAIL_LOAD);
 
     private static final CounterSeriesTask ENTRIES_WAITING_FOR_UPLOAD =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: SkyValues: Waiting for upload", "SkyValues", Color.RAIL_LOAD);
     private static final CounterSeriesTask ENTRIES_UPLOADED =
-        new CounterSeriesTaskImpl(
-            "Skycache: SkyValues: Uploaded", "SkyValues", Color.RAIL_RESPONSE);
+        new CounterSeriesTask("Skycache: SkyValues: Uploaded", "SkyValues", Color.RAIL_RESPONSE);
 
     private static final CounterSeriesTask KEY_BYTES_WAITING_FOR_UPLOAD =
-        new CounterSeriesTaskImpl("Skycache: SkyValue bytes: Pending", "Key", Color.RAIL_LOAD);
+        new CounterSeriesTask("Skycache: SkyValue bytes: Pending", "Key", Color.RAIL_LOAD);
 
     private static final CounterSeriesTask VALUE_BYTES_WAITING_FOR_UPLOAD =
-        new CounterSeriesTaskImpl("Skycache: SkyValue bytes: Pending", "Value", Color.RAIL_LOAD);
+        new CounterSeriesTask("Skycache: SkyValue bytes: Pending", "Value", Color.RAIL_LOAD);
 
     private static final CounterSeriesTask KEY_BYTES_UPLOADED =
-        new CounterSeriesTaskImpl("Skycache: SkyValue bytes: Uploaded", "Key", Color.RAIL_RESPONSE);
+        new CounterSeriesTask("Skycache: SkyValue bytes: Uploaded", "Key", Color.RAIL_RESPONSE);
 
     private static final CounterSeriesTask VALUE_BYTES_UPLOADED =
-        new CounterSeriesTaskImpl(
-            "Skycache: SkyValue bytes: Uploaded", "Value", Color.RAIL_RESPONSE);
+        new CounterSeriesTask("Skycache: SkyValue bytes: Uploaded", "Value", Color.RAIL_RESPONSE);
 
     @Override
     public void collect(double deltaNanos, BiConsumer<CounterSeriesTask, Double> consumer) {
@@ -232,7 +228,6 @@ final class SelectedEntrySerializer {
   private final ObjectCodecs codecs;
   private final FrontierNodeVersion frontierVersion;
 
-  private final CompressionService compressionService;
   private final FingerprintValueService fingerprintValueService;
 
   private final FileOpNodeMemoizingLookup fileOpNodes;
@@ -243,6 +238,7 @@ final class SelectedEntrySerializer {
   private final boolean shouldDiscardMemory;
 
   private final EventBus eventBus;
+  private final Consumer<SkyKey> onNodeSerialized;
   private final ProfileCollector profileCollector;
   private final SerializationStats serializationStats;
   private final boolean emitUploadedEvents;
@@ -264,11 +260,11 @@ final class SelectedEntrySerializer {
       ObjectCodecs codecs,
       FrontierNodeVersion frontierVersion,
       ImmutableSet<SkyKey> selection,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       KeyValueWriter fileInvalidationWriter,
       boolean shouldDiscardMemory,
       EventBus eventBus,
+      Consumer<SkyKey> onNodeSerialized,
       ProfileCollector profileCollector,
       SerializationStats serializationStats,
       boolean emitUploadedEvents,
@@ -316,7 +312,6 @@ final class SelectedEntrySerializer {
         new FileDependencySerializer(
             versionGetter,
             graph,
-            compressionService,
             fileInvalidationWriter,
             fingerprintValueService.getExecutor(),
             profileCollector,
@@ -328,7 +323,6 @@ final class SelectedEntrySerializer {
             graph,
             codecs,
             frontierVersion,
-            compressionService,
             fingerprintValueService,
             fileOpNodes,
             fileDependencySerializer,
@@ -336,6 +330,7 @@ final class SelectedEntrySerializer {
             shouldDiscardMemory,
             packageRefcounts,
             eventBus,
+            onNodeSerialized,
             profileCollector,
             serializationStats,
             emitUploadedEvents);
@@ -371,7 +366,6 @@ final class SelectedEntrySerializer {
       InMemoryGraph graph,
       ObjectCodecs codecs,
       FrontierNodeVersion frontierVersion,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       FileOpNodeMemoizingLookup fileOpNodes,
       FileDependencySerializer fileDependencySerializer,
@@ -379,13 +373,13 @@ final class SelectedEntrySerializer {
       boolean shouldDiscardMemory,
       @Nullable ImmutableMap<PackageIdentifier, AtomicInteger> packageRefcounts,
       EventBus eventBus,
+      Consumer<SkyKey> onNodeSerialized,
       ProfileCollector profileCollector,
       SerializationStats serializationStats,
       boolean emitUploadedEvents) {
     this.graph = graph;
     this.codecs = codecs;
     this.frontierVersion = frontierVersion;
-    this.compressionService = compressionService;
     this.fingerprintValueService = fingerprintValueService;
     this.fileOpNodes = fileOpNodes;
     this.fileDependencySerializer = fileDependencySerializer;
@@ -393,6 +387,7 @@ final class SelectedEntrySerializer {
     this.shouldDiscardMemory = shouldDiscardMemory;
     this.packageRefcounts = packageRefcounts;
     this.eventBus = eventBus;
+    this.onNodeSerialized = Preconditions.checkNotNull(onNodeSerialized);
     this.profileCollector = profileCollector;
     this.serializationStats = serializationStats;
     this.emitUploadedEvents = emitUploadedEvents;
@@ -445,12 +440,14 @@ final class SelectedEntrySerializer {
         }
         default -> throw new AssertionError("Unexpected selected type: " + key.getCanonicalName());
       }
-      eventBus.post(new SerializedNodeEvent(key));
     } catch (MissingSkyframeEntryException e) {
       writeStatuses.selectedEntryFailed(e);
+      return;
     } catch (Throwable t) {
       writeStatuses.selectedEntryFailed(t);
+      return;
     }
+    onNodeSerialized.accept(key);
   }
 
   /**
@@ -551,50 +548,47 @@ final class SelectedEntrySerializer {
       try {
         if (writeStatuses.hasError()) {
           writeStatuses.selectedEntryDone();
-          eventBus.post(new SerializedNodeEvent(key));
-          return;
+        } else {
+          writeStatuses.counters.entriesWaitingForKeyBytes.incrementAndGet();
+          writeStatuses.counters.entriesWaitingForValueBytes.incrementAndGet();
+          writeStatuses.counters.entriesWaitingForInvalidationInfo.incrementAndGet();
+
+          this.keyResultTask =
+              codecs.serializeMemoizedAsync(
+                  fingerprintValueService, key, /* profileCollector= */ null);
+          fingerprintValueService.getExecutor().execute(keyResultTask);
+
+          SkyValue valueToSerialize =
+              mtsv != null && key instanceof ActionLookupKey
+                  ? new AnalysisValueWithMtsv(value, mtsv)
+                  : value;
+          this.valueResultTask =
+              codecs.serializeMemoizedAsync(
+                  fingerprintValueService, valueToSerialize, profileCollector);
+          fingerprintValueService.getExecutor().execute(valueResultTask);
+
+          keyResultTask.addListener(
+              writeStatuses.counters.entriesWaitingForKeyBytes::decrementAndGet, directExecutor());
+          valueResultTask.addListener(
+              writeStatuses.counters.entriesWaitingForValueBytes::decrementAndGet,
+              directExecutor());
+
+          // We pass a null value for execution entries to maintain the invariant that value is
+          // non-null only for analysis entries.
+          FileOpNodeOrFuture fileOpNodeOrFuture =
+              fileOpNodes.computeNode(
+                  dependencyKey, isExecutionValue(key) ? null : value, dependencyDeps);
+          switch (fileOpNodeOrFuture) {
+            case FileOpNodeOrEmpty nodeOrEmpty -> onSuccess(nodeOrEmpty);
+            case FutureFileOpNode future ->
+                fingerprintValueService.getExecutor().addCallback(future, this);
+          }
         }
-
-        writeStatuses.counters.entriesWaitingForKeyBytes.incrementAndGet();
-        writeStatuses.counters.entriesWaitingForValueBytes.incrementAndGet();
-        writeStatuses.counters.entriesWaitingForInvalidationInfo.incrementAndGet();
-
-        this.keyResultTask =
-            codecs.serializeMemoizedAsync(
-                compressionService, fingerprintValueService, key, /* profileCollector= */ null);
-        fingerprintValueService.getExecutor().execute(keyResultTask);
-
-        SkyValue valueToSerialize =
-            mtsv != null && key instanceof ActionLookupKey
-                ? new AnalysisValueWithMtsv(value, mtsv)
-                : value;
-        this.valueResultTask =
-            codecs.serializeMemoizedAsync(
-                compressionService, fingerprintValueService, valueToSerialize, profileCollector);
-        fingerprintValueService.getExecutor().execute(valueResultTask);
-
-        keyResultTask.addListener(
-            () -> writeStatuses.counters.entriesWaitingForKeyBytes.decrementAndGet(),
-            directExecutor());
-        valueResultTask.addListener(
-            () -> writeStatuses.counters.entriesWaitingForValueBytes.decrementAndGet(),
-            directExecutor());
-
-        // We pass a null value for execution entries to maintain the invariant that value is
-        // non-null only for analysis entries.
-        FileOpNodeOrFuture fileOpNodeOrFuture =
-            fileOpNodes.computeNode(
-                dependencyKey, isExecutionValue(key) ? null : value, dependencyDeps);
-        switch (fileOpNodeOrFuture) {
-          case FileOpNodeOrEmpty nodeOrEmpty -> onSuccess(nodeOrEmpty);
-          case FutureFileOpNode future ->
-              fingerprintValueService.getExecutor().addCallback(future, this);
-        }
-        eventBus.post(new SerializedNodeEvent(key));
-
       } catch (Throwable t) {
         writeStatuses.selectedEntryFailed(t);
+        return;
       }
+      onNodeSerialized.accept(key);
     }
 
     @Override
@@ -642,7 +636,7 @@ final class SelectedEntrySerializer {
                         whenAllSucceed(keyResultTask, valueResultTask, futureNode)
                             .call(() -> Futures.getDone(futureNode), directExecutor());
                   };
-              case EMPTY_FILE_OP_NODE ->
+              case EmptyFileOpNode _ ->
                   whenAllSucceed(keyResultTask, valueResultTask).call(() -> null, directExecutor());
             };
         fingerprintValueService
@@ -840,29 +834,29 @@ final class SelectedEntrySerializer {
     private final Counters counters = new Counters();
 
     private static final CounterSeriesTask BYTES_WAITING_FOR_FUTURE_PUTS =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Serialization: Bytes: Pending", "Waiting for future puts", Color.RAIL_LOAD);
     private static final CounterSeriesTask BYTES_WAITING_FOR_UPLOAD =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Serialization: Bytes: Pending", "Waiting for upload", Color.RAIL_LOAD);
     private static final CounterSeriesTask BYTES_UPLOADED =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Serialization: Bytes: Uploaded", "Written", Color.RAIL_RESPONSE);
     private static final CounterSeriesTask OBJECTS_WAITING_FOR_SERIALIZATION =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Serialization: Objects: Pending",
             "Waiting for serialization",
             Color.RAIL_LOAD);
     private static final CounterSeriesTask OBJECTS_WAITING_FOR_FUTURE_PUTS =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Serialization: Objects: Pending",
             "Waiting for future puts",
             Color.RAIL_LOAD);
     private static final CounterSeriesTask OBJECTS_WAITING_FOR_UPLOAD =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Serialization: Objects: Pending", "Waiting for upload", Color.RAIL_LOAD);
     private static final CounterSeriesTask OBJECTS_UPLOADED =
-        new CounterSeriesTaskImpl(
+        new CounterSeriesTask(
             "Skycache: Serialization: Objects: Uploaded", "done", Color.RAIL_RESPONSE);
 
     SerializationStatus(FileDependencySerializer.Counters fileDependencySerializerCounters) {

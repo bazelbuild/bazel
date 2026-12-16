@@ -17,6 +17,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.vfs.PathFragment.create;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
 import java.io.File;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -136,6 +137,21 @@ public class PathFragmentWindowsTest {
     assertThrows(IllegalArgumentException.class, () -> create("").getChild(".."));
     assertThrows(IllegalArgumentException.class, () -> create("").getChild("multi/segment"));
     assertThrows(IllegalArgumentException.class, () -> create("").getChild("multi\\segment"));
+  }
+
+  @Test
+  public void testGetRelativeDescendantWindows() {
+    PathFragment base = create("C:/a/b");
+    assertThat(base.getRelativeDescendant("c\\d")).isEqualTo(create("C:/a/b/c/d"));
+    assertThat(base.getRelativeDescendant("c\\..\\d")).isEqualTo(create("C:/a/b/d"));
+    assertThat(base.getRelativeDescendant(".\\c\\d")).isEqualTo(create("C:/a/b/c/d"));
+
+    for (String invalid :
+        ImmutableList.of(
+            "C:/a/b/c", "C:\\a\\b\\c", "\\c", "..\\c", "..\\b\\c", "c\\..\\..\\b\\d", "", ".")) {
+      assertThrows(
+          invalid, IllegalArgumentException.class, () -> base.getRelativeDescendant(invalid));
+    }
   }
 
   @Test

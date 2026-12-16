@@ -24,7 +24,6 @@ import com.google.common.eventbus.EventBus;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
-import com.google.common.util.concurrent.JdkFutureAdapters;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
@@ -65,7 +64,6 @@ import java.util.Deque;
 import java.util.concurrent.BlockingDeque;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -345,8 +343,8 @@ public final class BuildEventServiceUploader implements Runnable {
   public void run() {
     try {
       if (publishLifecycleEvents) {
-        publishLifecycleEvent(new BuildEnqueuedImpl(commandStartTime));
-        publishLifecycleEvent(new InvocationStartedImpl(eventStreamStartTime));
+        publishLifecycleEvent(new LifecycleEvent.BuildEnqueued(commandStartTime));
+        publishLifecycleEvent(new LifecycleEvent.InvocationStarted(eventStreamStartTime));
       }
 
       try {
@@ -358,8 +356,8 @@ public final class BuildEventServiceUploader implements Runnable {
             invocationStatus = this.invocationStatus;
           }
           Instant now = clock.now();
-          publishLifecycleEvent(new InvocationFinishedImpl(now, invocationStatus));
-          publishLifecycleEvent(new BuildFinishedImpl(now, invocationStatus));
+          publishLifecycleEvent(new LifecycleEvent.InvocationFinished(now, invocationStatus));
+          publishLifecycleEvent(new LifecycleEvent.BuildFinished(now, invocationStatus));
         }
       }
       eventBus.post(BuildEventServiceAvailabilityEvent.ofSuccess());
@@ -502,10 +500,10 @@ public final class BuildEventServiceUploader implements Runnable {
                 createSerializedRegularBuildEvent(pathConverter, sendRegularBuildEventCmd);
 
             var bazelEvent =
-                new BazelEventImpl(
+                new StreamEvent.BazelEvent(
                     sendRegularBuildEventCmd.creationTime(),
                     sendRegularBuildEventCmd.sequenceNumber(),
-                    serializedRegularBuildEvent.toByteArray());
+                    serializedRegularBuildEvent);
             ackQueue.addLast(new Command.SendSerializedBuildEvent(bazelEvent));
             streamContext.sendOverStream(bazelEvent);
           }
@@ -521,7 +519,7 @@ public final class BuildEventServiceUploader implements Runnable {
             // Invariant: the commandQueue may contain commands of any type
             lastEventSent = true;
             var streamFinishedEvent =
-                new StreamFinishedImpl(
+                new StreamEvent.StreamFinished(
                     sendLastBuildEventCmd.creationTime(), sendLastBuildEventCmd.sequenceNumber());
             ackQueue.addLast(new Command.SendSerializedBuildEvent(streamFinishedEvent));
             streamContext.sendOverStream(streamFinishedEvent);
@@ -785,9 +783,9 @@ public final class BuildEventServiceUploader implements Runnable {
   }
 
   private static void addStreamStatusListener(
-      Future<StreamStatus> stream, Consumer<StreamStatus> onDone) {
+      ListenableFuture<StreamStatus> stream, Consumer<StreamStatus> onDone) {
     Futures.addCallback(
-        JdkFutureAdapters.listenInPoolThread(stream),
+        stream,
         new FutureCallback<StreamStatus>() {
           @Override
           public void onSuccess(StreamStatus result) {

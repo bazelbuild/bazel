@@ -14,20 +14,21 @@
 
 package com.google.devtools.build.lib.platform;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
-import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.jni.JniLoader;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
 import com.google.devtools.build.lib.util.OS;
+import com.google.errorprone.annotations.ThreadSafe;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 import java.util.function.IntConsumer;
-import javax.annotation.Nullable;
-import javax.annotation.concurrent.GuardedBy;
 
 /** Detects load advisory events. */
+@ThreadSafe
 public final class SystemLoadAdvisoryModule extends BlazeModule {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
   private static final boolean IS_DARWIN = OS.getCurrent() == OS.DARWIN;
@@ -36,9 +37,22 @@ public final class SystemLoadAdvisoryModule extends BlazeModule {
     JniLoader.loadJni();
   }
 
+  /** System load advisory statistics collected during a command. */
+  public record Stats(int eventCount, int highestAdvisory, int lowestAdvisory) {
+    public static final Stats EMPTY = new Stats(0, Integer.MIN_VALUE, Integer.MAX_VALUE);
+  }
+
   @GuardedBy("this")
-  @Nullable
-  private Reporter reporter;
+  private boolean monitoringActive;
+
+  @GuardedBy("this")
+  private int eventCount;
+
+  @GuardedBy("this")
+  private int highestAdvisory = Integer.MIN_VALUE;
+
+  @GuardedBy("this")
+  private int lowestAdvisory = Integer.MAX_VALUE;
 
   static void registerLoadAdvisoryJni(IntConsumer callback) {
     if (IS_DARWIN) {
@@ -55,20 +69,32 @@ public final class SystemLoadAdvisoryModule extends BlazeModule {
   private static native int systemLoadAdvisoryNative();
 
   @Override
-  public void workspaceInit(
+  public synchronized void workspaceInit(
       BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {
     registerLoadAdvisoryJni(this::systemLoadAdvisoryCallback);
   }
 
   @Override
   public synchronized void beforeCommand(CommandEnvironment env) {
-    this.reporter = env.getReporter();
-    reportSystemLoadAdvisoryEvent(true, systemLoadAdvisory());
+    startCommand(systemLoadAdvisory());
+  }
+
+  @VisibleForTesting
+  public synchronized void startCommand(int initialLoadAdvisory) {
+    eventCount = 0;
+    highestAdvisory = Integer.MIN_VALUE;
+    lowestAdvisory = Integer.MAX_VALUE;
+    monitoringActive = true;
+    reportSystemLoadAdvisoryEvent(true, initialLoadAdvisory);
   }
 
   @Override
   public synchronized void afterCommand() {
-    this.reporter = null;
+    monitoringActive = false;
+  }
+
+  public synchronized Stats stats() {
+    return new Stats(eventCount, highestAdvisory, lowestAdvisory);
   }
 
   /**
@@ -83,7 +109,8 @@ public final class SystemLoadAdvisoryModule extends BlazeModule {
    *       <li>75 - kIOSystemLoadAdvisoryLevelBad
    *     </ul>
    */
-  synchronized void systemLoadAdvisoryCallback(int value) {
+  @VisibleForTesting
+  public synchronized void systemLoadAdvisoryCallback(int value) {
     reportSystemLoadAdvisoryEvent(false, value);
   }
 
@@ -101,8 +128,7 @@ public final class SystemLoadAdvisoryModule extends BlazeModule {
     if (OS.getCurrent() == OS.DARWIN) {
       osDescription = macOSSystemLoadAdvisoryDescription(value);
     }
-    SystemLoadAdvisoryEvent event = new SystemLoadAdvisoryEvent(value, osDescription);
-    String logString = event.logString();
+    String logString = String.format("SystemLoadAdvisoryEvent: %d (%s)", value, osDescription);
 
     if (value < 0 || value > 100) {
       // values outside this range are not expected.
@@ -114,8 +140,19 @@ public final class SystemLoadAdvisoryModule extends BlazeModule {
       // Don't spam the logs if we have a Great or OK value at startup.
       logger.atInfo().log("%s", logString);
     }
-    if (reporter != null) {
-      reporter.post(event);
+
+    if (monitoringActive) {
+      if (highestAdvisory >= lowestAdvisory || value != 0) {
+        // We don't want to record an initial value as being an anomaly unless the
+        // systemLoadAdvisory starts off at a non-nominal level.
+        eventCount++;
+      }
+      if (value > highestAdvisory) {
+        highestAdvisory = value;
+      }
+      if (value < lowestAdvisory) {
+        lowestAdvisory = value;
+      }
     }
   }
 }

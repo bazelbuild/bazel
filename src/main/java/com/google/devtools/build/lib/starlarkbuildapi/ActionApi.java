@@ -52,6 +52,14 @@ public interface ActionApi extends StarlarkValue {
   Depset getStarlarkInputs();
 
   @StarlarkMethod(
+      name = "tools",
+      doc =
+          "A set of the tool files of this action. Tools are a subset of <a"
+              + " href=\"#inputs\">inputs</a>.",
+      structField = true)
+  Depset getStarlarkTools();
+
+  @StarlarkMethod(
       name = "outputs",
       doc = "A set of the output files of this action.",
       structField = true)

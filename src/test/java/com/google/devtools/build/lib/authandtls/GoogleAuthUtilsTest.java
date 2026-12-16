@@ -15,10 +15,12 @@
 package com.google.devtools.build.lib.authandtls;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assume.assumeTrue;
 
 import com.google.auth.Credentials;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
@@ -26,6 +28,7 @@ import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelpe
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperProvider;
 import com.google.devtools.build.lib.events.EventBusEventHandler;
 import com.google.devtools.build.lib.events.Reporter;
+import com.google.devtools.build.lib.remote.zstd.ZstdGrpcCodec;
 import com.google.devtools.build.lib.runtime.CommandLinePathFactory;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -34,16 +37,39 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsParsingException;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
+import io.grpc.ClientInterceptor;
+import io.grpc.CompressorRegistry;
+import io.grpc.ForwardingClientCall.SimpleForwardingClientCall;
+import io.grpc.ForwardingClientCallListener.SimpleForwardingClientCallListener;
 import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
+import io.grpc.MethodDescriptor;
+import io.grpc.Server;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
+import io.grpc.ServerServiceDefinition;
+import io.grpc.netty.NettyServerBuilder;
+import io.grpc.stub.ClientCalls;
+import io.grpc.stub.ServerCalls;
 import io.netty.channel.epoll.Epoll;
 import io.netty.channel.kqueue.KQueue;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -63,6 +89,116 @@ public class GoogleAuthUtilsTest {
             /* serviceConfig= */ null);
     assertThat(channel).isNotNull();
     channel.shutdownNow();
+  }
+
+  @Test
+  public void testNewChannel_acceptsZstdCompressedResponses() throws Exception {
+    MethodDescriptor.Marshaller<byte[]> marshaller =
+        new MethodDescriptor.Marshaller<>() {
+          @Override
+          public InputStream stream(byte[] value) {
+            return new ByteArrayInputStream(value);
+          }
+
+          @Override
+          public byte[] parse(InputStream stream) {
+            try {
+              return stream.readAllBytes();
+            } catch (IOException e) {
+              throw new IllegalStateException(e);
+            }
+          }
+        };
+    MethodDescriptor<byte[], byte[]> method =
+        MethodDescriptor.<byte[], byte[]>newBuilder()
+            .setType(MethodDescriptor.MethodType.UNARY)
+            .setFullMethodName("test.Service/Method")
+            .setRequestMarshaller(marshaller)
+            .setResponseMarshaller(marshaller)
+            .build();
+    byte[] response = "response ".repeat(10000).getBytes(UTF_8);
+    Metadata.Key<String> messageAcceptEncodingKey =
+        Metadata.Key.of("grpc-accept-encoding", Metadata.ASCII_STRING_MARSHALLER);
+    Metadata.Key<String> messageEncodingKey =
+        Metadata.Key.of("grpc-encoding", Metadata.ASCII_STRING_MARSHALLER);
+    AtomicReference<String> acceptEncoding = new AtomicReference<>();
+    CompressorRegistry compressorRegistry = CompressorRegistry.newEmptyInstance();
+    compressorRegistry.register(ZstdGrpcCodec.INSTANCE);
+    InetAddress loopback = InetAddress.getLoopbackAddress();
+    String host =
+        loopback instanceof Inet6Address
+            ? "[" + loopback.getHostAddress() + "]"
+            : loopback.getHostAddress();
+    Server server =
+        NettyServerBuilder.forAddress(new InetSocketAddress(loopback, 0))
+            .compressorRegistry(compressorRegistry)
+            .intercept(
+                new ServerInterceptor() {
+                  @Override
+                  public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
+                      ServerCall<ReqT, RespT> call,
+                      Metadata headers,
+                      ServerCallHandler<ReqT, RespT> next) {
+                    acceptEncoding.set(headers.get(messageAcceptEncodingKey));
+                    call.setCompression("zstd");
+                    return next.startCall(call, headers);
+                  }
+                })
+            .addService(
+                ServerServiceDefinition.builder("test.Service")
+                    .addMethod(
+                        method,
+                        ServerCalls.asyncUnaryCall((request, responseObserver) -> {
+                          responseObserver.onNext(response);
+                          responseObserver.onCompleted();
+                        }))
+                    .build())
+            .build()
+            .start();
+    AtomicReference<String> responseEncoding = new AtomicReference<>();
+    ManagedChannel channel = null;
+    try {
+      channel =
+          GoogleAuthUtils.newChannel(
+              /* executor= */ null,
+              "grpc://" + host + ":" + server.getPort(),
+              /* proxy= */ null,
+              Options.getDefaults(AuthAndTLSOptions.class),
+              ImmutableList.of(
+                  new ClientInterceptor() {
+                    @Override
+                    public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+                        MethodDescriptor<ReqT, RespT> method,
+                        CallOptions callOptions,
+                        Channel next) {
+                      return new SimpleForwardingClientCall<>(next.newCall(method, callOptions)) {
+                        @Override
+                        public void start(Listener<RespT> responseListener, Metadata headers) {
+                          super.start(
+                              new SimpleForwardingClientCallListener<>(responseListener) {
+                                @Override
+                                public void onHeaders(Metadata headers) {
+                                  responseEncoding.set(headers.get(messageEncodingKey));
+                                  super.onHeaders(headers);
+                                }
+                              },
+                              headers);
+                        }
+                      };
+                    }
+                  }),
+              /* serviceConfig= */ null);
+      assertThat(
+              ClientCalls.blockingUnaryCall(channel, method, CallOptions.DEFAULT, new byte[] {42}))
+          .isEqualTo(response);
+      assertThat(Splitter.on(',').split(acceptEncoding.get())).containsAtLeast("gzip", "zstd");
+      assertThat(responseEncoding.get()).isEqualTo("zstd");
+    } finally {
+      if (channel != null) {
+        channel.shutdownNow();
+      }
+      server.shutdownNow();
+    }
   }
 
   @Test

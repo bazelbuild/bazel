@@ -16,19 +16,25 @@ package com.google.devtools.build.lib.platform;
 
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
+import com.google.errorprone.annotations.ThreadSafe;
 
-/** Responsible for registering the current reporter with the SystemMemoryPressureMonitor. */
+/** Responsible for driving {@link SystemMemoryPressureMonitor} during commands. */
+@ThreadSafe
 public final class SystemMemoryPressureModule extends BlazeModule {
 
   public SystemMemoryPressureModule() {}
 
   @Override
   public synchronized void beforeCommand(CommandEnvironment env) {
-    SystemMemoryPressureMonitor.getInstance().setReporter(env.getReporter());
+    SystemMemoryPressureMonitor.getInstance().startCommand();
   }
 
   @Override
   public synchronized void afterCommand() {
-    SystemMemoryPressureMonitor.getInstance().setReporter(null);
+    SystemMemoryPressureMonitor.getInstance().stopCommand();
+  }
+
+  public SystemMemoryPressureMonitor.Stats stats() {
+    return SystemMemoryPressureMonitor.getInstance().stats();
   }
 }

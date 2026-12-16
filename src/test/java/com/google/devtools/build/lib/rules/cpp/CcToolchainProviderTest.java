@@ -16,13 +16,18 @@ package com.google.devtools.build.lib.rules.cpp;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.skyframe.BzlLoadValue.keyForBuild;
+import static java.util.stream.Collectors.joining;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.test.InstrumentedFilesInfo;
 import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetOwnerScope;
 import com.google.devtools.build.lib.packages.Provider;
 import com.google.devtools.build.lib.packages.StarlarkProvider;
 import com.google.devtools.build.lib.packages.StructImpl;
@@ -31,6 +36,7 @@ import com.google.devtools.build.lib.packages.util.MockCcSupport;
 import com.google.devtools.build.lib.packages.util.ResourceLoader;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.Pair;
+import java.util.stream.Stream;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.Mutability;
 import net.starlark.java.eval.Starlark;
@@ -735,5 +741,88 @@ public class CcToolchainProviderTest extends BuildViewTestCase {
     assertThat(getConfiguredTarget("//a:test")).isNull();
     assertContainsEvent(
         "Toolchain supports embedded runtimes, but didn't provide dynamic_runtime_lib attribute.");
+  }
+
+  @Test
+  public void testGetGeneratedCompilerFilesFiltersSourceFiles() throws Exception {
+    CcToolchainProvider toolchain =
+        createToolchainWithCompilerFiles(
+            /* generatedFiles= */ ImmutableList.of("gen_a.h", "gen_b.h"),
+            /* sourceFiles= */ ImmutableList.of("src.h"));
+
+    NestedSet<Artifact> generated = toolchain.getGeneratedCompilerFiles();
+
+    assertThat(artifactsToStrings(generated))
+        .containsExactly("bin a/gen_a.h", "bin a/gen_b.h")
+        .inOrder();
+  }
+
+  @Test
+  public void testGetGeneratedCompilerFilesCachesUnownedSet() throws Exception {
+    CcToolchainProvider toolchain =
+        createToolchainWithCompilerFiles(
+            /* generatedFiles= */ ImmutableList.of("gen_a.h", "gen_b.h"),
+            /* sourceFiles= */ ImmutableList.of("src.h"));
+
+    NestedSet<Artifact> generated;
+    try (var _ = NestedSetOwnerScope.enter("owner")) {
+      generated = toolchain.getGeneratedCompilerFiles();
+    }
+
+    assertThat(generated.getOwner()).isNull();
+    assertThat(toolchain.getGeneratedCompilerFiles()).isSameInstanceAs(generated);
+  }
+
+  private CcToolchainProvider createToolchainWithCompilerFiles(
+      ImmutableList<String> generatedFiles, ImmutableList<String> sourceFiles) throws Exception {
+    scratch.file("a/cc_toolchain_config.bzl", MockCcSupport.EMPTY_CC_TOOLCHAIN);
+    String generatedSrcs =
+        generatedFiles.isEmpty()
+            ? ""
+            : String.format(
+                """
+                genrule(
+                    name = "generated_srcs",
+                    outs = [%s],
+                    cmd = "touch $(OUTS)",
+                )
+                """,
+                generatedFiles.stream().map(f -> "\"" + f + "\"").collect(joining(", ")));
+    String compilerSrcs =
+        Stream.concat(generatedFiles.stream(), sourceFiles.stream())
+            .map(f -> "\"" + f + "\"")
+            .collect(joining(", "));
+    scratch.file(
+        "a/BUILD",
+        String.format(
+            """
+            load("@rules_cc//cc/toolchains:cc_toolchain.bzl", "cc_toolchain")
+            load(":cc_toolchain_config.bzl", "cc_toolchain_config")
+
+            %s
+            filegroup(
+                name = "compiler_files",
+                srcs = [%s],
+            )
+
+            filegroup(name = "empty")
+
+            cc_toolchain(
+                name = "toolchain",
+                all_files = ":compiler_files",
+                ar_files = ":empty",
+                as_files = ":empty",
+                compiler_files = ":compiler_files",
+                dwp_files = ":empty",
+                linker_files = ":empty",
+                objcopy_files = ":empty",
+                strip_files = ":empty",
+                toolchain_config = ":config",
+            )
+
+            cc_toolchain_config(name = "config")
+            """,
+            generatedSrcs, compilerSrcs));
+    return CcToolchainProvider.getFromTarget(getConfiguredTarget("//a:toolchain"));
   }
 }

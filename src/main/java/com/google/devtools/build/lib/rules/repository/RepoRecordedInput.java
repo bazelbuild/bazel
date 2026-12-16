@@ -48,6 +48,7 @@ import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyKey;
+import com.google.devtools.build.skyframe.SkyValue;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -328,7 +329,7 @@ public abstract sealed class RepoRecordedInput {
   /**
    * Returns a human-readable description of the change from {@code oldValue} to {@code newValue}.
    */
-  public abstract String describeChange(@Nullable String oldValue, @Nullable String newValue);
+  protected abstract String describeChange(@Nullable String oldValue, @Nullable String newValue);
 
   /**
    * Returns the post-colon substring that identifies the specific input: for example, the {@code
@@ -373,18 +374,23 @@ public abstract sealed class RepoRecordedInput {
     public RepoCacheFriendlyPath {
       requireNonNull(repoName, "repoName");
       requireNonNull(path, "path");
+      if (repoName.isPresent()) {
+        Preconditions.checkArgument(
+            !path.isAbsolute() && !path.containsUplevelReferences(),
+            "the provided path should be relative to the repo root without uplevel references: %s",
+            path);
+      } else {
+        Preconditions.checkArgument(
+            path.isAbsolute(), "the provided path should be absolute in the filesystem: %s", path);
+      }
     }
 
     public static RepoCacheFriendlyPath createInsideWorkspace(
         RepositoryName repoName, PathFragment path) {
-      Preconditions.checkArgument(
-          !path.isAbsolute(), "the provided path should be relative to the repo root: %s", path);
       return new RepoCacheFriendlyPath(Optional.of(repoName), path);
     }
 
     public static RepoCacheFriendlyPath createOutsideWorkspace(PathFragment path) {
-      Preconditions.checkArgument(
-          path.isAbsolute(), "the provided path should be absolute in the filesystem: %s", path);
       return new RepoCacheFriendlyPath(Optional.empty(), path);
     }
 
@@ -398,12 +404,25 @@ public abstract sealed class RepoRecordedInput {
     public static RepoCacheFriendlyPath parse(String s) throws LabelSyntaxException {
       if (LabelValidator.isAbsolute(s)) {
         int doubleSlash = s.indexOf("//");
+        if (doubleSlash < 0) {
+          throw new LabelSyntaxException("invalid repo-relative path: " + s);
+        }
         int skipAts = s.startsWith("@@") ? 2 : s.startsWith("@") ? 1 : 0;
+        PathFragment path = PathFragment.create(s.substring(doubleSlash + 2));
+        if (path.isAbsolute() || path.containsUplevelReferences()) {
+          throw new LabelSyntaxException(
+              "the provided path should be relative to the repo root without uplevel references: "
+                  + s);
+        }
         return createInsideWorkspace(
-            RepositoryName.create(s.substring(skipAts, doubleSlash)),
-            PathFragment.create(s.substring(doubleSlash + 2)));
+            RepositoryName.create(s.substring(skipAts, doubleSlash)), path);
       }
-      return createOutsideWorkspace(PathFragment.create(s));
+      PathFragment path = PathFragment.create(s);
+      if (!path.isAbsolute()) {
+        throw new LabelSyntaxException(
+            "the provided path should be absolute in the filesystem: " + s);
+      }
+      return createOutsideWorkspace(path);
     }
 
     /** Returns the rooted path corresponding to this "repo-friendly path". */
@@ -542,13 +561,17 @@ public abstract sealed class RepoRecordedInput {
     public MaybeValue getValue(Environment env, BlazeDirectories directories)
         throws InterruptedException {
       var skyKey = getSkyKey(directories);
-      var fileValue = (FileValue) env.getValue(skyKey);
-      if (fileValue == null) {
+      return toMarkerValue(skyKey, env.getValue(skyKey));
+    }
+
+    /** Converts the {@link FileValue} for {@code skyKey} into this file's marker value. */
+    public MaybeValue toMarkerValue(SkyKey skyKey, @Nullable SkyValue value) {
+      if (value == null) {
         return MaybeValue.VALUES_MISSING;
       }
       try {
         return new MaybeValue.Valid(
-            fileValueToMarkerValue((RootedPath) skyKey.argument(), fileValue));
+            fileValueToMarkerValue((RootedPath) skyKey.argument(), (FileValue) value));
       } catch (IOException e) {
         return new MaybeValue.Invalid("failed to stat %s: %s".formatted(path, e.getMessage()));
       }

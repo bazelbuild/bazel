@@ -160,9 +160,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
                             new TimestampGranularityMonitor(BlazeClock.instance())),
                         SyscallCache.NO_CACHE,
                         externalFilesHelper))
-                .put(
-                    SkyFunctions.BAZEL_LOCK_FILE,
-                    new BazelLockFileFunction(rootDirectory, directories.getOutputBase()))
+                .put(SkyFunctions.BAZEL_LOCK_FILE, new BazelLockFileFunction(rootDirectory))
                 .put(SkyFunctions.MODULE_FILE, moduleFileFunction)
                 .put(
                     SkyFunctions.PACKAGE_LOOKUP,
@@ -2745,7 +2743,7 @@ public class ModuleFileFunctionTest extends FoundationTestCase {
     HttpDownloader httpDownloader = new HttpDownloader();
     setUpEvaluator(
         ImmutableMap.of(),
-        new RegistryFactoryImpl(Suppliers.ofInstance(ImmutableMap.of())),
+        new RegistryFactoryImpl(Suppliers.ofInstance(ImmutableMap.of()), rootDirectory),
         new DownloadManager(downloadCache, httpDownloader, httpDownloader, reporter));
     ModuleFileFunction.REGISTRIES.set(differencer, registries);
   }

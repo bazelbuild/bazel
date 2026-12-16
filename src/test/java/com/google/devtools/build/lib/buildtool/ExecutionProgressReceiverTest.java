@@ -24,6 +24,9 @@ import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.lib.testutil.ManualSleeper;
 import com.google.devtools.build.skyframe.EvaluationProgressReceiver.EvaluationState;
 import com.google.devtools.build.skyframe.NodeEntry.DirtyType;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -170,5 +173,45 @@ public final class ExecutionProgressReceiverTest {
     assertThat(clock.currentTimeMillis()).isEqualTo(1000);
     assertThat(receiver.getProgressString()).isEqualTo("[1 / 1]");
     assertThat(receiver.hasActionsInFlight()).isFalse();
+  }
+
+  @Test
+  public void inactivityReporter_invokesCallbackWhenNotBuildingExclusiveArtifacts() {
+    Instant lastCompleted = Instant.ofEpochSecond(42);
+    AtomicReference<Instant> reported = new AtomicReference<>();
+    var reporter =
+        receiver.createInactivityReporter(
+            ActionExecutionStatusReporter.create(event -> {}),
+            new AtomicBoolean(false),
+            reported::set);
+
+    reporter.maybeReportInactivity(lastCompleted);
+
+    assertThat(reported.get()).isEqualTo(lastCompleted);
+  }
+
+  @Test
+  public void inactivityReporter_skipsCallbackWhenBuildingExclusiveArtifacts() {
+    AtomicReference<Instant> reported = new AtomicReference<>();
+    var reporter =
+        receiver.createInactivityReporter(
+            ActionExecutionStatusReporter.create(event -> {}),
+            new AtomicBoolean(true),
+            reported::set);
+
+    reporter.maybeReportInactivity(Instant.ofEpochSecond(42));
+
+    assertThat(reported.get()).isNull();
+  }
+
+  @Test
+  public void inactivityReporter_nullCallback_succeeds() {
+    var reporter =
+        receiver.createInactivityReporter(
+            ActionExecutionStatusReporter.create(event -> {}),
+            new AtomicBoolean(false),
+            /* inactivityCallback= */ null);
+
+    reporter.maybeReportInactivity(Instant.ofEpochSecond(42));
   }
 }

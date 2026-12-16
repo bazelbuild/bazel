@@ -137,11 +137,10 @@ public final class BlazeOptionHandler {
     this.allOptionsClasses =
         runtime.getCommandMap().values().stream()
             .map(BlazeCommand::getClass)
-            .flatMap(
-                cmd ->
-                    BlazeCommandUtils.getOptions(
-                        cmd, runtime.getOptionsSuppliers(), runtime.getRuleClassProvider())
-                        .stream())
+            .flatMap(cmd ->
+                BlazeCommandUtils.getOptions(
+                    cmd, runtime.getBlazeModules(), runtime.getRuleClassProvider())
+                    .stream())
             .distinct()
             .collect(toImmutableList());
   }
@@ -738,7 +737,7 @@ public final class BlazeOptionHandler {
     IsolatedOptionsData startupOptions =
         (IsolatedOptionsData)
             OptionsParser.getOptionsData(
-                BlazeCommandUtils.getStartupOptions(runtime.getOptionsSuppliers()));
+                BlazeCommandUtils.getStartupOptions(runtime.getBlazeModules()));
     OptionDefinition def = startupOptions.getOptionDefinitionFromName(name);
     if (def == null && eqIndex < 0 && name.startsWith("no")) {
       def = startupOptions.getOptionDefinitionFromName(name.substring(2));

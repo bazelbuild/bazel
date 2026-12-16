@@ -38,7 +38,6 @@ import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Collection;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Module;
@@ -208,13 +207,12 @@ public abstract sealed class PackagePiece extends Packageoid
         PackageSettings packageSettings,
         PackagePieceIdentifier.ForBuildFile identifier,
         RootedPath filename,
-        Optional<String> associatedModuleName,
-        Optional<String> associatedModuleVersion,
+        String associatedModuleName,
+        String associatedModuleVersion,
         boolean noImplicitFileExport,
         boolean simplifyUnconditionalSelectsInRuleAttrs,
         boolean symbolicMacroStrictAttrs,
         RepositoryMapping repositoryMapping,
-        RepositoryMapping mainRepositoryMapping,
         @Nullable Semaphore cpuBoundSemaphore,
         PackageOverheadEstimator packageOverheadEstimator,
         @Nullable ImmutableMap<Location, String> generatorMap,
@@ -241,7 +239,6 @@ public abstract sealed class PackagePiece extends Packageoid
           noImplicitFileExport,
           simplifyUnconditionalSelectsInRuleAttrs,
           symbolicMacroStrictAttrs,
-          mainRepositoryMapping,
           cpuBoundSemaphore,
           packageOverheadEstimator,
           generatorMap,
@@ -312,7 +309,6 @@ public abstract sealed class PackagePiece extends Packageoid
           boolean noImplicitFileExport,
           boolean simplifyUnconditionalSelectsInRuleAttrs,
           boolean symbolicMacroStrictAttrs,
-          RepositoryMapping mainRepositoryMapping,
           @Nullable Semaphore cpuBoundSemaphore,
           PackageOverheadEstimator packageOverheadEstimator,
           @Nullable ImmutableMap<Location, String> generatorMap,
@@ -329,7 +325,6 @@ public abstract sealed class PackagePiece extends Packageoid
             noImplicitFileExport,
             simplifyUnconditionalSelectsInRuleAttrs,
             symbolicMacroStrictAttrs,
-            mainRepositoryMapping,
             cpuBoundSemaphore,
             packageOverheadEstimator,
             generatorMap,
@@ -441,7 +436,6 @@ public abstract sealed class PackagePiece extends Packageoid
         PackagePieceIdentifier parentIdentifier,
         boolean simplifyUnconditionalSelectsInRuleAttrs,
         boolean symbolicMacroStrictAttrs,
-        RepositoryMapping mainRepositoryMapping,
         @Nullable Semaphore cpuBoundSemaphore,
         PackageOverheadEstimator packageOverheadEstimator,
         boolean enableNameConflictChecking,
@@ -453,7 +447,6 @@ public abstract sealed class PackagePiece extends Packageoid
           forMacro,
           simplifyUnconditionalSelectsInRuleAttrs,
           symbolicMacroStrictAttrs,
-          mainRepositoryMapping,
           cpuBoundSemaphore,
           packageOverheadEstimator,
           enableNameConflictChecking,
@@ -536,7 +529,6 @@ public abstract sealed class PackagePiece extends Packageoid
           ForMacro forMacro,
           boolean simplifyUnconditionalSelectsInRuleAttrs,
           boolean symbolicMacroStrictAttrs,
-          RepositoryMapping mainRepositoryMapping,
           @Nullable Semaphore cpuBoundSemaphore,
           PackageOverheadEstimator packageOverheadEstimator,
           boolean enableNameConflictChecking,
@@ -549,7 +541,6 @@ public abstract sealed class PackagePiece extends Packageoid
             SymbolGenerator.create(forMacro.getIdentifier()),
             simplifyUnconditionalSelectsInRuleAttrs,
             symbolicMacroStrictAttrs,
-            mainRepositoryMapping,
             cpuBoundSemaphore,
             packageOverheadEstimator,
             /* generatorMap= */ null,

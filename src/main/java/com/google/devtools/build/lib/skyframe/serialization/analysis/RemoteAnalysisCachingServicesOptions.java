@@ -25,18 +25,7 @@ import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsClass;
 import java.time.Duration;
 
-/**
- * Options for caching analysis results remotely (Service Component).
- *
- * <p>If a flag is needed in both the LC and the SC, a judgement call is needed.
- *
- * <p>A flag should be in the LC if it fundamentally dictates the LC's behavior even before {@link
- * RemoteAnalysisCachingServicesSupplier#configure} is called, and supplying it to the SC e.g. via
- * #configure() seems like a reasonably stable interface that we can commit to. An example is
- * --experimental_remote_analysis_cache_mode.
- *
- * <p>A flag should be in the SC otherwise, as it offers simpler backwards compatibility.
- */
+/** Options for configuring remote analysis caching services. */
 @OptionsClass
 public abstract class RemoteAnalysisCachingServicesOptions extends OptionsBase {
 

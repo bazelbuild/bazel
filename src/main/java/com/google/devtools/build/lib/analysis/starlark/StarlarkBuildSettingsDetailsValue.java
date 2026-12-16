@@ -19,6 +19,7 @@ import static java.util.Objects.requireNonNull;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.analysis.config.Scope;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
@@ -45,8 +46,11 @@ import javax.annotation.Nullable;
  *
  * <p>Potentially aliased targets can be unaliased with aliasToActual().getWithDefault(raw, raw);
  *
- * @param buildSettings The (possibly aliased) build settings in the {@link Key} this value was
- *     computed for. Used by {@link #covers}.
+ * @param buildSettings The (possibly aliased) build settings this value was computed for, including
+ *     implicit custom-exec-scoped settings discovered via {@code hostFlags}. Used by {@link
+ *     #covers(Set)} and {@link #covers(Set, Set)}.
+ * @param hostFlags The host flag aliases in the {@link Key} this value was computed for. Used by
+ *     {@link #covers(Set, Set)}.
  * @param buildSettingToDefault Map from each build option to its default value. Does not include
  *     aliases.
  * @param buildSettingToType Map from each build option to its type information. Does not include
@@ -71,6 +75,7 @@ import javax.annotation.Nullable;
 @AutoCodec
 public record StarlarkBuildSettingsDetailsValue(
     ImmutableSet<Label> buildSettings,
+    ImmutableSet<Label> hostFlags,
     ImmutableMap<Label, Object> buildSettingToDefault,
     ImmutableMap<Label, Type<?>> buildSettingToType,
     ImmutableSet<Label> buildSettingIsAllowsMultiple,
@@ -82,6 +87,7 @@ public record StarlarkBuildSettingsDetailsValue(
     implements SkyValue {
   public StarlarkBuildSettingsDetailsValue {
     requireNonNull(buildSettings, "buildSettings");
+    requireNonNull(hostFlags, "hostFlags");
     requireNonNull(buildSettingToDefault, "buildSettingToDefault");
     requireNonNull(buildSettingToType, "buildSettingToType");
     requireNonNull(buildSettingIsAllowsMultiple, "buildSettingIsAllowsMultiple");
@@ -99,6 +105,7 @@ public record StarlarkBuildSettingsDetailsValue(
   public static final StarlarkBuildSettingsDetailsValue EMPTY =
       create(
           ImmutableSet.of(),
+          ImmutableSet.of(),
           ImmutableMap.of(),
           ImmutableMap.of(),
           ImmutableSet.of(),
@@ -110,6 +117,7 @@ public record StarlarkBuildSettingsDetailsValue(
 
   public static StarlarkBuildSettingsDetailsValue create(
       Set<Label> buildSettings,
+      Set<Label> hostFlags,
       Map<Label, Object> buildSettingDefaults,
       Map<Label, Type<?>> buildSettingToType,
       Set<Label> buildSettingIsAllowsMultiple,
@@ -120,6 +128,7 @@ public record StarlarkBuildSettingsDetailsValue(
       Map<Label, Scope> projectScopes) {
     return new StarlarkBuildSettingsDetailsValue(
         ImmutableSet.copyOf(buildSettings),
+        ImmutableSet.copyOf(hostFlags),
         ImmutableMap.copyOf(buildSettingDefaults),
         ImmutableMap.copyOf(buildSettingToType),
         ImmutableSet.copyOf(buildSettingIsAllowsMultiple),
@@ -128,6 +137,30 @@ public record StarlarkBuildSettingsDetailsValue(
         ImmutableMap.copyOf(buildSettingToScopeType),
         ImmutableMap.copyOf(buildSettingToOnLeaveScopeValue),
         ImmutableMap.copyOf(projectScopes));
+  }
+
+  /** Returns the details of the build settings of both this value and {@code other}. */
+  @SuppressWarnings("ReferenceEquality") // Fast path when both sides share the same flag details.
+  public StarlarkBuildSettingsDetailsValue union(StarlarkBuildSettingsDetailsValue other) {
+    if (this == other) {
+      return this;
+    }
+    return create(
+        Sets.union(buildSettings, other.buildSettings),
+        Sets.union(hostFlags, other.hostFlags),
+        union(buildSettingToDefault, other.buildSettingToDefault),
+        union(buildSettingToType, other.buildSettingToType),
+        Sets.union(buildSettingIsAllowsMultiple, other.buildSettingIsAllowsMultiple),
+        union(aliasToActual, other.aliasToActual),
+        union(customExecScopeValues, other.customExecScopeValues),
+        union(buildSettingToScopeType, other.buildSettingToScopeType),
+        union(buildSettingToOnLeaveScopeValue, other.buildSettingToOnLeaveScopeValue),
+        union(projectScopes, other.projectScopes));
+  }
+
+  private static <K, V> ImmutableMap<K, V> union(ImmutableMap<K, V> a, ImmutableMap<K, V> b) {
+    // Both maps describe the same build setting definitions, so they agree on common keys.
+    return ImmutableMap.<K, V>builder().putAll(a).putAll(b).buildKeepingLast();
   }
 
   public static Key key(Set<Label> buildSettings, Set<Label> hostFlags) {
@@ -178,12 +211,21 @@ public record StarlarkBuildSettingsDetailsValue(
    * be used instead of a value computed for exactly those settings.
    */
   public boolean covers(Set<Label> buildSettings) {
-    // This runs on every transitioned dependency edge, so first check for the very set this value
-    // was computed for.
-    return this.buildSettings == buildSettings
-        || buildSettings.isEmpty()
-        || (this.buildSettings.size() >= buildSettings.size()
-            && this.buildSettings.containsAll(buildSettings));
+    return covers(this.buildSettings, buildSettings);
+  }
+
+  /**
+   * Returns whether this value has details for all of {@code buildSettings} and {@code hostFlags}.
+   */
+  public boolean covers(Set<Label> buildSettings, Set<Label> hostFlags) {
+    return covers(this.buildSettings, buildSettings) && covers(this.hostFlags, hostFlags);
+  }
+
+  @SuppressWarnings("ReferenceEquality") // Intentional fast path on hot transition edges.
+  private static boolean covers(ImmutableSet<Label> covered, Set<Label> requested) {
+    return covered == requested
+        || requested.isEmpty()
+        || (covered.size() >= requested.size() && covered.containsAll(requested));
   }
 
   /** Returns whether any build setting in this value has {@link Scope.ScopeType#PROJECT} scope. */

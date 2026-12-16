@@ -87,6 +87,7 @@ public final class CanonicalizeCommand implements BlazeCommand {
         defaultValue = "",
         documentationCategory = OptionDocumentationCategory.GENERIC_INPUTS,
         effectTags = {OptionEffectTag.AFFECTS_OUTPUTS, OptionEffectTag.TERMINAL_OUTPUT},
+        metadataTags = {OptionMetadataTag.FULLY_REDACTED_IN_LOGS},
         help = "Applies an invocation policy to the options to be canonicalized.")
     public abstract String getInvocationPolicy();
 
@@ -169,9 +170,7 @@ public final class CanonicalizeCommand implements BlazeCommand {
         ImmutableList.<Class<? extends OptionsBase>>builder()
             .addAll(
                 BlazeCommandUtils.getOptions(
-                    command.getClass(),
-                    runtime.getOptionsSuppliers(),
-                    runtime.getRuleClassProvider()))
+                    command.getClass(), runtime.getBlazeModules(), runtime.getRuleClassProvider()))
             .add(FlagClashCanaryOptions.class)
             .build();
 

@@ -68,6 +68,14 @@ public class Alias implements RuleConfiguredTargetFactory {
           The target this alias refers to. It does not need to be a rule, it can also be an input
           file.
           <!-- #END_BLAZE_RULE.ATTRIBUTE -->*/
+          /*<!-- #BLAZE_RULE(alias).ATTRIBUTE(aspect_hints) -->
+          The <code>aspect_hints</code> attribute is ignored on <code>alias</code> because
+          <a href="${link aspects}">aspects</a> skip <code>alias</code> targets and apply directly
+          to the underlying <a href="${link alias.actual}"><code>actual</code></a> target instead.
+          Set <a href="${link common-definitions#common.aspect_hints}"><code>aspect_hints</code></a>
+          on the underlying target rather than on the alias. This attribute will be removed from
+          <code>alias</code> in a future release.
+          <!-- #END_BLAZE_RULE.ATTRIBUTE -->*/
           .removeAttribute("licenses")
           .removeAttribute(":action_listener")
           .add(
@@ -82,16 +90,15 @@ public class Alias implements RuleConfiguredTargetFactory {
           // - when it has a select() on a constraint_setting, or
           // - when it has a target_compatible_with attribute.
           // Special-case enable those instances too.
-          .toolchainResolutionMode(
-              (rule) -> {
-                RawAttributeMapper attr = RawAttributeMapper.of(rule);
-                return ((attr.has(RuleClass.CONFIG_SETTING_DEPS_ATTRIBUTE)
-                        && !attr.get(RuleClass.CONFIG_SETTING_DEPS_ATTRIBUTE, BuildType.LABEL_LIST)
-                            .isEmpty())
-                    || (attr.has(RuleClass.TARGET_COMPATIBLE_WITH_ATTR)
-                        && !attr.get(RuleClass.TARGET_COMPATIBLE_WITH_ATTR, BuildType.LABEL_LIST)
-                            .isEmpty()));
-              })
+          .toolchainResolutionMode((rule) -> {
+            RawAttributeMapper attr = RawAttributeMapper.of(rule);
+            return ((attr.has(RuleClass.CONFIG_SETTING_DEPS_ATTRIBUTE)
+                    && !attr.get(RuleClass.CONFIG_SETTING_DEPS_ATTRIBUTE, BuildType.LABEL_LIST)
+                        .isEmpty())
+                || (attr.has(RuleClass.TARGET_COMPATIBLE_WITH_ATTR)
+                    && !attr.get(RuleClass.TARGET_COMPATIBLE_WITH_ATTR, BuildType.LABEL_LIST)
+                        .isEmpty()));
+          })
           .build();
     }
 

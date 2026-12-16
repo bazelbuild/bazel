@@ -86,7 +86,7 @@ import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.ExternalFilesHelper.ExternalFileAction;
 import com.google.devtools.build.lib.skyframe.SkyframeActionExecutor.ActionCompletedReceiver;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheDeps;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheDeps;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.SerializationConstant;
 import com.google.devtools.build.lib.testutil.FoundationTestCase;
 import com.google.devtools.build.lib.testutil.TestConstants;
@@ -166,6 +166,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
             .build();
     options.parse();
     inMemoryCache = new InMemoryActionCache();
+    graphInconsistencyReceiver = GraphInconsistencyReceiver.THROWING;
     tsgm = new TimestampGranularityMonitor(clock);
     actions = new LinkedHashSet<>();
     actionTemplateExpansionFunction = new ActionTemplateExpansionFunction(actionKeyContext);
@@ -186,7 +187,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
   }
 
   protected BuilderWithResult createBuilder(ActionCache actionCache) throws Exception {
-    return createBuilder(actionCache, 1, /*keepGoing=*/ false);
+    return createBuilder(actionCache, 1, /* keepGoing= */ false);
   }
 
   /** Create a ParallelBuilder with a DatabaseDependencyChecker using the specified ActionCache. */
@@ -266,20 +267,20 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
                         MetadataConsumerForMetrics.NO_OP,
                         SyscallCache.NO_CACHE,
                         skyframeActionExecutor,
-                        () -> RemoteAnalysisCacheDeps.createDisabled()))
+                        SkycacheDeps::createDisabled))
                 .put(
                     SkyFunctions.ACTION_EXECUTION,
                     new ActionExecutionFunction(
                         new ActionRewindStrategy(
                             skyframeActionExecutor,
                             BugReporter.defaultInstance(),
-                            () -> RemoteAnalysisCacheDeps.createDisabled()),
+                            SkycacheDeps::createDisabled),
                         skyframeActionExecutor,
                         evaluatorRef::get,
                         directories,
                         () -> tsgm,
                         BugReporter.defaultInstance(),
-                        () -> RemoteAnalysisCacheDeps.createDisabled(),
+                        SkycacheDeps::createDisabled,
                         () -> null))
                 .put(SkyFunctions.PACKAGE, PackageFunction.newBuilder().build())
                 .put(
@@ -293,7 +294,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
                 .buildOrThrow(),
             differencer,
             evaluationProgressReceiver,
-            GraphInconsistencyReceiver.THROWING,
+            graphInconsistencyReceiver,
             EventFilter.FULL_STORAGE,
             new EmittedEventState(),
             /* keepEdges= */ true,
@@ -406,6 +407,9 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
 
   /** A non-persistent cache. */
   protected InMemoryActionCache inMemoryCache;
+
+  protected GraphInconsistencyReceiver graphInconsistencyReceiver =
+      GraphInconsistencyReceiver.THROWING;
 
   protected SkyFunction actionTemplateExpansionFunction;
 
@@ -547,20 +551,20 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
   /** In-memory {@link ActionCache} backed by a HashMap */
   protected static class InMemoryActionCache implements ActionCache {
 
-    private final Map<String, Entry> actionCache = new HashMap<>();
+    private final Map<PathFragment, Entry> actionCache = new HashMap<>();
 
     @Override
-    public synchronized void put(String key, ActionCache.Entry entry) {
+    public synchronized void put(PathFragment key, ActionCache.Entry entry) {
       actionCache.put(key, entry);
     }
 
     @Override
-    public synchronized Entry get(String key) {
+    public synchronized Entry get(PathFragment key) {
       return actionCache.get(key);
     }
 
     @Override
-    public synchronized void remove(String key) {
+    public synchronized void remove(PathFragment key) {
       actionCache.remove(key);
     }
 

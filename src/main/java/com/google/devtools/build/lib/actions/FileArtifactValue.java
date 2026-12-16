@@ -81,7 +81,7 @@ import javax.annotation.Nullable;
  */
 @Immutable
 @ThreadSafe
-public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadata {
+public abstract class FileArtifactValue implements SkyValue, HasDigest {
   /**
    * The type of the underlying file system object. If it is a regular file, then it is guaranteed
    * to have a digest. Otherwise it does not have a digest.
@@ -101,6 +101,10 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
    */
   @Override
   public abstract byte[] getDigest();
+
+  /** Returns the file's size, or 0 if the underlying file system object is not a file. */
+  // TODO(ulfjack): Throw an exception if it's not a file.
+  public abstract long getSize();
 
   /**
    * Returns the last modified time in nanoseconds since UNIX epoch; see the documentation of {@link
@@ -185,12 +189,12 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     throw new UnsupportedOperationException();
   }
 
-  @Override
+  /** Returns whether the file contents exist remotely. */
   public boolean isRemote() {
     return false;
   }
 
-  @Override
+  /** Returns the location index for remote files. For non-remote files, returns 0. */
   public int getLocationIndex() {
     return 0;
   }
@@ -219,9 +223,14 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
    * avoid storing bad cache entries in an action cache. It should return true if there is a chance
    * that the file was modified since the digest was computed. Better not upload if we are not sure
    * that the cache entry is reliable.
+   *
+   * @param digestCacheKey the key under which {@link DigestUtils} caches the file's digest, see
+   *     {@link DigestUtils#manuallyComputeDigest(PathFragment, Path, FileStatus)}
+   * @param path the path to stat and, if necessary, read
    */
   // TODO(lberki): This is very similar to couldBeModifiedSince(). Check if we can unify these.
-  public abstract boolean wasModifiedSinceDigest(Path path) throws IOException;
+  public abstract boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path)
+      throws IOException;
 
   /**
    * Returns whether the two {@link FileArtifactValue} instances could be considered the same for
@@ -322,6 +331,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
       return createForDirectory(artifact.getPath().stat());
     }
     return create(
+        artifact.getExecPath(),
         artifact.getPath(),
         fileValue.getSize(),
         fileValue.realFileStateValue().getContentsProxy(),
@@ -347,12 +357,31 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     return createFromStat(path, path.stat(Symlinks.FOLLOW), SyscallCache.NO_CACHE);
   }
 
+  /**
+   * Creates the metadata of a file from its stat.
+   *
+   * <p>Prefer {@link #createFromStat(PathFragment, Path, FileStatus, XattrProvider)} for the file
+   * of an action input.
+   */
   public static FileArtifactValue createFromStat(
       Path path, FileStatus stat, XattrProvider xattrProvider) throws IOException {
+    return createFromStat(path.asFragment(), path, stat, xattrProvider);
+  }
+
+  /**
+   * Creates the metadata of a file from its stat.
+   *
+   * @param digestCacheKey the key under which {@link DigestUtils} caches the file's digest, see
+   *     {@link DigestUtils#manuallyComputeDigest(PathFragment, Path, FileStatus)}
+   */
+  public static FileArtifactValue createFromStat(
+      PathFragment digestCacheKey, Path path, FileStatus stat, XattrProvider xattrProvider)
+      throws IOException {
     if (!stat.isFile()) {
       return createForDirectory(stat);
     }
     return create(
+        digestCacheKey,
         path,
         stat.getSize(),
         FileContentsProxy.create(stat),
@@ -368,6 +397,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
   }
 
   private static FileArtifactValue create(
+      PathFragment digestCacheKey,
       Path path,
       long size,
       FileContentsProxy proxy,
@@ -377,7 +407,10 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     if (digest == null) {
       digest =
           DigestUtils.getDigestWithManualFallback(
-              path, xattrProvider, proxy != null ? proxy.toMetadataOnlyFileStatus(size) : null);
+              digestCacheKey,
+              path,
+              xattrProvider,
+              proxy != null ? proxy.toMetadataOnlyFileStatus(size) : null);
     }
     checkState(digest != null, path);
     return createForNormalFile(digest, proxy, size);
@@ -402,12 +435,17 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
   }
 
   /**
-   * Create a FileArtifactValue using the {@link Path} and size. FileArtifactValue#create will
-   * handle getting the digest using the Path and size values.
+   * Creates a FileArtifactValue using the {@link Path} and size, obtaining the digest of the file.
+   *
+   * @param proxy the recorded state of the file, if available. Not retained in the returned value.
    */
   public static FileArtifactValue createForNormalFileUsingPath(
-      Path path, long size, XattrProvider xattrProvider) throws IOException {
-    return create(path, size, /* proxy= */ null, /* digest= */ null, xattrProvider);
+      Path path, long size, @Nullable FileContentsProxy proxy, XattrProvider xattrProvider)
+      throws IOException {
+    byte[] digest =
+        DigestUtils.getDigestWithManualFallback(
+            path, xattrProvider, proxy != null ? proxy.toMetadataOnlyFileStatus(size) : null);
+    return createForNormalFile(digest, /* proxy= */ null, size);
   }
 
   public static FileArtifactValue createForDirectoryWithHash(byte[] digest) {
@@ -510,7 +548,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) {
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path) {
       return false;
     }
 
@@ -564,7 +602,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) {
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path) {
       // TODO(ulfjack): Ideally, we'd attempt to detect intra-build modifications here. I'm
       // consciously deferring work here as this code will most likely change again, and we're
       // already doing better than before by detecting inter-build modifications.
@@ -628,7 +666,8 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) throws IOException {
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path)
+        throws IOException {
       if (proxy == null) {
         return false;
       }
@@ -659,7 +698,9 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
       // Note that this path is always taken when using the hermetic Linux sandbox, but the
       // associated cost should amortize over the next build as the digest will be cached under the
       // new stat.
-      byte[] newDigest = DigestUtils.getDigestWithManualFallback(path, SyscallCache.NO_CACHE, stat);
+      byte[] newDigest =
+          DigestUtils.getDigestWithManualFallback(
+              digestCacheKey, path, SyscallCache.NO_CACHE, stat);
       return !Arrays.equals(digest, newDigest);
     }
 
@@ -703,7 +744,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) {
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path) {
       return false;
     }
 
@@ -800,7 +841,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public final boolean wasModifiedSinceDigest(Path path) {
+    public final boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path) {
       return false;
     }
 
@@ -1004,8 +1045,9 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) throws IOException {
-      return delegate.wasModifiedSinceDigest(path);
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path)
+        throws IOException {
+      return delegate.wasModifiedSinceDigest(digestCacheKey, path);
     }
 
     @Override
@@ -1219,7 +1261,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) {
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path) {
       try {
         var newMetadata = FileArtifactValue.createForUnresolvedSymlink(path);
         return !Arrays.equals(digest, newMetadata.getDigest());
@@ -1272,7 +1314,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) {
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path) {
       throw new UnsupportedOperationException();
     }
 
@@ -1383,8 +1425,9 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) throws IOException {
-      return delegate.wasModifiedSinceDigest(path);
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path)
+        throws IOException {
+      return delegate.wasModifiedSinceDigest(digestCacheKey, path);
     }
 
     @Override
@@ -1421,7 +1464,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) {
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path) {
       return false;
     }
 
@@ -1439,7 +1482,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
   /** {@link FileArtifactValue} subclass for artifacts with constant metadata. A singleton. */
   public static final class ConstantMetadataValue extends FileArtifactValue
       implements FileArtifactValue.Singleton {
-    static final ConstantMetadataValue INSTANCE = new ConstantMetadataValue();
+    public static final ConstantMetadataValue INSTANCE = new ConstantMetadataValue();
     // This needs to not be of length 0, so it is distinguishable from a missing digest when written
     // into a Fingerprint.
     private static final byte[] DIGEST = new byte[1];
@@ -1467,7 +1510,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     }
 
     @Override
-    public boolean wasModifiedSinceDigest(Path path) {
+    public boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path) {
       throw new UnsupportedOperationException(
           "ConstantMetadataValue doesn't support wasModifiedSinceDigest " + path);
     }

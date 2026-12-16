@@ -11,6 +11,9 @@ exports_files([
 filegroup(
     name = "srcs",
     srcs = glob(["**"]) + [
+        "//src/rust/client:srcs",
+        "//src/rust/common:srcs",
+        "//src/rust/platform:srcs",
         "//src/rust/util:srcs",
     ],
 )

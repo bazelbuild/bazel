@@ -19,8 +19,6 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
@@ -35,7 +33,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class DeferredNestedSetCodecTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   @Test
   public void empty() throws Exception {
@@ -101,7 +98,7 @@ public final class DeferredNestedSetCodecTest {
         new ObjectCodecs(AutoRegistry.get().getBuilder().add(new DeferredNestedSetCodec()).build());
 
     SerializationResult<ByteString> serialized =
-        codecs.serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, top);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, top);
     ListenableFuture<?> futureToBlockWritesOn = serialized.getFutureToBlockWritesOn();
     if (futureToBlockWritesOn != null) {
       var unused = futureToBlockWritesOn.get();
@@ -109,9 +106,7 @@ public final class DeferredNestedSetCodecTest {
     ByteString bytes = serialized.getObject();
 
     NestedSet<?> deserialized =
-        (NestedSet<?>)
-            codecs.deserializeMemoizedAndBlocking(
-                COMPRESSION_SERVICE, fingerprintValueService, bytes);
+        (NestedSet<?>) codecs.deserializeMemoizedAndBlocking(fingerprintValueService, bytes);
     // Since dumpStructure doesn't perform equivalence reduction, equivalence here means the diamond
     // reference structure was preserved by deserialization.
     assertThat(dumpStructure(top)).isEqualTo(dumpStructure(deserialized));
@@ -223,14 +218,13 @@ public final class DeferredNestedSetCodecTest {
     var codecs =
         new ObjectCodecs(AutoRegistry.get().getBuilder().add(new DeferredNestedSetCodec()).build());
     SerializationResult<ByteString> serialized =
-        codecs.serializeMemoizedAndBlocking(COMPRESSION_SERVICE, fingerprintValueService, original);
+        codecs.serializeMemoizedAndBlocking(fingerprintValueService, original);
     ListenableFuture<?> futureToBlockWritesOn = serialized.getFutureToBlockWritesOn();
     if (futureToBlockWritesOn != null) {
       var _ = futureToBlockWritesOn.get();
     }
     return (NestedSet<?>)
-        codecs.deserializeMemoizedAndBlocking(
-            COMPRESSION_SERVICE, fingerprintValueService, serialized.getObject());
+        codecs.deserializeMemoizedAndBlocking(fingerprintValueService, serialized.getObject());
   }
 
   @SuppressWarnings({"rawtypes", "unchecked"})

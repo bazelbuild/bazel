@@ -18,9 +18,11 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.common.util.concurrent.Futures.transformAsync;
+import static com.google.common.util.concurrent.Futures.whenAllComplete;
 import static com.google.common.util.concurrent.Futures.whenAllSucceed;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.remote.util.BulkTransfers.waitForBulkTransfer;
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static com.google.devtools.build.lib.unsafe.StringUnsafe.getInternalStringBytes;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.stream.Collectors.joining;
@@ -52,6 +54,7 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.remote.common.ActionKey;
+import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext.CachePolicy;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient.Blob;
@@ -65,6 +68,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.ExtensionRegistryLite;
 import java.io.IOException;
@@ -203,7 +207,8 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
           uploadIntermediateActionResults(context, predeclaredInputHash, recordedInputValues);
       var action = buildAction(finalHash);
       var actionKey = new ActionKey(cache.digestUtil().compute(action));
-      var remotePathResolver = new RepoRemotePathResolver(fetchedRepoMarkerFile, fetchedRepoDir);
+      var remotePathResolver =
+          new RepoRemotePathResolver(repoName, fetchedRepoMarkerFile, fetchedRepoDir);
       UploadManifest manifest;
       try (var span = profile(repoName, "Build repository upload manifest")) {
         manifest =
@@ -317,6 +322,10 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
                   immediateFuture(
                       Tree.parseFrom(treeBytes, ExtensionRegistryLite.getEmptyRegistry())),
               directExecutor());
+      WorkerSkyKeyComputeState.yieldForFuture(
+          env,
+          whenAllComplete(markerFileContentFuture, repoDirectoryContentFuture)
+              .run(() -> {}, directExecutor()));
       waitForBulkTransfer(ImmutableList.of(markerFileContentFuture, repoDirectoryContentFuture));
     }
 
@@ -338,7 +347,7 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
 
     try (var span = profile(repoName, "Install cached repository")) {
       return remoteFs.injectRemoteRepo(
-          repoName, repoDirectoryContentFuture.resultNow(), markerFileContent);
+          repoName, repoDirectoryContentFuture.resultNow(), markerFileContent, env);
     }
   }
 
@@ -430,7 +439,13 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
               if (currentResult == null || !hasStdout(currentResult.actionResult())) {
                 return immediateFuture("");
               }
-              return fetchStdout(context, currentResult.actionResult());
+              // A cache may evict the stdout blob while it still serves the action result.
+              // Overwriting the result is then the only way to make the entry usable again.
+              return Futures.catching(
+                  fetchStdout(context, currentResult.actionResult()),
+                  CacheNotFoundException.class,
+                  e -> "",
+                  directExecutor());
             },
             directExecutor());
     return Futures.transformAsync(
@@ -558,9 +573,11 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     // also be inlined.
     CombinedCache.CachedActionResult cachedActionResult;
     try (var span = profile(repoName, "Read cache action result")) {
-      cachedActionResult =
-          cache.downloadActionResult(
+      var cachedActionResultFuture =
+          cache.downloadActionResultAsync(
               context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of(MARKER_FILE_PATH));
+      WorkerSkyKeyComputeState.yieldForFuture(env, cachedActionResultFuture);
+      cachedActionResult = getFromFuture(cachedActionResultFuture);
     }
     if (cachedActionResult == null) {
       return new CacheEntry.Intermediate(ImmutableList.of());
@@ -589,6 +606,7 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     String recordedInputs;
     try (var span = profile(repoName, "Read cache recorded input batch")) {
       var stdoutFuture = fetchStdout(context, actionResult);
+      WorkerSkyKeyComputeState.yieldForFuture(env, stdoutFuture);
       waitForBulkTransfer(ImmutableList.of(stdoutFuture));
       recordedInputs = stdoutFuture.resultNow();
     }
@@ -661,7 +679,8 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     return verboseFailures ? Throwables.getStackTraceAsString(e) : e.getMessage();
   }
 
-  private record RepoRemotePathResolver(Path fetchedRepoMarkerFile, Path fetchedRepoDir)
+  private record RepoRemotePathResolver(
+      RepositoryName repoName, Path fetchedRepoMarkerFile, Path fetchedRepoDir)
       implements RemotePathResolver {
 
     @Override
@@ -688,7 +707,11 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
 
     @Override
     public PathFragment localPathToExecPath(PathFragment localPath) {
-      throw new UnsupportedOperationException("Not used");
+      // The marker file is outside the exec root and thus identified by its absolute path.
+      if (localPath.equals(fetchedRepoMarkerFile.asFragment())) {
+        return localPath;
+      }
+      return repoName.getExecPath().getRelative(localPath.relativeTo(fetchedRepoDir.asFragment()));
     }
   }
 }

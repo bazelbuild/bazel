@@ -40,12 +40,15 @@ public final class JniLoader {
       switch (OS.getCurrent()) {
         case LINUX, FREEBSD, OPENBSD, UNKNOWN -> {
           loadLibrary("main/native/libunix_jni.so");
+          loadLibrary("main/native/librust_ffi.so");
         }
         case DARWIN -> {
           loadLibrary("main/native/libunix_jni.dylib");
+          loadLibrary("main/native/librust_ffi.dylib");
         }
         case WINDOWS -> {
           loadLibrary("main/native/windows/windows_jni.dll");
+          loadLibrary("main/native/rust_ffi.dll");
         }
       }
       jniLoadError = null;
@@ -65,18 +68,19 @@ public final class JniLoader {
    *     other reason
    */
   private static void loadLibrary(String resourceName) throws IOException {
+    ClassLoader loader = JniLoader.class.getClassLoader();
+    String effectiveResourceName = resolveTestOverride(loader, resourceName);
     Path dir = null;
     Path tempFile = null;
     try {
       dir = Files.createTempDirectory("bazel-jni.");
-      int slash = resourceName.lastIndexOf('/');
+      int slash = effectiveResourceName.lastIndexOf('/');
       checkArgument(slash != -1, "resourceName must contain two path components");
-      tempFile = dir.resolve(resourceName.substring(slash + 1));
+      tempFile = dir.resolve(effectiveResourceName.substring(slash + 1));
 
-      ClassLoader loader = JniLoader.class.getClassLoader();
-      try (InputStream resource = loader.getResourceAsStream(resourceName)) {
+      try (InputStream resource = loader.getResourceAsStream(effectiveResourceName)) {
         if (resource == null) {
-          throw new UnsatisfiedLinkError("Resource " + resourceName + " not in JAR");
+          throw new UnsatisfiedLinkError("Resource " + effectiveResourceName + " not in JAR");
         }
         try (OutputStream diskFile = new FileOutputStream(tempFile.toString())) {
           ByteStreams.copy(resource, diskFile);
@@ -115,6 +119,34 @@ public final class JniLoader {
       }
       throw e;
     }
+  }
+
+  /**
+   * Returns the test-FFI variant of {@code resourceName} if present on the classpath (from the
+   * test-only native bundle), otherwise returns {@code resourceName}.
+   *
+   * <p>This intentionally checks the classpath directly rather than {@code TestType.isInTest()}:
+   * build-time {@code testonly = True} already keeps these resources out of production binaries,
+   * while checking the classpath directly also works under {@code bazel run}, IDE test runners, and
+   * test-only benchmark binaries where {@code TEST_TMPDIR} is not set.
+   */
+  private static String resolveTestOverride(ClassLoader loader, String resourceName) {
+    String testResourceName =
+        switch (resourceName) {
+          case "main/native/librust_ffi.so" -> "main/native/librust_test_ffi.so";
+          case "main/native/librust_ffi.dylib" -> "main/native/librust_test_ffi.dylib";
+          case "main/native/rust_ffi.dll" -> "main/native/rust_test_ffi.dll";
+          // copybara:strip_begin
+          // Blaze on macOS bundles Rust FFI into libunix_jni.dylib rather than a separate
+          // librust_ffi.dylib.
+          case "main/native/libunix_jni.dylib" -> "main/native/libunix_jni_test_ffi.dylib";
+          // copybara:strip_end
+          default -> null;
+        };
+    if (testResourceName != null && loader.getResource(testResourceName) != null) {
+      return testResourceName;
+    }
+    return resourceName;
   }
 
   private JniLoader() {}

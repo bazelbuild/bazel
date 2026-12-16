@@ -165,7 +165,7 @@ final class NotNestedSet {
     public void serialize(
         SerializationContext context, NotNestedSet set, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(set.contents, /* distinguisher= */ null, innerCodec, codedOut);
+      context.putSharedValue(set.contents, innerCodec, codedOut);
     }
 
     @Override
@@ -174,8 +174,7 @@ final class NotNestedSet {
         throws SerializationException, IOException {
       NotNestedSet value = new NotNestedSet();
       context.registerInitialValue(value);
-      context.getSharedValue(
-          codedIn, /* distinguisher= */ null, innerCodec, value, NotNestedSet::setContents);
+      context.getSharedValue(codedIn, innerCodec, value, NotNestedSet::setContents);
       return value;
     }
   }
@@ -196,7 +195,7 @@ final class NotNestedSet {
     public void serialize(
         SerializationContext context, NotNestedSet set, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(set.contents, /* distinguisher= */ null, innerCodec, codedOut);
+      context.putSharedValue(set.contents, innerCodec, codedOut);
     }
 
     @Override
@@ -204,8 +203,7 @@ final class NotNestedSet {
         AsyncDeserializationContext context, CodedInputStream codedIn)
         throws SerializationException, IOException {
       NotNestedSet value = new NotNestedSet();
-      context.getSharedValue(
-          codedIn, /* distinguisher= */ null, innerCodec, value, NotNestedSet::setContents);
+      context.getSharedValue(codedIn, innerCodec, value, NotNestedSet::setContents);
       return () -> value;
     }
   }
@@ -244,8 +242,7 @@ final class NotNestedSet {
         Object child = nestedArray[i];
         if (child instanceof Object[]) {
           codedOut.writeBoolNoTag(true);
-          context.putSharedValue(
-              (Object[]) child, /* distinguisher= */ null, /* codec= */ this, codedOut);
+          context.putSharedValue((Object[]) child, /* codec= */ this, codedOut);
         } else {
           codedOut.writeBoolNoTag(false);
           context.serialize(child, codedOut);
@@ -267,7 +264,6 @@ final class NotNestedSet {
         if (codedIn.readBool()) {
           context.getSharedValue(
               codedIn,
-              /* distinguisher= */ null,
               /* codec= */ this,
               values,
               (array, value) -> array[indexForCapture] = value);

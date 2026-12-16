@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.ActionRegistry;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.analysis.AliasProvider.TargetMode;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection.InvalidExecGroupException;
@@ -190,6 +191,7 @@ public class RuleContext extends TargetContext
   @Nullable private final ToolchainCollection<ResolvedToolchainContext> toolchainContexts;
   private final ExecGroupCollection execGroupCollection;
   @Nullable private final RequiredConfigFragmentsProvider requiredConfigFragments;
+  private final boolean exemptFromTrimming;
 
   @Nullable
   private final NestedSet<Package.Metadata> transitivePackagesForRunfileRepoMappingManifest;
@@ -248,6 +250,7 @@ public class RuleContext extends TargetContext
     this.toolchainContexts = builder.toolchainContexts;
     this.execGroupCollection = execGroupCollection;
     this.requiredConfigFragments = builder.requiredConfigFragments;
+    this.exemptFromTrimming = builder.exemptFromTrimming;
     this.transitivePackagesForRunfileRepoMappingManifest =
         builder.transitivePackagesForRunfileRepoMappingManifest;
     this.starlarkThread = createStarlarkThread(builder.mutability); // uses above state
@@ -339,6 +342,7 @@ public class RuleContext extends TargetContext
     return getConfiguration().getBinDirectory();
   }
 
+  @Override
   public ArtifactRoot getGenfilesDirectory() {
     return getConfiguration().getGenfilesDirectory();
   }
@@ -590,8 +594,7 @@ public class RuleContext extends TargetContext
    */
   public Artifact createOutputArtifact() {
     Target target = getTarget();
-    PathFragment rootRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(target.getName()));
+    PathFragment rootRelativePath = getPackageDirectory().getRelative(target.getName());
 
     return internalCreateOutputArtifact(rootRelativePath, target, OutputFile.Kind.FILE);
   }
@@ -602,8 +605,7 @@ public class RuleContext extends TargetContext
    * @see #createOutputArtifact()
    */
   public Artifact createOutputArtifact(OutputFile out) {
-    PathFragment packageRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(out.getName()));
+    PathFragment packageRelativePath = getPackageDirectory().getRelative(out.getName());
     return internalCreateOutputArtifact(packageRelativePath, out, out.getKind());
   }
 
@@ -620,7 +622,7 @@ public class RuleContext extends TargetContext
     String fileExtension = isDefaultExecGroupExecutingOnWindows() ? ".cmd" : ".sh";
 
     PathFragment rootRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(target.getName() + fileExtension));
+        getPackageDirectory().getRelative(target.getName() + fileExtension);
 
     return internalCreateOutputArtifact(rootRelativePath, target, OutputFile.Kind.FILE);
   }
@@ -697,6 +699,7 @@ public class RuleContext extends TargetContext
    * Creates an artifact in a directory that is unique to the package that contains the rule, thus
    * guaranteeing that it never clashes with artifacts created by rules in other packages.
    */
+  @Override
   public Artifact getPackageRelativeArtifact(String relative, ArtifactRoot root) {
     return getPackageRelativeArtifact(PathFragment.create(relative), root);
   }
@@ -734,6 +737,18 @@ public class RuleContext extends TargetContext
         getPackageDirectory(),
         getLabel());
     return getAnalysisEnvironment().getTreeArtifact(rootRelativePath, root);
+  }
+
+  @Override
+  public UnresolvedSymlinkArtifact getSymlinkArtifact(
+      PathFragment rootRelativePath, ArtifactRoot root) {
+    Preconditions.checkState(
+        rootRelativePath.startsWith(getPackageDirectory()),
+        "Output artifact '%s' not under package directory '%s' for target '%s'",
+        rootRelativePath,
+        getPackageDirectory(),
+        getLabel());
+    return getAnalysisEnvironment().getSymlinkArtifact(rootRelativePath, root);
   }
 
   /**
@@ -1137,6 +1152,14 @@ public class RuleContext extends TargetContext
   }
 
   /**
+   * Returns whether this target is a pass-through wrapper exempted from {@code
+   * --trim_configured_targets} because it wraps an exempt prerequisite.
+   */
+  public boolean isExemptFromTrimming() {
+    return exemptFromTrimming;
+  }
+
+  /**
    * Returns the configuration fragments this rule uses if it should be included for this rule.
    * Otherwise it returns null.
    */
@@ -1510,6 +1533,7 @@ public class RuleContext extends TargetContext
 
     private Supplier<IncrementalArtifactConflictFinder> conflictFinder = () -> null;
     @Nullable private RequiredConfigFragmentsProvider requiredConfigFragments;
+    private boolean exemptFromTrimming;
 
     @Nullable private NestedSet<Package.Metadata> transitivePackagesForRunfileRepoMappingManifest;
 
@@ -1755,6 +1779,12 @@ public class RuleContext extends TargetContext
     }
 
     @CanIgnoreReturnValue
+    public Builder setExemptFromTrimming(boolean exemptFromTrimming) {
+      this.exemptFromTrimming = exemptFromTrimming;
+      return this;
+    }
+
+    @CanIgnoreReturnValue
     public Builder setTransitivePackagesForRunfileRepoMappingManifest(
         @Nullable NestedSet<Package.Metadata> packages) {
       this.transitivePackagesForRunfileRepoMappingManifest = packages;
@@ -1783,7 +1813,10 @@ public class RuleContext extends TargetContext
           continue;
         }
 
-        if (attribute.isSingleArtifact() && entry.getValue().size() > 1) {
+        if ((attribute.isSingleArtifact()
+                // Possible under a multi-way split transition
+                || (attribute.isExecutable() && attribute.getType() == BuildType.LABEL))
+            && entry.getValue().size() > 1) {
           attributeError(attribute.getName(), "must contain a single dependency");
           continue;
         }

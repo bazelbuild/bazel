@@ -19,11 +19,15 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import tempfile
 import time
 
 from absl.testing import absltest
 from src.test.py.bazel import test_base
+from src.test.py.bazel.bzlmod.test_utils import BazelRegistry
+from src.test.py.bazel.bzlmod.test_utils import integrity
+from src.test.py.bazel.bzlmod.test_utils import read
 
 
 class RepoContentsCacheTest(test_base.TestBase):
@@ -127,6 +131,26 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertNotEqual(exit_code, 37)
     self.assertIn('is inside the repo contents cache', '\n'.join(stderr))
     self.RunBazel(['info'])
+
+  def testLockNotAcquirable_failsWithClearError(self):
+    self.ScratchFile('MODULE.bazel')
+    self.ScratchFile('BUILD.bazel')
+    # A directory in place of the lock file makes acquiring the lock fail.
+    lock_path = os.path.join(self.repo_contents_cache, 'gc_lock')
+    os.mkdir(lock_path)
+
+    try:
+      exit_code, _, stderr = self.RunBazel(
+          ['build', '//...'], allow_failure=True
+      )
+      stderr = '\n'.join(stderr)
+      self.assertEqual(exit_code, 2)
+      self.assertIn('Could not acquire lock on the repo contents cache', stderr)
+      self.assertIn('--repo_contents_cache=', stderr)
+    finally:
+      # Let the shutdown in tearDown acquire the lock, even if an assertion
+      # above fails.
+      os.rmdir(lock_path)
 
   def testCachedAfterCleanExpunge(self):
     self.ScratchFile(
@@ -349,6 +373,122 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.RunBazel(['clean', '--expunge'], cwd=dir_a)
     _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'], cwd=dir_a)
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testCacheHitAcrossWorkspacesWithWorkspaceRegistry(self):
+    # Two checkouts of a workspace that contains a registry.
+    dir_a = self.ScratchDir('a')
+    patch_file = self.ScratchFile(
+        'aaa.patch',
+        [
+            '--- a/aaa.sh',
+            '+++ b/aaa.sh',
+            '@@ -1,5 +1,5 @@',
+            ' function hello_aaa {',
+            '     caller_name="${1}"',
+            '-    lib_name="aaa@1.0"',
+            '+    lib_name="aaa@1.0 (remotely patched)"',
+            '     echo "${caller_name} => ${lib_name}"',
+            ' }',
+        ],
+    )
+    overlay_file = self.ScratchFile('overlay.txt', ['overlaid'])
+    BazelRegistry(os.path.join(dir_a, 'registry')).createShModule(
+        'aaa',
+        '1.0',
+        patches=[patch_file],
+        patch_strip=1,
+        overlay={'overlay.txt': overlay_file},
+    )
+    self.ScratchFile(
+        'a/MODULE.bazel', ['bazel_dep(name = "aaa", version = "1.0")']
+    )
+    self.ScratchFile('a/BUILD.bazel')
+    # On Windows, %workspace% is C:/..., so file:///%workspace% is
+    # file:///C:/...
+    self.ScratchFile(
+        'a/.bazelrc',
+        [
+            'common --registry=file:///%workspace%/registry',
+            'common --registry=https://bcr.bazel.build',
+        ],
+    )
+    dir_b = self.Path('b')
+    shutil.copytree(dir_a, dir_b)
+
+    self.RunBazel(['build', '@aaa//:lib_aaa'], cwd=dir_a)
+    self.RunBazel(['build', '@aaa//:lib_aaa'], cwd=dir_b)
+
+    repo_dir_a = self.repoDir('aaa', cwd=dir_a)
+    repo_dir_b = self.repoDir('aaa', cwd=dir_b)
+    self.assertRepoCached(repo_dir_a)
+    self.assertEqual(os.path.realpath(repo_dir_a), os.path.realpath(repo_dir_b))
+    with open(os.path.join(repo_dir_b, 'aaa.sh')) as f:
+      self.assertIn('(remotely patched)', f.read())
+    self.assertTrue(os.path.exists(os.path.join(repo_dir_b, 'overlay.txt')))
+
+  def testCacheHitAcrossWorkspacesWithWorkspaceRegistry_gitRepository(self):
+    # Two checkouts of a workspace that contains a registry with a module
+    # backed by a git repository outside the workspace.
+    dir_a = self.ScratchDir('a')
+    registry = BazelRegistry(os.path.join(dir_a, 'registry'))
+    git_dir = self.Path('aaa_git')
+    shutil.move(str(registry.generateShSource('aaa', '1.0')), git_dir)
+    for args in [
+        ['init'],
+        ['config', 'user.email', 'example@bazel-dev.org'],
+        ['config', 'user.name', 'example'],
+        ['add', '--all'],
+        ['commit', '-m', 'Initialize'],
+    ]:
+      subprocess.check_output(['git'] + args, cwd=git_dir)
+    commit = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=git_dir, universal_newlines=True
+    ).strip()
+    patch_file = self.ScratchFile(
+        'a/registry/modules/aaa/1.0/patches/aaa.patch',
+        [
+            '--- a/aaa.sh',
+            '+++ b/aaa.sh',
+            '@@ -1,5 +1,5 @@',
+            ' function hello_aaa {',
+            '     caller_name="${1}"',
+            '-    lib_name="aaa@1.0"',
+            '+    lib_name="aaa@1.0 (remotely patched)"',
+            '     echo "${caller_name} => ${lib_name}"',
+            ' }',
+        ],
+    )
+    registry.createGitRepoModule(
+        'aaa',
+        '1.0',
+        git_dir,
+        commit=commit,
+        patches={'aaa.patch': integrity(read(patch_file))},
+        patch_strip=1,
+    )
+    self.ScratchFile(
+        'a/MODULE.bazel', ['bazel_dep(name = "aaa", version = "1.0")']
+    )
+    self.ScratchFile('a/BUILD.bazel')
+    self.ScratchFile(
+        'a/.bazelrc',
+        [
+            'common --registry=file:///%workspace%/registry',
+            'common --registry=https://bcr.bazel.build',
+        ],
+    )
+    dir_b = self.Path('b')
+    shutil.copytree(dir_a, dir_b)
+
+    self.RunBazel(['build', '@aaa//:lib_aaa'], cwd=dir_a)
+    self.RunBazel(['build', '@aaa//:lib_aaa'], cwd=dir_b)
+
+    repo_dir_a = self.repoDir('aaa', cwd=dir_a)
+    repo_dir_b = self.repoDir('aaa', cwd=dir_b)
+    self.assertRepoCached(repo_dir_a)
+    self.assertEqual(os.path.realpath(repo_dir_a), os.path.realpath(repo_dir_b))
+    with open(os.path.join(repo_dir_b, 'aaa.sh')) as f:
+      self.assertIn('(remotely patched)', f.read())
 
   def testGc_singleServer_gcAfterCacheHit(self):
     self.ScratchFile(
@@ -658,6 +798,55 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertNoUnexpectedWarning(stderr)
     with open(os.path.join(workspace, 'bazel-bin/out.txt'), 'r') as f:
       self.assertEqual(f.read(), 'hello world5\n')
+
+  def testCacheEntryContentsDeleted(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    repo_dir = self.repoDir('my_repo')
+    self.assertRepoCached(repo_dir)
+
+    # Delete the contents of the cache entry, but keep its recorded inputs
+    # file, as if another process removed the directory between two commands.
+    contents_dir = os.path.realpath(repo_dir)
+    self.assertTrue(os.path.exists(contents_dir + '.recorded_inputs'))
+    # Avoid access denied on Windows due to files being read-only by moving to
+    # a different location instead.
+    os.rename(contents_dir, self.ScratchDir('deleted_entry') + '/contents')
+
+    # The missing entry is a cache miss in the running server.
+    _, _, stderr = self.RunBazel(['query', '@my_repo//...'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertRepoCached(repo_dir)
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+    # And in a fresh server.
+    contents_dir = os.path.realpath(repo_dir)
+    self.RunBazel(['shutdown'])
+    os.rename(
+        contents_dir, self.ScratchDir('deleted_entry_again') + '/contents'
+    )
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertRepoCached(repo_dir)
 
   def testRepoContentsCacheDeleted_withCheckExternalRepositoryFiles(self):
     self.doTestRepoContentsCacheDeleted(check_external_repository_files=True)

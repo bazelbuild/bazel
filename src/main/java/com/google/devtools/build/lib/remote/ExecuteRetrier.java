@@ -132,4 +132,29 @@ class ExecuteRetrier extends RemoteRetrier {
     }
     return failedPrecondition ? Result.TRANSIENT_FAILURE : Result.PERMANENT_FAILURE;
   }
+
+  /** Returns whether the remote executor reported that inputs of the action are missing. */
+  static boolean reportsMissingInputs(Exception e) {
+    Status status = StatusProto.fromThrowable(e);
+    if (status == null || status.getCode() != Code.FAILED_PRECONDITION.value()) {
+      return false;
+    }
+    for (Any detail : status.getDetailsList()) {
+      if (!detail.is(PreconditionFailure.class)) {
+        continue;
+      }
+      PreconditionFailure failure;
+      try {
+        failure = detail.unpack(PreconditionFailure.class);
+      } catch (InvalidProtocolBufferException _) {
+        continue;
+      }
+      for (Violation violation : failure.getViolationsList()) {
+        if (violation.getType().equals(VIOLATION_TYPE_MISSING)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 }

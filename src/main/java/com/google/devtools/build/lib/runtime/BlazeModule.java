@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.exec.ExecutorBuilder;
@@ -65,9 +66,13 @@ import javax.annotation.Nullable;
  * <p>The constructors of individual Bazel modules must take no arguments and be empty. All work
  * should be done in the methods (e.g. {@link #blazeStartup}).
  */
-public abstract class BlazeModule implements OptionsSupplier {
+public abstract class BlazeModule {
 
-  @Override
+  /**
+   * Returns the startup options this module contributes.
+   *
+   * <p>This method will be called extremely early during server startup.
+   */
   public Iterable<Class<? extends OptionsBase>> getStartupOptions() {
     return ImmutableList.of();
   }
@@ -77,11 +82,9 @@ public abstract class BlazeModule implements OptionsSupplier {
    * #blazeStartup}.
    *
    * @param startupOptions the server's startup options
-   * @param blazeServices the available services
    * @throws AbruptExitException to shut down the server immediately
    */
-  public void globalInit(OptionsParsingResult startupOptions, Iterable<BlazeService> blazeServices)
-      throws AbruptExitException {}
+  public void globalInit(OptionsParsingResult startupOptions) throws AbruptExitException {}
 
   /**
    * Returns the file system implementation used by Bazel.
@@ -236,15 +239,56 @@ public abstract class BlazeModule implements OptionsSupplier {
     return null;
   }
 
-  @Override
+  /**
+   * Called at the beginning of each command after {@link #beforeCommand}, {@link
+   * #getOutputService}, and runtime setup for the command have completed.
+   *
+   * @param env the command environment
+   * @throws AbruptExitException modules can throw this exception to abort the command
+   */
+  public void commandStart(CommandEnvironment env) throws AbruptExitException {}
+
+  /**
+   * Returns extra options this module contributes to a specific command. Note that option
+   * inheritance applies: if this method returns a non-empty list, then the returned options are
+   * added to every command that depends on this command.
+   *
+   * <p>This method may be called at any time, and the returned value may be cached. Implementations
+   * must be thread-safe and never return different lists for the same command name. Typical
+   * implementations look like this:
+   *
+   * <pre>
+   * return commandName.equals("build")
+   *     ? ImmutableList.of(MyOptions.class)
+   *     : ImmutableList.of();
+   * </pre>
+   *
+   * <p>Note that this example adds options to all commands that inherit from the build command.
+   *
+   * <p>This method is also used to generate command-line documentation; in order to avoid
+   * duplicated options descriptions, this method should never return the same options class for two
+   * different commands if one of them inherits the other.
+   *
+   * <p>If you want to add options to all commands, override {@link #getCommonCommandOptions}
+   * instead.
+   *
+   * @param commandName the command name, e.g. "build" or "test".
+   */
   public Iterable<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
     return ImmutableList.of();
   }
 
-  @Override
+  /** Returns extra options this module contributes to all commands. */
   public Iterable<Class<? extends OptionsBase>> getCommonCommandOptions() {
     return ImmutableList.of();
   }
+
+  /**
+   * Called when a build starts, before target parsing and analysis.
+   *
+   * @param request the build request
+   */
+  public void buildStarting(BuildRequest request) {}
 
   /**
    * Called after Bazel analyzes the build's top-level targets. This is called once per build if
@@ -293,10 +337,13 @@ public abstract class BlazeModule implements OptionsSupplier {
    *
    * <p>Called once per build before analysis starts. At most one module may return a non-null
    * value; if multiple modules do, an {@link IllegalStateException} is thrown.
+   *
+   * @throws AbruptExitException if computing the salt encounters a fatal error
+   * @throws InterruptedException if interrupted while computing the salt
    */
   @Nullable
   public String getActionExecutionSalt(CommandEnvironment env, BuildRequest request)
-      throws AbruptExitException {
+      throws AbruptExitException, InterruptedException {
     return null;
   }
 
@@ -308,9 +355,11 @@ public abstract class BlazeModule implements OptionsSupplier {
    * @param env the command environment
    * @param request the build request
    * @param builder the builder to add action context providers and consumers to
+   * @throws AbruptExitException if there are fatal issues initializing the executor
+   * @throws InterruptedException if interrupted while initializing the executor
    */
   public void executorInit(CommandEnvironment env, BuildRequest request, ExecutorBuilder builder)
-      throws AbruptExitException {}
+      throws AbruptExitException, InterruptedException {}
 
   /**
    * Registers any action contexts this module provides with the execution phase. They will be
@@ -343,6 +392,14 @@ public abstract class BlazeModule implements OptionsSupplier {
   public void registerSpawnStrategies(
       SpawnStrategyRegistry.Builder registryBuilder, CommandEnvironment env)
       throws AbruptExitException, InterruptedException {}
+
+  /**
+   * Called when a build completes normally (not crashed).
+   *
+   * <p>Modules may contribute entries to {@link BuildResult#getBuildToolLogCollection()} before the
+   * build tool logs event is posted.
+   */
+  public void buildComplete(BuildResult result) {}
 
   /**
    * Called after each command.

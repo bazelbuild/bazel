@@ -286,6 +286,9 @@ public final class OutputPathMnemonicComputer {
   /**
    * Compute the hash for the new BuildOptions based on the names and values of all options (both
    * native and Starlark) that are different from some supplied baseline configuration.
+   *
+   * <p>The pre-hash for each option is of the form {@code (//command_line_option:[native
+   * option]|[Starlark option label])=[value]}, or {@code [option]@null} when the value is null.
    */
   private static String computeNameFragmentWithDiff(
       BuildOptions toOptions,
@@ -296,82 +299,42 @@ public final class OutputPathMnemonicComputer {
       return "";
     }
 
-    // TODO(blaze-configurability-team): As a mild performance update, getFirst already includes
-    //   details of the corresponding option. Could incorporate this instead of hashChosenOptions
-    //   regenerating the OptionDefinitions and values.
     OptionsDiff diff = OptionsDiff.diff(toOptions, baselineOptions);
+    // Note that the TreeMap guarantees a stable ordering of keys, and thus it is okay if
+    // diff entries do not have a stable iteration order.
+    TreeMap<String, Object> toHash = new TreeMap<>();
     // Note: getFirst only excludes options trimmed between baselineOptions to toOptions and this is
     //   considered OK as a given Rule should not be being built with options of different
     //   trimmings. See longform note in {@link ConfiguredTargetKey} for details.
-    ImmutableSet<String> chosenNativeOptions =
-        diff.getFirst().keySet().stream()
-            .map(OptionDefinition::getOptionName)
-            .filter(optionName -> !explicitInOutputPathOptions.contains(optionName))
-            .collect(toImmutableSet());
+    for (Map.Entry<OptionDefinition, Object> entry : diff.getFirst().entrySet()) {
+      String nativeOptionName = entry.getKey().getOptionName();
+      if (!explicitInOutputPathOptions.contains(nativeOptionName)) {
+        // TODO(blaze-configurability-team): The commandline option is legacy and can be removed
+        //   after fixing up all the associated tests.
+        toHash.put("//command_line_option:" + nativeOptionName, entry.getValue());
+      }
+    }
     // Note: getChangedStarlarkOptions includes all changed options, added options and removed
     //   options between baselineOptions and toOptions. This is necessary since there is no current
-    //   notion of trimming a Starlark option: 'null' or non-existent justs means set to default.
-    ImmutableSet<String> chosenStarlarkOptions =
-        diff.getChangedStarlarkOptions().stream().map(Label::toString).collect(toImmutableSet());
-    return hashChosenOptions(toOptions, chosenNativeOptions, chosenStarlarkOptions);
-  }
-
-  /**
-   * Compute a hash of the given BuildOptions by hashing only the options referenced in both
-   * chosenNative and chosenStarlark. The order of the chosen order does not matter (as this
-   * function will effectively sort them into a canonical order) and the pre-hash for each option
-   * will be of the form (//command_line_option:[native option]|[Starlark option label])=[value].
-   *
-   * <p>If a supplied native option does not exist, it is skipped (as it is presumed non-existence
-   * is due to trimming).
-   *
-   * <p>If a supplied Starlark option does exist, the pre-hash will be [Starlark option label]@null
-   * (as it is presumed non-existence is due to being set to default value).
-   */
-  private static String hashChosenOptions(
-      BuildOptions toOptions, Iterable<String> chosenNative, Iterable<String> chosenStarlark) {
-    // TODO(blaze-configurability-team): A mild performance optimization would have this be global.
-    ImmutableMap<String, OptionInfo> optionInfoMap = OptionInfo.buildMapFrom(toOptions);
-
-    // Note that the TreeMap guarantees a stable ordering of keys, and thus it is okay if
-    // chosenNative or chosenStarlark do not have a stable iteration order
-    TreeMap<String, Object> toHash = new TreeMap<>();
-    for (String nativeOptionName : chosenNative) {
-      OptionInfo optionInfo = optionInfoMap.get(nativeOptionName);
-      if (optionInfo == null) {
-        // This can occur if toOptions has been trimmed but the supplied chosen native options
-        // includes that trimmed options.
-        // (e.g. legacy naming mode, using --trim_test_configuration and --test_arg transition).
-        continue;
-      }
-      FragmentOptions fragmentOptions =
-          toOptions.get(optionInfoMap.get(nativeOptionName).getOptionClass());
-      Object value = optionInfo.getDefinition().getValue(fragmentOptions);
-      // TODO(blaze-configurability-team): The commandline option is legacy and can be removed
-      //   after fixing up all the associated tests.
-      toHash.put("//command_line_option:" + nativeOptionName, value);
-    }
-    for (String starlarkOptionName : chosenStarlark) {
-      Object value =
-          toOptions.getStarlarkOptions().get(Label.parseCanonicalUnchecked(starlarkOptionName));
-      toHash.put(starlarkOptionName, value);
+    //   notion of trimming a Starlark option: 'null' or non-existent just means set to default.
+    for (Label starlarkOption : diff.getChangedStarlarkOptions()) {
+      toHash.put(starlarkOption.toString(), toOptions.getStarlarkOptions().get(starlarkOption));
     }
 
     if (toHash.isEmpty()) {
       return "";
-    } else {
-      ImmutableList.Builder<String> hashStrs = ImmutableList.builderWithExpectedSize(toHash.size());
-      for (Map.Entry<String, Object> singleOptionAndValue : toHash.entrySet()) {
-        Object value = singleOptionAndValue.getValue();
-        if (value != null) {
-          hashStrs.add(singleOptionAndValue.getKey() + "=" + value);
-        } else {
-          // Avoid using =null to different from value being the non-null String "null"
-          hashStrs.add(singleOptionAndValue.getKey() + "@null");
-        }
-      }
-      return transitionDirectoryNameFragment(hashStrs.build());
     }
+    ImmutableList.Builder<String> hashStrs = ImmutableList.builderWithExpectedSize(toHash.size());
+    for (Map.Entry<String, Object> singleOptionAndValue : toHash.entrySet()) {
+      Object value = singleOptionAndValue.getValue();
+      if (value != null) {
+        hashStrs.add(singleOptionAndValue.getKey() + "=" + value);
+      } else {
+        // Avoid using =null to different from value being the non-null String "null"
+        hashStrs.add(singleOptionAndValue.getKey() + "@null");
+      }
+    }
+    return transitionDirectoryNameFragment(hashStrs.build());
   }
 
   @VisibleForTesting

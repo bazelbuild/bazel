@@ -74,13 +74,14 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.OptionsParsingException;
@@ -132,7 +133,8 @@ public abstract class SpawnLogContextTestBase {
                 TestConstants.PRODUCT_NAME),
             new BuildConfigurationValue.GlobalStateProvider() {
               @Override
-              public ActionEnvironment getActionEnvironment(BuildOptions buildOptions) {
+              public ActionEnvironment getActionEnvironment(
+                  BuildOptions buildOptions, OS executionOs) {
                 return ActionEnvironment.EMPTY;
               }
 
@@ -161,7 +163,7 @@ public abstract class SpawnLogContextTestBase {
 
   // A fake action filesystem that provides a fast digest, but refuses to compute it from the
   // file contents (which won't be available when building without the bytes).
-  protected static final class FakeActionFileSystem extends DelegateFileSystem {
+  protected static final class FakeActionFileSystem extends PathTransformingDelegateFileSystem {
     FakeActionFileSystem(FileSystem delegateFs) {
       super(delegateFs);
     }
@@ -2017,6 +2019,23 @@ public abstract class SpawnLogContextTestBase {
   }
 
   @Test
+  public void testExecutorHostname() throws Exception {
+    SpawnLogContext context = createSpawnLogContext();
+
+    SpawnResult result = defaultSpawnResultBuilder().setExecutorHostname("worker-1").build();
+
+    context.logSpawn(
+        defaultSpawn(),
+        createInputMetadataProvider(),
+        createInputMap(),
+        fs,
+        defaultTimeout(),
+        result);
+
+    closeAndAssertLog(context, defaultSpawnExecBuilder().setExecutorHostname("worker-1").build());
+  }
+
+  @Test
   public void testTimeout() throws Exception {
     SpawnLogContext context = createSpawnLogContext();
 
@@ -2134,9 +2153,23 @@ public abstract class SpawnLogContextTestBase {
   }
 
   protected static RunfilesTree createRunfilesTree(
+      PathFragment root, boolean cacheMapping, Artifact... artifacts) {
+    return createRunfilesTree(root, ImmutableMap.of(), ImmutableMap.of(), cacheMapping, artifacts);
+  }
+
+  protected static RunfilesTree createRunfilesTree(
       PathFragment root,
       Map<String, Artifact> symlinks,
       Map<String, Artifact> rootSymlinks,
+      NestedSet<Artifact> artifacts) {
+    return createRunfilesTree(root, symlinks, rootSymlinks, /* cacheMapping= */ false, artifacts);
+  }
+
+  protected static RunfilesTree createRunfilesTree(
+      PathFragment root,
+      Map<String, Artifact> symlinks,
+      Map<String, Artifact> rootSymlinks,
+      boolean cacheMapping,
       NestedSet<Artifact> artifacts) {
     Runfiles.Builder runfiles = new Runfiles.Builder();
     runfiles.addTransitiveArtifacts(artifacts);
@@ -2147,7 +2180,7 @@ public abstract class SpawnLogContextTestBase {
       runfiles.addRootSymlink(PathFragment.create(entry.getKey()), entry.getValue());
     }
     runfiles.setEmptyFilesSupplier(BazelPyBuiltins.GET_INIT_PY_FILES);
-    return new RunfilesSupport.RunfilesTreeImpl(root, runfiles.build());
+    return new RunfilesSupport.RunfilesTreeImpl(root, runfiles.build(), cacheMapping);
   }
 
   protected static RunfilesTree createRunfilesTree(
@@ -2159,7 +2192,27 @@ public abstract class SpawnLogContextTestBase {
         root,
         symlinks,
         rootSymlinks,
+        /* cacheMapping= */ false,
         NestedSetBuilder.wrap(Order.COMPILE_ORDER, Arrays.asList(artifacts)));
+  }
+
+  protected static RunfilesTree createRunfilesTree(
+      PathFragment root,
+      Map<String, Artifact> symlinks,
+      Map<String, Artifact> rootSymlinks,
+      boolean cacheMapping,
+      Artifact... artifacts) {
+    return createRunfilesTree(
+        root,
+        symlinks,
+        rootSymlinks,
+        cacheMapping,
+        NestedSetBuilder.wrap(Order.COMPILE_ORDER, Arrays.asList(artifacts)));
+  }
+
+  protected static RunfilesTree createCachedRunfilesTree(PathFragment root, Artifact... artifacts) {
+    return createRunfilesTree(
+        root, ImmutableMap.of(), ImmutableMap.of(), /* cacheMapping= */ true, artifacts);
   }
 
   protected static InputMetadataProvider createInputMetadataProvider(Artifact... artifacts)

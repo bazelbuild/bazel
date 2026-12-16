@@ -53,6 +53,7 @@ import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.concurrent.BlazeInterners;
 import com.google.devtools.build.lib.packages.BuiltinRestriction;
 import com.google.devtools.build.lib.packages.Info;
+import com.google.devtools.build.lib.packages.LabelConverter;
 import com.google.devtools.build.lib.packages.NativeInfo;
 import com.google.devtools.build.lib.packages.Provider;
 import com.google.devtools.build.lib.packages.RuleClass.ConfiguredTargetFactory.RuleErrorException;
@@ -81,6 +82,10 @@ public class JavaStarlarkCommon
         StarlarkRuleContext,
         StarlarkActionFactory> {
 
+  /** Resolved relative to the calling .bzl file, which is part of rules_java. */
+  private static final String RULES_JAVA_TOOLCHAIN_TYPE =
+      "@rules_java//toolchains:toolchain_type";
+
   private final JavaSemantics javaSemantics;
 
   private static StrictDepsMode getStrictDepsMode(String strictDepsMode) {
@@ -101,16 +106,33 @@ public class JavaStarlarkCommon
     }
   }
 
-  private void checkJavaToolchainIsDeclaredOnRule(RuleContext ruleContext) throws EvalException {
-    ToolchainInfo toolchainInfo =
-        ruleContext.getToolchainInfo(javaSemantics.getJavaToolchainType());
+  /**
+   * Returns the Java toolchain type to look up the toolchain and its automatic exec group with.
+   *
+   * <p>A toolchain can always be looked up via its actual type, but via an alias only if the rule
+   * requested that alias. Depending on the Bazel version, either the type in rules_java or the one
+   * in {@code @bazel_tools} is an alias of the other.
+   */
+  private Label getJavaToolchainType(RuleContext ruleContext, StarlarkThread thread)
+      throws LabelSyntaxException {
+    Label rulesJavaToolchainType =
+        LabelConverter.forBzlEvaluatingThread(thread).convert(RULES_JAVA_TOOLCHAIN_TYPE);
+    if (ruleContext.getToolchainInfo(rulesJavaToolchainType) != null) {
+      return rulesJavaToolchainType;
+    }
+    return javaSemantics.getJavaToolchainType();
+  }
+
+  private static void checkJavaToolchainIsDeclaredOnRule(
+      RuleContext ruleContext, Label javaToolchainType) throws EvalException {
+    ToolchainInfo toolchainInfo = ruleContext.getToolchainInfo(javaToolchainType);
     if (toolchainInfo == null) {
       String ruleLocation = ruleContext.getRule().getLocation().toString();
       String ruleClass = ruleContext.getRule().getRuleClassObject().getName();
       throw Starlark.errorf(
           "Rule '%s' in '%s' must declare '%s' toolchain in order to use java_common. See"
               + " https://github.com/bazelbuild/bazel/issues/18970.",
-          ruleClass, ruleLocation, javaSemantics.getJavaToolchainType());
+          ruleClass, ruleLocation, javaToolchainType);
     }
   }
 
@@ -119,7 +141,8 @@ public class JavaStarlarkCommon
       StarlarkActionFactory actions, StarlarkThread thread)
       throws EvalException, LabelSyntaxException {
     checkPrivateAccess(thread);
-    checkJavaToolchainIsDeclaredOnRule(actions.getRuleContext());
+    checkJavaToolchainIsDeclaredOnRule(
+        actions.getRuleContext(), getJavaToolchainType(actions.getRuleContext(), thread));
   }
 
   public JavaStarlarkCommon(JavaSemantics javaSemantics) {
@@ -146,13 +169,15 @@ public class JavaStarlarkCommon
       boolean enableDirectClasspath,
       Sequence<?> additionalInputs,
       Artifact headerCompilationJar,
-      Depset headerCompilationDirectDeps)
+      Depset headerCompilationDirectDeps,
+      StarlarkThread thread)
       throws EvalException,
           TypeException,
           RuleErrorException,
           LabelSyntaxException,
           InterruptedException {
-    checkJavaToolchainIsDeclaredOnRule(ctx.getRuleContext());
+    Label javaToolchainType = getJavaToolchainType(ctx.getRuleContext(), thread);
+    checkJavaToolchainIsDeclaredOnRule(ctx.getRuleContext(), javaToolchainType);
     JavaTargetAttributes.Builder attributesBuilder =
         new JavaTargetAttributes.Builder()
             .addSourceJars(Sequence.cast(sourceJars, Artifact.class, "source_jars"))
@@ -177,6 +202,7 @@ public class JavaStarlarkCommon
         new JavaCompilationHelper(
             ctx.getRuleContext(),
             javaSemantics,
+            javaToolchainType,
             JavaHelper.tokenizeJavaOptions(Depset.cast(javacOpts, String.class, "javac_opts")),
             attributesBuilder,
             JavaToolchainProvider.wrap(toolchain),
@@ -217,13 +243,15 @@ public class JavaStarlarkCommon
       boolean enableDirectClasspath,
       Sequence<?> additionalInputs,
       Sequence<?> additionalOutputs,
-      Sequence<?> extraArgs)
+      Sequence<?> extraArgs,
+      StarlarkThread thread)
       throws EvalException,
           TypeException,
           RuleErrorException,
           LabelSyntaxException,
           InterruptedException {
-    checkJavaToolchainIsDeclaredOnRule(ctx.getRuleContext());
+    Label javaToolchainType = getJavaToolchainType(ctx.getRuleContext(), thread);
+    checkJavaToolchainIsDeclaredOnRule(ctx.getRuleContext(), javaToolchainType);
     JavaCompileOutputs<Artifact> outputs =
         JavaCompileOutputs.builder()
             .output(output)
@@ -273,6 +301,7 @@ public class JavaStarlarkCommon
         new JavaCompilationHelper(
             ctx.getRuleContext(),
             javaSemantics,
+            javaToolchainType,
             JavaHelper.tokenizeJavaOptions(Depset.cast(javacOpts, String.class, "javac_opts")),
             attributesBuilder,
             JavaToolchainProvider.wrap(javaToolchain),
@@ -457,6 +486,7 @@ public class JavaStarlarkCommon
     checkPrivateAccess(thread);
     RuleContext ruleContext = ctx.getRuleContext();
     BuildConfigurationValue configuration = ruleContext.getConfiguration();
+    String outputRootPrefix = ruleContext.getBinDirectory().getExecPath().getSegment(0) + "/";
     NestedSetBuilder<Artifact> toolsBuilder = NestedSetBuilder.stableOrder();
     Object executableForLine =
         switch (executableUnchecked) {
@@ -472,7 +502,14 @@ public class JavaStarlarkCommon
             toolsBuilder.addTransitive(executable.getFilesToRun());
             yield executableArtifact;
           }
-          case String executable -> executable;
+          case String executable -> {
+            if (executable.startsWith(outputRootPrefix)) {
+              throw Starlark.errorf(
+                  "expected File rather than output path string for executable, got: %s",
+                  executable);
+            }
+            yield executable;
+          }
           default ->
               throw Starlark.errorf(
                   "expected file, FilesToRunProvider, or string for executable, got: %s",
@@ -498,11 +535,26 @@ public class JavaStarlarkCommon
           throw Starlark.errorf(
               "expected sequence or depset for tools, got: %s", Starlark.type(toolsUnchecked));
     }
+    ImmutableList.Builder<Object> executableArgsBuilder =
+        ImmutableList.builderWithExpectedSize(executableArgs.size());
+    for (Object arg : executableArgs) {
+      switch (arg) {
+        case String s -> {
+          if (s.startsWith(outputRootPrefix)) {
+            throw Starlark.errorf(
+                "expected File rather than output path string in executable_args, got: %s", s);
+          }
+          executableArgsBuilder.add(s);
+        }
+        case Artifact a -> executableArgsBuilder.add(a);
+        default ->
+            throw Starlark.errorf(
+                "expected string or File in executable_args, got: %s", Starlark.type(arg));
+      }
+    }
     CustomCommandLine executableLine =
         executableLineCache.get(
-            new ExecutableLineKey(
-                executableForLine,
-                Sequence.cast(executableArgs, String.class, "executable_args").getImmutableList()));
+            new ExecutableLineKey(executableForLine, executableArgsBuilder.build()));
 
     @Nullable
     Artifact outputDepsProtoArtifact =
@@ -608,8 +660,11 @@ public class JavaStarlarkCommon
 
     ImmutableMap<String, String> env =
         ImmutableMap.copyOf(Dict.noneableCast(envUnchecked, String.class, String.class, "env"));
+
     ActionEnvironment actionEnvironment =
-        configuration.getActionEnvironment().withAdditionalFixedVariables(env);
+        configuration
+            .getActionEnvironment(ruleContext.getExecutionPlatform(execGroup))
+            .withAdditionalFixedVariables(env);
 
     NestedSet<Artifact> dependencyArtifactsSet =
         classpathMode != JavaClasspathMode.OFF
@@ -642,7 +697,7 @@ public class JavaStarlarkCommon
             /* classpathMode= */ classpathMode));
   }
 
-  private record ExecutableLineKey(Object executable, ImmutableList<String> args) {}
+  private record ExecutableLineKey(Object executable, ImmutableList<Object> args) {}
 
   private static final LoadingCache<ExecutableLineKey, CustomCommandLine> executableLineCache =
       Caffeine.newBuilder().weakValues().build(JavaStarlarkCommon::buildExecutableLine);
@@ -661,7 +716,14 @@ public class JavaStarlarkCommon
       case String string -> builder.addDynamicString(string);
       default -> throw new AssertionError(key.executable());
     }
-    return builder.addAll(key.args()).build();
+    for (Object arg : key.args()) {
+      switch (arg) {
+        case Artifact artifact -> builder.addExecPath(artifact);
+        case String string -> builder.addDynamicString(string);
+        default -> throw new AssertionError(arg);
+      }
+    }
+    return builder.build();
   }
 
   static boolean isInstanceOfProvider(Object obj, Provider provider) {

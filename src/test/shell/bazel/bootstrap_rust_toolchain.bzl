@@ -16,7 +16,7 @@
 An alias that resolves the Windows x86_64 MSVC Rust toolchain for offline
 distfile bootstrapping tests.
 
-On Windows, Bazel itself is built with the hermetic MinGW LLVM toolchain
+On Windows, Bazel itself is built with the hermetic MSVC-ABI LLVM toolchain
 (`.bazelrc`), whereas `./compile.sh` ignores `.bazelrc` and bootstraps with the
 host MSVC toolchain. Transitioning to `@rules_rs//rs/platforms:x86_64-pc-windows-msvc`
 with `@local_config_cc_toolchains//:all` provides the MSVC Rust standard library

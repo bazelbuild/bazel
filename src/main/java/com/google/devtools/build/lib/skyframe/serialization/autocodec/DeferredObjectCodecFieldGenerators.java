@@ -14,9 +14,9 @@
 package com.google.devtools.build.lib.skyframe.serialization.autocodec;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.devtools.build.lib.skyframe.serialization.autocodec.CodecGenerator.LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.BUILDER_TYPE_NAME;
-import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.CONSTRUCTOR_LOOKUP_NAME;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.DeferredObjectCodecConstants.makeSetterName;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.getErasure;
 import static com.google.devtools.build.lib.skyframe.serialization.autocodec.TypeOperations.resolveBaseArrayComponentType;
@@ -26,10 +26,8 @@ import com.google.devtools.build.lib.skyframe.serialization.CodecHelpers;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.MethodSpec;
-import com.squareup.javapoet.ParameterizedTypeName;
 import com.squareup.javapoet.TypeName;
 import com.squareup.javapoet.TypeSpec;
-import com.squareup.javapoet.WildcardTypeName;
 import java.lang.invoke.VarHandle;
 import javax.annotation.Nullable;
 import javax.annotation.processing.ProcessingEnvironment;
@@ -193,15 +191,17 @@ abstract class DeferredObjectCodecFieldGenerators {
     }
 
     @Override
-    final void generateHandleMember(TypeSpec.Builder classBuilder, MethodSpec.Builder constructor) {
+    final void generateStaticHandles(
+        TypeSpec.Builder classBuilder, CodeBlock.Builder staticInitializer) {
       switch (accessor) {
         case GetterName unused -> {} // Using a getter. No VarHandle needed.
         case FieldType fieldType -> {
-          classBuilder.addField(VarHandle.class, getHandleName(), Modifier.PRIVATE, Modifier.FINAL);
-          constructor.addStatement(
-              "this.$L = $L.findVarHandle($T.class, $S, $T.class)",
+          classBuilder.addField(
+              VarHandle.class, getHandleName(), Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL);
+          staticInitializer.addStatement(
+              "$L = $L.findVarHandle($T.class, $S, $T.class)",
               getHandleName(),
-              CONSTRUCTOR_LOOKUP_NAME + getHierarchyLevel(),
+              LOOKUP_NAME + getHierarchyLevel(),
               getParentName(),
               getParameterName(),
               fieldType.typeName());
@@ -213,8 +213,16 @@ abstract class DeferredObjectCodecFieldGenerators {
       var builder = CodeBlock.builder();
       switch (accessor) {
         case GetterName getterName -> builder.add("obj.$L()", getterName.name());
-        case FieldType fieldType ->
+        case FieldType fieldType -> {
+          if (fieldType.typeName().isPrimitive()) {
             builder.add("($L) $L.get(obj)", fieldType.typeName(), getHandleName());
+          } else {
+            // Non-primitive callers accept Object; omitting the cast keeps
+            // AccessDescriptor.returnType == Object.class so VarHandleGuards.guard_L_L avoids
+            // emitting a runtime checkcast for interface-typed fields.
+            builder.add("$L.get(obj)", getHandleName());
+          }
+        }
       }
       return builder.build();
     }
@@ -247,54 +255,26 @@ abstract class DeferredObjectCodecFieldGenerators {
           };
     }
 
-    /**
-     * The generated codec has a {@code Class<?>} member variable with this name storing the class
-     * of the field.
-     */
-    private String getTypeMemberName() {
-      return getNamePrefix() + "_type";
-    }
-
-    @Override
-    void generateAdditionalMemberVariables(TypeSpec.Builder builder) {
-      builder.addField(
-          // Specifies Class<?> type.
-          ParameterizedTypeName.get(
-              ClassName.get(Class.class), WildcardTypeName.subtypeOf(Object.class)),
-          getTypeMemberName(),
-          Modifier.PRIVATE,
-          Modifier.FINAL);
-    }
-
-    @Override
-    void generateConstructorCode(MethodSpec.Builder constructor) {
-      constructor.addStatement(
-          "this.$L = $T.class.getDeclaredField(\"$L\").getType()",
-          getTypeMemberName(),
-          getParentName(),
-          getParameterName());
-    }
-
     @Override
     void generateSerializeCode(MethodSpec.Builder serialize) {
       serialize.addStatement(
-          "$T.$L.serialize(context, codedOut, $L, $L)",
+          "$T.$L.serialize(context, codedOut, $T.class, $L)",
           ArrayProcessor.class,
           processorName,
-          getTypeMemberName(),
+          getTypeName(),
           generateAccessor());
     }
 
     @Override
     void generateDeserializeCode(MethodSpec.Builder deserialize) {
       deserialize.addStatement(
-          "$L.$L = ($T) $T.$L.deserialize(context, codedIn, $L)",
+          "$L.$L = ($T) $T.$L.deserialize(context, codedIn, $T.class)",
           BUILDER_NAME,
           getParameterName(),
           getTypeName(),
           ArrayProcessor.class,
           processorName,
-          getTypeMemberName());
+          getTypeName());
     }
   }
 

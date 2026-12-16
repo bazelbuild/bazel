@@ -57,12 +57,16 @@ function test_info() {
 
   # Test some arbitrary keys.
   expect_log 'max-heap-size: [0-9]*MB'
+  grep -Eq '^used-rust-heap-size: [0-9]+[KMG]?B$' "$TEST_log" \
+    || fail "Unexpected used-rust-heap-size output: $(cat "$TEST_log")"
   expect_log 'server_pid: [0-9]*'
   expect_log 'command_log: .*/command\.log'
   expect_log 'release: development version'
 
   # Make sure that hidden keys are not shown.
   expect_not_log 'used-heap-size-after-gc'
+  expect_not_log 'used-rust-heap-size-after-gc'
+  expect_not_log 'peak-rust-heap-size'
   expect_not_log 'starlark-semantics'
 }
 
@@ -85,10 +89,24 @@ function test_used_heap_size_after_gc() {
   expect_log '[0-9]*MB'
 }
 
+function test_used_rust_heap_size_after_gc() {
+  bazel info used-rust-heap-size-after-gc >$TEST_log \
+    || fail "${PRODUCT_NAME} info failed"
+  grep -Eq '^[0-9]+[KMG]?B$' "$TEST_log" \
+    || fail "Unexpected used-rust-heap-size-after-gc output: $(cat "$TEST_log")"
+}
+
 function test_starlark_semantics() {
   bazel info starlark-semantics >$TEST_log \
     || fail "${PRODUCT_NAME} info failed"
   expect_log 'StarlarkSemantics{.*}'
+}
+
+function test_peak_rust_heap_size() {
+  bazel info peak-rust-heap-size >$TEST_log \
+    || fail "${PRODUCT_NAME} info failed"
+  grep -Eq '^(unknown|[0-9]+[KMG]?B)$' "$TEST_log" \
+    || fail "Unexpected peak-rust-heap-size output: $(cat "$TEST_log")"
 }
 
 function test_multiple_keys() {

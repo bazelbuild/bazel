@@ -64,10 +64,10 @@ const LazyRE2 kBazelVersionCmpOp = {R"((<=?|>=?|==|!=|~)(\S+))"};
 /*static*/ std::unique_ptr<RcFile> RcFile::Parse(
     const std::string& filename, const WorkspaceLayout* workspace_layout,
     const std::string& workspace, const std::string& build_label,
-    const std::optional<SemVer>& sem_ver, ParseError* error,
-    std::string* error_text, int max_import_depth, ReadFileFn read_file,
-    CanonicalizePathFn canonicalize_path) {
+    ParseError* error, std::string* error_text, int max_import_depth,
+    ReadFileFn read_file, CanonicalizePathFn canonicalize_path) {
   auto rcfile = absl::WrapUnique(new RcFile());
+  const std::optional<SemVer> sem_ver = SemVer::Parse(build_label);
   std::vector<std::string> initial_import_stack = {filename};
   *error = rcfile->ParseFile(filename, workspace, *workspace_layout,
                              build_label, sem_ver, read_file, canonicalize_path,
@@ -80,9 +80,8 @@ const LazyRE2 kBazelVersionCmpOp = {R"((<=?|>=?|==|!=|~)(\S+))"};
     const std::string& filename, const WorkspaceLayout* workspace_layout,
     const std::string& workspace, ParseError* error, std::string* error_text,
     ReadFileFn read_file, CanonicalizePathFn canonicalize_path) {
-  return Parse(filename, workspace_layout, workspace, /*build_label=*/"",
-               /*sem_ver=*/std::nullopt, error, error_text,
-               /*max_import_depth=*/MaxImportDepth, read_file,
+  return Parse(filename, workspace_layout, workspace, /*build_label=*/"", error,
+               error_text, /*max_import_depth=*/MaxImportDepth, read_file,
                canonicalize_path);
 }
 

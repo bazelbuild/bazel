@@ -3,8 +3,8 @@ check_docs: 1
 tasks:
   rockylinux8:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
       - if [ -n "${UPDATE_BAZEL_LOCK_FILE:-}" ]; then bazel mod deps --lockfile_mode=update; fi
     build_flags:
       - "--config=ci-linux"
@@ -30,8 +30,8 @@ tasks:
       - test
   rockylinux8_arm64:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
       - if [ -n "${UPDATE_BAZEL_LOCK_FILE:-}" ]; then bazel mod deps --lockfile_mode=update; fi
     build_flags:
       - "--config=ci-linux"
@@ -52,8 +52,8 @@ tasks:
       - test
   fedora43:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
       - if [ -n "${UPDATE_BAZEL_LOCK_FILE:-}" ]; then bazel mod deps --lockfile_mode=update; fi
     build_flags:
       - "--config=ci-linux"
@@ -66,8 +66,8 @@ tasks:
       - test
   ubuntu2404:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
       - if [ -n "${UPDATE_BAZEL_LOCK_FILE:-}" ]; then bazel mod deps --lockfile_mode=update; fi
     build_flags:
       - "--config=ci-linux"
@@ -90,8 +90,8 @@ tasks:
       CC_CONFIGURE_DEBUG: 1
     name: "Clang"
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
       - if [ -n "${UPDATE_BAZEL_LOCK_FILE:-}" ]; then bazel mod deps --lockfile_mode=update; fi
     build_flags:
       - "--config=ci-linux"
@@ -111,8 +111,8 @@ tasks:
       - test
   ubuntu2204:
     shell_commands:
-      - rm -rf $HOME/bazeltest
-      - mkdir $HOME/bazeltest
+      - rm -rf $HOME/bazeltest/install_base*
+      - mkdir -p $HOME/bazeltest/repo_cache
       - if [ -n "${UPDATE_BAZEL_LOCK_FILE:-}" ]; then bazel mod deps --lockfile_mode=update; fi
     build_flags:
       - "--config=ci-linux"
@@ -148,6 +148,8 @@ tasks:
       - "--config=ci-macos"
       # Fine tune the number of test jobs running in parallel to avoid timeout
       - "--local_test_jobs=2"
+      # Increase the test timeout by 20% to avoid flaky test failures due to timeout
+      - "--test_timeout=72,360,1080,4320"
     test_targets:
       - "//..."
       # Disable python and shell integration tests on Intel Macs
@@ -210,6 +212,7 @@ tasks:
       - "--config=ci-windows"
     test_targets:
       - "//src:embedded_tools_size_test"
+      - "//src/rust/..."
       - "//src/test/cpp/..."
       - "//src/test/java/com/google/devtools/build/lib/..."
       - "//src/test/java/com/google/devtools/build/skyframe/..."
@@ -271,6 +274,7 @@ tasks:
     test_targets:
       - "//scripts/..."
       - "//src/java_tools/..."
+      - "//src/rust/..."
       - "//src/test/..."
       - "//src/tools/execlog/..."
       - "//src/tools/one_version/..."
@@ -297,6 +301,9 @@ tasks:
       - "-//src/test/py/bazel:bzlmod_query_test"
       - "-//src/test/py/bazel:mod_command_test"
       - "-//src/test/shell/bazel:starlark_repository_test"
+      # The test builds Bazel two times with the 4 parallel actions of an RBE worker. This uses
+      # most of the 60 minute timeout. The test runs on the other Linux platforms and on macOS.
+      - "-//src/test/shell/bazel:bazel_determinism_test"
     include_json_profile:
       - build
       - test

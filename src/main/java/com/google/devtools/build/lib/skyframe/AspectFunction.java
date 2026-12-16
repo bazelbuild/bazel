@@ -90,14 +90,13 @@ import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BuildViewProvider;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
-import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -168,7 +167,7 @@ final class AspectFunction implements SkyFunction {
    */
   private final BaseTargetPrerequisitesSupplier baseTargetPrerequisitesSupplier;
 
-  private final Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier;
+  private final Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier;
   private final AnalysisProgressReceiver analysisProgressReceiver;
 
   AspectFunction(
@@ -177,7 +176,7 @@ final class AspectFunction implements SkyFunction {
       boolean storeTransitivePackages,
       PrerequisitePackageFunction prerequisitePackages,
       BaseTargetPrerequisitesSupplier baseTargetPrerequisitesSupplier,
-      Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier,
+      Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier,
       AnalysisProgressReceiver analysisProgressReceiver) {
     this.buildViewProvider = buildViewProvider;
     this.ruleClassProvider = ruleClassProvider;
@@ -188,8 +187,7 @@ final class AspectFunction implements SkyFunction {
     this.analysisProgressReceiver = analysisProgressReceiver;
   }
 
-  static class State extends SerializableSkyKeyComputeState
-      implements UnloadedToolchainContextsProducer.ResultSink {
+  static class State implements SkyKeyComputeState, UnloadedToolchainContextsProducer.ResultSink {
     @Nullable InitialValues initialValues;
 
     final DependencyResolver.State computeDependenciesState;
@@ -253,24 +251,22 @@ final class AspectFunction implements SkyFunction {
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws AspectFunctionException, InterruptedException {
     AspectKey key = (AspectKey) skyKey.argument();
-    java.util.function.Supplier<State> stateSupplier =
-        () -> new State(storeTransitivePackages, prerequisitePackages);
 
-    RemoteAnalysisCacheReaderDepsProvider remoteCachingDependencies =
-        cachingDependenciesSupplier.get();
+    SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()) {
-      switch (retrieveRemoteSkyValue(key, env, remoteCachingDependencies, stateSupplier)) {
-        case SkyValueRetriever.Restart unused:
+      switch (retrieveRemoteSkyValue(key, env, remoteCachingDependencies)) {
+        case SkyValueRetriever.Restart _ -> {
           return null;
-        case SkyValueRetriever.RetrievedValue v:
+        }
+        case SkyValueRetriever.RetrievedValue(SkyValue value) -> {
           analysisProgressReceiver.doneDownloadedConfiguredAspect();
-          return v.value();
-        case SkyValueRetriever.NoCachedData unused:
-          break;
+          return value;
+        }
+        case SkyValueRetriever.NoCachedData _ -> {}
       }
     }
 
-    State state = env.getState(stateSupplier);
+    State state = env.getState(() -> new State(storeTransitivePackages, prerequisitePackages));
     DependencyResolver.State computeDependenciesState = state.computeDependenciesState;
     if (state.initialValues == null) {
       InitialValues initialValues = getInitialValues(computeDependenciesState, key, env);
@@ -389,13 +385,13 @@ final class AspectFunction implements SkyFunction {
 
       ToolchainCollection<UnloadedToolchainContext> baseTargetUnloadedToolchainContexts = null;
       if (target.isRule()) {
-        Pair<ToolchainCollection<UnloadedToolchainContext>, Boolean> contextOrRestart =
+        BaseTargetUnloadedToolchainContextsResult contextOrRestart =
             getBaseTargetUnloadedToolchainContexts(
                 state, targetAndConfiguration, key.getBaseConfiguredTargetKey(), env);
-        if (contextOrRestart.second) {
+        if (contextOrRestart.needsRestart()) {
           return null; // Need Skyframe deps.
         } else {
-          baseTargetUnloadedToolchainContexts = contextOrRestart.first;
+          baseTargetUnloadedToolchainContexts = contextOrRestart.contexts();
         }
       }
 
@@ -578,6 +574,9 @@ final class AspectFunction implements SkyFunction {
     return targetContextsBuilder.build();
   }
 
+  private record BaseTargetUnloadedToolchainContextsResult(
+      @Nullable ToolchainCollection<UnloadedToolchainContext> contexts, boolean needsRestart) {}
+
   /**
    * Returns the {@link ToolchainCollection} of {@link UnloadedToolchainContext}s for the base
    * target and whether a Skyframe restart is needed.
@@ -589,17 +588,17 @@ final class AspectFunction implements SkyFunction {
    * state.baseTargetUnloadedToolchainContexts} is null because a Skyframe restart is needed and
    * when it is already evaluated to null.
    */
-  private Pair<ToolchainCollection<UnloadedToolchainContext>, Boolean>
-      getBaseTargetUnloadedToolchainContexts(
-          State state,
-          TargetAndConfiguration targetAndConfiguration,
-          ConfiguredTargetKey configuredTargetKey,
-          Environment env)
-          throws InterruptedException, ToolchainException, InvalidExecGroupException {
+  private BaseTargetUnloadedToolchainContextsResult getBaseTargetUnloadedToolchainContexts(
+      State state,
+      TargetAndConfiguration targetAndConfiguration,
+      ConfiguredTargetKey configuredTargetKey,
+      Environment env)
+      throws InterruptedException, ToolchainException, InvalidExecGroupException {
 
     // if the base target's toolchain contexts are already evaluated, return them.
     if (state.baseTargetUnloadedToolchainContexts != null || state.baseTargetHasNoToolchains) {
-      return Pair.of(state.baseTargetUnloadedToolchainContexts, false);
+      return new BaseTargetUnloadedToolchainContextsResult(
+          state.baseTargetUnloadedToolchainContexts, /* needsRestart= */ false);
     }
 
     // initiate evaluating the base target's toolchain contexts.
@@ -624,7 +623,8 @@ final class AspectFunction implements SkyFunction {
       state.baseTargetUnloadedToolchainContextsProducer = null;
     } else {
       // Skyframe restart is needed
-      return Pair.of(null, true);
+      return new BaseTargetUnloadedToolchainContextsResult(
+          /* contexts= */ null, /* needsRestart= */ true);
     }
     var error = state.baseTargetUnloadedToolchainContextsError;
     if (error != null) {
@@ -633,7 +633,8 @@ final class AspectFunction implements SkyFunction {
 
     // base target's toolchain contexts are evaluated in this iteration without requiring a
     // Skyframe restart.
-    return Pair.of(state.baseTargetUnloadedToolchainContexts, false);
+    return new BaseTargetUnloadedToolchainContextsResult(
+        state.baseTargetUnloadedToolchainContexts, /* needsRestart= */ false);
   }
 
   /** Populates {@code state.execGroupCollection} as a side effect. */

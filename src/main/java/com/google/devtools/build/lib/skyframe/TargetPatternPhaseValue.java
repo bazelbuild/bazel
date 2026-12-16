@@ -43,23 +43,34 @@ import javax.annotation.Nullable;
 @VisibleForTesting
 public final class TargetPatternPhaseValue implements SkyValue {
 
+  /** A target pattern that failed to parse and its error message. */
+  public record ParsingFailure(String targetPattern, String message) {
+    public ParsingFailure {
+      Preconditions.checkNotNull(targetPattern);
+      Preconditions.checkNotNull(message);
+    }
+  }
+
   private final ImmutableSet<Label> targetLabels;
   @Nullable private final ImmutableSet<Label> testsToRunLabels;
   private final ImmutableSet<Label> nonExpandedLabels;
   private final boolean hasError;
   private final boolean hasPostExpansionError;
+  private final ImmutableList<ParsingFailure> parsingFailures;
 
   TargetPatternPhaseValue(
       ImmutableSet<Label> targetLabels,
       ImmutableSet<Label> testsToRunLabels,
       ImmutableSet<Label> nonExpandedLabels,
       boolean hasError,
-      boolean hasPostExpansionError) {
+      boolean hasPostExpansionError,
+      ImmutableList<ParsingFailure> parsingFailures) {
     this.targetLabels = targetLabels;
     this.testsToRunLabels = testsToRunLabels;
     this.nonExpandedLabels = nonExpandedLabels;
     this.hasError = hasError;
     this.hasPostExpansionError = hasPostExpansionError;
+    this.parsingFailures = parsingFailures;
   }
 
   /** Expensive. Results in a Skyframe evaluation. */
@@ -114,6 +125,10 @@ public final class TargetPatternPhaseValue implements SkyValue {
     return hasPostExpansionError;
   }
 
+  public ImmutableList<ParsingFailure> getParsingFailures() {
+    return parsingFailures;
+  }
+
   @Override
   public boolean equals(Object obj) {
     if (this == obj) {
@@ -126,7 +141,8 @@ public final class TargetPatternPhaseValue implements SkyValue {
         && Objects.equals(this.testsToRunLabels, that.testsToRunLabels)
         && this.nonExpandedLabels.equals(that.nonExpandedLabels)
         && this.hasError == that.hasError
-        && this.hasPostExpansionError == that.hasPostExpansionError;
+        && this.hasPostExpansionError == that.hasPostExpansionError
+        && this.parsingFailures.equals(that.parsingFailures);
   }
 
   @Override
@@ -136,7 +152,8 @@ public final class TargetPatternPhaseValue implements SkyValue {
         this.testsToRunLabels,
         this.nonExpandedLabels,
         this.hasError,
-        this.hasPostExpansionError);
+        this.hasPostExpansionError,
+        this.parsingFailures);
   }
 
   /** Create a target pattern phase value key. */

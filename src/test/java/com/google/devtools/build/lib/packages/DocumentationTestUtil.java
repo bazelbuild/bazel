@@ -16,7 +16,7 @@ package com.google.devtools.build.lib.packages;
 
 import static com.google.common.truth.Truth.assertWithMessage;
 
-import com.google.common.collect.Iterables;
+import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.docgen.DocCheckerUtils;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.exec.TestPolicy;
@@ -24,8 +24,6 @@ import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeCommandUtils;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
-import com.google.devtools.build.lib.runtime.BlazeService;
-import com.google.devtools.build.lib.runtime.OptionsSupplier;
 import com.google.devtools.build.lib.runtime.ServerBuilder;
 import com.google.devtools.build.lib.runtime.commands.BuiltinCommandModule;
 import com.google.devtools.build.lib.runtime.commands.RunCommand;
@@ -60,7 +58,6 @@ abstract class DocumentationTestUtil {
    */
   static void validateUserManual(
       Iterable<Class<? extends BlazeModule>> blazeModuleClasses,
-      Iterable<BlazeService> blazeServices,
       ConfiguredRuleClassProvider ruleClassProvider,
       String documentationSource,
       Set<String> extraValidOptions)
@@ -68,12 +65,11 @@ abstract class DocumentationTestUtil {
     // if there is a class missing, one can find it using
     //   find . -name "*.java" -exec grep -Hn "@Option(name = " {} \; | grep "xxx"
     // where 'xxx' is a flag name.
-    Iterable<OptionsSupplier> optionsSuppliers =
-        Iterables.concat(BlazeRuntime.createBlazeModules(blazeModuleClasses), blazeServices);
+    ImmutableList<BlazeModule> blazeModules = BlazeRuntime.createBlazeModules(blazeModuleClasses);
 
     Set<String> validOptions = new HashSet<>();
 
-    var startupOptionsClasses = BlazeCommandUtils.getStartupOptions(optionsSuppliers);
+    var startupOptionsClasses = BlazeCommandUtils.getStartupOptions(blazeModules);
     // collect all startup options
     for (Class<? extends OptionsBase> optionsClass : startupOptionsClasses) {
       for (OptionDefinition def : OptionDefinition.getOptionDefinitions(optionsClass)) {
@@ -88,16 +84,14 @@ abstract class DocumentationTestUtil {
     // collect all command options
     ServerBuilder serverBuilder = new ServerBuilder();
     new DummyBuiltinCommandModule().serverInit(startupOptions, serverBuilder);
-    for (OptionsSupplier optionsSupplier : optionsSuppliers) {
-      if (optionsSupplier instanceof BlazeModule blazeModule) {
-        blazeModule.serverInit(startupOptions, serverBuilder);
-      }
+    for (BlazeModule blazeModule : blazeModules) {
+      blazeModule.serverInit(startupOptions, serverBuilder);
     }
     List<BlazeCommand> blazeCommands = serverBuilder.getCommands();
 
     for (BlazeCommand command : blazeCommands) {
       for (Class<? extends OptionsBase> optionClass :
-          BlazeCommandUtils.getOptions(command.getClass(), optionsSuppliers, ruleClassProvider)) {
+          BlazeCommandUtils.getOptions(command.getClass(), blazeModules, ruleClassProvider)) {
         for (OptionDefinition def : OptionDefinition.getOptionDefinitions(optionClass)) {
           validOptions.add(def.getOptionName());
         }

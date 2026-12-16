@@ -74,6 +74,10 @@ class WaitableProcess {
 // implementation.)
 std::wstring WindowsEscapeArg(const std::wstring& arg);
 
+// Returns true if `argv_rest` contains cmd.exe metacharacters or literal /
+// unbalanced quotes that cannot be safely passed to a batch file.
+bool ContainsDangerousBatchCharacters(const std::wstring& argv_rest);
+
 }  // namespace windows
 }  // namespace bazel
 

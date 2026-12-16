@@ -23,6 +23,7 @@ import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.handler.codec.PrematureChannelClosureException;
 import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.FullHttpResponse;
@@ -30,12 +31,15 @@ import io.netty.handler.codec.http.HttpChunkedInput;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpHeaderValues;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpRequest;
+import io.netty.handler.codec.http.HttpResponseDecoder;
 import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpVersion;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.channels.ClosedChannelException;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -160,5 +164,50 @@ public class HttpUploadHandlerTest {
     assertThat(writePromise.cause()).isInstanceOf(IOException.class);
     assertThat(writePromise.cause()).hasMessageThat().isEqualTo("HTTP response too large");
     assertThat(writePromise.cause()).hasCauseThat().isInstanceOf(TooLongFrameException.class);
+  }
+
+  @Test
+  public void channelInactive_incompleteResponseBody_failsWithClosedChannelException() {
+    EmbeddedChannel ch =
+        new EmbeddedChannel(
+            new HttpResponseDecoder(),
+            new HttpObjectAggregator(10 * 1024),
+            new HttpUploadHandler(null, ImmutableList.of()));
+    ByteArrayInputStream data = new ByteArrayInputStream(new byte[] {1, 2, 3, 4, 5});
+    ChannelPromise writePromise = ch.newPromise();
+    ch.writeOneOutbound(new UploadCommand(CACHE_URI, true, "abcdef", data, 5), writePromise);
+
+    ch.writeInbound(
+        ByteBufUtil.writeAscii(
+            ch.alloc(), "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 50\r\n\r\n12345"));
+    ch.pipeline().fireChannelInactive();
+
+    assertThat(writePromise.isDone()).isTrue();
+    assertThat(writePromise.cause()).isInstanceOf(ClosedChannelException.class);
+    assertThat(writePromise.cause())
+        .hasCauseThat()
+        .isInstanceOf(PrematureChannelClosureException.class);
+  }
+
+  @Test
+  public void channelInactive_incompleteResponseHeaders_failsWithClosedChannelException() {
+    EmbeddedChannel ch =
+        new EmbeddedChannel(
+            new HttpResponseDecoder(),
+            new HttpObjectAggregator(10 * 1024),
+            new HttpUploadHandler(null, ImmutableList.of()));
+    ByteArrayInputStream data = new ByteArrayInputStream(new byte[] {1, 2, 3, 4, 5});
+    ChannelPromise writePromise = ch.newPromise();
+    ch.writeOneOutbound(new UploadCommand(CACHE_URI, true, "abcdef", data, 5), writePromise);
+
+    ch.writeInbound(
+        ByteBufUtil.writeAscii(ch.alloc(), "HTTP/1.1 500 Internal Server Error\r\nContent-Len"));
+    ch.pipeline().fireChannelInactive();
+
+    assertThat(writePromise.isDone()).isTrue();
+    assertThat(writePromise.cause()).isInstanceOf(ClosedChannelException.class);
+    assertThat(writePromise.cause())
+        .hasCauseThat()
+        .isInstanceOf(PrematureChannelClosureException.class);
   }
 }

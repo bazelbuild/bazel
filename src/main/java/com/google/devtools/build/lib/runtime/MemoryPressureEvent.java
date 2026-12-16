@@ -31,6 +31,12 @@ public record MemoryPressureEvent(
     return (int) ((tenuredSpaceUsedBytes() * 100L) / tenuredSpaceMaxBytes());
   }
 
+  /** Handler for {@link MemoryPressureEvent}s. */
+  @FunctionalInterface
+  public interface Handler {
+    void handleMemoryPressure(MemoryPressureEvent event);
+  }
+
   @VisibleForTesting
   public static Builder newBuilder() {
     return new AutoBuilder_MemoryPressureEvent_Builder()

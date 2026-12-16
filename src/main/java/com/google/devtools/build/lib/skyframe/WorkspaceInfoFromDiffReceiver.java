@@ -20,4 +20,15 @@ import javax.annotation.Nullable;
 public interface WorkspaceInfoFromDiffReceiver {
   void syncWorkspaceInfoFromDiff(
       PathFragment packagePath, @Nullable WorkspaceInfoFromDiff workspaceInfoFromDiff);
+
+  /**
+   * Called at the start of each command (via {@link SkyframeExecutor#noteCommandStart}), after all
+   * {@code BlazeModule#beforeCommand} hooks have completed and before workspace synchronization.
+   *
+   * <p>Implementations that retain per-command state derived from {@link WorkspaceInfoFromDiff}
+   * should clear it here rather than in {@code BlazeModule#beforeCommand}, so that asynchronous
+   * work from the previous command (such as BES uploads awaited in {@code
+   * BuildEventServiceModule#beforeCommand}) finishes before the state is reset.
+   */
+  default void noteCommandStart() {}
 }

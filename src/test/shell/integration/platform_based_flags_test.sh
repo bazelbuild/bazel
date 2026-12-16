@@ -760,6 +760,46 @@ function test_platform_flags_included_in_baseline_configuration_bad_target_platf
   expect_log "no such package 'not_a_platform'"
 }
 
+# Regression test for https://github.com/bazelbuild/bazel/issues/33056
+function test_run_under_does_not_split_output_directory() {
+  local -r pkg="$FUNCNAME"
+  mkdir -p "$pkg"
+
+  cat > "$pkg/runner.sh" <<'EOF'
+#!/bin/sh
+exec "$@"
+EOF
+  chmod +x "$pkg/runner.sh"
+
+  cat > "$pkg/BUILD" <<EOF
+platform(
+    name = "pbf_demo",
+    flags = ["--run_under=//$pkg:runner.sh"],
+)
+
+genrule(
+    name = "gen",
+    outs = ["gen.txt"],
+    cmd = "echo generated > \$@",
+    local = True,
+)
+
+genrule(
+    name = "use",
+    testonly = True,
+    srcs = [":gen"],
+    outs = ["use.txt"],
+    cmd = "echo \"\$(GENDIR) \$(location :gen)\" > \$@",
+    local = True,
+)
+EOF
+
+  bazel build --platforms="//$pkg:pbf_demo" "//$pkg:use" &> $TEST_log || fail "bazel failed"
+  local -r genfiles="$(bazel info --platforms="//$pkg:pbf_demo" "${PRODUCT_NAME}-genfiles" 2> /dev/null)"
+  read -r gendir gen < "$genfiles/$pkg/use.txt"
+  assert_equals "$gendir/$pkg/gen.txt" "$gen"
+}
+
 function write_non_flag_setting() {
   local -r pkg="$1"
   mkdir -p "${pkg}"

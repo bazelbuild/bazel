@@ -25,8 +25,6 @@ import static java.util.concurrent.ForkJoinPool.commonPool;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.errorprone.annotations.Keep;
 import com.google.perftools.profiles.ProfileProto;
 import com.google.perftools.profiles.ProfileProto.Line;
@@ -50,7 +48,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class ProfileCollectorTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   @Test
   public void toProto_hasExpectedMetadata() {
@@ -295,7 +292,6 @@ public final class ProfileCollectorTest {
                   try {
                     AsyncSerializationTask asyncTask =
                         codecs.serializeMemoizedAsync(
-                            COMPRESSION_SERVICE,
                             fingerprintValueService,
                             subject,
                             profileCollector);
@@ -370,8 +366,7 @@ public final class ProfileCollectorTest {
     public void serialize(
         SerializationContext context, ExampleLeafSharer obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.leaf, /* distinguisher= */ null, DeferredExampleLeafCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.leaf, DeferredExampleLeafCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -381,11 +376,7 @@ public final class ProfileCollectorTest {
       ExampleLeafSharer result = new ExampleLeafSharer();
       context.registerInitialValue(result);
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          DeferredExampleLeafCodec.INSTANCE,
-          result,
-          ExampleLeafSharer::setLeaf);
+          codedIn, DeferredExampleLeafCodec.INSTANCE, result, ExampleLeafSharer::setLeaf);
       return result;
     }
   }

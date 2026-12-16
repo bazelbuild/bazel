@@ -21,8 +21,6 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.packages.StarlarkInfo;
 import com.google.devtools.build.lib.packages.StarlarkProvider;
 import com.google.devtools.build.lib.skyframe.BzlLoadValue;
@@ -41,7 +39,6 @@ import org.junit.runners.JUnit4;
 /** Unit tests for {@link StarlarkInfo} (de)serialization. */
 @RunWith(JUnit4.class)
 public final class StarlarkInfoCodecTest extends BuildViewTestCase {
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   private final ObjectCodecs objectCodecs = new ObjectCodecs();
   private final FingerprintValueService fingerprintValueService =
@@ -76,8 +73,7 @@ public final class StarlarkInfoCodecTest extends BuildViewTestCase {
         (SkyframeLookupContinuation)
             Futures.getDone(
                 (ListenableFuture<?>)
-                    objectCodecs.deserializeWithSkyframe(
-                        COMPRESSION_SERVICE, fingerprintValueService, serialized));
+                    objectCodecs.deserializeWithSkyframe(fingerprintValueService, serialized));
     ListenableFuture<?> resultFuture =
         continuation.process(
             new EnvironmentForUtilities(

@@ -16,7 +16,7 @@ package com.google.devtools.build.lib.profiler;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.devtools.build.lib.profiler.TraceProfilerService.Format.JSON_TRACE_FILE_FORMAT;
+import static com.google.devtools.build.lib.profiler.Profiler.Format.JSON_TRACE_FILE_FORMAT;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -66,7 +66,6 @@ public final class ProfilerTest {
 
   @BeforeClass
   public static void setUp() {
-    Profiler.setTraceProfilerService(new TraceProfilerServiceImpl());
     BlazeClock.setClock(clock);
   }
 
@@ -101,8 +100,8 @@ public final class ProfilerTest {
     return profiledTasksBuilder.build();
   }
 
-  private ByteArrayOutputStream start(
-      ImmutableSet<ProfilerTask> tasks, TraceProfilerService.Format format) throws IOException {
+  private ByteArrayOutputStream start(ImmutableSet<ProfilerTask> tasks, Profiler.Format format)
+      throws IOException {
     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
     profiler.start(
         tasks,
@@ -343,6 +342,7 @@ public final class ProfilerTest {
         /* includeTargetLabel= */ false,
         /* includeConfiguration */ false,
         /* collectTaskHistograms= */ true);
+    clock.advanceMillis(1000);
     metricsCollected.await(10, TimeUnit.SECONDS);
     profiler.stop();
 
@@ -363,14 +363,11 @@ public final class ProfilerTest {
 
   @Test
   public void testResourceCollectorCollectsOnStop() throws Exception {
-    record TestTask(String laneName, String seriesName, CounterSeriesTask.Color color)
-        implements CounterSeriesTask {}
-
     AtomicInteger collectCount = new AtomicInteger(0);
     CounterSeriesCollector customCollector =
         (deltaNanos, consumer) -> {
           collectCount.incrementAndGet();
-          consumer.accept(new TestTask("Test Series", "test_metric", null), 42.0);
+          consumer.accept(new CounterSeriesTask("Test Series", "test_metric", null), 42.0);
         };
 
     profiler.registerCounterSeriesCollector(customCollector);
@@ -391,8 +388,8 @@ public final class ProfilerTest {
         /* includeConfiguration= */ false,
         /* collectTaskHistograms= */ true);
 
-    // Stop after short delay without waiting for COLLECT_SLEEP_INTERVAL (200ms).
-    Thread.sleep(10);
+    // Stop after a short delay without waiting for COLLECT_SLEEP_INTERVAL (200ms).
+    clock.advanceMillis(10);
     profiler.stop();
 
     JsonProfile jsonProfile = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
@@ -640,22 +637,17 @@ public final class ProfilerTest {
     clock.advanceMillis(1);
     profiler.markPhase(ProfilePhase.ANALYZE);
     Thread thread2 =
-        new Thread(
-            () -> {
-              try (SilentCloseable c = profiler.profile(ProfilerTask.INFO, "complex task")) {
-                for (int i = 0; i < 100; i++) {
-                  Profiler.instance().logEvent(ProfilerTask.INFO, "thread2a");
-                }
-              }
-              try {
-                profiler.markPhase(ProfilePhase.EXECUTE);
-              } catch (InterruptedException e) {
-                throw new IllegalStateException(e);
-              }
-              for (int i = 0; i < 100; i++) {
-                Profiler.instance().logEvent(ProfilerTask.INFO, "thread2b");
-              }
-            });
+        new Thread(() -> {
+          try (SilentCloseable c = profiler.profile(ProfilerTask.INFO, "complex task")) {
+            for (int i = 0; i < 100; i++) {
+              Profiler.instance().logEvent(ProfilerTask.INFO, "thread2a");
+            }
+          }
+          profiler.markPhase(ProfilePhase.EXECUTE);
+          for (int i = 0; i < 100; i++) {
+            Profiler.instance().logEvent(ProfilerTask.INFO, "thread2b");
+          }
+        });
     thread2.start();
     thread2.join();
     profiler.logEvent(ProfilerTask.INFO, "last task");
@@ -893,7 +885,7 @@ public final class ProfilerTest {
 
   @Test
   public void testLogSimpleTaskAndEvent_inactiveDoesNotReadClock() throws Exception {
-    TraceProfilerServiceImpl unstarted = new TraceProfilerServiceImpl();
+    Profiler unstarted = new Profiler();
     unstarted.logSimpleTask(0L, ProfilerTask.INFO, "before start");
     unstarted.logEvent(ProfilerTask.INFO, "before start");
 
@@ -1702,7 +1694,7 @@ public final class ProfilerTest {
     profiler.start(
         getAllProfilerTasks(),
         outputStream,
-        TraceProfilerService.Format.JSON_TRACE_FILE_COMPRESSED_FORMAT,
+        Profiler.Format.JSON_TRACE_FILE_COMPRESSED_FORMAT,
         "dummy_output_base",
         UUID.randomUUID(),
         false,

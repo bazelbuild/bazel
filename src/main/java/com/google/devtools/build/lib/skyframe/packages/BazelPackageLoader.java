@@ -143,7 +143,8 @@ public class BazelPackageLoader extends AbstractPackageLoader {
               // Only used in tests, so it's okay to miss download progress events.
               ExtendedEventHandler.NOOP);
       RegistryFactoryImpl registryFactory =
-          new RegistryFactoryImpl(Suppliers.ofInstance(ImmutableMap.of()));
+          new RegistryFactoryImpl(
+              Suppliers.ofInstance(ImmutableMap.of()), directories.getWorkspace());
 
       // Allow tests to override the following functions to use fake registry or custom built-in
       // modules
@@ -196,8 +197,7 @@ public class BazelPackageLoader extends AbstractPackageLoader {
               .put(RepoDefinitionValue.REPO_DEFINITION, new RepoDefinitionFunction(directories))
               .put(
                   SkyFunctions.BAZEL_LOCK_FILE,
-                  new BazelLockFileFunction(
-                      directories.getWorkspace(), directories.getOutputBase()))
+                  new BazelLockFileFunction(directories.getWorkspace()))
               .put(SkyFunctions.BAZEL_DEP_GRAPH, new BazelDepGraphFunction())
               .put(SkyFunctions.BAZEL_MODULE_RESOLUTION, new BazelModuleResolutionFunction())
               .put(SkyFunctions.REPO_SPEC, repoSpecFunction)

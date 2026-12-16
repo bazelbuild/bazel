@@ -41,16 +41,20 @@ import com.google.common.base.Stopwatch;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ClassToInstanceMap;
 import com.google.common.collect.Collections2;
+import com.google.common.collect.ConcurrentHashMultiset;
 import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Multiset;
+import com.google.common.collect.Multisets;
 import com.google.common.collect.Range;
 import com.google.common.collect.Sets;
 import com.google.common.eventbus.EventBus;
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionCacheChecker;
 import com.google.devtools.build.lib.actions.ActionConflictException;
@@ -130,7 +134,6 @@ import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.concurrent.ExecutorUtil;
 import com.google.devtools.build.lib.concurrent.NamedForkJoinPool;
 import com.google.devtools.build.lib.concurrent.QuiescingExecutor;
@@ -222,13 +225,11 @@ import com.google.devtools.build.lib.skyframe.config.PlatformMappingKey;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingValue;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy;
 import com.google.devtools.build.lib.skyframe.serialization.DeserializedSkyValue;
-import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.ClientId;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheDeps;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheManager;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingDependenciesProvider;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServerState;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheCoordinator;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheDeps;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.toolchains.RegisteredExecutionPlatformsCycleReporter;
 import com.google.devtools.build.lib.skyframe.toolchains.RegisteredExecutionPlatformsFunction;
 import com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsCycleReporter;
@@ -339,7 +340,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   protected final FileSystem fileSystem;
   protected final BlazeDirectories directories;
   final ExternalFilesHelper externalFilesHelper;
-  private final CompressionService compressionService;
   protected final BugReporter bugReporter;
 
   /**
@@ -428,6 +428,20 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
   SkyframeIncrementalBuildMonitor incrementalBuildMonitor = new SkyframeIncrementalBuildMonitor();
 
+  /**
+   * Analysis-phase {@link ActionLookupKey} and {@code PACKAGE} nodes built during this command's
+   * execution-phase evaluation, grouped by SkyFunction. Cleared in {@link
+   * #getAndClearAnalysisEvaluationsDuringExecution} and {@link #sync}.
+   */
+  private final ConcurrentHashMultiset<SkyFunctionName> analysisEvaluationsDuringExecution =
+      ConcurrentHashMultiset.create();
+
+  /**
+   * True while {@link #buildArtifacts} runs its non-interleaved execution-phase evaluation. Never
+   * set for Skymeld builds.
+   */
+  private volatile boolean inExecutionPhaseEvaluation = false;
+
   private final SkyFunction ignoredSubdirectoriesFunction;
 
   private final ConfiguredRuleClassProvider ruleClassProvider;
@@ -509,12 +523,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
   private boolean remoteAnalysisCachingHasEverBeenEnabled = false;
 
-  private RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider =
-      RemoteAnalysisCacheManager.createDisabled();
+  private SkycacheCoordinator skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
 
   @Nullable
-  private RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDepsProvider =
-      RemoteAnalysisCacheDeps.createDisabled();
+  private SkycacheReaderDepsProvider skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
 
   /**
    * The state of the remote analysis caching.
@@ -539,17 +551,17 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   }
 
   /**
-   * Returns the dependencies for remote analysis caching.
+   * Returns the Skycache coordinator for remote analysis caching.
    *
    * <p>Should not be called before analysis begins.
    */
   @VisibleForTesting // productionVisibility = Visibility.PRIVATE
-  public RemoteAnalysisCachingDependenciesProvider getRemoteAnalysisCachingDependenciesProvider() {
-    return remoteAnalysisCachingDependenciesProvider;
+  public SkycacheCoordinator getSkycacheCoordinator() {
+    return skycacheCoordinator;
   }
 
-  public RemoteAnalysisCacheReaderDepsProvider getRemoteAnalysisCacheReaderDepsProvider() {
-    return remoteAnalysisCacheReaderDepsProvider;
+  public SkycacheReaderDepsProvider getSkycacheReaderDepsProvider() {
+    return skycacheReaderDepsProvider;
   }
 
   /** Represents the baseline target and exec configurations. */
@@ -569,29 +581,15 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     }
   }
 
-  public void setRemoteAnalysisCachingDependenciesProvider(
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDepsProvider) {
-    this.remoteAnalysisCachingDependenciesProvider = remoteAnalysisCachingDependenciesProvider;
-    this.remoteAnalysisCacheReaderDepsProvider = remoteAnalysisCacheReaderDepsProvider;
+  public void setSkycacheDeps(
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider skycacheReaderDepsProvider) {
+    this.skycacheCoordinator = skycacheCoordinator;
+    this.skycacheReaderDepsProvider = skycacheReaderDepsProvider;
   }
 
   public RemoteAnalysisCachingServerState getRemoteAnalysisCachingState() {
     return remoteAnalysisCachingState;
-  }
-
-  /**
-   * Syncs the {@link RemoteAnalysisCachingServerState} with the latest state from the current
-   * invocation.
-   */
-  public void syncRemoteAnalysisCachingState(
-      FrontierNodeVersion currentInvocationVersion,
-      ClientId currentInvocationClientId,
-      @Nullable String currentInvocationUntrimmedConfigurationChecksum) {
-    remoteAnalysisCachingState.setVersion(currentInvocationVersion);
-    remoteAnalysisCachingState.setClientId(currentInvocationClientId);
-    remoteAnalysisCachingState.setUntrimmedConfigurationChecksum(
-        currentInvocationUntrimmedConfigurationChecksum);
   }
 
   /**
@@ -606,6 +604,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     boolean remoteAnalysisCachingPreviouslyEnabled = remoteAnalysisCachingHasEverBeenEnabled;
     remoteAnalysisCachingHasEverBeenEnabled |= remoteAnalysisCachingCurrentlyEnabled;
     if (!remoteAnalysisCachingPreviouslyEnabled) {
+      if (remoteAnalysisCachingCurrentlyEnabled) {
+        remoteAnalysisCachingState = skycacheCoordinator.currentInvocationState();
+      }
       return;
     }
 
@@ -632,8 +633,12 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     }
 
     Set<SkyKey> keysToInvalidate =
-        remoteAnalysisCachingDependenciesProvider.lookupKeysToInvalidate(
+        skycacheCoordinator.lookupKeysToInvalidate(
             keysToLookupSupplier, remoteAnalysisCachingState);
+
+    // Record this build's state before deserialization starts so the next build compares against it
+    // even if this build later bails out or fails.
+    remoteAnalysisCachingState = skycacheCoordinator.currentInvocationState();
 
     if (keysToInvalidate.isEmpty()) {
       return;
@@ -693,9 +698,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     return delegate != null && delegate.toValue() == value;
   }
 
-  @VisibleForTesting
-  public boolean isRemoteAnalysisCachingEnabled() {
-    return remoteAnalysisCachingDependenciesProvider.mode().isRetrievalEnabled();
+  private boolean isRemoteAnalysisCachingEnabled() {
+    return skycacheCoordinator.mode().isRetrievalEnabled();
   }
 
   final class PathResolverFactoryImpl implements PathResolverFactory {
@@ -731,7 +735,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       @Nullable PackageProgressReceiver packageProgress,
       @Nullable AnalysisProgressReceiver analysisProgress,
       SkyKeyStateReceiver skyKeyStateReceiver,
-      CompressionService compressionService,
       BugReporter bugReporter,
       @Nullable Iterable<? extends DiffAwareness.Factory> diffAwarenessFactories,
       @Nullable WorkspaceInfoFromDiffReceiver workspaceInfoFromDiffReceiver,
@@ -798,13 +801,12 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     this.allowExternalRepositories = allowExternalRepositories;
     this.globUnderSingleDep = globUnderSingleDep;
     this.diffCheckNotificationOptions = diffCheckNotificationOptions;
-    this.compressionService = compressionService;
   }
 
   private ImmutableMap<SkyFunctionName, SkyFunction> skyFunctions() {
     this.actionRewindStrategy =
         new ActionRewindStrategy(
-            skyframeActionExecutor, bugReporter, this::getRemoteAnalysisCacheReaderDepsProvider);
+            skyframeActionExecutor, bugReporter, this::getSkycacheReaderDepsProvider);
     BzlLoadFunction bzlLoadFunctionForInliningPackageAndWorkspaceNodes =
         getBzlLoadFunctionForInliningPackageAndWorkspaceNodes();
 
@@ -895,7 +897,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             shouldUnblockCpuWorkWhenFetchingDeps,
             analysisProgress,
             this::getExistingPackage,
-            this::getRemoteAnalysisCacheReaderDepsProvider));
+            this::getSkycacheReaderDepsProvider));
     map.put(
         SkyFunctions.ASPECT,
         new AspectFunction(
@@ -904,7 +906,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             shouldStoreTransitivePackagesInLoadingAndAnalysis(),
             this::getExistingPackage,
             new BaseTargetPrerequisitesSupplierImpl(),
-            this::getRemoteAnalysisCacheReaderDepsProvider,
+            this::getSkycacheReaderDepsProvider,
             analysisProgress));
     map.put(
         SkyFunctions.TOP_LEVEL_ASPECTS,
@@ -917,7 +919,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     map.put(GenQueryPackageProviderFactory.GENQUERY_SCOPE, GenQueryPackageProviderFactory.FUNCTION);
     map.put(
         SkyFunctions.ACTION_LOOKUP_CONFLICT_FINDING,
-        new ActionLookupConflictFindingFunction(this::getRemoteAnalysisCacheReaderDepsProvider));
+        new ActionLookupConflictFindingFunction(this::getSkycacheReaderDepsProvider));
     map.put(
         SkyFunctions.TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING,
         new TopLevelActionLookupConflictFindingFunction());
@@ -971,7 +973,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             sourceArtifactsSeen,
             syscallCache,
             skyframeActionExecutor,
-            this::getRemoteAnalysisCacheReaderDepsProvider));
+            this::getSkycacheReaderDepsProvider));
     map.put(SkyFunctions.BUILD_INFO, new WorkspaceStatusFunction(this::makeWorkspaceStatusAction));
     map.put(SkyFunctions.COVERAGE_REPORT, new CoverageReportFunction(actionKeyContext));
     map.put(SkyFunctions.ACTION_EXECUTION, newActionExecutionFunction());
@@ -1044,7 +1046,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
         directories,
         tsgm::get,
         bugReporter,
-        this::getRemoteAnalysisCacheReaderDepsProvider,
+        this::getSkycacheReaderDepsProvider,
         this::getConsumedArtifactsTracker);
   }
 
@@ -1101,9 +1103,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
   /** Inform this SkyframeExecutor that a new command is starting. */
   public void noteCommandStart() {
-    // Prevent stale Skycache configuration from persisting between builds.
-    remoteAnalysisCachingDependenciesProvider = RemoteAnalysisCacheManager.createDisabled();
-    remoteAnalysisCacheReaderDepsProvider = RemoteAnalysisCacheDeps.createDisabled();
+    if (workspaceInfoFromDiffReceiver != null) {
+      workspaceInfoFromDiffReceiver.noteCommandStart();
+    }
   }
 
   /**
@@ -1243,13 +1245,17 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     skyframeBuildView.reset();
     // Prevent stale Skycache configuration from persisting between cleans.
     remoteAnalysisCachingState = RemoteAnalysisCachingServerState.initializeEmpty();
-    remoteAnalysisCachingDependenciesProvider = RemoteAnalysisCacheManager.createDisabled();
+    skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
+    skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
     remoteAnalysisCachingHasEverBeenEnabled = false;
     // cleanupInterningPools must be called before init(), since init() initializes a new graph,
     // losing all references to the SkyKeyInterners that must be cleaned up.
     memoizingEvaluator.cleanupInterningPools();
     init();
   }
+
+  /** Sets a listener notified when a remotely cached action execution is injected. */
+  public void setActionInjectionListener(Consumer<Action> listener) {}
 
   /**
    * Notifies the executor that the command is complete.
@@ -1266,6 +1272,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       // So that the supplier object can be GC-ed.
       mergedSkyframeAnalysisExecutionSupplier = null;
       clearPlatformMappingCache();
+      // Release per-command Skycache state (including FingerprintValueCache) so it is not retained
+      // between builds on idle servers.
+      skycacheCoordinator = RemoteAnalysisCacheManager.createDisabled();
+      skycacheReaderDepsProvider = SkycacheDeps.createDisabled();
     }
   }
 
@@ -1400,6 +1410,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // This is to prevent throwing away Packages we may need during execution.
     ImmutableSet.Builder<PackageIdentifier> packageSetBuilder = ImmutableSet.builder();
     if (discardType.discardsLoading()) {
+      Set<BuildConfigurationKey> seenConfigKeys = new HashSet<>();
       for (ConfiguredTarget target : topLevelTargets) {
         // Collect packages of top-level targets. In the case of an alias chain
         // (//alias_a -> //alias_b -> //real), traverse the chain to ensure packages
@@ -1413,6 +1424,17 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             break;
           }
           cur = actual;
+        }
+        // Preserve packages referenced by --target_environment: in Skymeld, BuildDriverKey
+        // directly depends on them and may resume after the analysis cache is discarded.
+        BuildConfigurationKey configKey = target.getConfigurationKey();
+        if (configKey != null && seenConfigKeys.add(configKey)) {
+          CoreOptions coreOptions = configKey.getOptions().get(CoreOptions.class);
+          if (coreOptions.getEnforceConstraints()) {
+            for (Label envLabel : coreOptions.getTargetEnvironments()) {
+              packageSetBuilder.add(envLabel.getPackageIdentifier());
+            }
+          }
         }
       }
       for (AspectKey aspect : topLevelAspects) {
@@ -1429,9 +1451,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // discard. See b/466388360.
     boolean partialDiscard =
         discardType.discardsAnalysis()
-            && remoteAnalysisCacheReaderDepsProvider.mode().isRetrievalEnabled()
+            && skycacheReaderDepsProvider.mode().isRetrievalEnabled()
             // On a clean build with no remote analysis cache hits, a full discard is safe.
-            && (analysisCount.get() > 1 || remoteAnalysisCacheReaderDepsProvider.sawCacheHit());
+            && (analysisCount.get() > 1 || skycacheReaderDepsProvider.sawCacheHit());
 
     getEventBus().post(new AboutToClearAnalysisCacheEvent());
 
@@ -1450,11 +1472,20 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
                 trackIncrementalState,
                 partialDiscard);
         if (removeNode) {
-          graph.remove(e.getKey());
+          SkyKey key = e.getKey();
+          graph.remove(key);
+          onDiscard(key, graph);
         }
       });
     }
   }
+
+  /**
+   * Hook called after {@code key} is removed from {@code graph} during {@link
+   * #discardPreExecutionCache}.
+   */
+  @ForOverride
+  protected void onDiscard(SkyKey key, InMemoryGraph graph) {}
 
   /**
    * This is a memory optimization only used in Skycache's upload mode. It makes builds
@@ -1462,9 +1493,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
    * the Bazel server.
    */
   public void clearPackageValues() {
-    if (remoteAnalysisCachingDependenciesProvider.shouldMinimizeMemory()) {
-      remoteAnalysisCachingDependenciesProvider.computeSelectionAndMinimizeMemory(
-          memoizingEvaluator.getInMemoryGraph());
+    if (skycacheCoordinator.shouldMinimizeMemory()) {
+      skycacheCoordinator.computeSelectionAndMinimizeMemory(memoizingEvaluator.getInMemoryGraph());
     }
   }
 
@@ -2032,6 +2062,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       throws InterruptedException, AbruptExitException {
     checkActive();
     checkState(actionLogBufferPathGenerator != null);
+    checkState(
+        !isMergedSkyframeAnalysisExecution(), "buildArtifacts runs only for non-Skymeld builds");
 
     try (SilentCloseable c =
         Profiler.instance().profile("skyframeActionExecutor.prepareForExecution")) {
@@ -2056,14 +2088,30 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
               .setEventHandler(reporter)
               .setExecutionPhase()
               .build();
+      inExecutionPhaseEvaluation = true;
       return memoizingEvaluator.evaluate(
           Iterables.concat(targetKeys, aspectKeys, testKeys, Artifact.keys(artifactsToBuild)),
           evaluationContext);
     } finally {
+      inExecutionPhaseEvaluation = false;
       // Also releases thread locks.
       resourceManager.resetResourceUsage();
       cleanUpAfterSingleEvaluationWithActionExecution(reporter);
     }
+  }
+
+  /**
+   * Returns and clears the analysis-phase {@link ActionLookupKey} and {@code PACKAGE} nodes built
+   * during this command's execution-phase evaluation, grouped by SkyFunction in descending order of
+   * count. Only non-Skymeld builds run a non-interleaved execution-phase evaluation, so this is
+   * empty for Skymeld builds.
+   */
+  public ImmutableMap<SkyFunctionName, Integer> getAndClearAnalysisEvaluationsDuringExecution() {
+    ImmutableMap<SkyFunctionName, Integer> result =
+        Multisets.copyHighestCountFirst(analysisEvaluationsDuringExecution).entrySet().stream()
+            .collect(toImmutableMap(Multiset.Entry::getElement, Multiset.Entry::getCount));
+    analysisEvaluationsDuringExecution.clear();
+    return result;
   }
 
   public void setExecutionProgressReceiver(
@@ -3231,6 +3279,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     }
 
     incrementalBuildMonitor = new SkyframeIncrementalBuildMonitor();
+    analysisEvaluationsDuringExecution.clear();
     invalidateTransientErrors();
     sourceArtifactsSeen.reset();
     outputArtifactsSeen.reset();
@@ -3421,10 +3470,15 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // Following SkyframeTargetPatternEvaluator, we create with a new TargetParsingException either
     // with an existing DetailedExitCode, or with a FailureDetail Code.
     Throwable cause = e instanceof TargetParsingException ? e.getCause() : e;
-    return detailedExitCode != null
-        ? new TargetParsingException(e.getMessage(), cause, detailedExitCode)
-        : new TargetParsingException(
-            e.getMessage(), cause, TargetPatterns.Code.TARGET_PATTERN_PARSE_FAILURE);
+    TargetParsingException result =
+        detailedExitCode != null
+            ? new TargetParsingException(e.getMessage(), cause, detailedExitCode)
+            : new TargetParsingException(
+                e.getMessage(), cause, TargetPatterns.Code.TARGET_PATTERN_PARSE_FAILURE);
+    if (e instanceof TargetParsingException tpe && tpe.getTargetPattern() != null) {
+      result = result.withTargetPattern(tpe.getTargetPattern());
+    }
+    return result;
   }
 
   @Nullable
@@ -3706,6 +3760,14 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     }
 
     @Override
+    public void committing(SkyKey skyKey, SkyValue value, GroupedDeps directDeps) {
+      if (ignoreInvalidations) {
+        return;
+      }
+      skyframeBuildView.getProgressReceiver().committing(skyKey, value, directDeps);
+    }
+
+    @Override
     public void evaluated(
         SkyKey skyKey,
         EvaluationState state,
@@ -3737,6 +3799,12 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
       if (state.versionChanged()) {
         skyKeyStateReceiver.evaluated(skyKey);
+        if (directDeps != null
+            && inExecutionPhaseEvaluation
+            && (isAnalysisPhaseActionLookupKey(skyKey)
+                || skyKey.functionName().equals(SkyFunctions.PACKAGE))) {
+          analysisEvaluationsDuringExecution.add(skyKey.functionName());
+        }
       }
       if (ignoreInvalidations) {
         return;
@@ -4294,8 +4362,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     incrementalBuildMonitor.accrue(changedKeysWithNewValues.keySet());
   }
 
-
-
   private static final int MAX_NUMBER_OF_CHANGED_KEYS_TO_LOG = 10;
 
   private static void logDiffInfo(
@@ -4535,11 +4601,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   }
 
   @VisibleForTesting
-  public CompressionService getCompressionServiceForTesting() {
-    return compressionService;
-  }
-
-  @VisibleForTesting
   public void clearEmittedEventStateForTesting() {
     emittedEventState.clear();
   }
@@ -4695,7 +4756,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       return (UnloadedToolchainContext) memoizingEvaluator.getExistingValue(key);
     }
   }
-
 
   /**
    * Defines configuration for the diff checking and the progress message shown during a slow diff

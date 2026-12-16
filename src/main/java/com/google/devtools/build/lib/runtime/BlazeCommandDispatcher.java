@@ -130,7 +130,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
                   return OptionsParser.getOptionsData(
                       BlazeCommandUtils.getOptions(
                           command.getClass(),
-                          runtime.getOptionsSuppliers(),
+                          runtime.getBlazeModules(),
                           runtime.getRuleClassProvider()));
                 }
               });
@@ -236,7 +236,6 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
     boolean multipleAttempts = false;
     long clockBefore = BlazeClock.nanoTime();
     String otherClientDescription = "";
-    // TODO(ulfjack): Add lock acquisition to the profiler.
     synchronized (commandLock) {
       while (currentClientDescription != null) {
         if (!blockForLockTimeout.isPositive()) {
@@ -437,6 +436,8 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
       storedEventHandler.handle(Event.error(e.getMessage()));
       return BlazeCommandResult.detailedExitCode(e.getDetailedExitCode());
     }
+
+    runtime.setMostRecentInvocationId(env.getCommandId());
 
     if (attemptNumber > 1) {
       outErr.printErrLn("Found transient remote cache error, retrying the build...");
@@ -785,7 +786,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
               options.getExplicitCommandLineStarlarkOptions(),
               options.getStarlarkOptionsAllowingMultiple(),
               startupOptionsTaggedWithBazelRc);
-      CommandLineEvent canonicalCommandLineEvent =
+      CommandLineEvent.CanonicalCommandLineEvent canonicalCommandLineEvent =
           new CommandLineEvent.CanonicalCommandLineEvent(
               runtime.getProductName(),
               runtime.getStartupOptionsProvider(),
@@ -813,6 +814,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
       }
       env.getEventBus().post(unstructuredServerCommandLineEvent);
       env.getEventBus().post(originalCommandLineEvent);
+      env.setCanonicalCommandLineEvent(canonicalCommandLineEvent);
       env.getEventBus().post(canonicalCommandLineEvent);
       env.getEventBus().post(commonOptions.getToolCommandLine());
 

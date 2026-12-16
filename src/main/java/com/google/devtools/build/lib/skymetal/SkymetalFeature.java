@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.skymetal;
 import static java.util.Objects.requireNonNull;
 
 import com.google.common.flogger.GoogleLogger;
+import com.google.devtools.build.lib.util.TestType;
 import java.util.function.Function;
 
 /**
@@ -30,11 +31,14 @@ import java.util.function.Function;
  * paths.
  *
  * <p>By default (when {@code -Dskymetal} is unset), the active tier is {@code "stable"} and all
- * {@link Stage#STABLE} features are enabled. Individual features can be toggled via {@code
- * -Dskymetal.<feature>=true|false}. Disabling a prerequisite feature automatically disables
- * dependent features (logging a warning if a dependent feature was explicitly requested with {@code
- * -Dskymetal.<dependent>=true}). Once a feature graduates, it is always enabled and its Java
- * fallback path and {@code SKYMETAL} constant are deleted.
+ * {@link Stage#STABLE} features are enabled. When {@link TestType#isInTest()} is {@code true} and
+ * {@code -Dskymetal} is unset, the {@code SKYMETAL_IN_TEST} environment variable is consulted as a
+ * fallback so test suites can select a tier via {@code --test_env=SKYMETAL_IN_TEST=<stage>}.
+ * Individual features can be toggled via {@code -Dskymetal.<feature>=true|false}. Disabling a
+ * prerequisite feature automatically disables dependent features (logging a warning if a dependent
+ * feature was explicitly requested with {@code -Dskymetal.<dependent>=true}). Once a feature
+ * graduates, it is always enabled and its Java fallback path and {@code SKYMETAL} constant are
+ * deleted.
  *
  * @param name the feature name used for {@code -Dskymetal.<name>} overrides
  * @param stage the rollout maturity tier of the feature
@@ -58,19 +62,24 @@ public record SkymetalFeature(String name, Stage stage, boolean isEnabled) {
       };
     }
 
-    private static Stage parse(String value) {
+    private static Stage parse(String source, String value) {
       return switch (value) {
         case "stable" -> STABLE;
         case "preview" -> PREVIEW;
         case "experimental" -> EXPERIMENTAL;
         default ->
             throw new IllegalArgumentException(
-                "Unknown -Dskymetal=" + value + " (expected: stable, preview, or experimental)");
+                "Unknown "
+                    + source
+                    + "="
+                    + value
+                    + " (expected: stable, preview, or experimental)");
       };
     }
   }
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+  private static final String TEST_ENV_VAR = "SKYMETAL_IN_TEST";
 
   public SkymetalFeature {
     requireNonNull(name, "name");
@@ -85,15 +94,17 @@ public record SkymetalFeature(String name, Stage stage, boolean isEnabled) {
    * dependencies}.
    */
   public static SkymetalFeature of(String name, Stage stage, SkymetalFeature... dependencies) {
-    return of(name, stage, System::getProperty, dependencies);
+    return of(name, stage, System::getProperty, System::getenv, TestType.isInTest(), dependencies);
   }
 
   static SkymetalFeature of(
       String name,
       Stage stage,
       Function<String, String> getProperty,
+      Function<String, String> getEnv,
+      boolean inTest,
       SkymetalFeature... dependencies) {
-    boolean enabled = evaluateEnabled(name, stage, getProperty, dependencies);
+    boolean enabled = evaluateEnabled(name, stage, getProperty, getEnv, inTest, dependencies);
     return new SkymetalFeature(name, stage, enabled);
   }
 
@@ -101,10 +112,13 @@ public record SkymetalFeature(String name, Stage stage, boolean isEnabled) {
       String name,
       Stage stage,
       Function<String, String> getProperty,
+      Function<String, String> getEnv,
+      boolean inTest,
       SkymetalFeature... dependencies) {
     requireNonNull(name, "name");
     requireNonNull(stage, "stage");
     requireNonNull(getProperty, "getProperty");
+    requireNonNull(getEnv, "getEnv");
     requireNonNull(dependencies, "dependencies");
     if (name.isEmpty()) {
       throw new IllegalArgumentException("Feature name must not be empty");
@@ -113,7 +127,15 @@ public record SkymetalFeature(String name, Stage stage, boolean isEnabled) {
     // 1. Validate the active tier upfront, then check explicit per-feature override
     // (-Dskymetal.<feature>=true|false) or the active tier.
     String activeStageProp = getProperty.apply("skymetal");
-    Stage activeStage = activeStageProp == null ? Stage.STABLE : Stage.parse(activeStageProp);
+    Stage activeStage;
+    if (activeStageProp != null) {
+      activeStage = Stage.parse("-Dskymetal", activeStageProp);
+    } else if (inTest) {
+      String testEnvStage = getEnv.apply(TEST_ENV_VAR);
+      activeStage = testEnvStage == null ? Stage.STABLE : Stage.parse(TEST_ENV_VAR, testEnvStage);
+    } else {
+      activeStage = Stage.STABLE;
+    }
 
     String explicitProp = getProperty.apply("skymetal." + name);
     boolean wantsEnabled =

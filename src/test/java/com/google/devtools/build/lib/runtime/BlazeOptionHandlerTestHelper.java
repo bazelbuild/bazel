@@ -18,7 +18,6 @@ import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.bazel.BazelStartupOptionsModule;
 import com.google.devtools.build.lib.bazel.rules.BazelRulesModule;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.testutil.Scratch;
@@ -59,7 +58,6 @@ class BlazeOptionHandlerTestHelper {
             .setProductName(productName)
             .setStartupOptionsProvider(
                 OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build())
-            .addBlazeService(new CompressionServiceImpl())
             .addBlazeModule(new BazelStartupOptionsModule())
             .addBlazeModule(new BazelRulesModule())
             .build();

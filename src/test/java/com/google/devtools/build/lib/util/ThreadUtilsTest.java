@@ -81,6 +81,14 @@ public class ThreadUtilsTest {
     noParkThread.start();
     noParkThread2.start();
     waitForThreads.await();
+    for (Thread thread : parkThreads) {
+      waitUntilState(thread, Thread.State.WAITING);
+    }
+    for (Thread thread : waitThreads) {
+      waitUntilState(thread, Thread.State.WAITING);
+    }
+    waitUntilState(noParkThread, Thread.State.TIMED_WAITING);
+    waitUntilState(noParkThread2, Thread.State.TIMED_WAITING);
     ThreadUtils.warnAboutSlowInterrupt("interrupt message", bugReporter);
     assertThat(reportedException.get())
         .hasCauseThat()
@@ -151,6 +159,8 @@ public class ThreadUtilsTest {
     parkThread.start();
     waitThread.start();
     waitForThreads.await();
+    waitUntilState(parkThread, Thread.State.WAITING);
+    waitUntilState(waitThread, Thread.State.WAITING);
     ThreadUtils.warnAboutSlowInterrupt("all waiting", bugReporter);
     assertThat(reportedException.get()).isNotNull();
     assertThat(reportedException.get())
@@ -209,6 +219,17 @@ public class ThreadUtilsTest {
       Thread.sleep(Long.MAX_VALUE);
     } catch (InterruptedException e) {
       // Ignored.
+    }
+  }
+
+  // Busy waiting is distasteful, but we can't do anything better because there is a small race
+  // window between counting the latch down and entering WAITING state that can't be avoided.
+  private static void waitUntilState(Thread thread, Thread.State expectedState)
+      throws InterruptedException {
+    Thread.State state;
+    while ((state = thread.getState()) != expectedState) {
+      assertThat(state).isNotEqualTo(Thread.State.TERMINATED);
+      Thread.sleep(1);
     }
   }
 }

@@ -69,7 +69,8 @@ public final class ToolchainCycleReporterTest extends ToolchainTestCase {
     SkyKey registeredExecPlatformsKey =
         RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
     SkyKey registeredToolchainsKey =
-        RegisteredToolchainsValue.key(targetConfigKey, /* debug= */ false);
+        RegisteredToolchainsValue.key(
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     ToolchainContextKey toolchainContextKey =
         ToolchainContextKey.key()
             .configurationKey(targetConfigKey)
@@ -143,7 +144,8 @@ public final class ToolchainCycleReporterTest extends ToolchainTestCase {
         AspectKeyCreator.createAspectKey(
             topAspectDescriptor, ImmutableList.of(simpleAspectKey), depKey);
     SkyKey registeredToolchainsKey =
-        RegisteredToolchainsValue.key(targetConfigKey, /* debug= */ false);
+        RegisteredToolchainsValue.key(
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
     SkyKey registeredExecPlatformsKey =
         RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
     ToolchainContextKey toolchainContextKey =
@@ -202,7 +204,8 @@ public final class ToolchainCycleReporterTest extends ToolchainTestCase {
     SkyKey registeredExecPlatformsKey =
         RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
     SkyKey registeredToolchainsKey =
-        RegisteredToolchainsValue.key(targetConfigKey, /* debug= */ false);
+        RegisteredToolchainsValue.key(
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
 
     CycleInfo execPlatformsOnlyCycle =
         CycleInfo.createCycleInfo(ImmutableList.of(registeredExecPlatformsKey, targetKey));
@@ -365,8 +368,14 @@ public final class ToolchainCycleReporterTest extends ToolchainTestCase {
         """
         load(":defs.bzl", "inner_rule", "outer_rule")
 
+        config_setting(
+            name = "setting",
+            values = {"compilation_mode": "opt"},
+        )
+
         toolchain(
             name = "bad_toolchain",
+            target_settings = [":setting"],
             toolchain = "//toolchain:toolchain_1_impl",
             toolchain_type = "//toolchain:test_toolchain",
         )

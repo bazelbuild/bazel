@@ -74,7 +74,8 @@ public @interface StarlarkBuiltin {
   /**
    * The category of the documentation to which this data type belongs. Applications may use this
    * field as they wish for their documentation tools. The core data types of the Starlark
-   * interpreter all have category "core".
+   * interpreter all have category "core". Optional modules that extend the core language and are
+   * bundled with the interpreter have category "core.lib".
    */
   String category() default "";
 

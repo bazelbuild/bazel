@@ -39,17 +39,43 @@ interface SkycacheIntegrationTestHelpers {
 
   CommandEnvironment getCommandEnvironment();
 
+  default RecordingRemoteAnalysisCachingModule getRecordingSkycacheModule() {
+    RecordingRemoteAnalysisCachingModule module =
+        getCommandEnvironment()
+            .getRuntime()
+            .getBlazeModule(RecordingRemoteAnalysisCachingModule.class);
+    if (module == null) {
+      throw new IllegalStateException(
+          "Install RecordingRemoteAnalysisCachingModule in getRuntimeBuilder()");
+    }
+    return module;
+  }
+
+  default SkycacheCoordinator getLastSkycacheCoordinator() {
+    return getRecordingSkycacheModule().getLastCoordinator();
+  }
+
+  default SkycacheReaderDepsProvider getLastSkycacheReaderDeps() {
+    return getRecordingSkycacheModule().getLastReaderDeps();
+  }
+
+  default RecordingRemoteAnalysisCachingEventListener getSkycacheListener() {
+    if (getCommandEnvironment().getRemoteAnalysisCachingEventListener()
+        instanceof RecordingRemoteAnalysisCachingEventListener recording) {
+      return recording;
+    }
+    throw new IllegalStateException(
+        "Install RecordingRemoteAnalysisCachingModule in getRuntimeBuilder()");
+  }
+
   default void assertUploadSuccess(String... targets) throws Exception {
     addOptions(UPLOAD_MODE_OPTION);
     buildTarget(targets);
     assertWithMessage("expected to serialize at least one Skyframe node")
-        .that(getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSerializedKeys())
+        .that(getSkycacheListener().getSerializedKeys())
         .isNotEmpty();
     assertWithMessage("expected to not have any SerializationExceptions")
-        .that(
-            getCommandEnvironment()
-                .getRemoteAnalysisCachingEventListener()
-                .getSerializationExceptionCounts())
+        .that(getSkycacheListener().getSerializationExceptionCounts())
         .isEqualTo(0);
   }
 
@@ -57,19 +83,18 @@ interface SkycacheIntegrationTestHelpers {
     addOptions(DOWNLOAD_MODE_OPTION);
     buildTarget(targets);
     assertWithMessage("expected to deserialize at least one Skyframe node")
-        .that(getCommandEnvironment().getRemoteAnalysisCachingEventListener().getCacheHits())
+        .that(getSkycacheListener().getCacheHits())
         .isNotEmpty();
     assertWithMessage("expected to record hit latencies for at least one SkyFunction")
-        .that(
-            getCommandEnvironment()
-                .getRemoteAnalysisCachingEventListener()
-                .getHitLatenciesBySkyFunctionName())
+        .that(getSkycacheListener().getHitLatenciesBySkyFunctionName())
         .isNotEmpty();
     assertWithMessage("expected to not have any SerializationExceptions")
-        .that(
-            getCommandEnvironment()
-                .getRemoteAnalysisCachingEventListener()
-                .getSerializationExceptionCounts())
+        .that(getSkycacheListener().getSerializationExceptionCounts())
         .isEqualTo(0);
+    if (getLastSkycacheReaderDeps() instanceof SkycacheWriterDepsProvider writerDeps) {
+      assertWithMessage("expected download-only mode to not allocate FileOpNodeMemoizingLookup")
+          .that(writerDeps.getFileOpNodes())
+          .isNull();
+    }
   }
 }

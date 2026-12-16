@@ -21,7 +21,6 @@ import com.google.auth.Credentials;
 import com.google.common.collect.ImmutableList;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
-import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.DefaultHttpRequest;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpChunkedInput;
@@ -35,7 +34,6 @@ import io.netty.handler.codec.http.HttpVersion;
 import io.netty.handler.stream.ChunkedStream;
 import io.netty.handler.timeout.WriteTimeoutException;
 import io.netty.util.internal.StringUtil;
-import java.io.IOException;
 import java.util.Map.Entry;
 
 /** ChannelHandler for uploads. */
@@ -55,7 +53,7 @@ final class HttpUploadHandler extends AbstractHttpHandler<FullHttpResponse> {
   @Override
   protected void channelRead0(ChannelHandlerContext ctx, FullHttpResponse response) {
     if (!response.decoderResult().isSuccess()) {
-      failAndClose(new IOException("Failed to parse the HTTP response."), ctx);
+      failAndClose(failedDecodeException(response), ctx);
       return;
     }
 
@@ -130,8 +128,6 @@ final class HttpUploadHandler extends AbstractHttpHandler<FullHttpResponse> {
     if (t instanceof WriteTimeoutException) {
       super.exceptionCaught(
           ctx, new UploadTimeoutException(unicodeToInternal(path), contentLength));
-    } else if (t instanceof TooLongFrameException) {
-      super.exceptionCaught(ctx, new IOException("HTTP response too large", t));
     } else {
       super.exceptionCaught(ctx, t);
     }
@@ -147,13 +143,5 @@ final class HttpUploadHandler extends AbstractHttpHandler<FullHttpResponse> {
 
   private HttpChunkedInput buildBody(UploadCommand msg) {
     return new HttpChunkedInput(new ChunkedStream(msg.data()));
-  }
-
-  @SuppressWarnings("FutureReturnValueIgnored")
-  private void failAndClose(Throwable t, ChannelHandlerContext ctx) {
-    // All resets must happen *before* completing the user promise. Otherwise there is a race
-    // condition, where this handler can be reused even though it is closed.
-    ctx.close();
-    failAndResetUserPromise(t);
   }
 }

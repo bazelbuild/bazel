@@ -21,7 +21,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.AbstractAction;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
-import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
@@ -198,14 +197,8 @@ public final class RemoteFileWriteStrategy implements FileWriteActionContext {
   }
 
   private RequestMetadata buildRequestMetadata(AbstractAction action) {
-    ActionOwner owner = action.getOwner();
     return TracingMetadataUtils.buildMetadata(
-        buildRequestId,
-        commandId,
-        action.getPrimaryOutput().getExecPathString(),
-        action.getMnemonic(),
-        owner.getLabel() != null ? owner.getLabel().getCanonicalForm() : null,
-        owner.getConfigurationChecksum());
+        buildRequestId, commandId, action.getPrimaryOutput().getExecPathString(), action);
   }
 
   /** Streams the contents of a {@link DeterministicWriter} through a bounded pipe. */

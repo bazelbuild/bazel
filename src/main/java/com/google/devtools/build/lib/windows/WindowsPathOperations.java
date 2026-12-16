@@ -72,21 +72,52 @@ public final class WindowsPathOperations {
     }
   }
 
-  /** Adds a UNC prefix (if not present) and converts slashes to backslashes. */
+  /** Adds a UNC prefix to an absolute path and converts slashes to backslashes. */
   static String addUncPrefixAndUseBackslashes(String path) {
-    return !path.startsWith("\\\\?\\")
-        ? ("\\\\?\\" + path.replace('/', '\\'))
-        : path.replace('/', '\\');
+    path = path.replace('/', '\\');
+    return isDrivePrefix(path, 0) ? "\\\\?\\" + path : path;
+  }
+
+  private static boolean hasUncPrefix(String p) {
+    return p.length() >= 4
+        && p.charAt(0) == '\\'
+        && (p.charAt(1) == '\\' || p.charAt(1) == '?')
+        && p.charAt(2) == '?'
+        && p.charAt(3) == '\\';
+  }
+
+  private static boolean isDrivePrefix(String p, int offset) {
+    if (p.length() < offset + 3) {
+      return false;
+    }
+    char c = p.charAt(offset);
+    return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+        && p.charAt(offset + 1) == ':'
+        && (p.charAt(offset + 2) == '\\' || p.charAt(offset + 2) == '/');
   }
 
   /** Removes a UNC prefix (if present) and converts backslashes to slashes. */
   static String removeUncPrefixAndUseSlashes(String p) {
-    if (p.length() >= 4
-        && p.charAt(0) == '\\'
-        && (p.charAt(1) == '\\' || p.charAt(1) == '?')
-        && p.charAt(2) == '?'
-        && p.charAt(3) == '\\') {
+    if (hasUncPrefix(p)) {
       p = p.substring(4);
+    }
+    return p.replace('\\', '/');
+  }
+
+  /**
+   * Formats a raw Windows reparse target ({@code SubstituteName}) for symlink traversal: strips
+   * {@code \??\} / {@code \\?\} only before drive letters ({@code C:\...}), rewrites {@code
+   * \??\UNC\} / {@code \\?\UNC\} to {@code //}, preserves other rooted NT targets (such as {@code
+   * \??\Volume{...}\...}) with a leading slash, and converts backslashes to slashes.
+   */
+  public static String formatSymlinkTarget(String p) {
+    if (hasUncPrefix(p)) {
+      if (isDrivePrefix(p, 4)) {
+        p = p.substring(4);
+      } else if (p.regionMatches(true, 4, "UNC\\", 0, 4)
+          || p.regionMatches(true, 4, "UNC/", 0, 4)) {
+        p = "//" + p.substring(8);
+      }
     }
     return p.replace('\\', '/');
   }

@@ -2056,7 +2056,7 @@ public final class TypeCheckerTest {
         """);
     // Wrong shape
     assertInvalid(
-        "argument after * must be a sequence, not 'str'",
+        "argument after * must be an iterable, not 'str'",
         """
         def f(*args) -> int:
             return 0
@@ -2064,7 +2064,7 @@ public final class TypeCheckerTest {
         f(*args)
         """);
     assertInvalid(
-        "argument after * must be a sequence, not 'list[str] | str'",
+        "argument after * must be an iterable, not 'list[str] | str'",
         """
         def f(*args) -> int:
             return 0
@@ -2164,15 +2164,17 @@ public final class TypeCheckerTest {
 
   @Test
   public void infer_list_comprehension() throws Exception {
-    assertTypeGivenDecls("[x for x in lst]", Types.list(Types.INT), "lst: list[int]");
-    assertTypeGivenDecls("[x * 3.14 for x in lst]", Types.list(Types.FLOAT), "lst: list[int]");
+    assertTypeGivenDecls("[x for x in lst]", Types.listRvalue(Types.INT), "lst: list[int]");
+    assertTypeGivenDecls(
+        "[x * 3.14 for x in lst]", Types.listRvalue(Types.FLOAT), "lst: list[int]");
     assertTypeGivenDecls(
         // a is tuple[str], d is int, so a * d is an indeterminate-length str tuple
         "[a * d for a in b if c for d in e]",
-        Types.list(Types.homogeneousTuple(Types.STR)),
+        Types.listRvalue(Types.homogeneousTuple(Types.STR)),
         "b: list[tuple[str]]",
         "c: bool",
         "e: Sequence[int]");
+    assertValid("xs: list[int | str] = [x for x in [1, 2]]");
 
     // For clauses must be iterable
     assertInvalid(
@@ -2219,22 +2221,26 @@ public final class TypeCheckerTest {
         """);
 
     // Any, Never, and union handling
-    assertTypeGivenDecls("[x * 2 for x in lst]", Types.list(Types.ANY), "lst: Any");
-    assertTypeGivenDecls("[x * 2 for x in never]", Types.list(Types.NEVER), "never: Never");
+    assertTypeGivenDecls("[x * 2 for x in lst]", Types.listRvalue(Types.ANY), "lst: Any");
+    assertTypeGivenDecls("[x * 2 for x in never]", Types.listRvalue(Types.NEVER), "never: Never");
     assertTypeGivenDecls(
-        "[x * 2 for x in lst]", Types.list(Types.NUMERIC), "lst: list[int] | Collection[float]");
+        "[x * 2 for x in lst]",
+        Types.listRvalue(Types.NUMERIC),
+        "lst: list[int] | Collection[float]");
   }
 
   @Test
   public void infer_dict_comprehension() throws Exception {
     assertTypeGivenDecls(
-        "{'%s' % x : x for x in lst}", Types.dict(Types.STR, Types.INT), "lst: list[int]");
-    assertTypeGivenDecls("{x : x for x in lst}", Types.dict(Types.ANY, Types.ANY), "lst: Any");
+        "{'%s' % x : x for x in lst}", Types.dictRvalue(Types.STR, Types.INT), "lst: list[int]");
     assertTypeGivenDecls(
-        "{'foo' : x for x in never}", Types.dict(Types.STR, Types.NEVER), "never: Never");
+        "{x : x for x in lst}", Types.dictRvalue(Types.ANY, Types.ANY), "lst: Any");
+    assertTypeGivenDecls(
+        "{'foo' : x for x in never}", Types.dictRvalue(Types.STR, Types.NEVER), "never: Never");
     assertTypeGivenDecls(
         "{'%s' % x : x * 2 for x in lst}",
-        Types.dict(Types.STR, Types.NUMERIC), "lst: list[int] | Collection[float]");
+        Types.dictRvalue(Types.STR, Types.NUMERIC), "lst: list[int] | Collection[float]");
+    assertValid("ds: dict[str | int, int | str] = {'k': x for x in [1, 2]}");
   }
 
   @Test
@@ -2390,6 +2396,11 @@ public final class TypeCheckerTest {
     // cast expression always checks that its second argument is well-typed
     assertInvalid(
         "operator '+' cannot be applied to types 'int' and 'str'", "cast(int, 1 + 'two')");
+    // nested cast expressions each retain their own target type
+    assertTypeGivenDecls("cast(int, cast(str, x))", Types.INT, "x: Any");
+    assertInvalid(
+        "operator '+' cannot be applied to types 'int' and 'str'",
+        "cast(int, cast(str, 1 + 'two'))");
   }
 
   @Test
@@ -2627,6 +2638,96 @@ public final class TypeCheckerTest {
         y : list[int] = [0]
         y[0] = x
         """);
+
+    // If a local variable shadows a loaded symbol, the local variable's type prevails.
+    assertValid(
+        """
+        load("//x:x.bzl", "x")
+        def f() -> float:
+            x = 3.14
+            return x
+        """);
+  }
+
+  @Test
+  public void capturedLoadedVariables_haveCorrectType() throws Exception {
+    loader =
+        importName ->
+            TestUtils.LoadableModule.of(
+                "loaded_int", Types.INT, "loaded_int_or_str", Types.union(Types.INT, Types.STR));
+
+    assertValid(
+        """
+        load("//x:x.bzl", "loaded_int")
+        def outer() -> int:
+            x = loaded_int
+            def inner() -> int:
+                return loaded_int
+            fn = lambda: x + 1
+            return inner() + fn()
+        """);
+    assertInvalid(
+        ":3:12: f() declares return type 'int' but may return 'int | str'",
+        """
+        load("//x:x.bzl", "loaded_int_or_str")
+        def f() -> int:
+            return loaded_int_or_str
+        """);
+    assertInvalid(
+        ":4:16: inner() declares return type 'int' but may return 'int | str'",
+        """
+        load("//x:x.bzl", "loaded_int_or_str")
+        def outer():
+            def inner() -> int:
+                return loaded_int_or_str
+        """);
+    assertInvalid(
+        ":5:16: inner() declares return type 'int' but may return 'int | str'",
+        """
+        load("//x:x.bzl", "loaded_int_or_str")
+        def outer() -> None:
+            x = loaded_int_or_str
+            def inner() -> int:
+                return x
+        """);
+  }
+
+  @Test
+  public void capturedLocalNonLoadedVariables_haveCorrectType() throws Exception {
+    assertValid(
+        """
+        def outer() -> int:
+            x: int = 1
+            y = "abc"
+            def inner() -> int:
+                z: str = y
+                return x
+            fn = lambda: x + 1
+            return inner() + fn()
+        """);
+    assertInvalid(
+        ":4:16: inner() declares return type 'str' but may return 'int'",
+        """
+        def outer() -> None:
+            x: int = 1
+            def inner() -> str:
+                return x
+        """);
+    assertInvalid(
+        ":4:16: inner() declares return type 'str' but may return 'int'",
+        """
+        def outer() -> None:
+            x = 1
+            def inner() -> str:
+                return x
+        """);
+    assertInvalid(
+        ":3:20: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        def outer() -> None:
+            x: int = 1
+            fn = lambda: x + "abc"
+        """);
   }
 
   @Test
@@ -2655,6 +2756,69 @@ public final class TypeCheckerTest {
         baz(x)
         baz(y)
         baz(z)
+        """);
+  }
+
+  @Test
+  public void bareReturn_violatingNonNoneReturnType() throws Exception {
+    assertInvalid(
+        ":2:5: f() declares return type 'int' but may return 'None'",
+        """
+        def f() -> int:
+            return
+        """);
+  }
+
+  @Test
+  public void callArguments_typeCheckedForAnyCallableAndNeverCallees() throws Exception {
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Any
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:9: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Any
+        f(k = 1 + "a")
+        """);
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Callable
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Never
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:4: argument after * must be an iterable, not 'str'",
+        """
+        f: Any
+        f(*"not an iterable")
+        """);
+    assertInvalid(
+        ":2:5: argument after ** must be a dict with string keys, not 'list[str]'",
+        """
+        f: Never
+        f(**["not a dict"])
+        """);
+  }
+
+  @Test
+  public void infer_call_kwargs_unionWithAny() throws Exception {
+    assertTypeGivenDecls(
+        "f(**any_or_dict_with_int_values)",
+        Types.INT,
+        """
+        def f(**kwargs: int) -> int:
+            return 0
+
+        any_or_dict_with_int_values: Any | dict[str, int]
         """);
   }
 }

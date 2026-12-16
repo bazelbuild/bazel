@@ -27,8 +27,6 @@ import com.google.devtools.build.lib.analysis.config.OptionsDiff;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.analysis.test.TestTrimmingLogic;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecRegistry;
@@ -48,7 +46,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class BuildConfigurationKeyBaselineDiffCodecTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   private static PlatformConfigurationProvider createPlatformConfigurationProvider(
       BuildOptions baselineOptions) {
@@ -88,8 +85,7 @@ public final class BuildConfigurationKeyBaselineDiffCodecTest {
   }
 
   private static Object deserialize(ObjectCodecs codecs, ByteString serialized) throws Exception {
-    return codecs.deserializeWithSkyframe(
-        COMPRESSION_SERVICE, FingerprintValueService.createForTesting(), serialized);
+    return codecs.deserializeWithSkyframe(FingerprintValueService.createForTesting(), serialized);
   }
 
   private static ObjectCodecRegistry createRegistry() {

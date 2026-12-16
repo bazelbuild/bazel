@@ -43,6 +43,12 @@ public final class TargetUtils {
   // *_test / test_suite attribute that used to specify constraint keywords.
   private static final String CONSTRAINTS_ATTR = "tags";
 
+  /**
+   * Tag that allows a rule target to exceed the soft transitive analysis node and action limits if
+   * the target is also listed in the oversized transitive closure allowlist.
+   */
+  public static final String OVERSIZED_TRANSITIVE_CLOSURE_TAG = "oversized_transitive_closure";
+
   // We don't want to pollute the execution info with random things, and we also need to reserve
   // some internal tags that we don't allow to be set on targets. We also don't want to
   // exhaustively enumerate all the legal values here. Right now, only a ~small set of tags is
@@ -96,6 +102,15 @@ public final class TargetUtils {
    */
   public static boolean hasManualTag(Target target) {
     return target instanceof Rule rule && hasConstraint(rule, "manual");
+  }
+
+  /**
+   * Returns true if {@code rule} has {@link #OVERSIZED_TRANSITIVE_CLOSURE_TAG} in its {@code tags}
+   * attribute.
+   */
+  public static boolean hasOversizedTransitiveClosureTag(Rule rule) {
+    return rule.isAttrDefined(CONSTRAINTS_ATTR, Types.STRING_LIST)
+        && hasConstraint(rule, OVERSIZED_TRANSITIVE_CLOSURE_TAG);
   }
 
   /**

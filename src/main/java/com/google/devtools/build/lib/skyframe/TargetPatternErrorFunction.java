@@ -23,6 +23,7 @@ import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.Objects;
 import javax.annotation.Nullable;
 
 /**
@@ -35,7 +36,7 @@ import javax.annotation.Nullable;
  */
 public class TargetPatternErrorFunction implements SkyFunction {
   public static Key key(TargetParsingException e) {
-    return Key.create(e.getMessage(), e.getDetailedExitCode());
+    return Key.create(e.getMessage(), e.getDetailedExitCode(), e.getTargetPattern());
   }
 
   @VisibleForSerialization
@@ -44,14 +45,17 @@ public class TargetPatternErrorFunction implements SkyFunction {
     private static final SkyKeyInterner<Key> interner = SkyKey.newInterner();
     private final String message;
     private final DetailedExitCode detailedExitCode;
+    @Nullable private final String targetPattern;
 
-    private Key(String message, DetailedExitCode detailedExitCode) {
+    private Key(String message, DetailedExitCode detailedExitCode, @Nullable String targetPattern) {
       this.message = message;
       this.detailedExitCode = detailedExitCode;
+      this.targetPattern = targetPattern;
     }
 
-    private static Key create(String message, DetailedExitCode detailedExitCode) {
-      return interner.intern(new Key(message, detailedExitCode));
+    private static Key create(
+        String message, DetailedExitCode detailedExitCode, @Nullable String targetPattern) {
+      return interner.intern(new Key(message, detailedExitCode, targetPattern));
     }
 
     @VisibleForSerialization
@@ -67,7 +71,7 @@ public class TargetPatternErrorFunction implements SkyFunction {
 
     @Override
     public int hashCode() {
-      return 43 * message.hashCode() + detailedExitCode.hashCode();
+      return Objects.hash(message, detailedExitCode, targetPattern);
     }
 
     @Override
@@ -76,7 +80,8 @@ public class TargetPatternErrorFunction implements SkyFunction {
         return false;
       }
       return this.message.equals(that.message)
-          && this.detailedExitCode.equals(that.detailedExitCode);
+          && this.detailedExitCode.equals(that.detailedExitCode)
+          && Objects.equals(this.targetPattern, that.targetPattern);
     }
 
     @Override
@@ -89,8 +94,10 @@ public class TargetPatternErrorFunction implements SkyFunction {
   @Override
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws TargetErrorFunctionException, InterruptedException {
+    Key key = (Key) skyKey;
+    TargetParsingException e = new TargetParsingException(key.message, key.detailedExitCode);
     throw new TargetErrorFunctionException(
-        new TargetParsingException(((Key) skyKey).message, ((Key) skyKey).detailedExitCode),
+        key.targetPattern != null ? e.withTargetPattern(key.targetPattern) : e,
         Transience.PERSISTENT);
   }
 

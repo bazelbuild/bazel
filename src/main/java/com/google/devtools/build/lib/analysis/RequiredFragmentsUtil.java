@@ -17,8 +17,10 @@ package com.google.devtools.build.lib.analysis;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.collect.Collections2;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.BuildOptionDetails;
+import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.ConfigConditions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions.IncludeConfigFragmentsEnum;
@@ -38,7 +40,9 @@ import com.google.devtools.build.lib.packages.RuleClass;
 import com.google.devtools.build.lib.packages.RuleTransitionData;
 import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
+import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 
 /**
@@ -51,6 +55,50 @@ import javax.annotation.Nullable;
  * com.google.devtools.build.lib.query2.cquery.CqueryOptions#showRequiredConfigFragments}.
  */
 public final class RequiredFragmentsUtil {
+
+  private record TrimmedConfigKey(
+      BuildConfigurationKey configuration, ImmutableSet<Label> requiredStarlarkOptions) {}
+
+  private static volatile ConcurrentHashMap<TrimmedConfigKey, BuildConfigurationKey>
+      trimmedConfigCache = new ConcurrentHashMap<>();
+
+  public static void clearCaches() {
+    trimmedConfigCache = new ConcurrentHashMap<>();
+  }
+
+  /**
+   * Returns {@code configuration} with every Starlark build setting not in {@code
+   * requiredStarlarkOptions} removed. Native options are preserved unchanged.
+   */
+  public static BuildConfigurationKey removeUnrequiredStarlarkOptions(
+      BuildConfigurationKey configuration, ImmutableSet<Label> requiredStarlarkOptions) {
+    if (configuration.getOptions().getStarlarkOptions().isEmpty()) {
+      return configuration;
+    }
+    return trimmedConfigCache.computeIfAbsent(
+        new TrimmedConfigKey(configuration, requiredStarlarkOptions),
+        RequiredFragmentsUtil::computeRemovedStarlarkOptions);
+  }
+
+  private static BuildConfigurationKey computeRemovedStarlarkOptions(TrimmedConfigKey key) {
+    BuildConfigurationKey configuration = key.configuration();
+    ImmutableSet<Label> requiredStarlarkOptions = key.requiredStarlarkOptions();
+    BuildOptions keyOptions = configuration.getOptions();
+    BuildOptions.Builder options = null;
+    for (Label setting : keyOptions.getStarlarkOptions().keySet()) {
+      if (requiredStarlarkOptions.contains(setting)) {
+        continue;
+      }
+      if (options == null) {
+        options = keyOptions.toBuilder();
+      }
+      options.removeStarlarkOption(setting);
+    }
+    if (options == null) {
+      return configuration;
+    }
+    return BuildConfigurationKey.create(options.build());
+  }
 
   /**
    * Returns a {@link RequiredConfigFragmentsProvider} identifying all pieces of configuration a

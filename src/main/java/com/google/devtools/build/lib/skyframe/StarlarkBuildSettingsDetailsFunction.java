@@ -128,10 +128,12 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
     ImmutableMap<Label, CustomExecScopeValue> implicitCustomExecScopes =
         customExecScopeValuesBuilder.buildOrThrow();
     ImmutableSet<Label> effectiveBuildSettings =
-        ImmutableSet.<Label>builder()
-            .addAll(key.buildSettings())
-            .addAll(implicitCustomExecScopes.keySet())
-            .build();
+        implicitCustomExecScopes.isEmpty()
+            ? key.buildSettings()
+            : ImmutableSet.<Label>builder()
+                .addAll(key.buildSettings())
+                .addAll(implicitCustomExecScopes.keySet())
+                .build();
 
     try {
       ImmutableMap<PackageIdentifier, PackageValue> buildSettingPackages =
@@ -224,7 +226,8 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
       }
 
       return StarlarkBuildSettingsDetailsValue.create(
-          key.buildSettings(),
+          effectiveBuildSettings,
+          key.hostFlags(),
           buildSettingToDefault,
           buildSettingToType,
           buildSettingIsAllowsMultiple,

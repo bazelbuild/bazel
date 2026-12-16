@@ -174,6 +174,86 @@ public final class SpawnInputExpanderTest {
   }
 
   @Test
+  public void testRunfilesOverriddenPath_pathMapped() throws Exception {
+    Artifact artifact1 =
+        ActionsTestUtil.createArtifact(
+            ArtifactRoot.asSourceRoot(Root.fromPath(fs.getPath("/root"))),
+            fs.getPath("/root/dir/file"));
+    Artifact artifact2 =
+        ActionsTestUtil.createArtifact(
+            ArtifactRoot.asSourceRoot(Root.fromPath(fs.getPath("/root"))),
+            fs.getPath("/root/dir/baz"));
+    Runfiles runfiles =
+        new Runfiles.Builder().addArtifact(artifact1).addArtifact(artifact2).build();
+    RunfilesTree runfilesTree =
+        AnalysisTestUtil.createRunfilesTree(PathFragment.create("runfiles"), runfiles);
+
+    expander.addSingleRunfilesTreeToInputs(
+        runfilesTree,
+        inputMap,
+        new FakeActionInputFileCache(),
+        execPath -> PathFragment.create(execPath.getPathString().replace("k8-opt/", "")));
+
+    assertThat(inputMap)
+        .containsExactly(
+            PathFragment.create("runfiles/" + MAIN_REPO_DIR_NAME + "/dir/file"),
+            artifact1,
+            PathFragment.create("runfiles/" + MAIN_REPO_DIR_NAME + "/dir/baz"),
+            artifact2);
+  }
+
+  @Test
+  public void testRunfilesOverriddenDerivedPath_pathMapped() throws Exception {
+    Artifact artifact =
+        ActionsTestUtil.createArtifact(
+            ArtifactRoot.asSourceRoot(Root.fromPath(fs.getPath("/root"))),
+            fs.getPath("/root/dir/file"));
+    Runfiles runfiles = new Runfiles.Builder().addArtifact(artifact).build();
+    RunfilesTree runfilesTree =
+        AnalysisTestUtil.createRunfilesTree(
+            PathFragment.create("bazel-out/k8-opt/bin/custom_runfiles"), runfiles);
+
+    expander.addSingleRunfilesTreeToInputs(
+        runfilesTree,
+        inputMap,
+        new FakeActionInputFileCache(),
+        // Embed the mapped path's basename into the config segment to verify that pathMapper.map
+        // is called on the full overridden runfiles path rather than stripping a suffix.
+        execPath ->
+            PathFragment.create(
+                execPath.getPathString().replace("k8-opt", execPath.getBaseName())));
+
+    assertThat(inputMap)
+        .containsExactly(
+            PathFragment.create(
+                "bazel-out/custom_runfiles/bin/custom_runfiles/"
+                    + MAIN_REPO_DIR_NAME
+                    + "/dir/file"),
+            artifact);
+  }
+
+  @Test
+  public void testRunfilesDotRunfilesBaseName_pathMapped() throws Exception {
+    Artifact artifact =
+        ActionsTestUtil.createArtifact(
+            ArtifactRoot.asSourceRoot(Root.fromPath(fs.getPath("/root"))),
+            fs.getPath("/root/dir/file"));
+    Runfiles runfiles = new Runfiles.Builder().addArtifact(artifact).build();
+    RunfilesTree runfilesTree =
+        AnalysisTestUtil.createRunfilesTree(PathFragment.create(".runfiles"), runfiles);
+
+    expander.addSingleRunfilesTreeToInputs(
+        runfilesTree,
+        inputMap,
+        new FakeActionInputFileCache(),
+        execPath -> PathFragment.create(execPath.getPathString().replace("k8-opt/", "")));
+
+    assertThat(inputMap)
+        .containsExactly(
+            PathFragment.create(".runfiles/" + MAIN_REPO_DIR_NAME + "/dir/file"), artifact);
+  }
+
+  @Test
   public void testRunfilesSymlink() throws Exception {
     Artifact artifact =
         ActionsTestUtil.createArtifact(
