@@ -6448,7 +6448,7 @@ public class StarlarkCcCommonTest extends BuildViewTestCase {
     setupCcOutputsTest();
     reporter.removeHandler(failFastHandler);
 
-    for (String extension : Link.OBJECT_FILETYPES.getExtensions()) {
+    for (String extension : ImmutableList.of(".o", ".obj", ".pic.o", ".opb", ".bc")) {
       scratch.deleteFile("foo/BUILD");
       scratch.file(
           "foo/BUILD",
