@@ -202,7 +202,7 @@ public class ExpandedSpawnLogContext extends SpawnLogContext {
                       && toolFiles.contains(treeFileArtifact.getParent()))
                   || toolRunfilesDirectories.stream().anyMatch(displayPath::startsWith);
 
-          Path contentPath = fileSystem.getPath(execRoot.getRelative(input.getExecPathString()));
+          Path contentPath = fileSystem.getPath(execRoot.getRelative(input.getExecPath()));
 
           if (isInputDirectory(input, inputMetadataProvider)) {
             listDirectoryContents(
@@ -248,7 +248,7 @@ public class ExpandedSpawnLogContext extends SpawnLogContext {
         builder.addAllListedOutputs(outputPaths);
         try {
           for (ActionInput output : spawn.getOutputFiles()) {
-            Path path = fileSystem.getPath(execRoot.getRelative(output.getExecPathString()));
+            Path path = fileSystem.getPath(execRoot.getRelative(output.getExecPath()));
             if (!output.isDirectory() && !output.isSymlink() && path.isFile()) {
               builder
                   .addActualOutputsBuilder()
