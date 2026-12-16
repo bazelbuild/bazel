@@ -104,6 +104,7 @@ public final class Types {
   public static final StarlarkType INT = new IntType();
   public static final StarlarkType FLOAT = new FloatType();
   public static final StarlarkType STR = new StrType();
+  public static final StarlarkType ELLIPSIS = new EllipsisType();
   // The type of a reified type value; for example, the type of the symbol introduced by a type
   // alias statement.
   public static final StarlarkType TYPE = new TypeType();
@@ -136,6 +137,7 @@ public final class Types {
   public static final TypeConstructor INT_CONSTRUCTOR = wrapType("int", INT);
   public static final TypeConstructor FLOAT_CONSTRUCTOR = wrapType("float", FLOAT);
   public static final TypeConstructor STR_CONSTRUCTOR = wrapType("str", STR);
+  public static final TypeConstructor ELLIPSIS_CONSTRUCTOR = wrapType("EllipsisType", ELLIPSIS);
   public static final TypeConstructor LIST_CONSTRUCTOR = wrapTypeConstructor("list", Types::list);
   public static final TypeConstructor DICT_CONSTRUCTOR = wrapTypeConstructor("dict", Types::dict);
   public static final TypeConstructor SET_CONSTRUCTOR = wrapTypeConstructor("set", Types::set);
@@ -169,6 +171,7 @@ public final class Types {
         .put("int", INT_CONSTRUCTOR)
         .put("float", FLOAT_CONSTRUCTOR)
         .put("str", STR_CONSTRUCTOR)
+        .put("EllipsisType", ELLIPSIS_CONSTRUCTOR)
         .put("list", LIST_CONSTRUCTOR)
         .put("dict", DICT_CONSTRUCTOR)
         .put("set", SET_CONSTRUCTOR)
@@ -502,6 +505,27 @@ public final class Types {
     @Override
     protected boolean isComparable(StarlarkType that, TypeContext context) {
       return that.equals(STR) || that.equals(ANY);
+    }
+  }
+
+  private static final class EllipsisType extends StarlarkType {
+    // Singleton.
+    private EllipsisType() {}
+
+    @Override
+    public String typeRepr() {
+      // Like in Python
+      return "EllipsisType";
+    }
+
+    @Override
+    public int hashCode() {
+      return EllipsisType.class.hashCode();
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      return obj instanceof EllipsisType;
     }
   }
 

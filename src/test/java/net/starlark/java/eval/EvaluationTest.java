@@ -1095,6 +1095,7 @@ public final class EvaluationTest {
     try (Mutability mu = Mutability.create("test")) {
       StarlarkThread thread = StarlarkThread.createTransient(mu, semantics);
       assertThat(Starlark.getStarlarkType(Starlark.NONE, semantics)).isEqualTo(Types.NONE);
+      assertThat(Starlark.getStarlarkType(Starlark.ELLIPSIS, semantics)).isEqualTo(Types.ELLIPSIS);
       assertThat(Starlark.getStarlarkType(true, semantics)).isEqualTo(Types.BOOL);
       assertThat(Starlark.getStarlarkType(StarlarkInt.of(1), semantics)).isEqualTo(Types.INT);
       assertThat(Starlark.getStarlarkType(StarlarkFloat.of(1.1), semantics)).isEqualTo(Types.FLOAT);
@@ -1192,5 +1193,45 @@ public final class EvaluationTest {
                   semantics))
           .isEqualTo(Types.sequence(Types.INT));
     }
+  }
+
+  @Test
+  public void testEllipsis() throws Exception {
+    ev.new Scenario()
+        .testExpression("...", Starlark.ELLIPSIS)
+        .testExpression("type(...)", "EllipsisType")
+        .testExpression("str(...)", "...")
+        .testExpression("repr(...)", "...")
+        .testExpression("bool(...)", true)
+        .testExpression("not ...", false)
+        .testExpression("... == ...", true)
+        .testExpression("... != ...", false)
+        .testExpression("... == None", false)
+        .testExpression("... == '...'", false)
+        .testExpression("... == True", false)
+        .testExpression("{...: 'val'}[...]", "val")
+        .testExpression("... in [1, ..., 2]", true)
+        .testExpression("... in {...: 1}", true)
+        .testEval("dir(...)", "[]")
+        .testExpression("hasattr(..., 'foo')", false)
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> EllipsisType", "... < ...")
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> EllipsisType", "... <= ...")
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> EllipsisType", "... > ...")
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> EllipsisType", "... >= ...")
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> int", "... < 1")
+        .testIfErrorContains(
+            "unsupported binary operation: EllipsisType + EllipsisType", "... + ...")
+        .testIfErrorContains("unsupported binary operation: int in EllipsisType", "1 in ...")
+        .testIfErrorContains("unsupported unary operation: -EllipsisType", "-...")
+        .testIfErrorContains("unsupported unary operation: +EllipsisType", "+...")
+        .testIfErrorContains("unsupported unary operation: ~EllipsisType", "~...")
+        .testIfErrorContains("got value of type 'EllipsisType'", "len(...)")
+        .testIfErrorContains("'EllipsisType' object is not callable", "...()")
+        .testIfErrorContains("type 'EllipsisType' has no operator [](int)", "...[0]")
+        .testIfErrorContains("invalid slice operand: EllipsisType", "...[0:1]")
+        .testIfErrorContains("type 'EllipsisType' is not iterable", "[x for x in ...]")
+        .testIfErrorContains("'EllipsisType' value has no field or method 'foo'", "....foo");
+
+    ev.new Scenario().setUp("def foo(): ...").testExpression("foo()", Starlark.NONE);
   }
 }

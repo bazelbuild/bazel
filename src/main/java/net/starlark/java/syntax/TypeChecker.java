@@ -148,6 +148,7 @@ public final class TypeChecker extends NodeVisitor {
       case StringLiteral _ -> Types.STR;
       case IntLiteral _ -> Types.INT;
       case FloatLiteral _ -> Types.FLOAT;
+      case Ellipsis _ -> Types.ELLIPSIS;
       case CastExpression cast -> {
         var _ = infer(cast.getValue()); // only to verify the value expr is well-typed
         yield checkNotNull(
