@@ -97,7 +97,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.Nullable;
-import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.syntax.Location;
 
 /**
@@ -708,14 +707,13 @@ public final class DependencyResolver {
           throw handleDependencyRootCauseError(ctgValue, e.getLocation(), e.getMessage(), listener);
         }
 
-        PrecomputedValue precomputedValue =
-            (PrecomputedValue) env.getValue(PrecomputedValue.STARLARK_SEMANTICS.getKey());
-        if (precomputedValue == null) {
+        StarlarkBuiltinsValue starlarkBuiltinsValue =
+            (StarlarkBuiltinsValue) env.getValue(StarlarkBuiltinsValue.key());
+        if (starlarkBuiltinsValue == null) {
           return null;
         }
-        StarlarkSemantics starlarkSemantics = (StarlarkSemantics) precomputedValue.get();
         boolean requireMatchingAspectHintsProviders =
-            starlarkSemantics.getBool(
+            starlarkBuiltinsValue.starlarkSemantics.getBool(
                 BuildLanguageOptions.INCOMPATIBLE_REQUIRE_MATCHING_ASPECT_HINTS_PROVIDERS);
 
         state.dependencyMapProducer =

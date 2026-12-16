@@ -770,6 +770,23 @@ public final class ConfigurationsForTargetsTest extends AnalysisTestCase {
         .isEqualTo(TestType.EXCLUSIVE);
   }
 
+  @Test
+  public void configuredTargetDoesNotDependDirectlyOnStarlarkSemantics() throws Exception {
+    scratch.file(
+        "a/BUILD",
+        """
+        filegroup(name = "a")
+        """);
+    ConfiguredTarget target = Iterables.getOnlyElement(update("//a:a").getTargetsToBuild());
+    Iterable<SkyKey> directDeps =
+        skyframeExecutor
+            .getEvaluator()
+            .getInMemoryGraph()
+            .getIfPresent(target.getLookupKey())
+            .getDirectDeps();
+    assertThat(directDeps).doesNotContain(PrecomputedValue.STARLARK_SEMANTICS.getKey());
+  }
+
   private static class FakeBuildDriverKeyTestContext implements BuildDriverKeyTestContext {
     private final String testStrategy;
     private final boolean forceExclusiveTestsInParallel;
