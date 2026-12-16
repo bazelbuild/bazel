@@ -132,6 +132,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
@@ -837,10 +838,10 @@ public class BazelRepositoryModule extends BlazeModule {
     // The lock isn't held if beforeCommand rejected the repo contents cache path.
     if (repositoryCache.getRepoContentsCache().holdsSharedLock()) {
       if (analyzingSkyframeExecutor != null) {
-        InMemoryGraph graph = analyzingSkyframeExecutor.getEvaluator().getInMemoryGraph();
         repositoryCache
             .getRepoContentsCache()
-            .refreshEntriesUsedBy(repoName -> isUsedByAnalysis(graph, repoName));
+            .refreshEntriesUsedBy(
+                isUsedByAnalysis(analyzingSkyframeExecutor.getEvaluator().getInMemoryGraph()));
       }
       try {
         repositoryCache.getRepoContentsCache().releaseSharedLock();
@@ -854,33 +855,42 @@ public class BazelRepositoryModule extends BlazeModule {
   }
 
   /**
-   * Whether a configured target or aspect transitively depends on the repo, which a query that only
-   * loads its packages doesn't create. Without the reverse edges of {@code
-   * --notrack_incremental_state}, this can't be told and the answer is no.
+   * Returns a predicate for whether a configured target or aspect transitively depends on a given
+   * repo, which a query that only loads its packages doesn't create. Without the reverse edges of
+   * {@code --notrack_incremental_state}, this can't be told and the answer is no.
    */
-  private static boolean isUsedByAnalysis(InMemoryGraph graph, String repoName) {
-    SkyKey repoKey = RepositoryDirectoryValue.key(RepositoryName.createUnvalidated(repoName));
-    Set<SkyKey> seen = new HashSet<>();
-    ArrayDeque<SkyKey> toVisit = new ArrayDeque<>();
-    seen.add(repoKey);
-    toVisit.add(repoKey);
-    while (!toVisit.isEmpty()) {
-      SkyKey key = toVisit.poll();
-      if (key.functionName().equals(SkyFunctions.CONFIGURED_TARGET)
-          || key.functionName().equals(SkyFunctions.ASPECT)) {
-        return true;
-      }
-      InMemoryNodeEntry entry = graph.getIfPresent(key);
-      if (entry == null || !entry.keepsEdges() || !entry.isDone()) {
-        continue;
-      }
-      for (SkyKey rdep : entry.getReverseDepsForDoneEntry()) {
-        if (seen.add(rdep)) {
-          toVisit.add(rdep);
+  private static Predicate<String> isUsedByAnalysis(InMemoryGraph graph) {
+    // Every node a failed search visited has no configured target or aspect above it. Sharing them
+    // keeps the searches for many unused repos with common ancestors linear in the graph size.
+    Set<SkyKey> notUsedByAnalysis = new HashSet<>();
+    return repoName -> {
+      SkyKey repoKey = RepositoryDirectoryValue.key(RepositoryName.createUnvalidated(repoName));
+      Set<SkyKey> seen = new HashSet<>();
+      ArrayDeque<SkyKey> toVisit = new ArrayDeque<>();
+      seen.add(repoKey);
+      toVisit.add(repoKey);
+      while (!toVisit.isEmpty()) {
+        SkyKey key = toVisit.poll();
+        if (key.functionName().equals(SkyFunctions.CONFIGURED_TARGET)
+            || key.functionName().equals(SkyFunctions.ASPECT)) {
+          return true;
+        }
+        if (notUsedByAnalysis.contains(key)) {
+          continue;
+        }
+        InMemoryNodeEntry entry = graph.getIfPresent(key);
+        if (entry == null || !entry.keepsEdges() || !entry.isDone()) {
+          continue;
+        }
+        for (SkyKey rdep : entry.getReverseDepsForDoneEntry()) {
+          if (seen.add(rdep)) {
+            toVisit.add(rdep);
+          }
         }
       }
-    }
-    return false;
+      notUsedByAnalysis.addAll(seen);
+      return false;
+    };
   }
 
   @Override
