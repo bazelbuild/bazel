@@ -594,8 +594,7 @@ public class RuleContext extends TargetContext
    */
   public Artifact createOutputArtifact() {
     Target target = getTarget();
-    PathFragment rootRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(target.getName()));
+    PathFragment rootRelativePath = getPackageDirectory().getRelative(target.getName());
 
     return internalCreateOutputArtifact(rootRelativePath, target, OutputFile.Kind.FILE);
   }
@@ -606,8 +605,7 @@ public class RuleContext extends TargetContext
    * @see #createOutputArtifact()
    */
   public Artifact createOutputArtifact(OutputFile out) {
-    PathFragment packageRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(out.getName()));
+    PathFragment packageRelativePath = getPackageDirectory().getRelative(out.getName());
     return internalCreateOutputArtifact(packageRelativePath, out, out.getKind());
   }
 
@@ -624,7 +622,7 @@ public class RuleContext extends TargetContext
     String fileExtension = isDefaultExecGroupExecutingOnWindows() ? ".cmd" : ".sh";
 
     PathFragment rootRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(target.getName() + fileExtension));
+        getPackageDirectory().getRelative(target.getName() + fileExtension);
 
     return internalCreateOutputArtifact(rootRelativePath, target, OutputFile.Kind.FILE);
   }

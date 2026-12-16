@@ -1917,8 +1917,7 @@ Strip the given number of leading components from file paths on extraction. Only
           throw Starlark.errorf(
               "attempted to watch path under external repository directory: %s", e.getMessage());
         }
-        PathFragment repoRelPath =
-            relPath.relativeTo(PathFragment.createAlreadyNormalized(repoName.getName()));
+        PathFragment repoRelPath = relPath.subFragment(1);
         return RepoCacheFriendlyPath.createInsideWorkspace(repoName, repoRelPath);
       }
     }

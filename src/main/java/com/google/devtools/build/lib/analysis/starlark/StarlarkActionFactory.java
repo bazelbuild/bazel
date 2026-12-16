@@ -143,7 +143,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       throws EvalException {
     PathFragment fragment;
     if (Starlark.NONE.equals(sibling)) {
-      fragment = ruleContext.getPackageDirectory().getRelative(PathFragment.create(filename));
+      fragment = ruleContext.getPackageDirectory().getRelative(filename);
     } else {
       PathFragment original = ((Artifact) sibling).getOutputDirRelativePath();
       fragment = original.replaceName(filename);
@@ -494,8 +494,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       throws InterruptedException, EvalException {
     RuleContext ruleContext = getRuleContext();
     Artifact templateFile = (Artifact) templateObject;
-    PathFragment fragment =
-        ruleContext.getPackageDirectory().getRelative(PathFragment.create(outputFileName));
+    PathFragment fragment = ruleContext.getPackageDirectory().getRelative(outputFileName);
     Artifact buildInfoFile =
         isVolatile
             ? ruleContext
