@@ -132,6 +132,9 @@ public abstract class TransitiveBaseTraversalFunction<ProcessedTargetsT> impleme
         targetAndErrorIfAny,
         labelAspectEntries,
         labelAspectKeys);
+    if (env.valuesMissing()) {
+      return null;
+    }
 
     return computeSkyValue(targetAndErrorIfAny, processedTargets);
   }
