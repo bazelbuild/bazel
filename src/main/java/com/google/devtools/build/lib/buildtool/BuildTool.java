@@ -255,6 +255,9 @@ public class BuildTool {
       try (SilentCloseable c = Profiler.instance().profile("BuildStartingEvent")) {
         env.getEventBus()
             .post(BuildStartingEvent.create(env.getDirectories(), env.getOutputService(), request));
+        for (BlazeModule module : runtime.getBlazeModules()) {
+          module.buildStarting(request);
+        }
       }
       logger.atInfo().log("Build identifier: %s", request.getId());
 

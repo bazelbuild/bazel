@@ -284,6 +284,13 @@ public abstract class BlazeModule {
   }
 
   /**
+   * Called when a build starts, before target parsing and analysis.
+   *
+   * @param request the build request
+   */
+  public void buildStarting(BuildRequest request) {}
+
+  /**
    * Called after Bazel analyzes the build's top-level targets. This is called once per build if
    * --analyze is enabled. Modules can override this to perform extra checks on analysis results.
    *
