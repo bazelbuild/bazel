@@ -97,6 +97,7 @@ import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn.Code;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -145,6 +146,7 @@ public class RemoteSpawnCacheTest {
   @Mock private Predicate<ActionAnalysisMetadata> wasRewound;
 
   private FileSystem fs;
+  private boolean renameReplacesDirectories = true;
   private DigestUtil digestUtil;
   private Path execRoot;
   private TempPathGenerator tempPathGenerator;
@@ -328,6 +330,26 @@ public class RemoteSpawnCacheTest {
     return spawnWithStdout;
   }
 
+  private static Spawn pathMappedSpawnWithTreeOutput(String configSegment, ArtifactRoot root) {
+    return new SimpleSpawn(
+        new FakeOwner("Mnemonic", "Progress Message", "//dummy:label"),
+        ImmutableList.of("tool"),
+        ImmutableMap.of("VARIABLE", "value"),
+        ImmutableMap.of(ExecutionRequirements.SUPPORTS_PATH_MAPPING, ""),
+        SpawnInputs.of(
+            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            ImmutableList.of(
+                ActionInputHelper.fromPath("bazel-bin/%s/bin/input".formatted(configSegment)))),
+        /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+        /* outputs= */ ImmutableSet.of(
+            ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+                root, "%s/bin/dir".formatted(configSegment))),
+        /* mandatoryOutputs= */ null,
+        ResourceSet.ZERO,
+        execPath ->
+            execPath.subFragment(0, 1).getRelative("cfg").getRelative(execPath.subFragment(2)));
+  }
+
   private ActionResult createSuccessfulResult(Spawn spawn) {
     var result = ActionResult.newBuilder().setExitCode(0);
     for (var output : spawn.getOutputFiles()) {
@@ -377,7 +399,18 @@ public class RemoteSpawnCacheTest {
   @Before
   public final void setUp() throws Exception {
     MockitoAnnotations.initMocks(this);
-    fs = new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256);
+    fs =
+        new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256) {
+          @Override
+          public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+              throws IOException {
+            if (!renameReplacesDirectories
+                && isDirectory(targetPath, /* followSymlinks= */ false)) {
+              throw new IOException(targetPath + " (Access is denied)");
+            }
+            super.renameTo(sourcePath, targetPath);
+          }
+        };
     digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
     execRoot = fs.getPath("/exec/root");
     execRoot.createDirectoryAndParents();
@@ -953,6 +986,64 @@ public class RemoteSpawnCacheTest {
     if (rewound) {
       verify(combinedCache, never()).downloadActionResult(any(), any(), anyBoolean(), any());
     }
+  }
+
+  @Test
+  public void pathMappedActionWithTreeOutputIsDeduplicated() throws Exception {
+    // arrange
+    // Like Windows, refuse to rename onto an existing directory when running on Windows.
+    renameReplacesDirectories = OS.getCurrent() != OS.WINDOWS;
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "bazel-bin");
+    Spawn firstSpawn = pathMappedSpawnWithTreeOutput("k8-fastbuild", outputRoot);
+    FakeActionInputFileCache firstFakeFileCache = new FakeActionInputFileCache(execRoot);
+    firstFakeFileCache.createScratchInput(
+        Iterables.getOnlyElement(firstSpawn.getInputFiles().flatten()), "xyz");
+    SpawnExecutionContext firstPolicy =
+        createSpawnExecutionContext(firstSpawn, execRoot, firstFakeFileCache, outErr);
+
+    Spawn secondSpawn = pathMappedSpawnWithTreeOutput("k8-opt", outputRoot);
+    FakeActionInputFileCache secondFakeFileCache = new FakeActionInputFileCache(execRoot);
+    secondFakeFileCache.createScratchInput(
+        Iterables.getOnlyElement(secondSpawn.getInputFiles().flatten()), "xyz");
+    SpawnExecutionContext secondPolicy =
+        createSpawnExecutionContext(secondSpawn, execRoot, secondFakeFileCache, outErr);
+
+    RemoteExecutionService remoteExecutionService = cache.getRemoteExecutionService();
+    Mockito.doCallRealMethod().when(remoteExecutionService).waitForAndReuseOutputs(any(), any());
+    AtomicReference<Runnable> onUploadComplete = new AtomicReference<>();
+    Mockito.doAnswer(invocationOnMock -> {
+          onUploadComplete.set(invocationOnMock.getArgument(2));
+          return null;
+        })
+        .when(remoteExecutionService)
+        .uploadOutputs(any(), any(), any(), any());
+
+    // act
+    try (CacheHandle firstCacheHandle = cache.lookup(firstSpawn, firstPolicy)) {
+      Path firstDir = fs.getPath("/exec/root/bazel-bin/k8-fastbuild/bin/dir");
+      firstDir.createDirectoryAndParents();
+      FileSystemUtils.writeContent(firstDir.getRelative("file"), UTF_8, "hello");
+      firstCacheHandle.store(
+          new SpawnResult.Builder()
+              .setExitCode(0)
+              .setStatus(Status.SUCCESS)
+              .setRunnerName("test")
+              .build());
+    }
+    fs.getPath("/exec/root/bazel-bin/k8-opt/bin/dir").createDirectoryAndParents();
+    CacheHandle secondCacheHandle = cache.lookup(secondSpawn, secondPolicy);
+
+    // assert
+    assertThat(secondCacheHandle.hasResult()).isTrue();
+    assertThat(secondCacheHandle.getResult().getRunnerName()).isEqualTo("deduplicated");
+    assertThat(
+            FileSystemUtils.readContent(
+                fs.getPath("/exec/root/bazel-bin/k8-opt/bin/dir/file"), UTF_8))
+        .isEqualTo("hello");
+    onUploadComplete.get().run();
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(0);
   }
 
   @Test
