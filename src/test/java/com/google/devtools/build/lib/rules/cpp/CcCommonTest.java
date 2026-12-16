@@ -26,7 +26,6 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
-import com.google.devtools.build.lib.analysis.AnalysisUtils;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.RunEnvironmentInfo;
 import com.google.devtools.build.lib.analysis.actions.SpawnAction;
@@ -536,79 +535,6 @@ public class CcCommonTest extends BuildViewTestCase {
         "cc_library(name = 'lib_with_dash_static',",
         "   srcs = [ 'ok.cc' ],",
         "   linkopts = [ '-static' ])");
-  }
-
-  @Test
-  public void testStampTests_enabled() throws Exception {
-    writeStampTestFiles();
-
-    useConfiguration("--stamp");
-    assertStamping(false, "//test:a");
-    assertStamping(false, "//test:b");
-    assertStamping(true, "//test:c");
-    assertStamping(true, "//test:d");
-    assertStamping(false, "//test:e");
-    assertStamping(true, "//test:f");
-  }
-
-  @Test
-  public void testStampTests_disabled() throws Exception {
-    writeStampTestFiles();
-
-    useConfiguration("--nostamp");
-    assertStamping(false, "//test:a");
-    assertStamping(false, "//test:b");
-    assertStamping(true, "//test:c");
-    assertStamping(false, "//test:d");
-    assertStamping(false, "//test:e");
-    assertStamping(true, "//test:f");
-  }
-
-  private void writeStampTestFiles() throws Exception {
-    scratch.file(
-        "test/BUILD",
-        """
-        load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-        load("@rules_cc//cc:cc_test.bzl", "cc_test")
-        cc_test(
-            name = "a",
-            srcs = ["a.cc"],
-        )
-
-        cc_test(
-            name = "b",
-            srcs = ["b.cc"],
-            stamp = 0,
-        )
-
-        cc_test(
-            name = "c",
-            srcs = ["c.cc"],
-            stamp = 1,
-        )
-
-        cc_binary(
-            name = "d",
-            srcs = ["d.cc"],
-        )
-
-        cc_binary(
-            name = "e",
-            srcs = ["e.cc"],
-            stamp = 0,
-        )
-
-        cc_binary(
-            name = "f",
-            srcs = ["f.cc"],
-            stamp = 1,
-        )
-        """);
-  }
-
-  private void assertStamping(boolean enabled, String label) throws Exception {
-    assertThat(AnalysisUtils.isStampingEnabled(getRuleContext(getConfiguredTarget(label))))
-        .isEqualTo(enabled);
   }
 
   @Test

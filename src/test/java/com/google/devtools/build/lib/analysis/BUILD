@@ -144,8 +144,6 @@ java_test(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis:transitive_info_provider",
-        "//src/main/java/com/google/devtools/build/lib/packages",
-        "//src/test/java/com/google/devtools/build/lib/analysis/util",
         "//third_party/java/auto:auto_value",
         "//third_party/java/junit",
         "//third_party/java/truth",
