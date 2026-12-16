@@ -171,18 +171,30 @@ public final class StaticTypeCheckTest {
   }
 
   @Test
+  public void ellipsisType() {
+    assertValid("x: EllipsisType = ...");
+
+    assertInvalid(
+        "cannot assign type 'EllipsisType' to 'x' of type 'int'",
+        """
+        x: int = ...
+        """);
+  }
+
+  @Test
   public void universalTypeConstructors() {
     assertValid(
         """
         # Type constructors from UNIVERSE_EXTRA_TYPE_CONSTRUCTORS can be used as types ...
-        def f(x: Mapping[str, Any] | Sequence[object]) -> Collection:
+        def f(x: Mapping[str, Any] | Sequence[object] | EllipsisType) -> Collection | EllipsisType:
             return x
 
         f([1, 2, 3])
         f({"a": 1, "b": "foobar"})
+        f(...)
 
         # ... and also as values (e.g. for isinstance checks)
-        print([Any, object, Collection, Mapping, Sequence])
+        print([Any, object, Collection, Mapping, Sequence, EllipsisType])
         """);
   }
 
@@ -190,7 +202,8 @@ public final class StaticTypeCheckTest {
   public void universalTypeConstructors_disabledAsValues_ifTypeSyntaxResolutionDisabled() {
     options.resolveTypeSyntax(false);
 
-    for (String name : ImmutableList.of("Any", "object", "Collection", "Mapping", "Sequence")) {
+    for (String name :
+        ImmutableList.of("Any", "object", "Collection", "Mapping", "Sequence", "EllipsisType")) {
       assertInvalid(
           String.format("name '%s' is not defined", name), String.format("print(%s)", name));
     }

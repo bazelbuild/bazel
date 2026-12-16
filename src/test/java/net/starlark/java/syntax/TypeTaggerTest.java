@@ -231,12 +231,14 @@ public class TypeTaggerTest {
     assertThat(extractType("int")).isEqualTo(Types.INT);
     assertThat(extractType("float")).isEqualTo(Types.FLOAT);
     assertThat(extractType("str")).isEqualTo(Types.STR);
+    assertThat(extractType("EllipsisType")).isEqualTo(Types.ELLIPSIS);
 
     assertExtractTypeFails("None[bool]", "'None' does not accept arguments");
     assertExtractTypeFails("bool[bool]", "'bool' does not accept arguments");
     assertExtractTypeFails("int[bool]", "'int' does not accept arguments");
     assertExtractTypeFails("float[bool]", "'float' does not accept arguments");
     assertExtractTypeFails("str[bool]", "'str' does not accept arguments");
+    assertExtractTypeFails("EllipsisType[bool]", "'EllipsisType' does not accept arguments");
   }
 
   @Test

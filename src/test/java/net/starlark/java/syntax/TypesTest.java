@@ -103,11 +103,8 @@ public class TypesTest {
 
   @Test
   public void assignability_primitiveTypesAreIncompatible() {
-    assertIncomparable(Types.INT, Types.STR);
-    assertIncomparable(Types.INT, Types.FLOAT); // unlike Python
-    assertIncomparable(Types.STR, Types.FLOAT);
-    assertIncomparable(Types.BOOL, Types.INT); // unlike Python
-    assertIncomparable(Types.NONE, Types.STR);
+    // Unlike in Python, int and float are not assignable to each other.
+    assertIncomparable(Types.NONE, Types.BOOL, Types.INT, Types.FLOAT, Types.STR, Types.ELLIPSIS);
   }
 
   @Test

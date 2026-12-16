@@ -23,6 +23,7 @@ java_library(
         "CpuProfiler.java",
         "Debug.java",
         "Dict.java",
+        "EllipsisValue.java",
         "Eval.java",
         "EvalException.java",
         "EvalUtils.java",

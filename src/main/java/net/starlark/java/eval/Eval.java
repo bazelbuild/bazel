@@ -593,9 +593,10 @@ final class Eval {
       case SliceExpression slice -> evalSlice(fr, slice);
       case StringLiteral str -> str.getValue();
       case UnaryOperatorExpression unop -> evalUnaryOperator(fr, unop);
-      // Ellipsis and TypeApplication only appear in type expressions and should be unreachable from
-      // evaluated code.
-      case Ellipsis _, TypeApplication _ ->
+      case Ellipsis ellipsis -> Starlark.ELLIPSIS;
+      // TypeApplication only appear in type expressions and should be unreachable from evaluated
+      // code.
+      case TypeApplication _ ->
           throw new IllegalArgumentException(
               "unexpected expression: " + expr.getClass().getSimpleName());
     };

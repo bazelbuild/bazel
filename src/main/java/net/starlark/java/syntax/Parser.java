@@ -115,10 +115,6 @@ final class Parser {
    */
   private DocComments mostRecentDocCommentBlock = null;
 
-  // State tracking whether we're currently parsing a type expression.
-  // Used for conditionally allowing the Ellipsis token.
-  private boolean insideTypeExpr = false;
-
   // TODO(adonovan): opt: compute this by subtraction.
   private static final Map<TokenKind, TokenKind> augmentedAssignments =
       new ImmutableMap.Builder<TokenKind, TokenKind>()
@@ -681,7 +677,7 @@ final class Parser {
   //          | dict_expression
   //          | '-' primary_with_suffix
   //          | cast_expression
-  //          | ellipsis                   // if in type expression
+  //          | ellipsis
   private Expression parsePrimary() {
     switch (token.kind) {
       case INT:
@@ -794,10 +790,6 @@ final class Parser {
         return parseIsInstanceExpression();
 
       case ELLIPSIS:
-        if (!insideTypeExpr) {
-          syntaxError("ellipsis ('...') is not allowed outside type expressions");
-          // Fall-through, may as well emit this instead of makeErrorExpression().
-        }
         int offset = nextToken();
         return new Ellipsis(locs, offset);
 
@@ -1123,17 +1115,13 @@ final class Parser {
   // parser to never fail on parsing a type annotation it doesn't recognize (e.g. supported by a
   // future version of Bazel), so long as it's valid expression syntax.
   private Expression parseTypeExprWithFallback() {
-    Expression result;
-    this.insideTypeExpr = true;
     if (options.tolerateInvalidTypeExpressions()) {
       // parseTest, because allowing unparenthesized tuples here would consume subsequent params in
       // function signatures.
-      result = parseTest();
+      return parseTest();
     } else {
-      result = parseTypeExpr();
+      return parseTypeExpr();
     }
-    this.insideTypeExpr = false;
-    return result;
   }
 
   // TypeExpr = TypeAtom {'|' TypeAtom}.
