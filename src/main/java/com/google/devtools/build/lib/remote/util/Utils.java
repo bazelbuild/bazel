@@ -21,11 +21,13 @@ import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.util.stream.Collectors.joining;
 
 import build.bazel.remote.execution.v2.Action;
 import build.bazel.remote.execution.v2.ActionResult;
 import build.bazel.remote.execution.v2.Digest;
+import build.bazel.remote.execution.v2.ExecutedActionMetadata;
 import build.bazel.remote.execution.v2.Platform;
 import com.google.common.base.Ascii;
 import com.google.common.base.Throwables;
@@ -146,8 +148,7 @@ public final class Utils {
       boolean cacheHit,
       String runnerName,
       @Nullable InMemoryOutput inMemoryOutput,
-      Timestamp executionStartTimestamp,
-      Timestamp executionCompletedTimestamp,
+      ExecutedActionMetadata executionMetadata,
       SpawnMetrics spawnMetrics,
       String mnemonic) {
     SpawnResult.Builder builder =
@@ -157,16 +158,19 @@ public final class Utils {
             .setExitCode(exitCode)
             .setRunnerName(cacheHit ? runnerName + " cache hit" : runnerName)
             .setCacheHit(cacheHit)
-            .setStartTime(timestampToInstant(executionStartTimestamp))
+            .setStartTime(timestampToInstant(executionMetadata.getExecutionStartTimestamp()))
             .setWallTimeInMs(
                 (int)
                     java.time.Duration.between(
-                            timestampToInstant(executionStartTimestamp),
-                            timestampToInstant(executionCompletedTimestamp))
+                            timestampToInstant(executionMetadata.getExecutionStartTimestamp()),
+                            timestampToInstant(executionMetadata.getExecutionCompletedTimestamp()))
                         .toMillis())
             .setSpawnMetrics(spawnMetrics)
             .setRemote(true)
             .setDigest(digestUtil.asSpawnLogProto(actionKey));
+    if (!executionMetadata.getWorker().isEmpty()) {
+      builder.setExecutorHostname(unicodeToInternal(executionMetadata.getWorker()));
+    }
     if (exitCode != 0) {
       builder.setFailureDetail(
           FailureDetail.newBuilder()

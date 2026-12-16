@@ -2057,6 +2057,23 @@ public abstract class SpawnLogContextTestBase {
   }
 
   @Test
+  public void testExecutorHostname() throws Exception {
+    SpawnLogContext context = createSpawnLogContext();
+
+    SpawnResult result = defaultSpawnResultBuilder().setExecutorHostname("worker-1").build();
+
+    context.logSpawn(
+        defaultSpawn(),
+        createInputMetadataProvider(),
+        createInputMap(),
+        fs,
+        defaultTimeout(),
+        result);
+
+    closeAndAssertLog(context, defaultSpawnExecBuilder().setExecutorHostname("worker-1").build());
+  }
+
+  @Test
   public void testTimeout() throws Exception {
     SpawnLogContext context = createSpawnLogContext();
 

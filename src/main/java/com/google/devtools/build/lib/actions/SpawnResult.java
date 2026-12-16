@@ -158,8 +158,9 @@ public interface SpawnResult {
 
   /**
    * Returns the host name of the executor or {@code null}. This information is intended for
-   * debugging purposes, especially for remote execution systems. Remote caches usually do not store
-   * the original host name, so this is generally {@code null} for cache hits.
+   * debugging purposes, especially for remote execution systems. For remote execution and remote
+   * cache hits, this is the worker reported by the remote system, which for cache hits is the
+   * worker that originally executed the spawn.
    */
   @Nullable
   String getExecutorHostName();
