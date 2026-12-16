@@ -568,9 +568,12 @@ public class BuildView {
     ImmutableSet<Label> labels = loadingResult.getTargetLabels();
     ImmutableMap.Builder<Label, Target> builder =
         ImmutableMap.builderWithExpectedSize(labels.size());
+    Package pkg = null;
     for (Label label : labels) {
-      Package pkg =
-          checkNotNull(skyframeExecutor.getExistingPackage(label.getPackageIdentifier()), label);
+      if (pkg == null || !pkg.getPackageIdentifier().equals(label.getPackageIdentifier())) {
+        pkg =
+            checkNotNull(skyframeExecutor.getExistingPackage(label.getPackageIdentifier()), label);
+      }
       Target target = checkNotNull(pkg.getTargetOrNull(label.getName()), label);
       builder.put(label, target);
     }
@@ -686,8 +689,8 @@ public class BuildView {
       boolean includeExecutionPhase)
       throws InterruptedException, ViewCreationFailedException {
     ImmutableSet<Label> testsToRun = loadingResult.getTestsToRunLabels();
-    Set<ConfiguredTarget> configuredTargets =
-        new LinkedHashSet<>(skyframeAnalysisResult.getConfiguredTargets());
+    ImmutableSet<ConfiguredTarget> configuredTargets =
+        skyframeAnalysisResult.getConfiguredTargets();
     ImmutableMap<AspectKey, ConfiguredAspect> aspects = skyframeAnalysisResult.getAspects();
 
     boolean hasError =
@@ -763,7 +766,7 @@ public class BuildView {
           (SkyframeAnalysisAndExecutionResult) skyframeAnalysisResult;
       return new AnalysisAndExecutionResult(
           configuration,
-          ImmutableSet.copyOf(configuredTargets),
+          configuredTargets,
           aspects,
           allTargetsToTest == null ? null : ImmutableSet.copyOf(allTargetsToTest),
           ImmutableSet.copyOf(targetsToSkip),
@@ -806,7 +809,7 @@ public class BuildView {
         };
     return new AnalysisResult(
         configuration,
-        ImmutableSet.copyOf(configuredTargets),
+        configuredTargets,
         aspects,
         allTargetsToTest == null ? null : ImmutableSet.copyOf(allTargetsToTest),
         ImmutableSet.copyOf(targetsToSkip),

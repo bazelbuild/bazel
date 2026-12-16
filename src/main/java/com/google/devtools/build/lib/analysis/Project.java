@@ -30,6 +30,7 @@ import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.runtime.ConfigFlagDefinitions;
@@ -272,25 +273,28 @@ public final class Project {
       ExtendedEventHandler eventHandler)
       throws ProjectResolutionException {
     // TODO: b/324127050 - Support other repos.
-    ImmutableMap<Label, ProjectFilesLookupValue.Key> targetsToSkyKeys =
-        targets.stream()
-            .collect(
-                toImmutableMap(
-                    target -> target,
-                    target -> ProjectFilesLookupValue.key(target.getPackageIdentifier())));
+    ImmutableSet<Label> labels = ImmutableSet.copyOf(targets);
+    if (labels.size() != targets.size()) {
+      throw new IllegalArgumentException("Duplicate target labels");
+    }
+    // Project lookup is per package. Preserve the first-seen package order for evaluation
+    // and the original label order when expanding the results.
+    Map<PackageIdentifier, ProjectFilesLookupValue.Key> keys = new LinkedHashMap<>();
+    for (Label label : labels) {
+      keys.computeIfAbsent(label.getPackageIdentifier(), ProjectFilesLookupValue::key);
+    }
     var evalResult =
-        skyframeExecutor.evaluateSkyKeys(
-            eventHandler, targetsToSkyKeys.values(), /* keepGoing= */ false);
-      if (evalResult.hasError()) {
+        skyframeExecutor.evaluateSkyKeys(eventHandler, keys.values(), /* keepGoing= */ false);
+    if (evalResult.hasError()) {
       throw new ProjectResolutionException(
           "Error finding project files", evalResult.getError().getException());
-      }
+    }
 
     ImmutableMultimap.Builder<Label, Label> ans = ImmutableMultimap.builder();
-    for (var entry : targetsToSkyKeys.entrySet()) {
+    for (Label label : labels) {
       ProjectFilesLookupValue containingProjects =
-          (ProjectFilesLookupValue) evalResult.get(entry.getValue());
-      ans.putAll(entry.getKey(), containingProjects.getProjectFiles());
+          (ProjectFilesLookupValue) evalResult.get(keys.get(label.getPackageIdentifier()));
+      ans.putAll(label, containingProjects.getProjectFiles());
     }
     return ans.build();
   }
