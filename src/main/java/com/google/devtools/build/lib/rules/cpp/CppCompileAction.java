@@ -2007,7 +2007,8 @@ public class CppCompileAction extends AbstractAction
    * Returns the absolute builtin include directories, parsed with the path semantics of {@code
    * execOs}, which need not match the host OS.
    */
-  private ImmutableList<PathFragment> getPermittedSystemIncludePrefixes(OS execOs) {
+  @VisibleForTesting
+  ImmutableList<PathFragment> getPermittedSystemIncludePrefixes(OS execOs) {
     ImmutableList.Builder<PathFragment> systemIncludePrefixes = ImmutableList.builder();
     for (PathFragment includePath : getBuiltInIncludeDirectories()) {
       PathFragment execIncludePath = PathFragment.createForOs(includePath.getPathString(), execOs);
