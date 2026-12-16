@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.bazel.repository.downloader;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Ascii;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableMap;
@@ -29,6 +30,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLConnection;
@@ -132,11 +134,14 @@ class HttpConnector {
       HttpURLConnection connection = null;
       try {
         ProxyInfo proxyInfo = proxyHelper.createProxyIfNeeded(url);
-        connection = (HttpURLConnection) url.toURL().openConnection(proxyInfo.proxy());
-        // For HTTP connections through authenticated proxies, set the Proxy-Authorization header.
-        // For HTTPS, Java's HttpURLConnection handles CONNECT tunneling internally using the
-        // Authenticator we set in ProxyHelper.
-        if (proxyInfo.hasCredentials() && Ascii.equalsIgnoreCase(url.getScheme(), "http")) {
+        connection = openConnection(url, proxyInfo.proxy());
+        // For HTTP connections through authenticated HTTP proxies, set the Proxy-Authorization
+        // header. For HTTPS, Java's HttpURLConnection handles CONNECT tunneling internally using
+        // the Authenticator we set in ProxyHelper. Non-HTTP proxies (such as SOCKS) do not consume
+        // this header, so omit it rather than relying on the JDK to drop it.
+        if (proxyInfo.proxy().type() == Proxy.Type.HTTP
+            && proxyInfo.hasCredentials()
+            && HttpUtils.isProtocol(url, "http")) {
           connection.setRequestProperty(
               "Proxy-Authorization", proxyInfo.getProxyAuthorizationHeader());
         }
@@ -310,6 +315,12 @@ class HttpConnector {
         throw e;
       }
     }
+  }
+
+  /** Creates a connection to {@code url} through {@code proxy} without connecting it yet. */
+  @VisibleForTesting
+  HttpURLConnection openConnection(URI url, Proxy proxy) throws IOException {
+    return (HttpURLConnection) url.toURL().openConnection(proxy);
   }
 
   private String describeHttpResponse(HttpURLConnection connection) throws IOException {
