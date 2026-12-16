@@ -1327,6 +1327,20 @@ public final class BazelRulesModule extends BlazeModule {
         metadataTags = {OptionMetadataTag.DEPRECATED},
         help = "Deprecated no-op.")
     public abstract boolean getExperimentalStarlarkDynamicTypeChecking();
+
+    /**
+     * @deprecated Legacy {@code +<file>} project-file support has been removed; this flag is a
+     *     no-op. See b/254056892.
+     */
+    @Deprecated
+    @Option(
+        name = "experimental_allow_project_files",
+        defaultValue = "false",
+        documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+        effectTags = {OptionEffectTag.NO_OP},
+        metadataTags = {OptionMetadataTag.DEPRECATED},
+        help = "Deprecated no-op.")
+    public abstract boolean getAllowProjectFiles();
   }
 
   @Override

@@ -540,24 +540,6 @@ java_library(
 )
 
 java_library(
-    name = "project_file_support",
-    srcs = ["ProjectFileSupport.java"],
-    deps = [
-        ":common_command_options",
-        ":project_file",
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//src/main/java/com/google/devtools/build/lib/pkgcache",
-        "//src/main/java/com/google/devtools/build/lib/pkgcache:package_options",
-        "//src/main/java/com/google/devtools/build/lib/runtime/events",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:bazel_skyframe_executor_constants",
-        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
-        "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//src/main/java/com/google/devtools/common/options",
-    ],
-)
-
-java_library(
     name = "test_summary_printer",
     srcs = ["TestSummaryPrinter.java"],
     deps = [
@@ -890,18 +872,6 @@ java_library(
 )
 
 java_library(
-    name = "project_file",
-    srcs = ["ProjectFile.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
-        "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//src/main/java/com/google/devtools/common/options",
-    ],
-)
-
-java_library(
     name = "build_event_streamer",
     srcs = ["BuildEventStreamer.java"],
     deps = [
@@ -1080,8 +1050,6 @@ java_library(
         ":memory_pressure",
         ":original_unstructured_command_line_event",
         ":passive_experimental_event_handler",
-        ":project_file",
-        ":project_file_support",
         ":quiescing_executors_impl",
         ":rc_chunk_of_args",
         ":repository_remote_helpers_factory",

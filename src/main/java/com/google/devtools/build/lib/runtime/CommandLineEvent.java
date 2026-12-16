@@ -235,11 +235,6 @@ public abstract class CommandLineEvent implements BuildEventWithOrderConstraint 
      * command and its options.
      */
     CommandLineSection getResidual() {
-      // Potential further split: how the residual, if any is accepted, gets interpreted depends on
-      // the command. For example, for build commands, we might want to consider separating out
-      // project files, as in runtime.commands.ProjectFileSupport. To properly report this, we would
-      // need to let the command customize how the residual is listed. This catch-all could serve
-      // as a default in this case.
       CommandLineSection.Builder builder =
           CommandLineSection.newBuilder().setSectionLabel("residual");
       if (commandName.equals("run") && !includeResidueInRunBepEvent && !residue.isEmpty()) {

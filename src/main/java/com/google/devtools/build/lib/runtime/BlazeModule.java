@@ -520,15 +520,6 @@ public abstract class BlazeModule {
   }
 
   /**
-   * Optionally returns a provider for project files that can be used to bundle targets and
-   * command-line options.
-   */
-  @Nullable
-  public ProjectFile.Provider createProjectFileProvider() {
-    return null;
-  }
-
-  /**
    * Optionally returns a factory to create coverage report actions; this is called once per build,
    * such that it can be affected by command options.
    *

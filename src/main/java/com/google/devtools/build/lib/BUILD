@@ -101,7 +101,6 @@ filegroup(
         "//src/main/java/com/google/devtools/build/lib/rules:srcs",
         "//src/main/java/com/google/devtools/build/lib/runtime:srcs",
         "//src/main/java/com/google/devtools/build/lib/runtime/commands:srcs",
-        "//src/main/java/com/google/devtools/build/lib/runtime/events:srcs",
         "//src/main/java/com/google/devtools/build/lib/runtime/mobileinstall:srcs",
         "//src/main/java/com/google/devtools/build/lib/sandbox:srcs",
         "//src/main/java/com/google/devtools/build/lib/sandbox/cgroups:srcs",
