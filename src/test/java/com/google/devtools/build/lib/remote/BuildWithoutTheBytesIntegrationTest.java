@@ -1425,6 +1425,78 @@ public class BuildWithoutTheBytesIntegrationTest extends BuildWithoutTheBytesInt
   }
 
   @Test
+  public void remoteAction_treeArtifactInputsLostRemotely_rewoundTogether() throws Exception {
+    // The disk cache serves action results whose outputs the remote cache may have lost since. A
+    // remotely executed consumer of these outputs only finds them lost when uploading its inputs.
+    // All of them should be rewound at once rather than one per attempt to execute the consumer.
+    assumeTrue(useDiskCache);
+    var cacheWorker = IntegrationTestUtils.createWorker();
+    try (var ignored = cacheWorker.start()) {
+      addOptions("--remote_executor=grpc://localhost:" + cacheWorker.getPort());
+      writeOutputDirRule();
+      write("BUILD");
+      write(
+          "a/BUILD",
+          """
+          load("//:output_dir.bzl", "output_dir")
+
+          TREES = ["tree%d" % i for i in range(5)]
+
+          [
+              output_dir(
+                  name = tree,
+                  content_map = {"file": tree},
+              )
+              for tree in TREES
+          ]
+
+          genrule(
+              name = "consumer",
+              srcs = TREES + ["consumer.in"],
+              outs = ["consumer.out"],
+              cmd = "cat %s $(location consumer.in) > $@" % " ".join(
+                  ["$(location :%s)/file" % tree for tree in TREES],
+              ),
+          )
+          """);
+      write("a/consumer.in", "one");
+
+      buildTarget("//a:consumer");
+
+      // Lose the files of all trees remotely, but keep the action results of their producers in
+      // the disk cache.
+      for (int i = 0; i < 5; i++) {
+        cacheWorker.evictBlob(("tree" + i).getBytes(UTF_8));
+      }
+
+      // Look up the producers again, as after a clean, and invalidate only the consumer.
+      var populatedDiskCacheDir = diskCacheDir;
+      getOutputBase().getRelative("action_cache").deleteTreesBelow();
+      restartServer();
+      addOptions(
+          "--remote_executor=grpc://localhost:" + cacheWorker.getPort(),
+          "--disk_cache=" + populatedDiskCacheDir.getPathString());
+      setDownloadToplevel();
+      enableActionRewinding();
+      write("a/consumer.in", "two");
+      var rewoundKeys = rewindingTestsHelper.collectOrderedRewoundKeys();
+      var actionEventRecorder = new ActionEventRecorder();
+      getRuntimeWrapper().registerSubscriber(actionEventRecorder);
+
+      buildTarget("//a:consumer");
+
+      assertRewoundActions(
+          rewoundKeys, "//a:tree0", "//a:tree1", "//a:tree2", "//a:tree3", "//a:tree4");
+      assertThat(
+              actionEventRecorder.getActionRewoundEvents().stream()
+                  .map(event ->
+                      event.getFailedRewoundAction().getOwner().getLabel().getCanonicalForm()))
+          .containsExactly("//a:consumer");
+      assertValidOutputFile("a/consumer.out", "tree0tree1tree2tree3tree4two\n");
+    }
+  }
+
+  @Test
   public void remoteFilesExpiredBetweenBuilds(@TestParameter boolean actionRewinding)
       throws Exception {
     // Arrange: Prepare workspace and populate remote cache
