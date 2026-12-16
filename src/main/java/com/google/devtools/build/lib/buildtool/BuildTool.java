@@ -115,6 +115,7 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheWri
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.CrashFailureDetails;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.RegexFilter;
@@ -684,24 +685,25 @@ public class BuildTool {
           analysisPostProcessor.process(request, env, runtime, analysisResult);
         }
 
+        BuildFailedException executionFailure = null;
         if (needsExecutionPhase(request.getBuildOptions())) {
           try (SilentCloseable closeable = Profiler.instance().profile("ExecutionTool.init")) {
             executionTool.init();
           }
-          executionTool.executeBuild(
-              request.getId(),
-              analysisResult,
-              result,
-              analysisResult.getPackageRoots(),
-              request.getTopLevelArtifactContext());
+          try {
+            executionTool.executeBuild(
+                request.getId(),
+                analysisResult,
+                result,
+                analysisResult.getPackageRoots(),
+                request.getTopLevelArtifactContext());
+          } catch (BuildFailedException e) {
+            executionFailure = e;
+          }
         } else {
           env.getReporter().post(new NoExecutionEvent());
         }
-        FailureDetail delayedFailureDetail = analysisResult.getFailureDetail();
-        if (delayedFailureDetail != null) {
-          throw new BuildFailedException(
-              delayedFailureDetail.getMessage(), DetailedExitCode.of(delayedFailureDetail));
-        }
+        throwDelayedBuildFailure(executionFailure, analysisResult.getFailureDetail());
 
         // Only run this post-build step for builds with SequencedSkyframeExecutor. Enabling the
         // aquery dump format feature will disable Skymeld, so it only runs in the non-Skymeld path.
@@ -836,15 +838,37 @@ public class BuildTool {
     // This is the --keep_going code path: Time to throw the delayed exceptions.
     // Keeping legacy behavior: for execution errors, keep the message of the BuildFailedException
     // empty.
-    if (analysisAndExecutionResult.getExecutionDetailedExitCode() != null) {
-      throw new BuildFailedException(
-          null, analysisAndExecutionResult.getExecutionDetailedExitCode());
-    }
+    DetailedExitCode executionDetailedExitCode =
+        analysisAndExecutionResult.getExecutionDetailedExitCode();
+    BuildFailedException executionFailure =
+        executionDetailedExitCode != null
+            ? new BuildFailedException(null, executionDetailedExitCode)
+            : null;
+    throwDelayedBuildFailure(executionFailure, analysisAndExecutionResult.getFailureDetail());
+  }
 
-    FailureDetail delayedFailureDetail = analysisAndExecutionResult.getFailureDetail();
+  /**
+   * Throws the higher-priority delayed {@code --keep_going} failure, preferring execution over
+   * analysis on a tie (or when execution failed catastrophically).
+   */
+  private void throwDelayedBuildFailure(
+      @Nullable BuildFailedException executionFailure, @Nullable FailureDetail delayedFailureDetail)
+      throws BuildFailedException {
+    DetailedExitCode analysisDetailedExitCode =
+        delayedFailureDetail != null ? DetailedExitCode.of(delayedFailureDetail) : null;
+    if (executionFailure != null) {
+      if (executionFailure.isCatastrophic()
+          || DetailedExitCodeComparator.INSTANCE.compare(
+                  executionFailure.getDetailedExitCode(), analysisDetailedExitCode)
+              >= 0) {
+        throw executionFailure;
+      }
+      if (!executionFailure.isErrorAlreadyShown()) {
+        reportExceptionError(executionFailure);
+      }
+    }
     if (delayedFailureDetail != null) {
-      throw new BuildFailedException(
-          delayedFailureDetail.getMessage(), DetailedExitCode.of(delayedFailureDetail));
+      throw new BuildFailedException(delayedFailureDetail.getMessage(), analysisDetailedExitCode);
     }
   }
 
@@ -1156,7 +1180,11 @@ public class BuildTool {
       detailedExitCode = e.getDetailedExitCode();
       reportExceptionError(e);
     } catch (ViewCreationFailedException e) {
-      detailedExitCode = DetailedExitCode.of(ExitCode.PARSING_FAILURE, e.getFailureDetail());
+      DetailedExitCode failureExitCode = DetailedExitCode.of(e.getFailureDetail());
+      detailedExitCode =
+          failureExitCode.getExitCode().isInfrastructureFailure()
+              ? failureExitCode
+              : DetailedExitCode.of(ExitCode.PARSING_FAILURE, e.getFailureDetail());
       reportExceptionError(e);
     } catch (ExitException e) {
       detailedExitCode = e.getDetailedExitCode();

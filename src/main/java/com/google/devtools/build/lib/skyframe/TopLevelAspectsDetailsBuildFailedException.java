@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.skyframe;
 
+import static java.util.Objects.requireNonNull;
+
 import com.google.devtools.build.lib.server.FailureDetails.Analysis;
 import com.google.devtools.build.lib.server.FailureDetails.Analysis.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -32,6 +34,12 @@ public final class TopLevelAspectsDetailsBuildFailedException
                 .setMessage(errorMessage)
                 .setAnalysis(Analysis.newBuilder().setCode(code))
                 .build());
+  }
+
+  TopLevelAspectsDetailsBuildFailedException(
+      String errorMessage, DetailedExitCode detailedExitCode) {
+    super(errorMessage);
+    this.detailedExitCode = requireNonNull(detailedExitCode);
   }
 
   @Override

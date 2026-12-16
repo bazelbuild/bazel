@@ -52,6 +52,8 @@ import com.google.devtools.build.lib.pkgcache.TestFilter;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue.ParsingFailure;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue.TargetPatternPhaseKey;
 import com.google.devtools.build.lib.skyframe.TargetPatternValue.TargetPatternKey;
+import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -85,13 +87,18 @@ final class TargetPatternPhaseFunction implements SkyFunction {
 
     // Determine targets to build:
     List<ParsingFailure> parsingFailures = new ArrayList<>();
+    DetailedExitCodeAccumulator errorExitCode = new DetailedExitCodeAccumulator();
     List<ExpandedPattern> expandedPatterns =
         getTargetsToBuild(
-            env, options, repositoryMappingValue.repositoryMapping(), parsingFailures);
+            env,
+            options,
+            repositoryMappingValue.repositoryMapping(),
+            parsingFailures,
+            errorExitCode);
     ResolvedTargets<Target> targets =
         env.valuesMissing()
             ? null
-            : mergeAll(expandedPatterns, !parsingFailures.isEmpty(), env, options);
+            : mergeAll(expandedPatterns, !parsingFailures.isEmpty(), env, options, errorExitCode);
 
     // Record labels before they're expanded. For example, if the build requests a test_suite //foo,
     // record //foo here instead of the tests the suite expands to.
@@ -234,7 +241,8 @@ final class TargetPatternPhaseFunction implements SkyFunction {
                 : nonExpandedLabels,
             targets.hasError(),
             expandedTargets.hasError(),
-            ImmutableList.copyOf(parsingFailures));
+            ImmutableList.copyOf(parsingFailures),
+            errorExitCode.get());
 
     env.getListener()
         .post(
@@ -291,7 +299,8 @@ final class TargetPatternPhaseFunction implements SkyFunction {
       Environment env,
       TargetPatternPhaseKey options,
       RepositoryMapping repoMapping,
-      List<ParsingFailure> parsingFailures)
+      List<ParsingFailure> parsingFailures,
+      DetailedExitCodeAccumulator errorExitCode)
       throws InterruptedException {
     TargetPattern.Parser parser =
         new TargetPattern.Parser(options.getOffset(), RepositoryName.MAIN, repoMapping);
@@ -307,6 +316,7 @@ final class TargetPatternPhaseFunction implements SkyFunction {
       } catch (TargetParsingException e) {
         String message = Strings.nullToEmpty(e.getMessage());
         parsingFailures.add(new ParsingFailure(pattern, message));
+        errorExitCode.record(e.getDetailedExitCode());
         // We post a PatternExpandingError here - the pattern could not be parsed, so we don't even
         // get to run TargetPatternFunction.
         env.getListener().post(PatternExpandingError.failed(pattern, message));
@@ -340,6 +350,7 @@ final class TargetPatternPhaseFunction implements SkyFunction {
         String rawPattern = pattern.getPattern();
         String errorMessage = Strings.nullToEmpty(e.getMessage());
         parsingFailures.add(new ParsingFailure(rawPattern, errorMessage));
+        errorExitCode.record(e.getDetailedExitCode());
         env.getListener().post(PatternExpandingError.failed(rawPattern, errorMessage));
         String message =
             options.isKeepGoing() ? "Skipping '" + rawPattern + "': " + errorMessage : errorMessage;
@@ -368,7 +379,8 @@ final class TargetPatternPhaseFunction implements SkyFunction {
       List<ExpandedPattern> expandedPatterns,
       boolean hasError,
       Environment env,
-      TargetPatternPhaseKey options)
+      TargetPatternPhaseKey options,
+      DetailedExitCodeAccumulator errorExitCode)
       throws InterruptedException {
     ResolvedTargets.Builder<Target> builder = ResolvedTargets.builder();
     builder.mergeError(hasError);
@@ -393,6 +405,7 @@ final class TargetPatternPhaseFunction implements SkyFunction {
       } catch (MissingDepException e) {
         return null;
       } catch (TargetParsingException e) {
+        errorExitCode.record(e.getDetailedExitCode());
         try {
           env.getValueOrThrow(TargetPatternErrorFunction.key(e), TargetParsingException.class);
         } catch (TargetParsingException ignore) {
@@ -533,6 +546,18 @@ final class TargetPatternPhaseFunction implements SkyFunction {
     static ExpandedPattern of(TargetPatternKey pattern, ResolvedTargets<Target> resolvedTargets) {
       return new ExpandedPattern(pattern, resolvedTargets);
     }
+  }
 
+  private static final class DetailedExitCodeAccumulator {
+    @Nullable private DetailedExitCode value;
+
+    void record(DetailedExitCode candidate) {
+      value = DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(value, candidate);
+    }
+
+    @Nullable
+    DetailedExitCode get() {
+      return value;
+    }
   }
 }

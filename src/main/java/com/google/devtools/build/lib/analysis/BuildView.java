@@ -105,6 +105,7 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheDep
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
 import com.google.devtools.build.lib.util.RegexFilter;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import java.util.ArrayList;
@@ -824,12 +825,24 @@ public class BuildView {
 
   /**
    * Check for errors in "chronological" order (acknowledge that loading and analysis are
-   * interleaved, but sequential on the single target scale).
+   * interleaved, but sequential on the single target scale). Infrastructure failures take priority
+   * over generic exit-1 summaries so environmental errors are preserved under {@code --keep_going}.
    */
   @Nullable
   public static FailureDetail createAnalysisFailureDetail(
       TargetPatternPhaseValue loadingResult,
       @Nullable SkyframeAnalysisResult skyframeAnalysisResult) {
+    DetailedExitCode prioritizedExitCode =
+        DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
+            loadingResult.getErrorDetailedExitCode(),
+            skyframeAnalysisResult != null
+                ? skyframeAnalysisResult.getAnalysisDetailedExitCode()
+                : null);
+    if (prioritizedExitCode != null
+        && prioritizedExitCode.getExitCode().isInfrastructureFailure()
+        && prioritizedExitCode.getFailureDetail() != null) {
+      return prioritizedExitCode.getFailureDetail();
+    }
     if (loadingResult.hasError()) {
       return FailureDetail.newBuilder()
           .setMessage("command succeeded, but there were errors parsing the target pattern")
