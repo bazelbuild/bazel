@@ -21,7 +21,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.eventbus.Subscribe;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
@@ -55,7 +55,7 @@ public class WorkerModule extends BlazeModule {
 
   WorkerPoolConfig config;
   @VisibleForTesting WorkerPool workerPool;
-  @Nullable private WorkerLifecycleManager workerLifecycleManager;
+  @VisibleForTesting @Nullable WorkerLifecycleManager workerLifecycleManager;
 
   @Override
   public Iterable<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
@@ -248,9 +248,9 @@ public class WorkerModule extends BlazeModule {
         new WorkerSpawnStrategy(spawnRunner, executionOptions), "worker");
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) throws InterruptedException {
-    WorkerOptions options = env.getOptions().getOptions(WorkerOptions.class);
+  @Override
+  public void buildComplete(BuildResult result) {
+    WorkerOptions options = env != null ? env.getOptions().getOptions(WorkerOptions.class) : null;
     if (options != null && options.getWorkerQuitAfterBuild()) {
       shutdownPool(
           "Build completed, shutting down worker pool...",

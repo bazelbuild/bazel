@@ -26,6 +26,7 @@ import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase.RecordingExceptionHandler;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -47,17 +48,18 @@ import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 /** Tests for WorkerModule. I bet you didn't see that coming, eh? */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public class WorkerModuleTest {
   @Rule public final MockitoRule mockito = MockitoJUnit.rule();
   @Mock CommandEnvironment env;
@@ -289,6 +291,38 @@ public class WorkerModuleTest {
     module.buildStarting(buildStartingEvent(request));
     // Trash is not cleaned upon subsequent builds.
     assertThat(staleTrash.exists()).isTrue();
+  }
+
+  @Test
+  public void buildComplete_respectsWorkerQuitAfterBuild(
+      @TestParameter boolean workerQuitAfterBuild)
+      throws IOException, AbruptExitException, OptionsParsingException {
+    WorkerModule module = new WorkerModule();
+    WorkerOptions options =
+        Options.parse(
+                WorkerOptions.class,
+                "--experimental_total_worker_memory_limit_mb=100",
+                workerQuitAfterBuild ? "--worker_quit_after_build" : "--noworker_quit_after_build")
+            .getOptions();
+    when(request.getOptions(WorkerOptions.class)).thenReturn(options);
+    setupEnvironment("/outputRoot");
+    when(startupOptionsProvider.getOptions(WorkerOptions.class)).thenReturn(options);
+    when(env.getOptions()).thenReturn(startupOptionsProvider);
+
+    module.beforeCommand(env);
+    module.buildStarting(buildStartingEvent(request));
+    assertThat(module.workerPool).isNotNull();
+    assertThat(module.workerLifecycleManager).isNotNull();
+
+    module.buildComplete(new BuildResult(/* startTimeMillis= */ 1));
+    module.afterCommand();
+
+    if (workerQuitAfterBuild) {
+      assertThat(module.workerPool).isNull();
+    } else {
+      assertThat(module.workerPool).isNotNull();
+    }
+    assertThat(module.workerLifecycleManager).isNull();
   }
 
   private void setupEnvironment(String rootDir) throws IOException, AbruptExitException {

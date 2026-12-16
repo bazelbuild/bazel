@@ -15,7 +15,6 @@ package com.google.devtools.build.lib.bazel;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import com.google.common.eventbus.Subscribe;
 import com.google.common.primitives.Booleans;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.Spawn;
@@ -24,7 +23,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader.UploadContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.CompactSpawnLogContext;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
@@ -275,8 +274,6 @@ public final class SpawnLogModule extends BlazeModule {
 
   @Override
   public void executorInit(CommandEnvironment env, BuildRequest request, ExecutorBuilder builder) {
-    env.getEventBus().register(this);
-
     try {
       initOutputs(env);
     } catch (IOException e) {
@@ -290,8 +287,8 @@ public final class SpawnLogModule extends BlazeModule {
     }
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) {
+  @Override
+  public void buildComplete(BuildResult result) {
     // The log must be finalized in buildComplete() instead of afterCommand(), because it's our
     // last chance to publish it to the build event protocol.
 
@@ -311,9 +308,9 @@ public final class SpawnLogModule extends BlazeModule {
       if (spawnLogContext.shouldPublish()) {
         checkNotNull(logName);
         if (uriFuture != null) {
-          event.getResult().getBuildToolLogCollection().addUriFuture(logName, uriFuture);
+          result.getBuildToolLogCollection().addUriFuture(logName, uriFuture);
         } else {
-          event.getResult().getBuildToolLogCollection().addLocalFile(logName, outputPath);
+          result.getBuildToolLogCollection().addLocalFile(logName, outputPath);
         }
       }
     } catch (IOException e) {
