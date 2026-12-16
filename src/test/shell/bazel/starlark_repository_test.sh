@@ -1908,6 +1908,69 @@ EOF
   expect_not_log "authrepo is being evaluated"
 }
 
+function test_use_netrc_falsy_patterns() {
+  cat > .netrc <<'EOF'
+machine example.com
+login user
+password secret
+EOF
+  cat > def.bzl <<'EOF'
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "read_netrc", "use_netrc")
+
+def _impl(ctx):
+  rc = read_netrc(ctx, ctx.attr.path)
+  expected = {
+      "https://example.com/foo.tar": {
+          "type": "basic",
+          "login": "user",
+          "password": "secret",
+      },
+  }
+  results = [
+      use_netrc({}, [], "") == {},
+      use_netrc({}, [], None) == {},
+      use_netrc(rc, ["https://example.com/foo.tar"], "") == expected,
+      use_netrc(rc, ["https://example.com/foo.tar"], None) == expected,
+  ]
+  ctx.file("data.bzl", "ok = %s" % (all(results),))
+  ctx.file("BUILD", "")
+  ctx.file("REPO.bazel", "")
+
+authrepo = repository_rule(
+    implementation = _impl,
+    attrs = {"path": attr.string()},
+)
+EOF
+
+  netrc_dir="$(pwd)"
+  if is_windows; then
+    netrc_dir="$(cygpath -m ${netrc_dir})"
+  fi
+
+  cat > $(setup_module_dot_bazel) <<EOF
+authrepo = use_repo_rule("//:def.bzl", "authrepo")
+
+authrepo(name = "auth", path = "${netrc_dir}/.netrc")
+EOF
+  cat > verify.bzl <<'EOF'
+load("@auth//:data.bzl", "ok")
+
+def check():
+  return "OK" if ok else "BAD"
+EOF
+  cat > BUILD <<'EOF'
+load("//:verify.bzl", "check")
+genrule(
+  name = "check",
+  outs = ["check.txt"],
+  cmd = "echo %s > $@" % (check(),),
+)
+EOF
+  bazel build //:check &> $TEST_log || fail "Expected success"
+  grep 'OK' `bazel info bazel-bin`/check.txt \
+       || fail "use_netrc failed with falsy patterns"
+}
+
 # Sets up a repository rule that calls `read_user_netrc` and a target that
 # compares the result with the value of `expected` in expected.bzl. Points
 # HOME (USERPROFILE on Windows) at an empty directory named home.

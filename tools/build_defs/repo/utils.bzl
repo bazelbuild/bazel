@@ -490,6 +490,7 @@ def use_netrc(netrc, urls, patterns):
       as well as the mapping of "type" to "basic" or "pattern".
     """
     auth = {}
+    patterns = patterns or {}
     netrc_lower = {machine.lower(): info for machine, info in netrc.items()}
     patterns_lower = {host.lower(): pattern for host, pattern in patterns.items()}
     for url in urls:
