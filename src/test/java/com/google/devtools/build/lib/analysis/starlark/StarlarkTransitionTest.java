@@ -1339,4 +1339,49 @@ public class StarlarkTransitionTest extends BuildViewTestCase {
     assertThat(mapFlag).containsExactly("a", "1", "b", "2").inOrder();
     assertThat(transitionedOptions.checksum()).isEqualTo(cliOptions.checksum());
   }
+
+  @Test
+  public void testExecTransitionReusesFromConfigurationFlagDetails() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        """
+        my_flag = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = True),
+            attrs = {"scope": attr.string(default = "exec:--//test:host_foo")},
+        )
+        my_host_flag = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = True),
+        )
+        my_rule = rule(
+            implementation = lambda ctx: [],
+            attrs = {"exec_dep": attr.label(cfg = "exec")},
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:defs.bzl", "my_flag", "my_host_flag", "my_rule")
+
+        my_flag(name = "foo", build_setting_default = "default")
+        my_host_flag(name = "host_foo", build_setting_default = "host_default")
+        my_rule(name = "t1", exec_dep = ":t2")
+        my_rule(name = "t2")
+        """);
+    useConfiguration("--flag_alias=host_foo=//test:host_foo");
+
+    ConfiguredTarget t1 = getConfiguredTarget("//test:t1");
+
+    var t2ExecConfig =
+        getConfiguration(Iterables.getOnlyElement(getComputedConfiguredTarget("//test:t2")));
+    assertThat(t2ExecConfig.getOptions().getStarlarkOptions())
+        .containsEntry(Label.parseCanonicalUnchecked("//test:foo"), "host_default");
+    NodeEntry t1Entry =
+        skyframeExecutor.getEvaluator().getInMemoryGraph().getIfPresent(t1.getLookupKey());
+    assertThat(
+            Iterables.any(
+                t1Entry.getDirectDeps(), StarlarkBuildSettingsDetailsValue.Key.class::isInstance))
+        .isFalse();
+  }
 }
