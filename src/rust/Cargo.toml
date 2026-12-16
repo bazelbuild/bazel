@@ -10,3 +10,4 @@ path = "empty.rs"
 [dependencies]
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 googletest = "0.14.4"
+libc = "0.2.186"
