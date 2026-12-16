@@ -33,6 +33,7 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import com.google.devtools.build.skyframe.ValueOrUntypedException;
+import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -240,6 +241,44 @@ public class TransitiveTraversalFunctionTest extends BuildViewTestCase {
         (TransitiveTraversalValue) function.compute(function.getKey(label), mockEnv);
     assertThat(transitiveTraversalValue.getErrorMessage()).isEqualTo("bad test");
     assertThat(valuesMissing.get()).isFalse();
+  }
+
+  @Test
+  public void depFailedWithUnhandledExceptionReturnsNull() throws Exception {
+    Label label = Label.parseCanonical("//foo:foo");
+    scratch.file(
+        "foo/BUILD",
+        "load('//test_defs:foo_library.bzl', 'foo_library')",
+        "foo_library(name = '" + label.getName() + "', deps = [':bar'])");
+    Package pkg = loadPackage(label.getPackageIdentifier());
+    TargetAndErrorIfAny targetAndErrorIfAny =
+        new TargetAndErrorIfAny(
+            /* packageLoadedSuccessfully= */ true,
+            /* errorLoadingTarget= */ null,
+            pkg.getTarget(label.getName()),
+            pkg);
+    TransitiveTraversalFunction function =
+        new TransitiveTraversalFunction() {
+          @Override
+          TargetAndErrorIfAny loadTarget(Environment env, Label label) {
+            return targetAndErrorIfAny;
+          }
+        };
+    SkyKey dep = function.getKey(Label.parseCanonical("//foo:bar"));
+    AtomicBoolean valuesMissing = new AtomicBoolean(false);
+    SkyframeLookupResult returnedDep =
+        new SimpleSkyframeLookupResult(
+            () -> valuesMissing.set(true),
+            key ->
+                key.equals(dep)
+                    ? ValueOrUntypedException.ofExn(new IOException("repository fetch failed"))
+                    : null);
+    SkyFunction.Environment mockEnv = Mockito.mock(SkyFunction.Environment.class);
+    when(mockEnv.getValuesAndExceptions(ImmutableSet.of(dep))).thenReturn(returnedDep);
+    when(mockEnv.valuesMissing()).thenAnswer(invocation -> valuesMissing.get());
+
+    assertThat(function.compute(function.getKey(label), mockEnv)).isNull();
+    assertThat(valuesMissing.get()).isTrue();
   }
 
   /* Invokes the loading phase, using Skyframe. */
