@@ -16,22 +16,15 @@ package com.google.devtools.build.lib.skyframe;
 
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 
-import com.google.common.cache.CacheBuilder;
-import com.google.common.cache.CacheLoader;
-import com.google.common.cache.LoadingCache;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
 import com.google.common.hash.HashFunction;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.cmdline.BazelCompileContext;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
-import com.google.devtools.build.lib.io.InconsistentFilesystemException;
 import com.google.devtools.build.lib.packages.BazelStarlarkEnvironment;
-import com.google.devtools.build.lib.packages.BuildFileNotFoundException;
 import com.google.devtools.build.lib.packages.PackageLoadingListener;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.skyframe.BzlCompileValue.TypeOptions;
@@ -44,24 +37,14 @@ import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.io.IOException;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Module;
 import net.starlark.java.eval.StarlarkSemantics;
-import net.starlark.java.syntax.AssignmentStatement;
-import net.starlark.java.syntax.DictExpression;
-import net.starlark.java.syntax.Expression;
 import net.starlark.java.syntax.FileOptions;
-import net.starlark.java.syntax.FloatLiteral;
-import net.starlark.java.syntax.Identifier;
-import net.starlark.java.syntax.IntLiteral;
-import net.starlark.java.syntax.ListExpression;
 import net.starlark.java.syntax.Location;
 import net.starlark.java.syntax.ParserInput;
 import net.starlark.java.syntax.Program;
-import net.starlark.java.syntax.Resolver;
 import net.starlark.java.syntax.StarlarkFile;
 import net.starlark.java.syntax.Statement;
 import net.starlark.java.syntax.StringLiteral;
@@ -410,66 +393,6 @@ public class BzlCompileFunction implements SkyFunction {
     }
   }
 
-  private static final LoadingCache<BzlCompileValue, ParsedAllowlist> allowlistCache =
-      CacheBuilder.newBuilder()
-          .weakKeys()
-          .build(CacheLoader.from(BzlCompileFunction::evaluateAllowlist));
-
-  private record ParsedAllowlist(
-      @Nullable ImmutableSet<String> allowedEntries, @Nullable String errorMessage) {
-    static ParsedAllowlist error(String errorMessage) {
-      return new ParsedAllowlist(null, errorMessage);
-    }
-  }
-
-  private static ParsedAllowlist evaluateAllowlist(BzlCompileValue allowlistCompileValue) {
-    Program program = allowlistCompileValue.getProgram();
-    if (!program.getLoads().isEmpty()) {
-      return ParsedAllowlist.error("cannot contain load statements.");
-    }
-
-    Resolver.Function rfn = program.getResolvedFunction();
-    List<Statement> stmts = rfn.getBody();
-    if (rfn.getDocumentation() != null) {
-      stmts = stmts.subList(1, stmts.size());
-    }
-    Expression allowedRhs =
-        stmts.size() == 1 ? getSimpleAssignmentRhsMaybe(stmts.getFirst(), "ALLOWED") : null;
-    if (allowedRhs == null) {
-      return ParsedAllowlist.error("must only define a single top-level 'ALLOWED' symbol.");
-    }
-    if (!(allowedRhs instanceof DictExpression dictExpr)) {
-      return ParsedAllowlist.error("'ALLOWED' must be a dict with string keys.");
-    }
-
-    Set<String> allowed = new HashSet<>();
-    for (DictExpression.Entry entry : dictExpr.getEntries()) {
-      if (!(entry.getKey() instanceof StringLiteral keyLiteral)) {
-        return ParsedAllowlist.error("all keys in 'ALLOWED' must be string literals.");
-      }
-      String key = keyLiteral.getValue();
-      if (!isValidAllowlistKey(key)) {
-        return ParsedAllowlist.error(
-            String.format(
-                "invalid key \"%s\" in 'ALLOWED' at %s. Keys must be normalized paths relative to"
-                    + " the repository root, e.g. \"pkg/foo.bzl\" for the main repository or"
-                    + " \"@@repo//pkg/foo.bzl\" for other repositories.",
-                key, keyLiteral.getStartLocation()));
-      }
-      if (!allowed.add(key)) {
-        return ParsedAllowlist.error(
-            "duplicate key \"%s\" in 'ALLOWED' at %s."
-                .formatted(key, keyLiteral.getStartLocation()));
-      }
-      if (!isLiteralValue(entry.getValue())) {
-        return ParsedAllowlist.error(
-            "values in 'ALLOWED' must only contain literals (key \"%s\" at %s)."
-                .formatted(key, entry.getValue().getStartLocation()));
-      }
-    }
-    return new ParsedAllowlist(ImmutableSet.copyOf(allowed), null);
-  }
-
   /**
    * Returns the key under which {@code label} is listed in an allowlist's {@code ALLOWED} dict: the
    * repository-relative path for the main repository, prefixed with {@code @@repo//} otherwise.
@@ -479,37 +402,6 @@ public class BzlCompileFunction implements SkyFunction {
    */
   private static String allowlistKey(Label label) {
     return PackageIdentifier.create(label.getRepository(), label.toPathFragment()).toString();
-  }
-
-  /** Whether {@code key} has the form produced by {@link #allowlistKey}. */
-  private static boolean isValidAllowlistKey(String key) {
-    try {
-      PackageIdentifier pkgId = PackageIdentifier.parse(key);
-      // PackageIdentifier.parse() accepts non-canonical forms like "//pkg/foo.bzl",
-      // "@@//pkg/foo.bzl", "@ext//pkg/foo.bzl", and "pkg/foo.bzl/..." whose toString()
-      // differs from key.
-      return !pkgId.getPackageFragment().isEmpty() && pkgId.toString().equals(key);
-    } catch (LabelSyntaxException e) {
-      return false;
-    }
-  }
-
-  private static boolean isLiteralValue(Expression expr) {
-    return switch (expr) {
-      case StringLiteral unused -> true;
-      case IntLiteral unused -> true;
-      case FloatLiteral unused -> true;
-      case Identifier id ->
-          id.getName().equals("True")
-              || id.getName().equals("False")
-              || id.getName().equals("None");
-      case ListExpression list ->
-          list.getElements().stream().allMatch(BzlCompileFunction::isLiteralValue);
-      case DictExpression dict ->
-          dict.getEntries().stream()
-              .allMatch(e -> isLiteralValue(e.getKey()) && isLiteralValue(e.getValue()));
-      default -> false;
-    };
   }
 
   @Nullable
@@ -602,7 +494,7 @@ public class BzlCompileFunction implements SkyFunction {
 
   private static boolean hasKnownOversizedOptOut(StarlarkFile file) {
     for (Statement stmt : file.getStatements()) {
-      if (getSimpleAssignmentRhsMaybe(stmt, KNOWN_OVERSIZED_BZL_FILE_SYMBOL)
+      if (StarlarkAllowlist.getSimpleAssignmentRhsMaybe(stmt, KNOWN_OVERSIZED_BZL_FILE_SYMBOL)
               instanceof StringLiteral str
           && BuildLanguageOptions.KNOWN_OVERSIZED_BZL_FILE_VALUE_PATTERN
               .matcher(internalToUnicode(str.getValue()))
@@ -611,21 +503,6 @@ public class BzlCompileFunction implements SkyFunction {
       }
     }
     return false;
-  }
-
-  /**
-   * If {@code stmt} is a plain assignment {@code <symbol> = <rhs>}, returns {@code <rhs>};
-   * otherwise returns {@code null}.
-   */
-  @Nullable
-  private static Expression getSimpleAssignmentRhsMaybe(Statement stmt, String symbol) {
-    if (stmt instanceof AssignmentStatement assignment
-        && !assignment.isAugmented()
-        && assignment.getLHS() instanceof Identifier id
-        && id.getName().equals(symbol)) {
-      return assignment.getRHS();
-    }
-    return null;
   }
 
   @Nullable
@@ -649,64 +526,15 @@ public class BzlCompileFunction implements SkyFunction {
               key.label, fileSize, limit));
     }
 
-    PackageIdentifier dirId =
-        PackageIdentifier.create(
-            allowlistLabel.getRepository(), Label.getContainingDirectory(allowlistLabel));
-    ContainingPackageLookupValue packageLookup;
-    try {
-      packageLookup =
-          (ContainingPackageLookupValue)
-              env.getValueOrThrow(
-                  ContainingPackageLookupValue.key(dirId),
-                  BuildFileNotFoundException.class,
-                  InconsistentFilesystemException.class);
-    } catch (BuildFileNotFoundException | InconsistentFilesystemException e) {
-      return AllowlistCheckResult.error(
-          "Failed to find containing package for allowlist '%s': %s"
-              .formatted(allowlistLabel, e.getMessage()));
-    }
-    if (packageLookup == null) {
+    StarlarkAllowlist.Result result =
+        StarlarkAllowlist.REPO_RELATIVE_PATHS.load(allowlistLabel, env);
+    if (result == null) {
       return null;
     }
-    if (!packageLookup.hasContainingPackage()) {
-      return AllowlistCheckResult.error(
-          "Failed to load allowlist file '%s': no containing package".formatted(allowlistLabel));
+    if (result.errorMessage() != null) {
+      return AllowlistCheckResult.error(result.errorMessage());
     }
-    if (!packageLookup.getContainingPackageName().equals(allowlistLabel.getPackageIdentifier())) {
-      return AllowlistCheckResult.error(
-          "Failed to load allowlist file '%s': %s"
-              .formatted(
-                  allowlistLabel,
-                  ContainingPackageLookupValue.getErrorMessageForLabelCrossingPackageBoundary(
-                      packageLookup.getContainingPackageRoot(), allowlistLabel, packageLookup)));
-    }
-
-    BzlCompileValue allowlistCompileValue;
-    try {
-      allowlistCompileValue =
-          (BzlCompileValue)
-              env.getValueOrThrow(
-                  BzlCompileValue.key(packageLookup.getContainingPackageRoot(), allowlistLabel),
-                  FailedIOException.class);
-    } catch (FailedIOException e) {
-      return AllowlistCheckResult.error(
-          "Failed to compile allowlist file '%s': %s".formatted(allowlistLabel, e.getMessage()));
-    }
-    if (allowlistCompileValue == null) {
-      return null;
-    }
-    if (!allowlistCompileValue.lookupSuccessful()) {
-      return AllowlistCheckResult.error(
-          "Failed to compile allowlist file '%s': %s"
-              .formatted(allowlistLabel, allowlistCompileValue.getError()));
-    }
-
-    ParsedAllowlist parsedAllowlist = allowlistCache.getUnchecked(allowlistCompileValue);
-    if (parsedAllowlist.errorMessage() != null) {
-      return AllowlistCheckResult.error(
-          "Allowlist file '%s': %s".formatted(allowlistLabel, parsedAllowlist.errorMessage()));
-    }
-    return parsedAllowlist.allowedEntries().contains(allowlistKey(key.label))
+    return result.allowedEntries().contains(allowlistKey(key.label))
         ? AllowlistCheckResult.ALLOWLISTED
         : AllowlistCheckResult.NOT_ALLOWLISTED;
   }

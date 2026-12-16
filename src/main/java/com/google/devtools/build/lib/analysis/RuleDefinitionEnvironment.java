@@ -49,4 +49,9 @@ public interface RuleDefinitionEnvironment {
   default Optional<Label> getNoExplicitMnemonicAllowlist() {
     return Optional.empty();
   }
+
+  /** Returns a label for the oversized transitive closure allowlist if configured. */
+  default Optional<Label> getOversizedTransitiveClosureAllowlist() {
+    return Optional.empty();
+  }
 }

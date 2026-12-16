@@ -271,6 +271,10 @@ public class BuildView {
     transitiveTargetCounter.startAnalysis(
         viewOptions.getMaxTransitiveTargetCountsToLog(),
         viewOptions.getMaxTransitiveAnalysisNodes(),
+        viewOptions.getSoftMaxTransitiveAnalysisNodes(),
+        viewOptions.getMaxTransitiveActions(),
+        viewOptions.getSoftMaxTransitiveActions(),
+        ruleClassProvider.getOversizedTransitiveClosureAllowlist().isPresent(),
         skyframeExecutor.tracksStateForIncrementality());
     AnalysisResult result = null;
     try {

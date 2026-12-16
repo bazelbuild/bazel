@@ -184,4 +184,39 @@ public abstract class AnalysisOptions extends OptionsBase {
           "Maximum number of transitive analysis nodes allowed for a single top-level target. If"
               + " positive, the build fails if any top-level target exceeds this limit.")
   public abstract long getMaxTransitiveAnalysisNodes();
+
+  @Option(
+      name = "experimental_soft_max_transitive_analysis_nodes",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
+      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
+      metadataTags = OptionMetadataTag.EXPERIMENTAL,
+      help =
+          "Soft maximum number of transitive analysis nodes allowed for a single top-level rule"
+              + " target. If positive, the build fails if any top-level rule target exceeds this"
+              + " limit unless it is allowlisted.")
+  public abstract long getSoftMaxTransitiveAnalysisNodes();
+
+  @Option(
+      name = "experimental_max_transitive_actions",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
+      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
+      metadataTags = OptionMetadataTag.EXPERIMENTAL,
+      help =
+          "Maximum number of transitive actions allowed for a single top-level rule target. If"
+              + " positive, the build fails if any top-level rule target exceeds this limit.")
+  public abstract long getMaxTransitiveActions();
+
+  @Option(
+      name = "experimental_soft_max_transitive_actions",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
+      effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS},
+      metadataTags = OptionMetadataTag.EXPERIMENTAL,
+      help =
+          "Soft maximum number of transitive actions allowed for a single top-level rule target."
+              + " If positive, the build fails if any top-level rule target exceeds this limit"
+              + " unless it is allowlisted.")
+  public abstract long getSoftMaxTransitiveActions();
 }

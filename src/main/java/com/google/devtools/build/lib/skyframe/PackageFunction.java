@@ -94,6 +94,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -585,6 +586,11 @@ public abstract class PackageFunction implements SkyFunction {
       throw pfeFromNonSkyframeGlobbing;
     }
 
+    if (env.valuesMissing()) {
+      return null;
+    }
+
+    StarlarkAllowlist.checkOversizedTransitiveClosureAllowlist(packageFactory, pkgBuilder, env);
     if (env.valuesMissing()) {
       return null;
     }
@@ -1461,10 +1467,19 @@ public abstract class PackageFunction implements SkyFunction {
     ConfigSettingVisibilityPolicy configSettingVisibilityPolicy =
         PrecomputedValue.CONFIG_SETTING_VISIBILITY_POLICY.get(env);
 
+    Package.Declarations declarations = buildFilePiece.getDeclarations();
+    Set<Label> extraLoads = new LinkedHashSet<>();
+    for (PackagePiece piece : allPackagePieces.getPackagePieces().values()) {
+      extraLoads.addAll(piece.getDeclarations().getExtraLoads());
+    }
+    if (!extraLoads.isEmpty()) {
+      declarations = declarations.withExtraLoads(extraLoads);
+    }
+
     Package.Builder pkgBuilder =
         packageFactory.newPackageFromPackagePiecesBuilder(
             buildFilePiece.getMetadata(),
-            buildFilePiece.getDeclarations(),
+            declarations,
             nonFinalizerPackagePiecesValue.starlarkSemantics(),
             cpuBoundSemaphore.get(),
             /* generatorMap= */ null,

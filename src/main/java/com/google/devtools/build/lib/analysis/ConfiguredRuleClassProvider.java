@@ -171,6 +171,7 @@ public /*final*/ class ConfiguredRuleClassProvider
 
     @Nullable private Label noExplicitMnemonicAllowlist;
     @Nullable private String nestedSetCountLimitMessage;
+    @Nullable private Label oversizedTransitiveClosureAllowlist;
 
     @CanIgnoreReturnValue
     public Builder setPrelude(String preludeLabelString) {
@@ -564,7 +565,8 @@ public /*final*/ class ConfiguredRuleClassProvider
           actionEnvironmentProvider,
           constraintSemantics,
           noExplicitMnemonicAllowlist,
-          nestedSetCountLimitMessage);
+          nestedSetCountLimitMessage,
+          oversizedTransitiveClosureAllowlist);
     }
 
     @Override
@@ -587,6 +589,17 @@ public /*final*/ class ConfiguredRuleClassProvider
     @CanIgnoreReturnValue
     public Builder setNestedSetCountLimitMessage(String message) {
       nestedSetCountLimitMessage = message;
+      return this;
+    }
+
+    @Override
+    public Optional<Label> getOversizedTransitiveClosureAllowlist() {
+      return Optional.ofNullable(oversizedTransitiveClosureAllowlist);
+    }
+
+    @CanIgnoreReturnValue
+    public Builder setOversizedTransitiveClosureAllowlist(Label allowlist) {
+      oversizedTransitiveClosureAllowlist = allowlist;
       return this;
     }
   }
@@ -648,6 +661,7 @@ public /*final*/ class ConfiguredRuleClassProvider
 
   @Nullable private final Label noExplicitMnemonicAllowlist;
   @Nullable private final String nestedSetCountLimitMessage;
+  @Nullable private final Label oversizedTransitiveClosureAllowlist;
 
   private ConfiguredRuleClassProvider(
       Label preludeLabel,
@@ -670,7 +684,8 @@ public /*final*/ class ConfiguredRuleClassProvider
       BiFunction<BuildOptions, OS, ActionEnvironment> actionEnvironmentProvider,
       ConstraintSemantics<RuleContext> constraintSemantics,
       @Nullable Label noExplicitMnemonicAllowlist,
-      @Nullable String nestedSetCountLimitMessage) {
+      @Nullable String nestedSetCountLimitMessage,
+      @Nullable Label oversizedTransitiveClosureAllowlist) {
     this.preludeLabel = preludeLabel;
     this.toolsRepository = toolsRepository;
     this.bundledBuiltinsRoot = bundledBuiltinsRoot;
@@ -689,6 +704,7 @@ public /*final*/ class ConfiguredRuleClassProvider
     this.constraintSemantics = constraintSemantics;
     this.noExplicitMnemonicAllowlist = noExplicitMnemonicAllowlist;
     this.nestedSetCountLimitMessage = nestedSetCountLimitMessage;
+    this.oversizedTransitiveClosureAllowlist = oversizedTransitiveClosureAllowlist;
 
     ImmutableMap<String, Object> registeredBzlToplevels =
         createRegisteredBzlToplevels(starlarkAccessibleTopLevels, starlarkBootstraps);
@@ -844,6 +860,11 @@ public /*final*/ class ConfiguredRuleClassProvider
   /** Returns text appended to the error emitted when a target exceeds the nested set limit. */
   public Optional<String> getNestedSetCountLimitMessage() {
     return Optional.ofNullable(nestedSetCountLimitMessage);
+  }
+
+  @Override
+  public Optional<Label> getOversizedTransitiveClosureAllowlist() {
+    return Optional.ofNullable(oversizedTransitiveClosureAllowlist);
   }
 
   /** Returns a reserved set of action mnemonics. These cannot be used from a Starlark action. */

@@ -482,7 +482,10 @@ java_library(
 
 java_library(
     name = "bzl_compile",
-    srcs = ["BzlCompileFunction.java"],
+    srcs = [
+        "BzlCompileFunction.java",
+        "StarlarkAllowlist.java",
+    ],
     deps = [
         ":bzl_compile_value",
         ":containing_package_lookup_value",
@@ -497,10 +500,10 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/packages/semantics",
         "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//src/main/java/net/starlark/java/eval",
         "//src/main/java/net/starlark/java/syntax",
+        "//src/main/protobuf:failure_details_java_proto",
         "//third_party/java/guava:cache",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:hash",
@@ -3126,6 +3129,7 @@ java_library(
     name = "eval_macro_function",
     srcs = ["EvalMacroFunction.java"],
     deps = [
+        ":bzl_compile",
         ":lazy_main_repo_mapping",
         ":macro_instance_function",
         ":package_value",
@@ -3228,6 +3232,7 @@ java_library(
         "PackageFunctionWithoutGlobDeps.java",
     ],
     deps = [
+        ":bzl_compile",
         ":bzl_load_failed_exception",
         ":bzl_load_function",
         ":bzl_load_value",
