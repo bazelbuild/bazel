@@ -18,9 +18,11 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.common.util.concurrent.Futures.transformAsync;
+import static com.google.common.util.concurrent.Futures.whenAllComplete;
 import static com.google.common.util.concurrent.Futures.whenAllSucceed;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.remote.util.BulkTransfers.waitForBulkTransfer;
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static com.google.devtools.build.lib.unsafe.StringUnsafe.getInternalStringBytes;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.stream.Collectors.joining;
@@ -64,6 +66,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.ExtensionRegistryLite;
 import java.io.IOException;
@@ -290,6 +293,10 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
                 immediateFuture(
                     Tree.parseFrom(treeBytes, ExtensionRegistryLite.getEmptyRegistry())),
             directExecutor());
+    WorkerSkyKeyComputeState.yieldForFuture(
+        env,
+        whenAllComplete(markerFileContentFuture, repoDirectoryContentFuture)
+            .run(() -> {}, directExecutor()));
     waitForBulkTransfer(ImmutableList.of(markerFileContentFuture, repoDirectoryContentFuture));
 
     String markerFileContent = new String(markerFileContentFuture.resultNow(), ISO_8859_1);
@@ -309,7 +316,7 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     }
 
     return remoteFs.injectRemoteRepo(
-        repoName, repoDirectoryContentFuture.resultNow(), markerFileContent);
+        repoName, repoDirectoryContentFuture.resultNow(), markerFileContent, env);
   }
 
   private enum CacheOp {
@@ -524,9 +531,11 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     // The marker file is read right after and thus requested to be inlined. If the action result
     // is an intermediate node, the full result will be contained in the stdout, which should thus
     // also be inlined.
-    var cachedActionResult =
-        cache.downloadActionResult(
+    var cachedActionResultFuture =
+        cache.downloadActionResultAsync(
             context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of(MARKER_FILE_PATH));
+    WorkerSkyKeyComputeState.yieldForFuture(env, cachedActionResultFuture);
+    var cachedActionResult = getFromFuture(cachedActionResultFuture);
     if (cachedActionResult == null) {
       return new CacheEntry.Intermediate(ImmutableList.of());
     }
@@ -552,6 +561,7 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
               .formatted(context.getRequestMetadata().getActionId(), actionResult));
     }
     var stdoutFuture = fetchStdout(context, actionResult);
+    WorkerSkyKeyComputeState.yieldForFuture(env, stdoutFuture);
     waitForBulkTransfer(ImmutableList.of(stdoutFuture));
 
     // The action result's stdout contains multiple lines, each representing a batch of

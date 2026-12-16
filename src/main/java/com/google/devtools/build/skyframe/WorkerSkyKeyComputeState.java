@@ -92,6 +92,19 @@ public class WorkerSkyKeyComputeState<T> implements SkyKeyComputeState {
   }
 
   /**
+   * Lets the host Skyframe thread do other work until the given future is done if {@code env} is
+   * the environment passed to a {@link WorkerCallable}. The future may not be done yet when this
+   * method returns, so the caller still has to wait for it. It is cancelled if the worker is
+   * interrupted while it waits.
+   */
+  public static void yieldForFuture(Environment env, ListenableFuture<?> future)
+      throws InterruptedException {
+    if (env instanceof WorkerSkyFunctionEnvironment workerEnv) {
+      workerEnv.yieldForFuture(future);
+    }
+  }
+
+  /**
    * Starts a worker performing the given {@link WorkerCallable}, or if such a worker already exists
    * and is waiting for a Skyframe restart, sends over a fresh Environment and asks it to continue
    * its work. This method blocks until the worker thread finishes (either successfully or
