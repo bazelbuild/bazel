@@ -787,6 +787,73 @@ function test_max_idle_secs() {
   bazel shutdown
 }
 
+# Replaces the server's status files with ones for the live process with PID $2,
+# whose command port refuses connections.
+function fake_server_with_closed_port() {
+  local -r output_base="$1"
+  local -r pid="$2"
+  local -r server_dir="${output_base}/server"
+  echo -n "${pid}" > "${server_dir}/server.pid.txt"
+  rm -f "${server_dir}/server.starttime"
+}
+
+function test_server_shutting_down_is_awaited_not_killed() {
+  local output_base
+  output_base="$(bazel info output_base 2>"$TEST_log")" \
+    || fail "bazel info failed"
+  bazel shutdown
+
+  # Stands in for a server that stopped serving on its own and is still
+  # shutting down.
+  set -m
+  sleep 5 &
+  local -r pid=$!
+  set +m
+  fake_server_with_closed_port "${output_base}" "${pid}"
+  echo -n "${pid}" > "${output_base}/server/shutdown.pid.txt"
+
+  bazel info release >"$TEST_log" 2>&1 || fail "bazel info failed"
+  expect_not_log "Killed non-responsive server process"
+  wait "${pid}" || fail "the shutting-down server was killed"
+}
+
+function test_server_with_closed_port_not_shutting_down_is_killed() {
+  local output_base
+  output_base="$(bazel info output_base 2>"$TEST_log")" \
+    || fail "bazel info failed"
+  bazel shutdown
+
+  # A server that refuses connections without having started to shut down is
+  # unresponsive. The shutdown PID file of another server doesn't count.
+  set -m
+  sleep 60 &
+  local -r pid=$!
+  set +m
+  fake_server_with_closed_port "${output_base}" "${pid}"
+  echo -n "1" > "${output_base}/server/shutdown.pid.txt"
+
+  bazel info release >"$TEST_log" 2>&1 || fail "bazel info failed"
+  expect_log "Killed non-responsive server process (pid=${pid})"
+  wait "${pid}" && fail "the unresponsive server was not killed"
+  true
+}
+
+function test_stale_shutdown_pid_file_is_deleted_at_server_start() {
+  local output_base
+  output_base="$(bazel info output_base 2>"$TEST_log")" \
+    || fail "bazel info failed"
+  bazel shutdown
+  [[ ! -e "${output_base}/server/shutdown.pid.txt" ]] \
+    || fail "the server did not delete its shutdown PID file at exit"
+
+  # Left behind by a server killed while shutting down. The next server might
+  # get the same PID.
+  echo -n "12345" > "${output_base}/server/shutdown.pid.txt"
+  bazel info release >"$TEST_log" 2>&1 || fail "bazel info failed"
+  [[ ! -e "${output_base}/server/shutdown.pid.txt" ]] \
+    || fail "the stale shutdown PID file was not deleted"
+}
+
 function test_dashdash_before_command() {
   bazel -- info &>$TEST_log && "Expected failure"
   exitcode=$?

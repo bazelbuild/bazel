@@ -29,8 +29,8 @@ import java.io.IOException;
 import java.time.Duration;
 
 /**
- * Runnable that checks to see if a {@link GrpcCommandServer} has been idle for too long and shuts
- * down the server if so.
+ * Runnable that checks to see if the command server has been idle for too long and shuts it down if
+ * so.
  */
 class ServerWatcherRunnable implements Runnable {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
@@ -39,7 +39,7 @@ class ServerWatcherRunnable implements Runnable {
   private static final long FREE_MEMORY_KB_ABSOLUTE_THRESHOLD = 1L << 20;
   private static final double FREE_MEMORY_PERCENTAGE_THRESHOLD = 0.05;
 
-  private final GrpcCommandServer server;
+  private final Runnable shutdown;
   private final long maxIdleSeconds;
   private final CommandManager commandManager;
   private final LowMemoryChecker lowMemoryChecker;
@@ -130,12 +130,12 @@ class ServerWatcherRunnable implements Runnable {
   }
 
   ServerWatcherRunnable(
-      GrpcCommandServer server,
+      Runnable shutdown,
       long maxIdleSeconds,
       boolean shutdownOnLowSysMem,
       CommandManager commandManager) {
     this(
-        server,
+        shutdown,
         maxIdleSeconds,
         shutdownOnLowSysMem,
         commandManager,
@@ -144,7 +144,7 @@ class ServerWatcherRunnable implements Runnable {
 
   @VisibleForTesting
   ServerWatcherRunnable(
-      GrpcCommandServer server,
+      Runnable shutdown,
       long maxIdleSeconds,
       boolean shutdownOnLowSysMem,
       CommandManager commandManager,
@@ -153,7 +153,7 @@ class ServerWatcherRunnable implements Runnable {
         maxIdleSeconds > 0,
         "Expected to only check idleness when --max_idle_secs > 0 but it was %s",
         maxIdleSeconds);
-    this.server = server;
+    this.shutdown = shutdown;
     this.maxIdleSeconds = maxIdleSeconds;
     this.commandManager = commandManager;
     this.lowMemoryChecker = lowMemoryChecker;
@@ -216,6 +216,6 @@ class ServerWatcherRunnable implements Runnable {
         break;
       }
     }
-    server.shutdown();
+    shutdown.run();
   }
 }
