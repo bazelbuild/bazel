@@ -341,7 +341,6 @@ public final class MerkleTreeComputer {
       }
     }
     PathMapper pathMapper = spawn.getPathMapper();
-    var spawnInputs = spawn.getInputFiles().flatten();
     // Add output directories to inputs so that they are created as empty directories by the
     // executor. The spec only requires the executor to create the parent directory of an output
     // directory, which differs from the behavior of both local and sandboxed execution.
@@ -350,13 +349,6 @@ public final class MerkleTreeComputer {
             .filter(output -> output instanceof Artifact artifact && artifact.isTreeArtifact())
             .map(outputDir -> new EmptyInputDirectory((Artifact) outputDir))
             .collect(toImmutableList());
-    // Reduce peak memory usage by avoiding the allocation of intermediate arrays and sorted map, as
-    // well as the prolonged retention of mapped paths. All of these can be reconstructed on-the-fly
-    // while iterating over the inputs, only the sorted order has to be retained.
-    var allInputs =
-        ImmutableList.sortedCopyOf(
-            comparing(input -> pathMapper.map(input.getExecPath()), HIERARCHICAL_COMPARATOR),
-            concat(spawnInputs, outputDirectories));
     ActionExecutionMetadata actionMetadata = spawn.getResourceOwner();
     var metadata =
         TracingMetadataUtils.buildMetadata(
@@ -377,16 +369,35 @@ public final class MerkleTreeComputer {
             // Inputs missing from the remote cache may be uploaded from the disk cache.
             CachePolicy.DISK_CACHE_ONLY);
     try {
+      // Sorting the inputs and building the tree are CPU-bound, so they run on the build pool
+      // rather than on the potentially many threads that call this method.
       return getFromFuture(
-          build(
-              Lists.transform(
-                  allInputs, input -> entry(pathMapper.map(input.getExecPath()), input)),
-              toolInputs::contains,
-              scrubber != null ? scrubber.forSpawn(spawn) : null,
-              spawnExecutionContext.getInputMetadataProvider(),
-              spawnExecutionContext.getPathResolver(),
-              remoteActionExecutionContext,
-              blobPolicy));
+          Futures.submitAsync(
+              () -> {
+                // Reduce peak memory usage by avoiding the allocation of intermediate arrays and
+                // sorted map, as well as the prolonged retention of mapped paths. All of these can
+                // be reconstructed on-the-fly while iterating over the inputs, only the sorted
+                // order has to be retained.
+                var allInputs =
+                    ImmutableList.sortedCopyOf(
+                        comparing(
+                            input -> pathMapper.map(input.getExecPath()), HIERARCHICAL_COMPARATOR),
+                        concat(spawn.getInputFiles().flatten(), outputDirectories));
+                try {
+                  return build(
+                      Lists.transform(
+                          allInputs, input -> entry(pathMapper.map(input.getExecPath()), input)),
+                      toolInputs::contains,
+                      scrubber != null ? scrubber.forSpawn(spawn) : null,
+                      spawnExecutionContext.getInputMetadataProvider(),
+                      spawnExecutionContext.getPathResolver(),
+                      remoteActionExecutionContext,
+                      blobPolicy);
+                } catch (IOException e) {
+                  throw new WrappedException(e);
+                }
+              },
+              MERKLE_TREE_BUILD_POOL));
     } catch (BulkTransferException e) {
       e.getLostArtifacts(spawnExecutionContext.getInputMetadataProvider()::getInput)
           .throwIfNotEmpty();
