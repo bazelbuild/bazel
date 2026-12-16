@@ -177,11 +177,39 @@ public final class HttpUtils {
     } catch (URISyntaxException e) {
       throw new IllegalArgumentException(e.getMessage(), e);
     }
-    URI result = mergeUrls(location, toUri(connection));
+    URI original = toUri(connection);
+    URI result = mergeUrls(location, original);
     if (!isHttp(result)) {
       throw new IOException("Bad Location: " + newLocation);
     }
+    // A server reached over https must not be able to move the request, and any credentials sent
+    // with it, to an unencrypted connection.
+    if (isProtocol(original, "https") && !isProtocol(result, "https")) {
+      throw new UnrecoverableHttpException(
+          "Refusing to follow redirect from https to http: " + stripUserInfo(result));
+    }
     return toAsciiUri(result);
+  }
+
+  /** Returns {@code uri} as an internal string without any userinfo component. */
+  private static String stripUserInfo(URI uri) {
+    if (uri.getRawUserInfo() == null) {
+      return unicodeToInternal(uri.toString());
+    }
+    try {
+      return unicodeToInternal(
+          new URI(
+                  uri.getScheme(),
+                  /* userInfo= */ null,
+                  uri.getHost(),
+                  uri.getPort(),
+                  uri.getPath(),
+                  uri.getQuery(),
+                  uri.getFragment())
+              .toString());
+    } catch (URISyntaxException e) {
+      return uri.getScheme() + "://" + uri.getHost();
+    }
   }
 
   private static URI mergeUrls(URI preferred, URI original) throws IOException {
