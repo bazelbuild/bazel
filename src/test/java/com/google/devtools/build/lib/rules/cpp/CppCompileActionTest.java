@@ -3519,10 +3519,10 @@ public final class CppCompileActionTest extends BuildViewTestCase {
             CcToolchainConfig.builder()
                 .withFeatures(CppRuleClasses.SUPPORTS_PIC)
                 .withCxxBuiltinIncludeDirectories(
-                    "/usr/include",
+                    "/opt/sysroot/include",
                     "C:/VS/include",
                     "C:\\\\Windows Kits\\\\ucrt",
-                    "relative/dir"));
+                    "%workspace%/relative/dir"));
     useConfiguration();
 
     scratch.file(
@@ -3542,7 +3542,7 @@ public final class CppCompileActionTest extends BuildViewTestCase {
 
     ImmutableList<PathFragment> linuxPrefixes =
         compileAction.getPermittedSystemIncludePrefixes(OS.LINUX);
-    assertThat(linuxPrefixes).contains(PathFragment.createForOs("/usr/include", OS.LINUX));
+    assertThat(linuxPrefixes).contains(PathFragment.createForOs("/opt/sysroot/include", OS.LINUX));
     assertThat(linuxPrefixes)
         .containsNoneOf(
             PathFragment.createForOs("C:/VS/include", OS.LINUX),
