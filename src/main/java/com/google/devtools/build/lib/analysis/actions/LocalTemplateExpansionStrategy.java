@@ -36,9 +36,6 @@ import net.starlark.java.eval.EvalException;
  * FileWriteActionContext}.
  */
 public class LocalTemplateExpansionStrategy implements TemplateExpansionContext {
-  public static final Class<LocalTemplateExpansionStrategy> TYPE =
-      LocalTemplateExpansionStrategy.class;
-
   private final FileWriteActionContext fileWriteStrategy;
 
   /**
