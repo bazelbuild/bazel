@@ -177,7 +177,9 @@ public final class MergedConfiguredTarget extends AbstractConfiguredTarget {
       // TODO(cparsons): Expose all actions to Starlark.
       for (ConfiguredAspect aspect : aspects) {
         actions.addAll(
-            aspect.getActions().stream().filter(action -> action instanceof ActionApi).iterator());
+            aspect.getActionsForStarlark().stream()
+                .filter(action -> action instanceof ActionApi)
+                .iterator());
       }
       if (base instanceof RuleConfiguredTarget ruleConfiguredTarget) {
         actions.addAll(

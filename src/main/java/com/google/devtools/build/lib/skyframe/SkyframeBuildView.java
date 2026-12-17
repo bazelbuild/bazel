@@ -188,6 +188,8 @@ public final class SkyframeBuildView {
   private final StarlarkTransitionCache starlarkTransitionCache = new StarlarkTransitionCache();
   private final ConcurrentHashMap<ConfiguredTargetKey, ConfiguredTargetKey> trimmedCtOwners =
       new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<TrimmedAspectOwnerKey, AspectKey> trimmedAspectOwners =
+      new ConcurrentHashMap<>();
   // Tracks ActionLookupKeys whose values were delegated via trimming so that, if dirtied on an
   // incremental build, they rebuild directly instead of re-checking a potentially unrelated owner
   // configuration.
@@ -1579,6 +1581,19 @@ public final class SkyframeBuildView {
     return trimmedCtOwners;
   }
 
+  /**
+   * Key for sharing trimmed aspects only when the trimmed aspect key, the base configured target's
+   * configuration, and any unwrapped direct base aspect owners match.
+   */
+  record TrimmedAspectOwnerKey(
+      AspectKey trimmedKey,
+      @Nullable BuildConfigurationKey baseTargetConfigurationKey,
+      ImmutableList<AspectValue> directBaseAspects) {}
+
+  ConcurrentHashMap<TrimmedAspectOwnerKey, AspectKey> getTrimmedAspectOwners() {
+    return trimmedAspectOwners;
+  }
+
   void recordTrimmedDelegation(ActionLookupKey key) {
     if (skyframeExecutor.tracksStateForIncrementality()) {
       trimmedDelegatedKeys.add(key);
@@ -1587,6 +1602,7 @@ public final class SkyframeBuildView {
 
   private void clearTrimmingCaches() {
     trimmedCtOwners.clear();
+    trimmedAspectOwners.clear();
     RequiredFragmentsUtil.clearCaches();
   }
 

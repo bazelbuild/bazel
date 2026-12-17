@@ -14,11 +14,20 @@
 package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.devtools.build.lib.skyframe.serialization.SerializationRegistrySetupHelpers.initializeAnalysisCodecRegistryBuilder;
+import static com.google.devtools.build.lib.skyframe.serialization.SerializationRegistrySetupHelpers.makeReferenceConstants;
 import static com.google.devtools.build.lib.skyframe.serialization.testutils.RoundTripping.roundTripMemoized;
+import static com.google.devtools.build.lib.skyframe.serialization.testutils.RoundTripping.roundTripWithSkyframe;
+import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Iterables;
 import com.google.common.testing.EqualsTester;
+import com.google.devtools.build.lib.actions.Artifact.ArtifactSerializationContext;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.config.BuildOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.util.AnalysisTestCase;
 import com.google.devtools.build.lib.analysis.util.TestAspects;
 import com.google.devtools.build.lib.analysis.util.TestAspects.AttributeAspect;
@@ -27,11 +36,19 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.packages.AspectDescriptor;
 import com.google.devtools.build.lib.packages.AspectParameters;
 import com.google.devtools.build.lib.packages.NativeAspectClass;
+import com.google.devtools.build.lib.packages.RuleClassProvider;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
+import com.google.devtools.build.lib.skyframe.PrerequisitePackageFunction;
 import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
+import com.google.devtools.build.lib.skyframe.serialization.DeserializedSkyValue;
+import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
+import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
+import com.google.devtools.build.lib.skyframe.serialization.PlatformConfigurationProvider;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.skyframe.SkyKey;
+import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -152,6 +169,144 @@ public final class AspectValueTest extends AnalysisTestCase {
     assertThat(subject.get(0)).isNotSameInstanceAs(subject.get(1));
     var deserialized = roundTripMemoized(subject, AutoRegistry.get());
     assertThat(deserialized.get(0)).isSameInstanceAs(deserialized.get(1));
+  }
+
+  @Test
+  public void aspectValueForAlias_roundTripsWithValueSharingAndUnwrapsAliases() throws Exception {
+    scratch.file(
+        "a/defs.bzl",
+        """
+        MyInfo = provider(fields = ["value"])
+
+        def _my_aspect_impl(target, ctx):
+            out = ctx.actions.declare_file(target.label.name + ".aspect")
+            ctx.actions.write(out, "ok")
+            return [MyInfo(value = "from_aspect")]
+
+        my_aspect = aspect(implementation = _my_aspect_impl)
+        """);
+    scratch.file("a/BUILD", "filegroup(name = 'lib')");
+    AnalysisResult result = update(ImmutableList.of("//a:defs.bzl%my_aspect"), "//a:lib");
+    AspectKey realKey = Iterables.getOnlyElement(result.getAspectsMap().keySet());
+    AspectValue realFromGraph =
+        (AspectValue) skyframeExecutor.getEvaluator().getExistingValue(realKey);
+    AspectValue real =
+        AspectValue.create(
+            realKey, realFromGraph.getAspect(), realFromGraph, /* transitivePackages= */ null);
+    AspectValue alias =
+        AspectValue.createForAlias(realKey, real.getAspect(), real, /* transitivePackages= */ null);
+    AspectValue chainedAlias =
+        AspectValue.createForAlias(
+            realKey, real.getAspect(), alias, /* transitivePackages= */ null);
+
+    assertThat(AspectValue.isForAliasTarget(real)).isFalse();
+    assertThat(AspectValue.isForAliasTarget(alias)).isTrue();
+    assertThat(AspectValue.isForAliasTarget(chainedAlias)).isTrue();
+    assertThat(real.getActions()).hasSize(1);
+    assertThat(alias.getActions()).isEmpty();
+    assertThat(alias.getActionsForStarlark()).isSameInstanceAs(real.getActions());
+    assertThat(alias.getProviders()).isSameInstanceAs(real.getProviders());
+    assertThat(chainedAlias.getActions()).isEmpty();
+    assertThat(chainedAlias.getActionsForStarlark()).isSameInstanceAs(real.getActions());
+    assertThat(chainedAlias.getProviders()).isSameInstanceAs(real.getProviders());
+
+    BuildConfigurationValue targetConfig = getTargetConfiguration();
+    BuildConfigurationValue execConfig = getExecConfiguration();
+    Label topLevelPlatform =
+        targetConfig.getOptions().get(PlatformOptions.class).computeTargetPlatform();
+    PlatformConfigurationProvider platformConfigurationProvider =
+        new PlatformConfigurationProvider() {
+          @Override
+          public Label getTopLevelPlatformLabel() {
+            return topLevelPlatform;
+          }
+
+          @Override
+          public BuildOptions getBaseOptionsForPlatform(
+              Label platformLabel, boolean isExec, boolean trimTestOptions) {
+            return isExec ? execConfig.getOptions() : targetConfig.getOptions();
+          }
+
+          @Override
+          public BuildOptions getActualBaseOptionsForPlatform(
+              Label platformLabel, boolean isExec, boolean trimTestOptions) {
+            return isExec ? execConfig.getOptions() : targetConfig.getOptions();
+          }
+        };
+    var codecs =
+        new ObjectCodecs(
+            initializeAnalysisCodecRegistryBuilder(
+                    ruleClassProvider, makeReferenceConstants(directories, ruleClassProvider))
+                .build(),
+            ImmutableClassToInstanceMap.builder()
+                .put(
+                    ArtifactSerializationContext.class,
+                    skyframeExecutor.getSkyframeBuildView().getArtifactFactory()::getSourceArtifact)
+                .put(RuleClassProvider.class, ruleClassProvider)
+                .put(Root.RootCodecDependencies.class, new Root.RootCodecDependencies())
+                .put(PrerequisitePackageFunction.class, skyframeExecutor::getExistingPackage)
+                .put(
+                    BuildOptions.class,
+                    BuildOptions.getDefaultBuildOptionsForFragments(
+                        ImmutableList.of(CoreOptions.class)))
+                .put(PlatformConfigurationProvider.class, platformConfigurationProvider)
+                .build());
+
+    List<?> deserialized =
+        (List<?>)
+            roundTripWithSkyframe(
+                codecs,
+                FingerprintValueService.createForTesting(),
+                key -> {
+                  try {
+                    return skyframeExecutor.getEvaluator().getExistingValue(key);
+                  } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                  }
+                },
+                ImmutableList.of(real, alias, chainedAlias));
+
+    AspectValue deserializedReal = (AspectValue) deserialized.get(0);
+    AspectValue deserializedAlias = (AspectValue) deserialized.get(1);
+    AspectValue deserializedChainedAlias = (AspectValue) deserialized.get(2);
+    assertThat(deserializedReal).isInstanceOf(DeserializedSkyValue.class);
+    assertThat(deserializedAlias).isInstanceOf(DeserializedSkyValue.class);
+    assertThat(deserializedChainedAlias).isInstanceOf(DeserializedSkyValue.class);
+    assertThat(AspectValue.isForAliasTarget(deserializedAlias)).isTrue();
+    assertThat(AspectValue.isForAliasTarget(deserializedChainedAlias)).isTrue();
+    assertThat(deserializedReal.getActions()).hasSize(1);
+    assertThat(deserializedAlias.getActions()).isEmpty();
+    assertThat(deserializedAlias.getActionsForStarlark())
+        .isSameInstanceAs(deserializedReal.getActions());
+    assertThat(deserializedAlias.getProviders()).isSameInstanceAs(deserializedReal.getProviders());
+    assertThat(deserializedChainedAlias.getActions()).isEmpty();
+    assertThat(deserializedChainedAlias.getActionsForStarlark())
+        .isSameInstanceAs(deserializedReal.getActions());
+    assertThat(deserializedChainedAlias.getProviders())
+        .isSameInstanceAs(deserializedReal.getProviders());
+
+    var deserializedProviders = deserializedReal.getProviders();
+    var deserializedActions = deserializedReal.getActions();
+    deserializedReal.clear(/* clearEverything= */ true);
+    deserializedAlias.clear(/* clearEverything= */ false);
+    assertThat(deserializedReal.isCleared()).isTrue();
+    assertThat(deserializedAlias.isCleared()).isFalse();
+    assertThat(deserializedAlias.getProviders()).isSameInstanceAs(deserializedProviders);
+    assertThat(deserializedAlias.getActionsForStarlark()).isSameInstanceAs(deserializedActions);
+
+    var expectedProviders = real.getProviders();
+    var expectedActions = real.getActions();
+    real.clear(/* clearEverything= */ true);
+    alias.clear(/* clearEverything= */ false);
+    assertThat(real.isCleared()).isTrue();
+    assertThat(alias.isCleared()).isFalse();
+    assertThat(alias.getProviders()).isSameInstanceAs(expectedProviders);
+    assertThat(alias.getActionsForStarlark()).isSameInstanceAs(expectedActions);
+
+    alias.clear(/* clearEverything= */ true);
+    assertThat(alias.isCleared()).isTrue();
+    assertThrows(NullPointerException.class, alias::getActionsForStarlark);
+    assertThrows(NullPointerException.class, alias::getProviders);
   }
 
   private static AspectKey createKey(
