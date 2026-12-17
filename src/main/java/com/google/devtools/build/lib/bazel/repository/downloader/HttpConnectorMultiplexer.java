@@ -34,6 +34,8 @@ import java.net.URLConnection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Class for establishing HTTP connections.
@@ -122,13 +124,31 @@ final class HttpConnectorMultiplexer {
               Event.progress(String.format("Lost connection for %s due to %s", url, cause)));
           return connector.connect(
               HttpUtils.toUri(connection),
-              newUrl ->
-                  new ImmutableMap.Builder<String, List<String>>()
-                      .putAll(headerFunction.get(newUrl))
-                      .putAll(extraHeaders)
-                      .buildOrThrow());
+              newUrl -> mergeHeaders(headerFunction.get(newUrl), extraHeaders));
         },
         type);
+  }
+
+  private static ImmutableMap<String, List<String>> mergeHeaders(
+      ImmutableMap<String, List<String>> baseHeaders,
+      ImmutableMap<String, List<String>> extraHeaders) {
+    if (extraHeaders.isEmpty()) {
+      return baseHeaders;
+    }
+
+    Set<String> extraHeaderNames =
+        extraHeaders.keySet().stream()
+            .map(Ascii::toLowerCase)
+            .collect(Collectors.toSet());
+
+    ImmutableMap.Builder<String, List<String>> headers = new ImmutableMap.Builder<>();
+    for (Map.Entry<String, List<String>> entry : baseHeaders.entrySet()) {
+      if (!extraHeaderNames.contains(Ascii.toLowerCase(entry.getKey()))) {
+        headers.put(entry);
+      }
+    }
+    headers.putAll(extraHeaders);
+    return headers.buildOrThrow();
   }
 
   @VisibleForTesting
