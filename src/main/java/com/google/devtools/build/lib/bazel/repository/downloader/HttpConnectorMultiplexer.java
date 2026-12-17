@@ -129,7 +129,8 @@ final class HttpConnectorMultiplexer {
         type);
   }
 
-  private static ImmutableMap<String, List<String>> mergeHeaders(
+  @VisibleForTesting
+  static ImmutableMap<String, List<String>> mergeHeaders(
       ImmutableMap<String, List<String>> baseHeaders,
       ImmutableMap<String, List<String>> extraHeaders) {
     if (extraHeaders.isEmpty()) {

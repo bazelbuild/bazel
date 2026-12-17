@@ -250,6 +250,24 @@ public class HttpConnectorMultiplexerTest {
   }
 
   @Test
+  public void mergeHeaders_extraHeadersOverrideUserHeadersCaseInsensitively() {
+    ImmutableMap<String, List<String>> baseHeaders =
+        ImmutableMap.of(
+            "range", ImmutableList.of("bytes=1048576-3145727"),
+            "User-Agent", ImmutableList.of("Bazel/test"));
+    ImmutableMap<String, List<String>> extraHeaders =
+        ImmutableMap.of("Range", ImmutableList.of("bytes=1175936-3145727"));
+
+    ImmutableMap<String, List<String>> merged =
+        HttpConnectorMultiplexer.mergeHeaders(baseHeaders, extraHeaders);
+
+    assertThat(merged)
+        .containsExactly(
+            "Range", ImmutableList.of("bytes=1175936-3145727"),
+            "User-Agent", ImmutableList.of("Bazel/test"));
+  }
+
+  @Test
   public void failure() throws Exception {
     when(connector.connect(any(URI.class), any(HttpConnector.RequestHeadersProvider.class)))
         .thenThrow(new IOException("oops"));
