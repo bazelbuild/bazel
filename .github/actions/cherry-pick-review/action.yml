@@ -102,7 +102,13 @@ runs:
       run: |-
         set -euo pipefail
         SETTINGS_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/agy-settings.XXXXXX.json")"
-        trap 'rm -f "${SETTINGS_FILE}"' EXIT
+        BASH_ENV_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/agy-bash-env.XXXXXX.sh")"
+        trap 'rm -f "${SETTINGS_FILE}" "${BASH_ENV_FILE}"' EXIT
+        # Non-interactive `bash -c` sources BASH_ENV before expanding command
+        # arguments, preventing `$GEMINI_API_KEY` / `${GEMINI_API_KEY#...}`
+        # expansion in `agy`'s command subshells while `agy` itself retains
+        # the key for API authentication.
+        printf 'unset GEMINI_API_KEY BASH_ENV\n' > "${BASH_ENV_FILE}"
 
         if [[ ! "${GEMINI_MODEL}" =~ ^[A-Za-z0-9._-]+$ ]]; then
           echo "::error::Invalid GEMINI_MODEL value."
@@ -148,7 +154,7 @@ runs:
             json.dump(settings, f, indent=2)
         PY
 
-        if ! "${AGY_BIN}" \
+        if ! BASH_ENV="${BASH_ENV_FILE}" "${AGY_BIN}" \
           --output-format json \
           --json-schema "${{ github.action_path }}/review_schema.json" \
           --model "${GEMINI_MODEL}" \
@@ -202,4 +208,4 @@ runs:
       if: always()
       shell: bash
       run: |-
-        rm -rf "${RUNNER_TEMP:-/tmp}"/agy-bin.* "${RUNNER_TEMP:-/tmp}"/agy-settings*.json /tmp/agy-settings*.json .gemini/context.json .gemini/prompt.md gemini-artifacts
+        rm -rf "${RUNNER_TEMP:-/tmp}"/agy-bin.* "${RUNNER_TEMP:-/tmp}"/agy-settings*.json "${RUNNER_TEMP:-/tmp}"/agy-bash-env*.sh /tmp/agy-settings*.json .gemini/context.json .gemini/prompt.md gemini-artifacts

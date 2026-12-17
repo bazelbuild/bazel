@@ -376,9 +376,7 @@ def build_git_command(argv, cwd=None):
   spec = SUBCOMMAND_SPECS.get(subcmd)
   if spec is None:
     allowed = ", ".join(sorted(SUBCOMMAND_SPECS))
-    raise ValidationError(
-        f"Disallowed git subcommand {subcmd!r}. Allowed: {allowed}"
-    )
+    raise ValidationError(f"Disallowed git subcommand. Allowed: {allowed}")
 
   rest = argv[1:]
   if "--" in rest:
@@ -409,7 +407,7 @@ def build_git_command(argv, cwd=None):
           allow_rev_path=spec["allow_rev_path"],
       ):
         raise ValidationError(
-            f"Invalid revision or range argument {tok!r} for {subcmd!r}."
+            f"Invalid revision or range argument for {subcmd!r}."
         )
       rev_args.append(tok)
       idx += 1
@@ -436,10 +434,10 @@ def build_git_command(argv, cwd=None):
         parsed_flags.append(f"{flag}={clean_val}")
       elif flag in rev_flags:
         if not _is_safe_single_rev(val):
-          raise ValidationError(f"Invalid revision {val!r} for flag {flag!r}.")
+          raise ValidationError(f"Invalid revision argument for flag {flag!r}.")
         parsed_flags.append(f"{flag}={val}")
       else:
-        raise ValidationError(f"Disallowed flag {flag!r} for {subcmd!r}.")
+        raise ValidationError(f"Disallowed flag for {subcmd!r}.")
       idx += 1
       continue
 
@@ -472,12 +470,12 @@ def build_git_command(argv, cwd=None):
         parsed_flags.append(f"{tok}={clean_val}")
       else:
         if not _is_safe_single_rev(val):
-          raise ValidationError(f"Invalid revision {val!r} for flag {tok!r}.")
+          raise ValidationError(f"Invalid revision argument for flag {tok!r}.")
         parsed_flags.append(f"{tok}={val}")
       idx += 2
       continue
 
-    raise ValidationError(f"Disallowed flag {tok!r} for {subcmd!r}.")
+    raise ValidationError(f"Disallowed flag for {subcmd!r}.")
 
   if len(rev_args) < spec["min_revs"]:
     raise ValidationError(
@@ -494,7 +492,7 @@ def build_git_command(argv, cwd=None):
   for raw_p in path_args:
     norm_p = raw_p.rstrip("/") if raw_p != "/" else ""
     if not is_safe_repo_rel_path(norm_p):
-      raise ValidationError(f"Disallowed path argument {raw_p!r}.")
+      raise ValidationError("Disallowed path argument.")
     validated_paths.append(norm_p)
 
   injected = [f for f in spec["inject_flags"] if f not in parsed_flags]

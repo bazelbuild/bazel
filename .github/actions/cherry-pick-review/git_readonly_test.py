@@ -184,6 +184,23 @@ class BuildGitCommandTest(unittest.TestCase):
     self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
     self.assertEqual(env["TZ"], "UTC")
 
+  def test_validation_errors_do_not_echo_rejected_tokens(self):
+    sentinel = "AIzaSentinelSecretValue12345"
+    cases = [
+        [sentinel],
+        ["rev-parse", f"HEAD@{sentinel}"],
+        ["log", f"--{sentinel}", "origin/master"],
+        ["log", f"--{sentinel}=1", "origin/master"],
+        ["merge-tree", f"--merge-base=../{sentinel}", "a", "b"],
+        ["merge-tree", "--merge-base", f"../{sentinel}", "a", "b"],
+        ["log", "origin/master", "--", f"../{sentinel}"],
+    ]
+    for argv in cases:
+      with self.subTest(argv=argv):
+        with self.assertRaises(gr.ValidationError) as ctx:
+          gr.build_git_command(argv)
+        self.assertNotIn(sentinel, str(ctx.exception))
+
   def test_truncate_output(self):
     self.assertEqual(gr.truncate_output("abc", 10), "abc")
     out = gr.truncate_output("a" * 50, 10, "stdout")
