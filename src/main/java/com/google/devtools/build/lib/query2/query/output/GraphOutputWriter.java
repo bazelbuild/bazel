@@ -27,9 +27,12 @@ import com.google.devtools.build.lib.graph.LabelSerializer;
 import com.google.devtools.build.lib.graph.Node;
 import com.google.devtools.build.lib.packages.LabelPrinter;
 import com.google.devtools.build.lib.packages.Target;
+import java.io.BufferedWriter;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
+import java.io.UncheckedIOException;
+import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -115,18 +118,23 @@ public final class GraphOutputWriter<T> {
    * @param conditionalEdges edges corresponding to select()s (see {@link ConditionalEdges})
    * @param out output stream to write to
    */
-  public void write(
-      Digraph<T> graph, @Nullable ConditionalEdges conditionalEdges, OutputStream out) {
-    PrintWriter printWriter = new PrintWriter(new OutputStreamWriter(out, ISO_8859_1));
-    if (mergeEquivalentNodes) {
-      outputFactored(graph, conditionalEdges, printWriter);
-    } else {
-      outputUnfactored(graph, conditionalEdges, printWriter);
+  public void write(Digraph<T> graph, @Nullable ConditionalEdges conditionalEdges, OutputStream out)
+      throws IOException {
+    Writer writer = new BufferedWriter(new OutputStreamWriter(out, ISO_8859_1));
+    try {
+      if (mergeEquivalentNodes) {
+        outputFactored(graph, conditionalEdges, writer);
+      } else {
+        outputUnfactored(graph, conditionalEdges, writer);
+      }
+      writer.flush();
+    } catch (UncheckedIOException e) {
+      throw e.getCause();
     }
   }
 
   private void outputUnfactored(
-      Digraph<T> graph, @Nullable ConditionalEdges conditionalEdges, PrintWriter out) {
+      Digraph<T> graph, @Nullable ConditionalEdges conditionalEdges, Writer out) {
     graph.visitNodesBeforeEdges(
         new DotOutputVisitor<T>(
             out, lineTerminator, node -> nodeReader.getLabel(node, labelPrinter)) {
@@ -134,7 +142,7 @@ public final class GraphOutputWriter<T> {
           public void beginVisit() {
             super.beginVisit();
             // TODO(bazel-team): (2009) make this the default in Digraph.
-            out.printf("  node [shape=box];%s", lineTerminator);
+            write("  node [shape=box];" + lineTerminator);
           }
 
           @Override
@@ -144,7 +152,7 @@ public final class GraphOutputWriter<T> {
                 getConditionsGraphLabel(
                     ImmutableSet.of(lhs), ImmutableSet.of(rhs), conditionalEdges);
             if (!outputLabel.isEmpty()) {
-              out.printf("  [label=\"%s\"];%s", outputLabel, lineTerminator);
+              write("  [label=\"" + outputLabel + "\"];" + lineTerminator);
             }
           }
         },
@@ -169,8 +177,7 @@ public final class GraphOutputWriter<T> {
     return result;
   }
 
-  private void outputFactored(
-      Digraph<T> graph, ConditionalEdges conditionalEdges, PrintWriter out) {
+  private void outputFactored(Digraph<T> graph, ConditionalEdges conditionalEdges, Writer out) {
 
     Collection<Set<Node<T>>> partition = partitionFactored(graph);
     if (sortLabels) {
@@ -214,7 +221,7 @@ public final class GraphOutputWriter<T> {
           public void beginVisit() {
             super.beginVisit();
             // TODO(bazel-team): (2009) make this the default in Digraph.
-            out.printf("  node [shape=box];%s", lineTerminator);
+            write("  node [shape=box];" + lineTerminator);
           }
 
           @Override
@@ -224,7 +231,7 @@ public final class GraphOutputWriter<T> {
             String outputLabel =
                 getConditionsGraphLabel(lhs.getLabel(), rhs.getLabel(), conditionalEdges);
             if (!outputLabel.isEmpty()) {
-              out.printf("  [label=\"%s\"];%s", outputLabel, lineTerminator);
+              write("  [label=\"" + outputLabel + "\"];" + lineTerminator);
             }
           }
         },

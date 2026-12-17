@@ -1864,10 +1864,12 @@ public final class ParserTest {
   }
 
   @Test
-  public void testEllipsisNotAllowedInValueExpressions() throws Exception {
-    setFileOptions(FileOptions.builder().allowTypeSyntax(true).build());
-    assertThat(parseExpressionError("print(...)"))
-        .contains("ellipsis ('...') is not allowed outside type expressions");
+  public void testEllipsisInValueExpressions() throws Exception {
+    assertThat(parseExpression("...")).isInstanceOf(Ellipsis.class);
+    CallExpression call = (CallExpression) parseExpression("print(...)");
+    assertThat(call.getArguments().get(0).getValue()).isInstanceOf(Ellipsis.class);
+    ListExpression list = (ListExpression) parseExpression("[..., 1]");
+    assertThat(list.getElements().get(0)).isInstanceOf(Ellipsis.class);
   }
 
   @Test

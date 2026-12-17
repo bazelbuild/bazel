@@ -358,7 +358,7 @@ public final class NestedSetSerializationCacheTest {
     PutOperation putOp = new PutOperation(fp3, new SettableWriteStatus());
     assertThat(cache.putIfAbsent(immediateContents, putOp, DEFAULT_CONTEXT)).isNull();
 
-    cache.cancelPendingFetches();
+    cache.cleanUp();
 
     // 1. Pending future should be cancelled
     assertThat(pendingFuture.isCancelled()).isTrue();
@@ -388,7 +388,7 @@ public final class NestedSetSerializationCacheTest {
         .isNull();
     future.setException(e);
 
-    cacheWithCustomBugReporter.cancelPendingFetches();
+    cacheWithCustomBugReporter.cleanUp();
 
     // 1. Future should NOT be cancelled
     assertThat(future.isCancelled()).isFalse();
@@ -403,7 +403,7 @@ public final class NestedSetSerializationCacheTest {
 
   @Test
   public void cancelPendingFetches_largeCache_cancelsAllParallel() {
-    int count = NestedSetSerializationCache.CANCELLATION_PARALLELISM_THRESHOLD + 10;
+    int count = NestedSetSerializationCache.CLEANUP_PARALLELISM_THRESHOLD + 10;
     List<SettableFuture<Object[]>> futures = new ArrayList<>(count);
     List<PackedFingerprint> fingerprints = new ArrayList<>(count);
 
@@ -415,7 +415,7 @@ public final class NestedSetSerializationCacheTest {
       fingerprints.add(fp);
     }
 
-    cache.cancelPendingFetches();
+    cache.cleanUp();
 
     for (int i = 0; i < count; i++) {
       assertThat(futures.get(i).isCancelled()).isTrue();
@@ -424,6 +424,80 @@ public final class NestedSetSerializationCacheTest {
               cache.putFutureIfAbsent(
                   fingerprints.get(i), SettableFuture.create(), DEFAULT_CONTEXT))
           .isNull();
+    }
+  }
+
+  @Test
+  public void evictFailedWrites_removesOnlyFailedAndCancelledWrites() {
+    Object[] failedContents = new Object[] {"failed"};
+    SettableWriteStatus failedStatus = new SettableWriteStatus();
+    PutOperation failedOp = new PutOperation(getFingerprintForTesting("failed"), failedStatus);
+    assertThat(cache.putIfAbsent(failedContents, failedOp, DEFAULT_CONTEXT)).isNull();
+    failedStatus.failWith(new RuntimeException("write failed"));
+
+    Object[] cancelledContents = new Object[] {"cancelled"};
+    SettableWriteStatus cancelledStatus = new SettableWriteStatus();
+    PutOperation cancelledOp =
+        new PutOperation(getFingerprintForTesting("cancelled"), cancelledStatus);
+    assertThat(cache.putContentsToFingerprintIfAbsent(cancelledContents, cancelledOp)).isNull();
+    cancelledStatus.cancel(/* mayInterruptIfRunning= */ false);
+
+    Object[] pendingContents = new Object[] {"pending"};
+    PutOperation pendingOp =
+        new PutOperation(getFingerprintForTesting("pending"), new SettableWriteStatus());
+    assertThat(cache.putIfAbsent(pendingContents, pendingOp, DEFAULT_CONTEXT)).isNull();
+
+    Object[] succeededContents = new Object[] {"succeeded"};
+    SettableWriteStatus succeededStatus = new SettableWriteStatus();
+    succeededStatus.markSuccess();
+    PutOperation succeededOp =
+        new PutOperation(getFingerprintForTesting("succeeded"), succeededStatus);
+    assertThat(cache.putIfAbsent(succeededContents, succeededOp, DEFAULT_CONTEXT)).isNull();
+
+    Object[] immediateContents = new Object[] {"immediate"};
+    PutOperation immediateOp =
+        new PutOperation(getFingerprintForTesting("immediate"), immediateWriteStatus());
+    assertThat(cache.putIfAbsent(immediateContents, immediateOp, DEFAULT_CONTEXT)).isNull();
+
+    // Failed writes remain cached until cleanUp() is called.
+    assertThat(cache.fingerprintForContents(failedContents)).isSameInstanceAs(failedOp);
+    assertThat(cache.fingerprintForContents(cancelledContents)).isSameInstanceAs(cancelledOp);
+
+    cache.cleanUp();
+
+    assertThat(cache.fingerprintForContents(failedContents)).isNull();
+    assertThat(cache.fingerprintForContents(cancelledContents)).isNull();
+    assertThat(cache.fingerprintForContents(pendingContents)).isSameInstanceAs(pendingOp);
+    assertThat(cache.fingerprintForContents(succeededContents)).isSameInstanceAs(succeededOp);
+    assertThat(cache.fingerprintForContents(immediateContents)).isSameInstanceAs(immediateOp);
+
+    PutOperation retryOp =
+        new PutOperation(getFingerprintForTesting("failed"), immediateWriteStatus());
+    assertThat(cache.putIfAbsent(failedContents, retryOp, DEFAULT_CONTEXT)).isNull();
+    assertThat(cache.fingerprintForContents(failedContents)).isSameInstanceAs(retryOp);
+  }
+
+  @Test
+  public void evictFailedWrites_largeCache_evictsAllParallel() {
+    int count = NestedSetSerializationCache.CLEANUP_PARALLELISM_THRESHOLD + 10;
+    List<Object[]> allContents = new ArrayList<>(count);
+    for (int i = 0; i < count; i++) {
+      Object[] contents = new Object[] {i};
+      SettableWriteStatus status = new SettableWriteStatus();
+      status.failWith(new RuntimeException("write failed"));
+      assertThat(
+              cache.putIfAbsent(
+                  contents,
+                  new PutOperation(getFingerprintForTesting("fp" + i), status),
+                  DEFAULT_CONTEXT))
+          .isNull();
+      allContents.add(contents);
+    }
+
+    cache.cleanUp();
+
+    for (Object[] contents : allContents) {
+      assertThat(cache.fingerprintForContents(contents)).isNull();
     }
   }
 }

@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.bzlmod.modcommand;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.Module;
+import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.RegisteredTarget;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
@@ -29,8 +30,9 @@ import javax.annotation.Nullable;
  */
 final class ExecutionPlatformCollector extends RegistrationCollector {
 
-  ExecutionPlatformCollector(Environment env, BazelDepGraphValue depGraph) {
-    super(env, depGraph);
+  ExecutionPlatformCollector(
+      Environment env, BazelDepGraphValue depGraph, boolean restrictRegistrations) {
+    super(env, depGraph, restrictRegistrations);
   }
 
   @Override
@@ -45,7 +47,8 @@ final class ExecutionPlatformCollector extends RegistrationCollector {
 
   @Override
   @Nullable
-  protected RegisteredTarget registeredTarget(Label label) throws InterruptedException {
+  protected RegisteredTarget registeredTarget(ModuleKey module, Label label)
+      throws InterruptedException {
     try {
       var target = resolveAliases(label);
       if (target == null) {
@@ -58,7 +61,7 @@ final class ExecutionPlatformCollector extends RegistrationCollector {
                 "%s is a %s, not a platform",
                 target.getLabel().getUnambiguousCanonicalForm(), target.getTargetKind()));
       }
-      return new RegisteredTarget.Platform(label);
+      return new RegisteredTarget.Platform(label, isRestricted(module));
     } catch (ResolutionException e) {
       return new RegisteredTarget.Unresolved(label, e.getMessage());
     }

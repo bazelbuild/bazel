@@ -17,14 +17,12 @@ import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.configurationId;
 import static com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.configurationIdMessage;
 import static com.google.devtools.build.lib.analysis.producers.TargetAndConfigurationProducer.createDetailedExitCode;
-import static java.util.concurrent.TimeUnit.SECONDS;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.analysis.AnalysisRootCauseEvent;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.DependencyKind;
@@ -99,7 +97,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.Nullable;
-import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.syntax.Location;
 
 /**
@@ -132,8 +129,6 @@ import net.starlark.java.syntax.Location;
  * DependencyResolver#computeDependencies}.
  */
 public final class DependencyResolver {
-  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
-
   /**
    * Memoizies computation steps of {@link #evaluate} so they do not need to be repeated on {@code
    * Skyframe} restart.
@@ -712,14 +707,13 @@ public final class DependencyResolver {
           throw handleDependencyRootCauseError(ctgValue, e.getLocation(), e.getMessage(), listener);
         }
 
-        PrecomputedValue precomputedValue =
-            (PrecomputedValue) env.getValue(PrecomputedValue.STARLARK_SEMANTICS.getKey());
-        if (precomputedValue == null) {
+        StarlarkBuiltinsValue starlarkBuiltinsValue =
+            (StarlarkBuiltinsValue) env.getValue(StarlarkBuiltinsValue.key());
+        if (starlarkBuiltinsValue == null) {
           return null;
         }
-        StarlarkSemantics starlarkSemantics = (StarlarkSemantics) precomputedValue.get();
         boolean requireMatchingAspectHintsProviders =
-            starlarkSemantics.getBool(
+            starlarkBuiltinsValue.starlarkSemantics.getBool(
                 BuildLanguageOptions.INCOMPATIBLE_REQUIRE_MATCHING_ASPECT_HINTS_PROVIDERS);
 
         state.dependencyMapProducer =
@@ -750,23 +744,15 @@ public final class DependencyResolver {
           state.dependencyMapProducer = null;
         }
       } catch (InterruptedException e) {
-        // In practice, this comes from resolveConfigurations: other InterruptedExceptions are
-        // declared for Skyframe value retrievals, which don't throw in reality.
-        if (state.transitiveState.hasRootCause()) {
-          // TODO: b/418000794 - remove this logging once the underlying bug is resolved
-          if (state.dependencyMapError != null) {
-            logger.atWarning().log(
-                "There was an error %s but signaling missing deps. This could trigger a crash.",
-                state.dependencyMapError);
-          } else {
-            logger.atWarning().atMostEvery(5, SECONDS).log(
-                "Dependency resolution was interrupted.");
-          }
-          // Allow caller to throw, don't prioritize interrupt: we may be error bubbling.
-          Thread.currentThread().interrupt();
-          return null;
+        // In practice, this comes from Starlark evaluation. Skyframe value retrievals also declare
+        // InterruptedException, but don't throw it in reality.
+        if (state.dependencyMapError == null && !state.transitiveState.hasRootCause()) {
+          throw e;
         }
-        throw e;
+        // During error bubbling, Skyframe interrupts a function once it requests a dep in error.
+        // Let the errors found so far be thrown below or by the caller. Skyframe still honors a
+        // genuine interrupt.
+        Thread.currentThread().interrupt();
       }
 
       DependencyError error = state.dependencyMapError;

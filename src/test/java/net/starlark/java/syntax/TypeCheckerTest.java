@@ -171,6 +171,7 @@ public final class TypeCheckerTest {
     assertTypeGivenDecls("'abc'", Types.STR);
     assertTypeGivenDecls("123", Types.INT);
     assertTypeGivenDecls("1.0", Types.FLOAT);
+    assertTypeGivenDecls("...", Types.ELLIPSIS);
   }
 
   // TODO: #27728 - We should add a test that the types of universals, and in particular the
@@ -1215,6 +1216,7 @@ public final class TypeCheckerTest {
     assertTypeGivenDecls("not x", Types.BOOL, "x: bool");
     assertTypeGivenDecls("not x", Types.BOOL, "x: Any");
     assertTypeGivenDecls("not x", Types.BOOL, "x: list[int] | str");
+    assertTypeGivenDecls("not ...", Types.BOOL);
     // ... except for Never
     assertTypeGivenDecls("not never", Types.NEVER, "never: Never");
 
@@ -1246,6 +1248,8 @@ public final class TypeCheckerTest {
     assertInvalid(":2:1: operator '+' cannot be applied to type 'str'", "x: str", "+x");
     assertInvalid(":2:1: operator '~' cannot be applied to type 'str'", "x: str", "~x");
     assertInvalid(":2:1: operator '-' cannot be applied to type 'int | str'", "x: str | int", "-x");
+    assertInvalid(":1:1: operator '-' cannot be applied to type 'EllipsisType'", "-...", "_: Any");
+    assertInvalid(":1:1: operator '+' cannot be applied to type 'EllipsisType'", "+...", "_: Any");
   }
 
   @Test
@@ -1262,6 +1266,15 @@ public final class TypeCheckerTest {
         "x or y",
         Types.union(Types.list(Types.INT), Types.list(Types.STR)),
         "x: list[int]; y: list[str]");
+
+    // For now, we don't use the static truthiness/falsiness of a literal to narrow the inferred
+    // type of an and/or operation.
+    assertTypeGivenDecls("... and x", Types.union(Types.ELLIPSIS, Types.INT), "x: int");
+    assertTypeGivenDecls("x and ''", Types.union(Types.INT, Types.STR), "x: int");
+    assertTypeGivenDecls("0 and 'abc'", Types.union(Types.INT, Types.STR));
+    assertTypeGivenDecls("... or x", Types.union(Types.ELLIPSIS, Types.INT), "x: int");
+    assertTypeGivenDecls("x or 0.0", Types.union(Types.INT, Types.FLOAT), "x: int");
+    assertTypeGivenDecls("0 or 'abc'", Types.union(Types.INT, Types.STR));
   }
 
   @Test
@@ -1289,6 +1302,8 @@ public final class TypeCheckerTest {
     assertTypeGivenDecls("x != y", Types.BOOL, "x: Any; y: str");
     assertTypeGivenDecls("x == y", Types.BOOL, "x: Any; y: Any");
     assertTypeGivenDecls("x != y", Types.BOOL, "x: Any; y: Any");
+    assertTypeGivenDecls("x == y", Types.BOOL, "x: EllipsisType; y: int");
+    assertTypeGivenDecls("x != y", Types.BOOL, "x: str; y: EllipsisType");
 
     // Never on either side -> Never (takes precedence over Any)
     assertTypeGivenDecls("never == y", Types.NEVER, "never: Never; y: Any");
@@ -1364,6 +1379,13 @@ public final class TypeCheckerTest {
         "operator '>=' cannot be applied to types 'list[tuple[str, int]]' and 'list[tuple[bool,"
             + " Any]]'",
         "x: list[tuple[str, int]]; y: list[tuple[bool, Any]]; x >= y");
+    assertInvalid(
+        "operator '<' cannot be applied to types 'EllipsisType' and 'EllipsisType'",
+        "_: Any; ... < ...");
+    assertInvalid(
+        "operator '>' cannot be applied to types 'EllipsisType' and 'int'", "_: Any; ... > 1");
+    assertInvalid(
+        "operator '<=' cannot be applied to types 'int' and 'EllipsisType'", "_: Any; 1 <= ...");
   }
 
   @Test
@@ -1435,6 +1457,8 @@ public final class TypeCheckerTest {
     assertInvalid(
         "operator '+' cannot be applied to types 'int | str' and 'str'",
         "x: int|str; y: str; x + y");
+    assertInvalid(
+        "operator '+' cannot be applied to types 'int' and 'EllipsisType'", "x: int; x + ...");
   }
 
   @Test
@@ -1730,6 +1754,7 @@ public final class TypeCheckerTest {
     assertTypeGivenDecls("'hello %s' % 'world'", Types.STR);
     assertTypeGivenDecls("'hello %s %s' % (' ', 'world')", Types.STR);
     assertTypeGivenDecls("'the answer is %s' % x", Types.STR, "x: int");
+    assertTypeGivenDecls("'%s' % ...", Types.STR);
 
     // Any inference
     // TODO: #28037 - can be tightened to int | float | str
@@ -1791,6 +1816,8 @@ public final class TypeCheckerTest {
     assertInvalid(
         "operator 'not in' cannot be applied to types 'list[str]' and 'str'",
         "x: str; ['e'] not in x");
+    assertInvalid(
+        "operator 'in' cannot be applied to types 'int' and 'EllipsisType'", "x: int; x in ...");
   }
 
   @Test
@@ -1816,6 +1843,7 @@ public final class TypeCheckerTest {
     // No support for using statically truthy/falsy conditions in inference
     assertTypeGivenDecls("x if 1 else y", Types.NUMERIC, "x: int; y: float");
     assertTypeGivenDecls("x if 0 else y", Types.NUMERIC, "x: int; y: float");
+    assertTypeGivenDecls("x if ... else y", Types.NUMERIC, "x: int; y: float");
   }
 
   @Test
@@ -2766,6 +2794,59 @@ public final class TypeCheckerTest {
         """
         def f() -> int:
             return
+        """);
+  }
+
+  @Test
+  public void callArguments_typeCheckedForAnyCallableAndNeverCallees() throws Exception {
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Any
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:9: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Any
+        f(k = 1 + "a")
+        """);
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Callable
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:5: operator '+' cannot be applied to types 'int' and 'str'",
+        """
+        f: Never
+        f(1 + "a")
+        """);
+    assertInvalid(
+        ":2:4: argument after * must be an iterable, not 'str'",
+        """
+        f: Any
+        f(*"not an iterable")
+        """);
+    assertInvalid(
+        ":2:5: argument after ** must be a dict with string keys, not 'list[str]'",
+        """
+        f: Never
+        f(**["not a dict"])
+        """);
+  }
+
+  @Test
+  public void infer_call_kwargs_unionWithAny() throws Exception {
+    assertTypeGivenDecls(
+        "f(**any_or_dict_with_int_values)",
+        Types.INT,
+        """
+        def f(**kwargs: int) -> int:
+            return 0
+
+        any_or_dict_with_int_values: Any | dict[str, int]
         """);
   }
 }

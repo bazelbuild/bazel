@@ -168,6 +168,7 @@ java_test(
 java_test(
     name = "FileOpNodeMemoizingLookupTest",
     srcs = ["FileOpNodeMemoizingLookupTest.java"],
+    shard_count = 4,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_data",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_key",
@@ -387,6 +388,7 @@ java_test(
     srcs = ["RemoteAnalysisCachingEventListenerTest.java"],
     deps = [
         ":recording_event_listener",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skyvalue_retriever",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:event_listener",

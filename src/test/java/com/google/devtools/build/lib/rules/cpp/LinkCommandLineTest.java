@@ -34,7 +34,6 @@ import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
 import com.google.devtools.build.lib.packages.StarlarkInfo;
 import com.google.devtools.build.lib.packages.StructProvider;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures.FeatureConfiguration;
-import com.google.devtools.build.lib.rules.cpp.Link.LinkTargetType;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -118,9 +117,9 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
     return buildMockFeatures()
         .getFeatureConfiguration(
             ImmutableSet.of(
-                Link.LinkTargetType.EXECUTABLE.getActionName(),
-                Link.LinkTargetType.NODEPS_DYNAMIC_LIBRARY.getActionName(),
-                Link.LinkTargetType.STATIC_LIBRARY.getActionName(),
+                CppActionNames.CPP_LINK_EXECUTABLE,
+                CppActionNames.CPP_LINK_NODEPS_DYNAMIC_LIBRARY,
+                CppActionNames.CPP_LINK_STATIC_LIBRARY,
                 CppActionNames.CPP_COMPILE,
                 CppActionNames.LINKSTAMP_COMPILE,
                 CppRuleClasses.INCLUDES,
@@ -146,9 +145,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
   @Test
   public void testLinkCommandIsExecCommandWhenNoLinkstamps() throws Exception {
     LinkCommandLine linkConfig =
-        minimalConfiguration()
-            .setActionName(LinkTargetType.EXECUTABLE.getActionName())
-            .build();
+        minimalConfiguration().setActionName(CppActionNames.CPP_LINK_EXECUTABLE).build();
     List<String> rawLinkArgv = linkConfig.arguments();
     assertThat(linkConfig.arguments()).isEqualTo(rawLinkArgv);
   }
@@ -177,7 +174,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
     LinkCommandLine linkConfig =
         minimalConfiguration(variables)
             .forceToolPath("foo/bar/gcc")
-            .setActionName(LinkTargetType.NODEPS_DYNAMIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_NODEPS_DYNAMIC_LIBRARY)
             .build();
     String commandLine = Joiner.on(" ").join(linkConfig.arguments());
     assertThat(commandLine).matches(".*foo -Wl,-whole-archive bar -Wl,-no-whole-archive.*");
@@ -193,7 +190,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
 
     LinkCommandLine linkConfig =
         minimalConfiguration(variables)
-            .setActionName(LinkTargetType.NODEPS_DYNAMIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_NODEPS_DYNAMIC_LIBRARY)
             .build();
     assertThat(linkConfig.arguments()).containsAtLeast("-Lfoo", "-Lbar").inOrder();
   }
@@ -208,7 +205,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
 
     LinkCommandLine linkConfig =
         minimalConfiguration(variables)
-            .setActionName(LinkTargetType.STATIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_STATIC_LIBRARY)
             .setSplitCommandLine(true)
             .build();
     assertThat(linkConfig.getCommandLines().unpack().get(1).paramFileInfo.always()).isTrue();
@@ -224,7 +221,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
 
     LinkCommandLine linkConfig =
         minimalConfiguration(variables)
-            .setActionName(LinkTargetType.NODEPS_DYNAMIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_NODEPS_DYNAMIC_LIBRARY)
             .setSplitCommandLine(true)
             .build();
     assertThat(linkConfig.getCommandLines().unpack().get(1).paramFileInfo.always()).isTrue();
@@ -240,16 +237,13 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
     assertThat(linkConfig.getParamFileInfo().getParamFileName()).isEqualTo("custom.params");
   }
 
-  private List<String> basicArgv(LinkTargetType targetType) throws Exception {
-    return basicArgv(targetType, getMockBuildVariables());
+  private List<String> basicArgv(String actionName) throws Exception {
+    return basicArgv(actionName, getMockBuildVariables());
   }
 
-  private List<String> basicArgv(LinkTargetType targetType, CcToolchainVariables.Builder variables)
+  private List<String> basicArgv(String actionName, CcToolchainVariables.Builder variables)
       throws Exception {
-    LinkCommandLine linkConfig =
-        minimalConfiguration(variables)
-            .setActionName(targetType.getActionName())
-            .build();
+    LinkCommandLine linkConfig = minimalConfiguration(variables).setActionName(actionName).build();
     return linkConfig.arguments();
   }
 
@@ -259,25 +253,18 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
     String pieArg = "-pie";
 
     // Disabled:
-    assertThat(basicArgv(LinkTargetType.EXECUTABLE)).doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.NODEPS_DYNAMIC_LIBRARY)).doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.STATIC_LIBRARY)).doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.PIC_STATIC_LIBRARY)).doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.ALWAYS_LINK_STATIC_LIBRARY)).doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.ALWAYS_LINK_PIC_STATIC_LIBRARY)).doesNotContain(pieArg);
+    assertThat(basicArgv(CppActionNames.CPP_LINK_EXECUTABLE)).doesNotContain(pieArg);
+    assertThat(basicArgv(CppActionNames.CPP_LINK_NODEPS_DYNAMIC_LIBRARY)).doesNotContain(pieArg);
+    assertThat(basicArgv(CppActionNames.CPP_LINK_STATIC_LIBRARY)).doesNotContain(pieArg);
 
     CcToolchainVariables.Builder picVariables =
         getMockBuildVariables().addVariable(LinkBuildVariables.FORCE_PIC.getVariableName(), "");
     // Enabled:
     useConfiguration("--force_pic");
-    assertThat(basicArgv(LinkTargetType.EXECUTABLE, picVariables)).contains(pieArg);
-    assertThat(basicArgv(LinkTargetType.NODEPS_DYNAMIC_LIBRARY, picVariables))
+    assertThat(basicArgv(CppActionNames.CPP_LINK_EXECUTABLE, picVariables)).contains(pieArg);
+    assertThat(basicArgv(CppActionNames.CPP_LINK_NODEPS_DYNAMIC_LIBRARY, picVariables))
         .doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.STATIC_LIBRARY, picVariables)).doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.PIC_STATIC_LIBRARY, picVariables)).doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.ALWAYS_LINK_STATIC_LIBRARY, picVariables))
-        .doesNotContain(pieArg);
-    assertThat(basicArgv(LinkTargetType.ALWAYS_LINK_PIC_STATIC_LIBRARY, picVariables))
+    assertThat(basicArgv(CppActionNames.CPP_LINK_STATIC_LIBRARY, picVariables))
         .doesNotContain(pieArg);
   }
 
@@ -292,7 +279,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
                     .addVariable(
                         LinkBuildVariables.LINKER_PARAM_FILE.getVariableName(),
                         "LINKER_PARAM_FILE_PLACEHOLDER"))
-            .setActionName(LinkTargetType.STATIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_STATIC_LIBRARY)
             .forceToolPath("foo/bar/ar")
             .setSplitCommandLine(true)
             .setParameterFileType(ParameterFileType.UNQUOTED)
@@ -317,7 +304,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
                         LinkBuildVariables.LINKER_PARAM_FILE.getVariableName(), "some/file.params")
                     .addStringSequenceVariable(
                         LinkBuildVariables.USER_LINK_FLAGS.getVariableName(), ImmutableList.of("")))
-            .setActionName(LinkTargetType.DYNAMIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_DYNAMIC_LIBRARY)
             .forceToolPath("foo/bar/linker")
             .setSplitCommandLine(true)
             .build();
@@ -337,7 +324,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
                     .addVariable(
                         LinkBuildVariables.OUTPUT_EXECPATH.getVariableName(), "a/FakeOutput"))
             .forceToolPath("foo/bar/ar")
-            .setActionName(LinkTargetType.STATIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_STATIC_LIBRARY)
             .build();
     List<String> result = linkConfig.arguments();
     assertThat(result).containsExactly("rcsD", "a/FakeOutput").inOrder();
@@ -357,7 +344,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
 
     LinkCommandLine linkConfig =
         minimalConfiguration(variables)
-            .setActionName(LinkTargetType.ALWAYS_LINK_STATIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_STATIC_LIBRARY)
             .forceToolPath("foo/bar/ar")
             .setSplitCommandLine(true)
             .build();
@@ -416,7 +403,7 @@ public final class LinkCommandLineTest extends LinkBuildVariablesTestCase {
                         ImmutableList.of(
                             forObjectFileGroup(ImmutableList.of(testTreeArtifact), false))))
             .forceToolPath("foo/bar/gcc")
-            .setActionName(LinkTargetType.STATIC_LIBRARY.getActionName())
+            .setActionName(CppActionNames.CPP_LINK_STATIC_LIBRARY)
             .setSplitCommandLine(true)
             .build();
 

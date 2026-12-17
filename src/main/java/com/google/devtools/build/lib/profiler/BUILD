@@ -149,12 +149,10 @@ java_library(
             "JsonProfile.java",
             "TraceEvent.java",
         ] + glob([
-            "output/*.java",
             "statistics/*.java",
         ]),
     deps = [
         ":profiler",
-        "//src/main/java/com/google/devtools/build/lib/util",
         "//third_party/java/gson",
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",

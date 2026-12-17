@@ -56,6 +56,7 @@ java_test(
         "//src/main/protobuf:invocation_policy_java_proto",
         "//src/main/protobuf:option_filters_java_proto",
         "//src/test/java/com/google/devtools/build/lib/testutil:TestSuite",
+        "//third_party/java/caffeine",
         "//third_party/java/flogger",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:escape",

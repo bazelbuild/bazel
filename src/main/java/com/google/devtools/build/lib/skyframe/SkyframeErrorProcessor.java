@@ -105,6 +105,9 @@ public final class SkyframeErrorProcessor {
    *           execution error specified no {@link DetailedExitCode} at all
    *     </ul>
    *
+   * @param analysisDetailedExitCode the most important {@link DetailedExitCode} among the
+   *     loading/analysis errors that specified one, ranked by {@link DetailedExitCodeComparator},
+   *     or {@code null} if there were no such errors.
    * @param aspectKeysForConflictReporting the aspect keys for conflict reporting.
    */
   public record ErrorProcessingResult(
@@ -112,6 +115,7 @@ public final class SkyframeErrorProcessor {
       boolean hasAnalysisError,
       ImmutableMap<ActionAnalysisMetadata, ActionConflictException> actionConflicts,
       @Nullable DetailedExitCode executionDetailedExitCode,
+      @Nullable DetailedExitCode analysisDetailedExitCode,
       ImmutableList<ActionLookupKey> aspectKeysForConflictReporting) {
     public ErrorProcessingResult {
       requireNonNull(actionConflicts, "actionConflicts");
@@ -128,6 +132,7 @@ public final class SkyframeErrorProcessor {
       private ImmutableMap<ActionAnalysisMetadata, ActionConflictException> actionConflicts =
           ImmutableMap.of();
       @Nullable private DetailedExitCode executionDetailedExitCode = null;
+      @Nullable private DetailedExitCode analysisDetailedExitCode = null;
       private ImmutableList<ActionLookupKey> aspectKeysForConflictReporting = ImmutableList.of();
 
       private void aggregateSingleResult(ClassifiedError error) {
@@ -136,6 +141,9 @@ public final class SkyframeErrorProcessor {
         executionDetailedExitCode =
             DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
                 executionDetailedExitCode, error.executionDetailedExitCode());
+        analysisDetailedExitCode =
+            DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
+                analysisDetailedExitCode, error.analysisDetailedExitCode());
       }
 
       private void addConflicts(ConflictHarvest harvest) {
@@ -152,6 +160,7 @@ public final class SkyframeErrorProcessor {
             hasAnalysisError,
             actionConflicts,
             executionDetailedExitCode,
+            analysisDetailedExitCode,
             aspectKeysForConflictReporting);
       }
     }
@@ -181,6 +190,8 @@ public final class SkyframeErrorProcessor {
    * @param cause the exception that failed the key, or null if it failed because of a cycle.
    * @param executionDetailedExitCode non-null iff {@code reportingPriority} is {@link
    *     ReportingPriority#EXECUTION}.
+   * @param analysisDetailedExitCode the {@link DetailedExitCode} extracted from an analysis error's
+   *     cause, or null for execution errors, cycles, and undetailed exceptions.
    * @param isLoadingError whether {@code analysisRootCauses} contains any {@link
    *     LoadingFailedCause}.
    */
@@ -189,6 +200,7 @@ public final class SkyframeErrorProcessor {
       @Nullable Exception cause,
       ReportingPriority reportingPriority,
       @Nullable DetailedExitCode executionDetailedExitCode,
+      @Nullable DetailedExitCode analysisDetailedExitCode,
       NestedSet<Cause> analysisRootCauses,
       boolean isLoadingError) {
 
@@ -202,6 +214,7 @@ public final class SkyframeErrorProcessor {
           cause,
           ReportingPriority.EXECUTION,
           executionDetailedExitCode,
+          /* analysisDetailedExitCode= */ null,
           analysisRootCauses,
           /* isLoadingError= */ false);
     }
@@ -215,6 +228,7 @@ public final class SkyframeErrorProcessor {
               ? ReportingPriority.ASPECT_ANALYSIS
               : ReportingPriority.TARGET_ANALYSIS,
           /* executionDetailedExitCode= */ null,
+          DetailedException.getDetailedExitCode(cause),
           analysisRootCauses,
           analysisRootCauses.toList().stream().anyMatch(LoadingFailedCause.class::isInstance));
     }

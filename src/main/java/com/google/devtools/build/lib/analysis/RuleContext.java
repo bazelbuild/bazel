@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.ActionRegistry;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.analysis.AliasProvider.TargetMode;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection.InvalidExecGroupException;
@@ -593,8 +594,7 @@ public class RuleContext extends TargetContext
    */
   public Artifact createOutputArtifact() {
     Target target = getTarget();
-    PathFragment rootRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(target.getName()));
+    PathFragment rootRelativePath = getPackageDirectory().getRelative(target.getName());
 
     return internalCreateOutputArtifact(rootRelativePath, target, OutputFile.Kind.FILE);
   }
@@ -605,8 +605,7 @@ public class RuleContext extends TargetContext
    * @see #createOutputArtifact()
    */
   public Artifact createOutputArtifact(OutputFile out) {
-    PathFragment packageRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(out.getName()));
+    PathFragment packageRelativePath = getPackageDirectory().getRelative(out.getName());
     return internalCreateOutputArtifact(packageRelativePath, out, out.getKind());
   }
 
@@ -623,7 +622,7 @@ public class RuleContext extends TargetContext
     String fileExtension = isDefaultExecGroupExecutingOnWindows() ? ".cmd" : ".sh";
 
     PathFragment rootRelativePath =
-        getPackageDirectory().getRelative(PathFragment.create(target.getName() + fileExtension));
+        getPackageDirectory().getRelative(target.getName() + fileExtension);
 
     return internalCreateOutputArtifact(rootRelativePath, target, OutputFile.Kind.FILE);
   }
@@ -738,6 +737,18 @@ public class RuleContext extends TargetContext
         getPackageDirectory(),
         getLabel());
     return getAnalysisEnvironment().getTreeArtifact(rootRelativePath, root);
+  }
+
+  @Override
+  public UnresolvedSymlinkArtifact getSymlinkArtifact(
+      PathFragment rootRelativePath, ArtifactRoot root) {
+    Preconditions.checkState(
+        rootRelativePath.startsWith(getPackageDirectory()),
+        "Output artifact '%s' not under package directory '%s' for target '%s'",
+        rootRelativePath,
+        getPackageDirectory(),
+        getLabel());
+    return getAnalysisEnvironment().getSymlinkArtifact(rootRelativePath, root);
   }
 
   /**

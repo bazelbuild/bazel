@@ -114,6 +114,7 @@ public final class SerializationRegistrySetupHelpers {
     builder
         .addReferenceConstant(StructProvider.STRUCT)
         .addReferenceConstant(Starlark.NONE)
+        .addReferenceConstant(Starlark.ELLIPSIS)
         .addReferenceConstant(Location.BUILTIN)
         .addReferenceConstant(SymbolGenerator.CONSTANT_SYMBOL)
         .addReferenceConstants(

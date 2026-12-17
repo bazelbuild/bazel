@@ -18,8 +18,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Predicates.alwaysFalse;
 import static com.google.common.base.Predicates.alwaysTrue;
-import static com.google.common.collect.ImmutableMap.toImmutableMap;
-import static com.google.common.util.concurrent.Futures.allAsList;
+import static com.google.common.util.concurrent.Futures.immediateFailedFuture;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
 import static com.google.common.util.concurrent.Futures.transform;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
@@ -92,6 +91,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -385,22 +385,18 @@ public final class MerkleTreeComputer {
                                 input -> pathMapper.map(input.getExecPath()),
                                 HIERARCHICAL_COMPARATOR),
                         inputFiles.flatten());
-                try {
-                  return build(
-                      allInputs,
-                      pathMapper.isNoop()
-                          ? ActionInput::getExecPath
-                          : input -> pathMapper.map(input.getExecPath()),
-                      Function.identity(),
-                      toolInputs.isEmpty() ? alwaysFalse() : toolInputs::contains,
-                      scrubber != null ? scrubber.forSpawn(spawn) : null,
-                      spawnExecutionContext.getInputMetadataProvider(),
-                      spawnExecutionContext.getPathResolver(),
-                      remoteActionExecutionContext,
-                      blobPolicy);
-                } catch (IOException e) {
-                  throw new WrappedException(e);
-                }
+                return build(
+                    allInputs,
+                    pathMapper.isNoop()
+                        ? ActionInput::getExecPath
+                        : input -> pathMapper.map(input.getExecPath()),
+                    Function.identity(),
+                    toolInputs.isEmpty() ? alwaysFalse() : toolInputs::contains,
+                    scrubber != null ? scrubber.forSpawn(spawn) : null,
+                    spawnExecutionContext.getInputMetadataProvider(),
+                    spawnExecutionContext.getPathResolver(),
+                    remoteActionExecutionContext,
+                    blobPolicy);
               },
               MERKLE_TREE_BUILD_POOL));
     } catch (BulkTransferException e) {
@@ -538,8 +534,7 @@ public final class MerkleTreeComputer {
       InputMetadataProvider metadataProvider,
       ArtifactPathResolver artifactPathResolver,
       @Nullable RemoteActionExecutionContext remoteActionExecutionContext,
-      BlobPolicy blobPolicy)
-      throws IOException {
+      BlobPolicy blobPolicy) {
     var subTreesFuture =
         precomputeSubTrees(
             sortedInputs,
@@ -853,40 +848,100 @@ public final class MerkleTreeComputer {
       InputMetadataProvider metadataProvider,
       ArtifactPathResolver artifactPathResolver,
       RemoteActionExecutionContext remoteActionExecutionContext,
-      BlobPolicy blobPolicy)
-      throws IOException {
+      BlobPolicy blobPolicy) {
     List<ListenableFuture<Map.Entry<T, MerkleTree.RootOnly>>> subTreeFutures = null;
-    for (T rawInput : sortedInputs) {
-      var future =
-          maybeCacheSubtree(
-              rawInput,
-              getPath,
-              getInput,
-              isToolInput,
-              metadataProvider,
-              artifactPathResolver,
-              remoteActionExecutionContext,
-              blobPolicy);
-      if (future != null) {
-        if (subTreeFutures == null) {
-          subTreeFutures = new ArrayList<>();
+    try {
+      for (T rawInput : sortedInputs) {
+        var future =
+            maybeCacheSubtree(
+                rawInput,
+                getPath,
+                getInput,
+                isToolInput,
+                metadataProvider,
+                artifactPathResolver,
+                remoteActionExecutionContext,
+                blobPolicy);
+        if (future != null) {
+          if (subTreeFutures == null) {
+            subTreeFutures = new ArrayList<>();
+          }
+          subTreeFutures.add(
+              transform(future, subTree -> entry(rawInput, subTree), directExecutor()));
         }
-        subTreeFutures.add(
-            transform(future, subTree -> entry(rawInput, subTree), directExecutor()));
       }
+    } catch (IOException e) {
+      if (subTreeFutures == null) {
+        return immediateFailedFuture(new WrappedException(e));
+      }
+      // Report the failure once the subtrees scheduled so far have completed.
+      subTreeFutures.add(immediateFailedFuture(new WrappedException(e)));
     }
     if (subTreeFutures == null) {
       return immediateFuture(ImmutableMap.of());
     }
-    return transform(
-        allAsList(subTreeFutures),
-        // The same entry may appear multiple times (see SpawnInputs#flatten()).
-        entries ->
-            entries.stream()
-                .collect(
-                    toImmutableMap(
-                        Map.Entry::getKey, Map.Entry::getValue, (first, second) -> first)),
-        directExecutor());
+    // Subtree computations read the inputs of the spawn, which may change once it has failed, so
+    // wait for all of them before reporting a failure.
+    var allSubTreeFutures = subTreeFutures;
+    return Futures.whenAllComplete(allSubTreeFutures)
+        .call(() -> collectSubTrees(allSubTreeFutures), directExecutor());
+  }
+
+  /**
+   * Collects the results of the given completed subtree futures.
+   *
+   * <p>If all subtrees that failed did so due to lost inputs, the failures are merged into a single
+   * {@link BulkTransferException} that reports all lost inputs. Otherwise, an unexpected failure or
+   * the first other failure is rethrown unchanged.
+   */
+  private static <T> ImmutableMap<T, MerkleTree.RootOnly> collectSubTrees(
+      List<ListenableFuture<Map.Entry<T, MerkleTree.RootOnly>>> subTreeFutures) {
+    var subTrees =
+        ImmutableMap.<T, MerkleTree.RootOnly>builderWithExpectedSize(subTreeFutures.size());
+    // Subtree computations are shared, so the same failure may be reported for multiple entries.
+    Set<Throwable> failures = null;
+    for (var future : subTreeFutures) {
+      Throwable failure;
+      try {
+        subTrees.put(Futures.getDone(future));
+        continue;
+      } catch (ExecutionException e) {
+        failure = e.getCause();
+      } catch (CancellationException e) {
+        var interruptedException = new InterruptedException();
+        interruptedException.initCause(e);
+        failure = new WrappedException(interruptedException);
+      }
+      if (failures == null) {
+        failures = new LinkedHashSet<>();
+      }
+      failures.add(failure);
+    }
+    if (failures == null) {
+      // The same entry may appear multiple times (see SpawnInputs#flatten()).
+      return subTrees.buildKeepingLast();
+    }
+
+    var lostInputs = new BulkTransferException();
+    WrappedException otherFailure = null;
+    for (Throwable failure : failures) {
+      switch (failure) {
+        case WrappedException e
+            when e.getCause() instanceof BulkTransferException bulkTransferException
+                && bulkTransferException.allCausedByCacheNotFoundException() ->
+            lostInputs.add(bulkTransferException);
+        case WrappedException e -> {
+          if (otherFailure == null) {
+            otherFailure = e;
+          }
+        }
+        default -> {
+          Throwables.throwIfUnchecked(failure);
+          throw new IllegalStateException(failure);
+        }
+      }
+    }
+    throw otherFailure != null ? otherFailure : new WrappedException(lostInputs);
   }
 
   @Nullable

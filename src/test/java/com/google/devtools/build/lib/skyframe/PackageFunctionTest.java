@@ -59,11 +59,13 @@ import com.google.devtools.build.lib.packages.PackageValidator;
 import com.google.devtools.build.lib.packages.PackageValidator.InvalidPackageException;
 import com.google.devtools.build.lib.packages.Packageoid;
 import com.google.devtools.build.lib.packages.RuleVisibility;
+import com.google.devtools.build.lib.packages.StarlarkNativeModule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.runtime.QuiescingExecutorsImpl;
+import com.google.devtools.build.lib.server.FailureDetails.Filesystem;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.skyframe.GlobsValue.GlobRequest;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
@@ -73,6 +75,7 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.Pair;
+import com.google.devtools.build.lib.vfs.DetailedIOException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileAccessException;
@@ -92,6 +95,7 @@ import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
 import com.google.devtools.build.skyframe.RecordingDifferencer;
+import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.common.options.Options;
@@ -110,7 +114,12 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.junit.Before;
@@ -2615,6 +2624,118 @@ public class PackageFunctionTest extends BuildViewTestCase {
     // prelude, so there's no intention of adding such a feature.
 
     // Another possible test case: Verify how prelude applies to WORKSPACE files.
+  }
+
+  private enum GlobIoFailureCase {
+    SYMLINK_LOOP(Level.INFO) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        // A real symlink loop rather than a stubbed error, so that Skyframe detects the cycle
+        // itself instead of evaluating to the stubbed exception.
+        FileSystemUtils.ensureSymbolicLink(dir, dir);
+      }
+    },
+    NON_INFRASTRUCTURE_DETAILED_IO(Level.INFO) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(
+            dir,
+            new DetailedIOException(
+                "non-infrastructure failure",
+                new IOException("bad value"),
+                Filesystem.Code.DEFAULT_DIGEST_HASH_FUNCTION_INVALID_VALUE,
+                Transience.PERSISTENT));
+      }
+    },
+    INFRASTRUCTURE_DETAILED_IO(Level.WARNING) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(
+            dir,
+            new DetailedIOException(
+                "infrastructure failure",
+                new IOException("jni unavailable"),
+                Filesystem.Code.FILESYSTEM_JNI_NOT_AVAILABLE,
+                Transience.PERSISTENT));
+      }
+    },
+    GENERIC_IO(Level.WARNING) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(dir, new IOException("generic io error"));
+      }
+    };
+
+    @SuppressWarnings("Immutable") // Level instances are immutable.
+    final Level expectedLevel;
+
+    GlobIoFailureCase(Level expectedLevel) {
+      this.expectedLevel = expectedLevel;
+    }
+
+    /** Makes stat of {@code dir} fail with the error this case stands for. */
+    abstract void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException;
+  }
+
+  private ImmutableList<LogRecord> captureStarlarkNativeGlobErrorLogs(Runnable action) {
+    List<LogRecord> records = new CopyOnWriteArrayList<>();
+    Logger starlarkNativeLogger = Logger.getLogger(StarlarkNativeModule.class.getName());
+    Level previousLevel = starlarkNativeLogger.getLevel();
+    Handler recordHandler =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            records.add(record);
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    recordHandler.setLevel(Level.ALL);
+    starlarkNativeLogger.setLevel(Level.ALL);
+    starlarkNativeLogger.addHandler(recordHandler);
+    try {
+      action.run();
+    } finally {
+      starlarkNativeLogger.removeHandler(recordHandler);
+      starlarkNativeLogger.setLevel(previousLevel);
+    }
+    return records.stream()
+        .filter(r -> r.getMessage() != null && r.getMessage().contains("Exception processing"))
+        .collect(toImmutableList());
+  }
+
+  @Test
+  public void globIoException_logsAtLevelBasedOnInfrastructureFailure(
+      @TestParameter GlobIoFailureCase failureCase) throws Exception {
+    reporter.removeHandler(failFastHandler);
+    scratch.file("foo/BUILD", "glob(['sub/*.txt'])");
+    failureCase.makeStatFail(fs, scratch.resolve("foo/sub"));
+    preparePackageLoading(ComputationMode.MONOLITHIC_PACKAGE);
+
+    ImmutableList<LogRecord> globRecords =
+        captureStarlarkNativeGlobErrorLogs(() -> {
+          try {
+            EvaluationResult<PackageoidValue> result =
+                SkyframeExecutorTestUtils.evaluate(
+                    getSkyframeExecutor(), getSkyKey("foo"), /* keepGoing= */ true, reporter);
+            assertThatEvaluationResult(result).hasError();
+          } catch (InterruptedException e) {
+            throw new AssertionError(e);
+          }
+        });
+
+    assertThat(globRecords).isNotEmpty();
+    for (LogRecord record : globRecords) {
+      assertThat(record.getLevel()).isEqualTo(failureCase.expectedLevel);
+      assertThat(record.getThrown()).isInstanceOf(IOException.class);
+    }
   }
 
   private static class CustomInMemoryFs extends InMemoryFileSystem {

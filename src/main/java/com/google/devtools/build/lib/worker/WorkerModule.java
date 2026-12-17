@@ -20,9 +20,8 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.eventbus.Subscribe;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
+import com.google.devtools.build.lib.buildtool.BuildRequest;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.exec.SpawnStrategyRegistry;
@@ -55,7 +54,7 @@ public class WorkerModule extends BlazeModule {
 
   WorkerPoolConfig config;
   @VisibleForTesting WorkerPool workerPool;
-  @Nullable private WorkerLifecycleManager workerLifecycleManager;
+  @VisibleForTesting @Nullable WorkerLifecycleManager workerLifecycleManager;
 
   @Override
   public Iterable<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
@@ -84,9 +83,9 @@ public class WorkerModule extends BlazeModule {
    * sandboxing flag has changed, we need to recreate the factory, and we clear out logs at the same
    * time. If options affecting the pools have changed, we just change the pools.
    */
-  @Subscribe
-  public void buildStarting(BuildStartingEvent event) {
-    WorkerOptions options = checkNotNull(event.request().getOptions(WorkerOptions.class));
+  @Override
+  public void buildStarting(BuildRequest request) {
+    WorkerOptions options = checkNotNull(request.getOptions(WorkerOptions.class));
     if (workerFactory != null) {
       workerFactory.setReporter(options.getWorkerVerbose() ? env.getReporter() : null);
     }
@@ -94,7 +93,7 @@ public class WorkerModule extends BlazeModule {
         env.getOutputBase().getRelative(env.getRuntime().getProductName() + "-workers");
     BlazeWorkspace workspace = env.getBlazeWorkspace();
     WorkerSandboxOptions workerSandboxOptions;
-    SandboxOptions sandboxOptions = event.request().getOptions(SandboxOptions.class);
+    SandboxOptions sandboxOptions = request.getOptions(SandboxOptions.class);
     if (options.getSandboxHardening()) {
       workerSandboxOptions =
           new WorkerSandboxOptions(
@@ -248,9 +247,9 @@ public class WorkerModule extends BlazeModule {
         new WorkerSpawnStrategy(spawnRunner, executionOptions), "worker");
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) throws InterruptedException {
-    WorkerOptions options = env.getOptions().getOptions(WorkerOptions.class);
+  @Override
+  public void buildComplete(BuildResult result) {
+    WorkerOptions options = env != null ? env.getOptions().getOptions(WorkerOptions.class) : null;
     if (options != null && options.getWorkerQuitAfterBuild()) {
       shutdownPool(
           "Build completed, shutting down worker pool...",

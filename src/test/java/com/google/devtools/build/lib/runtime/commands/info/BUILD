@@ -55,7 +55,7 @@ java_test(
 
 java_test(
     name = "RemoteRequestedInfoItemHandlerTest",
-    size = "small",
+    size = "medium",
     srcs = ["RemoteRequestedInfoItemHandlerTest.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",

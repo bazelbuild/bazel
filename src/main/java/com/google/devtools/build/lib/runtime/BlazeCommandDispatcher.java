@@ -786,7 +786,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
               options.getExplicitCommandLineStarlarkOptions(),
               options.getStarlarkOptionsAllowingMultiple(),
               startupOptionsTaggedWithBazelRc);
-      CommandLineEvent canonicalCommandLineEvent =
+      CommandLineEvent.CanonicalCommandLineEvent canonicalCommandLineEvent =
           new CommandLineEvent.CanonicalCommandLineEvent(
               runtime.getProductName(),
               runtime.getStartupOptionsProvider(),
@@ -814,6 +814,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
       }
       env.getEventBus().post(unstructuredServerCommandLineEvent);
       env.getEventBus().post(originalCommandLineEvent);
+      env.setCanonicalCommandLineEvent(canonicalCommandLineEvent);
       env.getEventBus().post(canonicalCommandLineEvent);
       env.getEventBus().post(commonOptions.getToolCommandLine());
 

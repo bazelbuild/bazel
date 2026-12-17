@@ -208,9 +208,7 @@ public final class RemoteAnalysisCacheFactory {
 
     var deps =
         new SkycacheDeps(
-            env.getReporter(),
             options.getMode(),
-            options.getAnalysisCacheBailOnMissingFingerprint(),
             servicesSupplier,
             env.getRemoteAnalysisCachingEventListener(),
             objectCodecs,
@@ -239,6 +237,7 @@ public final class RemoteAnalysisCacheFactory {
             env.getRemoteAnalysisCachingEventListener(),
             commandExecutor);
 
+    boolean interactiveMessages = options.getInteractiveMessages();
     var manager =
         new RemoteAnalysisCacheManager(
             options.getMode(),
@@ -250,7 +249,10 @@ public final class RemoteAnalysisCacheFactory {
             options.getSkycacheMinimizeMemory(),
             env.getOptions().getOptions(KeepGoingOption.class).getKeepGoing(),
             platformConfigurationProvider,
-            currentInvocationState);
+            currentInvocationState,
+            (status, serverMessage) ->
+                servicesSupplier.formatMetadataQueryResult(
+                    status, serverMessage, interactiveMessages));
 
     // Bail out if needed
 
@@ -274,7 +276,12 @@ public final class RemoteAnalysisCacheFactory {
       throw new IllegalStateException("Unknown RemoteAnalysisCacheMode: " + options.getMode());
     }
 
-    env.getRemoteAnalysisCachingEventListener().recordSkyValueVersion(frontierNodeVersion);
+    RemoteAnalysisCachingEventListener eventListener = env.getRemoteAnalysisCachingEventListener();
+    eventListener.recordSkyValueVersion(frontierNodeVersion);
+    if (options.getMode().requiresBackendConnectivity()) {
+      eventListener.setLiveServiceStatsSuppliers(
+          deps::getFingerprintValueStoreStatsIfReady, deps::getAnalysisCacheClientStatsIfReady);
+    }
     return new AnalysisDeps(manager, deps, deps);
   }
 

@@ -36,17 +36,20 @@ public final class UsedHeapSizeAfterGcInfoItem extends InfoItem {
   @Override
   public byte[] get(
       Supplier<BuildConfigurationValue> configurationSupplier, CommandEnvironment env) {
-    System.gc();
-    SkymetalMemory.reclaimAfterExplicitGc();
-    // TODO: b/311665999 - Remove the subtraction of FillerArray once we figure out an alternative.
-    return print(
-        StringUtilities.prettyPrintBytes(
-            InfoItemUtils.getMemoryUsage().getUsed()
-                - HeapOffsetHelper.getSizeOfFillerArrayOnHeap(
-                    env.getOptions()
-                        .getOptions(MemoryPressureOptions.class)
-                        .getJvmHeapHistogramInternalObjectPattern()
-                        .regexPattern(),
-                    BugReporter.defaultInstance())));
+    long usedHeapBytes =
+        HeapOffsetHelper.getUsedHeapBytesAfterGc(
+            env.getOptions()
+                .getOptions(MemoryPressureOptions.class)
+                .getJvmHeapHistogramInternalObjectPattern()
+                .regexPattern(),
+            BugReporter.defaultInstance());
+    if (usedHeapBytes < 0) {
+      System.gc();
+      SkymetalMemory.reclaimAfterExplicitGc();
+      usedHeapBytes = InfoItemUtils.getMemoryUsage().getUsed();
+    } else {
+      SkymetalMemory.reclaimAfterExplicitGc();
+    }
+    return print(StringUtilities.prettyPrintBytes(usedHeapBytes));
   }
 }

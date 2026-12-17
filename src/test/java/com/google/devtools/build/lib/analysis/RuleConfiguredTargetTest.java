@@ -772,14 +772,9 @@ public final class RuleConfiguredTargetTest extends BuildViewTestCase {
             + " provider, but this provider was not among those returned");
   }
 
-  @Test
-  public void testCodec() throws Exception {
-    scratch.file(
-        "foo/BUILD", "genrule(name = 'gen', outs = ['sub/out', 'out'], cmd = 'touch $(OUTS)')");
-    var original = (RuleConfiguredTarget) getConfiguredTarget("//foo:gen");
-
+  private RuleConfiguredTarget roundTrip(RuleConfiguredTarget original) throws Exception {
     // TODO: b/364831651 - consider factoring out the ObjectCodecs setup to a common location.
-    var deserialized =
+    return (RuleConfiguredTarget)
         roundTripWithSkyframe(
             new ObjectCodecs(
                 initializeAnalysisCodecRegistryBuilder(
@@ -814,7 +809,53 @@ public final class RuleConfiguredTargetTest extends BuildViewTestCase {
               }
             },
             original);
+  }
+
+  @Test
+  public void testCodec() throws Exception {
+    scratch.file(
+        "foo/BUILD", "genrule(name = 'gen', outs = ['sub/out', 'out'], cmd = 'touch $(OUTS)')");
+    var original = (RuleConfiguredTarget) getConfiguredTarget("//foo:gen");
+
+    var deserialized = roundTrip(original);
     assertThat(dumpStructureWithEquivalenceReduction(original))
+        .isEqualTo(dumpStructureWithEquivalenceReduction(deserialized));
+  }
+
+  @Test
+  public void testOversizedTransitiveClosureMarkerAndCodec() throws Exception {
+    scratch.overwriteFile(
+        "tools/allowlists/oversized_transitive_closure/oversized_transitive_closure.allowlist.scl",
+        """
+        ALLOWED = {
+            "//foo:tagged": "test",
+        }
+        """);
+    scratch.file(
+        "foo/BUILD",
+        """
+        genrule(
+            name = "normal",
+            outs = ["normal.out"],
+            cmd = "touch $@",
+        )
+
+        genrule(
+            name = "tagged",
+            outs = ["tagged.out"],
+            cmd = "touch $@",
+            tags = ["oversized_transitive_closure"],
+        )
+        """);
+    var normal = (RuleConfiguredTarget) getConfiguredTarget("//foo:normal");
+    var tagged = (RuleConfiguredTarget) getConfiguredTarget("//foo:tagged");
+
+    assertThat(normal.hasOversizedTransitiveClosureTag()).isFalse();
+    assertThat(tagged.hasOversizedTransitiveClosureTag()).isTrue();
+
+    var deserialized = roundTrip(tagged);
+    assertThat(deserialized.hasOversizedTransitiveClosureTag()).isTrue();
+    assertThat(dumpStructureWithEquivalenceReduction(tagged))
         .isEqualTo(dumpStructureWithEquivalenceReduction(deserialized));
   }
 }

@@ -24,6 +24,7 @@ import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.RuleConfiguredObjectValue;
 import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.skyframe.AnalysisNodeMetricsEvent.AnalysisNodeMetrics;
@@ -78,15 +79,35 @@ public final class TransitiveTargetCounter {
           .thenComparing(AnalysisNodeMetrics::configurationChecksum);
 
   /**
-   * Limits on the transitive analysis nodes of a top-level target, with {@link Long#MAX_VALUE} for
-   * no limit.
+   * Limits on the transitive analysis nodes and actions of a top-level target, with {@link
+   * Long#MAX_VALUE} for no limit.
    */
-  private record Limits(long maxNodes) {
-    static final Limits NONE = new Limits(Long.MAX_VALUE);
+  private record Limits(
+      long maxNodes,
+      long softMaxNodes,
+      long maxActions,
+      long softMaxActions,
+      boolean allowSoftLimitExemption) {
+    static final Limits NONE =
+        new Limits(Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, false);
 
-    /** Returns the given limit, where a non-positive value means no limit. */
-    static Limits of(long maxNodes) {
-      return new Limits(maxNodes > 0 ? maxNodes : Long.MAX_VALUE);
+    /** Returns the given limits, where a non-positive limit means no limit. */
+    static Limits of(
+        long maxNodes,
+        long softMaxNodes,
+        long maxActions,
+        long softMaxActions,
+        boolean allowSoftLimitExemption) {
+      return new Limits(
+          orNoLimit(maxNodes),
+          orNoLimit(softMaxNodes),
+          orNoLimit(maxActions),
+          orNoLimit(softMaxActions),
+          allowSoftLimitExemption);
+    }
+
+    private static long orNoLimit(long limit) {
+      return limit > 0 ? limit : Long.MAX_VALUE;
     }
 
     /**
@@ -94,7 +115,11 @@ public final class TransitiveTargetCounter {
      * other} may not be within these.
      */
     boolean lowerThan(Limits other) {
-      return maxNodes < other.maxNodes;
+      return maxNodes < other.maxNodes
+          || softMaxNodes < other.softMaxNodes
+          || maxActions < other.maxActions
+          || softMaxActions < other.softMaxActions
+          || (!allowSoftLimitExemption && other.allowSoftLimitExemption);
     }
   }
 
@@ -159,22 +184,41 @@ public final class TransitiveTargetCounter {
 
   /**
    * Called at the start of the analysis phase, before configurations are created, which already
-   * analyzes platforms and their constraints. If {@code maxTargetsToLog} or {@code
-   * maxAnalysisNodes} is positive, the top-level targets of this build are counted, checked against
-   * {@code maxAnalysisNodes} (if positive) and the counts of the union of the top {@code
-   * maxTargetsToLog} targets by analysis nodes and by actions posted when {@link #analysisEnded} is
-   * called. Without incremental state, the analysis graph is recorded for that, because Skyframe
-   * does not keep the edges of the graph then. With incremental state, the Skyframe graph is
-   * counted, also with {@code --discard_analysis_cache}: the top-level targets are counted before
-   * the analysis cache is discarded, and the build after one with {@code --discard_analysis_cache}
-   * re-analyzes the nodes whose configured targets were cleared.
+   * analyzes platforms and their constraints. If {@code maxTargetsToLog} or any of the limits is
+   * positive, the top-level targets of this build are counted, checked against the positive limits
+   * and the counts of the union of the top {@code maxTargetsToLog} targets by analysis nodes and by
+   * actions posted when {@link #analysisEnded} is called. Without incremental state, the analysis
+   * graph is recorded for that, because Skyframe does not keep the edges of the graph then. With
+   * incremental state, the Skyframe graph is counted, also with {@code --discard_analysis_cache}:
+   * the top-level targets are counted before the analysis cache is discarded, and the build after
+   * one with {@code --discard_analysis_cache} re-analyzes the nodes whose configured targets were
+   * cleared.
    *
    * <p>Must be followed by {@link #analysisEnded} in a {@code finally} block.
    */
   public void startAnalysis(
-      int maxTargetsToLog, long maxAnalysisNodes, boolean tracksStateForIncrementality) {
-    boolean countingEnabled = maxTargetsToLog > 0 || maxAnalysisNodes > 0;
-    this.limits = countingEnabled ? Limits.of(maxAnalysisNodes) : null;
+      int maxTargetsToLog,
+      long maxAnalysisNodes,
+      long softMaxAnalysisNodes,
+      long maxActions,
+      long softMaxActions,
+      boolean allowSoftLimitExemption,
+      boolean tracksStateForIncrementality) {
+    boolean countingEnabled =
+        maxTargetsToLog > 0
+            || maxAnalysisNodes > 0
+            || softMaxAnalysisNodes > 0
+            || maxActions > 0
+            || softMaxActions > 0;
+    this.limits =
+        countingEnabled
+            ? Limits.of(
+                maxAnalysisNodes,
+                softMaxAnalysisNodes,
+                maxActions,
+                softMaxActions,
+                allowSoftLimitExemption)
+            : null;
     this.maxTargetsToLog = maxTargetsToLog;
     this.limitViolation = null;
     recordingCurrentBuild = countingEnabled && !tracksStateForIncrementality;
@@ -224,7 +268,11 @@ public final class TransitiveTargetCounter {
     Limits limits = this.limits;
     this.limits = null;
     try {
-      if (limits == null || targetsToBuild == null) {
+      if (targetsToBuild == null) {
+        limitViolation = null;
+        return;
+      }
+      if (limits == null) {
         return;
       }
       try (SilentCloseable c = Profiler.instance().profile("countTransitiveTargets")) {
@@ -248,14 +296,13 @@ public final class TransitiveTargetCounter {
                     nodes,
                     countedTarget.counts().actions()));
           }
-          if (nodes <= limits.maxNodes()) {
+          String violation = findViolation(countedTarget, limits);
+          if (violation == null) {
             markWithinLimits(countedTarget);
           } else if (limitViolation == null) {
-            limitViolation =
-                String.format(
-                    "Target %s has %d transitive analysis nodes, which exceeds the maximum allowed"
-                        + " limit of %d (--experimental_max_transitive_analysis_nodes)",
-                    target.getOriginalLabel(), nodes, limits.maxNodes());
+            // Violating targets are not marked, so that the next build fails again rather than
+            // silently succeeding.
+            limitViolation = violation;
           }
         }
         if (metrics != null) {
@@ -282,12 +329,60 @@ public final class TransitiveTargetCounter {
   }
 
   /**
+   * Returns the limit that {@code countedTarget} exceeds, preferring hard limits, or null if it is
+   * within all applicable limits. Rules carrying the {@code oversized_transitive_closure} tag
+   * (validated against the allowlist during package loading) are exempt from soft limits when
+   * {@link Limits#allowSoftLimitExemption} is true.
+   */
+  @Nullable
+  private static String findViolation(CountedTarget countedTarget, Limits limits) {
+    ConfiguredTarget target = countedTarget.target();
+    Label label = target.getOriginalLabel();
+    long nodes = countedTarget.counts().nodes();
+    long actions = countedTarget.counts().actions();
+    if (nodes > limits.maxNodes()) {
+      return String.format(
+          "Target %s has %d transitive analysis nodes, which exceeds the maximum allowed"
+              + " limit of %d (--experimental_max_transitive_analysis_nodes)",
+          label, nodes, limits.maxNodes());
+    }
+    if (actions > limits.maxActions()) {
+      return String.format(
+          "Target %s has %d transitive actions, which exceeds the maximum allowed"
+              + " limit of %d (--experimental_max_transitive_actions)",
+          label, actions, limits.maxActions());
+    }
+    boolean exemptFromSoftLimits =
+        limits.allowSoftLimitExemption()
+            && target.unwrapIfMerged() instanceof RuleConfiguredTarget ruleTarget
+            && ruleTarget.hasOversizedTransitiveClosureTag();
+    if (exemptFromSoftLimits) {
+      return null;
+    }
+    if (nodes > limits.softMaxNodes()) {
+      return String.format(
+          "Target %s has %d transitive analysis nodes, which exceeds the soft maximum allowed"
+              + " limit of %d (--experimental_soft_max_transitive_analysis_nodes)",
+          label, nodes, limits.softMaxNodes());
+    }
+    if (actions > limits.softMaxActions()) {
+      return String.format(
+          "Target %s has %d transitive actions, which exceeds the soft maximum allowed"
+              + " limit of %d (--experimental_soft_max_transitive_actions)",
+          label, actions, limits.softMaxActions());
+    }
+    return null;
+  }
+
+  /**
    * Returns the first limit violation that {@link #analysisEnded} found in the current build, or
-   * null if there was none (or the build was not counted).
+   * null if there was none (or the build was not counted), and clears it.
    */
   @Nullable
   public String getLimitViolation() {
-    return limitViolation;
+    String violation = limitViolation;
+    limitViolation = null;
+    return violation;
   }
 
   /** Stops recording the analysis graph, if needed, and releases the recording. */

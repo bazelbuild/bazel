@@ -239,7 +239,8 @@ public class RuleTransitionApplier
 
   @Override
   public void acceptConfigConditionsError(ConfiguredValueCreationException e) {
-    emitErrorMessage(e.getMessage());
+    sink.acceptErrorMessage(
+        e.getMessage(), TargetUtils.getLocationMaybe(target), e.getDetailedExitCode());
   }
 
   // Keep in sync with CqueryTransitionResolver.getRuleTransition.

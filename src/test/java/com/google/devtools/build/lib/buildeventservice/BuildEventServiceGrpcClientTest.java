@@ -16,15 +16,22 @@ package com.google.devtools.build.lib.buildeventservice;
 
 import static com.google.common.truth.Truth.assertThat;
 
+import com.google.auth.Credentials;
 import com.google.common.collect.ImmutableSet;
+import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
 import com.google.devtools.build.lib.buildeventservice.client.BuildEventServiceGrpcClient;
 import com.google.devtools.build.lib.buildeventservice.client.CommandContext;
 import com.google.devtools.build.v1.PublishBuildEventGrpc;
 import com.google.devtools.build.v1.PublishBuildToolEventStreamRequest;
 import com.google.devtools.build.v1.PublishBuildToolEventStreamResponse;
+import io.grpc.CallOptions;
+import io.grpc.Channel;
+import io.grpc.ClientCall;
 import io.grpc.ClientInterceptor;
+import io.grpc.ForwardingClientCall;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
+import io.grpc.MethodDescriptor;
 import io.grpc.Server;
 import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
@@ -33,12 +40,18 @@ import io.grpc.ServerInterceptors;
 import io.grpc.ServerServiceDefinition;
 import io.grpc.Status;
 import io.grpc.StatusException;
+import io.grpc.auth.MoreCallCredentials;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
+import java.io.IOException;
+import java.net.URI;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.LongStream;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -156,6 +169,56 @@ public class BuildEventServiceGrpcClientTest {
   }
 
   @Test
+  public void acksAreRequestedInBatches() throws Exception {
+    ArrayList<Integer> requests = new ArrayList<>();
+    ClientInterceptor recordRequests =
+        new ClientInterceptor() {
+          @Override
+          public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
+              MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
+            return new ForwardingClientCall.SimpleForwardingClientCall<ReqT, RespT>(
+                next.newCall(method, callOptions)) {
+              @Override
+              public void request(int numMessages) {
+                synchronized (requests) {
+                  requests.add(numMessages);
+                }
+                super.request(numMessages);
+              }
+            };
+          }
+        };
+    try (TestServer server =
+        startTestServer(
+            new PublishBuildEventGrpc.PublishBuildEventImplBase() {
+              @Override
+              public StreamObserver<PublishBuildToolEventStreamRequest> publishBuildToolEventStream(
+                  StreamObserver<PublishBuildToolEventStreamResponse> responseObserver) {
+                for (long seq = 1; seq <= 5000; seq++) {
+                  responseObserver.onNext(
+                      PublishBuildToolEventStreamResponse.newBuilder()
+                          .setSequenceNumber(seq)
+                          .build());
+                }
+                responseObserver.onCompleted();
+                return NULL_OBSERVER;
+              }
+            }.bindService())) {
+      ArrayList<Long> acks = new ArrayList<>();
+      BuildEventServiceGrpcClient grpcClient =
+          new BuildEventServiceGrpcClient(server.getChannel(), null, recordRequests);
+      assertThat(grpcClient.openStream(COMMAND_CONTEXT, acks::add).getStatus().get().isOk())
+          .isTrue();
+      assertThat(acks)
+          .containsExactlyElementsIn(LongStream.rangeClosed(1, 5000).boxed().toList())
+          .inOrder();
+      // A request per ACK would make each one wait for a round trip to the transport thread, and
+      // an unbounded request would turn off flow control.
+      assertThat(requests).containsExactly(4096, 2048, 2048).inOrder();
+    }
+  }
+
+  @Test
   public void immediateFailure() throws Exception {
     try (TestServer server =
         startTestServer(
@@ -174,6 +237,46 @@ public class BuildEventServiceGrpcClientTest {
                   .get()
                   .getErrorMessage())
           .contains("INTERNAL");
+    }
+  }
+
+  @Test
+  public void credentialHelperFailure() throws Exception {
+    Credentials credentials =
+        new Credentials() {
+          @Override
+          public String getAuthenticationType() {
+            return "test";
+          }
+
+          @Override
+          public Map<String, List<String>> getRequestMetadata(URI uri) throws IOException {
+            throw new CredentialHelperException("stderr: Run 'helper login' first");
+          }
+
+          @Override
+          public boolean hasRequestMetadata() {
+            return true;
+          }
+
+          @Override
+          public boolean hasRequestMetadataOnly() {
+            return true;
+          }
+
+          @Override
+          public void refresh() {}
+        };
+    try (TestServer server = startTestServer(NOOP_SERVER.bindService())) {
+      String errorMessage =
+          new BuildEventServiceGrpcClient(
+                  server.getChannel(), MoreCallCredentials.from(credentials), null)
+              .openStream(COMMAND_CONTEXT, ack -> {})
+              .getStatus()
+              .get()
+              .getErrorMessage();
+      assertThat(errorMessage).startsWith("UNAUTHENTICATED: ");
+      assertThat(errorMessage).endsWith(": stderr: Run 'helper login' first");
     }
   }
 }

@@ -50,6 +50,7 @@ import com.google.devtools.build.lib.analysis.constraints.RuleContextConstraintS
 import com.google.devtools.build.lib.analysis.constraints.TopLevelConstraintSemantics;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportActionsWrapper;
+import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.analysis.test.TestTrimmingTransitionFactory.TestTrimmingTransition;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
@@ -104,6 +105,7 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheDep
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
 import com.google.devtools.build.lib.util.RegexFilter;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import java.util.ArrayList;
@@ -176,6 +178,7 @@ public class BuildView {
   private final ConfiguredRuleClassProvider ruleClassProvider;
 
   @Nullable private ImmutableSet<Artifact> memoizedCoverageArtifacts;
+  @Nullable private CoverageReportArtifacts memoizedCoverageReportArtifacts;
 
   /** A factory class to create the coverage report action. May be null. */
   @Nullable private final CoverageReportActionFactory coverageReportActionFactory;
@@ -269,6 +272,10 @@ public class BuildView {
     transitiveTargetCounter.startAnalysis(
         viewOptions.getMaxTransitiveTargetCountsToLog(),
         viewOptions.getMaxTransitiveAnalysisNodes(),
+        viewOptions.getSoftMaxTransitiveAnalysisNodes(),
+        viewOptions.getMaxTransitiveActions(),
+        viewOptions.getSoftMaxTransitiveActions(),
+        ruleClassProvider.getOversizedTransitiveClosureAllowlist().isPresent(),
         skyframeExecutor.tracksStateForIncrementality());
     AnalysisResult result = null;
     try {
@@ -420,7 +427,7 @@ public class BuildView {
                   checkNotNull(buildResultListener), // non-null for skymeld.
                   (configuredTargets, allTargetsToTest) ->
                       memoizedGetCoverageArtifactsHelper(
-                          configuredTargets, allTargetsToTest, eventHandler, eventBus),
+                          configuredTargets, allTargetsToTest, eventHandler),
                   coverageArtifactsKnownCallback,
                   keepGoing,
                   skipIncompatibleExplicitTargets,
@@ -470,7 +477,6 @@ public class BuildView {
         result =
             createResult(
                 eventHandler,
-                eventBus,
                 loadingResult,
                 topLevelConfig,
                 topLevelOptions,
@@ -516,7 +522,6 @@ public class BuildView {
         result =
             createResult(
                 eventHandler,
-                eventBus,
                 loadingResult,
                 topLevelConfig,
                 topLevelOptions,
@@ -671,7 +676,6 @@ public class BuildView {
 
   private AnalysisResult createResult(
       ExtendedEventHandler eventHandler,
-      EventBus eventBus,
       TargetPatternPhaseValue loadingResult,
       BuildConfigurationValue configuration,
       TopLevelArtifactContext topLevelOptions,
@@ -720,8 +724,7 @@ public class BuildView {
 
     // Coverage
     artifactsToBuild.addAll(
-        memoizedGetCoverageArtifactsHelper(
-            configuredTargets, allTargetsToTest, eventHandler, eventBus));
+        memoizedGetCoverageArtifactsHelper(configuredTargets, allTargetsToTest, eventHandler));
 
     // TODO(cparsons): If extra actions are ever removed, this filtering step can probably be
     //  removed as well: the only concern would be action conflicts involving coverage artifacts,
@@ -772,7 +775,8 @@ public class BuildView {
           exclusiveTests,
           exclusiveIfLocalTests,
           topLevelOptions,
-          skyframeAnalysisResult.getTargetsWithConfiguration());
+          skyframeAnalysisResult.getTargetsWithConfiguration(),
+          memoizedCoverageReportArtifacts);
     }
 
     WalkableGraph graph = skyframeAnalysisResult.getWalkableGraph();
@@ -815,17 +819,30 @@ public class BuildView {
         exclusiveIfLocalTests,
         topLevelOptions,
         skyframeAnalysisResult.getPackageRoots(),
-        skyframeAnalysisResult.getTargetsWithConfiguration());
+        skyframeAnalysisResult.getTargetsWithConfiguration(),
+        memoizedCoverageReportArtifacts);
   }
 
   /**
    * Check for errors in "chronological" order (acknowledge that loading and analysis are
-   * interleaved, but sequential on the single target scale).
+   * interleaved, but sequential on the single target scale). Infrastructure failures take priority
+   * over generic exit-1 summaries so environmental errors are preserved under {@code --keep_going}.
    */
   @Nullable
   public static FailureDetail createAnalysisFailureDetail(
       TargetPatternPhaseValue loadingResult,
       @Nullable SkyframeAnalysisResult skyframeAnalysisResult) {
+    DetailedExitCode prioritizedExitCode =
+        DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
+            loadingResult.getErrorDetailedExitCode(),
+            skyframeAnalysisResult != null
+                ? skyframeAnalysisResult.getAnalysisDetailedExitCode()
+                : null);
+    if (prioritizedExitCode != null
+        && prioritizedExitCode.getExitCode().isInfrastructureFailure()
+        && prioritizedExitCode.getFailureDetail() != null) {
+      return prioritizedExitCode.getFailureDetail();
+    }
     if (loadingResult.hasError()) {
       return FailureDetail.newBuilder()
           .setMessage("command succeeded, but there were errors parsing the target pattern")
@@ -1073,12 +1090,11 @@ public class BuildView {
   private ImmutableSet<Artifact> memoizedGetCoverageArtifactsHelper(
       Set<ConfiguredTarget> configuredTargets,
       Set<ConfiguredTarget> allTargetsToTest,
-      EventHandler eventHandler,
-      EventBus eventBus)
+      EventHandler eventHandler)
       throws InterruptedException {
     if (memoizedCoverageArtifacts == null) {
       memoizedCoverageArtifacts =
-          constructCoverageArtifacts(configuredTargets, allTargetsToTest, eventHandler, eventBus);
+          constructCoverageArtifacts(configuredTargets, allTargetsToTest, eventHandler);
     }
     return memoizedCoverageArtifacts;
   }
@@ -1086,8 +1102,7 @@ public class BuildView {
   private ImmutableSet<Artifact> constructCoverageArtifacts(
       Set<ConfiguredTarget> configuredTargets,
       Set<ConfiguredTarget> allTargetsToTest,
-      EventHandler eventHandler,
-      EventBus eventBus)
+      EventHandler eventHandler)
       throws InterruptedException {
     if (coverageReportActionFactory == null) {
       return ImmutableSet.of();
@@ -1095,7 +1110,6 @@ public class BuildView {
     CoverageReportActionsWrapper actionsWrapper =
         coverageReportActionFactory.createCoverageReportActionsWrapper(
             eventHandler,
-            eventBus,
             directories,
             configuredTargets,
             allTargetsToTest,
@@ -1106,6 +1120,9 @@ public class BuildView {
       return ImmutableSet.of();
     }
     skyframeExecutor.injectCoverageReportData(actionsWrapper.getActions());
+    memoizedCoverageReportArtifacts =
+        new CoverageReportArtifacts(
+            actionsWrapper.getBaselineReportArtifact(), actionsWrapper.getCoverageReportArtifact());
     return ImmutableSet.copyOf(actionsWrapper.getCoverageOutputs());
   }
 

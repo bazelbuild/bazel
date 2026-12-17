@@ -636,6 +636,39 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
   @Test
   public void failingImplementation() throws Exception {
     SkyframeExecutorTestHelper.process(getSkyframeExecutor());
+    writeFailingRuleDef();
+    RecordingOutErr recordingOutErr = new RecordingOutErr();
+    this.outErr = recordingOutErr;
+    assertThrows(BuildFailedException.class, () -> buildTarget("//test:target"));
+    assertThat(recordingOutErr.errAsLatin1()).contains("This is a test failure.");
+  }
+
+  @Test
+  public void failingImplementationWithKeepGoing() throws Exception {
+    SkyframeExecutorTestHelper.process(getSkyframeExecutor());
+    addOptions("--keep_going");
+    writeFailingRuleDef();
+    write(
+        "test/succeeding/BUILD",
+        """
+        genrule(
+            name = "succeeding_target",
+            outs = ["succeeding.out"],
+            cmd = "echo 'good output' > $@",
+        )
+        """);
+    RecordingOutErr recordingOutErr = new RecordingOutErr();
+    this.outErr = recordingOutErr;
+    BuildFailedException e =
+        assertThrows(
+            BuildFailedException.class,
+            () -> buildTarget("//test:target", "//test/succeeding:succeeding_target"));
+    assertThat(e.isCatastrophic()).isFalse();
+    assertThat(recordingOutErr.errAsLatin1()).contains("This is a test failure.");
+    assertContents("good output", "//test/succeeding:succeeding_target");
+  }
+
+  private void writeFailingRuleDef() throws Exception {
     write(
         "test/rule_def.bzl",
         """
@@ -645,26 +678,22 @@ public final class StarlarkMapActionTemplateTest extends BuildIntegrationTestCas
             fail("This is a test failure.")
 
         def rule_impl(ctx):
-                input_dir = create_seed_dir(ctx, "input_dir", 1, 3)
-                output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
-                ctx.actions.map_directory(
-                    implementation = failing_impl,
-                    input_directories = {
-                        "input_dir": input_dir,
-                    },
-                    output_directories = {
-                        "output_dir": output_dir,
-                    },
-                    tools = {
-                        "cat_tool": ctx.attr.cat_tool.files_to_run,
-                    },
-                )
-                return [DefaultInfo(files = depset([output_dir]))]
+            input_dir = create_seed_dir(ctx, "input_dir", 1, 3)
+            output_dir = ctx.actions.declare_directory(ctx.attr.name + "_output_dir")
+            ctx.actions.map_directory(
+                implementation = failing_impl,
+                input_directories = {
+                    "input_dir": input_dir,
+                },
+                output_directories = {
+                    "output_dir": output_dir,
+                },
+                tools = {
+                    "cat_tool": ctx.attr.cat_tool.files_to_run,
+                },
+            )
+            return [DefaultInfo(files = depset([output_dir]))]
         """);
-    RecordingOutErr recordingOutErr = new RecordingOutErr();
-    this.outErr = recordingOutErr;
-    assertThrows(BuildFailedException.class, () -> buildTarget("//test:target"));
-    assertThat(recordingOutErr.errAsLatin1()).contains("This is a test failure.");
   }
 
   @Test

@@ -1045,6 +1045,9 @@ class UiStateTracker {
 
   public synchronized void testSummary(TestSummary summary) {
     completedTests++;
+    if (summary.getStatus() == BlazeTestStatus.NO_STATUS) {
+      return;
+    }
     mostRecentTest = summary;
     if ((summary.getStatus() != BlazeTestStatus.PASSED)
         && (summary.getStatus() != BlazeTestStatus.FLAKY)) {

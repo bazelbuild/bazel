@@ -37,7 +37,7 @@ import java.util.Optional;
  *   <li>the hidden lockfile stored as MODULE.bazel.lock under the output base.
  * </ul>
  *
- * See the javadoc of the two {@link SkyKey}s for more information.
+ * See the javadoc of {@link #KEY} and {@code HiddenLockfileCache} for more information.
  */
 @AutoValue
 @GenerateTypeAdapter
@@ -47,7 +47,7 @@ public abstract class BazelLockFileValue implements SkyValue {
   // https://cs.opensource.google/bazel/bazel/+/release-7.3.0:src/main/java/com/google/devtools/build/lib/bazel/bzlmod/BazelLockFileModule.java;l=120-127;drc=5f5355b75c7c93fba1e15f6658f308953f4baf51
   // While this hack exists on 7.x, lockfile version increments should be done 2 at a time (i.e.
   // keep this number even).
-  public static final int LOCK_FILE_VERSION = 30;
+  public static final int LOCK_FILE_VERSION = 32;
 
   /** A valid empty lockfile. */
   public static final BazelLockFileValue EMPTY_LOCKFILE = builder().build();
@@ -73,36 +73,6 @@ public abstract class BazelLockFileValue implements SkyValue {
         @Override
         public String toString() {
           return "BazelLockFileValue.KEY";
-        }
-      };
-
-  /**
-   * The hidden lockfile, stored as MODULE.bazel.lock under the output base. This file is not
-   * visible to the user and is only removed on a {@code bazel clean --expunge}, similar to the
-   * persistent action cache. Thus, it
-   *
-   * <ul>
-   *   <li>should only contain information known to be correct indefinitely and never needs to be
-   *       invalidated for a correct build;
-   *   <li>is not subject to the same space and mergeability constraints as the regular lockfile and
-   *       can thus contain more extensive information;
-   *   <li>may differ between users and checkouts of the same project as long as it doesn't affect
-   *       the outcome of the build, with one exception: the build may fail with an error due to
-   *       additional information in the hidden lockfile, e.g. if a module in a registry is changed
-   *       retroactively and thus causes a mismatch with the hash in the persistent lockfile.
-   * </ul>
-   */
-  @SerializationConstant
-  public static final SkyKey HIDDEN_KEY =
-      new SkyKey() {
-        @Override
-        public SkyFunctionName functionName() {
-          return SkyFunctions.BAZEL_LOCK_FILE;
-        }
-
-        @Override
-        public String toString() {
-          return "BazelLockFileValue.HIDDEN_KEY";
         }
       };
 

@@ -160,6 +160,7 @@ py_test(
     timeout = "long",
     srcs = ["runfiles_test.py"],
     data = glob(["testdata/runfiles_test/**"]),
+    shard_count = 4,
     tags = [
         "requires-network",
     ],

@@ -127,49 +127,29 @@ public final class TransitionApplier
   }
 
   private StateMachine handleStarlarkTransition(Tasks tasks) throws InterruptedException {
-    StarlarkBuildSettingsDetailsValue.Key detailsKey =
-        getStarlarkBuildSettingsDetailsKey(
-            transition, fromConfiguration.getOptions(), transitionCache, appliesExecTransition);
-    if (!appliesExecTransition && detailsKey.buildSettings().isEmpty()) {
-      // Quick escape if transition doesn't use any Starlark build settings.
-      buildSettingsDetailsValue = StarlarkBuildSettingsDetailsValue.EMPTY;
-      return applyStarlarkTransition(tasks);
-    }
-    tasks.lookUp(
-        detailsKey, TransitionException.class, (ValueOrExceptionSink<TransitionException>) this);
-    return this::applyStarlarkTransition;
-  }
-
-  /**
-   * Returns the key of the {@link StarlarkBuildSettingsDetailsValue} that is required to apply the
-   * given Starlark transition to the given options via {@link
-   * StarlarkTransitionCache#computeIfAbsent}.
-   */
-  public static StarlarkBuildSettingsDetailsValue.Key getStarlarkBuildSettingsDetailsKey(
-      ConfigurationTransition transition,
-      BuildOptions fromOptions,
-      StarlarkTransitionCache transitionCache) {
-    return getStarlarkBuildSettingsDetailsKey(
-        transition, fromOptions, transitionCache, transition.getName().equals("exec"));
-  }
-
-  static StarlarkBuildSettingsDetailsValue.Key getStarlarkBuildSettingsDetailsKey(
-      ConfigurationTransition transition,
-      BuildOptions fromOptions,
-      StarlarkTransitionCache transitionCache,
-      boolean appliesExecTransition) {
-    CoreOptions coreOptions = fromOptions.get(CoreOptions.class);
+    CoreOptions coreOptions = fromConfiguration.getOptions().get(CoreOptions.class);
     ImmutableSet<Label> starlarkBuildSettings =
         transitionCache.getAllStarlarkBuildSettings(
             transition, coreOptions.getCommandLineFlagAliasesMap());
-
-    // If the transition is or composes the exec transition, we want to look up the host flag
-    // declared by users in the blazerc/MODULE.bazel files with alias pointing to the starlark
-    // definition. This is useful to determine exec propagation for flags with scope that starts
-    // with "exec:--".
     ImmutableSet<Label> hostFlags =
         appliesExecTransition ? coreOptions.getHostFlagAliases() : ImmutableSet.of();
-    return StarlarkBuildSettingsDetailsValue.key(starlarkBuildSettings, hostFlags);
+    if (starlarkBuildSettings.isEmpty() && hostFlags.isEmpty()) {
+      // Quick escape if transition doesn't use any Starlark build settings or host flags.
+      buildSettingsDetailsValue = StarlarkBuildSettingsDetailsValue.EMPTY;
+      return applyStarlarkTransition(tasks);
+    }
+    // Skip the Skyframe dep if fromConfiguration already covers these settings and host flags.
+    // Require empty aliasToActual so unrelated aliases don't affect unaliasing.
+    if (fromConfigurationFlagDetails.aliasToActual().isEmpty()
+        && fromConfigurationFlagDetails.covers(starlarkBuildSettings, hostFlags)) {
+      buildSettingsDetailsValue = fromConfigurationFlagDetails;
+      return applyStarlarkTransition(tasks);
+    }
+    tasks.lookUp(
+        StarlarkBuildSettingsDetailsValue.key(starlarkBuildSettings, hostFlags),
+        TransitionException.class,
+        (ValueOrExceptionSink<TransitionException>) this);
+    return this::applyStarlarkTransition;
   }
 
   @Override
@@ -197,10 +177,6 @@ public final class TransitionApplier
               fromConfiguration.getOptions(), transition, buildSettingsDetailsValue, eventHandler);
     } catch (TransitionException e) {
       sink.acceptTransitionError(e);
-      return runAfter;
-    } catch (InterruptedException e) {
-      // Workaround for https://github.com/bazelbuild/bazel/issues/29132. Is there some way for
-      // Skfyrame to handle this automaticaly without needing special checking here?
       return runAfter;
     }
 

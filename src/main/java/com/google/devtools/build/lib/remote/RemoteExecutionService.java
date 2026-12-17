@@ -991,6 +991,11 @@ public class RemoteExecutionService {
     for (Path realPath : localOutputs) {
       Path tmpPath = Preconditions.checkNotNull(realToTmpPath.get(realPath));
       realPath.getParentDirectory().createDirectoryAndParents();
+      // Windows refuses to rename onto an existing directory, while POSIX rename replaces the
+      // (empty) tree artifact directory Bazel created before the spawn ran.
+      if (OS.getCurrent() == OS.WINDOWS && tmpPath.isDirectory(Symlinks.NOFOLLOW)) {
+        realPath.delete();
+      }
       FileSystemUtils.moveFile(tmpPath, realPath);
     }
   }

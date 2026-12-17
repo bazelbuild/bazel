@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.exec.ExecutorBuilder;
@@ -283,6 +284,13 @@ public abstract class BlazeModule {
   }
 
   /**
+   * Called when a build starts, before target parsing and analysis.
+   *
+   * @param request the build request
+   */
+  public void buildStarting(BuildRequest request) {}
+
+  /**
    * Called after Bazel analyzes the build's top-level targets. This is called once per build if
    * --analyze is enabled. Modules can override this to perform extra checks on analysis results.
    *
@@ -384,6 +392,14 @@ public abstract class BlazeModule {
   public void registerSpawnStrategies(
       SpawnStrategyRegistry.Builder registryBuilder, CommandEnvironment env)
       throws AbruptExitException, InterruptedException {}
+
+  /**
+   * Called when a build completes normally (not crashed).
+   *
+   * <p>Modules may contribute entries to {@link BuildResult#getBuildToolLogCollection()} before the
+   * build tool logs event is posted.
+   */
+  public void buildComplete(BuildResult result) {}
 
   /**
    * Called after each command.
@@ -500,15 +516,6 @@ public abstract class BlazeModule {
 
   @Nullable
   public String getSlowThreadInterruptMessageSuffix() {
-    return null;
-  }
-
-  /**
-   * Optionally returns a provider for project files that can be used to bundle targets and
-   * command-line options.
-   */
-  @Nullable
-  public ProjectFile.Provider createProjectFileProvider() {
     return null;
   }
 

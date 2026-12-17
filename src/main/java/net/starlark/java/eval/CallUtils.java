@@ -31,6 +31,7 @@ import javax.annotation.Nullable;
 import net.starlark.java.annot.StarlarkAnnotations;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.annot.StarlarkMethod;
+import net.starlark.java.annot.StarlarkOperator;
 import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.TokenKind;
 import net.starlark.java.syntax.TypeConstructor;
@@ -223,29 +224,124 @@ public final class CallUtils {
       return typeRepr;
     }
 
+    /**
+     * Type information for a class's containsKey() and getIndex() operator implementations.
+     * Extracted from {@link StarlarkOperator} annotations and the Java method's signature.
+     *
+     * <p>See {@link StarlarkMembershipTestable}, {@link StarlarkIndexable}, and {@link
+     * StarlarkIndexable.Threaded}.
+     */
+    private record OperatorTypes(
+        @Nullable StarlarkType containsKeyArgType,
+        @Nullable StarlarkType getIndexArgType,
+        @Nullable StarlarkType getIndexReturnType) {}
+
+    // Per-class type information about index/membership operator implementations. Null if the class
+    // doesn't implement the relevant operators. Computed lazily in a separate ClassValue to break
+    // potential circular dependencies between a StarlarkBuiltinAutoType and its operator types
+    // (e.g., if a StarlarkBuiltinAutoType allows testing for membership of values of its own type).
+    private static final ClassValue<OperatorTypes> operatorTypesCache =
+        new ClassValue<OperatorTypes>() {
+          @Override
+          @Nullable
+          protected OperatorTypes computeValue(Class<?> clazz) {
+            return computeOperatorTypes(clazz);
+          }
+        };
+
+    @Nullable
+    private static OperatorTypes computeOperatorTypes(Class<?> clazz) {
+      StarlarkType containsKeyArgType = null;
+      // Match EvalUtils.binaryOp dispatch order: StarlarkMembershipTestable before
+      // StarlarkIndexable.Threaded.
+      Method containsKeyMethod = null;
+      if (StarlarkMembershipTestable.class.isAssignableFrom(clazz)) {
+        containsKeyMethod =
+            getPublicMethod(clazz, "containsKey", StarlarkSemantics.class, Object.class);
+      } else if (StarlarkIndexable.Threaded.class.isAssignableFrom(clazz)) {
+        containsKeyMethod =
+            getPublicMethod(
+                clazz, "containsKey", StarlarkThread.class, StarlarkSemantics.class, Object.class);
+      }
+      if (containsKeyMethod != null) {
+        @Nullable
+        StarlarkOperator annot = StarlarkAnnotations.getStarlarkOperator(clazz, containsKeyMethod);
+        containsKeyArgType =
+            annot != null && annot.allowedKeyTypes().length > 0
+                ? MethodDescriptor.starlarkTypeFromAnnotation(
+                    annot.allowedKeyTypes(), /* objectIsAny= */ false)
+                : Types.ANY;
+      }
+
+      StarlarkType getIndexArgType = null;
+      StarlarkType getIndexReturnType = null;
+      // Match EvalUtils.index dispatch order: StarlarkIndexable.Threaded before StarlarkIndexable.
+      Method getIndexMethod = null;
+      if (StarlarkIndexable.Threaded.class.isAssignableFrom(clazz)) {
+        getIndexMethod =
+            getPublicMethod(
+                clazz, "getIndex", StarlarkThread.class, StarlarkSemantics.class, Object.class);
+      } else if (StarlarkIndexable.class.isAssignableFrom(clazz)) {
+        getIndexMethod = getPublicMethod(clazz, "getIndex", StarlarkSemantics.class, Object.class);
+      }
+      if (getIndexMethod != null) {
+        @Nullable
+        StarlarkOperator annot = StarlarkAnnotations.getStarlarkOperator(clazz, getIndexMethod);
+        getIndexArgType =
+            annot != null && annot.allowedKeyTypes().length > 0
+                ? MethodDescriptor.starlarkTypeFromAnnotation(
+                    annot.allowedKeyTypes(), /* objectIsAny= */ false)
+                : Types.ANY;
+        getIndexReturnType =
+            annot != null && annot.returnTypes().length > 0
+                ? MethodDescriptor.starlarkTypeFromAnnotation(
+                    annot.returnTypes(), /* objectIsAny= */ true)
+                : Starlark.getStarlarkTypeFromJavaType(
+                    getIndexMethod.getGenericReturnType(), /* objectIsAny= */ true);
+      }
+
+      if (containsKeyMethod == null && getIndexMethod == null) {
+        return null;
+      }
+      return new OperatorTypes(containsKeyArgType, getIndexArgType, getIndexReturnType);
+    }
+
+    private static Method getPublicMethod(Class<?> clazz, String name, Class<?>... paramTypes) {
+      try {
+        return clazz.getMethod(name, paramTypes);
+      } catch (NoSuchMethodException e) {
+        throw new IllegalStateException(
+            String.format("%s missing expected method %s", clazz, name), e);
+      }
+    }
+
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
         TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
-      if ((operator == TokenKind.IN || operator == TokenKind.NOT_IN)
-          && !thisLeft
-          && (StarlarkMembershipTestable.class.isAssignableFrom(clazz)
-              || StarlarkIndexable.Threaded.class.isAssignableFrom(clazz))) {
-        // TODO: #32443 - Validate `that` type.
-        return Types.BOOL;
+      if ((operator == TokenKind.IN || operator == TokenKind.NOT_IN) && !thisLeft) {
+        @Nullable OperatorTypes ops = operatorTypesCache.get(clazz);
+        if (ops != null
+            && ops.containsKeyArgType() != null
+            && StarlarkType.assignableFrom(ops.containsKeyArgType(), that, context)) {
+          return Types.BOOL;
+        }
       }
       return null;
     }
 
     @Override
     @Nullable
-    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context) {
-      if (StarlarkIndexable.class.isAssignableFrom(clazz)
-          || StarlarkIndexable.Threaded.class.isAssignableFrom(clazz)) {
-        // TODO: #32443 - Validate keyType.
-        return Types.ANY;
+    public StarlarkType inferIndex(StarlarkType keyType, TypeContext context)
+        throws IndexException {
+      @Nullable OperatorTypes ops = operatorTypesCache.get(clazz);
+      if (ops == null || ops.getIndexArgType() == null) {
+        return null;
       }
-      return null;
+      if (StarlarkType.assignableFrom(ops.getIndexArgType(), keyType, context)) {
+        return ops.getIndexReturnType();
+      }
+      throw new IndexException(ops.getIndexArgType());
     }
   }
 

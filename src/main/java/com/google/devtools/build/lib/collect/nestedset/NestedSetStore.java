@@ -129,8 +129,9 @@ public class NestedSetStore {
         NO_CONTEXT);
   }
 
-  public void cancelPendingFetches() {
-    nestedSetCache.cancelPendingFetches();
+  /** Cancels pending fetch futures and evicts failed write entries from the cache. */
+  public void cleanUp() {
+    nestedSetCache.cleanUp();
   }
 
   /**

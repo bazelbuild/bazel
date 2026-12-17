@@ -37,6 +37,7 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /** Client for uploading to Skycache during computation. */
@@ -51,6 +52,7 @@ public final class SkycacheUploadClient {
       FrontierNodeVersion frontierNodeVersion,
       InMemoryGraph graph,
       EventBus eventBus,
+      Consumer<SkyKey> onNodeSerialized,
       LongVersionGetter versionGetter,
       boolean emitUploadedEvents,
       FileOpNodeMemoizingLookup fileOpNodes) {
@@ -85,6 +87,7 @@ public final class SkycacheUploadClient {
             /* shouldDiscardMemory= */ false,
             /* packageRefcounts= */ null,
             eventBus,
+            onNodeSerialized,
             /* profileCollector= */ null,
             serializationStats,
             emitUploadedEvents);

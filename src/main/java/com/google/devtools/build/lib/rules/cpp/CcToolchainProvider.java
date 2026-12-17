@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
 import com.google.devtools.build.lib.collect.nestedset.Depset.TypeException;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.packages.Info;
 import com.google.devtools.build.lib.packages.Provider;
@@ -192,15 +193,11 @@ public final class CcToolchainProvider {
               .weakKeys()
               .build(seq -> seq.stream().map(PathFragment::create).collect(toImmutableList()));
 
-  private static final LoadingCache<NestedSet<Artifact>, ImmutableList<Artifact>>
+  private static final LoadingCache<NestedSet<Artifact>, NestedSet<Artifact>>
       generatedCompilerFilesCache =
           Caffeine.newBuilder()
               .weakKeys()
-              .build(
-                  compilerFiles ->
-                      compilerFiles.toList().stream()
-                          .filter(artifact -> !artifact.isSourceArtifact())
-                          .collect(toImmutableList()));
+              .build(CcToolchainProvider::computeGeneratedCompilerFiles);
 
   private final StarlarkInfo value;
 
@@ -234,11 +231,6 @@ public final class CcToolchainProvider {
   }
 
   // LINT.ThenChange(//src/main/starlark/builtins_bzl/common/cc/cc_helper_internal.bzl)
-
-  /** Whether the toolchains supports header parsing. */
-  public boolean supportsHeaderParsing() throws EvalException {
-    return value.getValue("_supports_header_parsing", Boolean.class);
-  }
 
   /**
    * Returns true if headers should be parsed in this build.
@@ -310,15 +302,6 @@ public final class CcToolchainProvider {
     }
   }
 
-  /** Returns all the files in Crosstool + libc. */
-  public NestedSet<Artifact> getAllFilesIncludingLibc() throws EvalException {
-    try {
-      return value.getValue("_all_files_including_libc", Depset.class).getSet(Artifact.class);
-    } catch (TypeException e) {
-      throw new EvalException(e);
-    }
-  }
-
   /** Returns the files necessary for compilation. */
   public NestedSet<Artifact> getCompilerFiles() throws EvalException {
     try {
@@ -329,11 +312,26 @@ public final class CcToolchainProvider {
   }
 
   /**
-   * Returns the generated (non-source) files necessary for compilation, cached per compiler_files
-   * NestedSet. For source-file toolchains (e.g. GRTE), this returns an empty list.
+   * Returns the generated (non-source) files necessary for compilation as an unowned {@link
+   * NestedSet}, cached per compiler_files NestedSet. For source-file toolchains (e.g. GRTE), this
+   * returns an empty set.
    */
-  public ImmutableList<Artifact> getGeneratedCompilerFiles() throws EvalException {
+  public NestedSet<Artifact> getGeneratedCompilerFiles() throws EvalException {
     return generatedCompilerFilesCache.get(getCompilerFiles());
+  }
+
+  private static NestedSet<Artifact> computeGeneratedCompilerFiles(
+      NestedSet<Artifact> compilerFiles) {
+    NestedSetBuilder<Artifact> builder = NestedSetBuilder.stableOrder();
+    for (Artifact artifact : compilerFiles.toList()) {
+      if (!artifact.isSourceArtifact()) {
+        builder.add(artifact);
+      }
+    }
+    // Built unowned because this cache is static and lazily populated on first access.
+    // Building a fresh NestedSet also avoids returning compilerFiles itself,
+    // which would pin the weak key.
+    return builder.buildUnowned();
   }
 
   /**
@@ -431,13 +429,6 @@ public final class CcToolchainProvider {
   public static boolean supportsInterfaceSharedLibraries(
       FeatureConfiguration featureConfiguration) {
     return featureConfiguration.isEnabled(CppRuleClasses.SUPPORTS_INTERFACE_SHARED_LIBRARIES);
-  }
-
-  /** Return context-sensitive fdo instrumentation path. */
-  public String getCSFdoInstrument() throws EvalException {
-    CppConfiguration cppConfiguration =
-        value.getValue("_cpp_configuration", CppConfiguration.class);
-    return cppConfiguration.getCSFdoInstrument();
   }
 
   public CcToolchainVariables getBuildVars() throws EvalException {

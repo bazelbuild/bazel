@@ -17,7 +17,6 @@ package com.google.devtools.build.lib.skyframe;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
-import com.google.common.eventbus.Subscribe;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.cmdline.LabelNameDeduper;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetInterner;
@@ -43,7 +42,7 @@ import com.google.devtools.build.lib.vfs.SyscallCache;
  * performance of Blaze's SkyFunctions and (ii) using SkyKeyComputeState but then GC thrashing and
  * suffering when Blaze is memory constrained. Instead, we get the best of both worlds.
  */
-public final class HighWaterMarkLimiter {
+public final class HighWaterMarkLimiter implements MemoryPressureEvent.Handler {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   private final SkyframeExecutor skyframeExecutor;
@@ -61,8 +60,8 @@ public final class HighWaterMarkLimiter {
     this.fullGcDropsRemaining = options.getSkyframeHighWaterMarkFullGcDropsPerInvocation();
   }
 
-  @Subscribe
-  void handle(MemoryPressureEvent event) {
+  @Override
+  public void handleMemoryPressure(MemoryPressureEvent event) {
     if (event.wasManualGc()) {
       return;
     }

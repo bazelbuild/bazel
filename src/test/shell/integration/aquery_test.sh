@@ -2270,5 +2270,31 @@ EOF
   assert_not_contains "Mnemonic: ActionTwo" output
 }
 
+function test_output_file_write_error() {
+  if is_windows || [[ ! -c /dev/full ]]; then
+    echo "Skipping test_output_file_write_error: /dev/full not available."
+    return
+  fi
+
+  local pkg="${FUNCNAME[0]}"
+  mkdir -p "$pkg"
+  cat > "$pkg/BUILD" <<'EOF'
+genrule(
+    name = "a",
+    outs = ["a.txt"],
+    cmd = "echo a > $@",
+)
+EOF
+
+  local fmt
+  for fmt in text textproto; do
+    local exit_code=0
+    bazel aquery "//$pkg:a" --output="$fmt" --keep_going \
+      --output_file=/dev/full &> "$TEST_log" || exit_code=$?
+    assert_equals 36 "$exit_code"
+    expect_log "No space left on device"
+  done
+}
+
 run_suite "${PRODUCT_NAME} action graph query tests"
 

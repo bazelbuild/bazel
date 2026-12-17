@@ -17,8 +17,6 @@ import com.google.common.collect.HashMultiset;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Multiset;
-import com.google.common.eventbus.AllowConcurrentEvents;
-import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalPhase;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
 import com.google.devtools.build.skyframe.SkyFunctionName;
@@ -37,11 +35,10 @@ public final class RecordingRemoteAnalysisCachingEventListener
   private final Set<SkyKey> cacheHits = ConcurrentHashMap.newKeySet();
   private final Set<SkyKey> cacheMisses = ConcurrentHashMap.newKeySet();
 
-  @Subscribe
-  @AllowConcurrentEvents
-  @SuppressWarnings("unused")
-  public void onSerializationComplete(SerializedNodeEvent event) {
-    serializedKeys.add(event.key());
+  @Override
+  public void recordSerializedNode(SkyKey key) {
+    serializedKeys.add(key);
+    super.recordSerializedNode(key);
   }
 
   @Override

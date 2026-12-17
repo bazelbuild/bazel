@@ -24,6 +24,7 @@ import java.util.List;
 import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.ParserInput;
 import net.starlark.java.syntax.SyntaxError;
+import net.starlark.java.syntax.Types;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -777,7 +778,7 @@ public final class EvaluationTest {
             Mutability.create(),
             // Disable static type checking to verify that the error is also caught at eval-time
             StarlarkSemantics.builder()
-                .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING, false)
+                .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, false)
                 .build());
     dThread.setLoader(
         module -> {
@@ -899,7 +900,7 @@ public final class EvaluationTest {
   public void typeAliasStatement_evalsAsNoop_iffTypeResolverDisabled() throws Exception {
     StarlarkSemantics semanticsWithoutTypeResolver =
         StarlarkSemantics.builder()
-            .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING, false)
+            .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, false)
             .build();
 
     ev.new Scenario(semanticsWithoutTypeResolver).setUp("type X = int").testLookup("X", null);
@@ -909,7 +910,7 @@ public final class EvaluationTest {
 
     StarlarkSemantics semanticsWithTypeResolver =
         StarlarkSemantics.builder()
-            .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING, true)
+            .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, true)
             .build();
 
     ev.new Scenario(semanticsWithTypeResolver)
@@ -1085,5 +1086,152 @@ public final class EvaluationTest {
       Starlark.execFile(input, FileOptions.DEFAULT, module, thread);
     }
     assertThat(assignedNames).containsExactly("a", "f").inOrder();
+  }
+
+  @Test
+  public void getStarlarkType_primitivesAndCollections() throws Exception {
+    StarlarkSemantics semantics = StarlarkSemantics.DEFAULT;
+    Module module = Module.withPredeclared(semantics, ImmutableMap.of());
+    try (Mutability mu = Mutability.create("test")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, semantics);
+      assertThat(Starlark.getStarlarkType(Starlark.NONE, semantics)).isEqualTo(Types.NONE);
+      assertThat(Starlark.getStarlarkType(Starlark.ELLIPSIS, semantics)).isEqualTo(Types.ELLIPSIS);
+      assertThat(Starlark.getStarlarkType(true, semantics)).isEqualTo(Types.BOOL);
+      assertThat(Starlark.getStarlarkType(StarlarkInt.of(1), semantics)).isEqualTo(Types.INT);
+      assertThat(Starlark.getStarlarkType(StarlarkFloat.of(1.1), semantics)).isEqualTo(Types.FLOAT);
+      assertThat(Starlark.getStarlarkType("abc", semantics)).isEqualTo(Types.STR);
+
+      // Lists (mutable vs frozen empty, homogeneous, nested, mixed).
+      assertThat(Starlark.getStarlarkType(StarlarkList.newList(mu), semantics))
+          .isEqualTo(Types.list(Types.ANY));
+      assertThat(Starlark.getStarlarkType(StarlarkList.empty(), semantics))
+          .isEqualTo(Types.list(Types.NEVER));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("[1, 2]"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.list(Types.INT));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("[[1], [True]]"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.list(Types.union(Types.list(Types.BOOL), Types.list(Types.INT))));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("[[1, True]]"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.list(Types.list(Types.union(Types.BOOL, Types.INT))));
+
+      // Dicts (mutable vs frozen empty, homogeneous, nested mixed).
+      assertThat(Starlark.getStarlarkType(Dict.of(mu), semantics))
+          .isEqualTo(Types.dict(Types.ANY, Types.ANY));
+      assertThat(Starlark.getStarlarkType(Dict.empty(), semantics))
+          .isEqualTo(Types.dict(Types.NEVER, Types.NEVER));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("{1: 'a', 2: 'b'}"),
+                      FileOptions.DEFAULT,
+                      module,
+                      thread),
+                  semantics))
+          .isEqualTo(Types.dict(Types.INT, Types.STR));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("{1: ['a', 1]}"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.dict(Types.INT, Types.list(Types.union(Types.INT, Types.STR))));
+
+      // Sets (mutable vs frozen empty, homogeneous, mixed).
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("set()"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.set(Types.ANY));
+      assertThat(Starlark.getStarlarkType(StarlarkSet.empty(), semantics))
+          .isEqualTo(Types.set(Types.NEVER));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("set([1, 2])"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.set(Types.INT));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("set([1, 'a'])"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.set(Types.union(Types.INT, Types.STR)));
+
+      // Tuples and ranges.
+      assertThat(Starlark.getStarlarkType(Tuple.empty(), semantics))
+          .isEqualTo(Types.tuple(ImmutableList.of()));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("(1, 'a', True)"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.tuple(Types.INT, Types.STR, Types.BOOL));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("(1, ('a', True))"),
+                      FileOptions.DEFAULT,
+                      module,
+                      thread),
+                  semantics))
+          .isEqualTo(Types.tuple(Types.INT, Types.tuple(Types.STR, Types.BOOL)));
+      assertThat(
+              Starlark.getStarlarkType(
+                  Starlark.eval(
+                      ParserInput.fromLines("range(3)"), FileOptions.DEFAULT, module, thread),
+                  semantics))
+          .isEqualTo(Types.sequence(Types.INT));
+    }
+  }
+
+  @Test
+  public void testEllipsis() throws Exception {
+    ev.new Scenario()
+        .testExpression("...", Starlark.ELLIPSIS)
+        .testExpression("type(...)", "EllipsisType")
+        .testExpression("str(...)", "...")
+        .testExpression("repr(...)", "...")
+        .testExpression("bool(...)", true)
+        .testExpression("not ...", false)
+        .testExpression("... == ...", true)
+        .testExpression("... != ...", false)
+        .testExpression("... == None", false)
+        .testExpression("... == '...'", false)
+        .testExpression("... == True", false)
+        .testExpression("{...: 'val'}[...]", "val")
+        .testExpression("... in [1, ..., 2]", true)
+        .testExpression("... in {...: 1}", true)
+        .testEval("dir(...)", "[]")
+        .testExpression("hasattr(..., 'foo')", false)
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> EllipsisType", "... < ...")
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> EllipsisType", "... <= ...")
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> EllipsisType", "... > ...")
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> EllipsisType", "... >= ...")
+        .testIfErrorContains("unsupported comparison: EllipsisType <=> int", "... < 1")
+        .testIfErrorContains(
+            "unsupported binary operation: EllipsisType + EllipsisType", "... + ...")
+        .testIfErrorContains("unsupported binary operation: int in EllipsisType", "1 in ...")
+        .testIfErrorContains("unsupported unary operation: -EllipsisType", "-...")
+        .testIfErrorContains("unsupported unary operation: +EllipsisType", "+...")
+        .testIfErrorContains("unsupported unary operation: ~EllipsisType", "~...")
+        .testIfErrorContains("got value of type 'EllipsisType'", "len(...)")
+        .testIfErrorContains("'EllipsisType' object is not callable", "...()")
+        .testIfErrorContains("type 'EllipsisType' has no operator [](int)", "...[0]")
+        .testIfErrorContains("invalid slice operand: EllipsisType", "...[0:1]")
+        .testIfErrorContains("type 'EllipsisType' is not iterable", "[x for x in ...]")
+        .testIfErrorContains("'EllipsisType' value has no field or method 'foo'", "....foo");
+
+    ev.new Scenario().setUp("def foo(): ...").testExpression("foo()", Starlark.NONE);
   }
 }

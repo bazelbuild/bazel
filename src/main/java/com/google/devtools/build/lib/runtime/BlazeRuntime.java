@@ -206,7 +206,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
   // We pass this through here to make it available to the MasterLogWriter.
   private final OptionsParsingResult startupOptionsProvider;
 
-  private final ProjectFile.Provider projectFileProvider;
   private final QueryRuntimeHelper.Factory queryRuntimeHelperFactory;
   private final InvocationPolicy moduleInvocationPolicy;
   private final SubscriberExceptionHandler eventBusExceptionHandler;
@@ -250,7 +249,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       ImmutableList<BlazeModule> blazeModules,
       SubscriberExceptionHandler eventBusExceptionHandler,
       BugReporter bugReporter,
-      ProjectFile.Provider projectFileProvider,
       QueryRuntimeHelper.Factory queryRuntimeHelperFactory,
       InvocationPolicy moduleInvocationPolicy,
       Iterable<BlazeCommand> commands,
@@ -268,7 +266,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     overrideCommands(commands);
 
     this.packageFactory = pkgFactory;
-    this.projectFileProvider = projectFileProvider;
     this.queryRuntimeHelperFactory = queryRuntimeHelperFactory;
     this.moduleInvocationPolicy = moduleInvocationPolicy;
 
@@ -659,15 +656,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       }
     }
     return null;
-  }
-
-  /**
-   * Returns a provider for project file objects. Can be null if no such provider was set by any of
-   * the modules.
-   */
-  @Nullable
-  public ProjectFile.Provider getProjectFileProvider() {
-    return projectFileProvider;
   }
 
   public QueryRuntimeHelper.Factory getQueryRuntimeHelperFactory() {
@@ -1847,16 +1835,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
               getPackageLoadingListener(
                   blazeModules, packageSettings, ruleClassProvider, fileSystem));
 
-      ProjectFile.Provider projectFileProvider = null;
-      for (BlazeModule module : blazeModules) {
-        ProjectFile.Provider candidate = module.createProjectFileProvider();
-        if (candidate != null) {
-          Preconditions.checkState(
-              projectFileProvider == null, "more than one module defines a project file provider");
-          projectFileProvider = candidate;
-        }
-      }
-
       QueryRuntimeHelper.Factory queryRuntimeHelperFactory = null;
       for (BlazeModule module : blazeModules) {
         QueryRuntimeHelper.Factory candidateFactory = module.getQueryRuntimeHelperFactory();
@@ -1893,7 +1871,6 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
               ImmutableList.copyOf(blazeModules),
               eventBusExceptionHandler,
               bugReporter,
-              projectFileProvider,
               queryRuntimeHelperFactory,
               serverBuilder.getInvocationPolicy(),
               serverBuilder.getCommands(),

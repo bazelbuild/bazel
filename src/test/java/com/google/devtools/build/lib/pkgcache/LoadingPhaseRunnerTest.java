@@ -1810,6 +1810,54 @@ public final class LoadingPhaseRunnerTest {
   }
 
   @Test
+  public void testPackageIoException_keepGoing_preservesOtherIoExceptionOverUserError()
+      throws Exception {
+    tester.addFile(
+        "good/BUILD",
+        "load('//test_defs:foo_library.bzl', 'foo_library')",
+        "foo_library(name = 't')\n");
+    tester.addFile(
+        "bad/BUILD",
+        "load('//test_defs:foo_library.bzl', 'foo_library')",
+        "foo_library(name = 't')\n");
+    tester.throwExceptionOnGetInputStream(
+        tester.getWorkspace().getRelative("bad/BUILD"), new IOException("Input/output error"));
+
+    TargetPatternPhaseValue value = tester.loadKeepGoing("//missing:target", "//bad:t", "//good:t");
+
+    assertThat(value.hasError()).isTrue();
+    assertThat(value.getTargetLabels()).containsExactlyElementsIn(getLabels("//good:t"));
+    DetailedExitCode errorExitCode = value.getErrorDetailedExitCode();
+    assertThat(errorExitCode).isNotNull();
+    assertThat(errorExitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(errorExitCode.getFailureDetail().getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.OTHER_IO_EXCEPTION);
+    assertThat(errorExitCode.getFailureDetail().getMessage()).contains("Input/output error");
+  }
+
+  @Test
+  public void testStarlarkIoException_keepGoing_preservesOtherIoException() throws Exception {
+    tester.addFile("bad/defs.bzl", "X = 1");
+    tester.addFile(
+        "bad/BUILD",
+        "load(':defs.bzl', 'X')",
+        "load('//test_defs:foo_library.bzl', 'foo_library')",
+        "foo_library(name = 't')\n");
+    tester.throwExceptionOnGetInputStream(
+        tester.getWorkspace().getRelative("bad/defs.bzl"), new IOException("Input/output error"));
+
+    TargetPatternPhaseValue value = tester.loadKeepGoing("//bad:all");
+
+    assertThat(value.hasError()).isTrue();
+    DetailedExitCode errorExitCode = value.getErrorDetailedExitCode();
+    assertThat(errorExitCode).isNotNull();
+    assertThat(errorExitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(errorExitCode.getFailureDetail().getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.OTHER_IO_EXCEPTION);
+    assertThat(errorExitCode.getFailureDetail().getMessage()).contains("Input/output error");
+  }
+
+  @Test
   public void extensionLoadingError(
       @TestParameter boolean keepGoing,
       @TestParameter({"//bad:BUILD", "//bad:all", "//bad/...", "//..."}) String pattern)

@@ -132,6 +132,26 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertIn('is inside the repo contents cache', '\n'.join(stderr))
     self.RunBazel(['info'])
 
+  def testLockNotAcquirable_failsWithClearError(self):
+    self.ScratchFile('MODULE.bazel')
+    self.ScratchFile('BUILD.bazel')
+    # A directory in place of the lock file makes acquiring the lock fail.
+    lock_path = os.path.join(self.repo_contents_cache, 'gc_lock')
+    os.mkdir(lock_path)
+
+    try:
+      exit_code, _, stderr = self.RunBazel(
+          ['build', '//...'], allow_failure=True
+      )
+      stderr = '\n'.join(stderr)
+      self.assertEqual(exit_code, 2)
+      self.assertIn('Could not acquire lock on the repo contents cache', stderr)
+      self.assertIn('--repo_contents_cache=', stderr)
+    finally:
+      # Let the shutdown in tearDown acquire the lock, even if an assertion
+      # above fails.
+      os.rmdir(lock_path)
+
   def testCachedAfterCleanExpunge(self):
     self.ScratchFile(
         'MODULE.bazel',

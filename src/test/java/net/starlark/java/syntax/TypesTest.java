@@ -103,11 +103,8 @@ public class TypesTest {
 
   @Test
   public void assignability_primitiveTypesAreIncompatible() {
-    assertIncomparable(Types.INT, Types.STR);
-    assertIncomparable(Types.INT, Types.FLOAT); // unlike Python
-    assertIncomparable(Types.STR, Types.FLOAT);
-    assertIncomparable(Types.BOOL, Types.INT); // unlike Python
-    assertIncomparable(Types.NONE, Types.STR);
+    // Unlike in Python, int and float are not assignable to each other.
+    assertIncomparable(Types.NONE, Types.BOOL, Types.INT, Types.FLOAT, Types.STR, Types.ELLIPSIS);
   }
 
   @Test
@@ -608,6 +605,33 @@ public class TypesTest {
             null,
             null,
             Types.ANY));
+    // A callable with a mandatory ordinary or keyword-only parameter is not assignable to a
+    // callable that does not declare that parameter.
+    Types.CallableType mandatoryOrdinary =
+        Types.generalCallable(
+            ImmutableList.of("x"),
+            ImmutableList.of(Types.INT),
+            0,
+            1,
+            ImmutableSet.of("x"),
+            null,
+            null,
+            Types.ANY);
+    Types.CallableType mandatoryKwOnly =
+        Types.generalCallable(
+            ImmutableList.of("kw"),
+            ImmutableList.of(Types.INT),
+            0,
+            0,
+            ImmutableSet.of("kw"),
+            null,
+            null,
+            Types.ANY);
+    Types.CallableType zeroArgSimple = Types.simpleCallable(ImmutableList.of(), false, Types.ANY);
+    assertNotLt(mandatoryOrdinary, zeroArgSimple);
+    assertNotLt(mandatoryKwOnly, zeroArgSimple);
+    assertNotLt(mandatoryOrdinary, Types.NO_PARAMS_CALLABLE);
+    assertNotLt(mandatoryKwOnly, Types.NO_PARAMS_CALLABLE);
 
     // Names of positional-only parameters don't matter
     assertLtAndGt(

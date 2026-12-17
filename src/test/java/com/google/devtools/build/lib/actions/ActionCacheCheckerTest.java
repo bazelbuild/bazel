@@ -65,6 +65,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -124,11 +125,20 @@ public final class ActionCacheCheckerTest {
   }
 
   private ActionCacheChecker createActionCacheChecker(boolean storeOutputMetadata) {
-    return createActionCacheChecker(storeOutputMetadata, ImmutableSet.of());
+    return createActionCacheChecker(
+        storeOutputMetadata, /* reconstructOutputMetadata= */ false, ImmutableSet.of());
   }
 
   private ActionCacheChecker createActionCacheChecker(
       boolean storeOutputMetadata, ImmutableSet<Label> bustActionCachesTargets) {
+    return createActionCacheChecker(
+        storeOutputMetadata, /* reconstructOutputMetadata= */ false, bustActionCachesTargets);
+  }
+
+  private ActionCacheChecker createActionCacheChecker(
+      boolean storeOutputMetadata,
+      boolean reconstructOutputMetadata,
+      ImmutableSet<Label> bustActionCachesTargets) {
     return new ActionCacheChecker(
         cache,
         new FakeArtifactResolverBase(),
@@ -138,6 +148,7 @@ public final class ActionCacheCheckerTest {
         ActionCacheChecker.CacheConfig.builder()
             .setEnabled(true)
             .setStoreOutputMetadata(storeOutputMetadata)
+            .setReconstructOutputMetadata(reconstructOutputMetadata)
             .setBustActionCachesTargets(bustActionCachesTargets)
             .build());
   }
@@ -307,8 +318,9 @@ public final class ActionCacheCheckerTest {
 
       // Real action execution would happen here.
       ActionExecutionContext context = mock(ActionExecutionContext.class);
+      when(context.getInputMetadataProvider()).thenReturn(inputMetadataProvider);
       when(context.getOutputMetadataStore()).thenReturn(outputMetadataStore);
-      action.execute(context);
+      ActionResult result = action.execute(context);
 
       cacheChecker.updateActionCache(
           action,
@@ -318,7 +330,8 @@ public final class ActionCacheCheckerTest {
           clientEnv,
           OutputPermissions.READONLY,
           actionExecutionSalt,
-          useArchivedTreeArtifacts);
+          useArchivedTreeArtifacts,
+          result != null ? result.discoveredSchedulingDependencies() : ImmutableSet.of());
     }
   }
 
@@ -2197,7 +2210,137 @@ public final class ActionCacheCheckerTest {
     assertThat(entry).isNotNull();
     assertThat(entry.discoversInputs()).isTrue();
     // Mandatory inputs are derivable from the action itself and are deliberately not stored.
-    assertThat(entry.getDiscoveredInputPaths()).containsExactly(discoveredInput.getExecPath());
+    assertThat(entry.getDirectDiscoveredInputPaths())
+        .containsExactly(discoveredInput.getExecPath());
+    assertThat(entry.getSchedulingDepDiscoveredInputPaths()).isEmpty();
+  }
+
+  @Test
+  public void updateActionCache_discoversInputs_separatesSchedulingDepDiscoveredInputs()
+      throws Exception {
+    Artifact mandatoryInput = createArtifact(artifactRoot, "bin/mandatory");
+    Artifact sched1 = createArtifact(artifactRoot, "bin/sched1");
+    Artifact sched2 = createArtifact(artifactRoot, "bin/sched2");
+    Artifact otherDiscovered = createArtifact(artifactRoot, "bin/other");
+    Artifact output = createArtifact(artifactRoot, "bin/sched_output");
+
+    writeContentAsLatin1(mandatoryInput.getPath(), "mandatory");
+    writeContentAsLatin1(sched1.getPath(), "sched1");
+    writeContentAsLatin1(sched2.getPath(), "sched2");
+    writeContentAsLatin1(otherDiscovered.getPath(), "other");
+    writeContentAsLatin1(output.getPath(), "output");
+
+    NestedSet<Artifact> schedulingDeps =
+        NestedSetBuilder.create(Order.STABLE_ORDER, sched1, sched2);
+    Action action =
+        new NullAction(ImmutableList.of(mandatoryInput, sched1, sched2, otherDiscovered), output) {
+          @Override
+          public boolean discoversInputs() {
+            return true;
+          }
+
+          @Override
+          protected boolean inputsDiscovered() {
+            return true;
+          }
+
+          @Override
+          public NestedSet<Artifact> getMandatoryInputs() {
+            return NestedSetBuilder.create(Order.STABLE_ORDER, mandatoryInput);
+          }
+
+          @Override
+          public NestedSet<Artifact> getSchedulingDependencies() {
+            return schedulingDeps;
+          }
+
+          @Override
+          public ActionResult execute(ActionExecutionContext actionExecutionContext) {
+            return ActionResult.create(ImmutableList.of(), ImmutableSet.of(mandatoryInput, sched1));
+          }
+        };
+
+    runAction(action);
+
+    ActionCache.Entry entry = cache.get(output.getExecPath());
+    assertThat(entry).isNotNull();
+    assertThat(entry.getSchedulingDepDiscoveredInputPaths()).containsExactly(sched1.getExecPath());
+    assertThat(entry.getDirectDiscoveredInputPaths())
+        .containsExactly(sched2.getExecPath(), otherDiscovered.getExecPath());
+  }
+
+  @Test
+  public void reconstructOutputFileMetadata() throws Exception {
+    cacheChecker =
+        createActionCacheChecker(
+            /* storeOutputMetadata= */ true,
+            /* reconstructOutputMetadata= */ true,
+            ImmutableSet.of());
+    Artifact input = createArtifact(ArtifactRoot.asSourceRoot(Root.fromPath(execRoot)), "src.txt");
+    writeContentAsLatin1(input.getPath(), "v1");
+    Artifact output = createArtifact(artifactRoot, "out.link");
+    final class FakeSymlinkAction extends NullAction implements SymlinkOutputAction {
+      FakeSymlinkAction() {
+        super(ImmutableList.of(input), output);
+      }
+
+      @Override
+      public ActionResult execute(ActionExecutionContext ctx) {
+        try {
+          ctx.getOutputMetadataStore()
+              .injectFile(
+                  output, reconstructOutputFileMetadata(output, ctx.getInputMetadataProvider()));
+        } catch (IOException e) {
+          throw new IllegalStateException(e);
+        }
+        return super.execute(ctx);
+      }
+    }
+    Action action = new FakeSymlinkAction();
+
+    // Populate the cache; non-remote resolved metadata is not stored in the cache entry.
+    runAction(action);
+    assertThat(cache.get(output.getExecPath()).getOutputFile(output)).isNull();
+
+    // Cold reload with missing output on filesystem reconstructs metadata and hits the cache.
+    FakeInputMetadataHandler coldOutput = new FakeInputMetadataHandler();
+    coldOutput.fileMetadata.put(output, null);
+    runAction(action, new FakeInputMetadataHandler(), coldOutput);
+    assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+    assertThat(coldOutput.fileMetadata)
+        .containsExactly(
+            output,
+            FileArtifactValue.createFromExistingWithResolvedPath(
+                FileArtifactValue.createForTesting(input), input.getPath().asFragment()));
+
+    // With reconstruction disabled, the missing output misses the cache.
+    cacheChecker = createActionCacheChecker(/* storeOutputMetadata= */ true);
+    FakeInputMetadataHandler disabledOutput = new FakeInputMetadataHandler();
+    disabledOutput.fileMetadata.put(output, null);
+    runAction(action, new FakeInputMetadataHandler(), disabledOutput);
+    assertStatistics(
+        1,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 1)
+            .build());
+
+    // Editing the source input invalidates the entry even with reconstruction enabled.
+    cacheChecker =
+        createActionCacheChecker(
+            /* storeOutputMetadata= */ true,
+            /* reconstructOutputMetadata= */ true,
+            ImmutableSet.of());
+    writeContentAsLatin1(input.getPath(), "v2");
+    FakeInputMetadataHandler modifiedOutput = new FakeInputMetadataHandler();
+    modifiedOutput.fileMetadata.put(output, null);
+    runAction(action, new FakeInputMetadataHandler(), modifiedOutput);
+    assertStatistics(
+        1,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 2)
+            .build());
   }
 
   // TODO(tjgq): Add tests for cached tree artifacts with a materialization path. They should take

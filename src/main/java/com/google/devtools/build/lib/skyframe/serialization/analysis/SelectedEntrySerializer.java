@@ -63,7 +63,6 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.Invalidatio
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.FutureNodeDataInfo;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.InvalidationDataInfo;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.NodeInvalidationDataInfo;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingEventListener.SerializedNodeEvent;
 import com.google.devtools.build.lib.versioning.LongVersionGetter;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
@@ -84,6 +83,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -238,6 +238,7 @@ final class SelectedEntrySerializer {
   private final boolean shouldDiscardMemory;
 
   private final EventBus eventBus;
+  private final Consumer<SkyKey> onNodeSerialized;
   private final ProfileCollector profileCollector;
   private final SerializationStats serializationStats;
   private final boolean emitUploadedEvents;
@@ -263,6 +264,7 @@ final class SelectedEntrySerializer {
       KeyValueWriter fileInvalidationWriter,
       boolean shouldDiscardMemory,
       EventBus eventBus,
+      Consumer<SkyKey> onNodeSerialized,
       ProfileCollector profileCollector,
       SerializationStats serializationStats,
       boolean emitUploadedEvents,
@@ -328,6 +330,7 @@ final class SelectedEntrySerializer {
             shouldDiscardMemory,
             packageRefcounts,
             eventBus,
+            onNodeSerialized,
             profileCollector,
             serializationStats,
             emitUploadedEvents);
@@ -370,6 +373,7 @@ final class SelectedEntrySerializer {
       boolean shouldDiscardMemory,
       @Nullable ImmutableMap<PackageIdentifier, AtomicInteger> packageRefcounts,
       EventBus eventBus,
+      Consumer<SkyKey> onNodeSerialized,
       ProfileCollector profileCollector,
       SerializationStats serializationStats,
       boolean emitUploadedEvents) {
@@ -383,6 +387,7 @@ final class SelectedEntrySerializer {
     this.shouldDiscardMemory = shouldDiscardMemory;
     this.packageRefcounts = packageRefcounts;
     this.eventBus = eventBus;
+    this.onNodeSerialized = Preconditions.checkNotNull(onNodeSerialized);
     this.profileCollector = profileCollector;
     this.serializationStats = serializationStats;
     this.emitUploadedEvents = emitUploadedEvents;
@@ -435,12 +440,14 @@ final class SelectedEntrySerializer {
         }
         default -> throw new AssertionError("Unexpected selected type: " + key.getCanonicalName());
       }
-      eventBus.post(new SerializedNodeEvent(key));
     } catch (MissingSkyframeEntryException e) {
       writeStatuses.selectedEntryFailed(e);
+      return;
     } catch (Throwable t) {
       writeStatuses.selectedEntryFailed(t);
+      return;
     }
+    onNodeSerialized.accept(key);
   }
 
   /**
@@ -541,50 +548,47 @@ final class SelectedEntrySerializer {
       try {
         if (writeStatuses.hasError()) {
           writeStatuses.selectedEntryDone();
-          eventBus.post(new SerializedNodeEvent(key));
-          return;
+        } else {
+          writeStatuses.counters.entriesWaitingForKeyBytes.incrementAndGet();
+          writeStatuses.counters.entriesWaitingForValueBytes.incrementAndGet();
+          writeStatuses.counters.entriesWaitingForInvalidationInfo.incrementAndGet();
+
+          this.keyResultTask =
+              codecs.serializeMemoizedAsync(
+                  fingerprintValueService, key, /* profileCollector= */ null);
+          fingerprintValueService.getExecutor().execute(keyResultTask);
+
+          SkyValue valueToSerialize =
+              mtsv != null && key instanceof ActionLookupKey
+                  ? new AnalysisValueWithMtsv(value, mtsv)
+                  : value;
+          this.valueResultTask =
+              codecs.serializeMemoizedAsync(
+                  fingerprintValueService, valueToSerialize, profileCollector);
+          fingerprintValueService.getExecutor().execute(valueResultTask);
+
+          keyResultTask.addListener(
+              writeStatuses.counters.entriesWaitingForKeyBytes::decrementAndGet, directExecutor());
+          valueResultTask.addListener(
+              writeStatuses.counters.entriesWaitingForValueBytes::decrementAndGet,
+              directExecutor());
+
+          // We pass a null value for execution entries to maintain the invariant that value is
+          // non-null only for analysis entries.
+          FileOpNodeOrFuture fileOpNodeOrFuture =
+              fileOpNodes.computeNode(
+                  dependencyKey, isExecutionValue(key) ? null : value, dependencyDeps);
+          switch (fileOpNodeOrFuture) {
+            case FileOpNodeOrEmpty nodeOrEmpty -> onSuccess(nodeOrEmpty);
+            case FutureFileOpNode future ->
+                fingerprintValueService.getExecutor().addCallback(future, this);
+          }
         }
-
-        writeStatuses.counters.entriesWaitingForKeyBytes.incrementAndGet();
-        writeStatuses.counters.entriesWaitingForValueBytes.incrementAndGet();
-        writeStatuses.counters.entriesWaitingForInvalidationInfo.incrementAndGet();
-
-        this.keyResultTask =
-            codecs.serializeMemoizedAsync(
-                fingerprintValueService, key, /* profileCollector= */ null);
-        fingerprintValueService.getExecutor().execute(keyResultTask);
-
-        SkyValue valueToSerialize =
-            mtsv != null && key instanceof ActionLookupKey
-                ? new AnalysisValueWithMtsv(value, mtsv)
-                : value;
-        this.valueResultTask =
-            codecs.serializeMemoizedAsync(
-                fingerprintValueService, valueToSerialize, profileCollector);
-        fingerprintValueService.getExecutor().execute(valueResultTask);
-
-        keyResultTask.addListener(
-            () -> writeStatuses.counters.entriesWaitingForKeyBytes.decrementAndGet(),
-            directExecutor());
-        valueResultTask.addListener(
-            () -> writeStatuses.counters.entriesWaitingForValueBytes.decrementAndGet(),
-            directExecutor());
-
-        // We pass a null value for execution entries to maintain the invariant that value is
-        // non-null only for analysis entries.
-        FileOpNodeOrFuture fileOpNodeOrFuture =
-            fileOpNodes.computeNode(
-                dependencyKey, isExecutionValue(key) ? null : value, dependencyDeps);
-        switch (fileOpNodeOrFuture) {
-          case FileOpNodeOrEmpty nodeOrEmpty -> onSuccess(nodeOrEmpty);
-          case FutureFileOpNode future ->
-              fingerprintValueService.getExecutor().addCallback(future, this);
-        }
-        eventBus.post(new SerializedNodeEvent(key));
-
       } catch (Throwable t) {
         writeStatuses.selectedEntryFailed(t);
+        return;
       }
+      onNodeSerialized.accept(key);
     }
 
     @Override

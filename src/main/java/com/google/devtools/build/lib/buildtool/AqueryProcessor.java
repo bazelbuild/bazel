@@ -54,7 +54,6 @@ import com.google.devtools.build.lib.skyframe.actiongraph.v2.AqueryOutputHandler
 import com.google.devtools.build.lib.skyframe.actiongraph.v2.InvalidAqueryOutputFormatException;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import java.io.IOException;
-import java.io.PrintStream;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -88,17 +87,10 @@ public final class AqueryProcessor extends PostAnalysisQueryProcessor<Configured
 
     try (QueryRuntimeHelper queryRuntimeHelper =
         env.getRuntime().getQueryRuntimeHelperFactory().create(env, aqueryOptions)) {
-
-      PrintStream printStream =
-          queryRuntimeHelper.getOutputStreamForQueryOutput() == null
-              ? null
-              : new PrintStream(queryRuntimeHelper.getOutputStreamForQueryOutput());
-
       try (AqueryOutputHandler aqueryOutputHandler =
           ActionGraphProtoOutputFormatterCallback.constructAqueryOutputHandler(
               OutputType.fromString(aqueryOptions.getOutputFormat()),
-              queryRuntimeHelper.getOutputStreamForQueryOutput(),
-              printStream)) {
+              queryRuntimeHelper.getOutputStreamForQueryOutput())) {
         ActionGraphDump actionGraphDump =
             new ActionGraphDump(
                 aqueryOptions.getIncludeCommandline(),

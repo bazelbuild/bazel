@@ -61,13 +61,7 @@ import javax.annotation.Nullable;
  * <p>Projects are defined in .scl files that are checked into source control with BUILD files and
  * code. scl stands for "Starlark configuration language". This is a limited subset of Starlark
  * intended to model generic configuration without requiring Bazel to parse it (similar to JSON).
- *
- * <p>This is not the same as {@link com.google.devtools.build.lib.runtime.ProjectFile}. That's an
- * older implementation of the same idea that was built before .scl and .bzl existed. The code here
- * is a rejuvenation of these ideas with more modern APIs.
  */
-// TODO: b/324127050 - Make the co-existence of this and ProjectFile less confusing. ProjectFile is
-//   an outdated API that should be removed.
 public final class Project {
   private Project() {}
 

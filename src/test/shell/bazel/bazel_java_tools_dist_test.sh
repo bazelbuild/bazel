@@ -69,7 +69,6 @@ function test_java_tools_has_desugar_deps() {
 
 function test_java_tools_has_singlejar() {
   expect_path_in_java_tools "src/java_tools/singlejar"
-  expect_path_in_java_tools "src/java_tools/singlejar/java/com/google/devtools/build/singlejar"
   expect_path_in_java_tools "src/java_tools/singlejar/java/com/google/devtools/build/zip"
 }
 

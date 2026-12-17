@@ -31,6 +31,7 @@ import com.google.devtools.build.lib.actions.Actions;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.SymlinkOutputAction;
 import com.google.devtools.build.lib.analysis.RuleContext;
 import com.google.devtools.build.lib.analysis.actions.ActionConstructionContext;
 import com.google.devtools.build.lib.analysis.actions.SymlinkAction;
@@ -45,6 +46,8 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.SymlinkAction.Code;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.FileType;
+import com.google.devtools.build.lib.util.FileTypeSet;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -60,7 +63,14 @@ import javax.annotation.Nullable;
  * relative to the $ORIGIN.
  */
 @Immutable
-public final class SolibSymlinkAction extends AbstractAction {
+public final class SolibSymlinkAction extends AbstractAction implements SymlinkOutputAction {
+  private static final FileTypeSet SHARED_LIBRARY_FILETYPES =
+      FileTypeSet.of(
+          CppFileTypes.SHARED_LIBRARY,
+          CppFileTypes.VERSIONED_SHARED_LIBRARY,
+          CppFileTypes.INTERFACE_SHARED_LIBRARY,
+          FileType.NO_EXTENSION);
+
   private final Artifact symlink;
 
   private SolibSymlinkAction(ActionOwner owner, Artifact primaryInput, Artifact primaryOutput) {
@@ -69,7 +79,7 @@ public final class SolibSymlinkAction extends AbstractAction {
         NestedSetBuilder.create(Order.STABLE_ORDER, primaryInput),
         ImmutableSet.of(primaryOutput));
 
-    Preconditions.checkArgument(Link.SHARED_LIBRARY_FILETYPES.matches(primaryInput.getFilename()));
+    Preconditions.checkArgument(SHARED_LIBRARY_FILETYPES.matches(primaryInput.getFilename()));
     this.symlink = Preconditions.checkNotNull(primaryOutput);
   }
 
@@ -198,8 +208,8 @@ public final class SolibSymlinkAction extends AbstractAction {
       String solibDir,
       final Artifact library,
       PathFragment path) {
-    Preconditions.checkArgument(Link.SHARED_LIBRARY_FILETYPES.matches(library.getFilename()));
-    Preconditions.checkArgument(Link.SHARED_LIBRARY_FILETYPES.matches(path.getBaseName()));
+    Preconditions.checkArgument(SHARED_LIBRARY_FILETYPES.matches(library.getFilename()));
+    Preconditions.checkArgument(SHARED_LIBRARY_FILETYPES.matches(path.getBaseName()));
     Preconditions.checkArgument(
         !library.getRootRelativePath().getPathString().startsWith("_solib_"));
 
@@ -237,7 +247,7 @@ public final class SolibSymlinkAction extends AbstractAction {
       Artifact library,
       PathFragment symlinkName) {
     Preconditions.checkArgument(
-        Link.SHARED_LIBRARY_FILETYPES.matches(library.getFilename()),
+        SHARED_LIBRARY_FILETYPES.matches(library.getFilename()),
         "Library '%s' does not match expected filetype",
         library.getFilename());
     Preconditions.checkArgument(

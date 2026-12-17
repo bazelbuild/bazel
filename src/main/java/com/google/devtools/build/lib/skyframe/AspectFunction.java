@@ -13,7 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.devtools.build.lib.skyframe.DependencyResolver.getPrioritizedDetailedExitCode;
 import static com.google.devtools.build.lib.skyframe.SkyValueRetrieverUtils.retrieveRemoteSkyValue;
 
@@ -23,6 +22,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableMultimap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.actions.ActionConflictException;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
@@ -34,6 +34,7 @@ import com.google.devtools.build.lib.analysis.CachingAnalysisEnvironment.Missing
 import com.google.devtools.build.lib.analysis.ConfiguredAspect;
 import com.google.devtools.build.lib.analysis.ConfiguredAspect.NonApplicableAspect;
 import com.google.devtools.build.lib.analysis.ConfiguredAspectFactory;
+import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.DependencyKind;
@@ -41,18 +42,22 @@ import com.google.devtools.build.lib.analysis.ExecGroupCollection;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection.InvalidExecGroupException;
 import com.google.devtools.build.lib.analysis.IncompatiblePlatformProvider;
 import com.google.devtools.build.lib.analysis.InconsistentAspectOrderException;
+import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
+import com.google.devtools.build.lib.analysis.RequiredFragmentsUtil;
 import com.google.devtools.build.lib.analysis.ResolvedToolchainContext;
 import com.google.devtools.build.lib.analysis.TargetAndConfiguration;
 import com.google.devtools.build.lib.analysis.ToolchainCollection;
 import com.google.devtools.build.lib.analysis.TransitiveDependencyState;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.ConfigConditions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.DependencyEvaluationException;
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader;
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException;
 import com.google.devtools.build.lib.analysis.configuredtargets.MergedConfiguredTarget;
 import com.google.devtools.build.lib.analysis.configuredtargets.MergedConfiguredTarget.MergingException;
 import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
+import com.google.devtools.build.lib.analysis.producers.AspectBaseKeys;
 import com.google.devtools.build.lib.analysis.producers.DependencyContext;
 import com.google.devtools.build.lib.analysis.producers.DependencyContextProducer;
 import com.google.devtools.build.lib.analysis.producers.UnloadedToolchainContextsInputs;
@@ -90,14 +95,13 @@ import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BuildViewProvider;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
-import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -188,8 +192,7 @@ final class AspectFunction implements SkyFunction {
     this.analysisProgressReceiver = analysisProgressReceiver;
   }
 
-  static class State extends SerializableSkyKeyComputeState
-      implements UnloadedToolchainContextsProducer.ResultSink {
+  static class State implements SkyKeyComputeState, UnloadedToolchainContextsProducer.ResultSink {
     @Nullable InitialValues initialValues;
 
     final DependencyResolver.State computeDependenciesState;
@@ -253,23 +256,22 @@ final class AspectFunction implements SkyFunction {
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws AspectFunctionException, InterruptedException {
     AspectKey key = (AspectKey) skyKey.argument();
-    java.util.function.Supplier<State> stateSupplier =
-        () -> new State(storeTransitivePackages, prerequisitePackages);
 
     SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()) {
-      switch (retrieveRemoteSkyValue(key, env, remoteCachingDependencies, stateSupplier)) {
-        case SkyValueRetriever.Restart unused:
+      switch (retrieveRemoteSkyValue(key, env, remoteCachingDependencies)) {
+        case SkyValueRetriever.Restart _ -> {
           return null;
-        case SkyValueRetriever.RetrievedValue v:
+        }
+        case SkyValueRetriever.RetrievedValue(SkyValue value) -> {
           analysisProgressReceiver.doneDownloadedConfiguredAspect();
-          return v.value();
-        case SkyValueRetriever.NoCachedData unused:
-          break;
+          return value;
+        }
+        case SkyValueRetriever.NoCachedData _ -> {}
       }
     }
 
-    State state = env.getState(stateSupplier);
+    State state = env.getState(() -> new State(storeTransitivePackages, prerequisitePackages));
     DependencyResolver.State computeDependenciesState = state.computeDependenciesState;
     if (state.initialValues == null) {
       InitialValues initialValues = getInitialValues(computeDependenciesState, key, env);
@@ -345,9 +347,16 @@ final class AspectFunction implements SkyFunction {
       return result;
     }
 
+    boolean enableTrimming =
+        configuration != null
+            && target instanceof Rule
+            && configuration.getOptions().get(CoreOptions.class).getTrimConfiguredTargets();
+
     ImmutableList<Aspect> topologicalAspectPath;
+    ImmutableList<AspectValue> directBaseAspectOwners;
     if (key.getBaseKeys().isEmpty()) {
       topologicalAspectPath = ImmutableList.of(aspect);
+      directBaseAspectOwners = ImmutableList.of();
     } else {
       LinkedHashSet<AspectKey> orderedKeys = new LinkedHashSet<>();
       collectAspectKeysInTopologicalOrder(key.getBaseKeys(), orderedKeys);
@@ -368,6 +377,14 @@ final class AspectFunction implements SkyFunction {
       }
       topologicalAspectPath = topologicalAspectPathBuilder.add(aspect).build();
 
+      ImmutableList.Builder<AspectValue> directBaseAspectOwnersBuilder =
+          ImmutableList.builderWithExpectedSize(key.getBaseKeys().size());
+      for (AspectKey baseKey : key.getBaseKeys()) {
+        directBaseAspectOwnersBuilder.add(
+            AspectValue.unwrapAlias((AspectValue) aspectValues.get(baseKey)));
+      }
+      directBaseAspectOwners = directBaseAspectOwnersBuilder.build();
+
       List<ConfiguredAspect> directlyRequiredAspects =
           Lists.transform(key.getBaseKeys(), k -> ((AspectValue) aspectValues.get(k)));
       // The merged sets are owned by the merged aspects, whose keys determine the merge's result.
@@ -386,15 +403,25 @@ final class AspectFunction implements SkyFunction {
         return null;
       }
 
+      BaseTargetPrerequisitesSupplier prereqsSupplier =
+          Objects.equals(
+                  key.getConfigurationKey(),
+                  state.initialValues.baseConfiguredTarget.getConfigurationKey())
+              ? baseTargetPrerequisitesSupplier
+              : null;
       ToolchainCollection<UnloadedToolchainContext> baseTargetUnloadedToolchainContexts = null;
       if (target.isRule()) {
-        Pair<ToolchainCollection<UnloadedToolchainContext>, Boolean> contextOrRestart =
+        BaseTargetUnloadedToolchainContextsResult contextOrRestart =
             getBaseTargetUnloadedToolchainContexts(
-                state, targetAndConfiguration, key.getBaseConfiguredTargetKey(), env);
-        if (contextOrRestart.second) {
+                state,
+                targetAndConfiguration,
+                key.getBaseConfiguredTargetKey(),
+                prereqsSupplier,
+                env);
+        if (contextOrRestart.needsRestart()) {
           return null; // Need Skyframe deps.
         } else {
-          baseTargetUnloadedToolchainContexts = contextOrRestart.first;
+          baseTargetUnloadedToolchainContexts = contextOrRestart.contexts();
         }
       }
 
@@ -417,20 +444,24 @@ final class AspectFunction implements SkyFunction {
         throw new AspectCreationException(e.getMessage(), key.getLabel(), configuration);
       }
 
+      SkyframeBuildView view = buildViewProvider.getSkyframeBuildView();
       OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> depValueMap =
           DependencyResolver.computeDependencies(
               computeDependenciesState,
-              ConfiguredTargetKey.fromConfiguredTarget(associatedTarget),
+              // With --trim_configured_targets, the base target can be a value shared from another
+              // configuration. The aspect resolves its dependencies in its own configuration.
+              AspectBaseKeys.forPrerequisite(
+                  state.initialValues.baseConfiguredTarget, key.getBaseConfiguredTargetKey()),
               topologicalAspectPath,
               // Relevant for exec-config deps of the aspect itself. May need to pass the actual
               // key if there's a use case for an aspect to be applied to exec-config deps of an
               // aspect.
               /* loadExecAspectsKey= */ null,
-              buildViewProvider.getSkyframeBuildView().getStarlarkTransitionCache(),
+              view.getStarlarkTransitionCache(),
               starlarkExecTransition.orElse(null),
               env,
               env.getListener(),
-              baseTargetPrerequisitesSupplier,
+              prereqsSupplier,
               baseTargetUnloadedToolchainContexts);
       if (!computeDependenciesState.transitiveRootCauses().isEmpty()) {
         NestedSet<Cause> causes = computeDependenciesState.transitiveRootCauses().build();
@@ -473,7 +504,51 @@ final class AspectFunction implements SkyFunction {
         throw new AspectFunctionException(
             new AspectCreationException(e.getMessage(), target.getLabel(), configuration));
       }
-      SkyValue result =
+      RequiredConfigFragmentsProvider requiredConfigFragments =
+          enableTrimming && target instanceof Rule rule
+              ? RequiredFragmentsUtil.getAspectRequiredFragmentsIfEnabled(
+                  aspect,
+                  aspectFactory,
+                  rule,
+                  configuration,
+                  ((ConfiguredRuleClassProvider) ruleClassProvider)
+                      .getFragmentRegistry()
+                      .getUniversalFragments(),
+                  dependencyContext.configConditions(),
+                  Iterables.concat(
+                      Iterables.transform(
+                          depValueMap.values(), ConfiguredTargetAndData::getConfiguredTarget),
+                      ImmutableList.of(associatedTarget)),
+                  toolchainContexts,
+                  starlarkExecTransition.orElse(null))
+              : null;
+      if (enableTrimming && requiredConfigFragments != null) {
+        ConfiguredTargetKey trimmedBaseKey =
+            AspectBaseKeys.forAspect(
+                state.initialValues.baseConfiguredTarget,
+                key.getBaseConfiguredTargetKey(),
+                requiredConfigFragments.starlarkOptions());
+        AspectKey trimmedKey =
+            Objects.equals(trimmedBaseKey.getConfigurationKey(), key.getConfigurationKey())
+                ? key
+                : AspectBaseKeys.withBaseConfiguredTargetKey(key, trimmedBaseKey);
+        AspectKey ownerKey =
+            view.getTrimmedAspectOwners()
+                .putIfAbsent(
+                    new SkyframeBuildView.TrimmedAspectOwnerKey(
+                        trimmedKey,
+                        state.initialValues.baseConfiguredTarget.getConfigurationKey(),
+                        directBaseAspectOwners),
+                    key);
+        if (ownerKey != null && !ownerKey.equals(key)) {
+          view.recordTrimmedDelegation(key);
+          // Match ConfiguredTargetFunction by skipping tryUploadAsync for nondeterministic
+          // trimmed delegations.
+          return createAliasAspect(
+              env, target, key, aspect, ownerKey, computeDependenciesState.transitiveState);
+        }
+      }
+      AspectValue result =
           createAspect(
               env,
               key,
@@ -489,7 +564,8 @@ final class AspectFunction implements SkyFunction {
               computeDependenciesState.execGroupCollectionBuilder,
               depValueMap,
               computeDependenciesState.transitiveState,
-              starlarkExecTransition.orElse(null));
+              starlarkExecTransition.orElse(null),
+              requiredConfigFragments);
       if (result != null) {
         SkyValueRetrieverUtils.tryUploadAsync(remoteCachingDependencies, key, result, env);
       }
@@ -577,6 +653,9 @@ final class AspectFunction implements SkyFunction {
     return targetContextsBuilder.build();
   }
 
+  private record BaseTargetUnloadedToolchainContextsResult(
+      @Nullable ToolchainCollection<UnloadedToolchainContext> contexts, boolean needsRestart) {}
+
   /**
    * Returns the {@link ToolchainCollection} of {@link UnloadedToolchainContext}s for the base
    * target and whether a Skyframe restart is needed.
@@ -588,17 +667,18 @@ final class AspectFunction implements SkyFunction {
    * state.baseTargetUnloadedToolchainContexts} is null because a Skyframe restart is needed and
    * when it is already evaluated to null.
    */
-  private Pair<ToolchainCollection<UnloadedToolchainContext>, Boolean>
-      getBaseTargetUnloadedToolchainContexts(
-          State state,
-          TargetAndConfiguration targetAndConfiguration,
-          ConfiguredTargetKey configuredTargetKey,
-          Environment env)
-          throws InterruptedException, ToolchainException, InvalidExecGroupException {
+  private BaseTargetUnloadedToolchainContextsResult getBaseTargetUnloadedToolchainContexts(
+      State state,
+      TargetAndConfiguration targetAndConfiguration,
+      ConfiguredTargetKey configuredTargetKey,
+      @Nullable BaseTargetPrerequisitesSupplier prereqsSupplier,
+      Environment env)
+      throws InterruptedException, ToolchainException, InvalidExecGroupException {
 
     // if the base target's toolchain contexts are already evaluated, return them.
     if (state.baseTargetUnloadedToolchainContexts != null || state.baseTargetHasNoToolchains) {
-      return Pair.of(state.baseTargetUnloadedToolchainContexts, false);
+      return new BaseTargetUnloadedToolchainContextsResult(
+          state.baseTargetUnloadedToolchainContexts, /* needsRestart= */ false);
     }
 
     // initiate evaluating the base target's toolchain contexts.
@@ -613,7 +693,7 @@ final class AspectFunction implements SkyFunction {
           new Driver(
               new UnloadedToolchainContextsProducer(
                   unloadedToolchainContextsInputs,
-                  baseTargetPrerequisitesSupplier,
+                  prereqsSupplier,
                   (UnloadedToolchainContextsProducer.ResultSink) state,
                   t -> {
                     return StateMachine.DONE;
@@ -623,7 +703,8 @@ final class AspectFunction implements SkyFunction {
       state.baseTargetUnloadedToolchainContextsProducer = null;
     } else {
       // Skyframe restart is needed
-      return Pair.of(null, true);
+      return new BaseTargetUnloadedToolchainContextsResult(
+          /* contexts= */ null, /* needsRestart= */ true);
     }
     var error = state.baseTargetUnloadedToolchainContextsError;
     if (error != null) {
@@ -632,7 +713,8 @@ final class AspectFunction implements SkyFunction {
 
     // base target's toolchain contexts are evaluated in this iteration without requiring a
     // Skyframe restart.
-    return Pair.of(state.baseTargetUnloadedToolchainContexts, false);
+    return new BaseTargetUnloadedToolchainContextsResult(
+        state.baseTargetUnloadedToolchainContexts, /* needsRestart= */ false);
   }
 
   /** Populates {@code state.execGroupCollection} as a side effect. */
@@ -737,12 +819,6 @@ final class AspectFunction implements SkyFunction {
       throw new AspectFunctionException(
           new AspectCreationException(e.getMessage(), e.getRootCauses(), e.getDetailedExitCode()));
     }
-    Preconditions.checkState(
-        Objects.equals(key.getConfigurationKey(), baseConfiguredTarget.getConfigurationKey()),
-        "Aspect not in same configuration as base configured target: %s, %s",
-        key,
-        baseConfiguredTarget);
-
     // Keep this in sync with the same code in ConfiguredTargetFunction.
     Package basePackage = ((PackageValue) initialValues.get(basePackageKey)).getPackage();
     if (basePackage.containsErrors()) {
@@ -760,6 +836,16 @@ final class AspectFunction implements SkyFunction {
         configurationKey == null
             ? null
             : (BuildConfigurationValue) initialValues.get(configurationKey);
+    boolean trimConfiguredTargets =
+        configuration != null
+            && configuration.getOptions().get(CoreOptions.class).getTrimConfiguredTargets();
+    Preconditions.checkState(
+        trimConfiguredTargets
+            || Objects.equals(
+                key.getConfigurationKey(), baseConfiguredTarget.getConfigurationKey()),
+        "Aspect not in same configuration as base configured target: %s, %s",
+        key,
+        baseConfiguredTarget);
 
     state.targetAndConfiguration = new TargetAndConfiguration(target, configuration);
 
@@ -902,9 +988,16 @@ final class AspectFunction implements SkyFunction {
       Preconditions.checkState(aliasChain.get(1).equals(nextTarget.getOriginalLabel()));
     }
 
-    AspectKey actualKey =
-        buildAliasAspectKey(
-            originalKey, nextTarget.getOriginalLabel(), nextTarget.getConfigurationKey());
+    // With --trim_configured_targets, nextTarget can be a value shared from another configuration.
+    // The aspect still applies in this aspect's configuration.
+    ConfiguredTargetKey nextTargetKey =
+        AspectBaseKeys.forPrerequisite(
+            nextTarget,
+            ConfiguredTargetKey.builder()
+                .setLabel(nextTarget.getOriginalLabel())
+                .setConfigurationKey(originalKey.getConfigurationKey())
+                .build());
+    AspectKey actualKey = AspectBaseKeys.withBaseConfiguredTargetKey(originalKey, nextTargetKey);
 
     return createAliasAspect(
         env, targetAndConfiguration.getTarget(), originalKey, aspect, actualKey, transitiveState);
@@ -936,23 +1029,7 @@ final class AspectFunction implements SkyFunction {
             : null;
 
     analysisProgressReceiver.doneConfigureAspect();
-    return AspectValue.createForAlias(
-        originalKey, aspect, ConfiguredAspect.forAlias(real), transitivePackages);
-  }
-
-  private static AspectKey buildAliasAspectKey(
-      AspectKey originalKey, Label aliasLabel, BuildConfigurationKey configurationKey) {
-    ImmutableList<AspectKey> aliasedBaseKeys =
-        originalKey.getBaseKeys().stream()
-            .map(baseKey -> buildAliasAspectKey(baseKey, aliasLabel, configurationKey))
-            .collect(toImmutableList());
-    return AspectKeyCreator.createAspectKey(
-        originalKey.getAspectDescriptor(),
-        aliasedBaseKeys,
-        ConfiguredTargetKey.builder()
-            .setLabel(aliasLabel)
-            .setConfigurationKey(configurationKey)
-            .build());
+    return AspectValue.createForAlias(originalKey, aspect, real, transitivePackages);
   }
 
   @Nullable
@@ -972,7 +1049,8 @@ final class AspectFunction implements SkyFunction {
       @Nullable ExecGroupCollection.Builder execGroupCollectionBuilder,
       OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> directDeps,
       TransitiveDependencyState transitiveState,
-      StarlarkAttributeTransitionProvider starlarkExecTransition)
+      StarlarkAttributeTransitionProvider starlarkExecTransition,
+      @Nullable RequiredConfigFragmentsProvider requiredConfigFragments)
       throws AspectFunctionException, InterruptedException {
     // Should be successfully evaluated and cached from the loading phase.
     StarlarkBuiltinsValue starlarkBuiltinsValue =
@@ -1017,7 +1095,8 @@ final class AspectFunction implements SkyFunction {
                     configuration,
                     transitivePackages,
                     key,
-                    starlarkExecTransition);
+                    starlarkExecTransition,
+                    requiredConfigFragments);
       } catch (IOException e) {
         throw new AspectFunctionException(e);
       } catch (MissingDepException e) {

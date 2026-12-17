@@ -880,11 +880,10 @@ public class BzlLoadFunction implements SkyFunction {
     Module module =
         Module.withPredeclaredAndData(builtins.starlarkSemantics, predeclared, bazelModuleContext);
 
-    // Type-tag and type-check the program
-    if (typeOptions.wantStaticTypeChecking() || typeOptions.wantDynamicTypeChecking()) {
+    // Type-tag and (if enabled) statically type-check the program.
+    if (typeOptions.wantTypeExporting()) {
       try {
-        prog =
-            Starlark.withTypeInfo(prog, module, typeOptions.wantStaticTypeChecking(), loadMap::get);
+        prog = Starlark.withTypeInfo(prog, module, typeOptions.wantTypeChecking(), loadMap::get);
       } catch (SyntaxError.Exception e) {
         Event.replayEventsOn(env.getListener(), e.errors());
         throw typingFailed(label);
@@ -1343,8 +1342,6 @@ public class BzlLoadFunction implements SkyFunction {
       Fingerprint fp,
       BzlCompileValue.TypeOptions typeOptions) {
     BazelStarlarkEnvironment starlarkEnv = ruleClassProvider.getBazelStarlarkEnvironment();
-    boolean resolveTypeSyntax =
-        typeOptions.wantStaticTypeChecking() || typeOptions.wantDynamicTypeChecking();
     if (key.isSclDialect()) {
       // .scl doesn't use injection and doesn't care what kind of key it is.
       return starlarkEnv.getStarlarkGlobals().getSclToplevels();
@@ -1357,19 +1354,19 @@ public class BzlLoadFunction implements SkyFunction {
               .isEmpty();
       if (key instanceof BzlLoadValue.KeyForBuild) {
         if (injectionDisabled) {
-          return resolveTypeSyntax
+          return typeOptions.wantTypeExporting()
               ? starlarkEnv.getUninjectedBuildBzlEnvWithExtraTypeConstructors()
               : starlarkEnv.getUninjectedBuildBzlEnv();
         }
         fp.addBytes(builtins.transitiveDigest);
-        return resolveTypeSyntax
+        return typeOptions.wantTypeExporting()
             ? builtins.predeclaredForBuildBzlWithExtraTypeConstructors
             : builtins.predeclaredForBuildBzl;
       } else if (key instanceof BzlLoadValue.KeyForBzlmod) {
         // TODO(#11954): We should converge all .bzl dialects regardless of whether they're loaded
         //  by BUILD or MODULE.
         if (injectionDisabled || key instanceof BzlLoadValue.KeyForBzlmodBootstrap) {
-          return resolveTypeSyntax
+          return typeOptions.wantTypeExporting()
               ? starlarkEnv.getUninjectedModuleBzlEnvWithExtraTypeConstructors()
               : starlarkEnv.getUninjectedModuleBzlEnv();
         }
@@ -1382,11 +1379,11 @@ public class BzlLoadFunction implements SkyFunction {
         // prohibit any meaningful use of injected builtins in MODULE-loaded .bzl files. This
         // additionally means that native repo rules should not be migrated to @_builtins; they
         // should just live in @bazel_tools instead.
-        return resolveTypeSyntax
+        return typeOptions.wantTypeExporting()
             ? builtins.predeclaredForModuleBzlWithExtraTypeConstructors
             : builtins.predeclaredForModuleBzl;
       } else if (key instanceof BzlLoadValue.KeyForBuiltins) {
-        return resolveTypeSyntax
+        return typeOptions.wantTypeExporting()
             ? starlarkEnv.getBuiltinsBzlEnvWithExtraTypeConstructors()
             : starlarkEnv.getBuiltinsBzlEnv();
       } else {

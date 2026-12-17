@@ -16,11 +16,8 @@ package com.google.devtools.build.lib.platform;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
-import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
-import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.runfiles.Runfiles;
 import org.junit.Assume;
@@ -28,39 +25,12 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
-/** Tests {@link SystemCPUSpeedEvent} by sending fake notifications. */
+/** Tests {@link SystemCPUSpeedModule} by sending fake notifications. */
 @RunWith(JUnit4.class)
 public final class SystemCPUSpeedEventTest extends BuildIntegrationTestCase {
-  static class SystemCPUSpeedEventListener extends BlazeModule {
-    public int cpuSpeedEventCount = 0;
-    public int highestSpeed = Integer.MIN_VALUE;
-    public int lowestSpeed = Integer.MAX_VALUE;
-
-    @Override
-    public void beforeCommand(CommandEnvironment env) {
-      env.getEventBus().register(this);
-    }
-
-    @Subscribe
-    public void cpuSpeedEvent(SystemCPUSpeedEvent event) {
-      ++cpuSpeedEventCount;
-      int speed = event.speed();
-      if (speed > highestSpeed) {
-        highestSpeed = speed;
-      }
-      if (speed < lowestSpeed) {
-        lowestSpeed = speed;
-      }
-    }
-  }
-
-  private final SystemCPUSpeedEventListener eventListener = new SystemCPUSpeedEventListener();
-
   @Override
   protected BlazeRuntime.Builder getRuntimeBuilder() throws Exception {
-    return super.getRuntimeBuilder()
-        .addBlazeModule(eventListener)
-        .addBlazeModule(new SystemCPUSpeedModule());
+    return super.getRuntimeBuilder().addBlazeModule(new SystemCPUSpeedModule());
   }
 
   @Test
@@ -82,8 +52,10 @@ public final class SystemCPUSpeedEventTest extends BuildIntegrationTestCase {
         "        '" + notifierFilePath + " com.google.bazel.test.cpuspeed 50 >> $@',",
         ")");
     buildTarget("//system_cpuspeed_event:fire_cpuspeed_notifications");
-    assertThat(eventListener.cpuSpeedEventCount).isAtLeast(5);
-    assertThat(eventListener.highestSpeed).isAtLeast(80);
-    assertThat(eventListener.lowestSpeed).isAtMost(40);
+    SystemCPUSpeedModule.Stats stats =
+        getRuntime().getBlazeModule(SystemCPUSpeedModule.class).stats();
+    assertThat(stats.eventCount()).isAtLeast(5);
+    assertThat(stats.highestSpeed()).isAtLeast(80);
+    assertThat(stats.lowestSpeed()).isAtMost(40);
   }
 }
