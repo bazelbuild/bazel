@@ -73,7 +73,10 @@ function init_gcov() {
 # Writes the collected coverage into the given output file.
 function llvm_coverage_lcov() {
   local output_file="${1}"; shift
-  "${LLVM_PROFDATA}" merge -output "${output_file}.data" \
+  # A test whose process, or a child, is killed while writing its profile leaves
+  # a truncated .profraw next to the valid ones. Skip such inputs with a warning
+  # instead of discarding all of the test's coverage.
+  "${LLVM_PROFDATA}" merge -failure-mode=all -output "${output_file}.data" \
       "${COVERAGE_DIR}"/*.profraw
 
   local object_param=""
@@ -92,7 +95,7 @@ function llvm_coverage_lcov() {
 
 function llvm_coverage_profdata() {
   local output_file="${1}"; shift
-  "${LLVM_PROFDATA}" merge -output "${output_file}" \
+  "${LLVM_PROFDATA}" merge -failure-mode=all -output "${output_file}" \
       "${COVERAGE_DIR}"/*.profraw
 }
 
