@@ -12,7 +12,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Restricted read-only Git wrapper for headless Bazel cherry-pick PR reviews."""
+"""Restricted Git wrapper for headless Bazel cherry-pick PR reviews.
+
+Never modifies refs, index, or working tree (`merge-tree --write-tree` and
+partial-clone blob fetches may write loose objects into `.git/objects` on the
+ephemeral runner).
+"""
 
 import os
 import re
@@ -29,7 +34,12 @@ MAX_STDERR_CHARS = 8_000
 GIT_TIMEOUT_SECONDS = 60
 DEFAULT_LOG_MAX_COUNT = 200
 MAX_LOG_COUNT = 500
+DEFAULT_LOG_BLOB_MAX_COUNT = 10
+MAX_LOG_BLOB_COUNT = 25
 MAX_UNIFIED_CONTEXT = 200
+LOG_BLOB_FETCH_FLAGS = frozenset(
+    {"-p", "--patch", "--stat", "--numstat", "--shortstat"}
+)
 
 SINGLE_REV_RE = re.compile(
     r"^[A-Za-z0-9_./+-]+(?:[~^][0-9]*)*(?:\^\{(?:commit|tree|parent)\})?$"
@@ -338,6 +348,11 @@ def _validate_int_value(flag, raw_val, bounds):
   return str(val)
 
 
+def _format_int_flag(flag, clean_val):
+  """Formats integer flags in attached form required by Git (e.g. `-U5`, `--unified=5`)."""
+  return f"{flag}={clean_val}" if flag.startswith("--") else f"{flag}{clean_val}"
+
+
 def _validate_str_value(flag, raw_val):
   if len(raw_val) > MAX_VALUE_LEN or _has_control_chars(raw_val):
     raise ValidationError(
@@ -383,7 +398,7 @@ def build_git_command(argv, cwd=None):
 
   parsed_flags = []
   rev_args = []
-  has_max_count = False
+  explicit_log_counts = []
   idx = 0
   while idx < len(before_sep):
     tok = before_sep[idx]
@@ -404,8 +419,8 @@ def build_git_command(argv, cwd=None):
       m_short = SHORT_COUNT_RE.fullmatch(tok)
       if m_short:
         val = _validate_int_value("-n", m_short.group(1), int_flags["-n"])
-        parsed_flags.extend(["-n", val])
-        has_max_count = True
+        parsed_flags.append(_format_int_flag("-n", val))
+        explicit_log_counts.append(int(val))
         idx += 1
         continue
 
@@ -413,9 +428,9 @@ def build_git_command(argv, cwd=None):
       flag, val = tok.split("=", 1)
       if flag in int_flags:
         clean_val = _validate_int_value(flag, val, int_flags[flag])
-        parsed_flags.append(f"{flag}={clean_val}")
+        parsed_flags.append(_format_int_flag(flag, clean_val))
         if flag in ("-n", "--max-count"):
-          has_max_count = True
+          explicit_log_counts.append(int(clean_val))
       elif flag in str_flags:
         clean_val = _validate_str_value(flag, val)
         parsed_flags.append(f"{flag}={clean_val}")
@@ -432,9 +447,9 @@ def build_git_command(argv, cwd=None):
     if len(tok) > 2 and tok[:2] in int_flags and tok[2:].isdigit():
       flag, val = tok[:2], tok[2:]
       clean_val = _validate_int_value(flag, val, int_flags[flag])
-      parsed_flags.extend([flag, clean_val])
+      parsed_flags.append(_format_int_flag(flag, clean_val))
       if flag == "-n":
-        has_max_count = True
+        explicit_log_counts.append(int(clean_val))
       idx += 1
       continue
 
@@ -449,9 +464,9 @@ def build_git_command(argv, cwd=None):
       val = before_sep[idx + 1]
       if tok in int_flags:
         clean_val = _validate_int_value(tok, val, int_flags[tok])
-        parsed_flags.extend([tok, clean_val])
+        parsed_flags.append(_format_int_flag(tok, clean_val))
         if tok in ("-n", "--max-count"):
-          has_max_count = True
+          explicit_log_counts.append(int(clean_val))
       elif tok in str_flags:
         clean_val = _validate_str_value(tok, val)
         parsed_flags.append(f"{tok}={clean_val}")
@@ -483,8 +498,24 @@ def build_git_command(argv, cwd=None):
     validated_paths.append(norm_p)
 
   injected = [f for f in spec["inject_flags"] if f not in parsed_flags]
-  if subcmd == "log" and not has_max_count:
-    injected.append(f"--max-count={DEFAULT_LOG_MAX_COUNT}")
+  if subcmd == "log":
+    fetches_blobs = any(
+        f in LOG_BLOB_FETCH_FLAGS or f.startswith(("-U", "--unified="))
+        for f in parsed_flags
+    )
+    if fetches_blobs and any(
+        c > MAX_LOG_BLOB_COUNT for c in explicit_log_counts
+    ):
+      raise ValidationError(
+          "Patch/stat `git log` is capped at"
+          f" {MAX_LOG_BLOB_COUNT} commits on partial clones; narrow with -n"
+          " or use `show <sha>`."
+      )
+    if not explicit_log_counts:
+      default_limit = (
+          DEFAULT_LOG_BLOB_MAX_COUNT if fetches_blobs else DEFAULT_LOG_MAX_COUNT
+      )
+      injected.append(f"--max-count={default_limit}")
 
   safe_dir = os.path.realpath(cwd or os.getcwd())
   cmd = [

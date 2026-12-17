@@ -71,8 +71,38 @@ class BuildGitCommandTest(unittest.TestCase):
 
     cmd_explicit = gr.build_git_command(["log", "-n5", "origin/master"])
     self.assertNotIn(f"--max-count={gr.DEFAULT_LOG_MAX_COUNT}", cmd_explicit)
-    self.assertIn("-n", cmd_explicit)
-    self.assertIn("5", cmd_explicit)
+    self.assertIn("-n5", cmd_explicit)
+
+    # Patch/stat log commands get a tighter default and cap for partial clones.
+    cmd_patch = gr.build_git_command(["log", "-p", "origin/master"])
+    self.assertIn(f"--max-count={gr.DEFAULT_LOG_BLOB_MAX_COUNT}", cmd_patch)
+
+    cmd_patch_ok = gr.build_git_command(
+        ["log", "--stat", "-n", "20", "origin/master"]
+    )
+    self.assertIn("-n20", cmd_patch_ok)
+
+    for too_broad in (
+        ["log", "-p", "-n", "50", "origin/master"],
+        ["log", "-n50", "--stat", "origin/master"],
+        ["log", "-U3", "-30", "origin/master"],
+    ):
+      with self.subTest(too_broad=too_broad):
+        with self.assertRaises(gr.ValidationError):
+          gr.build_git_command(too_broad)
+
+  def test_normalizes_attached_int_flags(self):
+    for argv, expected in (
+        (["diff", "-U5", "abc1234", "def5678"], "-U5"),
+        (["diff", "-U", "5", "abc1234", "def5678"], "-U5"),
+        (["diff", "--unified=5", "abc1234", "def5678"], "--unified=5"),
+        (["diff", "--unified", "5", "abc1234", "def5678"], "--unified=5"),
+        (["rev-parse", "--short=10", "abc1234567890"], "--short=10"),
+        (["log", "--max-count", "12", "origin/master"], "--max-count=12"),
+    ):
+      with self.subTest(argv=argv):
+        cmd = gr.build_git_command(argv)
+        self.assertIn(expected, cmd)
 
   def test_rejects_disallowed_subcommands(self):
     for subcmd in (
@@ -219,6 +249,26 @@ class EndToEndGitReadonlyTest(unittest.TestCase):
         ])
       self.assertEqual(rc, 0)
       self.assertRegex(out.getvalue().strip(), r"^[0-9a-f]{40}$")
+
+      for diff_argv in (
+          ["diff", "-U5", self.first_sha, self.second_sha],
+          ["diff", "-U", "5", self.first_sha, self.second_sha],
+          ["diff", "--unified=5", self.first_sha, self.second_sha],
+          ["diff", "--unified", "5", self.first_sha, self.second_sha],
+      ):
+        with self.subTest(diff_argv=diff_argv):
+          out = io.StringIO()
+          err = io.StringIO()
+          with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = gr.main(diff_argv)
+          self.assertEqual(rc, 0, err.getvalue())
+          self.assertIn("+line2 updated", out.getvalue())
+
+      out = io.StringIO()
+      with contextlib.redirect_stdout(out):
+        rc = gr.main(["rev-parse", "--short=10", self.second_sha])
+      self.assertEqual(rc, 0)
+      self.assertEqual(out.getvalue().strip(), self.second_sha[:10])
 
       err = io.StringIO()
       with contextlib.redirect_stderr(err):
