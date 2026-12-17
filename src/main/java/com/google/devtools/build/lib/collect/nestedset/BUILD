@@ -28,6 +28,7 @@ java_library(
         "NestedSetStore.java",
         "NestedSetVisitor.java",
         "Order.java",
+        "UnownedNestedSetCodec.java",
     ],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib:build_lib",

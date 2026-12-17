@@ -142,6 +142,14 @@ public final class NestedSetInterner {
     return interner.internImpl(children);
   }
 
+  /** Interns a {@link NestedSet} children array known to use equality-based interning. */
+  static Object[] internByEquality(Object[] children) {
+    if (!enabled()) {
+      return children;
+    }
+    return equalityInterner.internImpl(children);
+  }
+
   /**
    * Returns a canonical set with the same order and children as the given unowned set.
    *
@@ -168,6 +176,7 @@ public final class NestedSetInterner {
     identityInterner.clearImpl();
     equalityInterner.clearImpl();
     unownedSets.invalidateAll();
+    UnownedNestedSetCodec.clearValidatedArrays();
   }
 
   @Nullable
