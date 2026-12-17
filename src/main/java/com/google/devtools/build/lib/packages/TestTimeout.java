@@ -142,14 +142,7 @@ public enum TestTimeout {
       // TODO(b/297857068): refactor ConfiguredTargetAndData and remove this branch.
       return null;
     }
-    if (!attr.equals(attr.toLowerCase())) {
-      return null; // attribute values must be lowercase
-    }
-    try {
-      return TestTimeout.valueOf(attr.toUpperCase(Locale.ENGLISH));
-    } catch (IllegalArgumentException e) {
-      return null;
-    }
+    return getTestTimeout(attr);
   }
 
   @Override
