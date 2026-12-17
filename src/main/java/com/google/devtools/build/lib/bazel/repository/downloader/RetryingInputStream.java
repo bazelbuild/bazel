@@ -171,8 +171,14 @@ class RetryingInputStream extends InputStream {
           }
           return;
         }
-        ContentRange resumedRange = parseContentRange(connection.getHeaderField("Content-Range"));
-        if (resumedRange == null || resumedRange.start() != nextOffset) {
+        String resumedContentRange = connection.getHeaderField("Content-Range");
+        ContentRange resumedRange = parseContentRange(resumedContentRange);
+        boolean supportsResume =
+            resumedRange != null
+                ? resumedRange.start() == nextOffset
+                : Strings.nullToEmpty(resumedContentRange)
+                    .startsWith(String.format("bytes %d-", nextOffset));
+        if (!supportsResume) {
           throw new IOException(
               String.format(
                   "Tried to reconnect at offset %,d but server didn't support it", nextOffset));
