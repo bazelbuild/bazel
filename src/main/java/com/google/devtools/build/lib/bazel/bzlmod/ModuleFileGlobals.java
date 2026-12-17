@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.cmdline.RepositoryNameValidator;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.packages.StarlarkExportable;
@@ -69,12 +70,9 @@ public class ModuleFileGlobals {
 
   @VisibleForTesting
   static void validateModuleName(String moduleName) throws EvalException {
-    if (!RepositoryName.VALID_MODULE_NAME.matcher(moduleName).matches()) {
-      throw Starlark.errorf(
-          "invalid module name '%s': valid names must 1) only contain lowercase letters (a-z),"
-              + " digits (0-9), dots (.), hyphens (-), and underscores (_); 2) begin with a"
-              + " lowercase letter; 3) end with a lowercase letter or digit.",
-          moduleName);
+    String error = RepositoryNameValidator.validateModuleName(moduleName);
+    if (error != null) {
+      throw Starlark.errorf("invalid module name '%s': %s", moduleName, error);
     }
   }
 
