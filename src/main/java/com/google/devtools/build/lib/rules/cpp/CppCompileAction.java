@@ -1972,9 +1972,7 @@ public class CppCompileAction extends AbstractAction
         this,
         getSourceFile(),
         needsIncludeValidation,
-        Collections2.transform(
-            processDepset(actionExecutionContext, execRoot, dotDContents).getDependencies(),
-            Path::asFragment),
+        processDepset(actionExecutionContext, execRoot, dotDContents).getDependencies(),
         getPermittedSystemIncludePrefixes(getExecOs()),
         getAllowedDerivedInputs(),
         execRoot,
@@ -1986,7 +1984,7 @@ public class CppCompileAction extends AbstractAction
       ActionExecutionContext actionExecutionContext, Path execRoot, byte[] dotDContents)
       throws ActionExecutionException {
     try {
-      DependencySet depSet = new DependencySet(execRoot);
+      DependencySet depSet = new DependencySet(execRoot, getExecOs());
       if (dotDContents != null && cppConfiguration().getInmemoryDotdFiles()) {
         return depSet.process(dotDContents);
       }
