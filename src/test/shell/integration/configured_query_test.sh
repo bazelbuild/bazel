@@ -48,6 +48,73 @@ add_to_bazelrc "build --package_path=%workspace%"
 
 #### TESTS #############################################################
 
+function test_repository_wildcard_matches_subdirectory_wildcard() {
+  local -r dir="${FUNCNAME[0]}"
+  mkdir "$dir"
+  cd "$dir"
+  setup_module_dot_bazel MODULE.bazel
+  mkdir -p pkg
+  touch pkg/source.txt
+  cat > pkg/rules.bzl <<'EOF'
+def _rule_impl(ctx):
+    return []
+
+flag = rule(implementation = _rule_impl, build_setting = config.int(flag = True))
+
+_flag = "//pkg:flag"
+
+def _set_flag_impl(settings, attr):
+    return {_flag: 2}
+
+def _increment_flag_impl(settings, attr):
+    return {_flag: settings[_flag] + 1}
+
+_set_flag = transition(implementation = _set_flag_impl, inputs = [], outputs = [_flag])
+_increment_flag = transition(
+    implementation = _increment_flag_impl,
+    inputs = [_flag],
+    outputs = [_flag],
+)
+_allowlist = attr.label(
+    default = "@bazel_tools//tools/allowlists/function_transition_allowlist:function_transition_allowlist",
+)
+
+plain = rule(implementation = _rule_impl)
+non_idempotent = rule(
+    implementation = _rule_impl,
+    cfg = _increment_flag,
+    attrs = {"_allowlist_function_transition": _allowlist},
+)
+consumer = rule(
+    implementation = _rule_impl,
+    attrs = {
+        "dep": attr.label(cfg = _set_flag),
+        "_allowlist_function_transition": _allowlist,
+    },
+)
+EOF
+  cat > pkg/BUILD <<'EOF'
+load(":rules.bzl", "consumer", "flag", "non_idempotent", "plain")
+
+flag(name = "flag", build_setting_default = 0)
+plain(name = "plain")
+alias(name = "alias", actual = ":plain")
+non_idempotent(name = "non_idempotent")
+consumer(name = "alias_consumer", dep = ":alias")
+consumer(name = "transition_consumer", dep = ":non_idempotent")
+exports_files(["source.txt"])
+EOF
+
+  bazel cquery '//pkg/...:*' --universe_scope='//...:*' > expected 2> "$TEST_log" \
+    || fail "subdirectory cquery failed"
+  bazel cquery 'filter(//pkg:, //...:*)' --universe_scope='//...:*' > actual 2>> "$TEST_log" \
+    || fail "repository cquery failed"
+  assert_equals 2 "$(grep -c '^//pkg:alias (' actual)"
+  assert_equals 2 "$(grep -c '^//pkg:non_idempotent (' actual)"
+  grep -qx '//pkg:source.txt (null)' actual || fail "source file not found"
+  diff -u expected actual >> "$TEST_log" || fail "wildcards returned different results"
+}
+
 function test_basic_query() {
   add_rules_shell "MODULE.bazel"
   local -r pkg=$FUNCNAME

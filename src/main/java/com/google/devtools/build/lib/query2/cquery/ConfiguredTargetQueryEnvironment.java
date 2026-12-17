@@ -59,8 +59,11 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -90,6 +93,11 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
 
   private final ConfiguredTargetAccessor accessor;
 
+  /** Null if not collected, and once {@link #configurationsByLabel} is built from it. */
+  @Nullable private ImmutableList<ConfiguredTargetKey> configuredTargetKeys;
+
+  @Nullable private Map<Label, List<BuildConfigurationKey>> configurationsByLabel;
+
   @Override
   protected KeyExtractor<CqueryNode, ActionLookupKey> getConfiguredTargetKeyExtractor() {
     return configuredTargetKeyExtractor;
@@ -105,6 +113,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
       TargetPattern.Parser mainRepoTargetParser,
       PathPackageLocator pkgPath,
       Supplier<WalkableGraph> walkableGraphSupplier,
+      @Nullable ImmutableList<ConfiguredTargetKey> configuredTargetKeys,
       Set<Setting> settings,
       TopLevelArtifactContext topLevelArtifactContext,
       LabelPrinter labelPrinter) {
@@ -123,6 +132,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
         new ConfiguredTargetAccessor(walkableGraphSupplier.get(), this, topLevelAspects);
     this.configuredTargetKeyExtractor = CqueryNode::getLookupKey;
     this.topLevelArtifactContext = topLevelArtifactContext;
+    this.configuredTargetKeys = configuredTargetKeys;
   }
 
   public ConfiguredTargetQueryEnvironment(
@@ -135,6 +145,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
       TargetPattern.Parser mainRepoTargetParser,
       PathPackageLocator pkgPath,
       Supplier<WalkableGraph> walkableGraphSupplier,
+      @Nullable ImmutableList<ConfiguredTargetKey> configuredTargetKeys,
       CqueryOptions cqueryOptions,
       TopLevelArtifactContext topLevelArtifactContext,
       LabelPrinter labelPrinter) {
@@ -148,6 +159,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
         mainRepoTargetParser,
         pkgPath,
         walkableGraphSupplier,
+        configuredTargetKeys,
         cqueryOptions.toSettings(),
         topLevelArtifactContext,
         labelPrinter);
@@ -273,6 +285,10 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
           return Futures.immediateFuture(null);
         };
 
+    Map<Label, List<BuildConfigurationKey>> labelConfigurations =
+        transitiveConfigurationKeys.size() > 1 && usesConfigurationIndex(patternToEval)
+            ? getConfigurationsByLabel()
+            : null;
     return QueryTaskFutureImpl.ofDelegate(
         Futures.catchingAsync(
             patternToEval.evalAdaptedForAsync(
@@ -283,7 +299,14 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
                     partialResult -> {
                       List<CqueryNode> transformedResult = new ArrayList<>();
                       for (Target target : partialResult) {
-                        transformedResult.addAll(getConfiguredTargetsForLabel(target.getLabel()));
+                        Label label = target.getLabel();
+                        transformedResult.addAll(
+                            getConfiguredTargetsForLabel(
+                                label,
+                                labelConfigurations == null
+                                    ? transitiveConfigurationKeys
+                                    : labelConfigurations.getOrDefault(
+                                        label, ImmutableList.of())));
                       }
                       callback.process(transformedResult);
                     },
@@ -291,6 +314,47 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
             TargetParsingException.class,
             reportBuildFileErrorAsyncFunction,
             MoreExecutors.directExecutor()));
+  }
+
+  /**
+   * Whether evaluating {@code pattern} looks up labels only in the configurations they exist in.
+   * Repository-wide wildcards match most labels, and in builds with many configurations most labels
+   * exist in few of them.
+   */
+  public static boolean usesConfigurationIndex(TargetPattern pattern) {
+    return pattern.getType() == TargetPattern.Type.TARGETS_BELOW_DIRECTORY
+        && pattern.getDirectory().getPackageFragment().isEmpty();
+  }
+
+  /**
+   * Returns, for each label, the configurations of {@link #transitiveConfigurationKeys} it has a
+   * configured target in, in that order, or null if the configured target keys were not collected.
+   */
+  @Nullable
+  private synchronized Map<Label, List<BuildConfigurationKey>> getConfigurationsByLabel() {
+    if (configurationsByLabel != null || configuredTargetKeys == null) {
+      return configurationsByLabel;
+    }
+    Map<BuildConfigurationKey, Integer> configurationOrder = new HashMap<>();
+    for (int i = 0; i < transitiveConfigurationKeys.size(); i++) {
+      configurationOrder.put(transitiveConfigurationKeys.get(i), i);
+    }
+    Map<Label, List<BuildConfigurationKey>> index = new HashMap<>();
+    for (ConfiguredTargetKey key : configuredTargetKeys) {
+      if (configurationOrder.containsKey(key.getConfigurationKey())) {
+        index
+            .computeIfAbsent(key.getLabel(), unused -> new ArrayList<>(1))
+            .add(key.getConfigurationKey());
+      }
+    }
+    var byConfigurationOrder =
+        Comparator.<BuildConfigurationKey>comparingInt(configurationOrder::get);
+    for (var configurations : index.values()) {
+      configurations.sort(byConfigurationOrder);
+    }
+    configurationsByLabel = index;
+    configuredTargetKeys = null;
+    return index;
   }
 
   /**
@@ -340,18 +404,13 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
    *
    * <p>If there are no matches, returns an empty list.
    */
-  private ImmutableList<CqueryNode> getConfiguredTargetsForLabel(Label label)
+  private ImmutableList<CqueryNode> getConfiguredTargetsForLabel(
+      Label label, List<BuildConfigurationKey> candidateConfigurations)
       throws InterruptedException {
     var ans = ImmutableList.<CqueryNode>builder();
     HashSet<ConfiguredTargetKey> extraConfiguredTargetKeys = null;
-    for (var configurationValue : transitiveConfigurations.values()) {
-      var configurationKey = configurationValue.getKey();
-      var target =
-          getValueFromKey(
-              ConfiguredTargetKey.builder()
-                  .setLabel(label)
-                  .setConfigurationKey(configurationKey)
-                  .build());
+    for (var configurationKey : candidateConfigurations) {
+      var target = getValueFromKey(ConfiguredTargetKey.forGraphLookup(label, configurationKey));
       if (target == null) {
         continue;
       }
@@ -364,10 +423,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
         var targetKey = ConfiguredTargetKey.fromConfiguredTarget(target);
         if (targetKey.shouldApplyRuleTransition()
             || getValueFromKey(
-                    ConfiguredTargetKey.builder()
-                        .setLabel(label)
-                        .setConfigurationKey(targetKey.getConfigurationKey())
-                        .build())
+                    ConfiguredTargetKey.forGraphLookup(label, targetKey.getConfigurationKey()))
                 != null) {
           continue;
         }
