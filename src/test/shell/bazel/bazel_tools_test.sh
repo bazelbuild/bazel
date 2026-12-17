@@ -60,7 +60,8 @@ function test_toolchain_types_in_rules() {
   )
   local -r query="set(${toolchain_types[*]/#/@bazel_tools//})"
 
-  bazel query --output=label_kind "$query" >& "$TEST_log" \
+  bazel query --repo_env=BAZEL_INCOMPATIBLE_TOOLCHAIN_TYPES_IN_RULES=0 \
+    --output=label_kind "$query" >& "$TEST_log" \
     || fail "Expected query to succeed"
   for toolchain_type in "${toolchain_types[@]}"; do
     expect_log "^toolchain_type rule .*bazel_tools//$toolchain_type\$"
