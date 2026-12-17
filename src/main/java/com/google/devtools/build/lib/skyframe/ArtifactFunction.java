@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.skyframe;
 
 import static com.google.devtools.build.lib.skyframe.SkyValueRetrieverUtils.retrieveRemoteSkyValue;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
@@ -505,7 +506,8 @@ public final class ArtifactFunction implements SkyFunction {
   public static final class SourceArtifactException extends Exception implements DetailedException {
     private final DetailedExitCode detailedExitCode;
 
-    private SourceArtifactException(DetailedExitCode detailedExitCode, Exception e) {
+    @VisibleForTesting
+    SourceArtifactException(DetailedExitCode detailedExitCode, Exception e) {
       super(detailedExitCode.getFailureDetail().getMessage(), e);
       this.detailedExitCode = detailedExitCode;
     }
