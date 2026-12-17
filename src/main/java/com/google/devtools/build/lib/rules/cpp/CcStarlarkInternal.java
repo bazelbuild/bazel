@@ -102,8 +102,8 @@ public class CcStarlarkInternal implements StarlarkValue {
    * Returns the C++ toolchain type to look up the automatic exec group of LTO backend actions with.
    *
    * <p>A toolchain can always be looked up via its actual type, but via an alias only if the rule
-   * requested that alias. Depending on the Bazel version, either the type in rules_cc or the one in
-   * {@code @bazel_tools} is an alias of the other.
+   * requested that alias. The {@code bazel_features.cc._toolchain_type_in_rules_cc} flag decides
+   * whether the type in rules_cc or the one in {@code @bazel_tools} is the actual type.
    */
   private static String getCppToolchainType(RuleContext ruleContext, StarlarkThread thread)
       throws LabelSyntaxException {
