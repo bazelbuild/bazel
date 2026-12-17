@@ -135,7 +135,7 @@ public final class DependencyContextProducer
     }
 
     sink.acceptDependencyContext(
-        DependencyContext.create(unloadedToolchainContexts, configConditions));
+        new DependencyContext(unloadedToolchainContexts, configConditions));
     return DONE;
   }
 }

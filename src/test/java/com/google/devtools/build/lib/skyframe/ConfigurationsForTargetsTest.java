@@ -208,7 +208,7 @@ public final class ConfigurationsForTargetsTest extends AnalysisTestCase {
           return null;
         }
         state.dependencyContext =
-            DependencyContext.create(
+            new DependencyContext(
                 ToolchainCollection.<UnloadedToolchainContext>builder()
                     .addDefaultContext(
                         UnloadedToolchainContextImpl.builder(
