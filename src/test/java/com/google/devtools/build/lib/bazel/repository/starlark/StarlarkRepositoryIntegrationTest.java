@@ -267,4 +267,114 @@ public class StarlarkRepositoryIntegrationTest extends BuildViewTestCase {
     getConfiguredTarget("@@foo+//p:BUILD"); // (loadPackage(@foo//p) would suffice)
     assertContainsEvent("repo=@foo+ pkg=p");
   }
+
+  @Test
+  public void testModuleNameAndVersionFunctions() throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        module(name = "root", version = "0.1")
+        root_ext = use_extension("//:ext.bzl", "report_ext")
+        use_repo(root_ext, "root_gen")
+        bazel_dep(name = "bar")
+        local_path_override(module_name = "bar", path = "/bar")
+        bar_ext = use_extension("@bar//:ext.bzl", "report_ext")
+        use_repo(bar_ext, "bar_gen")
+        """);
+    scratch.file(
+        "report.bzl",
+        """
+        def report():
+            print(
+                "native:"
+                + native.repository_name()
+                + "="
+                + native.module_name()
+                + "@"
+                + native.module_version()
+            )
+        """);
+    scratch.file(
+        "BUILD",
+        """
+        load(":report.bzl", "report")
+
+        print("global:" + repository_name() + "=" + module_name() + "@" + module_version())
+        report()
+        """);
+    scratch.file(
+        "ext.bzl",
+        """
+        def _repo_impl(rctx):
+            rctx.file(
+                "BUILD",
+                '''load("@root//:report.bzl", "report")
+        print("global:" + repository_name() + "=" + module_name() + "@" + module_version())
+        report()
+        ''',
+            )
+
+        _repo = repository_rule(_repo_impl)
+        report_ext = module_extension(lambda mctx: _repo(name = "root_gen"))
+        """);
+
+    scratch.file("/bar/MODULE.bazel", "module(name = 'bar', version = '2.0')");
+    scratch.file(
+        "/bar/report.bzl",
+        """
+        def report():
+            print(
+                "native:"
+                + native.repository_name()
+                + "="
+                + native.module_name()
+                + "@"
+                + native.module_version()
+            )
+        """);
+    scratch.file(
+        "/bar/BUILD",
+        """
+        load(":report.bzl", "report")
+
+        print("global:" + repository_name() + "=" + module_name() + "@" + module_version())
+        report()
+        """);
+    scratch.file(
+        "/bar/ext.bzl",
+        """
+        def _repo_impl(rctx):
+            rctx.file(
+                "BUILD",
+                '''load("@bar//:report.bzl", "report")
+        print("global:" + repository_name() + "=" + module_name() + "@" + module_version())
+        report()
+        ''',
+            )
+
+        _repo = repository_rule(_repo_impl)
+        report_ext = module_extension(lambda mctx: _repo(name = "bar_gen"))
+        """);
+
+    invalidatePackages();
+
+    getConfiguredTarget("//:BUILD");
+    assertContainsEvent("global:@=root@0.1");
+    assertContainsEvent("native:@=root@0.1");
+
+    eventCollector.clear();
+    getConfiguredTarget("@@+report_ext+root_gen//:BUILD");
+    assertContainsEvent("global:@+report_ext+root_gen=root@0.1");
+    assertContainsEvent("native:@+report_ext+root_gen=root@0.1");
+
+    eventCollector.clear();
+    getConfiguredTarget("@@bar+//:BUILD");
+    assertContainsEvent("global:@bar+=bar@2.0");
+    assertContainsEvent("native:@bar+=bar@2.0");
+
+    eventCollector.clear();
+    getConfiguredTarget("@@bar++report_ext+bar_gen//:BUILD");
+    assertContainsEvent("global:@bar++report_ext+bar_gen=bar@2.0");
+    assertContainsEvent("native:@bar++report_ext+bar_gen=bar@2.0");
+  }
 }
