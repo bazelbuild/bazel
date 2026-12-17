@@ -763,10 +763,14 @@ class BazelModuleTest(test_base.TestBase):
         [
             'module(name="root",version="0.1")',
             'bazel_dep(name="foo",version="1.0")',
+            'root_report_ext = use_extension("//:ext.bzl", "report_ext")',
+            'use_repo(root_report_ext, "root_report_repo")',
             'report_ext = use_extension("@foo//:ext.bzl", "report_ext")',
             'use_repo(report_ext, "report_repo")',
             'bazel_dep(name="bar")',
             'local_path_override(module_name="bar",path="bar")',
+            'bar_report_ext = use_extension("@bar//:ext.bzl", "report_ext")',
+            'use_repo(bar_report_ext, "bar_report_repo")',
         ],
     )
     self.ScratchFile(
@@ -774,6 +778,18 @@ class BazelModuleTest(test_base.TestBase):
         [
             'load("@foo//:report.bzl", "report")',
             'report()',
+        ],
+    )
+    self.ScratchFile(
+        'ext.bzl',
+        [
+            'def _report_repo(rctx):',
+            '  rctx.file("BUILD",',
+            '    "load(\\"@foo//:report.bzl\\", \\"report\\")\\n" +',
+            '    "report()")',
+            'report_repo = repository_rule(_report_repo)',
+            'report_ext = module_extension(',
+            '  lambda mctx: report_repo(name="root_report_repo"))',
         ],
     )
     # foo: a repo defined by a normal Bazel module. Also hosts the extension
@@ -810,7 +826,8 @@ class BazelModuleTest(test_base.TestBase):
             '  lambda mctx: report_repo(name="report_repo"))',
         ],
     )
-    # bar: a repo defined by a Bazel module with a non-registry override
+    # bar: a repo defined by a Bazel module with a non-registry override. Also
+    #      hosts the extension `report_ext` which generates `bar_report_repo`.
     self.ScratchFile(
         'bar/MODULE.bazel',
         [
@@ -825,21 +842,41 @@ class BazelModuleTest(test_base.TestBase):
             'report()',
         ],
     )
+    self.ScratchFile(
+        'bar/ext.bzl',
+        [
+            'def _report_repo(rctx):',
+            '  rctx.file("BUILD",',
+            '    "load(\\"@foo//:report.bzl\\", \\"report\\")\\n" +',
+            '    "report()")',
+            'report_repo = repository_rule(_report_repo)',
+            'report_ext = module_extension(',
+            '  lambda mctx: report_repo(name="bar_report_repo"))',
+        ],
+    )
 
     _, _, stderr = self.RunBazel(
         [
             'build',
             ':a',
+            '@root_report_repo//:a',
             '@foo//:a',
             '@report_repo//:a',
             '@bar//:a',
+            '@bar_report_repo//:a',
         ],
     )
     stderr = '\n'.join(stderr)
     self.assertIn('@@ reporting in: root@0.1', stderr)
+    self.assertIn(
+        '@@+report_ext+root_report_repo reporting in: root@0.1', stderr
+    )
     self.assertIn('@@foo+ reporting in: foo@1.0', stderr)
     self.assertIn('@@foo++report_ext+report_repo reporting in: foo@1.0', stderr)
     self.assertIn('@@bar+ reporting in: bar@2.0', stderr)
+    self.assertIn(
+        '@@bar++report_ext+bar_report_repo reporting in: bar@2.0', stderr
+    )
 
   def testModuleExtensionWithRuleError(self):
     self.ScratchFile(
