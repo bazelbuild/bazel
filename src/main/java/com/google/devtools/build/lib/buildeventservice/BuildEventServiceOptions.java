@@ -215,7 +215,10 @@ public abstract class BuildEventServiceOptions extends OptionsBase {
       help =
           """
           Connect to the Build Event Service through a proxy. Currently this flag can only be
-          used to configure a Unix domain socket (`unix:/path/to/socket`).
+          used to configure a Unix domain socket (`unix:/path/to/socket`). With
+          `grpc+unix:/path/to/socket`, Bazel speaks plaintext gRPC to the socket even if the
+          backend uses TLS, so that a local proxy can process the traffic and connect to the
+          backend with TLS itself.
           """)
   public abstract String getBesProxy();
 
