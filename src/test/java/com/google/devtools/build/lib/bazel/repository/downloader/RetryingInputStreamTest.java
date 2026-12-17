@@ -37,6 +37,7 @@ import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URLConnection;
+import java.util.Optional;
 import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -286,6 +287,179 @@ public class RetryingInputStreamTest {
     verify(reconnector)
         .connect(any(Throwable.class), eq(ImmutableMap.of("Range", ImmutableList.of("bytes=1-"))));
     verify(delegate, times(2)).read();
+    verify(delegate).close();
+  }
+
+  @Test
+  public void reconnect_partialResponse_resumesFromOriginalRangeOffset() throws Exception {
+    when(initialConnection.getHeaderField("Content-Range"))
+            .thenReturn("bytes 1048576-3145727/5000000");
+    when(initialConnection.getHeaderField("Content-Length")).thenReturn("2097152");
+
+    HttpURLConnection httpConnection = mock(HttpURLConnection.class);
+    when(delegate.read(any(byte[].class), anyInt(), anyInt())).thenReturn(127360);
+    when(delegate.read()).thenThrow(new SocketTimeoutException());
+
+    when(reconnector.connect(any(), any())).thenReturn(httpConnection);
+    when(httpConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_PARTIAL);
+    when(httpConnection.getHeaderField("Content-Range"))
+            .thenReturn("bytes 1175936-3145727/5000000");
+    when(httpConnection.getInputStream())
+            .thenReturn(new ByteArrayInputStream(new byte[1_969_792]));
+
+    RetryingInputStream stream =
+            new RetryingInputStream(
+                    delegate,
+                    initialConnection,
+                    reconnector,
+                    Optional.of("bytes=1048576-3145727"));
+
+    assertThat(stream.read(new byte[127360])).isEqualTo(127360);
+    assertThat(stream.read()).isEqualTo(0);
+
+    verify(reconnector)
+            .connect(
+                    any(Throwable.class),
+                    eq(ImmutableMap.of("Range", ImmutableList.of("bytes=1175936-3145727"))));
+    verify(delegate).read(any(byte[].class), anyInt(), anyInt());
+    verify(delegate).read();
+    verify(delegate).close();
+  }
+
+  @Test
+  public void reconnect_partialResponse_usesActualInitialResponseEnd() throws Exception {
+    when(initialConnection.getHeaderField("Content-Range"))
+            .thenReturn("bytes 10-14/20");
+    when(initialConnection.getHeaderField("Content-Length")).thenReturn("5");
+
+    HttpURLConnection httpConnection = mock(HttpURLConnection.class);
+    when(delegate.read(any(byte[].class), anyInt(), anyInt())).thenReturn(2);
+    when(delegate.read()).thenThrow(new SocketTimeoutException());
+
+    when(reconnector.connect(any(), any())).thenReturn(httpConnection);
+    when(httpConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_PARTIAL);
+    when(httpConnection.getHeaderField("Content-Range")).thenReturn("bytes 12-14/20");
+    when(httpConnection.getInputStream())
+            .thenReturn(new ByteArrayInputStream(new byte[] {12, 13, 14}));
+
+    RetryingInputStream stream =
+            new RetryingInputStream(
+                    delegate,
+                    initialConnection,
+                    reconnector,
+                    Optional.of("bytes=10-19"));
+
+    assertThat(stream.read(new byte[2])).isEqualTo(2);
+    assertThat(stream.read()).isEqualTo(12);
+    assertThat(stream.read()).isEqualTo(13);
+    assertThat(stream.read()).isEqualTo(14);
+    assertThat(stream.read()).isEqualTo(-1);
+
+    verify(reconnector)
+            .connect(
+                    any(Throwable.class),
+                    eq(ImmutableMap.of("Range", ImmutableList.of("bytes=12-14"))));
+    verify(delegate).read(any(byte[].class), anyInt(), anyInt());
+    verify(delegate).read();
+    verify(delegate).close();
+  }
+
+  @Test
+  public void reconnect_partialResponse_rejectsShorterResumedContentRange() throws Exception {
+    when(initialConnection.getHeaderField("Content-Range"))
+            .thenReturn("bytes 10-19/20");
+
+    HttpURLConnection httpConnection = mock(HttpURLConnection.class);
+    when(delegate.read()).thenReturn(1).thenThrow(new SocketTimeoutException());
+
+    when(reconnector.connect(any(), any())).thenReturn(httpConnection);
+    when(httpConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_PARTIAL);
+    when(httpConnection.getHeaderField("Content-Range")).thenReturn("bytes 11-18/20");
+
+    RetryingInputStream stream =
+            new RetryingInputStream(
+                    delegate,
+                    initialConnection,
+                    reconnector,
+                    Optional.of("bytes=10-19"));
+
+    assertThat(stream.read()).isEqualTo(1);
+
+    IOException exception = assertThrows(IOException.class, stream::read);
+    assertThat(exception)
+            .hasMessageThat()
+            .contains("server returned an inconsistent Content-Range");
+
+    verify(reconnector)
+            .connect(
+                    any(Throwable.class),
+                    eq(ImmutableMap.of("Range", ImmutableList.of("bytes=11-19"))));
+    verify(delegate, times(2)).read();
+    verify(delegate).close();
+  }
+
+  @Test
+  public void reconnect_partialResponse_http200_skipsAndLimitsToOriginalRange()
+          throws Exception {
+    when(initialConnection.getHeaderField("Content-Range"))
+            .thenReturn("bytes 10-19/20");
+    when(initialConnection.getHeaderField("Content-Length")).thenReturn("10");
+
+    HttpURLConnection httpConnection = mock(HttpURLConnection.class);
+    when(delegate.read(any(byte[].class), anyInt(), anyInt())).thenReturn(2);
+    when(delegate.read()).thenThrow(new SocketTimeoutException());
+
+    when(reconnector.connect(any(), any())).thenReturn(httpConnection);
+    when(httpConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_OK);
+    when(httpConnection.getHeaderField("Content-Length")).thenReturn("20");
+    when(httpConnection.getInputStream())
+            .thenReturn(new ByteArrayInputStream(
+                    new byte[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
+                            10, 11, 12, 13, 14, 15, 16, 17, 18, 19}));
+
+    RetryingInputStream stream =
+            new RetryingInputStream(
+                    delegate,
+                    initialConnection,
+                    reconnector,
+                    Optional.of("bytes=10-19"));
+
+    assertThat(stream.read(new byte[2])).isEqualTo(2);
+
+    for (int expected = 12; expected <= 19; expected++) {
+      assertThat(stream.read()).isEqualTo(expected);
+    }
+    assertThat(stream.read()).isEqualTo(-1);
+
+    verify(reconnector)
+            .connect(
+                    any(Throwable.class),
+                    eq(ImmutableMap.of("Range", ImmutableList.of("bytes=12-19"))));
+    verify(delegate).read(any(byte[].class), anyInt(), anyInt());
+    verify(delegate).read();
+    verify(delegate).close();
+  }
+
+  @Test
+  public void reconnect_partialResponse_fullyConsumedRange_returnsEof() throws Exception {
+    when(initialConnection.getHeaderField("Content-Range"))
+            .thenReturn("bytes 10-19/20");
+
+    RetryingInputStream stream =
+            new RetryingInputStream(
+                    delegate,
+                    initialConnection,
+                    reconnector,
+                    Optional.of("bytes=10-19"));
+
+    when(delegate.read(any(byte[].class), anyInt(), anyInt())).thenReturn(10);
+    when(delegate.read()).thenThrow(new SocketTimeoutException());
+
+    assertThat(stream.read(new byte[10])).isEqualTo(10);
+    assertThat(stream.read()).isEqualTo(-1);
+
+    verify(delegate).read(any(byte[].class), anyInt(), anyInt());
+    verify(delegate).read();
     verify(delegate).close();
   }
 }
