@@ -1694,6 +1694,7 @@ java_library(
         "//third_party/java/caffeine",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/guava:base",
+        "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
     ],
 )
