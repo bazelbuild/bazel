@@ -19,11 +19,8 @@ import static com.google.common.truth.Truth.assertThat;
 import java.util.Arrays;
 import java.util.Collections;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Tests for {@link SuiteUtil}. */
-@RunWith(JUnit4.class)
 @SuppressWarnings("JdkImmutableCollections") // avoiding dep on com.google.common.
 public class SuiteUtilTest {
 

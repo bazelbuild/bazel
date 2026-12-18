@@ -37,14 +37,12 @@ import org.junit.Test;
 import org.junit.runner.Description;
 import org.junit.runner.Request;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 import org.junit.runners.Suite;
 import org.junit.runners.Suite.SuiteClasses;
 
 /**
  * Tests for {@code JUnit4TestModelBuilder}
  */
-@RunWith(JUnit4.class)
 public class JUnit4TestModelBuilderTest {
   private final TestClock fakeTestClock = new FakeTestClock();
   private final ShardingEnvironment stubShardingEnvironment = new StubShardingEnvironment();
@@ -157,7 +155,6 @@ public class JUnit4TestModelBuilderTest {
   }
 
   /** Sample test case with two tests. */
-  @RunWith(JUnit4.class)
   public static class SampleTestCaseWithTwoTests {
     @Test
     public void testOne() {
@@ -170,7 +167,6 @@ public class JUnit4TestModelBuilderTest {
 
   /** Sample test case with top level @Ignore */
   @Ignore
-  @RunWith(JUnit4.class)
   public static class SampleTestCaseWithTopLevelIgnore {
     @Test
     public void testOne() {}
@@ -180,7 +176,6 @@ public class JUnit4TestModelBuilderTest {
   }
 
   /** Sample test case with one test. */
-  @RunWith(JUnit4.class)
   public static class SampleTestCaseWithOneTest {
     @Test
     public void testOne() {
