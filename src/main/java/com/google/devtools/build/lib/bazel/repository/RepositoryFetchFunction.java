@@ -286,7 +286,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
                 == null) {
               return null;
             }
-            candidate.touch();
+            repoContentsCache.recordHit(repositoryName.getName(), candidate);
             return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
           }
           if (env.valuesMissing()) {
@@ -385,6 +385,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
                     e),
                 Transience.TRANSIENT);
           }
+          // Replaces an entry that an earlier hit of a query recorded for this repo.
+          repoContentsCache.recordHit(repositoryName.getName(), newCacheEntry);
           Path cachedRepoDir = newCacheEntry.contentsDir();
           RootedPath cachedRepoDirRootedPath =
               RootedPath.toRootedPath(
