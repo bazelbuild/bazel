@@ -129,7 +129,7 @@ public final class SpawnRunnerTestUtil {
     public SortedMap<PathFragment, ActionInput> getInputMapping(boolean willAccessRepeatedly) {
       TreeMap<PathFragment, ActionInput> inputMapping = new TreeMap<>(HIERARCHICAL_COMPARATOR);
       for (ActionInput actionInput : spawn.getInputFiles().flatten()) {
-        inputMapping.put(actionInput.getExecPath(), actionInput);
+        inputMapping.put(spawn.getPathMapper().map(actionInput.getExecPath()), actionInput);
       }
       return inputMapping;
     }

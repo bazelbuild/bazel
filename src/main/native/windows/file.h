@@ -191,6 +191,8 @@ int CreateSymlink(const wstring& symlink_name, const wstring& symlink_target,
 int ReadSymlinkOrJunction(const wstring& path, wstring* result, wstring* error);
 
 // Deletes the file, junction, or empty directory at `path`.
+// Deleting one hard link of a read-only file leaves the file read-only, unless
+// the OS or the file system can only delete it after clearing the attribute.
 // Returns DELETE_PATH_SUCCESS if it successfully deleted the path, otherwise
 // returns one of the other DELETE_PATH_* constants (e.g. when the directory is
 // not empty or the file is in use by another process).

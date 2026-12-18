@@ -39,6 +39,20 @@
 #define IO_REPARSE_TAG_LX_SYMLINK 0xA000001D
 #endif
 
+// FileDispositionInfoEx and its flags need a newer _WIN32_WINNT than Bazel
+// builds with (0x0601). The values are from minwinbase.h and winbase.h.
+#ifndef FILE_DISPOSITION_FLAG_DELETE
+#define FILE_DISPOSITION_FLAG_DELETE 0x00000001
+#endif
+
+#ifndef FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+#define FILE_DISPOSITION_FLAG_POSIX_SEMANTICS 0x00000002
+#endif
+
+#ifndef FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+#define FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE 0x00000010
+#endif
+
 namespace bazel {
 namespace windows {
 
@@ -700,6 +714,55 @@ int GetResultFromErrorCode(const wchar_t* function_name, const wstring& path,
   return DeletePathResult::kError;
 }
 
+// Tries to delete the read-only file or file symlink at `winpath` without
+// clearing its read-only attribute. The attribute belongs to the file, not to
+// the name, so clearing it would also make the file writable through its other
+// hard links.
+//
+// Returns false if the OS or the file system can't delete a read-only file
+// this way (FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE needs Windows 10
+// 1809, and FAT doesn't support FileDispositionInfoEx). Otherwise returns true
+// and stores a DeletePathResult value in `result`.
+static bool TryDeleteReadOnlyFile(const wstring& path, const wstring& winpath,
+                                  int* result, wstring* error) {
+  // FileDispositionInfoEx in FILE_INFO_BY_HANDLE_CLASS.
+  static const FILE_INFO_BY_HANDLE_CLASS kFileDispositionInfoEx =
+      static_cast<FILE_INFO_BY_HANDLE_CLASS>(21);
+
+  AutoHandle handle(CreateFileW(
+      winpath.c_str(), DELETE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+  if (!handle.IsValid()) {
+    *result =
+        GetResultFromErrorCode(L"CreateFileW", path, GetLastError(), error);
+    return true;
+  }
+
+  // FILE_DISPOSITION_INFO_EX is a single DWORD of flags. POSIX semantics
+  // remove the name right away, like DeleteFileW does where it can.
+  DWORD flags = FILE_DISPOSITION_FLAG_DELETE |
+                FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
+                FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+  if (SetFileInformationByHandle(handle, kFileDispositionInfoEx, &flags,
+                                 sizeof(flags))) {
+    *result = DeletePathResult::kSuccess;
+    return true;
+  }
+
+  DWORD err = GetLastError();
+  if (err == ERROR_INVALID_PARAMETER || err == ERROR_INVALID_FUNCTION ||
+      err == ERROR_NOT_SUPPORTED || err == ERROR_ACCESS_DENIED) {
+    // The information class or a flag is unknown, or the file system doesn't
+    // support it. ERROR_ACCESS_DENIED is what a read-only file gives if the
+    // IGNORE_READONLY_ATTRIBUTE flag was ignored.
+    return false;
+  }
+  *result =
+      GetResultFromErrorCode(L"SetFileInformationByHandle", path, err, error);
+  return true;
+}
+
 int DeletePath(const wstring& path, wstring* error) {
   if (!IsAbsoluteNormalizedWindowsPath(path)) {
     if (error) {
@@ -720,6 +783,11 @@ int DeletePath(const wstring& path, wstring* error) {
   }
 
   if (attr & FILE_ATTRIBUTE_READONLY) {
+    int result;
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY) &&
+        TryDeleteReadOnlyFile(path, winpath, &result, error)) {
+      return result;
+    }
     // Remove the read-only attribute.
     attr &= ~FILE_ATTRIBUTE_READONLY;
     if (!SetFileAttributesW(wpath, attr)) {

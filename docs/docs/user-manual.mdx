@@ -693,6 +693,10 @@ This option controls where and how commands are executed.
   User, Mount, PID, Network, and IPC namespaces).
 * `darwin-sandbox` causes commands to be executed inside a macOS sandbox using `sandbox-exec`.
 * `windows-sandbox` causes commands to be executed inside a Windows sandbox.
+* `hardlink-sandbox` causes commands whose paths are mapped by
+  `--experimental_output_paths=strip` to be executed in a separate execroot that links to
+  their inputs (hard links on Windows). It does not isolate commands and rejects commands
+  without path mapping. On Windows, it follows `local` in the default strategies.
 * `local` causes commands to be executed as local subprocesses.
 * `worker` causes commands to be executed using a persistent worker, if available.
 * `docker` causes commands to be executed inside a docker sandbox on the local machine.
