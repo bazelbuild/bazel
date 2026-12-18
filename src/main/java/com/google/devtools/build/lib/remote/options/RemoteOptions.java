@@ -289,7 +289,9 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
       effectTags = {OptionEffectTag.UNKNOWN},
       converter = OptionsUtils.EmptyToNullPathFragmentConverter.class,
       help =
-          "Path to a gRPC service config JSON file for remote gRPC channels. This replaces the"
+          "Path to a gRPC service config JSON file for remote gRPC channels. Paths may be absolute,"
+              + " relative to the current working directory, or prefixed with %workspace%/ to be"
+              + " relative to the workspace root. This replaces the"
               + " service config Bazel generates from --remote_timeout. Only a subset of the gRPC"
               + " service config JSON schema is supported: top-level methodConfig entries with"
               + " name objects containing service and optional method, plus timeout. Other service"
