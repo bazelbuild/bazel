@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Random;
 import javax.annotation.Nullable;
@@ -39,6 +40,33 @@ import org.junit.runners.JUnit4;
 /** Test class for {@link StarlarkInfo} and its subclasses. */
 @RunWith(JUnit4.class)
 public class StarlarkInfoTest {
+
+  @Test
+  public void fieldLookupHandlesCollisionsAndChangingKeys() throws Exception {
+    // All 16 strings have the same hash. Lookups must handle a full probe chain.
+    var values = new HashMap<String, Object>();
+    for (int i = 0; i < 16; i++) {
+      StringBuilder name = new StringBuilder();
+      for (int bit = 0; bit < 4; bit++) {
+        name.append((i & (1 << bit)) == 0 ? "Aa" : "BB");
+      }
+      values.put(name.toString(), StarlarkInt.of(i));
+    }
+    var first = StructProvider.STRUCT.create(values, "missing %s");
+    for (var entry : values.entrySet()) {
+      assertThat(first.getValue(entry.getKey())).isEqualTo(entry.getValue());
+    }
+
+    values.remove("BBBBBBBB");
+    values.put("another", "new");
+    values.put("AaAaAaAa", "changed");
+    var second = StructProvider.STRUCT.create(values, "missing %s");
+    assertThat(first.getValue("BBBBBBBB")).isEqualTo(StarlarkInt.of(15));
+    assertThat(second.getValue("BBBBBBBB")).isNull();
+    assertThat(second.getValue("another")).isEqualTo("new");
+    assertThat(second.getValue("AaAaAaAa")).isEqualTo("changed");
+    assertThat(first.getValue("AaAaAaAa")).isEqualTo(StarlarkInt.of(0));
+  }
 
   @Test
   public void instancesOfUnexportedProvidersAreMutable() {
