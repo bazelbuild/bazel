@@ -187,6 +187,66 @@ public class StarlarkActionProviderTest extends AnalysisTestCase {
     assertThat(argv.get(1)).contains("fakecmd");
   }
 
+  @Test
+  @SuppressWarnings("unchecked")
+  public void progressMessageHasPlaceholdersExpanded() throws Exception {
+    scratch.file(
+        "test/aspect.bzl",
+        """
+        foo = provider()
+
+        def _impl(target, ctx):
+            return [foo(progress_messages = [a.progress_message for a in target.actions])]
+
+        MyAspect = aspect(implementation = _impl)
+        """);
+    scratch.file(
+        "test/rule.bzl",
+        """
+        def _impl(ctx):
+            output_file0 = ctx.actions.declare_file("myfile0")
+            output_file1 = ctx.actions.declare_file("myfile1")
+            ctx.actions.run_shell(
+                inputs = [ctx.file.src],
+                outputs = [output_file0],
+                command = "fakecmd",
+                mnemonic = "MyAction0",
+                progress_message = "Turning %{input} into %{output} for %{label}",
+            )
+            ctx.actions.run_shell(
+                outputs = [output_file1],
+                command = "fakecmd",
+                mnemonic = "MyAction1",
+            )
+
+        my_rule = rule(_impl, attrs = {"src": attr.label(allow_single_file = True)})
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:rule.bzl", "my_rule")
+
+        my_rule(
+            name = "xxx",
+            src = "input.txt",
+        )
+        """);
+
+    AnalysisResult analysisResult =
+        update(ImmutableList.of("test/aspect.bzl%MyAspect"), "//test:xxx");
+
+    ConfiguredAspect configuredAspect =
+        Iterables.getOnlyElement(analysisResult.getAspectsMap().values());
+    var fooKey =
+        new StarlarkProvider.Key(keyForBuild(Label.parseCanonical("//test:aspect.bzl")), "foo");
+    var fooProvider = (StructImpl) configuredAspect.get(fooKey);
+    var progressMessages = (Sequence<String>) fooProvider.getValue("progress_messages");
+    assertThat(progressMessages)
+        .containsExactly(
+            "Turning test/input.txt into test/myfile0 for //test:xxx", "MyAction1 test/myfile1")
+        .inOrder();
+  }
+
   private static List<String> flattenArtifactNames(Sequence<Sequence<Artifact>> artifactLists) {
     return artifactLists.stream()
         .flatMap(artifacts -> artifacts.stream())

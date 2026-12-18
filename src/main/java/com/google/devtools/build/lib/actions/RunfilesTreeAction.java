@@ -138,12 +138,6 @@ public final class RunfilesTreeAction extends AbstractAction implements RichData
     // responsible for considering those.
   }
 
-  @Nullable
-  @Override
-  protected String getRawProgressMessage() {
-    return null; // this action doesn't actually do anything so let's not report it
-  }
-
   @Override
   public String prettyPrint() {
     return "runfiles for " + Label.print(getOwner().getLabel());
