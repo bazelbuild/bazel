@@ -174,7 +174,7 @@ public abstract class ResourceConverter<T extends Number & Comparable<T>>
     this.validInputPattern =
         Pattern.compile(
             String.format(
-                "(?<keyword>%s)(?<expression>[%s][0-9]?(?:.[0-9]+)?)?",
+                "(?<keyword>%s)(?<expression>[%s](?:[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+))?",
                 String.join("|", this.keywords.keySet()), String.join("", OPERATORS.keySet())));
     this.minValue = minValue;
     this.maxValue = maxValue;
