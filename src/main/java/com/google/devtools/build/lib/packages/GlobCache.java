@@ -19,7 +19,6 @@ import static com.google.common.base.Throwables.throwIfUnchecked;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Sets;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ThreadStateReceiver;
 import com.google.devtools.build.lib.cmdline.IgnoredSubdirectories;
@@ -45,11 +44,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import javax.annotation.Nullable;
 
 /**
@@ -291,7 +291,7 @@ public class GlobCache {
   }
 
   public long getGlobFilesystemOperationCost() {
-    return filesystemOps.filesystemOpCost.get();
+    return filesystemOps.filesystemOpCost.sum();
   }
 
   public Set<Pair<String, Globber.Operation>> getKeySet() {
@@ -384,10 +384,10 @@ public class GlobCache {
    */
   private static class CountingFilesystemOps implements FilesystemOps {
     private final SyscallCache syscallCache;
-    private final AtomicLong filesystemOpCost = new AtomicLong(0L);
+    private final LongAdder filesystemOpCost = new LongAdder();
 
-    private final Set<Path> pathsForStatIfFound = Sets.newConcurrentHashSet();
-    private final Set<Path> pathsForReaddir = Sets.newConcurrentHashSet();
+    private final Set<Path> pathsForStatIfFound = ConcurrentHashMap.newKeySet(256);
+    private final Set<Path> pathsForReaddir = ConcurrentHashMap.newKeySet(256);
 
     private CountingFilesystemOps(SyscallCache syscallCache) {
       this.syscallCache = syscallCache;
@@ -396,21 +396,21 @@ public class GlobCache {
     @Nullable
     @Override
     public FileStatus statIfFound(Path path) throws IOException {
-      if (pathsForStatIfFound.add(path)) {
-        filesystemOpCost.incrementAndGet();
+      if (!pathsForStatIfFound.contains(path) && pathsForStatIfFound.add(path)) {
+        filesystemOpCost.increment();
       }
       return syscallCache.statIfFound(path);
     }
 
     @Override
     public Collection<Dirent> readdir(Path path) throws IOException {
-      boolean uniqueOp = pathsForReaddir.add(path);
+      boolean uniqueOp = !pathsForReaddir.contains(path) && pathsForReaddir.add(path);
       if (uniqueOp) {
-        filesystemOpCost.incrementAndGet();
+        filesystemOpCost.increment();
       }
       Collection<Dirent> result = syscallCache.readdir(path);
       if (uniqueOp) {
-        filesystemOpCost.addAndGet(result.size());
+        filesystemOpCost.add(result.size());
       }
       return result;
     }

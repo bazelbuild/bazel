@@ -81,6 +81,7 @@ import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
@@ -124,8 +125,7 @@ public class BuildEventStreamer {
   @GuardedBy("this")
   private final Set<BuildEventId> postedEvents = CompactHashSet.create();
 
-  @GuardedBy("this")
-  private final Set<BuildEventId> configurationsPosted = new HashSet<>();
+  private final Set<BuildEventId> configurationsPosted = ConcurrentHashMap.newKeySet();
 
   @GuardedBy("this")
   @Nullable
@@ -607,9 +607,13 @@ public class BuildEventStreamer {
   private void maybeReportConfiguration(@Nullable BuildEvent configuration) {
     BuildEvent event = configuration == null ? NullConfiguration.INSTANCE : configuration;
     BuildEventId id = event.getEventId();
+    if (configurationsPosted.contains(id)) {
+      return;
+    }
     synchronized (this) {
-      if (configurationsPosted.add(id)) {
+      if (!configurationsPosted.contains(id)) {
         post(event);
+        configurationsPosted.add(id);
       }
     }
   }

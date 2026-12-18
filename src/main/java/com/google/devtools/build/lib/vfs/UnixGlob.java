@@ -40,11 +40,13 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
@@ -471,7 +473,11 @@ public final class UnixGlob {
    */
   private static final class GlobVisitor {
     // These collections are used across workers and must therefore be thread-safe.
-    private final Collection<Path> results = Sets.newConcurrentHashSet();
+    // Workers accumulate matches in task-local lists and flush once into resultBatches,
+    // avoiding per-match ConcurrentHashMap bin locking; single-match symlink callbacks use
+    // singleResults. Deduplication happens once on completion in collectUniqueResults().
+    private final ConcurrentLinkedQueue<List<Path>> resultBatches = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Path> singleResults = new ConcurrentLinkedQueue<>();
     private final ConcurrentHashMap<String, Pattern> cache = new ConcurrentHashMap<>();
 
     private final GlobFuture result;
@@ -613,15 +619,20 @@ public final class UnixGlob {
           new Runnable() {
             @Override
             public void run() {
+              List<Path> localResults = new ArrayList<>();
               try (SilentCloseable c =
                   Profiler.instance().profile(ProfilerTask.VFS_GLOB, base.getPathString())) {
-                reallyGlob(base, baseIsDir, idx, context);
+                reallyGlob(base, baseIsDir, idx, context, localResults);
               } catch (IOException e) {
                 ioException.set(e);
               } catch (RuntimeException e) {
                 runtimeException.set(e);
               } catch (Error e) {
                 error.set(e);
+              } finally {
+                if (!localResults.isEmpty()) {
+                  resultBatches.add(localResults);
+                }
               }
             }
 
@@ -682,13 +693,35 @@ public final class UnixGlob {
 
         Throwable mostSeriousThrowable = getMostSeriousThrowableSoFar();
         if (canceled) {
+          resultBatches.clear();
+          singleResults.clear();
           result.markCanceled();
         } else if (mostSeriousThrowable != null) {
+          resultBatches.clear();
+          singleResults.clear();
           result.setException(mostSeriousThrowable);
         } else {
-          result.set(ImmutableList.copyOf(results));
+          result.set(collectUniqueResults());
         }
       }
+    }
+
+    private ImmutableList<Path> collectUniqueResults() {
+      int estimatedSize = 0;
+      for (List<Path> batch : resultBatches) {
+        estimatedSize += batch.size();
+      }
+      if (estimatedSize == 0 && singleResults.isEmpty()) {
+        return ImmutableList.of();
+      }
+      HashSet<Path> uniqueResults = Sets.newHashSetWithExpectedSize(estimatedSize);
+      for (List<Path> batch = resultBatches.poll(); batch != null; batch = resultBatches.poll()) {
+        uniqueResults.addAll(batch);
+      }
+      for (Path path = singleResults.poll(); path != null; path = singleResults.poll()) {
+        uniqueResults.add(path);
+      }
+      return ImmutableList.copyOf(uniqueResults);
     }
 
     /** A context for evaluating all the subtasks of a single top-level glob task. */
@@ -745,7 +778,7 @@ public final class UnixGlob {
         }
       }
 
-      private final Set<GlobTask> visitedGlobSubTasks = Sets.newConcurrentHashSet();
+      private final Set<GlobTask> visitedGlobSubTasks = ConcurrentHashMap.newKeySet();
 
       private RecursiveGlobTaskContext(
           String[] patternParts,
@@ -756,7 +789,8 @@ public final class UnixGlob {
 
       @Override
       protected void queueGlob(Path base, boolean baseIsDir, int patternIdx) {
-        if (visitedGlobSubTasks.add(new GlobTask(base, patternIdx))) {
+        GlobTask task = new GlobTask(base, patternIdx);
+        if (!visitedGlobSubTasks.contains(task) && visitedGlobSubTasks.add(task)) {
           // This is a unique glob task. For example of how duplicates can arise, consider:
           //   glob(['**/a/**/foo.txt'])
           // with the only file being
@@ -778,10 +812,15 @@ public final class UnixGlob {
      *  reallyGlob base [x:xs] = union { reallyGlob(f, xs) | f results "base/x" }
      * </pre>
      */
-    private void reallyGlob(Path base, boolean baseIsDir, int idx, GlobTaskContext context)
+    private void reallyGlob(
+        Path base,
+        boolean baseIsDir,
+        int idx,
+        GlobTaskContext context,
+        List<Path> localResults)
         throws IOException {
       if (idx == context.patternParts.length) { // Base case.
-        maybeAddResult(context, base, baseIsDir);
+        maybeAddResult(context, base, baseIsDir, localResults);
         return;
       }
 
@@ -802,7 +841,7 @@ public final class UnixGlob {
           // For SUBPACKAGES, we encounter this when all remaining patterns in the glob expression
           // are `**`s. In that case we should include the subpackage's PathFragment (relative to
           // the package fragment) in the matching results.
-          maybeAddResult(context, base, baseIsDir);
+          maybeAddResult(context, base, baseIsDir, localResults);
         }
         return;
       }
@@ -849,20 +888,29 @@ public final class UnixGlob {
           if (childType == Dirent.Type.SYMLINK) {
             processSymlink(child, idx, context);
           } else {
-            processFileOrDirectory(child, childType == Dirent.Type.DIRECTORY, idx, context);
+            processFileOrDirectory(
+                child, childType == Dirent.Type.DIRECTORY, idx, context, localResults);
           }
         }
       }
 
       // Queue the descendants first, then match the suffix using this directory's task.
       if (inlineSuffix && shouldRunGlobTask()) {
-        reallyGlob(base, baseIsDir, idx + 1, context);
+        reallyGlob(base, baseIsDir, idx + 1, context, localResults);
       }
     }
 
-    private void maybeAddResult(GlobTaskContext context, Path base, boolean isDirectory) {
+    private void maybeAddResult(
+        GlobTaskContext context,
+        Path base,
+        boolean isDirectory,
+        @Nullable List<Path> localResults) {
       if (context.pathDiscriminator.shouldIncludePathInResult(base, isDirectory)) {
-        results.add(base);
+        if (localResults != null) {
+          localResults.add(base);
+        } else {
+          singleResults.add(base);
+        }
       }
     }
 
@@ -884,7 +932,8 @@ public final class UnixGlob {
             try {
               FileStatus status = context.filesystemOps.statIfFound(path);
               if (status != null) {
-                processFileOrDirectory(path, status.isDirectory(), idx, context);
+                processFileOrDirectory(
+                    path, status.isDirectory(), idx, context, /* localResults= */ null);
               }
             } catch (IOException e) {
               ioException.compareAndSet(null, e);
@@ -893,12 +942,16 @@ public final class UnixGlob {
     }
 
     private void processFileOrDirectory(
-        Path path, boolean isDir, int idx, GlobTaskContext context) {
+        Path path,
+        boolean isDir,
+        int idx,
+        GlobTaskContext context,
+        @Nullable List<Path> localResults) {
       boolean isRecursivePattern = isRecursivePattern(context.patternParts[idx]);
       if (isDir) {
         context.queueGlob(path, /* baseIsDir= */ true, idx + (isRecursivePattern ? 0 : 1));
       } else if (idx + 1 == context.patternParts.length) {
-        maybeAddResult(context, path, /* isDirectory= */ false);
+        maybeAddResult(context, path, /* isDirectory= */ false, localResults);
       }
     }
   }
