@@ -174,6 +174,7 @@ public final class SkyframeBuildView {
   // Null until the build configuration is set.
   @Nullable private BuildConfigurationValue configuration;
   @Nullable private BuildOptions originalConfigurationOptions;
+  @Nullable private BuildOptions execBaselineOptions;
 
   /**
    * If the last build was executed with {@code Options#discard_analysis_cache} and we are not
@@ -416,6 +417,20 @@ public final class SkyframeBuildView {
       BuildConfigurationValue configuration,
       BuildOptions originalOptions,
       boolean discardAnalysisCache) {
+    setConfiguration(
+        configuration, originalOptions, /* execBaseline= */ null, discardAnalysisCache);
+  }
+
+  /** Sets the configuration. Not thread-safe. */
+  public void setConfiguration(
+      BuildConfigurationValue configuration,
+      BuildOptions originalOptions,
+      @Nullable BuildOptions execBaseline,
+      boolean discardAnalysisCache) {
+    boolean preserveExecConfig =
+        !skyframeAnalysisWasDiscarded
+            && execBaseline != null
+            && execBaseline.equals(this.execBaselineOptions);
     if (discardAnalysisCache) {
       // Note that clearing the analysis cache is currently required for correctness. It is also
       // helpful to save memory.
@@ -425,10 +440,14 @@ public final class SkyframeBuildView {
       // builds.
       this.configuration = configuration;
       this.originalConfigurationOptions = originalOptions;
-      skyframeExecutor.handleAnalysisInvalidatingChange();
+      this.execBaselineOptions = execBaseline;
+      skyframeExecutor.handleAnalysisInvalidatingChange(preserveExecConfig);
     } else if (this.configuration == null) {
       this.configuration = configuration;
       this.originalConfigurationOptions = originalOptions;
+      this.execBaselineOptions = execBaseline;
+    } else if (this.execBaselineOptions == null && execBaseline != null) {
+      this.execBaselineOptions = execBaseline;
     }
 
     skyframeAnalysisWasDiscarded = false;
@@ -451,6 +470,7 @@ public final class SkyframeBuildView {
       ImmutableSet<ConfiguredTarget> topLevelTargets, ImmutableSet<AspectKey> topLevelAspects) {
     // TODO(bazel-team): Consider clearing packages too to save more memory.
     skyframeAnalysisWasDiscarded = true;
+    execBaselineOptions = null;
     try (SilentCloseable c = Profiler.instance().profile("skyframeExecutor.clearAnalysisCache")) {
       skyframeExecutor.clearAnalysisCache(topLevelTargets, topLevelAspects);
     }
@@ -1548,6 +1568,7 @@ public final class SkyframeBuildView {
   public void reset() {
     configuration = null;
     originalConfigurationOptions = null;
+    execBaselineOptions = null;
     skyframeAnalysisWasDiscarded = false;
     clearLegacyData();
   }

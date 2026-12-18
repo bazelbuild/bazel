@@ -55,15 +55,16 @@ public interface MemoizingEvaluator {
   }
 
   /**
-   * Ensures that after the next completed {@link #evaluate} call the current values of any value
-   * matching this predicate (and all values that transitively depend on them) will be removed from
-   * the value cache. All values that were already marked dirty in the graph will also be deleted,
-   * regardless of whether or not they match the predicate.
+   * Ensures that after the next completed {@link #evaluate} call any entries matching this
+   * predicate (and all entries that transitively depend on them) will be removed from the value
+   * cache.
+   *
+   * <p>For entries that are dirty (not yet re-evaluated), the value passed to the predicate is
+   * their last known value, or {@code null} if unavailable. Use {@link #deleteDirty} to delete
+   * dirty entries.
    *
    * <p>If a later call to {@link #evaluate} requests some of the deleted values, those values will
    * be recomputed and the new values stored in the cache again.
-   *
-   * <p>To delete all dirty values, you can specify a predicate that's always false.
    */
   void delete(BiPredicate<SkyKey, SkyValue> pred);
 

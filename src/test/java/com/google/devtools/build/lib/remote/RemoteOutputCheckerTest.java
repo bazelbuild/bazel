@@ -106,6 +106,41 @@ public class RemoteOutputCheckerTest {
   }
 
   @Test
+  @SuppressWarnings("unchecked")
+  public void maybeInvalidateSkyframeValues_bothAllMode_commandModeChanged_keepsCompletions()
+      throws Exception {
+    var previousBuildChecker =
+        new RemoteOutputChecker("build", RemoteOutputsMode.ALL, ImmutableList.of());
+    var checker =
+        new RemoteOutputChecker(
+            "test",
+            RemoteOutputsMode.ALL,
+            ImmutableList.of(new Converters.RegexPatternConverter().convert(".*\\.txt")),
+            previousBuildChecker);
+    MemoizingEvaluator evaluator = mock(MemoizingEvaluator.class);
+
+    checker.maybeInvalidateSkyframeValues(evaluator);
+
+    verify(evaluator, never()).delete(any(Predicate.class));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void maybeInvalidateSkyframeValues_minimalMode_commandModeChanged_invalidatesCompletions()
+      throws Exception {
+    var previousBuildChecker =
+        new RemoteOutputChecker("build", RemoteOutputsMode.MINIMAL, ImmutableList.of());
+    var checker =
+        new RemoteOutputChecker(
+            "test", RemoteOutputsMode.MINIMAL, ImmutableList.of(), previousBuildChecker);
+    MemoizingEvaluator evaluator = mock(MemoizingEvaluator.class);
+
+    checker.maybeInvalidateSkyframeValues(evaluator);
+
+    verify(evaluator).delete(any(Predicate.class));
+  }
+
+  @Test
   public void shouldTrustMetadata_previousBuildDownloadedAll_trusted() {
     // Outputs that the current build does not want downloaded must not be distrusted
     // due to a previous invocation using a broader download policy.
