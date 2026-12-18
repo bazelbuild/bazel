@@ -244,6 +244,24 @@ public class ConfiguredTargetKey implements ActionLookupKey {
     return new Builder();
   }
 
+  /**
+   * Returns an uninterned key, only for checking whether a configured target already exists in the
+   * graph. Interning a key that is absent from the graph adds it to the weak interner, which
+   * dominates the cost of probing many absent keys. The result must not be requested from Skyframe
+   * or retained.
+   */
+  public static ConfiguredTargetKey forGraphLookup(
+      Label label, @Nullable BuildConfigurationKey configurationKey) {
+    return new ConfiguredTargetKey(
+        label,
+        configurationKey,
+        computeHashCode(
+            label,
+            configurationKey,
+            /* executionPlatformLabel= */ null,
+            /* shouldApplyRuleTransition= */ true));
+  }
+
   /** Returns the {@link ConfiguredTargetKey} that owns {@code configuredTarget}. */
   public static ConfiguredTargetKey fromConfiguredTarget(CqueryNode configuredTarget) {
     // If configuredTarget is a MergedConfiguredTarget unwraps it first. MergedConfiguredTarget is
