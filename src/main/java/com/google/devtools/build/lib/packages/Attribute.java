@@ -1966,6 +1966,13 @@ public final class Attribute implements Comparable<Attribute> {
   private final Type<?> type;
 
   private final Set<PropertyFlag> propertyFlags;
+  // Keep the enum set for serialization, construction and equality. The many repeated
+  // queries during analysis need only one bit from this immutable snapshot.
+  private final long propertyFlagBits;
+
+  static {
+    Preconditions.checkState(PropertyFlag.values().length <= Long.SIZE);
+  }
 
   // The default value, either as specified in the attribute definition, or else as given by
   // Type.getDefaultValue (which may be null).
@@ -2081,6 +2088,11 @@ public final class Attribute implements Comparable<Attribute> {
     this.doc = doc;
     this.type = type;
     this.propertyFlags = propertyFlags;
+    long bits = 0;
+    for (PropertyFlag flag : propertyFlags) {
+      bits |= 1L << flag.ordinal();
+    }
+    this.propertyFlagBits = bits;
     this.defaultValue = defaultValue;
     this.transitionFactory = transitionFactory;
     this.allowedRuleClassesForLabels = allowedRuleClassesForLabels;
@@ -2134,7 +2146,7 @@ public final class Attribute implements Comparable<Attribute> {
   }
 
   private boolean getPropertyFlag(PropertyFlag flag) {
-    return propertyFlags.contains(flag);
+    return (propertyFlagBits & (1L << flag.ordinal())) != 0;
   }
 
   /** Returns true if this parameter is mandatory. */
