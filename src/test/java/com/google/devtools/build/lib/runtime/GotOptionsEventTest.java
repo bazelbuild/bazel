@@ -105,7 +105,6 @@ public final class GotOptionsEventTest {
             flag_policies {
               flag_name: "remote_header"
               commands: "test"
-              custom_error_message: "contact build team"
               set_value {
                 behavior: APPEND
                 flag_value: "Authorization=Bearer token_value_1"
@@ -175,7 +174,6 @@ public final class GotOptionsEventTest {
             flag_policies {
               flag_name: "remote_header"
               commands: "test"
-              custom_error_message: "contact build team"
               set_value { behavior: APPEND flag_value: "<REDACTED>" flag_value: "<REDACTED>" }
             }
             flag_policies {
