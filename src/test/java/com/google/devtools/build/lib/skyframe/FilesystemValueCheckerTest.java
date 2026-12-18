@@ -17,6 +17,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
@@ -105,8 +106,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import org.junit.After;
 import org.junit.Before;
@@ -221,6 +224,7 @@ public final class FilesystemValueCheckerTest {
   private static final class MockFileSystem extends InMemoryFileSystem {
     boolean statThrowsRuntimeException;
     boolean readlinkThrowsIoException;
+    volatile Consumer<PathFragment> statHook = path -> {};
 
     MockFileSystem() {
       this(new ManualClock());
@@ -235,6 +239,7 @@ public final class FilesystemValueCheckerTest {
       if (statThrowsRuntimeException) {
         throw new RuntimeException("bork");
       }
+      statHook.accept(path);
       return super.statIfFound(path, followSymlinks);
     }
 
@@ -387,6 +392,22 @@ public final class FilesystemValueCheckerTest {
 
     writeFile(archivedTreeArtifact.getPath(), "new content");
     assertThat(getDirtyActionValues(actionExecutionValue)).containsExactly(ACTION_LOOKUP_DATA);
+  }
+
+  @Test
+  public void getDirtyActionValues_workerInterrupted_throwsInsteadOfReturningPartialResult()
+      throws Exception {
+    TreeArtifact treeArtifact = createTreeArtifact("dir");
+    treeArtifact.getPath().createDirectoryAndParents();
+    ActionExecutionValue actionExecutionValue =
+        actionValueWithTreeArtifacts(
+            ImmutableList.of(),
+            ImmutableList.of(createArchivedTreeArtifactWithContent(treeArtifact)));
+    // Something other than the caller interrupts the worker.
+    fs.statHook = path -> Thread.currentThread().interrupt();
+
+    assertThrows(InterruptedException.class, () -> getDirtyActionValues(actionExecutionValue));
+    assertThat(Thread.interrupted()).isFalse();
   }
 
   @Test
@@ -2013,14 +2034,6 @@ public final class FilesystemValueCheckerTest {
             FileValue.key(
                 RootedPath.toRootedPath(Root.fromPath(pkgRoot), PathFragment.create("foo"))));
     evaluator.evaluate(values, EVALUATION_OPTIONS);
-    AtomicReference<Throwable> uncaughtRef = new AtomicReference<>();
-    CountDownLatch throwableCaught = new CountDownLatch(1);
-    Thread.UncaughtExceptionHandler uncaughtExceptionHandler =
-        (t, e) -> {
-          uncaughtRef.compareAndSet(null, e);
-          throwableCaught.countDown();
-        };
-    Thread.setDefaultUncaughtExceptionHandler(uncaughtExceptionHandler);
     FilesystemValueChecker checker =
         new FilesystemValueChecker(
             /* tsgm= */ null,
@@ -2031,13 +2044,136 @@ public final class FilesystemValueCheckerTest {
     assertEmptyDiff(getDirtyFilesystemKeys(evaluator, checker));
 
     fs.statThrowsRuntimeException = true;
-    getDirtyFilesystemKeys(evaluator, checker);
-    // Wait for exception handler to trigger (FVC doesn't clean up crashing threads on its own).
-    assertThat(throwableCaught.await(TestUtils.WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
-    Throwable thrown = uncaughtRef.get();
-    assertThat(thrown).isNotNull();
+    // The exception reaches the caller rather than only the uncaught exception handler of a worker
+    // thread, so the command fails instead of carrying on with an incomplete diff.
+    RuntimeException thrown =
+        assertThrows(RuntimeException.class, () -> getDirtyFilesystemKeys(evaluator, checker));
     assertThat(thrown).hasMessageThat().isEqualTo("bork");
-    assertThat(thrown).isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
+  public void getDirtyKeys_manyFiles_reportsEveryModifiedFile(
+      @TestParameter({"1", "3", "200"}) int numThreads) throws Exception {
+    // Enough keys for several chunks per worker, and a partial last chunk.
+    int numFiles = 1000;
+    List<SkyKey> keys = new ArrayList<>();
+    for (int i = 0; i < numFiles; i++) {
+      Path path = fs.getPath("/files/f" + i);
+      path.getParentDirectory().createDirectoryAndParents();
+      FileSystemUtils.createEmptyFile(path);
+      keys.add(FileStateValue.key(RootedPath.toRootedPath(Root.absoluteRoot(fs), path)));
+    }
+    assertThat(evaluator.evaluate(keys, EVALUATION_OPTIONS).hasError()).isFalse();
+    FilesystemValueChecker checker =
+        new FilesystemValueChecker(
+            /* tsgm= */ null,
+            SyscallCache.NO_CACHE,
+            XattrProviderOverrider.NO_OVERRIDE,
+            numThreads);
+    assertEmptyDiff(getDirtyFilesystemKeys(evaluator, checker));
+
+    List<SkyKey> modified = new ArrayList<>();
+    for (int i = 0; i < numFiles; i += 7) {
+      Path path = fs.getPath("/files/f" + i);
+      if (i % 2 == 0) {
+        FileSystemUtils.writeContentAsLatin1(path, "changed");
+      } else {
+        path.delete();
+      }
+      modified.add(keys.get(i));
+    }
+    // The last key is checked by the last, partial chunk.
+    FileSystemUtils.writeContentAsLatin1(fs.getPath("/files/f" + (numFiles - 1)), "changed");
+    modified.add(keys.get(numFiles - 1));
+
+    assertDiffWithNewValues(
+        getDirtyFilesystemKeys(evaluator, checker), modified.toArray(new SkyKey[0]));
+  }
+
+  @Test
+  public void getDirtyKeys_callerInterrupted_interruptsWorkersAndThrows() throws Exception {
+    List<SkyKey> keys = new ArrayList<>();
+    for (int i = 0; i < 300; i++) {
+      Path path = fs.getPath("/files/f" + i);
+      path.getParentDirectory().createDirectoryAndParents();
+      FileSystemUtils.createEmptyFile(path);
+      keys.add(FileStateValue.key(RootedPath.toRootedPath(Root.absoluteRoot(fs), path)));
+    }
+    assertThat(evaluator.evaluate(keys, EVALUATION_OPTIONS).hasError()).isFalse();
+    FilesystemValueChecker checker =
+        new FilesystemValueChecker(
+            /* tsgm= */ null,
+            SyscallCache.NO_CACHE,
+            XattrProviderOverrider.NO_OVERRIDE,
+            FSVC_THREADS_FOR_TEST);
+    CountDownLatch statBlocked = new CountDownLatch(1);
+    CountDownLatch workerInterrupted = new CountDownLatch(1);
+    fs.statHook =
+        path -> {
+          if (path.getBaseName().equals("f0")) {
+            statBlocked.countDown();
+            try {
+              // Bounded so that a worker that isn't interrupted doesn't outlive the test.
+              new CountDownLatch(1).await(TestUtils.WAIT_TIMEOUT_SECONDS, SECONDS);
+            } catch (InterruptedException e) {
+              workerInterrupted.countDown();
+              Thread.currentThread().interrupt();
+            }
+          }
+        };
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    Thread caller =
+        new Thread(
+            () -> {
+              try {
+                getDirtyFilesystemKeys(evaluator, checker);
+              } catch (Throwable t) {
+                thrown.set(t);
+              }
+            });
+    caller.start();
+    assertThat(statBlocked.await(TestUtils.WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
+
+    caller.interrupt();
+
+    assertThat(workerInterrupted.await(TestUtils.WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
+    caller.join(SECONDS.toMillis(TestUtils.WAIT_TIMEOUT_SECONDS));
+    assertThat(caller.isAlive()).isFalse();
+    assertThat(thrown.get()).isInstanceOf(InterruptedException.class);
+  }
+
+  @Test
+  public void getDirtyKeys_workerInterrupted_throwsInsteadOfReturningPartialDiff()
+      throws Exception {
+    List<SkyKey> keys = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      Path path = fs.getPath("/files/f" + i);
+      path.getParentDirectory().createDirectoryAndParents();
+      FileSystemUtils.createEmptyFile(path);
+      keys.add(FileStateValue.key(RootedPath.toRootedPath(Root.absoluteRoot(fs), path)));
+    }
+    assertThat(evaluator.evaluate(keys, EVALUATION_OPTIONS).hasError()).isFalse();
+    for (int i = 0; i < 10; i++) {
+      FileSystemUtils.writeContentAsLatin1(fs.getPath("/files/f" + i), "changed");
+    }
+    FilesystemValueChecker checker =
+        new FilesystemValueChecker(
+            /* tsgm= */ null,
+            SyscallCache.NO_CACHE,
+            XattrProviderOverrider.NO_OVERRIDE,
+            /* numThreads= */ 1);
+    // Something other than the caller interrupts the worker while it has keys left to check: the
+    // first key it stats is followed by at least nine others.
+    AtomicBoolean firstStat = new AtomicBoolean(true);
+    fs.statHook =
+        path -> {
+          if (firstStat.getAndSet(false)) {
+            Thread.currentThread().interrupt();
+          }
+        };
+
+    assertThrows(InterruptedException.class, () -> getDirtyFilesystemKeys(evaluator, checker));
+    assertThat(Thread.interrupted()).isFalse();
   }
 
   private static void assertEmptyDiff(Diff diff) {
