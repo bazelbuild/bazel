@@ -43,9 +43,10 @@ class PostReviewTest(unittest.TestCase):
         "workspace_root": str(self.root),
         "pull_request_number": 42,
         "head_sha": "d" * 40,
+        "pr_author": "wyv",
+        "pr_author_association": "MEMBER",
         "trigger_type": "automatic",
         "has_existing_gemini_review": False,
-        "overall_cherry_pick_classification": "CLEAN",
         "changed_files": [{"path": "src/Foo.java", "status": "modified"}],
     }
     ctx.update(overrides)
@@ -166,25 +167,30 @@ class PostReviewTest(unittest.TestCase):
     self.assertEqual(posted[0]["comments"][0]["line"], 2)
     self.assertIn("**Verdict:** ❌ Changes Requested", posted[0]["body"])
 
-  def test_self_review_http_422_falls_back_directly_to_comment(self):
-    review_obj = {
-        "decision": "APPROVE",
+  def test_inline_comment_422_folds_to_body_and_non_inline_422_fails(self):
+    review_with_inline = {
+        "decision": "REQUEST_CHANGES",
         "body": "## 📋 Gemini Cherry-Pick Review Summary",
-        "comments": [],
+        "comments": [{
+            "path": "src/Foo.java",
+            "line": 2,
+            "side": "RIGHT",
+            "body": "🔴 Out-of-diff inline comment.",
+        }],
     }
     (self.root / "gemini-artifacts" / "stdout.log").write_text(
-        json.dumps({"response": json.dumps(review_obj)}),
+        json.dumps({"response": json.dumps(review_with_inline)}),
         encoding="utf-8",
     )
     calls = []
 
-    def fake_post(endpoint, payload):
-      calls.append(payload["event"])
+    def fake_inline_422(endpoint, payload):
+      calls.append((payload["event"], len(payload["comments"])))
       res = MagicMock()
-      if payload["event"] == "APPROVE":
+      if payload["comments"]:
         res.returncode = 1
         res.stdout = '{"message": "Unprocessable Entity"}'
-        res.stderr = "gh: Can not approve your own pull request (HTTP 422)"
+        res.stderr = "gh: Line could not be resolved (HTTP 422)"
       else:
         res.returncode = 0
         res.stdout = json.dumps({
@@ -195,16 +201,24 @@ class PostReviewTest(unittest.TestCase):
         res.stderr = ""
       return res
 
-    with patch.object(post_review, "gh_api_post", side_effect=fake_post):
+    with patch.object(post_review, "gh_api_post", side_effect=fake_inline_422):
       self.assertEqual(post_review.main(), 0)
+    self.assertEqual(calls, [("REQUEST_CHANGES", 1), ("REQUEST_CHANGES", 0)])
 
-    self.assertEqual(calls, ["APPROVE", "COMMENT"])
-
-    # Non-self-review HTTP 422 (e.g., stale commit_id) must NOT fall back to COMMENT with a self-review banner.
+    # HTTP 422 with no inline comments (e.g., stale commit_id) fails immediately without fallback.
+    review_no_inline = {
+        "decision": "APPROVE",
+        "body": "## 📋 Gemini Cherry-Pick Review Summary",
+        "comments": [],
+    }
+    (self.root / "gemini-artifacts" / "stdout.log").write_text(
+        json.dumps({"response": json.dumps(review_no_inline)}),
+        encoding="utf-8",
+    )
     calls.clear()
 
     def fake_stale_422(endpoint, payload):
-      calls.append(payload["event"])
+      calls.append((payload["event"], len(payload["comments"])))
       res = MagicMock()
       res.returncode = 1
       res.stdout = '{"message": "Unprocessable Entity"}'
@@ -213,8 +227,7 @@ class PostReviewTest(unittest.TestCase):
 
     with patch.object(post_review, "gh_api_post", side_effect=fake_stale_422):
       self.assertEqual(post_review.main(), 1)
-
-    self.assertEqual(calls, ["APPROVE"])
+    self.assertEqual(calls, [("APPROVE", 0)])
 
   def test_should_post_false_skips_when_existing_review_present_but_posts_on_initial_or_manual(
       self,
@@ -337,9 +350,8 @@ class PostReviewTest(unittest.TestCase):
     # 1) Follow-up approval mentioning an earlier 🔴 blocker in prose must NOT be overridden to REQUEST_CHANGES
     self._write_context(
         has_existing_gemini_review=True,
-        overall_cherry_pick_classification="CLEAN",
-        pr_author="external-dev",
-        pr_author_association="CONTRIBUTOR",
+        pr_author="wyv",
+        pr_author_association="MEMBER",
     )
     followup_ok = {
         "decision": "APPROVE",
@@ -395,86 +407,56 @@ class PostReviewTest(unittest.TestCase):
     self.assertNotIn("Clean cherry-pick of", posted[-1]["body"])
     self.assertIn("**Verdict:** ❌ Changes Requested\n", posted[-1]["body"])
 
-    # 3) Policy 1a: Non-CLEAN, lockfile-modifying, or breaking-signal PRs from CONTRIBUTOR are capped at COMMENT,
-    # whereas MEMBER stays APPROVE
-    adapted_approve = {
+    # 3) Privilege guardrail: external CONTRIBUTOR PRs are always capped at COMMENT,
+    # while trusted authors (MEMBER, trusted bots, private write/admin) stay APPROVE unless files_truncated.
+    approve_review = {
         "decision": "APPROVE",
         "body": (
             "## 📋 Gemini Cherry-Pick Review Summary\n\n**Verdict:** ✅"
-            " Approved: Minimal conflict adaptation."
+            " Approved: Clean cherry-pick."
         ),
         "comments": [],
     }
     (self.root / "gemini-artifacts" / "stdout.log").write_text(
-        json.dumps({"response": json.dumps(adapted_approve)}),
+        json.dumps({"response": json.dumps(approve_review)}),
         encoding="utf-8",
     )
-    for ctx_kwargs in (
-        {"overall_cherry_pick_classification": "CONFLICT_RESOLVED"},
-        {
-            "overall_cherry_pick_classification": "CLEAN",
-            "has_lockfile_changes": True,
-        },
-        {
-            "overall_cherry_pick_classification": "CLEAN",
-            "breaking_change_signals": ["RELNOTES[INC]: break"],
-        },
-    ):
-      self._write_context(
-          pr_author="external-dev",
-          pr_author_association="CONTRIBUTOR",
-          **ctx_kwargs,
-      )
-      with patch.object(post_review, "gh_api_post", side_effect=fake_post):
-        self.assertEqual(post_review.main(), 0)
-      self.assertEqual(posted[-1]["event"], "COMMENT")
-      self.assertIn("Automated Review Decision: `APPROVE`", posted[-1]["body"])
-
     self._write_context(
-        overall_cherry_pick_classification="CONFLICT_RESOLVED",
-        has_lockfile_changes=True,
-        pr_author="wyv",
-        pr_author_association="MEMBER",
+        pr_author="external-dev",
+        pr_author_association="CONTRIBUTOR",
     )
     with patch.object(post_review, "gh_api_post", side_effect=fake_post):
       self.assertEqual(post_review.main(), 0)
-    self.assertEqual(posted[-1]["event"], "APPROVE")
+    self.assertEqual(posted[-1]["event"], "COMMENT")
+    self.assertIn("Automated Review Decision: `APPROVE`", posted[-1]["body"])
+    self.assertIn("external PR before merging", posted[-1]["body"])
 
-    # High-risk signals cap APPROVE -> COMMENT even for trusted MEMBER authors.
-    for risk_kwargs in (
-        {"has_reverted_mainline": True},
-        {"breaking_change_signals": ["RELNOTES[INC]: break"]},
-        {"files_truncated": True},
+    for author, assoc, perm, expected_event in (
+        ("wyv", "MEMBER", "", "APPROVE"),
+        ("bazel-skybot", "NONE", "", "APPROVE"),
+        ("private-maint", "NONE", "write", "APPROVE"),
+        ("private-admin", "CONTRIBUTOR", "admin", "APPROVE"),
+        ("outsider", "NONE", "read", "COMMENT"),
     ):
       self._write_context(
-          overall_cherry_pick_classification="CLEAN",
-          pr_author="wyv",
-          pr_author_association="MEMBER",
-          **risk_kwargs,
-      )
-      with patch.object(post_review, "gh_api_post", side_effect=fake_post):
-        self.assertEqual(post_review.main(), 0)
-      self.assertEqual(posted[-1]["event"], "COMMENT")
-      self.assertIn("high-risk signals", posted[-1]["body"])
-      self.assertNotIn(
-          post_review.SELF_REVIEW_REASON_SNIPPET, posted[-1]["body"]
-      )
-
-    # Private org members masked as NONE/CONTRIBUTOR still stay APPROVE when repo permission is write/admin.
-    for assoc, perm, expected_event in (
-        ("NONE", "write", "APPROVE"),
-        ("CONTRIBUTOR", "admin", "APPROVE"),
-        ("NONE", "read", "COMMENT"),
-    ):
-      self._write_context(
-          overall_cherry_pick_classification="CONFLICT_RESOLVED",
-          pr_author="private-maint",
+          pr_author=author,
           pr_author_association=assoc,
           pr_author_repo_permission=perm,
       )
       with patch.object(post_review, "gh_api_post", side_effect=fake_post):
         self.assertEqual(post_review.main(), 0)
       self.assertEqual(posted[-1]["event"], expected_event)
+
+    # files_truncated caps APPROVE -> COMMENT even for trusted MEMBER authors with a specific message.
+    self._write_context(
+        pr_author="wyv",
+        pr_author_association="MEMBER",
+        files_truncated=True,
+    )
+    with patch.object(post_review, "gh_api_post", side_effect=fake_post):
+      self.assertEqual(post_review.main(), 0)
+    self.assertEqual(posted[-1]["event"], "COMMENT")
+    self.assertIn("more than 500 files (truncated diff)", posted[-1]["body"])
 
     # 4) Native --json-schema `structured_output` in CLI envelope is consumed directly (and review_schema.json is valid)
     self._write_context(pr_author="wyv", pr_author_association="MEMBER")
@@ -556,14 +538,14 @@ class PostReviewTest(unittest.TestCase):
       res.stderr = ""
       return res
 
-    # 1) Previously APPROVED external PR pushes new non-CLEAN changes while model outputs should_post=False -> must post!
+    # 1) Previously APPROVED PR pushes changes making can_approve=False (files_truncated) with should_post=False -> must post!
     self._write_context(
         has_existing_gemini_review=True,
         last_gemini_review={"state": "APPROVED", "commit_id": "a" * 40},
         pr_patch_unchanged_since_last_review=False,
-        overall_cherry_pick_classification="MODIFIED_OR_EXTRA_CHANGES",
-        pr_author="external-dev",
-        pr_author_association="CONTRIBUTOR",
+        files_truncated=True,
+        pr_author="wyv",
+        pr_author_association="MEMBER",
     )
     stale_approval_attempt = {
         "should_post": False,
@@ -588,7 +570,6 @@ class PostReviewTest(unittest.TestCase):
         has_existing_gemini_review=True,
         last_gemini_review={"state": "COMMENTED", "commit_id": "b" * 40},
         pr_patch_unchanged_since_last_review=False,
-        overall_cherry_pick_classification="MODIFIED_OR_EXTRA_CHANGES",
         pr_author="external-dev",
         pr_author_association="CONTRIBUTOR",
     )
@@ -625,7 +606,7 @@ class PostReviewTest(unittest.TestCase):
     self.assertIn("  @Override\n", c_body)
     self.assertNotIn("@\u200bOverride", c_body)
 
-  def test_self_review_comment_effective_state_and_2a_revert_and_size_guardrails(
+  def test_external_contributor_cap_preserves_long_at_path_inline_comments(
       self,
   ):
     posted = []
@@ -642,45 +623,7 @@ class PostReviewTest(unittest.TestCase):
       res.stderr = ""
       return res
 
-    # 1) On a @bazel-io PR where the previous review fell back to COMMENT from REQUEST_CHANGES due to self-review,
-    # should_post=False must NOT be overridden into duplicate review spam when the blocker remains unresolved.
-    self._write_context(
-        has_existing_gemini_review=True,
-        last_gemini_review={
-            "state": "COMMENTED",
-            "commit_id": "a" * 40,
-            "body": (
-                "> **Automated Review Decision: `REQUEST_CHANGES`** *(posted as"
-                " `COMMENT` because the reviewer token matches the PR"
-                " author)*\n\n## 📋 Gemini Cherry-Pick Review"
-                " Summary\n\n**Verdict:** ❌ Changes Requested"
-            ),
-        },
-        pr_patch_unchanged_since_last_review=False,
-        overall_cherry_pick_classification="CLEAN",
-        pr_author="bazel-io",
-        pr_author_association="NONE",
-    )
-    skip_unresolved = {
-        "should_post": False,
-        "skip_reason": "Previous breaking-change blocker is still unresolved.",
-        "decision": "REQUEST_CHANGES",
-        "body": (
-            "## 📋 Gemini Cherry-Pick Review Summary\n\n**Verdict:** ❌ Changes"
-            " Requested"
-        ),
-        "comments": [],
-    }
-    (self.root / "gemini-artifacts" / "stdout.log").write_text(
-        json.dumps({"response": json.dumps(skip_unresolved)}),
-        encoding="utf-8",
-    )
-    with patch.object(post_review, "gh_api_post", side_effect=fake_post):
-      self.assertEqual(post_review.main(), 0)
-    self.assertEqual(len(posted), 0)
-
-    # 2) Policy 2a: External CONTRIBUTOR clean cherry-pick of a reverted mainline commit OR >300-line patch-release
-    # diff is capped at COMMENT, while inline comments on >200-char paths with `@` stay inline.
+    # External CONTRIBUTOR APPROVE is capped at COMMENT while inline comments on >200-char paths with `@` stay inline.
     long_at_path = (
         "src/test/java/com/google/devtools/build/lib/analysis/testdata/bzlmod/pkg@1.2.3/"
         + "deep_nested_package_directory/" * 5
@@ -703,26 +646,18 @@ class PostReviewTest(unittest.TestCase):
         json.dumps({"response": json.dumps(approve_with_long_comment)}),
         encoding="utf-8",
     )
-    for extra_ctx in (
-        {"has_reverted_mainline": True},
-        {"is_patch_release": True, "non_lockfile_line_changes": 450},
-    ):
-      self._write_context(
-          pr_author="external-dev",
-          pr_author_association="CONTRIBUTOR",
-          overall_cherry_pick_classification="CLEAN",
-          changed_files=[{"path": long_at_path, "status": "added"}],
-          **extra_ctx,
-      )
-      with patch.object(post_review, "gh_api_post", side_effect=fake_post):
-        self.assertEqual(post_review.main(), 0)
-      self.assertEqual(posted[-1]["event"], "COMMENT")
-      self.assertEqual(len(posted[-1]["comments"]), 1)
-      self.assertEqual(posted[-1]["comments"][0]["path"], long_at_path)
+    self._write_context(
+        pr_author="external-dev",
+        pr_author_association="CONTRIBUTOR",
+        changed_files=[{"path": long_at_path, "status": "added"}],
+    )
+    with patch.object(post_review, "gh_api_post", side_effect=fake_post):
+      self.assertEqual(post_review.main(), 0)
+    self.assertEqual(posted[-1]["event"], "COMMENT")
+    self.assertEqual(len(posted[-1]["comments"]), 1)
+    self.assertEqual(posted[-1]["comments"][0]["path"], long_at_path)
 
-  def test_diff_hunk_validation_unsafe_path_fallback_and_maintainer_no_mainline_comment_cap(
-      self,
-  ):
+  def test_diff_hunk_validation_and_unsafe_path_fallback(self):
     posted = []
 
     def fake_post(endpoint, payload):
@@ -760,7 +695,6 @@ class PostReviewTest(unittest.TestCase):
     )
     self._write_context(
         pr_diff_path=str(diff_file),
-        overall_cherry_pick_classification="MODIFIED_OR_EXTRA_CHANGES",
         pr_author="wyv",
         pr_author_association="MEMBER",
         changed_files=[
@@ -821,39 +755,6 @@ class PostReviewTest(unittest.TestCase):
     self.assertIn("Out-of-hunk comment.", posted[-1]["body"])
     self.assertIn("`-sneaky.sh`", posted[-1]["body"])
     self.assertNotIn("passwd", posted[-1]["body"])
-
-    # 2) Maintainer release-branch PR with NO_MAINLINE_COMMIT (e.g. .bazelversion bump) caps APPROVE -> COMMENT
-    # instead of forcing REQUEST_CHANGES, whereas an external CONTRIBUTOR PR with NO_MAINLINE_COMMIT forces REQUEST_CHANGES.
-    approve_version_bump = {
-        "decision": "APPROVE",
-        "body": (
-            "## 📋 Gemini Cherry-Pick Review Summary\n\n**Verdict:** ✅"
-            " Approved: `.bazelversion` update."
-        ),
-        "comments": [],
-    }
-    (self.root / "gemini-artifacts" / "stdout.log").write_text(
-        json.dumps({"response": json.dumps(approve_version_bump)}),
-        encoding="utf-8",
-    )
-    self._write_context(
-        overall_cherry_pick_classification="NO_MAINLINE_COMMIT",
-        pr_author="wyv",
-        pr_author_association="MEMBER",
-    )
-    with patch.object(post_review, "gh_api_post", side_effect=fake_post):
-      self.assertEqual(post_review.main(), 0)
-    self.assertEqual(posted[-1]["event"], "COMMENT")
-    self.assertIn("no matching mainline commit", posted[-1]["body"])
-
-    self._write_context(
-        overall_cherry_pick_classification="NO_MAINLINE_COMMIT",
-        pr_author="external-dev",
-        pr_author_association="CONTRIBUTOR",
-    )
-    with patch.object(post_review, "gh_api_post", side_effect=fake_post):
-      self.assertEqual(post_review.main(), 0)
-    self.assertEqual(posted[-1]["event"], "REQUEST_CHANGES")
 
 
 if __name__ == "__main__":

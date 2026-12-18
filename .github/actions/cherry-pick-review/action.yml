@@ -42,6 +42,7 @@ runs:
         PR_NUMBER: ${{ inputs.pr_number }}
         COMMENT_BODY: ${{ github.event.comment.body }}
         INPUT_CONTEXT: ${{ inputs.additional_context }}
+        GIT_READONLY_BIN: ${{ github.action_path }}/git_readonly.py
       run: |-
         if [[ "${GEMINI_API_KEY_SET}" != "true" ]]; then
           echo "Skipping Gemini cherry-pick PR review: GEMINI_API_KEY is not configured."
@@ -93,6 +94,7 @@ runs:
       shell: bash
       env:
         AGY_BIN: ${{ steps.install_agy.outputs.agy_bin }}
+        GIT_READONLY_BIN: ${{ github.action_path }}/git_readonly.py
         GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
         GEMINI_MODEL: ${{ inputs.gemini_model }}
         AGY_CLI_NONINTERACTIVE_HEADLESS: '1'
@@ -100,23 +102,36 @@ runs:
       run: |-
         set -euo pipefail
         SETTINGS_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/agy-settings.XXXXXX.json")"
-        trap 'rm -f "${SETTINGS_FILE}"' EXIT
+        BASH_ENV_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/agy-bash-env.XXXXXX.sh")"
+        trap 'rm -f "${SETTINGS_FILE}" "${BASH_ENV_FILE}"' EXIT
+        # Non-interactive `bash -c` sources BASH_ENV before expanding command
+        # arguments, preventing `$GEMINI_API_KEY` / `${GEMINI_API_KEY#...}`
+        # expansion in `agy`'s command subshells while `agy` itself retains
+        # the key for API authentication.
+        printf 'unset GEMINI_API_KEY BASH_ENV\n' > "${BASH_ENV_FILE}"
 
         if [[ ! "${GEMINI_MODEL}" =~ ^[A-Za-z0-9._-]+$ ]]; then
           echo "::error::Invalid GEMINI_MODEL value."
           exit 1
         fi
 
+        chmod +x "${GIT_READONLY_BIN}"
         mkdir -p gemini-artifacts
         python3 - "${SETTINGS_FILE}" <<'PY'
         import json, os, sys
         ws = os.path.realpath(os.getcwd())
+        git_ro = os.path.realpath(os.environ["GIT_READONLY_BIN"])
         settings = {
             "modelProvider": "gemini",
+            "toolPermission": "request-review",
+            "agentMode": "",
             "allowNonWorkspaceAccess": False,
+            "enableTerminalSandbox": False,
             "permissions": {
                 "allow": [
                     f"read_file({ws})",
+                    f"command({git_ro})",
+                    f"unsandboxed({git_ro})",
                 ],
                 "deny": [
                     f"read_file({ws}/.git)",
@@ -127,7 +142,6 @@ runs:
                     "read_file(/var)",
                     "read_file(/root)",
                     "write_file(*)",
-                    "command(*)",
                     "read_url(*)",
                     "execute_url(*)",
                     "download_url(*)",
@@ -140,7 +154,7 @@ runs:
             json.dump(settings, f, indent=2)
         PY
 
-        if ! "${AGY_BIN}" \
+        if ! BASH_ENV="${BASH_ENV_FILE}" "${AGY_BIN}" \
           --output-format json \
           --json-schema "${{ github.action_path }}/review_schema.json" \
           --model "${GEMINI_MODEL}" \
@@ -194,4 +208,4 @@ runs:
       if: always()
       shell: bash
       run: |-
-        rm -rf "${RUNNER_TEMP:-/tmp}"/agy-bin.* "${RUNNER_TEMP:-/tmp}"/agy-settings*.json /tmp/agy-settings*.json .gemini/context.json .gemini/prompt.md gemini-artifacts
+        rm -rf "${RUNNER_TEMP:-/tmp}"/agy-bin.* "${RUNNER_TEMP:-/tmp}"/agy-settings*.json "${RUNNER_TEMP:-/tmp}"/agy-bash-env*.sh /tmp/agy-settings*.json .gemini/context.json .gemini/prompt.md gemini-artifacts

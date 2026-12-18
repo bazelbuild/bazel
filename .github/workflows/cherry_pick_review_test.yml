@@ -33,6 +33,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Run git_readonly_test.py
+        run: python3 -B .github/actions/cherry-pick-review/git_readonly_test.py -v
+
       - name: Run prepare_context_test.py
         run: python3 -B .github/actions/cherry-pick-review/prepare_context_test.py -v
 
