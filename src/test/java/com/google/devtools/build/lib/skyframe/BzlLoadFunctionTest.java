@@ -1158,23 +1158,9 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testTypeTagger_detectsErrors_ifDynamicTypeCheckingEnabled() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_dynamic_type_checking");
-    scratch.file("a/BUILD");
-    scratch.file("a/foo.bzl", "x: NoSuchType = [1, 2, 3]");
-    SkyKey key = key("//a:foo.bzl");
-    reporter.removeHandler(failFastHandler);
-
-    SkyframeExecutorTestUtils.evaluate(
-        getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
-    assertContainsEvent("name 'NoSuchType' is not defined");
-  }
-
-  @Test
   public void testTypeTagger_detectsErrors_ifStaticTypeCheckingEnabled() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: NoSuchType = [1, 2, 3]");
     SkyKey key = key("//a:foo.bzl");
@@ -1188,7 +1174,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   @Test
   public void testStaticTypeChecker_basicUsage() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: list[int]|list[str] = [1, 2, 3]");
     SkyKey key = key("//a:foo.bzl");
@@ -1204,7 +1190,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   @Test
   public void testStaticTypeChecker_transitiveDeps() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: list[int] | list[str] = [1, 2, 3]");
     scratch.file(
@@ -1223,8 +1209,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
 
   @Test
   public void testStaticTypeChecker_notRunByDefault() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_dynamic_type_checking");
+    setBuildLanguageOptions("--experimental_starlark_type_syntax");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: list[int] = ['a', 'b', 'c']");
 
@@ -1238,7 +1223,7 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   @Test
   public void testStaticTypeChecker_detectsErrors() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     scratch.file("a/BUILD");
     scratch.file("a/foo.bzl", "x: list[int] = ['a', 'b', 'c']");
     reporter.removeHandler(failFastHandler);
@@ -1250,28 +1235,74 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testDynamicTypeChecker_detectsErrors() throws Exception {
+  public void staticTypeChecker_bzlmodKey_resolvesExtraTypeConstructors() throws Exception {
+    setBuildLanguageOptions("--experimental_starlark_type_checking");
+    scratch.file("a/BUILD");
+    scratch.file("a/foo.bzl", "x: File | None = None");
+
+    SkyKey key = BzlLoadValue.keyForBzlmod(Label.parseCanonical("//a:foo.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key).getModule().getExportType("x").toString()).isEqualTo("File | None");
+  }
+
+  @Test
+  public void staticTypeChecker_bzlmodKeyWithoutBuiltinsInjection_resolvesExtraTypeConstructors()
+      throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_dynamic_type_checking");
+        "--experimental_starlark_type_checking", "--experimental_builtins_bzl_path=");
+    scratch.file("a/BUILD");
+    scratch.file("a/foo.bzl", "x: File | None = None");
+
+    SkyKey key = BzlLoadValue.keyForBzlmod(Label.parseCanonical("//a:foo.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key).getModule().getExportType("x").toString()).isEqualTo("File | None");
+  }
+
+  @Test
+  public void externalRepo_exportsTypesButDoesNoTypeChecking_byDefault() throws Exception {
+    setBuildLanguageOptions("--experimental_starlark_type_checking");
+    scratch.overwriteFile("MODULE.bazel", "bazel_dep(name='foo',version='1.0')");
+    registry.addModule(createModuleKey("foo", "1.0"), "module(name='foo',version='1.0')");
+    Path fooDir = moduleRoot.getRelative("foo+1.0");
+    scratch.file(fooDir.getRelative("REPO.bazel").getPathString());
+    scratch.file(fooDir.getRelative("BUILD").getPathString());
+    scratch.file(
+        fooDir.getRelative("lib.bzl").getPathString(),
+        """
+        # Error if static type checking were enabled.
+        x: int = "wrong"
+
+        def dep_fn(a: int = "bad_default") -> int:
+            return "bad_return"
+        """);
     scratch.file("a/BUILD");
     scratch.file(
-        "a/foo.bzl",
+        "a/main.bzl",
         """
-        def requires_int(x: int):
-            return x + 1
+        load("@foo//:lib.bzl", "x")  # Declared as int.
 
-        def provides_str():
-            return "a"
-
-        requires_int(provides_str())
+        y: int = x
         """);
-    reporter.removeHandler(failFastHandler);
 
-    SkyKey key = key("//a:foo.bzl");
-    SkyframeExecutorTestUtils.evaluate(
-        getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
-    assertContainsEvent(
-        "in call to requires_int(), parameter 'x' got value of type 'str', want 'int'");
+    SkyKey extKey = key("@@foo+//:lib.bzl");
+    EvaluationResult<BzlLoadValue> extResult =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), extKey, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(extResult).hasNoError();
+    assertThat(extResult.get(extKey).getModule().getExportType("x")).isEqualTo(Types.INT);
+
+    SkyKey mainKey = key("//a:main.bzl");
+    EvaluationResult<BzlLoadValue> mainResult =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), mainKey, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(mainResult).hasNoError();
+    assertThat(mainResult.get(mainKey).getModule().getExportType("y")).isEqualTo(Types.INT);
   }
 
   @Test

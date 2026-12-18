@@ -41,13 +41,13 @@ import net.starlark.java.syntax.Types;
 public sealed class StarlarkFunction implements StarlarkCallable {
 
   final Resolver.Function rfn;
-  // Types of functions in this module, indexed by their Resolver.Function#getFunctionId(),
-  // excluding <toplevel>/<expr>. Null if type tagging was not enabled. Note that functions need to
-  // know both their own type (see getStarlarkType) and the types of their inner functions created
-  // during evaluation (see getChildFunctionType). We could save a little bit of memory by turning
-  // this into an `Object typeData` which holds only the function's own type if there are no inner
-  // functions, and the full functionTypes array otherwise; but the complexity seems not worth it.
-  @Nullable private final Types.CallableType[] functionTypes;
+  // Types of functions with annotated signatures in this module (and therefore always excluding
+  // <toplevel> or <expr>), indexed by their Resolver.Function#getFunctionId(). The size of the
+  // array may be smaller than the number of functions in the file. Any function whose ID is not
+  // represented in the array, or whose entry is null, should be considered to have all parameters
+  // and return type as Any (see Types#allAnyFunction). The array itself is null if type tagging was
+  // not enabled; and empty if no function in the module has a signature with type annotations.
+  @Nullable private final Types.CallableType[] annotatedFunctionTypes;
   private final Module module; // a function closes over its defining module
 
   // Index in Module.globals of ith Program global (Resolver.Binding(GLOBAL).index).
@@ -79,7 +79,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
     checkState(!rfn.isToplevel());
     return new StarlarkFunction(
         rfn,
-        outerFn.functionTypes,
+        outerFn.annotatedFunctionTypes,
         outerFn.module,
         outerFn.globalIndex,
         defaultValues,
@@ -100,14 +100,14 @@ public sealed class StarlarkFunction implements StarlarkCallable {
 
   private StarlarkFunction(
       Resolver.Function rfn,
-      @Nullable Types.CallableType[] functionTypes,
+      @Nullable Types.CallableType[] annotatedFunctionTypes,
       Module module,
       int[] globalIndex,
       Tuple defaultValues,
       Tuple freevars,
       SymbolGenerator.Symbol<?> token) {
     this.rfn = rfn;
-    this.functionTypes = functionTypes;
+    this.annotatedFunctionTypes = annotatedFunctionTypes;
     this.module = module;
     this.globalIndex = globalIndex;
     this.defaultValues = defaultValues;
@@ -141,11 +141,19 @@ public sealed class StarlarkFunction implements StarlarkCallable {
 
   @Override
   public StarlarkType getStarlarkType(StarlarkSemantics semantics) {
-    @Nullable StarlarkType functionType = null;
-    if (functionTypes != null) {
-      functionType = functionTypes[rfn.getFunctionId()];
+    if (annotatedFunctionTypes == null) {
+      return Types.ANY;
     }
-    return functionType != null ? functionType : Types.ANY;
+    Types.CallableType annotated = getAnnotatedFunctionType();
+    return annotated != null ? annotated : Types.allAnyFunction(rfn);
+  }
+
+  @Nullable
+  private Types.CallableType getAnnotatedFunctionType() {
+    int id = rfn.getFunctionId();
+    return annotatedFunctionTypes != null && id < annotatedFunctionTypes.length
+        ? annotatedFunctionTypes[id]
+        : null;
   }
 
   /**
@@ -161,14 +169,8 @@ public sealed class StarlarkFunction implements StarlarkCallable {
 
   @Nullable
   @VisibleForTesting
-  Types.CallableType[] getFunctionTypes() {
-    return functionTypes;
-  }
-
-  /** Returns the Starlark type of an inner function instantiated by this function's evaluation. */
-  @Nullable
-  Types.CallableType getChildFunctionType(Resolver.Function childRfn) {
-    return functionTypes != null ? functionTypes[childRfn.getFunctionId()] : null;
+  Types.CallableType[] getAnnotatedFunctionTypes() {
+    return annotatedFunctionTypes;
   }
 
   // TODO(adonovan): many functions would be simpler if
@@ -610,36 +612,6 @@ public sealed class StarlarkFunction implements StarlarkCallable {
             kwargs == null ? Dict.of(thread.mutability()) : Dict.wrap(thread.mutability(), kwargs);
       }
 
-      boolean dynamicTyping =
-          thread
-              .getSemantics()
-              .getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
-      Types.CallableType functionType = null;
-      if (dynamicTyping
-          && owner.getStarlarkType(thread.getSemantics()) instanceof Types.CallableType ct) {
-        functionType = ct;
-      }
-
-      // Argument value dynamic type check, if enabled.
-      if (functionType != null) {
-        for (int i = 0; i < functionType.getNumNonResidualParameters(); i++) {
-          if (locals[i] == null) {
-            continue; // the default value is already type checked
-          }
-          StarlarkType parameterType = functionType.getParameterType(i);
-          if (!TypeChecker.isValueSubtypeOf(
-              locals[i], parameterType, thread.getSemantics(), thread.getTypeContext())) {
-            throw Starlark.errorf(
-                "in call to %s(), parameter '%s' got value of type '%s', want '%s'",
-                owner.getName(),
-                owner.getParameterNames().get(i),
-                Starlark.getStarlarkType(locals[i], thread.getSemantics()),
-                parameterType);
-          }
-        }
-        // TODO(ilist@): typecheck *args and **kwargs, once we have more than primitive types
-      }
-
       applyDefaultsReportMissingArgs();
       // Spill indicated locals to cells
       for (int index : rfn.getCellIndices()) {
@@ -653,24 +625,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
 
       Frame fr = thread.frame(0);
       fr.locals = locals;
-      Object returnValue = Eval.execFunctionBody(fr, rfn.getBody());
-
-      // Return value dynamic type check, if enabled.
-      if (functionType != null) {
-        if (!TypeChecker.isValueSubtypeOf(
-            returnValue,
-            functionType.getReturnType(),
-            thread.getSemantics(),
-            thread.getTypeContext())) {
-          throw Starlark.errorf(
-              "%s(): returns value of type '%s', declares '%s'",
-              owner.getName(),
-              Starlark.getStarlarkType(returnValue, thread.getSemantics()),
-              functionType.getReturnType());
-        }
-      }
-
-      return returnValue;
+      return Eval.execFunctionBody(fr, rfn.getBody());
     }
   }
 
@@ -686,7 +641,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
       checkArgument(rfn.isToplevel());
       super(
           rfn,
-          typeTable == null ? null : typeTable.getNonToplevelFunctionTypes(),
+          typeTable == null ? null : typeTable.getAnnotatedFunctionTypes(),
           module,
           globalIndex,
           /* defaultValues= */ Tuple.empty(),
@@ -698,7 +653,10 @@ public sealed class StarlarkFunction implements StarlarkCallable {
     @Override
     public StarlarkType getStarlarkType(StarlarkSemantics semantics) {
       if (typeTable != null) {
-        return typeTable.getType(rfn);
+        Types.CallableType type = typeTable.getType(rfn);
+        if (type != null) {
+          return type;
+        }
       }
       return Types.ANY;
     }

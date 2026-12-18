@@ -207,15 +207,13 @@ public class BzlCompileFunction implements SkyFunction {
     }
 
     TypeOptions typeOptions = getTypeOptions(semantics, key);
-    boolean resolveTypeSyntax =
-        typeOptions.wantStaticTypeChecking() || typeOptions.wantDynamicTypeChecking();
 
     ImmutableMap<String, Object> predeclared;
     if (key.isSclDialect()) {
       predeclared = bazelStarlarkEnvironment.getStarlarkGlobals().getSclToplevels();
     } else if (key.kind == BzlCompileValue.Kind.BUILTINS) {
       predeclared =
-          resolveTypeSyntax
+          typeOptions.wantTypeExporting()
               ? bazelStarlarkEnvironment.getBuiltinsBzlEnvWithExtraTypeConstructors()
               : bazelStarlarkEnvironment.getBuiltinsBzlEnv();
     } else {
@@ -229,7 +227,7 @@ public class BzlCompileFunction implements SkyFunction {
       // don't care for the same reason as above.
 
       predeclared =
-          resolveTypeSyntax
+          typeOptions.wantTypeExporting()
               ? bazelStarlarkEnvironment.getUninjectedBuildBzlEnvWithExtraTypeConstructors()
               : bazelStarlarkEnvironment.getUninjectedBuildBzlEnv();
     }
@@ -342,25 +340,25 @@ public class BzlCompileFunction implements SkyFunction {
         useTypeSyntax = true;
       }
     }
-    boolean doStaticTypeChecking =
-        useTypeSyntax
-            && (semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING)
-                // Always enable static type checking for @_builtins
-                || key.isBuiltins());
-    boolean doDynamicTypeChecking =
-        useTypeSyntax
-            && semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
+    boolean typeCheckingFlag =
+        semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING);
+    boolean isMainRepo = key.label != null && key.label.getRepository().isMain();
 
-    return new TypeOptions(useTypeSyntax, doStaticTypeChecking, doDynamicTypeChecking);
+    // If enabled by flags, static type checking by default runs only in the main repository, while
+    // type exporting is enabled in all dependent repos.
+    // @_builtins is statically type checked (and has its types exported) unconditionally.
+    boolean doTypeChecking =
+        useTypeSyntax && (key.isBuiltins() || (isMainRepo && typeCheckingFlag));
+    boolean doTypeExporting = useTypeSyntax && (key.isBuiltins() || typeCheckingFlag);
+
+    return new TypeOptions(useTypeSyntax, doTypeExporting, doTypeChecking);
   }
 
   private static void updateFileOptions(FileOptions.Builder builder, TypeOptions typeOptions) {
-    boolean needsTypeInfo =
-        typeOptions.wantStaticTypeChecking() || typeOptions.wantDynamicTypeChecking();
     builder
         .allowTypeSyntax(typeOptions.useTypeSyntax())
-        .resolveTypeSyntax(needsTypeInfo)
-        .tolerateInvalidTypeExpressions(!needsTypeInfo);
+        .resolveTypeSyntax(typeOptions.wantTypeExporting())
+        .tolerateInvalidTypeExpressions(!typeOptions.wantTypeExporting());
   }
 
   /**

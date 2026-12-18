@@ -54,7 +54,6 @@ import net.starlark.java.syntax.Location;
 import net.starlark.java.syntax.Resolver;
 import net.starlark.java.syntax.ReturnStatement;
 import net.starlark.java.syntax.SliceExpression;
-import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.Statement;
 import net.starlark.java.syntax.StringLiteral;
 import net.starlark.java.syntax.TokenKind;
@@ -62,7 +61,6 @@ import net.starlark.java.syntax.TypeAliasStatement;
 import net.starlark.java.syntax.TypeApplication;
 import net.starlark.java.syntax.TypeConstructor;
 import net.starlark.java.syntax.TypeTable;
-import net.starlark.java.syntax.Types.CallableType;
 import net.starlark.java.syntax.UnaryOperatorExpression;
 import net.starlark.java.syntax.VarStatement;
 
@@ -184,11 +182,6 @@ final class Eval {
         rfn.getParameters().size() - (rfn.hasKwargs() ? 1 : 0) - (rfn.hasVarargs() ? 1 : 0);
 
     StarlarkFunction fn = fn(fr);
-    @Nullable CallableType functionType = fn.getChildFunctionType(rfn);
-    boolean dynamicTypeCheckingEnabled =
-        fr.thread
-            .getSemantics()
-            .getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
     for (int i = 0; i < nparams; i++) {
       Expression expr = rfn.getParameters().get(i).getDefaultValue();
       if (expr == null && defaults == null) {
@@ -199,20 +192,6 @@ final class Eval {
       }
       Object defaultValue = expr == null ? StarlarkFunction.MANDATORY : eval(fr, expr);
       defaults[i - (nparams - defaults.length)] = defaultValue;
-
-      if (dynamicTypeCheckingEnabled && functionType != null) {
-        // Typecheck the default value
-        StarlarkType parameterType = functionType.getParameterType(i);
-        if (!TypeChecker.isValueSubtypeOf(
-            defaultValue, parameterType, fr.thread.getSemantics(), fr.thread.getTypeContext())) {
-          throw Starlark.errorf(
-              "%s(): parameter '%s' has default value of type '%s', declares '%s'",
-              rfn.getName(),
-              rfn.getParameterNames().get(i),
-              Starlark.getStarlarkType(defaultValue, fr.thread.getSemantics()),
-              parameterType);
-        }
-      }
     }
     if (defaults == null) {
       defaults = EMPTY;
@@ -396,7 +375,7 @@ final class Eval {
         StarlarkFunction fn = fn(fr);
         fn.setGlobal(bind.getIndex(), value);
         @Nullable TypeTable typeTable = fn.getTypeTable();
-        if (typeTable != null) {
+        if (typeTable != null && typeTable.toplevelUsesTypeSyntax()) {
           fn.setGlobalDeclaredType(bind.getIndex(), typeTable.getGlobalDeclaredType(bind));
         }
       }
@@ -614,9 +593,10 @@ final class Eval {
       case SliceExpression slice -> evalSlice(fr, slice);
       case StringLiteral str -> str.getValue();
       case UnaryOperatorExpression unop -> evalUnaryOperator(fr, unop);
-      // Ellipsis and TypeApplication only appear in type expressions and should be unreachable from
-      // evaluated code.
-      case Ellipsis _, TypeApplication _ ->
+      case Ellipsis ellipsis -> Starlark.ELLIPSIS;
+      // TypeApplication only appear in type expressions and should be unreachable from evaluated
+      // code.
+      case TypeApplication _ ->
           throw new IllegalArgumentException(
               "unexpected expression: " + expr.getClass().getSimpleName());
     };

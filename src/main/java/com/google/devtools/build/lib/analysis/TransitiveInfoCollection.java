@@ -34,8 +34,7 @@ import net.starlark.java.eval.StarlarkIndexable;
  * @see com.google.devtools.build.lib.analysis.RuleConfiguredTargetFactory
  * @see TransitiveInfoProvider
  */
-public interface TransitiveInfoCollection
-    extends StarlarkIndexable, ProviderCollection, TransitiveInfoCollectionApi {
+public interface TransitiveInfoCollection extends ProviderCollection, TransitiveInfoCollectionApi {
 
   /**
    * Returns the label associated with this prerequisite.

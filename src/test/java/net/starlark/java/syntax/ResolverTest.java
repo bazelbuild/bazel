@@ -70,6 +70,7 @@ public class ResolverTest {
   @Test
   public void testAssignmentNotValidLValue() throws Exception {
     assertInvalid("cannot assign to '\"a\"'", "'a' = 1");
+    assertInvalid("cannot assign to '...'", "... = 1");
   }
 
   @Test

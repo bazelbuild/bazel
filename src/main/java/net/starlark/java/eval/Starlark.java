@@ -68,6 +68,9 @@ public final class Starlark {
   /** The Starlark None value. */
   public static final NoneType NONE = NoneType.NONE;
 
+  /** The Starlark {@code ...} value. */
+  public static final EllipsisValue ELLIPSIS = EllipsisValue.ELLIPSIS;
+
   /**
    * A sentinel value passed to optional parameters of StarlarkMethod-annotated methods to indicate
    * that no argument value was supplied.
@@ -465,6 +468,8 @@ public final class Starlark {
   public static StarlarkType getStarlarkTypeFromJavaType(Type cls, boolean objectIsAny) {
     if (cls == NoneType.class || cls == void.class) {
       return Types.NONE;
+    } else if (cls == EllipsisValue.class) {
+      return Types.ELLIPSIS;
     } else if (cls == String.class) {
       return Types.STR;
     } else if (cls == Boolean.class || cls == boolean.class) {
@@ -492,7 +497,7 @@ public final class Starlark {
       return Types.homogeneousTuple(Types.ANY);
     } else if (cls instanceof ParameterizedType ptype
         && ptype.getRawType() == StarlarkIterable.class) {
-      return Types.collection(
+      return Types.iterable(
           getStarlarkTypeFromJavaType(ptype.getActualTypeArguments()[0], objectIsAny));
     } else if (cls instanceof ParameterizedType ptype && ptype.getRawType() == Sequence.class) {
       return Types.sequence(
@@ -552,6 +557,8 @@ public final class Starlark {
       return "dict";
     } else if (c.equals(NoneType.class)) {
       return "NoneType";
+    } else if (c.equals(EllipsisValue.class)) {
+      return "EllipsisType";
     } else if (c.equals(StarlarkFunction.class)) {
       return "function";
     } else if (c.equals(RangeList.class)) {
@@ -1341,27 +1348,23 @@ public final class Starlark {
    * Tags a program with static type information and performs static type checking, if enabled by
    * the given semantics; no-op otherwise.
    *
-   * @return the program with a type table attached if any form of type checking was enabled by
-   *     {@code semantics}; or the original program otherwise.
+   * @return the program with a type table attached if static type checking was enabled by {@code
+   *     semantics}; or the original program otherwise.
    * @throws SyntaxError.Exception if there were type tagging or static type checker errors.
    */
   public static Program maybeWithTypeInfo(
       Program prog, Module module, StarlarkSemantics semantics, @Nullable TypeTagger.Loader loader)
       throws SyntaxError.Exception {
-    boolean staticTypeChecking =
-        semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING);
-    boolean dynamicTypeChecking =
-        semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
-    if (staticTypeChecking || dynamicTypeChecking) {
-      return withTypeInfo(prog, module, staticTypeChecking, loader);
+    if (semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING)) {
+      return withTypeInfo(prog, module, /* typeChecking= */ true, loader);
     } else {
       return prog;
     }
   }
 
   /**
-   * Tags a program with static type information and (if {@code staticTypeChecking} is requested)
-   * performs static type checking.
+   * Tags a program with static type information and (if {@code typeChecking} is requested) performs
+   * static type checking.
    *
    * <p>This is the unconditionally-type-tagging version of {@link #maybeWithTypeInfo}.
    *
@@ -1369,10 +1372,10 @@ public final class Starlark {
    * @throws SyntaxError.Exception if there were type tagging or static type checker errors.
    */
   public static Program withTypeInfo(
-      Program prog, Module module, boolean staticTypeChecking, @Nullable TypeTagger.Loader loader)
+      Program prog, Module module, boolean typeChecking, @Nullable TypeTagger.Loader loader)
       throws SyntaxError.Exception {
     TypeTable typeTable = TypeTagger.tagProgram(prog, module, loader);
-    if (typeTable.ok() && staticTypeChecking) {
+    if (typeTable.ok() && typeChecking) {
       TypeChecker.checkProgram(prog, typeTable, module);
     }
     if (!typeTable.ok()) {
@@ -1446,7 +1449,11 @@ public final class Starlark {
         StarlarkFunction.ofToplevel(
             rfn, prog.getTypeTable(), module, globalIndex, thread.getNextIdentityToken());
     Object result = Starlark.positionalOnlyCall(thread, toplevel);
-    if (prog.getTypeTable() != null) {
+    if (prog.getTypeTable() != null && prog.getTypeTable().toplevelUsesTypeSyntax()) {
+      // Only export global symbol types if the file uses type syntax. Untyped files do not export
+      // types for their globals so that refactoring an untyped file cannot break static type
+      // checking in modules that load() it.
+      //
       // For globals that don't have a declared static type, we export the value's dynamic type.
       // We export the dynamic type of the value (rather than the inferred static type) because it's
       // likely to be more useful to users who load() this module; they would want to type-check
