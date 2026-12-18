@@ -155,11 +155,6 @@ public enum TestTimeout {
     return super.toString().toUpperCase();
   }
 
-  @Deprecated // use getTimeout instead
-  public int getTimeoutSeconds() {
-    return timeout;
-  }
-
   public Duration getTimeout() {
     return Duration.ofSeconds(timeout);
   }
