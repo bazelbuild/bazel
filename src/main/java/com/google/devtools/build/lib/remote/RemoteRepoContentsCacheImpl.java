@@ -54,6 +54,7 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.remote.common.ActionKey;
+import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext.CachePolicy;
@@ -77,6 +78,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nullable;
 
 /**
@@ -144,6 +146,8 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
   private final boolean verboseFailures;
   private final Action baseAction;
   private final Digest commandDigest;
+  // Shared by repository fetches and Skyframe restarts; a fresh instance is installed per command.
+  private final AtomicBoolean cacheUnavailable = new AtomicBoolean();
 
   public RemoteRepoContentsCacheImpl(
       BlazeDirectories directories,
@@ -178,6 +182,9 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       ExtendedEventHandler reporter)
       throws InterruptedException {
     if (!(fetchedRepoDir.getFileSystem() instanceof RemoteExternalOverlayFileSystem remoteFs)) {
+      return;
+    }
+    if (cacheUnavailable.get()) {
       return;
     }
     var context = buildContext(repoName, CacheOp.UPLOAD);
@@ -239,10 +246,14 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
           manifest.getDirectoryTree(result.getOutputDirectories(0).getTreeDigest()),
           markerFileContent);
     } catch (ExecException | IOException e) {
-      reporter.handle(
-          Event.warn(
-              "Failed to upload repo contents to remote cache for repo %s: %s"
-                  .formatted(repoName, maybeGetStackTrace(e))));
+      String message =
+          "Failed to upload repo contents to remote cache for repo %s: %s"
+              .formatted(repoName, maybeGetStackTrace(e));
+      if (isCacheMiss(e)) {
+        reporter.handle(Event.warn(message));
+      } else {
+        disableCache(reporter, message);
+      }
     }
   }
 
@@ -253,6 +264,9 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       String predeclaredInputHash,
       SkyFunction.Environment env)
       throws IOException, InterruptedException {
+    if (cacheUnavailable.get()) {
+      return false;
+    }
     var profiler = Profiler.instance();
     long profileStart =
         profiler.isProfiling(ProfilerTask.REPO_CONTENTS_CACHE) ? profiler.nanoTimeMaybe() : -1;
@@ -264,10 +278,14 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       }
       return hit;
     } catch (IOException e) {
-      throw new IOException(
+      String message =
           "Failed to look up repo %s in the remote repo contents cache: %s"
-              .formatted(repoName, maybeGetStackTrace(e)),
-          e);
+              .formatted(repoName, maybeGetStackTrace(e));
+      if (isCacheMiss(e)) {
+        throw new IOException(message, e);
+      }
+      disableCache(env.getListener(), message);
+      return false;
     } finally {
       if (profileStart != -1) {
         profiler.logSimpleTask(
@@ -673,6 +691,21 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
         cache.downloadBlob(context, actionResult.getStdoutDigest()),
         stdout -> StringUnsafe.newInstance(stdout, StringUnsafe.LATIN1),
         directExecutor());
+  }
+
+  private static boolean isCacheMiss(Exception e) {
+    return e instanceof CacheNotFoundException
+        || BulkTransferException.allCausedByCacheNotFoundException(e);
+  }
+
+  private void disableCache(ExtendedEventHandler reporter, String message) {
+    if (cacheUnavailable.compareAndSet(false, true)) {
+      reporter.handle(
+          Event.warn(
+              message
+                  + "; fetching the remaining repos of this command without the remote repo"
+                  + " contents cache"));
+    }
   }
 
   private String maybeGetStackTrace(Exception e) {
