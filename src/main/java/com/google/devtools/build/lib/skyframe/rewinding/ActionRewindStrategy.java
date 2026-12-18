@@ -486,7 +486,7 @@ public final class ActionRewindStrategy {
             ("lost input %s is a directory in a repository that isn't served from the remote repo"
                     + " contents cache, so its lost file can't be recovered by rewinding")
                 .formatted(lostSource.getExecPathString()),
-            ActionRewinding.Code.LOST_INPUT_UNRECOVERABLE_SOURCE);
+            ActionRewinding.Code.LOST_INPUT_IS_SOURCE);
       }
       // Aggregation artifacts (e.g. runfiles trees) containing the lost source artifact cache its
       // metadata, so their rewound nodes must be re-evaluated after the source artifact.
@@ -851,7 +851,7 @@ public final class ActionRewindStrategy {
                   "lost input %s is a source file of the main repository, which can't be"
                       + " recovered: symlinks into external repositories are not supported",
                   lostInput.getExecPathString()),
-              ActionRewinding.Code.LOST_INPUT_UNRECOVERABLE_SOURCE);
+              ActionRewinding.Code.LOST_INPUT_IS_SOURCE);
         }
         // Unlike a derived artifact, a lost source artifact is rewound even if an aggregation
         // artifact owning it is a direct dep: rewinding that aggregation alone would recompute it
