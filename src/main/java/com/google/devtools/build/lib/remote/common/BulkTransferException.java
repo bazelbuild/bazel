@@ -129,10 +129,8 @@ public class BulkTransferException extends IOException {
     for (PathFragment dir = execPath.getParentDirectory();
         dir != null && !dir.isEmpty();
         dir = dir.getParentDirectory()) {
-      // A source directory in the main repo is available locally and thus never lost itself.
       if (actionInputResolver.apply(dir) instanceof Artifact artifact
-          && artifact.isSourceArtifact()
-          && artifact.getRoot().isExternal()) {
+          && artifact.isSourceArtifact()) {
         return artifact;
       }
     }

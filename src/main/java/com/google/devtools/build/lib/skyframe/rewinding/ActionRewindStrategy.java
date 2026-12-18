@@ -793,8 +793,7 @@ public final class ActionRewindStrategy {
       SkyKey failedKey,
       Set<SkyKey> failedKeyDeps,
       ImmutableList<ActionInput> lostInputs,
-      SetMultimap<ActionInput, Artifact> owners)
-      throws ActionRewindException {
+      SetMultimap<ActionInput, Artifact> owners) {
     // Not all input artifacts' keys are direct deps - they may be below an ArtifactNestedSetKey.
     // Expand all ArtifactNestedSetKey deps to get a flat set with all input artifact keys.
     Set<SkyKey> expandedDeps = new HashSet<>();
@@ -843,16 +842,6 @@ public final class ActionRewindStrategy {
       }
 
       if (lostInput instanceof SourceArtifact sourceArtifact) {
-        if (!sourceArtifact.getRoot().isExternal()) {
-          // Source files of the main repository are always available locally, unless they are
-          // symlinks into an external repo, which isn't supported.
-          throw new GenericActionRewindException(
-              String.format(
-                  "lost input %s is a source file of the main repository, which can't be"
-                      + " recovered: symlinks into external repositories are not supported",
-                  lostInput.getExecPathString()),
-              ActionRewinding.Code.LOST_INPUT_IS_SOURCE);
-        }
         // Unlike a derived artifact, a lost source artifact is rewound even if an aggregation
         // artifact owning it is a direct dep: rewinding that aggregation alone would recompute it
         // from the very file that is gone.

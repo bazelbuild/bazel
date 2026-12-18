@@ -333,6 +333,73 @@ class RemoteRepoContentsCacheRewindingTest(
     with open(self.Path('bazel-bin/main/out.txt')) as f:
       self.assertEqual(f.read(), 'remote-source-dir-contents')
 
+  @parameterized.named_parameters(('_file', False), ('_directory', True))
+  def testLostRemoteFile_remoteExecutionUpload_mainRepoSymlink(self, directory):
+    if self.IsWindows():
+      self.skipTest('requires symlinks')
+    # The input of the remotely executed action is a source file or directory
+    # of the main repo that is a symlink into a cached repo.
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data/data.txt\'])")',
+            '  rctx.file("data/data.txt", "hello")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'main/BUILD.bazel',
+        [
+            'genrule(',
+            '  name = "use_link",',
+            '  srcs = ["link"],',
+            '  outs = ["out.txt"],',
+            '  cmd = "cat $(location link)%s > $@",'
+            % ('/data.txt' if directory else ''),
+            ')',
+        ],
+    )
+    os.symlink(
+        os.path.join(
+            self.RepoDir('my_repo'), 'data' if directory else 'data/data.txt'
+        ),
+        self.Path('main/link'),
+    )
+    args = [
+        'build',
+        '//main:use_link',
+        '--spawn_strategy=remote',
+        '--remote_executor=grpc://localhost:' + str(self._worker_port),
+    ]
+    # Only the symlink refers to the repo, so a file of it is requested to
+    # retrieve the repo from the cache before the action runs.
+    seed = args + ['@my_repo//:data/data.txt']
+    _, _, stderr = self.RunBazel(seed)
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(seed + ['--nobuild'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The eviction is only noticed while uploading the inputs of the action.
+    self.DeleteCasEntry(b'hello')
+    _, _, stderr = self.RunBazel(args)
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('retrying the build', stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    with open(self.Path('bazel-bin/main/out.txt')) as f:
+      self.assertEqual(f.read(), 'hello')
+
   def testLostRemoteFile_query(self):
     # Like testLostRemoteFile_build, but the lost BUILD file is read by a
     # command that doesn't build and thus has no --rewind_lost_inputs to go by.

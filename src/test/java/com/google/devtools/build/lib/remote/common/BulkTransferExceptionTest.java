@@ -94,7 +94,7 @@ public class BulkTransferExceptionTest {
   }
 
   @Test
-  public void getLostArtifacts_fileBelowSourceDirectoryInMainRepo_nothingIsLost() {
+  public void getLostArtifacts_fileBelowSourceDirectoryInMainRepo_directoryIsLost() {
     var fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
     var sourceDir =
         ActionsTestUtil.createArtifact(
@@ -107,7 +107,7 @@ public class BulkTransferExceptionTest {
     var lostArtifacts =
         e.getLostArtifacts(execPath -> execPath.equals(sourceDir.getExecPath()) ? sourceDir : null);
 
-    assertThat(lostArtifacts.isEmpty()).isTrue();
+    assertThat(lostArtifacts.byDigest()).containsExactly(DigestUtil.toString(digest), sourceDir);
   }
 
   @Test
