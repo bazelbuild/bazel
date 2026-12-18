@@ -24,12 +24,14 @@ import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.testutil.TestThread.TestRunnable;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SymlinkAwareFileSystemTest;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -80,6 +82,40 @@ public final class InMemoryFileSystemTest extends SymlinkAwareFileSystemTest {
       assertWithMessage(msg).that(file.isWritable()).isEqualTo((bits & 0200) != 0);
       assertWithMessage(msg).that(file.isExecutable()).isEqualTo((bits & 0100) != 0);
     }
+  }
+
+  @Test
+  public void siblingLookupRespectsAncestorChanges() throws Exception {
+    Path parent = testFS.getPath("/parent");
+    Path dir = parent.getChild("dir");
+    Path file = dir.getChild("file");
+    dir.createDirectoryAndParents();
+    FileSystemUtils.createEmptyFile(file);
+    assertThat(file.stat(Symlinks.NOFOLLOW).isFile()).isTrue();
+    parent.chmod(0600);
+    assertThrows(FileAccessException.class, () -> file.stat(Symlinks.NOFOLLOW));
+    parent.chmod(0700);
+    assertThat(file.stat(Symlinks.NOFOLLOW).isFile()).isTrue();
+    parent.setExecutable(false);
+    assertThrows(FileAccessException.class, () -> file.stat(Symlinks.NOFOLLOW));
+    parent.setExecutable(true);
+
+    Path link = testFS.getPath("/link");
+    link.createSymbolicLink(dir);
+    Path viaLink = link.getChild("file");
+    assertThat(viaLink.stat(Symlinks.NOFOLLOW).isFile()).isTrue();
+    Path alias = dir.getChild("alias");
+    alias.createSymbolicLink(PathFragment.create("file"));
+    assertThat(alias.stat(Symlinks.NOFOLLOW).isSymbolicLink()).isTrue();
+    assertThat(alias.stat().isFile()).isTrue();
+    link.delete();
+    link.createSymbolicLink(parent);
+    assertThat(viaLink.exists(Symlinks.NOFOLLOW)).isFalse();
+
+    assertThat(file.stat(Symlinks.NOFOLLOW).isFile()).isTrue();
+    parent.renameTo(testFS.getPath("/moved"));
+    dir.createDirectoryAndParents();
+    assertThat(file.exists(Symlinks.NOFOLLOW)).isFalse();
   }
 
   /**
