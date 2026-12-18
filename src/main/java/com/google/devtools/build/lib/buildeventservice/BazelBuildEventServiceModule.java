@@ -38,7 +38,6 @@ import com.google.devtools.common.options.OptionsParsingResult;
 import io.grpc.ClientInterceptor;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
-import io.grpc.auth.MoreCallCredentials;
 import io.grpc.stub.MetadataUtils;
 import java.io.IOException;
 import java.util.List;
@@ -159,7 +158,7 @@ public class BazelBuildEventServiceModule
       client =
           new BuildEventServiceGrpcClient(
               newGrpcChannel(config),
-              credentials != null ? MoreCallCredentials.from(credentials) : null,
+              credentials != null ? GoogleAuthUtils.newCallCredentials(credentials) : null,
               makeGrpcInterceptor(config));
     }
     return client;
