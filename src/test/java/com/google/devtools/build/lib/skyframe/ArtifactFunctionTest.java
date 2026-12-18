@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
@@ -53,11 +54,13 @@ import com.google.devtools.build.lib.skyframe.ArtifactFunction.SourceArtifactExc
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileStatusWithDigestAdapter;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
+import com.google.devtools.build.lib.vfs.util.CaseInsensitiveFileSystem;
 import com.google.devtools.build.skyframe.Differencer.DiffWithDelta.Delta;
 import com.google.devtools.build.skyframe.EvaluationContext;
 import com.google.devtools.build.skyframe.EvaluationResult;
@@ -69,6 +72,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.junit.Before;
 import org.junit.Test;
@@ -271,6 +275,47 @@ public class ArtifactFunctionTest extends ArtifactFunctionTestCase {
     assertThat(value2.getChildValues()).doesNotContainKey(treeFileArtifact1);
     assertThat(value.getChildValues().get(treeFileArtifact1).getDigest()).isNotNull();
     assertThat(value2.getChildValues().get(treeFileArtifact2).getDigest()).isNotNull();
+  }
+
+  @Test
+  public void testActionTemplateKeepsRespelledOutputsOnCaseInsensitiveFileSystem()
+      throws Throwable {
+    var caseSensitiveFs = root.getFileSystem();
+    root = new CaseInsensitiveFileSystem(caseSensitiveFs).getPath(root.asFragment());
+    TreeArtifact inputTree = createDerivedTreeArtifactWithAction("input");
+    createFakeTreeFileArtifact(inputTree, "child1", "hello1");
+    createFakeTreeFileArtifact(inputTree, "child2", "hello2");
+    TreeArtifact outputTree = createDerivedTreeArtifactOnly("output");
+    actions.add(
+        new TestActionTemplate(ImmutableList.of(inputTree), ImmutableSet.of(outputTree)) {
+          @Override
+          public ImmutableList<DummyAction> generateActionsForInputArtifacts(
+              ImmutableList<TreeFileArtifact> inputTreeFileArtifacts,
+              ActionLookupKey artifactOwner,
+              EventHandler eventHandler) {
+            return Stream.of("exact", "Respelled", "Dir/file")
+                .map(
+                    path ->
+                        new DummyAction(
+                            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+                            TreeFileArtifact.createTemplateExpansionOutput(
+                                outputTree, path, artifactOwner)))
+                .collect(toImmutableList());
+          }
+        });
+    Path outputDir = caseSensitiveFs.getPath(outputTree.getPath().asFragment());
+    writeFile(outputDir.getRelative("exact"), "exact");
+    writeFile(outputDir.getRelative("respelled"), "respelled");
+    writeFile(outputDir.getRelative("dir/file"), "file");
+    writeFile(outputDir.getRelative("dir/stale"), "stale");
+    writeFile(outputDir.getRelative("stale"), "stale");
+
+    evaluateArtifactValue(outputTree);
+
+    assertThat(
+            FileSystemUtils.traverseTree(outputDir, path -> true).stream()
+                .map(path -> path.relativeTo(outputDir).getPathString()))
+        .containsExactly("exact", "respelled", "dir", "dir/file");
   }
 
   private static void file(Path path, String contents) throws Exception {
