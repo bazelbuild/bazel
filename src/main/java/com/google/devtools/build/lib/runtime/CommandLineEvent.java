@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.runtime;
 import com.google.common.base.Joiner;
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.io.BaseEncoding;
 import com.google.devtools.build.lib.buildeventstream.BuildEventContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
@@ -46,6 +47,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -67,6 +69,9 @@ public abstract class CommandLineEvent implements BuildEventWithOrderConstraint 
 
   /** A CommandLineEvent that stores functions and values common to both Bazel command lines. */
   public abstract static class BazelCommandLineEvent extends CommandLineEvent {
+    private static final ImmutableSet<String> REPORTED_HIDDEN_OPTIONS =
+        ImmutableSet.of("client_env", "isatty", "terminal_columns");
+
     protected final String productName;
     protected final OptionsParsingResult activeStartupOptions;
     protected final String commandName;
@@ -136,25 +141,23 @@ public abstract class CommandLineEvent implements BuildEventWithOrderConstraint 
         List<ParsedOptionDescription> parsedOptionDescriptions) {
       List<Option> options = new ArrayList<>();
       for (ParsedOptionDescription parsedOption : parsedOptionDescriptions) {
-        if (parsedOption.isHidden()) {
+        String optionName = parsedOption.getOptionDefinition().getOptionName();
+        if (parsedOption.isHidden() && !REPORTED_HIDDEN_OPTIONS.contains(optionName)) {
           continue;
         }
+        String value = parsedOption.getUnconvertedValue();
+        String combinedForm = parsedOption.getCommandLineForm();
         if (parsedOption.isFullyRedactedInLogs()) {
-          String optionName = parsedOption.getOptionDefinition().getOptionName();
-          options.add(
-              createOption(
-                  parsedOption.getOptionDefinition(),
-                  parsedOption.getSource(),
-                  "--" + optionName + "=<REDACTED>",
-                  "<REDACTED>"));
-        } else {
-          options.add(
-              createOption(
-                  parsedOption.getOptionDefinition(),
-                  parsedOption.getSource(),
-                  parsedOption.getCommandLineForm(),
-                  parsedOption.getUnconvertedValue()));
+          value = "<REDACTED>";
+        } else if (value != null) {
+          value = SafeRequestLogging.redactBuildEventOptionValue(optionName, value);
         }
+        if (!Objects.equals(value, parsedOption.getUnconvertedValue())) {
+          combinedForm = "--" + optionName + "=" + value;
+        }
+        options.add(
+            createOption(
+                parsedOption.getOptionDefinition(), parsedOption.getSource(), combinedForm, value));
       }
       return options;
     }
