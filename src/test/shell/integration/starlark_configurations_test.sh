@@ -802,6 +802,116 @@ function test_rc_flag_alias_unsupported_with_space_assignment_syntax() {
   write_default_bazelrc
 }
 
+function write_bool_flag_and_reader() {
+  cat > $pkg/rules.bzl <<EOF
+BuildSettingInfo = provider(fields = ["value"])
+
+def _flag_impl(ctx):
+    return BuildSettingInfo(value = ctx.build_setting_value)
+
+bool_flag = rule(
+    implementation = _flag_impl,
+    build_setting = config.bool(flag = True),
+)
+
+def _reader_impl(ctx):
+    print("myflag=" + str(ctx.attr._myflag[BuildSettingInfo].value))
+
+reader = rule(
+    implementation = _reader_impl,
+    attrs = {"_myflag": attr.label(default = "//$pkg:myflag")},
+)
+EOF
+
+  cat > $pkg/BUILD <<EOF
+load(":rules.bzl", "bool_flag", "reader")
+
+bool_flag(
+    name = "myflag",
+    build_setting_default = True,
+)
+
+reader(name = "reader")
+
+config_setting(
+    name = "myflag_disabled",
+    values = {"myflag": "False"},
+)
+
+genrule(
+    name = "gen",
+    outs = ["out.txt"],
+    cmd = "echo " + select({
+        ":myflag_disabled": "disabled",
+        "//conditions:default": "enabled",
+    }) + " > \$@",
+)
+EOF
+}
+
+function test_rc_flag_alias_no_prefix_on_bool_flag() {
+  local -r pkg=$FUNCNAME
+  mkdir -p $pkg
+
+  add_to_bazelrc "build --flag_alias=myflag=//$pkg:myflag"
+  write_bool_flag_and_reader
+
+  bazel build //$pkg:reader //$pkg:gen --myflag >& "$TEST_log" || fail "Expected success"
+  expect_log "myflag=True"
+  assert_equals "enabled" "$(cat bazel-bin/$pkg/out.txt)"
+
+  bazel build //$pkg:reader //$pkg:gen --nomyflag >& "$TEST_log" || fail "Expected success"
+  expect_log "myflag=False"
+  assert_equals "disabled" "$(cat bazel-bin/$pkg/out.txt)"
+
+  bazel build //$pkg:reader //$pkg:gen --nomyflag --myflag >& "$TEST_log" \
+      || fail "Expected success"
+  expect_log "myflag=True"
+  assert_equals "enabled" "$(cat bazel-bin/$pkg/out.txt)"
+
+  bazel canonicalize-flags -- --nomyflag >& "$TEST_log" || fail "Expected success"
+  expect_log "^--//$pkg:myflag=false$"
+
+  bazel build //$pkg:reader --nomyflag=false >& "$TEST_log" && fail "Expected failure"
+  expect_log "Unexpected value after boolean option: --no//$pkg:myflag=false"
+}
+
+function test_rc_flag_alias_no_prefix_on_non_bool_flag() {
+  local -r pkg=$FUNCNAME
+  mkdir -p $pkg
+
+  add_to_bazelrc "build --flag_alias=drink=//$pkg:type"
+  write_build_setting_bzl
+
+  bazel build //$pkg:my_drink --nodrink >& "$TEST_log" && fail "Expected failure"
+  expect_log "Illegal use of 'no' prefix on non-boolean option: //$pkg:type"
+
+  bazel build //$pkg:my_drink --nodrink=coffee >& "$TEST_log" && fail "Expected failure"
+  expect_log "Illegal use of 'no' prefix on non-boolean option: //$pkg:type"
+}
+
+function test_flag_alias_rejects_negated_alias_name_for_same_flag() {
+  local -r pkg=$FUNCNAME
+  mkdir -p $pkg
+
+  write_bool_flag_and_reader
+
+  bazel build //$pkg:reader --flag_alias=myflag=//$pkg:myflag \
+      --flag_alias=nomyflag=//$pkg:myflag >& "$TEST_log" && fail "Expected failure"
+  expect_log "Aliases myflag and nomyflag both map to //$pkg:myflag, so --nomyflag would set it to true rather than false. --flag_alias=myflag=//$pkg:myflag alone supports both --myflag and --nomyflag."
+}
+
+function test_flag_alias_rejects_negated_bool_flag() {
+  local -r pkg=$FUNCNAME
+  mkdir -p $pkg
+
+  write_bool_flag_and_reader
+
+  bazel build //$pkg:reader --flag_alias=nomyflag=no//$pkg:myflag >& "$TEST_log" \
+      && fail "Expected failure"
+  expect_log "--flag_alias does not support the negated form of a Starlark build setting. Use --flag_alias=<name>=//$pkg:myflag instead, which supports both --<name> and --no<name>."
+}
+
 # Regression test for https://github.com/bazelbuild/bazel/issues/13751.
 function test_rule_exec_transition_warning() {
   local -r pkg=$FUNCNAME

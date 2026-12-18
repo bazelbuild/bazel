@@ -266,6 +266,13 @@ public final class OptionsParserTest {
     public abstract boolean getBar();
 
     @Option(
+        name = "baz",
+        documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
+        effectTags = {OptionEffectTag.NO_OP},
+        defaultValue = "true")
+    public abstract boolean getBaz();
+
+    @Option(
         name = "flag_alias",
         documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
         effectTags = {OptionEffectTag.NO_OP},
@@ -2704,7 +2711,7 @@ public final class OptionsParserTest {
   }
 
   @Test
-  public void aliasWithNoPrefix_emitsWarningIfNative() throws Exception {
+  public void aliasWithNoPrefix_negatesAliasedFlag() throws Exception {
     OptionsParser parser =
         OptionsParser.builder()
             .withAliasFlag("flag_alias")
@@ -2714,16 +2721,14 @@ public final class OptionsParserTest {
 
     parser.parse("--nofoo");
 
-    // The actual flag should not change from default.
-    assertThat(parser.getOptions(BooleanAliasOptions.class).getBar()).isTrue();
-    // The alias flag should change.
-    assertThat(parser.getOptions(BooleanAliasOptions.class).getFoo()).isFalse();
-    assertThat(parser.getWarnings())
-        .contains("Flag --nofoo is deprecated. Use --foo=false instead.");
+    assertThat(parser.getOptions(BooleanAliasOptions.class).getBar()).isFalse();
+    // The native flag shadowed by the alias is not affected.
+    assertThat(parser.getOptions(BooleanAliasOptions.class).getFoo()).isTrue();
+    assertThat(parser.getWarnings()).isEmpty();
   }
 
   @Test
-  public void aliasWithNoPrefix_failsIfNotNative() throws Exception {
+  public void aliasWithNoPrefix_negatesAliasedFlagIfNotNative() throws Exception {
     OptionsParser parser =
         OptionsParser.builder()
             .withAliasFlag("flag_alias")
@@ -2732,12 +2737,86 @@ public final class OptionsParserTest {
     // Set up alias: baz=bar. baz is NOT a native flag.
     parser.parse("--flag_alias=baz=bar");
 
-    // Use --nobaz. It should NOT swap and should fail as unrecognized.
-    assertThrows(OptionsParsingException.class, () -> parser.parse("--nobaz"));
+    parser.parse("--nobaz");
+
+    assertThat(parser.getOptions(BooleanAliasOptions.class).getBar()).isFalse();
   }
 
   @Test
-  public void aliasWithNoPrefixAndCustomWarning_emitsCustomWarning() throws Exception {
+  public void aliasWithNoPrefix_exactAliasTakesPrecedence() throws Exception {
+    OptionsParser parser =
+        OptionsParser.builder()
+            .withAliasFlag("flag_alias")
+            .optionsClasses(BooleanAliasOptions.class)
+            .build();
+    parser.parse("--flag_alias=foo=bar", "--flag_alias=nofoo=baz", "--nobaz");
+
+    parser.parse("--nofoo");
+
+    // --nofoo is the alias for --baz, not the negation of the alias --foo for --bar.
+    assertThat(parser.getOptions(BooleanAliasOptions.class).getBaz()).isTrue();
+    assertThat(parser.getOptions(BooleanAliasOptions.class).getBar()).isTrue();
+    assertThat(parser.getOptions(BooleanAliasOptions.class).getFoo()).isTrue();
+  }
+
+  @Test
+  public void aliasWithNoPrefix_rejectsNegatedAliasNameForSameFlag() throws Exception {
+    OptionsParser parser =
+        OptionsParser.builder()
+            .withAliasFlag("flag_alias")
+            .optionsClasses(BooleanAliasOptions.class)
+            .build();
+    parser.parse("--flag_alias=foo=bar");
+
+    OptionsParsingException e =
+        assertThrows(OptionsParsingException.class, () -> parser.parse("--flag_alias=nofoo=bar"));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "Aliases foo and nofoo both map to bar, so --nofoo would set it to true rather than"
+                + " false. --flag_alias=foo=bar alone supports both --foo and --nofoo.");
+    assertThat(e.getInvalidArgument()).isEqualTo("--flag_alias=nofoo=bar");
+  }
+
+  @Test
+  public void aliasWithNoPrefix_rejectsNegatedAliasNameForSameFlag_reverseOrder()
+      throws Exception {
+    OptionsParser parser =
+        OptionsParser.builder()
+            .withAliasFlag("flag_alias")
+            .optionsClasses(BooleanAliasOptions.class)
+            .build();
+    parser.parse("--flag_alias=nofoo=bar");
+
+    OptionsParsingException e =
+        assertThrows(OptionsParsingException.class, () -> parser.parse("--flag_alias=foo=bar"));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            "Aliases foo and nofoo both map to bar, so --nofoo would set it to true rather than"
+                + " false. --flag_alias=foo=bar alone supports both --foo and --nofoo.");
+    assertThat(e.getInvalidArgument()).isEqualTo("--flag_alias=foo=bar");
+  }
+
+  @Test
+  public void aliasWithNoPrefixAndValue_fails() throws Exception {
+    OptionsParser parser =
+        OptionsParser.builder()
+            .withAliasFlag("flag_alias")
+            .optionsClasses(BooleanAliasOptions.class)
+            .build();
+    parser.parse("--flag_alias=foo=bar");
+
+    OptionsParsingException e =
+        assertThrows(OptionsParsingException.class, () -> parser.parse("--nofoo=1"));
+
+    assertThat(e).hasMessageThat().isEqualTo("Unexpected value after boolean option: --nobar=1");
+  }
+
+  @Test
+  public void aliasWithNoPrefix_doesNotWarnAboutShadowedDeprecatedFlag() throws Exception {
     OptionsParser parser =
         OptionsParser.builder()
             .withAliasFlag("flag_alias")
@@ -2747,29 +2826,9 @@ public final class OptionsParserTest {
 
     parser.parse("--nofoo");
 
-    assertThat(parser.getWarnings()).contains("Option 'foo' is deprecated: Don't use foo.");
-  }
-
-  @Test
-  public void aliasWithNoPrefix_emitsCustomWarningIfAvailable() throws Exception {
-    OptionsParser parser =
-        OptionsParser.builder()
-            .withAliasFlag("flag_alias")
-            .optionsClasses(DeprecatedAliasOptions.class)
-            .build();
-    parser.parse("--flag_alias=foo=bar");
-
-    parser.parse("--nofoo");
-
-    // The actual flag should not change from default.
-    assertThat(parser.getOptions(DeprecatedAliasOptions.class).getBar()).isTrue();
-    // The alias flag should change.
-    assertThat(parser.getOptions(DeprecatedAliasOptions.class).getFoo()).isFalse();
-    // Should show custom warning.
-    assertThat(parser.getWarnings()).contains("Option 'foo' is deprecated: Don't use foo.");
-    // Should NOT show generalized warning because a custom one was present.
-    assertThat(parser.getWarnings())
-        .doesNotContain("Flag --nofoo is deprecated. Use --foo=false instead.");
+    assertThat(parser.getOptions(DeprecatedAliasOptions.class).getBar()).isFalse();
+    assertThat(parser.getOptions(DeprecatedAliasOptions.class).getFoo()).isTrue();
+    assertThat(parser.getWarnings()).isEmpty();
   }
 
   @Test

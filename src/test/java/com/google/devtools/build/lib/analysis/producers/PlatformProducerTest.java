@@ -155,7 +155,10 @@ public final class PlatformProducerTest extends ProducerTestCase {
             name = "actual3",
             build_setting_default = True,
         )
-
+        bool_flag(
+            name = "actual4",
+            build_setting_default = False,
+        )
         """);
     scratch.overwriteFile(
         "lookup/BUILD",
@@ -172,6 +175,7 @@ public final class PlatformProducerTest extends ProducerTestCase {
                 "--aliasname1=fast",
                 "--aliasname2",
                 "--noaliasname3",
+                "--noaliasname4",
                 "--compilation_mode=opt",
             ],
         )
@@ -183,7 +187,9 @@ public final class PlatformProducerTest extends ProducerTestCase {
             /* flagAliasMappings= */ ImmutableMap.of(
                 "aliasname1", Label.parseCanonicalUnchecked("//starlark:actual1"),
                 "aliasname2", Label.parseCanonicalUnchecked("//starlark:actual2"),
-                "aliasname3", Label.parseCanonicalUnchecked("//starlark:actual3")));
+                "aliasname3", Label.parseCanonicalUnchecked("//starlark:actual3"),
+                // An alias whose name starts with "no" takes precedence over the negated form.
+                "noaliasname4", Label.parseCanonicalUnchecked("//starlark:actual4")));
 
     // Native flags:
     assertThat(result.parsedFlags().get().parsingResult().canonicalize())
@@ -191,7 +197,54 @@ public final class PlatformProducerTest extends ProducerTestCase {
     // Starlark flags:
     assertThat(result.parsedFlags().get().parsingResult().getStarlarkOptions())
         .containsExactly(
-            "//starlark:actual1", "fast", "//starlark:actual2", true, "//starlark:actual3", false);
+            "//starlark:actual1",
+            "fast",
+            "//starlark:actual2",
+            true,
+            "//starlark:actual3",
+            false,
+            "//starlark:actual4",
+            true);
+  }
+
+  @Test
+  public void negatedFlagAliasWithValue_fails() throws Exception {
+    scratch.overwriteFile(
+        "starlark/flags.bzl",
+        """
+        string_flag = rule(implementation = lambda ctx: [], build_setting = config.string(flag = True))
+        """);
+    scratch.overwriteFile(
+        "starlark/BUILD",
+        """
+        load("//starlark:flags.bzl", "string_flag")
+        string_flag(
+            name = "flag",
+            build_setting_default = "value",
+        )
+        """);
+    scratch.overwriteFile(
+        "lookup/BUILD",
+        """
+        platform(
+            name = "basic",
+            flags = ["--noaliasname=value"],
+        )
+        """);
+
+    Label platformLabel = Label.parseCanonicalUnchecked("//lookup:basic");
+    OptionsParsingException e =
+        assertThrows(
+            OptionsParsingException.class,
+            () ->
+                fetch(
+                    platformLabel,
+                    /* flagAliasMappings= */ ImmutableMap.of(
+                        "aliasname", Label.parseCanonicalUnchecked("//starlark:flag"))));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo("Illegal use of 'no' prefix on non-boolean option: @@//starlark:flag");
   }
 
   private PlatformValue fetch(Label platformLabel, ImmutableMap<String, Label> flagAliasMappings)
