@@ -132,6 +132,98 @@ public class PlatformInfoApiTest extends PlatformTestCase {
   }
 
   @Test
+  public void constraints_configurableAlias_error() throws Exception {
+    writeConfigurableAliases();
+
+    checkError(
+        "bar",
+        "my_platform",
+        "in constraint_values attribute of platform rule //bar:my_platform: alias"
+            + " '//foo:value_alias' uses select(), which is not supported since a platform can't"
+            + " depend on the configuration",
+        """
+        # The alias with the select() is only reached indirectly.
+        alias(
+            name = "value_alias_chain",
+            actual = "//foo:value_alias",
+        )
+
+        platform(
+            name = "my_platform",
+            constraint_values = [":value_alias_chain"],
+        )
+        """);
+  }
+
+  @Test
+  public void parents_configurableAlias_error() throws Exception {
+    writeConfigurableAliases();
+
+    checkError(
+        "bar",
+        "my_platform",
+        "in parents attribute of platform rule //bar:my_platform: alias '//foo:platform_alias' uses"
+            + " select(), which is not supported since a platform can't depend on the configuration",
+        """
+        platform(
+            name = "my_platform",
+            parents = ["//foo:platform_alias"],
+        )
+        """);
+  }
+
+  private void writeConfigurableAliases() throws Exception {
+    scratch.file(
+        "foo/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+
+        config_setting(
+            name = "optimized",
+            values = {"compilation_mode": "opt"},
+        )
+
+        constraint_setting(name = "basic")
+
+        constraint_value(
+            name = "value1",
+            constraint_setting = ":basic",
+        )
+
+        constraint_value(
+            name = "value2",
+            constraint_setting = ":basic",
+        )
+
+        platform(
+            name = "platform1",
+            constraint_values = [":value1"],
+        )
+
+        platform(
+            name = "platform2",
+            constraint_values = [":value2"],
+        )
+
+        alias(
+            name = "value_alias",
+            actual = select({
+                ":optimized": ":value1",
+                "//conditions:default": ":value2",
+            }),
+        )
+
+        alias(
+            name = "platform_alias",
+            actual = select({
+                ":optimized": ":platform1",
+                "//conditions:default": ":platform2",
+            }),
+        )
+        """);
+  }
+
+  @Test
   public void constraints_refinesConstraintValue_satisfied() throws Exception {
     scratch.file(
         "libc/BUILD",

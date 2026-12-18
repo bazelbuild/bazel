@@ -740,6 +740,30 @@ EOF
   expect_not_log "-ST-"
 }
 
+function test_platform_flags_included_in_baseline_configuration_configurable_alias() {
+  local -r pkg="$FUNCNAME"
+  write_platform_flags_support_rules "$pkg"
+  cat >> "$pkg/BUILD" <<EOF
+config_setting(
+  name = "optimized",
+  values = {"compilation_mode": "opt"},
+)
+alias(
+  name = "alias_platform",
+  actual = select({
+    ":optimized": ":platform_with_flag",
+    "//conditions:default": ":platform_with_flag",
+  }),
+)
+EOF
+
+  bazel build --nobuild //$pkg:my_target --platforms="//$pkg:alias_platform" \
+    &> $TEST_log && fail "bazel passed unexpectedly"
+
+  expect_log "Target //${pkg}:alias_platform was referenced as a platform, but does not provide PlatformInfo"
+  expect_not_log "crashed"
+}
+
 function test_platform_flags_included_in_baseline_configuration_bad_target_platform() {
   local -r pkg="$FUNCNAME"
   write_platform_flags_support_rules "$pkg"
