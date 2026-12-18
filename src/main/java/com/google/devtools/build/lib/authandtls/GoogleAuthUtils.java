@@ -71,6 +71,9 @@ import jdk.net.ExtendedSocketOptions;
 /** Utility methods for using {@link AuthAndTLSOptions} with Google Cloud. */
 public final class GoogleAuthUtils {
 
+  /** The prefix of proxies that Bazel speaks plaintext gRPC to, even for targets that use TLS. */
+  private static final String PLAINTEXT_GRPC_PROXY_PREFIX = "grpc+unix:";
+
   private static final DecompressorRegistry DECOMPRESSOR_REGISTRY =
       DecompressorRegistry.getDefaultInstance()
           .with(ZstdGrpcCodec.INSTANCE, /* advertised= */ true);
@@ -91,8 +94,11 @@ public final class GoogleAuthUtils {
     Preconditions.checkNotNull(target);
     Preconditions.checkNotNull(options);
 
+    // A grpc+unix: proxy connects to the target with TLS itself.
+    boolean tlsEnabled =
+        isTlsEnabled(target) && (proxy == null || !proxy.startsWith(PLAINTEXT_GRPC_PROXY_PREFIX));
     SslContext sslContext =
-        isTlsEnabled(target)
+        tlsEnabled
             ? createSSlContext(
                 options.getTlsCertificate(),
                 options.getTlsClientCertificate(),
@@ -110,8 +116,7 @@ public final class GoogleAuthUtils {
               .maxInboundMessageSize(Integer.MAX_VALUE)
               // Accept zstd-compressed responses in addition to gzip.
               .decompressorRegistry(DECOMPRESSOR_REGISTRY)
-              .negotiationType(
-                  isTlsEnabled(target) ? NegotiationType.TLS : NegotiationType.PLAINTEXT);
+              .negotiationType(tlsEnabled ? NegotiationType.TLS : NegotiationType.PLAINTEXT);
       if (options.getGrpcKeepaliveTime() != null && !options.getGrpcKeepaliveTime().isZero()) {
         builder.keepAliveTime(options.getGrpcKeepaliveTime().toNanos(), NANOSECONDS);
         builder.keepAliveTimeout(options.getGrpcKeepaliveTimeout().toNanos(), NANOSECONDS);
@@ -242,7 +247,7 @@ public final class GoogleAuthUtils {
 
   private static NettyChannelBuilder newUnixNettyChannelBuilder(String target) throws IOException {
     DomainSocketAddress address =
-        new DomainSocketAddress(internalToUnicode(target.replaceFirst("^unix:", "")));
+        new DomainSocketAddress(internalToUnicode(target.replaceFirst("^(grpc\\+)?unix:", "")));
     NettyChannelBuilder builder =
         NettyChannelBuilder.forAddress(address)
             .eventLoopGroup(getEventLoopGroup())
@@ -267,7 +272,7 @@ public final class GoogleAuthUtils {
       return NettyChannelBuilder.forTarget(targetUrl).defaultLoadBalancingPolicy("round_robin");
     }
 
-    if (!proxy.startsWith("unix:")) {
+    if (!proxy.startsWith("unix:") && !proxy.startsWith(PLAINTEXT_GRPC_PROXY_PREFIX)) {
       throw new IOException("Remote proxy unsupported: " + proxy);
     }
 
