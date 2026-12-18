@@ -1445,6 +1445,14 @@ Label("@@//conditions:default"): None})\
             // `visibility` ignored, it's a NODEP label list
             )
         .inOrder();
+    for (Label label : labels) {
+      assertThat(macroInstance.hasExplicitAttributeLabel(label)).isTrue();
+    }
+    for (String excluded :
+        ImmutableList.of("//Q:cond1", "//common:implicit_default", "//common:my_package_group")) {
+      assertThat(macroInstance.hasExplicitAttributeLabel(Label.parseCanonicalUnchecked(excluded)))
+          .isFalse();
+    }
   }
 
   @Test
