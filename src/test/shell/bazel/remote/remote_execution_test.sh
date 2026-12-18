@@ -991,6 +991,61 @@ EOF
   expect_log "user=$(whoami)"
 }
 
+function test_unset_temp_environment() {
+  add_rules_shell "MODULE.bazel"
+  mkdir -p a
+  cat > a/BUILD <<'EOF'
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "tmp_test",
+    srcs = ["tmp_test.sh"],
+)
+EOF
+  cat > a/tmp_test.sh <<'EOF'
+#!/bin/sh
+echo "TMPDIR=${TMPDIR-<unset>}"
+echo "TMP=${TMP-<unset>}"
+echo "REMOTE=${BAZEL_REMOTE_PLATFORM+yes}"
+test "$TEMP" = "$TEST_TMPDIR"
+EOF
+  chmod +x a/tmp_test.sh
+
+  local client_tmp="$TEST_TMPDIR/bazel-client-tmp"
+  local worker_tmp="$TEST_TMPDIR/bazel-worker-tmp"
+  local temp_var=TMPDIR
+  mkdir -p "$client_tmp" "$worker_tmp"
+  if is_windows; then
+    client_tmp="$(cygpath -m "$client_tmp")"
+    worker_tmp="$(cygpath -m "$worker_tmp")"
+    temp_var=TMP
+  fi
+  stop_worker
+  TMPDIR="$worker_tmp" TMP="$worker_tmp" start_worker
+
+  local test_flags=(--nocache_test_results --test_output=all
+    --test_env=TMP --test_env==TMP --test_env==TMPDIR)
+  TMPDIR="$client_tmp" TMP="$client_tmp" bazel test "${test_flags[@]}" \
+      --spawn_strategy=local //a:tmp_test >& "$TEST_log" \
+      || fail "Failed to run //a:tmp_test locally"
+  expect_log "^${temp_var}=.*bazel-client-tmp$"
+  if ! is_windows; then
+    expect_log "^TMP=<unset>$"
+  fi
+
+  TMPDIR="$client_tmp" TMP="$client_tmp" bazel test "${test_flags[@]}" \
+      --spawn_strategy=remote \
+      --remote_executor=grpc://localhost:${worker_port} \
+      //a:tmp_test >& "$TEST_log" \
+      || fail "Failed to run //a:tmp_test remotely"
+  expect_log "^REMOTE=yes$"
+  expect_not_log '^TMP.*bazel-client-tmp'
+  expect_log "^${temp_var}=.*bazel-worker-tmp$"
+  if ! is_windows; then
+    expect_log "^TMP=<unset>$"
+  fi
+}
+
 function test_exitcode() {
   mkdir -p a
   cat > a/BUILD <<'EOF'
