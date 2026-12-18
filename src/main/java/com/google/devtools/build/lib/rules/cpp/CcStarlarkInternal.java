@@ -423,6 +423,25 @@ public class CcStarlarkInternal implements StarlarkValue {
   }
 
   @StarlarkMethod(
+      name = "get_link_env",
+      documented = false,
+      parameters = {
+        @Param(name = "action_name", positional = false, named = true),
+        @Param(name = "feature_configuration", positional = false, named = true),
+        @Param(name = "variables", positional = false, named = true),
+      })
+  public Dict<String, Object> getLinkEnv(
+      String actionName,
+      FeatureConfigurationForStarlark featureConfiguration,
+      CcToolchainVariables variables)
+      throws EvalException {
+    return Dict.immutableCopyOf(
+        featureConfiguration
+            .getFeatureConfiguration()
+            .getBoundEnvironmentVariables(actionName, variables));
+  }
+
+  @StarlarkMethod(
       name = "get_link_args",
       documented = false,
       parameters = {

@@ -354,6 +354,30 @@ public final class StarlarkActionWithShadowedActionTest extends BuildViewTestCas
     assertThat(actualEnvironment).containsExactlyEntriesIn(expectedEnvironment);
   }
 
+  @Test
+  public void keyTracksTransitivelyInheritedSpawnEnvironment() throws Exception {
+    assertThat(inspectionKey("first")).isNotEqualTo(inspectionKey("second"));
+  }
+
+  private String inspectionKey(String value) throws Exception {
+    Action link =
+        new StarlarkAction.Builder()
+            .setExecutable(executable)
+            .addOutput(getBinArtifactWithNoOwner("libshared.so"))
+            .setEnvironment(ImmutableMap.of("LINK_OUTPUT", value))
+            .build(NULL_ACTION_OWNER, targetConfig);
+    Action inspectLink = shadow(link, getBinArtifactWithNoOwner("inspection"));
+    return shadow(inspectLink, output).getKey(actionKeyContext, /* inputMetadataProvider= */ null);
+  }
+
+  private Action shadow(Action action, Artifact destination) {
+    return new StarlarkAction.Builder()
+        .setShadowedAction(Optional.of(action))
+        .setExecutable(executable)
+        .addOutput(destination)
+        .build(NULL_ACTION_OWNER, targetConfig);
+  }
+
   private Action createShadowedAction(
       NestedSet<Artifact> inputs, boolean discoversInputs, NestedSet<Artifact> discoveredInputs)
       throws Exception {

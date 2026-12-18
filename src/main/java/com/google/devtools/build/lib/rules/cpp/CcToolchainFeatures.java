@@ -29,16 +29,21 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.Interner;
 import com.google.common.collect.Iterables;
+import com.google.devtools.build.lib.actions.ActionEnvironment.MappedValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.concurrent.BlazeInterners;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
+import com.google.devtools.build.lib.rules.cpp.CcToolchainVariables.BoundChunk;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainVariables.Expandable;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainVariables.SingleVariables;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainVariables.StringChunk;
+import com.google.devtools.build.lib.rules.cpp.CcToolchainVariables.StringLiteralChunk;
+import com.google.devtools.build.lib.skyframe.serialization.ObjectCodec.MemoizationEquality;
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.SerializationConstant;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -171,23 +176,52 @@ public class CcToolchainFeatures implements StarlarkValue {
       return true;
     }
 
-    /**
-     * Adds the key/value pair this object represents to the given map of environment variables. The
-     * value of the entry is expanded with the given {@code variables}.
-     */
-    public void addEnvEntry(
-        CcToolchainVariables variables,
-        ImmutableMap.Builder<String, String> envBuilder,
-        PathMapper pathMapper)
+    private String expand(CcToolchainVariables variables, PathMapper pathMapper)
         throws ExpansionException {
-      if (!canBeExpanded(variables)) {
-        return;
-      }
       StringBuilder value = new StringBuilder();
       for (StringChunk chunk : valueChunks) {
         value.append(chunk.expand(variables, pathMapper));
       }
-      envBuilder.put(key, value.toString());
+      return value.toString();
+    }
+
+    private Object bind(CcToolchainVariables variables) throws ExpansionException {
+      if (valueChunks.size() == 1) {
+        BoundChunk bound = valueChunks.getFirst().bind(variables);
+        return bound instanceof StringLiteralChunk(String text) ? text : bound;
+      }
+      var chunks = ImmutableList.<BoundChunk>builderWithExpectedSize(valueChunks.size());
+      boolean literal = true;
+      for (StringChunk chunk : valueChunks) {
+        BoundChunk bound = chunk.bind(variables);
+        chunks.add(bound);
+        literal &= bound instanceof StringLiteralChunk;
+      }
+      var value = new BoundEnvValue(chunks.build());
+      return literal ? value.expand(PathMapper.NOOP) : value;
+    }
+  }
+
+  @Immutable
+  @AutoCodec(memoizationEquality = MemoizationEquality.BY_VALUE)
+  @VisibleForSerialization
+  record BoundEnvValue(ImmutableList<BoundChunk> chunks) implements MappedValue {
+    @Override
+    public String expand(PathMapper pathMapper) {
+      StringBuilder value = new StringBuilder();
+      for (BoundChunk chunk : chunks) {
+        value.append(chunk.expand(pathMapper));
+      }
+      return value.toString();
+    }
+
+    @Override
+    public void addToFingerprint(Fingerprint fingerprint) {
+      fingerprint.addString(BoundEnvValue.class.getName());
+      fingerprint.addInt(chunks.size());
+      for (BoundChunk chunk : chunks) {
+        chunk.addToFingerprint(fingerprint);
+      }
     }
   }
 
@@ -364,30 +398,7 @@ public class CcToolchainFeatures implements StarlarkValue {
   public record EnvSet(
       ImmutableSet<String> actions,
       ImmutableList<EnvEntry> envEntries,
-      ImmutableSet<WithFeatureSet> withFeatureSets) {
-
-    /**
-     * Adds the environment key/value pairs that apply to the given {@code action} to {@code
-     * envBuilder}.
-     */
-    private void expandEnvironment(
-        String action,
-        CcToolchainVariables variables,
-        PathMapper pathMapper,
-        Set<String> enabledFeatureNames,
-        ImmutableMap.Builder<String, String> envBuilder)
-        throws ExpansionException {
-      if (!actions.contains(action)) {
-        return;
-      }
-      if (!isWithFeaturesSatisfied(withFeatureSets, enabledFeatureNames)) {
-        return;
-      }
-      for (EnvEntry envEntry : envEntries) {
-        envEntry.addEnvEntry(variables, envBuilder, pathMapper);
-      }
-    }
-  }
+      ImmutableSet<WithFeatureSet> withFeatureSets) {}
 
   /**
    * An interface for classes representing crosstool messages that can activate each other using
@@ -447,19 +458,6 @@ public class CcToolchainFeatures implements StarlarkValue {
     @Override
     public String toString() {
       return MoreObjects.toStringHelper(this).add("name", name).add("enabled", enabled).toString();
-    }
-
-    /** Adds environment variables for the given action to the provided builder. */
-    private void expandEnvironment(
-        String action,
-        CcToolchainVariables variables,
-        PathMapper pathMapper,
-        Set<String> enabledFeatureNames,
-        ImmutableMap.Builder<String, String> envBuilder)
-        throws ExpansionException {
-      for (EnvSet envSet : envSets) {
-        envSet.expandEnvironment(action, variables, pathMapper, enabledFeatureNames, envBuilder);
-      }
     }
 
     /** Adds the flags that apply to the given {@code action} to {@code commandLine}. */
@@ -977,9 +975,35 @@ public class CcToolchainFeatures implements StarlarkValue {
     public ImmutableMap<String, String> getEnvironmentVariables(
         String action, CcToolchainVariables variables, PathMapper pathMapper)
         throws ExpansionException {
-      ImmutableMap.Builder<String, String> envBuilder = ImmutableMap.builder();
+      return collectEnvironment(action, variables, entry -> entry.expand(variables, pathMapper));
+    }
+
+    /** Binds the selected environment entries without rendering paths. */
+    ImmutableMap<String, Object> getBoundEnvironmentVariables(
+        String action, CcToolchainVariables variables) throws ExpansionException {
+      return collectEnvironment(action, variables, entry -> entry.bind(variables));
+    }
+
+    private interface EnvExpander<T> {
+      T expand(EnvEntry entry) throws ExpansionException;
+    }
+
+    private <T> ImmutableMap<String, T> collectEnvironment(
+        String action, CcToolchainVariables variables, EnvExpander<T> expander)
+        throws ExpansionException {
+      ImmutableMap.Builder<String, T> envBuilder = ImmutableMap.builder();
       for (Feature feature : enabledFeatures) {
-        feature.expandEnvironment(action, variables, pathMapper, enabledFeatureNames, envBuilder);
+        for (EnvSet envSet : feature.envSets) {
+          if (!envSet.actions().contains(action)
+              || !isWithFeaturesSatisfied(envSet.withFeatureSets(), enabledFeatureNames)) {
+            continue;
+          }
+          for (EnvEntry entry : envSet.envEntries()) {
+            if (entry.canBeExpanded(variables)) {
+              envBuilder.put(entry.key(), expander.expand(entry));
+            }
+          }
+        }
       }
       return envBuilder.buildOrThrow();
     }

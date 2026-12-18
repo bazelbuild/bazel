@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.Test;
@@ -28,6 +29,64 @@ import org.junit.runners.JUnit4;
 /** {@link ActionEnvironment}Test */
 @RunWith(JUnit4.class)
 public final class ActionEnvironmentTest {
+
+  private record OutputPath(PathFragment path) implements ActionEnvironment.MappedValue {
+    @Override
+    public String expand(PathMapper pathMapper) {
+      return pathMapper.map(path).getPathString();
+    }
+
+    @Override
+    public void addToFingerprint(Fingerprint fingerprint) {
+      fingerprint.addPath(path);
+    }
+  }
+
+  @Test
+  public void actionProvidedMappedValuesRespectEnvironmentPrecedence() {
+    var output = new OutputPath(PathFragment.create("bazel-out/k8-opt/bin/libanswer.so"));
+    var env =
+        ActionEnvironment.create(
+                ImmutableMap.of("FIXED", "fixed"),
+                ImmutableSet.of("INHERITED", "CLIENT"),
+                ImmutableSet.of("UNSET"))
+            .withOverridingMappedVariables(
+                ImmutableMap.of("FIXED", output, "INHERITED", output, "UNSET", output))
+            .withAdditionalFixedVariables(ImmutableMap.of("FIXED", "literal"));
+
+    var result = new HashMap<String, String>();
+    env.resolve(
+        result,
+        ImmutableMap.of("CLIENT", "client", "INHERITED", "client"),
+        path -> PathFragment.create(path.getBaseName()));
+
+    assertThat(result)
+        .containsExactly(
+            "CLIENT",
+            "client",
+            "FIXED",
+            "literal",
+            "INHERITED",
+            "libanswer.so",
+            "UNSET",
+            "libanswer.so");
+    assertThat(env.getInheritedEnv()).containsExactly("CLIENT");
+    assertThat(env.getFixedEnv()).containsEntry("INHERITED", output.path().getPathString());
+  }
+
+  @Test
+  public void literalOverrideOfMappedValueFingerprintsAsLiteral() {
+    var path = PathFragment.create("bazel-out/k8-opt/bin/libanswer.so");
+    var literal = ActionEnvironment.create(ImmutableMap.of("LIB", path.getPathString()));
+    var mapped =
+        ActionEnvironment.EMPTY.withOverridingMappedVariables(
+            ImmutableMap.of("LIB", new OutputPath(path)));
+
+    var overridden = mapped.withAdditionalFixedVariables(literal.getFixedEnv());
+
+    assertThat(fingerprint(overridden)).isNotEqualTo(fingerprint(mapped));
+    assertThat(fingerprint(overridden)).isEqualTo(fingerprint(literal));
+  }
 
   @Test
   public void compoundEnvOrdering() {

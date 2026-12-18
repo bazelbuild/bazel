@@ -211,6 +211,10 @@ public class SpawnAction extends AbstractAction implements CommandAction {
     return attributes.env;
   }
 
+  void fingerprintSpawnEnvironment(Fingerprint fp) {
+    attributes.env.addTo(fp);
+  }
+
   @VisibleForTesting
   public CommandLines getCommandLines() {
     return commandLines;
@@ -426,7 +430,7 @@ public class SpawnAction extends AbstractAction implements CommandAction {
         PathMappers.getEffectiveOutputPathsMode(outputPathsMode, getMnemonic(), getExecutionInfo()),
         fp);
     fp.addString(attributes.mnemonic);
-    attributes.env.addTo(fp);
+    fingerprintSpawnEnvironment(fp);
     fp.addStringMap(getExecutionInfo());
     PathMappers.addToFingerprint(
         getMnemonic(),
@@ -693,6 +697,8 @@ public class SpawnAction extends AbstractAction implements CommandAction {
     private final List<Artifact> outputs = new ArrayList<>();
     private ResourceSetOrBuilder resourceSetOrBuilder = AbstractAction.DEFAULT_RESOURCE_SET;
     private ImmutableMap<String, String> environment = ImmutableMap.of();
+    private ImmutableMap<String, ActionEnvironment.MappedValue> mappedEnvironment =
+        ImmutableMap.of();
     @Nullable private ActionEnvironment actionEnvironment = null;
     private ImmutableMap<String, String> executionInfo = ImmutableMap.of();
     private boolean useDefaultShellEnvironment = false;
@@ -715,6 +721,7 @@ public class SpawnAction extends AbstractAction implements CommandAction {
       this.outputs.addAll(other.outputs);
       this.resourceSetOrBuilder = other.resourceSetOrBuilder;
       this.environment = other.environment;
+      this.mappedEnvironment = other.mappedEnvironment;
       this.actionEnvironment = other.actionEnvironment;
       this.executionInfo = other.executionInfo;
       this.useDefaultShellEnvironment = other.useDefaultShellEnvironment;
@@ -760,7 +767,8 @@ public class SpawnAction extends AbstractAction implements CommandAction {
       ActionEnvironment env =
           createActionEnvironment(
               configuration, owner.getExecutionPlatform(), useDefaultShellEnvironment, environment);
-      return buildSpawnAction(owner, commandLines, configuration, env);
+      return buildSpawnAction(
+          owner, commandLines, configuration, env.withOverridingMappedVariables(mappedEnvironment));
     }
 
     @CheckReturnValue
@@ -953,6 +961,12 @@ public class SpawnAction extends AbstractAction implements CommandAction {
       this.environment = envInterner.intern(ImmutableMap.copyOf(environment));
       this.useDefaultShellEnvironment = false;
       return this;
+    }
+
+    /** Sets mapper-dependent variables that override the default and fixed environment. */
+    public void setMappedEnvironment(
+        ImmutableMap<String, ActionEnvironment.MappedValue> environment) {
+      this.mappedEnvironment = environment;
     }
 
     /**
