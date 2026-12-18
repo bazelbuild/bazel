@@ -50,6 +50,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
@@ -63,6 +64,9 @@ import javax.annotation.Nullable;
  * <p>Importantly, note that the glob matches are in an unspecified order.
  */
 public final class UnixGlob {
+  // Directory scans usually match many entries against one compiled pattern.
+  // A Matcher is mutable, so retain at most one per worker, never across workers.
+  private static final ThreadLocal<Matcher> lastMatcher = new ThreadLocal<>();
   private static final UnixGlobPathDiscriminator DEFAULT_DISCRIMINATOR =
       new UnixGlobPathDiscriminator() {};
 
@@ -250,7 +254,17 @@ public final class UnixGlob {
         patternCache == null
             ? makePatternFromWildcard(pattern)
             : patternCache.computeIfAbsent(pattern, p -> makePatternFromWildcard(p));
-    return regex.matcher(str).matches();
+    if (patternCache == null) {
+      return regex.matcher(str).matches();
+    }
+    Matcher matcher = lastMatcher.get();
+    if (matcher == null || matcher.pattern() != regex) {
+      matcher = regex.matcher(str);
+      lastMatcher.set(matcher);
+    } else {
+      matcher.reset(str);
+    }
+    return matcher.matches();
   }
 
   /**
@@ -837,10 +851,11 @@ public final class UnixGlob {
         return;
       }
 
+      boolean terminal = idx + 1 == context.patternParts.length;
       for (Dirent dent : dents) {
         Dirent.Type childType = dent.getType();
-        if (childType == Dirent.Type.UNKNOWN) {
-          // The file is a special file (fifo, etc.). No need to even match against the pattern.
+        // A regular file cannot lead to another component. Symlinks still need a stat.
+        if (childType == Dirent.Type.UNKNOWN || (!terminal && childType == Dirent.Type.FILE)) {
           continue;
         }
         if (matches(pattern, dent.getName(), cache)) {

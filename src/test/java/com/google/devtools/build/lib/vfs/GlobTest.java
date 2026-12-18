@@ -96,6 +96,17 @@ public class GlobTest {
   }
 
   @Test
+  public void recursiveGlobFollowsDirectorySymlinksWhenFilesAreNotTerminal() throws Exception {
+    tmpPath.getChild("link").createSymbolicLink(tmpPath.getRelative("foo/bar"));
+    FileSystemUtils.createEmptyFile(tmpPath.getChild("ordinary"));
+
+    assertThat(
+            new UnixGlob.Builder(tmpPath, SyscallCache.NO_CACHE).addPattern("**/wiz/file").glob())
+        .containsExactly(
+            tmpPath.getRelative("foo/bar/wiz/file"), tmpPath.getRelative("link/wiz/file"));
+  }
+
+  @Test
   public void testQuestionMarkMatch() throws Exception {
     assertGlobMatches("foo?", /* => */ "food", "fool");
   }
