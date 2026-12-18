@@ -262,6 +262,7 @@ public class GenRuleBaseRule implements RuleDefinition {
         </p>
         <!-- #END_BLAZE_RULE.ATTRIBUTE --> */
         .add(attr("message", STRING))
+        .add(BaseRuleClasses.shellExecutableTargetAttribute())
         /*<!-- #BLAZE_RULE(genrule).ATTRIBUTE(output_licenses) -->
         See <a href="${link common-definitions#binary.output_licenses}"><code>common attributes
         </code></a>

@@ -405,6 +405,7 @@ bazel_fragments["ProtoConfiguration$Options"] = fragment(
 bazel_fragments["ShellConfiguration$Options"] = fragment(
     propagate = [
         "//command_line_option:shell_executable",
+        "//command_line_option:shell_executable_target",
     ],
 )
 

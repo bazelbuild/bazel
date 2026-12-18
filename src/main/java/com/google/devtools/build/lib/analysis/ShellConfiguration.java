@@ -14,9 +14,11 @@
 package com.google.devtools.build.lib.analysis;
 
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.LabelConverter;
 import com.google.devtools.build.lib.analysis.config.Fragment;
 import com.google.devtools.build.lib.analysis.config.FragmentOptions;
 import com.google.devtools.build.lib.analysis.config.RequiresOptions;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.OptionsUtils.PathFragmentConverter;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -52,10 +54,12 @@ public class ShellConfiguration extends Fragment {
   }
 
   @Nullable private final PathFragment defaultShellExecutableFromOptions;
+  @Nullable private final Label shellExecutableTarget;
 
   public ShellConfiguration(BuildOptions buildOptions) {
-    this.defaultShellExecutableFromOptions =
-        optionsBasedDefault.apply(buildOptions.get(Options.class));
+    Options options = buildOptions.get(Options.class);
+    this.defaultShellExecutableFromOptions = optionsBasedDefault.apply(options);
+    this.shellExecutableTarget = options.getShellExecutableTarget();
   }
 
   static Optional<PathFragment> getShellExecutable(OS os) {
@@ -66,6 +70,12 @@ public class ShellConfiguration extends Fragment {
   @Nullable
   PathFragment getOptionsBasedDefault() {
     return defaultShellExecutableFromOptions;
+  }
+
+  /** Returns the target set by {@code --shell_executable_target}, or null. */
+  @Nullable
+  public Label getShellExecutableTarget() {
+    return shellExecutableTarget;
   }
 
   /** An option that tells Bazel where the shell is. */
@@ -94,5 +104,29 @@ public class ShellConfiguration extends Fragment {
     public abstract PathFragment getShellExecutable();
 
     public abstract void setShellExecutable(PathFragment value);
+
+    @Option(
+        name = "shell_executable_target",
+        converter = LabelConverter.class,
+        defaultValue = "null",
+        documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
+        effectTags = {
+          OptionEffectTag.LOADING_AND_ANALYSIS,
+          OptionEffectTag.CHANGES_INPUTS,
+          OptionEffectTag.ACTION_COMMAND_LINES
+        },
+        help =
+            """
+            An executable target to use as the shell of genrules, `ctx.actions.run_shell`,
+            `ctx.resolve_command` and extra actions. It is built for the execution platform of
+            the rule's default execution group. Its executable replaces `--shell_executable` on
+            those command lines, and its files and default runfiles become inputs of each such
+            action, so the shell is part of the action key and is available to sandboxed and
+            remote execution. Rules in the package of this target, test actions and `bazel run`
+            keep using `--shell_executable`.
+            """)
+    public abstract Label getShellExecutableTarget();
+
+    public abstract void setShellExecutableTarget(Label value);
   }
 }
