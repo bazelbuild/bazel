@@ -501,7 +501,6 @@ public final class SkyframeBuildView {
               .addAll(aspectKeys)
               .build();
       if (shouldCheckForConflicts(checkForActionConflicts, newKeys)) {
-        largestTopLevelKeySetCheckedForConflicts = newKeys;
         // This operation is somewhat expensive, so we only do it if the graph might have changed in
         // some way -- either we analyzed a new target or we invalidated an old one or are building
         // targets together that haven't been built before.
@@ -519,7 +518,19 @@ public final class SkyframeBuildView {
                 .build();
         eventBus.post(new AnalysisGraphStatsEvent(buildGraphMetrics));
         interTargetConflicts = conflictsAndStats.conflicts();
-        someActionLookupValueEvaluated = false;
+        // Recorded now, since under --nokeep_going an analysis error below throws before the
+        // conflicts are reported.
+        foundActionConflictInLatestCheck = !interTargetConflicts.isEmpty();
+        // The traversal skips the top-level keys whose evaluation was stopped by an error under
+        // --nokeep_going. Like an interrupted check, which doesn't get here, their check must be
+        // redone even if the next build sees no change, since what made this build check, such as
+        // dirtied action lookup nodes, is forgotten at the end of the command.
+        if (allDone(evaluationResult, ctKeys) && allDone(evaluationResult, topLevelAspectsKeys)) {
+          largestTopLevelKeySetCheckedForConflicts = newKeys;
+          someActionLookupValueEvaluated = false;
+        } else {
+          largestTopLevelKeySetCheckedForConflicts = ImmutableSet.of();
+        }
       }
     }
 
@@ -770,6 +781,7 @@ public final class SkyframeBuildView {
                 : UPON_CONFIGURED_OBJECT_CREATION
             : NONE;
     skyframeExecutor.setConflictCheckingModeInThisBuild(conflictCheckingMode);
+    boolean conflictCheckComplete = false;
 
     try (AnalysisOperationWatcher autoCloseableWatcher =
         AnalysisOperationWatcher.createAndRegisterWithEventBus(
@@ -805,6 +817,16 @@ public final class SkyframeBuildView {
                   keepGoing,
                   executors.executionParallelism(),
                   executor);
+          // A top-level key is checked before its analysis concludes, which removes it from
+          // topLevelKeys. The check is complete unless a key without an error is left, because the
+          // build was interrupted or stopped by an error under --nokeep_going.
+          conflictCheckComplete = allHaveErrors(topLevelKeys, mainEvaluationResult);
+          if (keepGoing && conflictCheckingMode != NONE && mainEvaluationResult.hasError()) {
+            // A conflict is an error, but it is only told apart from the others once the errors
+            // are processed, after the exclusive tests and coverage below. Assume one until then,
+            // in case the build is interrupted before that.
+            foundActionConflictInLatestCheck = true;
+          }
         } finally {
           buildResultListener.stopAnalysisTimer();
           if (shouldClearSyscallCache) {
@@ -819,10 +841,17 @@ public final class SkyframeBuildView {
           clearTrimmingCaches();
 
           // These attributes affect whether conflict checking will be done during the next build.
-          if (shouldCheckForConflicts(checkForActionConflicts, newKeys)) {
-            largestTopLevelKeySetCheckedForConflicts = newKeys;
+          // An incomplete check must be redone even if the next build sees no change, since what
+          // made this build check, such as dirtied action lookup nodes, is forgotten at the end of
+          // the command.
+          if (conflictCheckComplete) {
+            if (shouldCheckForConflicts(checkForActionConflicts, newKeys)) {
+              largestTopLevelKeySetCheckedForConflicts = newKeys;
+            }
+            someActionLookupValueEvaluated = false;
+          } else if (conflictCheckingMode != NONE) {
+            largestTopLevelKeySetCheckedForConflicts = ImmutableSet.of();
           }
-          someActionLookupValueEvaluated = false;
         }
 
         // The exclusive tests whose analysis succeeded i.e. those that can be run.
@@ -1356,6 +1385,15 @@ public final class SkyframeBuildView {
     }
     return new AnalysisFailedCause(
         causeLabel, configurationIdMessage(causeConfigKey), detailedExitCode);
+  }
+
+  private static boolean allHaveErrors(Set<SkyKey> keys, EvaluationResult<SkyValue> result) {
+    return keys.stream().allMatch(key -> result.getError(key) != null);
+  }
+
+  /** Whether every key has a value or an error, which it lacks if its evaluation was stopped. */
+  private static boolean allDone(EvaluationResult<?> result, List<? extends SkyKey> keys) {
+    return keys.stream().allMatch(key -> result.get(key) != null || result.getError(key) != null);
   }
 
   private boolean shouldCheckForConflicts(
