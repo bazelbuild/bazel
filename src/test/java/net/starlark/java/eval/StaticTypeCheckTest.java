@@ -758,6 +758,62 @@ public final class StaticTypeCheckTest {
   }
 
   @Test
+  public void typeAlias_fromModuleWithoutTypeResolution_canBeLoadedAndUsedAsTypeConstructor()
+      throws Exception {
+    Module depModule = Module.create();
+    StarlarkSemantics noTypeChecking =
+        StarlarkSemantics.builder()
+            .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, false)
+            .build();
+    FileOptions noResolveTypeSyntax =
+        FileOptions.builder()
+            .allowTypeSyntax(true)
+            .resolveTypeSyntax(false)
+            .tolerateInvalidTypeExpressions(true)
+            .build();
+    try (Mutability depMutability = Mutability.create("dep")) {
+      StarlarkThread depThread = StarlarkThread.createTransient(depMutability, noTypeChecking);
+      var _ =
+          Starlark.execFile(
+              ParserInput.fromLines(
+                  """
+                  type int_or_str = int | str
+                  type optional_list_of[T] = list[T] | None
+                  # The following would be an error if resolveTypeSyntax were enabled.
+                  type bad_rhs = NoSuchType
+                  """),
+              noResolveTypeSyntax,
+              depModule,
+              depThread);
+    }
+
+    loader = name -> name.equals("dep.bzl") ? depModule : null;
+
+    assertValid(
+        """
+        load("dep.bzl", "int_or_str", "optional_list_of", "bad_rhs")
+        x: int_or_str = False
+        y: optional_list_of[int] = "not a list"
+        z: optional_list_of = 123
+        w: bad_rhs = None
+        """);
+
+    assertInvalid(
+        "'int_or_str' does not accept arguments",
+        """
+        load("dep.bzl", "int_or_str")
+        x: int_or_str[int] = 1
+        """);
+
+    assertInvalid(
+        "optional_list_of[] accepts exactly 1 argument but got 2",
+        """
+        load("dep.bzl", "optional_list_of")
+        x: optional_list_of[int, str] = []
+        """);
+  }
+
+  @Test
   public void nonTypeConstructorLoadedValues_cannotBeUsedAsTypeConstructors() throws Exception {
     Module depModule = Module.create();
     try (Mutability depMutability = Mutability.create("dep")) {

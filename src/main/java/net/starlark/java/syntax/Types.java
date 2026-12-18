@@ -2362,6 +2362,17 @@ public final class Types {
     };
   }
 
+  /**
+   * Returns a type constructor of the given arity and name that always evaluates to {@link #ANY}.
+   *
+   * <p>Used for the runtime value of a type alias statement when type tagging is disabled, so that
+   * the alias can still be exported and loaded, and applied with its declared arity.
+   */
+  public static TypeConstructor alwaysAnyConstructor(String name, int arity) {
+    checkArgument(arity >= 0, "arity must be non-negative, got %s", arity);
+    return arity == 0 ? wrapType(name, ANY) : new TypeConstructor.Composite(name, arity, ANY);
+  }
+
   static ImmutableList<StarlarkType> toStarlarkTypes(
       String name, ImmutableList<TypeConstructor.Term> args) throws TypeConstructor.Failure {
     for (TypeConstructor.Term arg : args) {
