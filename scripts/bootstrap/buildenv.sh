@@ -98,6 +98,12 @@ freebsd)
   JAVA_HOME="${JAVA_HOME:-$(ls -d /usr/local/openjdk[0-9]* 2>/dev/null | sort -V | tail -n 1)}"
   ;;
 
+netbsd)
+  # JAVA_HOME must point to a Java installation. The packages install
+  # under /usr/pkg/java/openjdk<N>; take the newest one present.
+  JAVA_HOME="${JAVA_HOME:-$(ls -d /usr/pkg/java/openjdk[0-9]* 2>/dev/null | sed 's:^/usr/pkg/java/openjdk::' | sort -n | tail -n 1 | sed 's:^:/usr/pkg/java/openjdk:')}"
+  ;;
+
 openbsd)
   # JAVA_HOME must point to a Java installation. The packages install
   # under /usr/local/jdk-<N>; take the newest one present.
