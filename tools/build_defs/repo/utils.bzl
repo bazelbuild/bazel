@@ -257,6 +257,8 @@ def patch(ctx, patches = None, patch_cmds = None, patch_cmds_win = None, patch_t
             ctx.patch(patchfile, strip, directory = patch_directory or "")
     else:
         for patchfile in patches:
+            # Auto-watching also permits patches generated inside this repository.
+            ctx.read(patchfile, watch = "auto")
             command = "{patchtool} {patch_args} < {patchfile}".format(
                 patchtool = patch_tool,
                 patchfile = ctx.path(patchfile),
