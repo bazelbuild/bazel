@@ -114,6 +114,24 @@ int StatByHandle(const WCHAR* path, bool follow_reparse_points,
       !::GetFileInformationByHandleEx(handle, FileStandardInfo, &standard,
                                       sizeof(standard))) {
     DWORD err = ::GetLastError();
+    // Win32 opens the NUL device for a path ending in NUL, whatever is on disk.
+    // The "\\?\" form names the entry on disk, so ask that whether one exists.
+    if (err == ERROR_INVALID_PARAMETER &&
+        ::GetFileType(handle) == FILE_TYPE_CHAR) {
+      if (::GetFileAttributesW(AddUncPrefixMaybe(path).c_str()) ==
+          INVALID_FILE_ATTRIBUTES) {
+        DWORD disk_err = ::GetLastError();
+        if (disk_err == ERROR_FILE_NOT_FOUND ||
+            disk_err == ERROR_PATH_NOT_FOUND) {
+          return StatResult::kDoesNotExist;
+        }
+        error = MakeErrorMessage(WSTR(__FILE__), __LINE__,
+                                 L"GetFileAttributesW", path, disk_err);
+        return StatResult::kError;
+      }
+      result = {FILE_ATTRIBUTE_DEVICE, 0, {}, {}};
+      return StatResult::kSuccess;
+    }
     error = MakeErrorMessage(WSTR(__FILE__), __LINE__,
                              L"GetFileInformationByHandleEx", path, err);
     return StatResult::kError;
