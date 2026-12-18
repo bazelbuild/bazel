@@ -36,6 +36,7 @@ import com.google.devtools.common.options.OptionEffectTag;
 import com.google.devtools.common.options.OptionMetadataTag;
 import com.google.devtools.common.options.OptionsClass;
 import com.google.devtools.common.options.OptionsParsingException;
+import com.google.devtools.common.options.TriState;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -389,6 +390,17 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
   public abstract boolean getRemoteUploadLocalResults();
 
   public abstract void setRemoteUploadLocalResults(boolean value);
+
+  @Option(
+      name = "experimental_remote_repo_contents_cache_upload",
+      defaultValue = "auto",
+      documentationCategory = OptionDocumentationCategory.REMOTE,
+      effectTags = {OptionEffectTag.UNKNOWN},
+      help =
+          "Whether to upload repository contents to the remote cache when"
+              + " --experimental_remote_repo_contents_cache is enabled. If set to auto, use"
+              + " --remote_upload_local_results.")
+  public abstract TriState getRemoteRepoContentsCacheUpload();
 
   @Option(
       name = "remote_build_event_upload",
