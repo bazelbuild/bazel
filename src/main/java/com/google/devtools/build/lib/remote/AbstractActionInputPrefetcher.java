@@ -227,6 +227,12 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
   private final Striped<ReadWriteLock> treeArtifactLocks =
       Striped.lazyWeakReadWriteLock(Integer.MAX_VALUE);
 
+  // Canonical paths of the parent directories of inputs outside the exec root. A prefetcher lives
+  // for a single command, during which the symlinks in external repos don't change, so a parent
+  // shared by many inputs is only resolved once instead of once per input of every spawn. Only
+  // successful resolutions are kept, as a missing parent may still be created.
+  private final ConcurrentHashMap<Path, Path> resolvedParents = new ConcurrentHashMap<>();
+
   /**
    * A symlink in the output tree that either points to another artifact's absolute path or
    * represents an unresolved symlink with its target path preserved verbatim.
@@ -638,15 +644,18 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
    * a symlink.
    */
   @Nullable
-  private static Path getFirstSymlinkOnPath(Path path) throws IOException {
+  private Path getFirstSymlinkOnPath(Path path) throws IOException {
     Path parent = checkNotNull(path.getParentDirectory());
-    Path resolvedParent;
-    try {
-      resolvedParent = parent.resolveSymbolicLinks();
-    } catch (IOException e) {
-      // The parent doesn't exist or is reached through a dangling symlink or a symlink loop, which
-      // are reproduced verbatim.
-      resolvedParent = parent;
+    Path resolvedParent = resolvedParents.get(parent);
+    if (resolvedParent == null) {
+      try {
+        resolvedParent = parent.resolveSymbolicLinks();
+        resolvedParents.put(parent, resolvedParent);
+      } catch (IOException e) {
+        // The parent doesn't exist or is reached through a dangling symlink or a symlink loop,
+        // which are reproduced verbatim.
+        resolvedParent = parent;
+      }
     }
     // Only the path itself and those of its ancestors that aren't also ancestors of the resolved
     // parent can be symlinks.
