@@ -22,6 +22,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.ImmutableSortedSet;
 import com.google.devtools.build.lib.analysis.AnalysisOptions;
 import com.google.devtools.build.lib.analysis.AspectCollection;
 import com.google.devtools.build.lib.analysis.OutputGroupInfo;
@@ -413,7 +414,8 @@ public class BuildRequest implements OptionsProvider {
             validationMode(),
             /* shouldRunTests= */ shouldRunTests()),
         buildOptions.getIncompatibleFailOnUnknownOutputGroups(),
-        /* forRunCommand= */ commandName.equals("run"));
+        /* forRunCommand= */ commandName.equals("run"),
+        ImmutableSortedSet.copyOf(buildOptions.getBuildActionsWithMnemonic()));
   }
 
   public ImmutableList<String> getAspects() {
