@@ -386,7 +386,8 @@ public final class ActionRewindStrategy {
     Set<ActionInput> lostInputsAndTransitiveOwners = new HashSet<>(lostInputs);
     lostInputsAndTransitiveOwners.addAll(owners.values());
 
-    ImmutableSet<PathFragment> lostRepoPaths = lostRepoPathsOf(lostInputs, metadataProvider);
+    ImmutableSet<PathFragment> lostResolvedPaths =
+        lostResolvedPathsOf(lostInputs, metadataProvider);
 
     // This graph tracks which Skyframe nodes must be rewound and the dependency relationships
     // between them.
@@ -442,7 +443,7 @@ public final class ActionRewindStrategy {
           depsToRewind,
           nestedSetsForPropagatingActions,
           lostInputsAndTransitiveOwners,
-          lostRepoPaths)) {
+          lostResolvedPaths)) {
         case SUCCESS:
           break;
         case MISSING_DEPENDENCIES:
@@ -459,7 +460,7 @@ public final class ActionRewindStrategy {
           depsToRewind,
           nestedSetsForPropagatingActions,
           lostInputsAndTransitiveOwners,
-          lostRepoPaths)) {
+          lostResolvedPaths)) {
         case SUCCESS:
           break;
         case MISSING_DEPENDENCIES:
@@ -930,21 +931,21 @@ public final class ActionRewindStrategy {
   }
 
   /**
-   * Returns the paths inside repositories that the given lost inputs resolve to: a derived artifact
-   * may have been materialized as a symlink to a source file in a repository, e.g. by a symlink
-   * action (see {@link FileArtifactValue#getResolvedPath}), and is then reported lost because the
-   * contents of that file are gone. Empty if lost source files can't be recovered at all.
+   * Returns the paths that the given lost inputs resolve to: a derived artifact may have been
+   * materialized as a symlink to a source file, e.g. by a symlink action (see {@link
+   * FileArtifactValue#getResolvedPath}), and is then reported lost because the contents of that
+   * file are gone. Empty if lost source files can't be recovered at all.
    *
    * <p>The metadata of an input that is first read during input discovery, e.g. a generated header
    * found by include scanning, is not available here, so such an input is rewound without the
    * source file it resolves to.
    */
-  private ImmutableSet<PathFragment> lostRepoPathsOf(
+  private ImmutableSet<PathFragment> lostResolvedPathsOf(
       ImmutableCollection<ActionInput> lostInputs, InputMetadataProvider metadataProvider) {
     if (repoFileSystem == null) {
       return ImmutableSet.of();
     }
-    ImmutableSet.Builder<PathFragment> repoPaths = ImmutableSet.builder();
+    ImmutableSet.Builder<PathFragment> resolvedPaths = ImmutableSet.builder();
     for (ActionInput lostInput : lostInputs) {
       if (!(lostInput instanceof DerivedArtifact)) {
         continue;
@@ -957,11 +958,11 @@ public final class ActionRewindStrategy {
         throw new IllegalStateException(e);
       }
       PathFragment resolvedPath = metadata != null ? metadata.getResolvedPath() : null;
-      if (resolvedPath != null && repoFileSystem.isRepoPath(resolvedPath)) {
-        repoPaths.add(resolvedPath);
+      if (resolvedPath != null) {
+        resolvedPaths.add(resolvedPath);
       }
     }
-    return repoPaths.build();
+    return resolvedPaths.build();
   }
 
   private enum CheckActionsStatus {
@@ -981,7 +982,7 @@ public final class ActionRewindStrategy {
       ImmutableList.Builder<ActionAnalysisMetadata> depsToRewind,
       SetMultimap<ActionAndLookupData, ArtifactNestedSetKey> nestedSetDeps,
       Set<ActionInput> lostInputsAndTransitiveOwners,
-      ImmutableSet<PathFragment> lostRepoPaths)
+      ImmutableSet<PathFragment> lostResolvedPaths)
       throws InterruptedException {
     boolean missingDependencies = false;
     var uncheckedActions = new ArrayDeque<ActionAndLookupData>(actionsToCheck.size());
@@ -1005,7 +1006,7 @@ public final class ActionRewindStrategy {
             sourceTargetsToCheck,
             nestedSetDeps,
             lostInputsAndTransitiveOwners,
-            lostRepoPaths);
+            lostResolvedPaths);
       }
 
       for (SourceArtifact sourceTarget : sourceTargetsToCheck) {
@@ -1018,8 +1019,8 @@ public final class ActionRewindStrategy {
         // action file system records the fully resolved one, which differs below a symlinked
         // directory.
         boolean lost =
-            lostRepoPaths.contains(sourceTarget.getPath().asFragment())
-                || lostRepoPaths.contains(
+            lostResolvedPaths.contains(sourceTarget.getPath().asFragment())
+                || lostResolvedPaths.contains(
                     file.realRootedPath(sourceTarget.getRootedPath()).asPath().asFragment());
         if (lost && rewindLostSourceFile(rewindGraph, sourceTarget, file)) {
           rewindGraph.putEdge(actionAndLookupData.lookupData(), sourceTarget);
@@ -1076,8 +1077,8 @@ public final class ActionRewindStrategy {
    * For a propagating {@code action} with key {@code actionKey}, add its generated inputs' keys to
    * {@code rewindGraph}, add edges from {@code actionKey} to those keys, add any {@link Artifact}s
    * to {@code newlyVisitedArtifacts}, and add any {@link ActionLookupData}s to {@code
-   * newlyVisitedActions}. External source inputs that a lost input might resolve to are added to
-   * {@code sourceTargetsToCheck} instead.
+   * newlyVisitedActions}. Source inputs that a lost input might resolve to are added to {@code
+   * sourceTargetsToCheck} instead.
    */
   private void addPropagatingActionDepsAndGetNewlyVisitedArtifactsAndActions(
       MutableGraph<SkyKey> rewindGraph,
@@ -1087,7 +1088,7 @@ public final class ActionRewindStrategy {
       ArrayList<SourceArtifact> sourceTargetsToCheck,
       SetMultimap<ActionAndLookupData, ArtifactNestedSetKey> nestedSetDeps,
       Set<ActionInput> lostInputsAndTransitiveOwners,
-      ImmutableSet<PathFragment> lostRepoPaths) {
+      ImmutableSet<PathFragment> lostResolvedPaths) {
     Action action = actionAndLookupData.actionAnalysisMetadata();
     ActionLookupData actionKey = actionAndLookupData.lookupData();
 
@@ -1097,7 +1098,7 @@ public final class ActionRewindStrategy {
         // output of a symlink action, it is the source file's contents that are gone. A source file
         // served from the remote repo contents cache is recovered by rewinding the fetch of its
         // repo, on which this action depends through the source artifact.
-        if (!lostRepoPaths.isEmpty() && sourceArtifact.getRoot().isExternal()) {
+        if (!lostResolvedPaths.isEmpty()) {
           sourceTargetsToCheck.add(sourceArtifact);
         }
         continue;
