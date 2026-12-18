@@ -211,6 +211,10 @@ public class SpawnAction extends AbstractAction implements CommandAction {
     return attributes.env;
   }
 
+  void fingerprintSpawnEnvironment(Fingerprint fp) {
+    attributes.env.addTo(fp);
+  }
+
   @VisibleForTesting
   public CommandLines getCommandLines() {
     return commandLines;
@@ -426,7 +430,7 @@ public class SpawnAction extends AbstractAction implements CommandAction {
         PathMappers.getEffectiveOutputPathsMode(outputPathsMode, getMnemonic(), getExecutionInfo()),
         fp);
     fp.addString(attributes.mnemonic);
-    attributes.env.addTo(fp);
+    fingerprintSpawnEnvironment(fp);
     fp.addStringMap(getExecutionInfo());
     PathMappers.addToFingerprint(
         getMnemonic(),

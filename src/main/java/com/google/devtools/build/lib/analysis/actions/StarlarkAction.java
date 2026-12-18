@@ -47,6 +47,7 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.StarlarkAction.Code;
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.protobuf.ByteString;
 import java.io.BufferedReader;
@@ -498,6 +499,17 @@ public class StarlarkAction extends SpawnAction {
         return null;
       }
       return createInputs(inputFilesForExtraAction, allStarlarkActionInputs);
+    }
+
+    @Override
+    void fingerprintSpawnEnvironment(Fingerprint fp) {
+      super.fingerprintSpawnEnvironment(fp);
+      if (shadowedAction.orElse(null) instanceof SpawnAction spawn) {
+        // Inherited paths expand with this action's mapper. Preserve their bindings in the key
+        // even if a literal and a mappable value render identically during analysis.
+        fp.addString("shadowed spawn environment");
+        spawn.fingerprintSpawnEnvironment(fp);
+      }
     }
 
     @Override
