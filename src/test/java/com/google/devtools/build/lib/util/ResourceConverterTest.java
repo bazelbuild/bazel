@@ -91,6 +91,35 @@ public class ResourceConverterTest {
   }
 
   @Test
+  public void convertHostCpus_withMultiDigitDecimal_appliesOperator() throws Exception {
+    LocalHostComputeResources.setLocalHostComputeResourcesOverride(0, 2);
+    resourceConverter = new ResourceConverter.IntegerConverter(() -> 5, 1, Integer.MAX_VALUE);
+    assertThat(resourceConverter.convert("HOST_CPUS*12.5")).isEqualTo(25);
+  }
+
+  @Test
+  public void convertHostRam_withMultiDigitDecimal_appliesOperator() throws Exception {
+    LocalHostComputeResources.setLocalHostComputeResourcesOverride(4096, 0);
+    resourceConverter = new ResourceConverter.IntegerConverter(() -> 5, 1, Integer.MAX_VALUE);
+    assertThat(resourceConverter.convert("HOST_RAM-2048.0")).isEqualTo(2048);
+  }
+
+  @Test
+  public void convertAuto_withMultiDigitDecimal_appliesOperator() throws Exception {
+    resourceConverter = new ResourceConverter.DoubleConverter(() -> 20.0, 1.0, Double.MAX_VALUE);
+    assertThat(resourceConverter.convert("auto-10.5")).isEqualTo(9.5);
+  }
+
+  @Test
+  public void convertKeyword_withMalformedFloat_throwsException() {
+    resourceConverter = new ResourceConverter.IntegerConverter(() -> null, 1, Integer.MAX_VALUE);
+    OptionsParsingException thrown =
+        assertThrows(
+            OptionsParsingException.class, () -> resourceConverter.convert("HOST_CPUS*1x5"));
+    assertThat(thrown).hasMessageThat().contains("does not follow correct syntax");
+  }
+
+  @Test
   public void convertHostCpus_returnsCpuSetting() throws Exception {
     LocalHostComputeResources.setLocalHostComputeResourcesOverride(1, 15);
     resourceConverter = new ResourceConverter.IntegerConverter(() -> 5, 1, Integer.MAX_VALUE);
