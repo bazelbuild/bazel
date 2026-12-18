@@ -15,7 +15,10 @@ package com.google.devtools.build.lib.concurrent;
 
 import java.lang.Thread.UncaughtExceptionHandler;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.ForkJoinWorkerThread;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
@@ -44,6 +47,62 @@ public class NamedForkJoinPool extends ForkJoinPool {
   public static NamedForkJoinPool newNamedPool(
       String name, int numThreads, @Nullable UncaughtExceptionHandler uncaughtExceptionHandler) {
     return new NamedForkJoinPool(name, numThreads, uncaughtExceptionHandler);
+  }
+
+  /** A named pool with one spare per worker for managed waits during analysis. */
+  public static ForkJoinPool newBlockingPool(String name, int parallelism) {
+    return new BlockingPool(name, parallelism);
+  }
+
+  private static final class BlockingPool extends ForkJoinPool {
+    BlockingPool(String name, int parallelism) {
+      super(
+          parallelism,
+          new NamedForkJoinWorkerThreadFactory(name + "-%s"),
+          /* handler= */ null,
+          /* asyncMode= */ false,
+          /* corePoolSize= */ parallelism,
+          /* maximumPoolSize= */ Math.min(32767, parallelism * 2),
+          /* minimumRunnable= */ parallelism,
+          /* saturate= */ pool -> true,
+          /* keepAliveTime= */ 60,
+          TimeUnit.SECONDS);
+    }
+  }
+
+  /** Acquires a permit, compensating for the wait only on a pool with bounded spares. */
+  public static void acquire(Semaphore signal) throws InterruptedException {
+    if (ForkJoinTask.getPool() instanceof BlockingPool) {
+      ForkJoinPool.managedBlock(new SemaphoreBlocker(signal));
+    } else {
+      signal.acquire();
+    }
+  }
+
+  private static final class SemaphoreBlocker implements ForkJoinPool.ManagedBlocker {
+    private final Semaphore signal;
+    private boolean acquired;
+
+    SemaphoreBlocker(Semaphore signal) {
+      this.signal = signal;
+    }
+
+    @Override
+    public boolean isReleasable() {
+      if (!acquired && !Thread.currentThread().isInterrupted()) {
+        acquired = signal.tryAcquire();
+      }
+      return acquired;
+    }
+
+    @Override
+    public boolean block() throws InterruptedException {
+      if (!acquired) {
+        signal.acquire();
+        acquired = true;
+      }
+      return true;
+    }
   }
 
   private NamedForkJoinPool(
