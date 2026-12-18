@@ -37,6 +37,7 @@ import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkFloat;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
+import net.starlark.java.syntax.DotExpression;
 import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.TokenKind;
 
@@ -226,8 +227,17 @@ public abstract sealed class StarlarkInfoWithSchema extends StarlarkInfo {
   @Nullable
   @Override
   public final Object getValue(String name) {
-    ImmutableMap<String, Integer> fields = provider.getFields();
-    int i = indexOfField(name, fields);
+    return readField(indexOfField(name, provider.getFields()));
+  }
+
+  @Nullable
+  @Override
+  public final Object getValueAtDot(StarlarkSemantics semantics, DotExpression dot) {
+    return readField(dot.fieldIndex(provider.getFields()));
+  }
+
+  @Nullable
+  private Object readField(int i) {
     if (i < 0) {
       return null;
     }
@@ -626,6 +636,10 @@ public abstract sealed class StarlarkInfoWithSchema extends StarlarkInfo {
   private static final class SchemaN extends StarlarkInfoWithSchema {
     private final Object[] vs;
 
+    // Export and freezing can change field and provider hashes. Only remember a hash
+    // once both are stable. A benign race or a zero result just recomputes it.
+    private transient int cachedHashCode;
+
     SchemaN(StarlarkProvider provider, Object[] vs) {
       super(provider);
       this.vs = vs;
@@ -639,6 +653,7 @@ public abstract sealed class StarlarkInfoWithSchema extends StarlarkInfo {
     @Override
     void setValueAt(int i, Object val) {
       vs[i] = val;
+      cachedHashCode = 0;
     }
 
     @Override
@@ -648,7 +663,14 @@ public abstract sealed class StarlarkInfoWithSchema extends StarlarkInfo {
 
     @Override
     public int hashCode() {
-      return 31 * getProvider().hashCode() + Arrays.hashCode(vs);
+      int hash = cachedHashCode;
+      if (hash == 0) {
+        hash = 31 * getProvider().hashCode() + Arrays.hashCode(vs);
+        if (isImmutable()) {
+          cachedHashCode = hash;
+        }
+      }
+      return hash;
     }
 
     @Override
