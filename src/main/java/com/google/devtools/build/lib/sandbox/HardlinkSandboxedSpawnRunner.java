@@ -28,14 +28,16 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
 
 /**
- * Runs a spawn in its own execution root whose inputs are hard links to (or, across volumes, copies
- * of) the files in the main execution root.
+ * Runs a spawn in its own execution root that links to the files in the main execution root. On
+ * Windows, the inputs are hard links to (or, where linking fails, copies of) those files. On Linux
+ * and macOS, where the whole execution root is writable, the inputs are relative symlinks into a
+ * separate tree of such hard links in the sandbox directory.
  *
  * <p>The spawn is not isolated from the rest of the file system. This runner exists for hosts
  * without any other sandbox, such as Windows without the BuildXL sandbox, so that spawns whose
  * paths are rewritten by a {@link com.google.devtools.build.lib.actions.PathMapper}, which can't
- * run in the main execution root, can still run locally. Hard links instead of symlinks keep tools
- * that resolve symlinks inside the sandbox, and need no symlink privilege on Windows.
+ * run in the main execution root, can still run locally. As the inputs resolve to hard links in
+ * the sandbox, tools that resolve symlinks stay inside it, and Windows needs no symlink privilege.
  */
 final class HardlinkSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
 
