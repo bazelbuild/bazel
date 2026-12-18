@@ -69,6 +69,7 @@ public final class RewindingInconsistencyUtils {
     SkyFunctionName functionName = key.functionName();
     return functionName.equals(SkyFunctions.FILE)
         || functionName.equals(FileStateKey.FILE_STATE)
+        || functionName.equals(SkyFunctions.RECURSIVE_FILESYSTEM_TRAVERSAL)
         || functionName.equals(SkyFunctions.REPOSITORY_DIRECTORY)
         || functionName.equals(SkyFunctions.PACKAGE_LOOKUP);
   }

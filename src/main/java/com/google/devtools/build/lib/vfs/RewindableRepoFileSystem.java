@@ -49,11 +49,10 @@ public interface RewindableRepoFileSystem {
   void markLostRepoFile(RepositoryName repo);
 
   /**
-   * Returns whether the contents of the given repo have been retrieved from the remote repo contents
-   * cache during this command, so that a file of it that the remote cache has lost can be restored
-   * by rewinding its fetch.
+   * Returns whether the given repository has files that are no longer available in the remote cache
+   * and have not been restored yet.
    */
-  boolean isServedFromCache(RepositoryName repo);
+  boolean hasLostFiles(RepositoryName repo);
 
   /**
    * Records that the given repository has been fetched anew by running its repo rule, which

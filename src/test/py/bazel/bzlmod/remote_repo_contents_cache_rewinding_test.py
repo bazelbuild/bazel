@@ -333,12 +333,20 @@ class RemoteRepoContentsCacheRewindingTest(
     with open(self.Path('bazel-bin/main/out.txt')) as f:
       self.assertEqual(f.read(), 'remote-source-dir-contents')
 
-  @parameterized.named_parameters(('_file', False), ('_directory', True))
-  def testLostRemoteFile_remoteExecutionUpload_mainRepoSymlink(self, directory):
+  @parameterized.named_parameters(
+      ('_file', 'link', 'data/data.txt', 'link'),
+      ('_directory', 'link', 'data', 'link/data.txt'),
+      ('_fileInDirectory', 'dir/sub/link', 'data/data.txt', 'dir/sub/link'),
+      ('_directoryInDirectory', 'dir/sub/link', 'data', 'dir/sub/link/data.txt'),
+  )
+  def testLostRemoteFile_remoteExecutionUpload_mainRepoSymlink(
+      self, link, target, lost_file
+  ):
     if self.IsWindows():
       self.skipTest('requires symlinks')
     # The input of the remotely executed action is a source file or directory
-    # of the main repo that is a symlink into a cached repo.
+    # of the main repo that is or contains a symlink into a cached repo.
+    src = link.split('/')[0]
     self.ScratchFile(
         'MODULE.bazel',
         [
@@ -363,19 +371,15 @@ class RemoteRepoContentsCacheRewindingTest(
         [
             'genrule(',
             '  name = "use_link",',
-            '  srcs = ["link"],',
+            f'  srcs = ["{src}"],',
             '  outs = ["out.txt"],',
-            '  cmd = "cat $(location link)%s > $@",'
-            % ('/data.txt' if directory else ''),
+            f'  cmd = "cat main/{lost_file} > $@",',
             ')',
         ],
     )
-    os.symlink(
-        os.path.join(
-            self.RepoDir('my_repo'), 'data' if directory else 'data/data.txt'
-        ),
-        self.Path('main/link'),
-    )
+    link_path = self.Path('main/' + link)
+    os.makedirs(os.path.dirname(link_path), exist_ok=True)
+    os.symlink(os.path.join(self.RepoDir('my_repo'), target), link_path)
     args = [
         'build',
         '//main:use_link',
@@ -1968,9 +1972,7 @@ class RemoteRepoContentsCacheRewindingTest(
     self.RestartRemoteWorker(['--noaction_cache_integrity_check'])
     # A source directory that is an action input contains a symlink into
     # another repo, which is served from the cache while the directory's own
-    # repo is not (the symlink excludes it from the cache). The action has no
-    # dependency on the other repo in Skyframe, so a lost file behind the
-    # symlink can only be fetched again by a retry of the build.
+    # repo is not (the symlink excludes it from the cache).
     self.ScratchFile(
         'MODULE.bazel',
         [
@@ -2020,8 +2022,6 @@ class RemoteRepoContentsCacheRewindingTest(
         '//main:read_linked',
         '--spawn_strategy=remote',
         '--remote_executor=grpc://localhost:' + str(self._worker_port),
-        '--rewind_lost_inputs',
-        '--experimental_remote_cache_eviction_retries=1',
     ]
     # Fetch both repos, then tree_repo for another value of MODE and finally
     # serve the first value's tree_repo from the cache while agg_repo stays as
@@ -2063,10 +2063,7 @@ class RemoteRepoContentsCacheRewindingTest(
     self.DeleteCasEntry(b'data for a')
     _, _, stderr = self.RunBazel(args + ['--repo_env=MODE=a'])
     stderr = '\n'.join(stderr)
-    self.assertEqual(
-        1,
-        stderr.count('Found transient remote cache error, retrying the build...'),
-    )
+    self.assertNotIn('retrying the build', stderr)
     self.assertIn('JUST FETCHED tree_repo a', stderr)
     self.assertNotIn('JUST FETCHED agg_repo', stderr)
     with open(self.Path('bazel-bin/main/out.txt')) as f:

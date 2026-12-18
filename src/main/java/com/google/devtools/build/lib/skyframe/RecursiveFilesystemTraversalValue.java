@@ -457,6 +457,11 @@ public final class RecursiveFilesystemTraversalValue implements SkyValue {
     }
 
     @Override
+    public RootedPath getResolvedSymlinkTarget() {
+      return path;
+    }
+
+    @Override
     public HasDigest getMetadata() {
       return metadata;
     }
@@ -513,6 +518,11 @@ public final class RecursiveFilesystemTraversalValue implements SkyValue {
     @Override
     public RootedPath getPath() {
       return symlink.linkName;
+    }
+
+    @Override
+    public RootedPath getResolvedSymlinkTarget() {
+      return path;
     }
 
     @Override
@@ -600,6 +610,14 @@ public final class RecursiveFilesystemTraversalValue implements SkyValue {
 
     /** Path of the file, directory or symlink. */
     RootedPath getPath();
+
+    /**
+     * Path that the symlink fully resolves to, or null if this isn't a symlink or it's dangling.
+     */
+    @Nullable
+    default RootedPath getResolvedSymlinkTarget() {
+      return null;
+    }
 
     /**
      * Return the best effort metadata about the target. Currently this will be a FileStateValue for

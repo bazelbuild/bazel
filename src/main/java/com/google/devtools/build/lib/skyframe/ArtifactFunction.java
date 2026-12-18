@@ -322,11 +322,7 @@ public final class ArtifactFunction implements SkyFunction {
     //
     // In the future, we need to make this result the source of truth for the files available to
     // the action so that we at least have consistency.
-    TraversalRequest request =
-        DirectoryArtifactTraversalRequest.create(
-            DirectTraversalRoot.forRootedPath(path),
-            /* skipTestingForSubpackage= */ true,
-            artifact);
+    TraversalRequest request = DirectoryArtifactTraversalRequest.forSourceDirectory(artifact);
     RecursiveFilesystemTraversalValue value;
     try {
       value =
@@ -562,6 +558,14 @@ public final class ArtifactFunction implements SkyFunction {
 
     private static final SkyKeyInterner<DirectoryArtifactTraversalRequest> interner =
         SkyKey.newInterner();
+
+    /** Returns the request for all files under the given source directory. */
+    public static DirectoryArtifactTraversalRequest forSourceDirectory(Artifact directory) {
+      return create(
+          DirectTraversalRoot.forRootedPath(directory.getRootedPath()),
+          /* skipTestingForSubpackage= */ true,
+          directory);
+    }
 
     private static DirectoryArtifactTraversalRequest create(
         DirectTraversalRoot root, boolean skipTestingForSubpackage, Artifact artifact) {

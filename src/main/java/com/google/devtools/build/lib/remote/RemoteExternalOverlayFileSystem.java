@@ -535,8 +535,8 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem
   }
 
   @Override
-  public boolean isServedFromCache(RepositoryName repo) {
-    return getInjectedRepo(repo.getName()) != null;
+  public boolean hasLostFiles(RepositoryName repo) {
+    return getLostFilesMarkerFile(repo) != null;
   }
 
   @Override

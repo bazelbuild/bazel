@@ -150,6 +150,13 @@ public final class RepoRewindingTest extends BuildIntegrationTestCase {
             rctx.symlink(Label("@repo_a//:src.txt"), "link.txt")
 
         link_repo = repository_rule(implementation = _link_repo_impl)
+
+        def _link_dir_repo_impl(rctx):
+            rctx.file("BUILD", "exports_files(['dir'])")
+            rctx.file("dir/own.txt", "own")
+            rctx.symlink(Label("@repo_a//:src.txt"), "dir/nested/link.txt")
+
+        link_dir_repo = repository_rule(implementation = _link_dir_repo_impl)
         """);
   }
 
@@ -427,6 +434,53 @@ public final class RepoRewindingTest extends BuildIntegrationTestCase {
     helper.verifyAllSpawnShimsConsumed();
     assertContents("new", "//test:consume");
     assertThat(rewindableFs.lostRepos).containsExactly(canonicalRepoName("repo_a"));
+    assertThat(rewoundKeys).contains(RepositoryDirectoryValue.key(canonicalRepoName("repo_a")));
+    assertThat(rewoundKeys)
+        .doesNotContain(RepositoryDirectoryValue.key(canonicalRepoName("repo_link")));
+  }
+
+  @Test
+  public void lostFileBelowSourceDirectoryInOtherRepo_otherRepoRewound() throws Exception {
+    writeRepoRule();
+    write("repo/content_a.txt", "old");
+    appendToModuleFile(
+        "my_repo = use_repo_rule('//repo:repo.bzl', 'my_repo')",
+        "my_repo(name = 'repo_a', content_file = 'content_a.txt')",
+        "link_dir_repo = use_repo_rule('//repo:repo.bzl', 'link_dir_repo')",
+        "link_dir_repo(name = 'repo_link')");
+    write(
+        "test/BUILD",
+        """
+        genrule(
+            name = "consume",
+            srcs = ["@repo_link//:dir"],
+            outs = ["out.txt"],
+            cmd = "cp $</nested/link.txt $@",
+        )
+        """);
+
+    helper.addSpawnShim(
+        "Executing genrule //test:consume",
+        (spawn, context) -> {
+          // Only the directory is an input of the action, but the file whose contents are lost lies
+          // in @repo_a, as recorded with the file system when the loss is noticed.
+          Artifact input = (Artifact) SpawnInputUtils.getInputWithName(spawn, "dir");
+          write("repo/content_a.txt", "new");
+          RepositoryName repoA = canonicalRepoName("repo_a");
+          var unused =
+              getOutputBase()
+                  .getRelative("external")
+                  .getRelative(repoA.getMarkerFileName())
+                  .delete();
+          rewindableFs.markLostRepoFile(repoA);
+          return helper.createLostInputsExecException(context, ImmutableList.of(input));
+        });
+
+    List<SkyKey> rewoundKeys = helper.collectOrderedRewoundKeys();
+    buildTarget("//test:consume");
+
+    helper.verifyAllSpawnShimsConsumed();
+    assertContents("new", "//test:consume");
     assertThat(rewoundKeys).contains(RepositoryDirectoryValue.key(canonicalRepoName("repo_a")));
     assertThat(rewoundKeys)
         .doesNotContain(RepositoryDirectoryValue.key(canonicalRepoName("repo_link")));
@@ -1184,8 +1238,8 @@ public final class RepoRewindingTest extends BuildIntegrationTestCase {
     }
 
     @Override
-    public boolean isServedFromCache(RepositoryName repo) {
-      return true;
+    public boolean hasLostFiles(RepositoryName repo) {
+      return lostRepos.contains(repo);
     }
 
     @Override

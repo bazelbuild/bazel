@@ -84,7 +84,7 @@ public abstract class TraversalRequest implements ExecutionPhaseSkyKey {
       DirectTraversalRoot root, boolean skipTestingForSubpackage);
 
   /** Creates a new request to traverse a child element in the current directory (the root). */
-  final TraversalRequest forChildEntry(String child) {
+  public final TraversalRequest forChildEntry(String child) {
     DirectTraversalRoot newTraversalRoot =
         DirectTraversalRoot.forRootAndPath(
             root().getRootPart(), root().getRelativePart().getRelative(child));

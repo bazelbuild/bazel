@@ -65,8 +65,12 @@ import com.google.devtools.build.lib.server.FailureDetails.ActionRewinding.Code;
 import com.google.devtools.build.lib.skyframe.ActionUtils;
 import com.google.devtools.build.lib.skyframe.ArtifactFunction;
 import com.google.devtools.build.lib.skyframe.ArtifactFunction.ArtifactDependencies;
+import com.google.devtools.build.lib.skyframe.ArtifactFunction.DirectoryArtifactTraversalRequest;
+import com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalValue;
+import com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalValue.ResolvedFile;
 import com.google.devtools.build.lib.skyframe.SkyframeActionExecutor;
 import com.google.devtools.build.lib.skyframe.TopLevelActionLookupKeyWrapper;
+import com.google.devtools.build.lib.skyframe.TraversalRequest;
 import com.google.devtools.build.lib.skyframe.proto.ActionRewind.ActionDescription;
 import com.google.devtools.build.lib.skyframe.proto.ActionRewind.ActionRewindEvent;
 import com.google.devtools.build.lib.skyframe.proto.ActionRewind.LostInput;
@@ -333,32 +337,13 @@ public final class ActionRewindStrategy {
       // can still trigger invocation retries in BlazeCommandDispatcher without passing here.
       return;
     }
-    throw failWithoutRewinding(
-        lostArtifacts,
-        lostType,
-        listener,
-        "Unexpected lost %s (pass --rewind_lost_inputs to enable recovery): %s"
-            .formatted(lostType.description, prettyPrint(lostArtifacts.values())),
-        lostType.codeWhenDisabled);
-  }
-
-  /**
-   * Returns the exception to fail the action with when the given lost artifacts can't be recovered
-   * by rewinding it: a fallback to retrying the build if invocation retries are enabled, otherwise
-   * a failure with the given message and code.
-   */
-  private ActionRewindException failWithoutRewinding(
-      ImmutableSetMultimap<String, ActionInput> lostArtifacts,
-      LostType lostType,
-      ExtendedEventHandler listener,
-      String message,
-      ActionRewinding.Code code) {
     if (skyframeActionExecutor.invocationRetriesEnabled()) {
       // Bazel's (but not Blaze's) remote implementation needs to learn about lost digests so that
       // the retried invocation doesn't accept the same stale action result.
       listener.post(new LostInputsEvent(lostArtifacts.keySet()));
-      // Recover by retrying the invocation in BlazeCommandDispatcher instead.
-      return new FallbackToBuildRewindingException(
+      // When action rewinding is disabled, recover by retrying the invocation in
+      // BlazeCommandDispatcher instead.
+      throw new FallbackToBuildRewindingException(
           lostArtifacts.entries().stream()
               .limit(MAX_LOST_INPUTS_RECORDED)
               .map(lost -> "%s (%s)".formatted(prettyPrint(lost.getValue()), lost.getKey()))
@@ -368,7 +353,10 @@ public final class ActionRewindStrategy {
                       "Lost %s no longer available remotely: ".formatted(lostType.description),
                       "")));
     }
-    return new GenericActionRewindException(message, code);
+    throw new GenericActionRewindException(
+        "Unexpected lost %s (pass --rewind_lost_inputs to enable recovery): %s"
+            .formatted(lostType.description, prettyPrint(lostArtifacts.values())),
+        lostType.codeWhenDisabled);
   }
 
   private RewindPlanResult prepareRewindPlan(
@@ -477,15 +465,13 @@ public final class ActionRewindStrategy {
       FileValue file = fileValueOf(lostSource, env);
       if (file == null) {
         missingDependencies = true;
+      } else if (file.isDirectory()) {
+        if (!rewindLostFilesBelowDirectory(rewindGraph, lostSource, file, env)) {
+          missingDependencies = true;
+        }
       } else if (!rewindLostSourceFile(rewindGraph, lostSource, file)) {
-        // The lost file lies in a repository that the action has no Skyframe dependency on, so
-        // only a new command can fetch it again.
-        throw failWithoutRewinding(
-            lostInputsByDigest,
-            LostType.INPUT,
-            env.getListener(),
-            ("lost input %s is a directory in a repository that isn't served from the remote repo"
-                    + " contents cache, so its lost file can't be recovered by rewinding")
+        throw new GenericActionRewindException(
+            "lost input %s is not a file in an external repository and can't be recovered"
                 .formatted(lostSource.getExecPathString()),
             ActionRewinding.Code.LOST_INPUT_IS_SOURCE);
       }
@@ -902,8 +888,7 @@ public final class ActionRewindStrategy {
    * the file can be recovered this way, which requires it to lie in a repository.
    *
    * <p>The file can lie in a different repository than the artifact, which may be a symlink into
-   * another repository whose contents are served from the remote repo contents cache. A lost file
-   * below a directory artifact can only be recovered if it lies in the directory's own repository.
+   * another repository whose contents are served from the remote repo contents cache.
    */
   private boolean rewindLostSourceFile(
       MutableGraph<SkyKey> rewindGraph, SourceArtifact lostSource, FileValue file) {
@@ -916,18 +901,91 @@ public final class ActionRewindStrategy {
       return false;
     }
     RepositoryName repo = repoFileSystem.repoContaining(realPath);
-    if (file.isDirectory() && !repoFileSystem.isServedFromCache(repo)) {
-      // The lost file lies below the directory in another repo, reached through a symlink in the
-      // directory. Rewinding the fetch of the directory's own repo wouldn't restore it.
+    repoFileSystem.markLostRepoFile(repo);
+    addRepoFetchChain(rewindGraph, lostSource, rootedPath, realRootedPath, repo);
+    return true;
+  }
+
+  /**
+   * Adds the chains of Skyframe nodes that must be rewound to recover the files below the given
+   * source directory that have been lost. Returns false if a dependency is missing.
+   *
+   * <p>The files can lie in other repositories than the directory, which may contain symlinks.
+   */
+  private boolean rewindLostFilesBelowDirectory(
+      MutableGraph<SkyKey> rewindGraph, SourceArtifact directory, FileValue file, Environment env)
+      throws InterruptedException {
+    Set<RepositoryName> rewoundRepos = new HashSet<>();
+    RootedPath directoryPath = directory.getRootedPath();
+    RootedPath realDirectoryPath = file.realRootedPath(directoryPath);
+    RepositoryName directoryRepo = getContainingRepoWithLostFiles(realDirectoryPath);
+    if (directoryRepo != null) {
+      rewoundRepos.add(directoryRepo);
+      addRepoFetchChain(rewindGraph, directory, directoryPath, realDirectoryPath, directoryRepo);
+    }
+
+    TraversalRequest directoryRequest =
+        DirectoryArtifactTraversalRequest.forSourceDirectory(directory);
+    var traversal = (RecursiveFilesystemTraversalValue) env.getValue(directoryRequest);
+    if (traversal == null) {
       return false;
     }
-    repoFileSystem.markLostRepoFile(repo);
+    for (ResolvedFile resolvedFile : traversal.getTransitiveFiles().toList()) {
+      RootedPath target = resolvedFile.getResolvedSymlinkTarget();
+      if (target == null) {
+        // Only symlinks lead into other repos.
+        continue;
+      }
+      RepositoryName repo = getContainingRepoWithLostFiles(target);
+      // Fetching a repo restores all of its files, so it suffices to rewind one path to it.
+      if (repo == null || !rewoundRepos.add(repo)) {
+        continue;
+      }
+      // Regular files are the only entries that don't have a traversal of their own, so there is
+      // one for the symlink and for every directory above it.
+      rewindGraph.putEdge(directory, directoryRequest);
+      TraversalRequest request = directoryRequest;
+      RootedPath symlink = resolvedFile.getPath();
+      for (String segment :
+          symlink
+              .getRootRelativePath()
+              .relativeTo(directoryPath.getRootRelativePath())
+              .segments()) {
+        TraversalRequest childRequest = request.forChildEntry(segment);
+        rewindGraph.putEdge(request, childRequest);
+        request = childRequest;
+      }
+      addRepoFetchChain(rewindGraph, request, symlink, target, repo);
+    }
+    return true;
+  }
+
+  /** Returns the repository that contains the given path if it has lost files, otherwise null. */
+  @Nullable
+  private RepositoryName getContainingRepoWithLostFiles(RootedPath rootedPath) {
+    PathFragment path = rootedPath.asPath().asFragment();
+    if (!repoFileSystem.isRepoPath(path)) {
+      return null;
+    }
+    RepositoryName repo = repoFileSystem.repoContaining(path);
+    return repoFileSystem.hasLostFiles(repo) ? repo : null;
+  }
+
+  /**
+   * Adds the chain of Skyframe nodes through which a node that depends on the file at the given
+   * path depends on the fetch of the repository that the file resolves into.
+   */
+  private static void addRepoFetchChain(
+      MutableGraph<SkyKey> rewindGraph,
+      SkyKey parent,
+      RootedPath rootedPath,
+      RootedPath realRootedPath,
+      RepositoryName repo) {
     SkyKey fileKey = FileValue.key(rootedPath);
     SkyKey fileStateKey = FileStateValue.key(realRootedPath);
-    rewindGraph.putEdge(lostSource, fileKey);
+    rewindGraph.putEdge(parent, fileKey);
     rewindGraph.putEdge(fileKey, fileStateKey);
     rewindGraph.putEdge(fileStateKey, RepositoryDirectoryValue.key(repo));
-    return true;
   }
 
   /**
