@@ -42,6 +42,42 @@ public final class WindowsParamFileEscaper {
     return out.toString();
   }
 
+  /** Preserves empty arguments and backslashes before quotes without changing multiline files. */
+  public static String escapeSingleLineArgument(String argument) {
+    if (!argument.isEmpty() && argument.indexOf('\\') < 0 && argument.indexOf('"') < 0) {
+      return containsWhitespace(argument) ? "\"" + argument + "\"" : argument;
+    }
+    boolean needsSurroundingQuotes = argument.isEmpty() || containsWhitespace(argument);
+    StringBuilder out = new StringBuilder(argument.length() + 2);
+    if (needsSurroundingQuotes) {
+      out.append("\"");
+    }
+    int backslashes = 0;
+    for (int i = 0; i < argument.length(); i++) {
+      char c = argument.charAt(i);
+      if (c == '\\') {
+        backslashes++;
+        continue;
+      }
+      if (c == '"') {
+        // Each literal backslash needs a pair, followed by one to escape the quote.
+        out.append("\\".repeat(2 * backslashes + 1));
+      } else {
+        out.append("\\".repeat(backslashes));
+      }
+      out.append(c);
+      backslashes = 0;
+    }
+    if (needsSurroundingQuotes) {
+      // Keep trailing backslashes from escaping the closing quote.
+      out.append("\\".repeat(2 * backslashes));
+      out.append("\"");
+    } else {
+      out.append("\\".repeat(backslashes));
+    }
+    return out.toString();
+  }
+
   private static final ImmutableList<CharSequence> WHITESPACE_CHARACTERS =
       ImmutableList.of(" ", "\t", "\n", "\r");
 
