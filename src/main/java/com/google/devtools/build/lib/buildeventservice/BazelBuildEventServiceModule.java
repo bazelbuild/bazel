@@ -26,6 +26,8 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
+import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
+import com.google.devtools.build.lib.authandtls.GoogleAuthCallCredentialsProvider;
 import com.google.devtools.build.lib.authandtls.GoogleAuthUtils;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperEnvironment;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
@@ -38,7 +40,6 @@ import com.google.devtools.common.options.OptionsParsingResult;
 import io.grpc.ClientInterceptor;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
-import io.grpc.auth.MoreCallCredentials;
 import io.grpc.stub.MetadataUtils;
 import java.io.IOException;
 import java.util.List;
@@ -159,7 +160,9 @@ public class BazelBuildEventServiceModule
       client =
           new BuildEventServiceGrpcClient(
               newGrpcChannel(config),
-              credentials != null ? MoreCallCredentials.from(credentials) : null,
+              credentials != null
+                  ? new GoogleAuthCallCredentialsProvider(credentials)
+                  : CallCredentialsProvider.NO_CREDENTIALS,
               makeGrpcInterceptor(config));
     }
     return client;
