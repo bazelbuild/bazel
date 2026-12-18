@@ -14,24 +14,24 @@
 
 package com.google.devtools.build.lib.bazel.bzlmod;
 
-import static com.google.common.collect.ImmutableBiMap.toImmutableBiMap;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.auto.value.AutoValue;
-import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableBiMap;
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableListMultimap;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSortedSet;
-import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionUsage.Proxy;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.ryanharter.auto.value.gson.GenerateTypeAdapter;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -58,7 +58,7 @@ import net.starlark.java.eval.Starlark;
 public abstract class LockfileModuleExtensionMetadata {
 
   /**
-   * Maps module-local repo names to the names of the repos exported by the extension.
+   * Maps module-local repo names to extension repo names, preserving any placeholders.
    *
    * <p>Serialized compactly by {@link GsonTypeAdapterUtil#LOCKFILE_GSON}.
    */
@@ -66,7 +66,7 @@ public abstract class LockfileModuleExtensionMetadata {
   abstract ImmutableBiMap<String, String> getExplicitRootModuleDirectDeps();
 
   /**
-   * Maps module-local repo names to the names of the repos exported by the extension.
+   * Maps module-local repo names to extension repo names, preserving any placeholders.
    *
    * <p>Serialized compactly by {@link GsonTypeAdapterUtil#LOCKFILE_GSON}.
    */
@@ -91,58 +91,81 @@ public abstract class LockfileModuleExtensionMetadata {
   }
 
   public Optional<RootModuleFileFixup> generateFixup(
-      ModuleExtensionUsage rootUsage, Set<String> allRepos, Set<String> reposOverriddenWithMain)
+      ModuleExtensionUsage rootUsage,
+      String moduleName,
+      String moduleVersion,
+      Set<String> allRepos,
+      Set<String> reposOverriddenWithMain)
       throws EvalException {
-    // Validate metadata against all generated repos, but do not suggest imports of the root
-    // module itself. Such imports are rejected when evaluating MODULE.bazel.
-    var rootModuleDirectDevDeps =
-        getRootModuleDirectDevDeps(allRepos)
-            .map(deps -> withoutExtensionRepos(deps, reposOverriddenWithMain));
-    var rootModuleDirectDeps =
-        getRootModuleDirectDeps(allRepos)
-            .map(deps -> withoutExtensionRepos(deps, reposOverriddenWithMain));
-    if (rootModuleDirectDevDeps.isEmpty() && rootModuleDirectDeps.isEmpty()) {
-      return Optional.empty();
+    ImmutableMap<String, String> imports;
+    ImmutableMap<String, String> devImports;
+    switch (getUseAllRepos()) {
+      case REGULAR -> {
+        imports = identityMapping(allRepos);
+        devImports = ImmutableMap.of();
+      }
+      case DEV -> {
+        imports = ImmutableMap.of();
+        devImports = identityMapping(allRepos);
+      }
+      case NO -> {
+        if (getExplicitRootModuleDirectDeps() == null) {
+          return Optional.empty();
+        }
+        imports =
+            expandImports(
+                getExplicitRootModuleDirectDeps(),
+                "root_module_direct_deps",
+                moduleName,
+                moduleVersion,
+                allRepos);
+        devImports =
+            expandImports(
+                getExplicitRootModuleDirectDevDeps(),
+                "root_module_direct_dev_deps",
+                moduleName,
+                moduleVersion,
+                allRepos);
+        for (String repo : devImports.keySet()) {
+          if (imports.containsKey(repo)) {
+            throw Starlark.errorf(
+                "in root_module_direct_dev_deps: extension name '%s' is also in "
+                    + "root_module_direct_deps",
+                repo);
+          }
+        }
+      }
+      default -> throw new AssertionError(getUseAllRepos());
     }
-    Preconditions.checkState(
-        rootModuleDirectDevDeps.isPresent() && rootModuleDirectDeps.isPresent());
 
-    if (!rootUsage.getHasNonDevUseExtension() && !rootModuleDirectDeps.get().isEmpty()) {
+    return generateFixup(rootUsage, allRepos, reposOverriddenWithMain, imports, devImports);
+  }
+
+  /**
+   * Computes fixups using maps from expanded extension repo names to use_repo_add arguments.
+   * Existing imports are matched by exported name, even under a different local name.
+   */
+  private static Optional<RootModuleFileFixup> generateFixup(
+      ModuleExtensionUsage rootUsage,
+      Set<String> allRepos,
+      Set<String> reposOverriddenWithMain,
+      ImmutableMap<String, String> imports,
+      ImmutableMap<String, String> devImports)
+      throws EvalException {
+    // Exclude imports of the root module itself only after validating all generated repos.
+    var expectedImports = Sets.difference(imports.keySet(), reposOverriddenWithMain);
+    var expectedDevImports = Sets.difference(devImports.keySet(), reposOverriddenWithMain);
+    if (!rootUsage.getHasNonDevUseExtension() && !expectedImports.isEmpty()) {
       throw Starlark.errorf(
           "root_module_direct_deps must be empty if the root module contains no "
               + "usages with dev_dependency = False");
     }
-    if (!rootUsage.getHasDevUseExtension() && !rootModuleDirectDevDeps.get().isEmpty()) {
+    if (!rootUsage.getHasDevUseExtension() && !expectedDevImports.isEmpty()) {
       throw Starlark.errorf(
           "root_module_direct_dev_deps must be empty if the root module contains no "
               + "usages with dev_dependency = True");
     }
 
-    return generateFixup(
-        rootUsage, allRepos, rootModuleDirectDeps.get(), rootModuleDirectDevDeps.get());
-  }
-
-  /** Returns {@code deps} without the entries whose extension repo name is in {@code repos}. */
-  private static ImmutableBiMap<String, String> withoutExtensionRepos(
-      ImmutableBiMap<String, String> deps, Set<String> repos) {
-    return ImmutableBiMap.copyOf(Maps.filterValues(deps, repo -> !repos.contains(repo)));
-  }
-
-  /**
-   * Computes the fixup for the given expected imports, which map module-local repo names to the
-   * names of the repos exported by the extension.
-   *
-   * <p>Imports are compared by the names exported by the extension. Existing imports are never
-   * renamed, so repos that the root module already imports under a different local name are kept
-   * as-is.
-   */
-  private static Optional<RootModuleFileFixup> generateFixup(
-      ModuleExtensionUsage rootUsage,
-      Set<String> allRepos,
-      ImmutableBiMap<String, String> expectedImportsByLocalName,
-      ImmutableBiMap<String, String> expectedDevImportsByLocalName) {
-    var expectedImports = expectedImportsByLocalName.values();
-    var expectedDevImports = expectedDevImportsByLocalName.values();
     var actualDevImports =
         rootUsage.getProxies().stream()
             .filter(p -> p.isDevDependency())
@@ -240,6 +263,7 @@ public abstract class LockfileModuleExtensionMetadata {
     // Removals have to come before additions: buildozer refuses to add an import under a local
     // name that still refers to another repo, which happens when a local name is remapped.
     // Repos to remove are a bit trickier: remove them from the proxy that actually imported them.
+    var importTemplates = rootUsage.getImportTemplates();
     for (Proxy proxy : rootUsage.getProxies()) {
       var toRemove =
           ImmutableSortedSet.copyOf(
@@ -249,7 +273,12 @@ public abstract class LockfileModuleExtensionMetadata {
       if (!toRemove.isEmpty()) {
         moduleFilePathToCommandsBuilder.put(
             proxy.getContainingModuleFilePath(),
-            makeUseRepoCommand("use_repo_remove", proxy.getProxyName(), toRemove));
+            makeUseRepoCommand(
+                "use_repo_remove",
+                proxy.getProxyName(),
+                toRemove.stream()
+                    .map(repo -> importTemplates.getOrDefault(repo, repo))
+                    .collect(toImmutableList())));
       }
     }
     // Repos to add are easy: always add them to the first proxy of the correct type.
@@ -261,7 +290,7 @@ public abstract class LockfileModuleExtensionMetadata {
           makeUseRepoCommand(
               "use_repo_add",
               firstNonDevProxy.getProxyName(),
-              toUseRepoArgs(importsToAdd, expectedImportsByLocalName)));
+              importsToAdd.stream().map(imports::get).collect(toImmutableList())));
     }
     if (!devImportsToAdd.isEmpty()) {
       Proxy firstDevProxy =
@@ -271,7 +300,7 @@ public abstract class LockfileModuleExtensionMetadata {
           makeUseRepoCommand(
               "use_repo_add",
               firstDevProxy.getProxyName(),
-              toUseRepoArgs(devImportsToAdd, expectedDevImportsByLocalName)));
+              devImportsToAdd.stream().map(devImports::get).collect(toImmutableList())));
     }
 
     return Optional.of(
@@ -279,21 +308,6 @@ public abstract class LockfileModuleExtensionMetadata {
             moduleFilePathToCommandsBuilder.build(),
             rootUsage,
             Event.warn(rootUsage.getProxies().getFirst().getLocation(), message)));
-  }
-
-  /**
-   * Returns the buildozer arguments that import the given extension repos under their expected
-   * module-local names: {@code repo} if the names agree, {@code local_name=repo} otherwise.
-   */
-  private static ImmutableList<String> toUseRepoArgs(
-      Collection<String> repos, ImmutableBiMap<String, String> expectedImportsByLocalName) {
-    var localNames = expectedImportsByLocalName.inverse();
-    return repos.stream()
-        .map(repo -> {
-          String localName = localNames.get(repo);
-          return localName.equals(repo) ? repo : localName + "=" + repo;
-        })
-        .collect(toImmutableList());
   }
 
   private static String makeUseRepoCommand(String cmd, String proxyName, Collection<String> repos) {
@@ -304,49 +318,43 @@ public abstract class LockfileModuleExtensionMetadata {
     return String.join(" ", commandParts);
   }
 
-  private Optional<ImmutableBiMap<String, String>> getRootModuleDirectDeps(Set<String> allRepos)
+  /** Maps expanded extension names to buildozer arguments, preserving the original templates. */
+  private static ImmutableMap<String, String> expandImports(
+      ImmutableBiMap<String, String> deps,
+      String paramName,
+      String moduleName,
+      String moduleVersion,
+      Set<String> allRepos)
       throws EvalException {
-    return switch (getUseAllRepos()) {
-      case NO -> {
-        if (getExplicitRootModuleDirectDeps() != null) {
-          Set<String> invalidRepos =
-              Sets.difference(getExplicitRootModuleDirectDeps().values(), allRepos);
-          if (!invalidRepos.isEmpty()) {
-            throw Starlark.errorf(
-                "root_module_direct_deps contained the following repositories "
-                    + "not generated by the extension: %s",
-                String.join(", ", invalidRepos));
-          }
+    var imports = new LinkedHashMap<String, String>();
+    for (var entry : deps.entrySet()) {
+      String localName = entry.getKey();
+      String template = entry.getValue();
+      String repo = ModuleExtensionUsage.expandRepoName(template, moduleName, moduleVersion);
+      if (!repo.equals(template)) {
+        try {
+          RepositoryName.validateUserProvidedRepoName(repo);
+        } catch (EvalException e) {
+          throw Starlark.errorf(
+              "in %s: invalid expansion of '%s' with root module name '%s' and version '%s': %s",
+              paramName, template, moduleName, moduleVersion, e.getMessage());
         }
-        yield Optional.ofNullable(getExplicitRootModuleDirectDeps());
       }
-      case REGULAR -> Optional.of(identityMapping(allRepos));
-      case DEV -> Optional.of(ImmutableBiMap.of());
-    };
+      String arg = localName.equals(template) ? template : localName + "=" + template;
+      if (imports.put(repo, arg) != null) {
+        throw Starlark.errorf("in %s: duplicate extension name '%s'", paramName, repo);
+      }
+    }
+    var invalidRepos = Sets.difference(imports.keySet(), allRepos);
+    if (!invalidRepos.isEmpty()) {
+      throw Starlark.errorf(
+          "%s contained the following repositories not generated by the extension: %s",
+          paramName, String.join(", ", invalidRepos));
+    }
+    return ImmutableMap.copyOf(imports);
   }
 
-  private Optional<ImmutableBiMap<String, String>> getRootModuleDirectDevDeps(Set<String> allRepos)
-      throws EvalException {
-    return switch (getUseAllRepos()) {
-      case NO -> {
-        if (getExplicitRootModuleDirectDevDeps() != null) {
-          Set<String> invalidRepos =
-              Sets.difference(getExplicitRootModuleDirectDevDeps().values(), allRepos);
-          if (!invalidRepos.isEmpty()) {
-            throw Starlark.errorf(
-                "root_module_direct_dev_deps contained the following "
-                    + "repositories not generated by the extension: %s",
-                String.join(", ", invalidRepos));
-          }
-        }
-        yield Optional.ofNullable(getExplicitRootModuleDirectDevDeps());
-      }
-      case REGULAR -> Optional.of(ImmutableBiMap.of());
-      case DEV -> Optional.of(identityMapping(allRepos));
-    };
-  }
-
-  private static ImmutableBiMap<String, String> identityMapping(Set<String> repos) {
-    return repos.stream().collect(toImmutableBiMap(repo -> repo, repo -> repo));
+  private static ImmutableMap<String, String> identityMapping(Set<String> repos) {
+    return repos.stream().collect(toImmutableMap(repo -> repo, repo -> repo));
   }
 }

@@ -37,6 +37,11 @@ import net.starlark.java.syntax.Location;
 @AutoValue
 @GenerateTypeAdapter
 public abstract class ModuleExtensionUsage {
+  /** Expands placeholders in a use_repo keyword value or an extension_metadata dict value. */
+  static String expandRepoName(String name, String moduleName, String moduleVersion) {
+    return name.replace("{name}", moduleName).replace("{version}", moduleVersion);
+  }
+
   /** An unresolved label pointing to the Starlark file where the module extension is defined. */
   public abstract String getExtensionBzlFile();
 
@@ -112,6 +117,12 @@ public abstract class ModuleExtensionUsage {
     }
   }
 
+  /**
+   * Maps the expanded names of imports that use placeholders to their original spelling, which
+   * buildozer needs to remove them.
+   */
+  abstract ImmutableMap<String, String> getImportTemplates();
+
   /** The list of proxy objects that constitute */
   public abstract ImmutableList<Proxy> getProxies();
 
@@ -154,7 +165,7 @@ public abstract class ModuleExtensionUsage {
   public abstract Builder toBuilder();
 
   public static Builder builder() {
-    return new AutoValue_ModuleExtensionUsage.Builder();
+    return new AutoValue_ModuleExtensionUsage.Builder().setImportTemplates(ImmutableMap.of());
   }
 
   /**
@@ -177,6 +188,8 @@ public abstract class ModuleExtensionUsage {
         // Extension implementation functions do not see the imports, they are only validated
         // against the set of generated repos in a validation step that comes afterward.
         .setProxies(trimProxiesForEvaluation())
+        // Only used by bazel mod tidy fixups.
+        .setImportTemplates(ImmutableMap.of())
         // Tracked in SingleExtensionUsagesValue instead, using canonical instead of apparent names.
         // Whether this override must apply to an existing repo as well as its source location also
         // don't influence the evaluation of the extension as they are checked in
@@ -218,6 +231,8 @@ public abstract class ModuleExtensionUsage {
     public abstract Builder setExtensionName(String value);
 
     public abstract Builder setIsolationKey(Optional<ModuleExtensionId.IsolationKey> value);
+
+    abstract Builder setImportTemplates(ImmutableMap<String, String> templates);
 
     public abstract Builder setProxies(ImmutableList<Proxy> value);
 
