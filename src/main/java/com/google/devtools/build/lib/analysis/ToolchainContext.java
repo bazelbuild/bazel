@@ -18,6 +18,7 @@ import com.google.devtools.build.lib.analysis.config.ToolchainTypeRequirement;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextKey;
+import javax.annotation.Nullable;
 
 /** Represents the data needed for a specific target's use of toolchains and platforms. */
 public interface ToolchainContext {
@@ -43,5 +44,14 @@ public interface ToolchainContext {
    */
   default ImmutableSet<Label> toolchainResolutionFlags() {
     return ImmutableSet.of();
+  }
+
+  /**
+   * Returns the label of the forced execution platform if it doesn't satisfy the execution
+   * constraints or lacks a mandatory toolchain, or null otherwise.
+   */
+  @Nullable
+  default Label unsuitableForcedExecutionPlatform() {
+    return null;
   }
 }
