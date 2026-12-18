@@ -41,6 +41,7 @@ import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
@@ -497,6 +498,19 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
           lazyMaterializer.ensureSubtreeMaterialized(inputPath.asFragment());
         }
         return immediateVoidFuture();
+      }
+
+      if (input instanceof SourceArtifact sourceArtifact
+          && metadata.isRemote()
+          && inputPath.getFileSystem() instanceof LazyMaterializer lazyMaterializer) {
+        // A source file can be reached through symlinks that already exist on the local file system
+        // and must be left alone, in particular if they are part of the main repo.
+        PathFragment resolvedPath = lazyMaterializer.resolveIntoMemory(inputPath.asFragment());
+        if (resolvedPath != null) {
+          inputPath = inputPath.getFileSystem().getPath(resolvedPath);
+        } else if (!sourceArtifact.getRoot().isExternal()) {
+          return immediateVoidFuture();
+        }
       }
 
       var symlinks = getSymlinks(input, inputPath, metadata, metadataSupplier);

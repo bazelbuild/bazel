@@ -43,7 +43,15 @@ public interface LazyMaterializer {
    * Materializes the subtree rooted at the given path to the local file system if its contents are
    * currently only available in memory, together with the targets of any symlinks below it.
    *
-   * <p>Does nothing if the subtree is already backed by the local file system.
+   * <p>The path itself may be on the local file system and only reach such contents through
+   * symlinks.
    */
   void ensureSubtreeMaterialized(PathFragment path) throws IOException, InterruptedException;
+
+  /**
+   * Returns the path that the given path leads to through symlinks on the local file system if its
+   * contents are currently only available in memory, otherwise null.
+   */
+  @Nullable
+  PathFragment resolveIntoMemory(PathFragment path) throws IOException;
 }
