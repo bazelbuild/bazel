@@ -26,6 +26,7 @@ import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInterna
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Splitter;
+import com.google.common.collect.ImmutableBiMap;
 import com.google.devtools.build.lib.bazel.bzlmod.Version.ParseException;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
@@ -398,11 +399,74 @@ public final class GsonTypeAdapterUtil {
     }
   }
 
+  /**
+   * Serializes the {@code root_module_direct_deps} and {@code root_module_direct_dev_deps} of
+   * {@link LockfileModuleExtensionMetadata}, which map module-local repo names to the names of the
+   * repos exported by the extension.
+   *
+   * <p>If all entries map a name to itself, which is always the case for the list form, the mapping
+   * is written as a JSON array of repo names to keep lockfile entries compact. Otherwise, it is
+   * written as a JSON object.
+   */
+  private static final TypeAdapter<ImmutableBiMap<String, String>> REPO_NAME_MAPPING_TYPE_ADAPTER =
+      new TypeAdapter<>() {
+        @Override
+        public void write(JsonWriter jsonWriter, ImmutableBiMap<String, String> mapping)
+            throws IOException {
+          if (mapping.entrySet().stream().allMatch(e -> e.getKey().equals(e.getValue()))) {
+            jsonWriter.beginArray();
+            for (String repoName : mapping.keySet()) {
+              jsonWriter.value(internalToUnicode(repoName));
+            }
+            jsonWriter.endArray();
+          } else {
+            jsonWriter.beginObject();
+            for (var entry : mapping.entrySet()) {
+              jsonWriter.name(internalToUnicode(entry.getKey()));
+              jsonWriter.value(internalToUnicode(entry.getValue()));
+            }
+            jsonWriter.endObject();
+          }
+        }
+
+        @Override
+        public ImmutableBiMap<String, String> read(JsonReader jsonReader) throws IOException {
+          var mapping = ImmutableBiMap.<String, String>builder();
+          if (jsonReader.peek() == JsonToken.BEGIN_ARRAY) {
+            jsonReader.beginArray();
+            while (jsonReader.hasNext()) {
+              String repoName = unicodeToInternal(jsonReader.nextString());
+              mapping.put(repoName, repoName);
+            }
+            jsonReader.endArray();
+          } else {
+            jsonReader.beginObject();
+            while (jsonReader.hasNext()) {
+              mapping.put(
+                  unicodeToInternal(jsonReader.nextName()),
+                  unicodeToInternal(jsonReader.nextString()));
+            }
+            jsonReader.endObject();
+          }
+          try {
+            return mapping.buildOrThrow();
+          } catch (IllegalArgumentException e) {
+            // Duplicate keys or values.
+            throw new JsonParseException(e);
+          }
+        }
+      };
+
   public static final Gson LOCKFILE_GSON =
       newGsonBuilder()
           .setPrettyPrinting()
           .registerTypeAdapter(Facts.class, new FactsAdapter())
           .registerTypeAdapterFactory(new OptionalChecksumTypeAdapterFactory())
+          // Only LockfileModuleExtensionMetadata has fields of this type in the lockfile. This
+          // takes precedence over IMMUTABLE_BIMAP since it is registered later.
+          .registerTypeAdapter(
+              new TypeToken<ImmutableBiMap<String, String>>() {}.getType(),
+              REPO_NAME_MAPPING_TYPE_ADAPTER.nullSafe())
           .create();
 
   public static final Gson SINGLE_EXTENSION_USAGES_VALUE_GSON = newGsonBuilder().create();
