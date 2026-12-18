@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
@@ -267,10 +268,18 @@ public final class LocalRepoContentsCache {
       // Yield between input hashes so commands in other servers can acquire the shared lock
       // without waiting for the entire cache scan. If the lock is busy, abort GC as before.
       try (var lock = FileSystemLock.tryGet(path.getRelative(LOCK_PATH), LockMode.EXCLUSIVE)) {
+        Path entryDir = path.getChild(dirent.getName());
+        Collection<Path> entries;
+        try {
+          entries = entryDir.getDirectoryEntries();
+        } catch (FileNotFoundException e) {
+          // Removed as empty by another server's GC after this one listed the cache.
+          continue;
+        }
         // Sort all recorded input files by descending mtime, so that deduplication keeps around the
         // most recent entry.
         var recordedInputsFiles =
-            path.getChild(dirent.getName()).getDirectoryEntries().stream()
+            entries.stream()
                 .filter(file -> file.getBaseName().endsWith(RECORDED_INPUTS_SUFFIX))
                 .sorted(comparingLong(LocalRepoContentsCache::getLastModifiedTimeOrZero).reversed())
                 .collect(toImmutableList());
@@ -292,6 +301,15 @@ public final class LocalRepoContentsCache {
             // Use a UUID to avoid clashes.
             repoDir.renameTo(trashDir.getChild(UUID.randomUUID().toString()));
           }
+        }
+        // Without this, a directory is left behind for every predeclared inputs hash ever cached,
+        // and every later GC walks them all. Deleting a directory fails unless it is empty. While
+        // GC holds the exclusive lock, no server can move a repo into it, and the lock file is not
+        // inside it, so nothing in it is open (which would keep it non-empty on Windows).
+        try {
+          entryDir.delete();
+        } catch (IOException e) {
+          // Not empty or in use; the next GC retries.
         }
       }
     }
