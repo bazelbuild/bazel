@@ -573,7 +573,9 @@ public final class RemoteModule extends BlazeModule {
 
     Path logDir =
         env.getOutputBase().getRelative(env.getRuntime().getProductName() + "-remote-logs");
-    cleanAndCreateRemoteLogsDir(logDir);
+    if (executes) {
+      cleanAndCreateRemoteLogsDir(logDir);
+    }
 
     BuildRequestOptions buildRequestOptions =
         env.getOptions().getOptions(BuildRequestOptions.class);
@@ -1133,8 +1135,8 @@ public final class RemoteModule extends BlazeModule {
     }
     if (env.getCommand().buildPhase().executes()) {
       lastRemoteOutputChecker = remoteOutputChecker;
+      lastBuildId = env.getCommandId().toString();
     }
-    lastBuildId = env.getCommandId().toString();
 
     buildEventArtifactUploaderFactoryDelegate.reset();
     repositoryRemoteHelpersFactoryDelegate.reset();
