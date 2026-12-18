@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
+import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.createEmptyFile;
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.ensureSymbolicLink;
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.touchFile;
@@ -22,12 +23,16 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableSet;
+import com.google.common.eventbus.Subscribe;
+import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent;
+import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent.EvaluationStats;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Test;
@@ -116,6 +121,18 @@ public final class SourceDirectoryIntegrationTest extends BuildIntegrationTestCa
   public void nestedFileTouched_doesNotInvalidateAction() throws Exception {
     touchFile(sourceDir.getRelative("subdir/file1"));
     assertNotInvalidatedByBuild();
+  }
+
+  @Test
+  public void nestedFileTouched_onlyRetraversesContainingDirectory() throws Exception {
+    var stats = new EvaluationStatsCollector();
+    getRuntimeWrapper().registerSubscriber(stats);
+    touchFile(sourceDir.getRelative("subdir/nested_non_empty/file1"));
+    assertNotInvalidatedByBuild();
+
+    assertThat(stats.last.evaluated())
+        .containsEntry(SkyFunctions.RECURSIVE_FILESYSTEM_TRAVERSAL, 1);
+    assertThat(stats.last.evaluated()).doesNotContainKey(Artifact.ARTIFACT);
   }
 
   @Test
@@ -378,5 +395,14 @@ public final class SourceDirectoryIntegrationTest extends BuildIntegrationTestCa
   private void assertNotInvalidatedByBuild() throws Exception {
     buildTarget("//foo");
     assertDoesNotContainEvent(events.collector(), GENRULE_EVENT);
+  }
+
+  private static final class EvaluationStatsCollector {
+    private EvaluationStats last;
+
+    @Subscribe
+    public void onSkyframeGraphStats(SkyframeGraphStatsEvent event) {
+      last = event.getEvaluationStats();
+    }
   }
 }
