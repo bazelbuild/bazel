@@ -23,9 +23,12 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ListMultimap;
+import com.google.common.collect.Maps;
+import com.google.devtools.build.lib.buildeventservice.BuildEventServiceOptions;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.StoredEventHandler;
+import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.ConfigPolicy;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -65,7 +68,12 @@ public class BlazeOptionHandlerTest {
   private void setUpWithInvocationPolicy(InvocationPolicy invocationPolicy) throws Exception {
     BlazeOptionHandlerTestHelper helper =
         new BlazeOptionHandlerTestHelper(
-            ImmutableList.of(TestOptions.class, CommonCommandOptions.class, ClientOptions.class),
+            ImmutableList.of(
+                TestOptions.class,
+                CommonCommandOptions.class,
+                ClientOptions.class,
+                RemoteOptions.class,
+                BuildEventServiceOptions.class),
             /* allowResidue= */ true,
             /* aliasFlag= */ null,
             /* skipStarlarkPrefixes= */ true,
@@ -274,6 +282,41 @@ public class BlazeOptionHandlerTest {
     optionHandler.parseRcOptions(eventHandler, structuredArgsFromImportedRcsWithOnlyResidue());
     assertThat(eventHandler.getEvents()).isEmpty();
     assertThat(parser.getResidue()).containsExactly("c", "a", "d", "e", "h").inOrder();
+  }
+
+  @Test
+  public void testParseRcOptions_redactsCredentials() throws Exception {
+    ListMultimap<String, RcChunkOfArgs> structuredArgs = ArrayListMultimap.create();
+    structuredArgs.put(
+        "build",
+        new RcChunkOfArgs(
+            "rc1", ImmutableList.of("--remote_header=k=s3cr3t", "--bes_header", "k=s3cr3t")));
+
+    optionHandler.parseRcOptions(eventHandler, structuredArgs);
+
+    assertThat(optionHandler.getRcfileNotes())
+        .containsExactly(
+            "Reading rc options for 'build' from rc1:\n"
+                + "  'build' options: --remote_header=<REDACTED> --bes_header <REDACTED>");
+    assertThat(parser.getOptions(RemoteOptions.class).getRemoteHeaders())
+        .containsExactly(Maps.immutableEntry("k", "s3cr3t"));
+  }
+
+  @Test
+  public void testExpandConfigOptions_redactsCredentials() throws Exception {
+    parser.parse("--config=ci");
+    ListMultimap<String, RcChunkOfArgs> structuredArgs = ArrayListMultimap.create();
+    structuredArgs.put(
+        "build:ci",
+        new RcChunkOfArgs(
+            "rc1", ImmutableList.of("--remote_header=k=s3cr3t", "--bes_header", "k=s3cr3t")));
+
+    optionHandler.expandConfigOptions(eventHandler, structuredArgs);
+
+    assertThat(optionHandler.getRcfileNotes())
+        .containsExactly(
+            "Found applicable config definition build:ci in file rc1: "
+                + "--remote_header=<REDACTED> --bes_header <REDACTED>");
   }
 
   @Test
