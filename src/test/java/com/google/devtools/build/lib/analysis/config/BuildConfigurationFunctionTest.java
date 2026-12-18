@@ -788,4 +788,104 @@ public final class BuildConfigurationFunctionTest extends BuildViewTestCase {
     assertThat(execConfig.isExecConfiguration()).isTrue();
     assertThat(execConfig.getMakeEnvironment()).containsEntry("TARGET_CPU", "");
   }
+
+  /**
+   * Writes {@code //test:app}, which depends on two tools in the exec configuration. Their rule
+   * transitions reset what tools mustn't depend on, like rules_rust's exec settings trimming, but
+   * {@code //test:o3_tool} sets {@code --host_copt=-O3}.
+   */
+  private void writeExecTools() throws Exception {
+    writeAllowlistFile();
+    scratch.file(
+        "test/rules.bzl",
+        """
+        def _reset_impl(settings, attr):
+            return {
+                "//command_line_option:copt": [],
+                "//command_line_option:host_copt": [],
+            }
+
+        def _o3_impl(settings, attr):
+            return {
+                "//command_line_option:copt": [],
+                "//command_line_option:host_copt": ["-O3"],
+            }
+
+        _OUTPUTS = ["//command_line_option:copt", "//command_line_option:host_copt"]
+        _reset = transition(implementation = _reset_impl, inputs = [], outputs = _OUTPUTS)
+        _o3 = transition(implementation = _o3_impl, inputs = [], outputs = _OUTPUTS)
+
+        def _impl(ctx):
+            return []
+
+        tool = rule(implementation = _impl, cfg = _reset)
+        o3_tool = rule(implementation = _impl, cfg = _o3)
+        app = rule(implementation = _impl, attrs = {"tools": attr.label_list(cfg = "exec")})
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:rules.bzl", "app", "o3_tool", "tool")
+
+        tool(name = "tool")
+
+        o3_tool(name = "o3_tool")
+
+        app(
+            name = "app",
+            tools = [
+                ":tool",
+                ":o3_tool",
+            ],
+        )
+        """);
+  }
+
+  private BuildConfigurationValue getExecToolConfig(String tool, String... flags) throws Exception {
+    useConfiguration(flags);
+    BuildConfigurationValue config =
+        getConfiguration(getDirectPrerequisite(getConfiguredTarget("//test:app"), tool));
+    assertThat(config.isExecConfiguration()).isTrue();
+    return config;
+  }
+
+  @Test
+  public void staticExecBaseline_sameExecConfigGetsSamePathForAnyCommandLine() throws Exception {
+    writeExecTools();
+
+    BuildConfigurationValue plain =
+        getExecToolConfig("//test:tool", "--experimental_static_exec_baseline");
+    BuildConfigurationValue withHostCopt =
+        getExecToolConfig("//test:tool", "--experimental_static_exec_baseline", "--host_copt=-O3");
+
+    assertThat(withHostCopt.checksum()).isEqualTo(plain.checksum());
+    assertThat(withHostCopt.getMnemonic()).isEqualTo(plain.getMnemonic());
+  }
+
+  @Test
+  public void execBaselineFromCommandLine_sameExecConfigGetsDifferentPaths() throws Exception {
+    writeExecTools();
+
+    BuildConfigurationValue plain = getExecToolConfig("//test:tool");
+    BuildConfigurationValue withHostCopt = getExecToolConfig("//test:tool", "--host_copt=-O3");
+
+    // Without --experimental_static_exec_baseline the exec baseline follows the command line, so
+    // the same exec configuration gets a different -exec-ST-<hash> (#28989).
+    assertThat(withHostCopt.checksum()).isEqualTo(plain.checksum());
+    assertThat(withHostCopt.getMnemonic()).isNotEqualTo(plain.getMnemonic());
+  }
+
+  @Test
+  public void staticExecBaseline_execConfigsDifferingInHostCoptGetDifferentPaths()
+      throws Exception {
+    writeExecTools();
+
+    BuildConfigurationValue tool =
+        getExecToolConfig("//test:tool", "--experimental_static_exec_baseline");
+    BuildConfigurationValue o3Tool =
+        getExecToolConfig("//test:o3_tool", "--experimental_static_exec_baseline");
+
+    assertThat(o3Tool.checksum()).isNotEqualTo(tool.checksum());
+    assertThat(o3Tool.getMnemonic()).isNotEqualTo(tool.getMnemonic());
+  }
 }
