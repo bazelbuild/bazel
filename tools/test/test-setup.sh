@@ -86,7 +86,7 @@ is_absolute "$RUNFILES_DIR" || RUNFILES_DIR="$PWD/$RUNFILES_DIR"
 
 # Check that the runfiles directory exists
 if [[ ! -d "$RUNFILES_DIR" ]]; then
-    echo >&2 "ERROR: RUNFILES_DIR does not exist. This can happen when using --nobuild_runfile_manifests with local execution. Use a different execution strategy, or build with runfile manifests."
+    echo >&2 "ERROR: RUNFILES_DIR does not exist: $RUNFILES_DIR"
     exit 1
 fi
 

@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.actions.ActionResult;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.FilesetOutputTree;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.NotifyOnActionCacheHit;
 import com.google.devtools.build.lib.actions.RichArtifactData;
 import com.google.devtools.build.lib.actions.RichDataProducingAction;
 import com.google.devtools.build.lib.analysis.Runfiles;
@@ -39,6 +40,10 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
+import java.io.IOException;
 import javax.annotation.Nullable;
 
 /**
@@ -46,7 +51,8 @@ import javax.annotation.Nullable;
  * trees.
  */
 @Immutable
-public final class SymlinkTreeAction extends AbstractAction implements RichDataProducingAction {
+public final class SymlinkTreeAction extends AbstractAction
+    implements RichDataProducingAction, NotifyOnActionCacheHit {
 
   private static final String GUID = "7a16371c-cd4a-494d-b622-963cd89f5212";
 
@@ -242,6 +248,33 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
     fp.addBoolean(repoMappingManifest != null);
     if (repoMappingManifest != null) {
       fp.addPath(repoMappingManifest.getExecPath());
+    }
+  }
+
+  @Override
+  public boolean actionCacheHit(ActionCachedContext context) {
+    if (runfiles == null) {
+      return true;
+    }
+    // An on-demand update of the runfiles tree can leave MANIFEST unchanged, so also check that
+    // the presence of a runfile matches the mode.
+    PathFragment probe;
+    if (repoMappingManifest != null) {
+      probe = Runfiles.REPO_MAPPING_PATH_FRAGMENT;
+    } else {
+      var mapping = runfiles.getRunfilesInputs(/* repoMappingManifest= */ null);
+      if (mapping.isEmpty()) {
+        return true;
+      }
+      probe = mapping.firstKey();
+    }
+    Path dir =
+        context.getPathResolver().toPath(outputManifest).forHostFileSystem().getParentDirectory();
+    try {
+      boolean populated = dir.getRelative(probe).statIfFound(Symlinks.NOFOLLOW) != null;
+      return populated == (runfileSymlinksMode == RunfileSymlinksMode.CREATE);
+    } catch (IOException e) {
+      return false;
     }
   }
 

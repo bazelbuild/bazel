@@ -170,6 +170,25 @@ public final class SymlinkTreeHelperTest {
   }
 
   @Test
+  public void writeManifest_keepsRunfileAtTemporaryPath() throws Exception {
+    Path treeRoot = execRoot.getRelative("foo.runfiles");
+    Path inputManifestPath = execRoot.getRelative("foo.runfiles_manifest");
+    Path outputManifestPath = execRoot.getRelative("foo.runfiles/MANIFEST");
+    SymlinkTreeHelper helper =
+        new SymlinkTreeHelper(inputManifestPath, outputManifestPath, treeRoot);
+    treeRoot.createDirectory();
+    Path runfile = treeRoot.getRelative("MANIFEST.tmp");
+    Path target = execRoot.getRelative("target");
+    runfile.createSymbolicLink(target);
+
+    helper.writeManifest(out -> out.write("foo bar\n".getBytes(UTF_8)));
+
+    assertThat(runfile.readSymbolicLink()).isEqualTo(target.asFragment());
+    assertThat(target.exists()).isFalse();
+    assertThat(FileSystemUtils.readContent(outputManifestPath, UTF_8)).isEqualTo("foo bar\n");
+  }
+
+  @Test
   public void createSymlinks_existingFileSymlink(@TestParameter boolean supportsSymlinks)
       throws Exception {
     SymlinkCountingFileSystem fs = new SymlinkCountingFileSystem(supportsSymlinks);
