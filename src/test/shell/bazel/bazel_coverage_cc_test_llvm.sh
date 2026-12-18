@@ -195,8 +195,11 @@ int main(void) {
 }
 EOF
 
-  bazel coverage --test_output=all //:t &>$TEST_log \
-      || fail "Coverage for //:t failed"
+  # Without the flag, cc_test runs the copy of collect_cc_coverage.sh that
+  # rules_cc ships, not the one in @bazel_tools.
+  bazel coverage --test_output=all \
+      --@rules_cc//cc/settings:incompatible_use_native_collect_cc_coverage \
+      //:t &>$TEST_log || fail "Coverage for //:t failed"
 
   expect_log "unreadable.profraw"
 
