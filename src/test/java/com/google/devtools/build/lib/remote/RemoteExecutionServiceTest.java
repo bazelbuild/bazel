@@ -62,6 +62,7 @@ import build.bazel.remote.execution.v2.NodeProperty;
 import build.bazel.remote.execution.v2.OutputDirectory;
 import build.bazel.remote.execution.v2.OutputFile;
 import build.bazel.remote.execution.v2.OutputSymlink;
+import build.bazel.remote.execution.v2.Platform;
 import build.bazel.remote.execution.v2.RequestMetadata;
 import build.bazel.remote.execution.v2.ServerCapabilities;
 import build.bazel.remote.execution.v2.SymlinkAbsolutePathStrategy;
@@ -3190,6 +3191,120 @@ public class RemoteExecutionServiceTest {
     RemoteAction remoteAction = service.buildRemoteAction(spawn, context);
 
     assertThat(remoteAction.getAction().getPlatform().getPropertiesList()).isEmpty();
+  }
+
+  @Test
+  public void buildRemoteAction_propagateExecutionRequirements_disabledByDefault()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("some/path/cmd")
+            .withExecutionInfo(ExecutionRequirements.REQUIRES_NETWORK, "")
+            .withExecutionInfo("requires-kvm", "")
+            .build();
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+
+    RemoteAction remoteAction = service.buildRemoteAction(spawn, context);
+
+    assertThat(remoteAction.getAction().getPlatform().getPropertiesList()).isEmpty();
+  }
+
+  @Test
+  public void buildRemoteAction_propagateExecutionRequirements_enabled() throws Exception {
+    Spawn taggedSpawn =
+        new SpawnBuilder("some/path/cmd")
+            .withExecutionInfo(ExecutionRequirements.REQUIRES_NETWORK, "")
+            .withExecutionInfo("requires-kvm", "")
+            .withExecutionInfo("resources:cpu", "4")
+            .withExecutionInfo("unlisted-req", "ignored")
+            .build();
+    Spawn plainSpawn = new SpawnBuilder("some/path/cmd").build();
+    remoteOptions.setRemotePropagateExecutionRequirements(
+        ImmutableList.of(
+            ExecutionRequirements.REQUIRES_NETWORK, "requires-kvm", "resources:cpu"));
+    RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
+
+    RemoteAction taggedAction =
+        service.buildRemoteAction(taggedSpawn, newSpawnExecutionContext(taggedSpawn));
+    RemoteAction plainAction =
+        service.buildRemoteAction(plainSpawn, newSpawnExecutionContext(plainSpawn));
+
+    assertThat(taggedAction.getAction().getPlatform().getPropertiesList())
+        .containsExactly(
+            Platform.Property.newBuilder().setName("requires-kvm").setValue("").build(),
+            Platform.Property.newBuilder().setName("requires-network").setValue("").build(),
+            Platform.Property.newBuilder().setName("resources:cpu").setValue("4").build())
+        .inOrder();
+    assertThat(taggedAction.getCommand().getPlatform())
+        .isEqualTo(taggedAction.getAction().getPlatform());
+    assertThat(plainAction.getAction().getPlatform().getPropertiesList()).isEmpty();
+    assertThat(taggedAction.getActionKey()).isNotEqualTo(plainAction.getActionKey());
+  }
+
+  @Test
+  public void buildRemoteAction_propagateExecutionRequirements_requiresNetworkOverriddenByBlock()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("some/path/cmd")
+            .withExecutionInfo(ExecutionRequirements.REQUIRES_NETWORK, "")
+            .withExecutionInfo(ExecutionRequirements.BLOCK_NETWORK, "")
+            .build();
+    remoteOptions.setRemotePropagateExecutionRequirements(
+        ImmutableList.of(ExecutionRequirements.REQUIRES_NETWORK));
+    RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
+
+    RemoteAction remoteAction = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    assertThat(remoteAction.getAction().getPlatform().getPropertiesList()).isEmpty();
+  }
+
+  @Test
+  public void buildRemoteAction_propagateExecutionRequirements_doesNotClobberExplicitExecProperty()
+      throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("some/path/cmd")
+            .withExecutionInfo(ExecutionRequirements.REQUIRES_NETWORK, "")
+            .withCombinedExecProperties(
+                ImmutableMap.of(ExecutionRequirements.REQUIRES_NETWORK, "1"))
+            .build();
+    remoteOptions.setRemotePropagateExecutionRequirements(
+        ImmutableList.of(ExecutionRequirements.REQUIRES_NETWORK));
+    RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
+
+    RemoteAction remoteAction = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    assertThat(remoteAction.getAction().getPlatform().getPropertiesList())
+        .containsExactly(
+            Platform.Property.newBuilder().setName("requires-network").setValue("1").build());
+  }
+
+  @Test
+  public void buildRemoteAction_propagateExecutionRequirements_withPersistentWorkerProperties()
+      throws Exception {
+    var toolInput = ActionsTestUtil.createArtifact(artifactRoot, "worker_input");
+    fakeFileCache.createScratchInput(toolInput, "worker value");
+    Spawn spawn =
+        new SpawnBuilder("@flagfile")
+            .withExecutionInfo(ExecutionRequirements.SUPPORTS_WORKERS, "1")
+            .withExecutionInfo(ExecutionRequirements.REQUIRES_WORKER_PROTOCOL, "json")
+            .withExecutionInfo(ExecutionRequirements.REQUIRES_NETWORK, "")
+            .withInputs(toolInput)
+            .withTools(toolInput)
+            .build();
+    remoteOptions.setMarkToolInputs(true);
+    remoteOptions.setRemotePropagateExecutionRequirements(
+        ImmutableList.of(ExecutionRequirements.REQUIRES_NETWORK));
+    RemoteExecutionService service = newRemoteExecutionService(remoteOptions);
+
+    RemoteAction remoteAction = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    var properties = remoteAction.getAction().getPlatform().getPropertiesList();
+    assertThat(properties).hasSize(3);
+    assertThat(properties.get(0).getName()).isEqualTo("persistentWorkerKey");
+    assertThat(properties.get(1).getName()).isEqualTo("persistentWorkerProtocol");
+    assertThat(properties.get(1).getValue()).isEqualTo("json");
+    assertThat(properties.get(2).getName()).isEqualTo("requires-network");
+    assertThat(properties.get(2).getValue()).isEmpty();
   }
 
   @Test

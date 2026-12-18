@@ -240,5 +240,32 @@ public class RemoteOptionsTest {
                 .getRemoteCaptureCorruptedOutputs())
         .isNull();
   }
+
+  @Test
+  public void experimentalRemotePropagateExecutionRequirements_defaultEmpty() throws Exception {
+    assertThat(parseOptions().getRemotePropagateExecutionRequirements()).isEmpty();
+  }
+
+  @Test
+  public void experimentalRemotePropagateExecutionRequirements_parsesCommaSeparatedList()
+      throws Exception {
+    assertThat(
+            parseOptions(
+                    "--experimental_remote_propagate_execution_requirements=requires-network,requires-kvm")
+                .getRemotePropagateExecutionRequirements())
+        .containsExactly("requires-network", "requires-kvm")
+        .inOrder();
+  }
+
+  @Test
+  public void experimentalRemotePropagateExecutionRequirements_emptyValue_resetsToEmpty()
+      throws Exception {
+    assertThat(
+            parseOptions(
+                    "--experimental_remote_propagate_execution_requirements=requires-network",
+                    "--experimental_remote_propagate_execution_requirements=")
+                .getRemotePropagateExecutionRequirements())
+        .isEmpty();
+  }
 }
 
