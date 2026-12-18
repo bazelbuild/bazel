@@ -113,22 +113,48 @@ final class HttpConnectorMultiplexer {
     HttpConnector.RequestHeadersProvider headerFunction =
         getHeaderFunction(url, baseHeaders.buildKeepingLast(), credentials);
     URLConnection connection = connector.connect(url, headerFunction);
+    Optional<String> originalRange =
+            headers.entrySet().stream()
+                    .filter(entry -> Ascii.equalsIgnoreCase(entry.getKey(), "Range"))
+                    .map(Map.Entry::getValue)
+                    .filter(values -> values.size() == 1)
+                    .map(values -> values.get(0))
+                    .findFirst();
+
     return httpStreamFactory.create(
-        connection,
-        url,
-        checksum,
-        (Throwable cause, ImmutableMap<String, List<String>> extraHeaders) -> {
-          eventHandler.handle(
-              Event.progress(String.format("Lost connection for %s due to %s", url, cause)));
-          return connector.connect(
-              HttpUtils.toUri(connection),
-              newUrl ->
-                  new ImmutableMap.Builder<String, List<String>>()
-                      .putAll(headerFunction.get(newUrl))
-                      .putAll(extraHeaders)
-                      .buildOrThrow());
-        },
-        type);
+            connection,
+            url,
+            checksum,
+            (Throwable cause, ImmutableMap<String, List<String>> extraHeaders) -> {
+              eventHandler.handle(
+                      Event.progress(String.format("Lost connection for %s due to %s", url, cause)));
+              return connector.connect(
+                      HttpUtils.toUri(connection),
+                      newUrl -> mergeHeaders(headerFunction.get(newUrl), extraHeaders));
+            },
+            type,
+            originalRange);
+  }
+
+  private static ImmutableMap<String, List<String>> mergeHeaders(
+          Map<String, List<String>> headers, Map<String, List<String>> extraHeaders) {
+    ImmutableMap.Builder<String, List<String>> mergedHeaders = new ImmutableMap.Builder<>();
+
+    for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+      boolean overridden = false;
+      for (String extraHeader : extraHeaders.keySet()) {
+        if (Ascii.equalsIgnoreCase(entry.getKey(), extraHeader)) {
+          overridden = true;
+          break;
+        }
+      }
+      if (!overridden) {
+        mergedHeaders.put(entry);
+      }
+    }
+
+    mergedHeaders.putAll(extraHeaders);
+    return mergedHeaders.build();
   }
 
   @VisibleForTesting

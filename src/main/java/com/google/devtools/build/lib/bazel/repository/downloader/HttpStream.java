@@ -59,22 +59,33 @@ final class HttpStream extends FilterInputStream {
     }
 
     HttpStream create(
-        @WillCloseWhenClosed URLConnection connection,
-        URI originalUrl,
-        Optional<Checksum> checksum,
-        Reconnector reconnector)
-        throws IOException {
+            @WillCloseWhenClosed URLConnection connection,
+            URI originalUrl,
+            Optional<Checksum> checksum,
+            Reconnector reconnector)
+            throws IOException {
       return create(connection, originalUrl, checksum, reconnector, Optional.<String>empty());
+    }
+
+    HttpStream create(
+            @WillCloseWhenClosed URLConnection connection,
+            URI originalUrl,
+            Optional<Checksum> checksum,
+            Reconnector reconnector,
+            Optional<String> type)
+            throws IOException {
+      return create(connection, originalUrl, checksum, reconnector, type, Optional.empty());
     }
 
     @SuppressWarnings("resource")
     HttpStream create(
-        @WillCloseWhenClosed URLConnection connection,
-        URI originalUrl,
-        Optional<Checksum> checksum,
-        Reconnector reconnector,
-        Optional<String> type)
-        throws IOException {
+            @WillCloseWhenClosed URLConnection connection,
+            URI originalUrl,
+            Optional<Checksum> checksum,
+            Reconnector reconnector,
+            Optional<String> type,
+            Optional<String> originalRange)
+            throws IOException {
       InputStream stream = new InterruptibleInputStream(connection.getInputStream());
       URI connectionUrl = HttpUtils.toUri(connection);
       try {
@@ -82,10 +93,10 @@ final class HttpStream extends FilterInputStream {
         RetryingInputStream retrier = null;
         if (Iterables.contains(
                 Splitter.on(',')
-                    .trimResults()
-                    .split(Strings.nullToEmpty(connection.getHeaderField("Accept-Ranges"))),
+                        .trimResults()
+                        .split(Strings.nullToEmpty(connection.getHeaderField("Accept-Ranges"))),
                 "bytes")) {
-          retrier = new RetryingInputStream(stream, connection, reconnector);
+          retrier = new RetryingInputStream(stream, connection, reconnector, originalRange);
           stream = retrier;
         }
 
@@ -108,9 +119,9 @@ final class HttpStream extends FilterInputStream {
         // in consideration. If the repository/file that we are downloading is already compressed we
         // should not decompress it to preserve the desired file format.
         if (GZIP_CONTENT_ENCODING.contains(Strings.nullToEmpty(connection.getContentEncoding()))
-            && !GZIPPED_EXTENSIONS.contains(HttpUtils.getExtension(connectionUrl.getPath()))
-            && !GZIPPED_EXTENSIONS.contains(HttpUtils.getExtension(originalUrl.getPath()))
-            && !typeIsGZIP(type)) {
+                && !GZIPPED_EXTENSIONS.contains(HttpUtils.getExtension(connectionUrl.getPath()))
+                && !GZIPPED_EXTENSIONS.contains(HttpUtils.getExtension(originalUrl.getPath()))
+                && !typeIsGZIP(type)) {
           stream = new GZIPInputStream(stream, GZIP_BUFFER_BYTES);
         }
 
