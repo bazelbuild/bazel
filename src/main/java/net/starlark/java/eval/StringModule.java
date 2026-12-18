@@ -539,7 +539,7 @@ final class StringModule implements StarlarkValue {
       name = "capitalize",
       doc =
           "Returns a copy of the string with its first character (if any) capitalized and the rest "
-              + "lowercased. This method does not support non-ascii characters. ",
+              + "lowercased. This method does not support non-ascii characters.",
       parameters = {@Param(name = "self", doc = "This string.")})
   public String capitalize(String self) throws EvalException {
     if (self.isEmpty()) {
