@@ -84,7 +84,8 @@ public class WindowsFileSystem extends JavaIoFileSystem {
                 : targetFragment);
 
     FileStatus stat = statIfFound(targetPath, /* followSymlinks= */ true);
-    boolean existingFile = stat != null && stat.isFile();
+    // A special file (a path ending in NUL) has no contents to copy.
+    boolean existingFile = stat != null && stat.isFile() && !stat.isSpecialFile();
     boolean existingDirectory = stat != null && stat.isDirectory();
 
     try {

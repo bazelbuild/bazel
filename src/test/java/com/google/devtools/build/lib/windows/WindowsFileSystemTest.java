@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystem.NotASymlinkException;
@@ -245,14 +246,47 @@ public class WindowsFileSystemTest {
   }
 
   @Test
-  public void testStatOfReservedDeviceNameFails(@TestParameter boolean followSymlinks)
+  public void testStatOfMissingNulIsNotFound(@TestParameter boolean followSymlinks)
       throws Exception {
-    testUtil.scratchFile("dir\\input.txt", "hello");
+    testUtil.scratchDir("dir");
     PathFragment path = testUtil.createVfsPath(fs, "dir").asFragment().getChild("NUL");
 
-    IOException e = assertThrows(IOException.class, () -> fs.statIfFound(path, followSymlinks));
-    assertThat(e).isNotInstanceOf(FileNotFoundException.class);
-    assertThrows(IOException.class, () -> fs.stat(path, followSymlinks));
+    assertThat(fs.statIfFound(path, followSymlinks)).isNull();
+    assertThrows(FileNotFoundException.class, () -> fs.stat(path, followSymlinks));
+  }
+
+  @Test
+  public void testFileNamedNulIsSpecialFile(@TestParameter boolean followSymlinks)
+      throws Exception {
+    Path dir = testUtil.createVfsPath(fs, "dir");
+    Path nul = dir.getChild("NUL");
+    testUtil.scratchDir("dir");
+    // Only the \\?\ form creates the entry; a plain path would write to the NUL device.
+    WindowsTestUtil.runCommand(
+        "cmd.exe /c echo hello> \"\\\\?\\" + nul.getPathString().replace('/', '\\') + "\"");
+
+    assertThat(fs.statIfFound(nul.asFragment(), followSymlinks).isSpecialFile()).isTrue();
+    assertThat(fs.exists(nul.asFragment(), followSymlinks)).isTrue();
+    assertThat(dir.readdir(Symlinks.NOFOLLOW))
+        .containsExactly(new Dirent("NUL", Dirent.Type.UNKNOWN));
+
+    dir.deleteTree();
+    assertThat(dir.exists()).isFalse();
+  }
+
+  @Test
+  public void testSymbolicLinkToFileNamedNul(@TestParameter SymlinkTargetType targetType)
+      throws Exception {
+    Path linkPath = scratchRoot.getRelative("link");
+    Path targetPath = testUtil.createVfsPath(fs, "dir").getChild("NUL");
+    testUtil.scratchDir("dir");
+    WindowsTestUtil.runCommand(
+        "cmd.exe /c echo hello> \"\\\\?\\" + targetPath.getPathString().replace('/', '\\') + "\"");
+
+    linkPath.createSymbolicLink(targetPath, targetType);
+
+    assertThat(linkPath.isSymbolicLink()).isTrue();
+    assertThat(linkPath.readSymbolicLink()).isEqualTo(targetPath.asFragment());
   }
 
   @Test
