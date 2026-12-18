@@ -1372,6 +1372,42 @@ public class CcCommonTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testClangClSingleLineCompilerParamFile() throws Exception {
+    if (!AnalysisMock.get().isThisBazel()) {
+      return;
+    }
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(
+                    CppRuleClasses.TARGETS_WINDOWS,
+                    CppRuleClasses.COMPILER_PARAM_FILE,
+                    CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES,
+                    CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE,
+                    CppRuleClasses.COPY_DYNAMIC_LIBRARIES_TO_BINARY));
+    scratch.file(
+        "a/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        cc_library(
+            name = "foo",
+            srcs = ["foo.cc"],
+            copts = [
+                "/I",
+                "'include dir'",
+            ],
+        )
+        """);
+    CppCompileAction cppCompileAction = getCppCompileAction("//a:foo");
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    cppCompileAction.getArgumentsForExecute(PathMapper.NOOP).paramFileActionInput().writeTo(out);
+    assertThat(out.toString(UTF_8)).contains("/I \"include dir\"");
+  }
+
+  @Test
   public void testCcLibraryLoadedThroughMacro() throws Exception {
     setupTestCcLibraryLoadedThroughMacro(/* loadMacro= */ true);
     assertThat(getConfiguredTarget("//a:a")).isNotNull();
