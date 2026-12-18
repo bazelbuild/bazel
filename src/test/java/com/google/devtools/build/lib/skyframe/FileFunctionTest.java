@@ -972,9 +972,9 @@ public class FileFunctionTest {
     fs =
         new CustomInMemoryFs(manualClock) {
           @Override
-          public byte[] getDigest(PathFragment path) throws IOException {
+          public byte[] getDigest(PathFragment path, long size) throws IOException {
             digestCalls.incrementAndGet();
-            return super.getDigest(path);
+            return super.getDigest(path, size);
           }
         };
     pkgRoot = Root.fromPath(fs.getPath("/root"));

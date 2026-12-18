@@ -203,13 +203,16 @@ public class UploadManifest {
     // that can still be reused.
     var errorStat = outErr.getErrorPath().statIfFound();
     if (errorStat != null) {
-      stderrDigest = DigestUtil.buildDigest(outErr.getErrorPath().getDigest(), errorStat.getSize());
+      stderrDigest =
+          DigestUtil.buildDigest(
+              outErr.getErrorPath().getDigest(errorStat.getSize()), errorStat.getSize());
       digestToFile.put(stderrDigest, outErr.getErrorPath());
     }
     var outputStat = outErr.getOutputPath().statIfFound();
     if (outputStat != null) {
       stdoutDigest =
-          DigestUtil.buildDigest(outErr.getOutputPath().getDigest(), outputStat.getSize());
+          DigestUtil.buildDigest(
+              outErr.getOutputPath().getDigest(outputStat.getSize()), outputStat.getSize());
       digestToFile.put(stdoutDigest, outErr.getOutputPath());
     }
   }
