@@ -320,9 +320,19 @@ public abstract class PersistentMap<K, V> extends ForwardingConcurrentMap<K, V> 
    * @throws IOException if the file is corrupted or an I/O error occurs
    */
   private synchronized void loadEntries(Path mapFile) throws IOException {
-    try (MapCodec<K, V>.Reader in = codec.createReader(mapFile, version)) {
-      readEntries(in);
-    }
+    Map<K, V> map = delegate();
+    codec.readEntries(
+        mapFile,
+        version,
+        entry -> {
+          K key = entry.key();
+          V value = entry.value();
+          if (value != null) {
+            map.put(key, value);
+          } else {
+            map.remove(key);
+          }
+        });
   }
 
   /** Saves all backing map entries to the given file, overwriting preexisting contents. */
@@ -343,25 +353,6 @@ public abstract class PersistentMap<K, V> extends ForwardingConcurrentMap<K, V> 
     Map<K, V> map = delegate();
     for (K key : keys != null ? keys : map.keySet()) {
       out.writeEntry(key, map.get(key));
-    }
-  }
-
-  /**
-   * Reads entries from a {@link MapCodec.Reader} into the backing map.
-   *
-   * @param in the {@link MapCodec.Reader} to read from.
-   */
-  private void readEntries(MapCodec<K, V>.Reader in) throws IOException {
-    Map<K, V> map = delegate();
-    MapCodec.Entry<K, V> entry;
-    while ((entry = in.readEntry()) != null) {
-      K key = entry.key();
-      V value = entry.value();
-      if (value != null) {
-        map.put(key, value);
-      } else {
-        map.remove(key);
-      }
     }
   }
 }
