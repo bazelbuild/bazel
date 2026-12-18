@@ -2832,23 +2832,6 @@ public final class OptionsParserTest {
   }
 
   @Test
-  public void legacyNegatedAlias_isEquivalentToPositiveAlias() throws Exception {
-    OptionsParser parser =
-        OptionsParser.builder()
-            .withAliasFlag("flag_alias")
-            .skipStarlarkOptionPrefixes()
-            .optionsClasses(BooleanAliasOptions.class)
-            .build();
-    parser.parse("--flag_alias=nofoo=no//my:flag");
-
-    parser.parse("--nofoo", "--foo", "--foo=1");
-
-    assertThat(parser.getSkippedArgs())
-        .containsExactly("--no//my:flag", "--//my:flag", "--//my:flag=1")
-        .inOrder();
-  }
-
-  @Test
   public void deletedNativeFlagAliasedToStarlarkFlag_readStarlarkValue() throws Exception {
     // Setup parser for the first round
     OptionsParser firstPassParser =

@@ -890,42 +890,6 @@ function test_rc_flag_alias_no_prefix_on_non_bool_flag() {
   expect_log "Illegal use of 'no' prefix on non-boolean option: //$pkg:type"
 }
 
-# --flag_alias=nofoo=no//pkg:flag predates --no<alias> support and is still accepted as an
-# equivalent spelling of --flag_alias=foo=//pkg:flag.
-# Regression test for https://github.com/bazelbuild/bazel/issues/31161.
-function test_rc_flag_alias_legacy_negated_spelling() {
-  local -r pkg=$FUNCNAME
-  mkdir -p $pkg
-
-  add_to_bazelrc "build --flag_alias=nomyflag=no//$pkg:myflag"
-  write_bool_flag_and_reader
-
-  bazel build //$pkg:reader //$pkg:gen --nomyflag >& "$TEST_log" || fail "Expected success"
-  expect_log "myflag=False"
-  assert_equals "disabled" "$(cat bazel-bin/$pkg/out.txt)"
-
-  bazel build //$pkg:reader //$pkg:gen --myflag >& "$TEST_log" || fail "Expected success"
-  expect_log "myflag=True"
-  assert_equals "enabled" "$(cat bazel-bin/$pkg/out.txt)"
-}
-
-function test_rc_flag_alias_legacy_negated_spelling_next_to_positive_alias() {
-  local -r pkg=$FUNCNAME
-  mkdir -p $pkg
-
-  add_to_bazelrc "build --flag_alias=myflag=//$pkg:myflag"
-  add_to_bazelrc "build --flag_alias=nomyflag=no//$pkg:myflag"
-  write_bool_flag_and_reader
-
-  bazel build //$pkg:reader //$pkg:gen --myflag >& "$TEST_log" || fail "Expected success"
-  expect_log "myflag=True"
-  assert_equals "enabled" "$(cat bazel-bin/$pkg/out.txt)"
-
-  bazel build //$pkg:reader //$pkg:gen --nomyflag >& "$TEST_log" || fail "Expected success"
-  expect_log "myflag=False"
-  assert_equals "disabled" "$(cat bazel-bin/$pkg/out.txt)"
-}
-
 function test_flag_alias_rejects_negated_alias_name_for_same_flag() {
   local -r pkg=$FUNCNAME
   mkdir -p $pkg
@@ -937,15 +901,15 @@ function test_flag_alias_rejects_negated_alias_name_for_same_flag() {
   expect_log "Aliases myflag and nomyflag both map to //$pkg:myflag, so --nomyflag would set it to true rather than false. --flag_alias=myflag=//$pkg:myflag alone supports both --myflag and --nomyflag."
 }
 
-function test_flag_alias_cannot_invert_bool_flag() {
+function test_flag_alias_rejects_negated_bool_flag() {
   local -r pkg=$FUNCNAME
   mkdir -p $pkg
 
   write_bool_flag_and_reader
 
-  bazel build //$pkg:reader --flag_alias=myflag=no//$pkg:myflag >& "$TEST_log" \
+  bazel build //$pkg:reader --flag_alias=nomyflag=no//$pkg:myflag >& "$TEST_log" \
       && fail "Expected failure"
-  expect_log "--flag_alias cannot invert a boolean Starlark build setting. Use --flag_alias=myflag=//$pkg:myflag instead, which supports both --myflag and --nomyflag."
+  expect_log "--flag_alias does not support the negated form of a Starlark build setting. Use --flag_alias=<name>=//$pkg:myflag instead, which supports both --<name> and --no<name>."
 }
 
 # Regression test for https://github.com/bazelbuild/bazel/issues/13751.

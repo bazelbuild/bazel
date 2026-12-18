@@ -723,16 +723,9 @@ class OptionsParserImpl {
             Splitter.on('=').limit(2).splitToList(parsedOption.getUnconvertedValue());
         String name = alias.get(0);
         String target = alias.get(1);
-        // --flag_alias=nofoo=no//pkg:flag predates support for --no<alias> and is accepted as an
-        // equivalent spelling of --flag_alias=foo=//pkg:flag.
-        if (name.startsWith("no")
-            && name.length() > 2
-            && target.startsWith("no")
-            && containsSkippedPrefix("--" + target)) {
-          name = name.substring(2);
-          target = target.substring(2);
-        }
-        // Reject a second alias that would make --no<alias> set the flag instead of negating it.
+        // The exact alias nofoo takes precedence over the negated form of the alias foo. This is
+        // fine if they refer to different flags, but would make --nofoo set the flag to true if
+        // both refer to the same one.
         String positive = null;
         if (name.startsWith("no") && target.equals(flagAliasMappings.get(name.substring(2)))) {
           positive = name.substring(2);
