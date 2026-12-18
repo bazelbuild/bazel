@@ -29,6 +29,12 @@ function set_up() {
 }
 
 function tear_down() {
+  # A background process left running would keep the test runner waiting for its output.
+  if [[ -n "${lock_holder:-}" ]]; then
+    kill "$lock_holder" 2>/dev/null || true
+    wait "$lock_holder" 2>/dev/null || true
+    lock_holder=
+  fi
   shutdown_server
   rm -rf "$repo_cache_dir"
 }
@@ -562,6 +568,101 @@ function test_contents_cache_not_allowed_in_main_repo() {
       :
     fi
   fi
+}
+
+# Waits up to 60 seconds for a command to succeed.
+function wait_for() {
+  for _ in {1..600}; do
+    "$@" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+function create_cache_entry() {
+  local -r entry=$1
+  local -r mtime=$2
+  mkdir -p "$entry"
+  dd if=/dev/zero of="$entry/file" bs=1024 count=1 >& $TEST_log
+  touch "$entry/id-$(printf 'a%.0s' {1..64})"
+  touch -t "$mtime" "$entry/file"
+}
+
+function test_gc_whole_entries() {
+  local -r cas_dir="$repo_cache_dir/content_addressable/sha256"
+  local -r old="$cas_dir/$(printf '1%.0s' {1..64})"
+  local -r recent="$cas_dir/$(printf '2%.0s' {1..64})"
+  create_cache_entry "$old" 202401010000
+  create_cache_entry "$recent" "$(date +%Y%m%d%H%M)"
+  mkdir -p "$repo_cache_dir/contents/foo"
+  touch -t 202401010000 "$repo_cache_dir/contents/foo/bar"
+  echo 'filegroup(name="foo")' > BUILD
+
+  bazel build --repository_cache="$repo_cache_dir" \
+    --experimental_repository_cache_gc_max_age=7d \
+    --experimental_repository_cache_gc_idle_delay=0 \
+    //:foo >& $TEST_log || fail "Expected build to succeed"
+
+  wait_for test ! -e "$old" || fail "Expected $old to be garbage collected"
+  assert_exists "$recent/file"
+  assert_exists "$recent/id-$(printf 'a%.0s' {1..64})"
+  assert_exists "$repo_cache_dir/contents/foo/bar"
+}
+
+function test_gc_skips_only_entries_in_use() {
+  local -r cas_dir="$repo_cache_dir/content_addressable/sha256"
+  local -r used="$cas_dir/$(printf '1%.0s' {1..64})"
+  local -r unused="$cas_dir/$(printf '2%.0s' {1..64})"
+  create_cache_entry "$used" 202401010000
+  create_cache_entry "$unused" 202401010000
+  echo 'filegroup(name="foo")' > BUILD
+
+  # Hold a shared lock on an entry like another server that is reading it would.
+  python3 -c '
+import fcntl, sys, time
+f = open(sys.argv[1], "a+")
+fcntl.lockf(f, fcntl.LOCK_SH)
+print("!", flush=True)
+time.sleep(3600)
+' "$used.lock" > "$TEST_TMPDIR/lock_holder.out" &
+  # Global, so that tear_down kills it if the test fails.
+  lock_holder=$!
+  wait_for grep -q '!' "$TEST_TMPDIR/lock_holder.out" \
+    || fail "Expected the lock holder to acquire the lock"
+
+  bazel build --repository_cache="$repo_cache_dir" \
+    --experimental_repository_cache_gc_max_age=7d \
+    --experimental_repository_cache_gc_idle_delay=0 \
+    //:foo >& $TEST_log || fail "Expected build to succeed"
+  wait_for test ! -e "$unused" || fail "Expected $unused to be garbage collected"
+  assert_exists "$used/file"
+  kill "$lock_holder"
+  wait "$lock_holder" || true
+  lock_holder=
+
+  bazel build --repository_cache="$repo_cache_dir" \
+    --experimental_repository_cache_gc_max_age=7d \
+    --experimental_repository_cache_gc_idle_delay=0 \
+    //:foo >& $TEST_log || fail "Expected build to succeed"
+  wait_for test ! -e "$used" || fail "Expected $used to be garbage collected"
+}
+
+function test_distdir_entry_has_fresh_mtime() {
+  setup_repository
+  local -r distdir="$TEST_TMPDIR/distdir"
+  mkdir -p "$distdir"
+  cp "$repo2_zip" "$distdir/bleh"
+  touch -t 200101010000 "$distdir/bleh"
+  touch "$TEST_TMPDIR/before_fetch"
+  shutdown_server
+
+  bazel fetch --force --repository_cache="$repo_cache_dir" --distdir="$distdir" \
+    //zoo:breeding-program >& $TEST_log || fail "Expected fetch to succeed"
+
+  local -r cached="$repo_cache_dir/content_addressable/sha256/$sha256/file"
+  assert_exists "$cached"
+  [[ -n "$(find "$cached" -newer "$TEST_TMPDIR/before_fetch")" ]] \
+    || fail "Expected $cached to have a fresh mtime"
 }
 
 run_suite "repository cache tests"
