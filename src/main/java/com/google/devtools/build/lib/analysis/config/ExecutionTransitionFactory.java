@@ -75,21 +75,7 @@ public class ExecutionTransitionFactory
       transitionInstanceCache = Caffeine.newBuilder().weakValues().build();
 
   @Override
-  public PatchTransition create(AttributeTransitionData dataWithTargetAttributes)
-      throws TransitionCreationException {
-    // Delete AttributeTransitionData.attributes() so the exec transition doesn't try to read the
-    // attributes of the target it's attached to. This is for two reasons:
-    //
-    //   1) While per-target exec transitions may be interesting, we're not ready to expose that
-    //      level of API flexibility
-    //   2) No need for StarlarkTransitionCache misses due to different StarlarkTransition instances
-    //       bound to different attributes that shouldn't affect output.
-    AttributeTransitionData data =
-        AttributeTransitionData.builder()
-            .analysisData(dataWithTargetAttributes.analysisData())
-            .executionPlatform(dataWithTargetAttributes.executionPlatform())
-            .build();
-
+  public PatchTransition create(AttributeTransitionData data) throws TransitionCreationException {
     if (data.analysisData() == null) {
       // TODO: https://github.com/bazelbuild/rules_license/issues/148 - This is a temporary hack to
       // prevent the license() rule's license_kinds attribute from failing.
@@ -107,7 +93,7 @@ public class ExecutionTransitionFactory
       //
       // So the actionable is: when rules_license() users use a new enough Bazel version, remove
       // 'cfg = exec"' from license()'s license_kinds() attribute, then remove this check.
-      if (dataWithTargetAttributes.attributes().has("license_kinds")) {
+      if (data.attributes().has("license_kinds")) {
         return NoConfigTransition.INSTANCE;
       }
       throw new TransitionCreationException(
@@ -120,9 +106,11 @@ public class ExecutionTransitionFactory
     return transitionInstanceCache.get(
         // A Starlark transition keeps the same instance unless we modify its .bzl file.
         Pair.of(data.executionPlatform(), starlarkExecTransitionProvider),
-        (p) ->
-            new ExecTransitionFinalizer(
-                data.executionPlatform(), starlarkExecTransitionProvider.create(data)));
+        key -> {
+          // Exec transitions cannot read target attributes. Strip them only on a cache miss.
+          var execData = new AttributeTransitionData(/* attributes= */ null, key.first, key.second);
+          return new ExecTransitionFinalizer(key.first, key.second.create(execData));
+        });
   }
 
   /**
