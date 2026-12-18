@@ -298,8 +298,7 @@ class RemoteRepoContentsCacheRewindingTest(
         '//main:use_data',
         '--spawn_strategy=remote',
         '--remote_executor=grpc://localhost:' + str(self._worker_port),
-        # Rewinding of lost repo files isn't supported yet.
-        '--norewind_lost_inputs',
+        '--rewind_lost_inputs',
         '--experimental_remote_cache_eviction_retries=1',
     ]
     self.RunBazel(args + ['--nobuild'])

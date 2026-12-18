@@ -373,7 +373,7 @@ public final class ActionRewindStrategy {
         listener,
         "Lost %s that are source files, which rewinding can't recover: %s"
             .formatted(lostType.description, prettyPrint(lostArtifacts.values())),
-        Code.LOST_INPUT_UNRECOVERABLE_SOURCE);
+        Code.LOST_INPUT_IS_SOURCE);
   }
 
   /**
