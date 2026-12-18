@@ -926,11 +926,12 @@ public final class SandboxHelpers {
    * any filesystem modifications that occurred after the given timestamp, which must have been
    * returned by {@link #takeContentMapTimestamp}.
    *
-   * <p>This is necessary because an action may delete some of its inputs or create additional
-   * declared outputs. We assume that a ctime check on directories is sufficient to detect such
-   * modifications and avoid a full filesystem traversal.
+   * <p>This is necessary because an action may modify or delete its inputs or create additional
+   * declared outputs. Directory ctimes avoid listing unchanged directories, but empty inputs need
+   * their own checks because modifying their contents does not change the directory's ctime.
    */
-  public static void updateContentMap(Path root, long timestamp, SandboxContents stashContents)
+  public static void updateContentMap(
+      Path root, Path execRoot, long timestamp, SandboxContents stashContents)
       throws IOException, InterruptedException {
     if (root.stat().getLastChangeTimeNanos() >= timestamp) {
       Set<String> dirsToKeep = new HashSet<>();
@@ -941,8 +942,14 @@ public final class SandboxHelpers {
         }
         Path absPath = root.getChild(dirent.getName());
         if (dirent.getType().equals(SYMLINK)) {
-          if (stashContents.fileMap().get(dirent.getName()) != null
-              || stashContents.symlinkMap().containsKey(dirent.getName())) {
+          PathFragment expectedTarget = stashContents.symlinkMap().get(dirent.getName());
+          if (expectedTarget == null) {
+            PathFragment fileTarget = stashContents.fileMap().get(dirent.getName());
+            if (fileTarget != null) {
+              expectedTarget = execRoot.getRelative(fileTarget).asFragment();
+            }
+          }
+          if (expectedTarget != null && expectedTarget.equals(absPath.readSymbolicLink())) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
             absPath.delete();
@@ -950,7 +957,8 @@ public final class SandboxHelpers {
         } else if (dirent.getType().equals(DIRECTORY)) {
           if (stashContents.dirMap().containsKey(dirent.getName())) {
             dirsToKeep.add(dirent.getName());
-            updateContentMap(absPath, timestamp, stashContents.dirMap().get(dirent.getName()));
+            updateContentMap(
+                absPath, execRoot, timestamp, stashContents.dirMap().get(dirent.getName()));
           } else {
             absPath.deleteTree();
             stashContents.dirMap().remove(dirent.getName());
@@ -958,7 +966,7 @@ public final class SandboxHelpers {
         } else if (dirent.getType().equals(FILE)) {
           if (stashContents.fileMap().containsKey(dirent.getName())
               && stashContents.fileMap().get(dirent.getName()) == null
-              && absPath.stat().getLastChangeTimeNanos() < timestamp) {
+              && isUnchangedEmptyFile(absPath, timestamp)) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
             absPath.delete();
@@ -971,11 +979,33 @@ public final class SandboxHelpers {
       stashContents.fileMap().keySet().retainAll(filesAndSymlinksToKeep);
       stashContents.symlinkMap().keySet().retainAll(filesAndSymlinksToKeep);
     } else {
+      for (var iterator = stashContents.fileMap().entrySet().iterator(); iterator.hasNext(); ) {
+        var entry = iterator.next();
+        if (entry.getValue() == null) {
+          if (Thread.interrupted()) {
+            throw new InterruptedException();
+          }
+          Path path = root.getChild(entry.getKey());
+          if (!isUnchangedEmptyFile(path, timestamp)) {
+            path.deleteTree();
+            iterator.remove();
+          }
+        }
+      }
       for (var entry : stashContents.dirMap().entrySet()) {
         Path absPath = root.getChild(entry.getKey());
-        updateContentMap(absPath, timestamp, entry.getValue());
+        updateContentMap(absPath, execRoot, timestamp, entry.getValue());
       }
     }
+  }
+
+  private static boolean isUnchangedEmptyFile(Path path, long timestamp) throws IOException {
+    FileStatus stat = path.statIfFound(Symlinks.NOFOLLOW);
+    return stat != null
+        && stat.isFile()
+        && !stat.isSpecialFile()
+        && stat.getSize() == 0
+        && stat.getLastChangeTimeNanos() < timestamp;
   }
 
   @VisibleForTesting
