@@ -41,6 +41,7 @@ import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
 import com.google.devtools.build.lib.remote.ExecutionStatusException;
 import com.google.devtools.build.lib.remote.common.ActionKey;
+import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.common.OutputDigestMismatchException;
 import com.google.devtools.build.lib.remote.common.RemoteExecutionCapabilitiesException;
@@ -68,7 +69,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.function.BiFunction;
 import javax.annotation.Nullable;
@@ -348,10 +351,32 @@ public final class Utils {
 
     if (verboseFailures) {
       // On --verbose_failures print the whole stack trace
-      errorMessage += "\n" + getStackTraceAsString(error);
+      errorMessage += "\n" + verboseStackTrace(error);
     }
 
     return errorMessage;
+  }
+
+  /**
+   * Returns the stack trace to print for {@code error} on --verbose_failures.
+   *
+   * <p>A {@link BulkTransferException} is usually created in a completion callback, so its own
+   * stack trace is only RxJava or future plumbing. Print the stack trace of each distinct transfer
+   * error it aggregates instead, skipping errors with the same message as {@link
+   * BulkTransferException#getMessage()} does.
+   */
+  private static String verboseStackTrace(Throwable error) {
+    if (!(error instanceof BulkTransferException) || error.getSuppressed().length == 0) {
+      return getStackTraceAsString(error);
+    }
+    StringBuilder stackTraces = new StringBuilder();
+    Set<String> messages = new HashSet<>();
+    for (Throwable transferError : error.getSuppressed()) {
+      if (messages.add(transferError.getMessage())) {
+        stackTraces.append(getStackTraceAsString(transferError));
+      }
+    }
+    return stackTraces.toString();
   }
 
   @SuppressWarnings("ProtoParseWithRegistry")

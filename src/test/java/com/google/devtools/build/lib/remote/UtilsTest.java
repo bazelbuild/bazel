@@ -21,6 +21,7 @@ import static org.mockito.Mockito.verify;
 
 import com.google.common.util.concurrent.Futures;
 import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
+import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.util.Utils;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
@@ -68,6 +69,29 @@ public class UtilsTest {
             "ABORTED: grpc error\n"
                 + "java.io.IOException: wrapped error\n"
                 + "\tat com.google.devtools.build.lib.remote.UtilsTest.testGrpcAwareErrorMessage_verboseFailures");
+  }
+
+  @Test
+  public void grpcAwareErrorMessage_verboseFailures_printsEachDistinctBulkTransferErrorOnce() {
+    BulkTransferException bulkTransferException = new BulkTransferException();
+    bulkTransferException.add(new IOException("error A"));
+    bulkTransferException.add(new IOException("error A"));
+    bulkTransferException.add(new IOException("error B"));
+
+    String message =
+        Utils.grpcAwareErrorMessage(bulkTransferException, /* verboseFailures= */ true)
+            .replace("\r\n", "\n");
+
+    assertThat(message)
+        .startsWith(
+            "Multiple errors during bulk transfer:\nerror A\nerror B\n"
+                + "java.io.IOException: error A\n"
+                + "\tat com.google.devtools.build.lib.remote.UtilsTest"
+                + ".grpcAwareErrorMessage_verboseFailures_printsEachDistinctBulkTransferErrorOnce");
+    assertThat(message).containsMatch("(?s)java.io.IOException: error B\n\tat ");
+    assertThat(message.split("java.io.IOException: error A", -1)).hasLength(2);
+    assertThat(message).doesNotContain("BulkTransferException");
+    assertThat(message).doesNotContain("Suppressed:");
   }
 
   @Test
