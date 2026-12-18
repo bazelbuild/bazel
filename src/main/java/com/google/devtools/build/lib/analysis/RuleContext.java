@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.ActionRegistry;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.analysis.AliasProvider.TargetMode;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection.InvalidExecGroupException;
@@ -736,6 +737,18 @@ public class RuleContext extends TargetContext
         getPackageDirectory(),
         getLabel());
     return getAnalysisEnvironment().getTreeArtifact(rootRelativePath, root);
+  }
+
+  @Override
+  public UnresolvedSymlinkArtifact getSymlinkArtifact(
+      PathFragment rootRelativePath, ArtifactRoot root) {
+    Preconditions.checkState(
+        rootRelativePath.startsWith(getPackageDirectory()),
+        "Output artifact '%s' not under package directory '%s' for target '%s'",
+        rootRelativePath,
+        getPackageDirectory(),
+        getLabel());
+    return getAnalysisEnvironment().getSymlinkArtifact(rootRelativePath, root);
   }
 
   /**
