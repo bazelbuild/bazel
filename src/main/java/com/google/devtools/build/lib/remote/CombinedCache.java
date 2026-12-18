@@ -287,7 +287,9 @@ public class CombinedCache extends AbstractReferenceCounted {
       }
       future =
           Futures.transform(
-              diskCacheClient.downloadActionResult(actionKey),
+              // Repository fetches have no spawn to rewind if the disk cache is missing a blob.
+              diskCacheClient.downloadActionResult(
+                  actionKey, /* canRewind= */ spawnExecutionContext != null),
               CachedActionResult::disk,
               directExecutor());
     }
