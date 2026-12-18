@@ -63,6 +63,7 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.Version;
 import com.google.devtools.build.skyframe.WalkableGraph;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.Collections;
@@ -496,6 +497,10 @@ public class FilesystemValueChecker {
               currentLocalChildren.add(child);
             }
           });
+    } catch (FileNotFoundException e) {
+      // The directory of a remote tree artifact is only created when one of its files is
+      // materialized.
+      return !value.isEntirelyRemote();
     } catch (IOException e) {
       return true;
     }

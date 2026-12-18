@@ -89,7 +89,8 @@ public class StandaloneModule extends BlazeModule {
             LocalEnvProvider.forCurrentOs(env.getClientEnv()),
             env.getBlazeWorkspace().getBinTools(),
             ProcessWrapper.fromCommandEnvironment(env),
-            env.getRunfilesTreeUpdater());
+            env.getRunfilesTreeUpdater(),
+            env.getOutputDirectoryHelper());
 
     ExecutionOptions executionOptions =
         checkNotNull(env.getOptions().getOptions(ExecutionOptions.class));
