@@ -33,6 +33,7 @@ import javax.annotation.Nullable;
 /** This module logs complete stdout / stderr output of Bazel to a local file. */
 public class CommandLogModule extends BlazeModule {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+  private static final PathFragment COMMAND_LOG_PATH = PathFragment.create("command.log");
 
   private CommandEnvironment env;
   private OutputStream logOutputStream;
@@ -72,7 +73,7 @@ public class CommandLogModule extends BlazeModule {
                 .getInstrumentationOutputFactory()
                 .createInstrumentationOutput(
                     "command_log",
-                    PathFragment.create("command.log"),
+                    COMMAND_LOG_PATH,
                     DestinationRelativeTo.OUTPUT_BASE,
                     env,
                     env.getReporter(),
@@ -90,7 +91,7 @@ public class CommandLogModule extends BlazeModule {
 
   /** For a given output_base directory, returns the command log file path. */
   static Path getCommandLogPath(Path outputBase) {
-    return outputBase.getRelative("command.log");
+    return outputBase.getRelative(COMMAND_LOG_PATH);
   }
 
   @Override

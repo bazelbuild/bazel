@@ -286,7 +286,7 @@ public class RepositoryName {
   public PathFragment getRunfilesPath() {
     return isMain()
         ? PathFragment.EMPTY_FRAGMENT
-        : PathFragment.create("..").getRelative(getName());
+        : LabelConstants.EXTERNAL_RUNFILES_PATH_PREFIX.getRelative(getName());
   }
 
   /** Same as {@link #getNameWithAt}. */

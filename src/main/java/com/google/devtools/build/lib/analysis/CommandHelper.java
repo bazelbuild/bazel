@@ -47,6 +47,7 @@ import javax.annotation.Nullable;
  * point the shell script is added to the list of inputs.
  */
 public final class CommandHelper {
+  private static final PathFragment BIN_BASH = PathFragment.create("/bin/bash");
 
   /**
    * Returns a new {@link Builder} to create a {@link CommandHelper} based on the given {@link
@@ -326,7 +327,7 @@ public final class CommandHelper {
       Map<String, String> executionInfo, PathFragment shExecutable) {
     // Use vanilla /bin/bash for actions running on mac machines.
     return executionInfo.containsKey(ExecutionRequirements.REQUIRES_DARWIN)
-        ? PathFragment.create("/bin/bash")
+        ? BIN_BASH
         : shExecutable;
   }
 

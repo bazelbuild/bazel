@@ -45,6 +45,8 @@ import java.util.Map;
 /** The specification for a particular extra action type. */
 @Immutable
 public final class ExtraActionSpec implements TransitiveInfoProvider {
+  private static final PathFragment EXTRA_ACTIONS_PREFIX = PathFragment.create("extra_actions");
+
   private final NestedSet<Artifact> resolvedTools;
   private final ImmutableList<Artifact> resolvedData;
   private final ImmutableList<String> outputTemplates;
@@ -209,7 +211,7 @@ public final class ExtraActionSpec implements TransitiveInfoProvider {
     PathFragment extraActionPackageFragment = label.getPackageIdentifier().getSourceRoot();
     PathFragment extraActionPrefix = extraActionPackageFragment.getRelative(label.getName());
     PathFragment rootRelativePath =
-        PathFragment.create("extra_actions")
+        EXTRA_ACTIONS_PREFIX
             .getRelative(extraActionPrefix)
             .getRelative(ruleContext.getPackageDirectory())
             .getRelative(template);
