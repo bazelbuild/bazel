@@ -61,7 +61,7 @@ public final class StarlarkTransitionCache {
    * <p>Since `--flag_alias` is non-configurable, we can assume that during a single build, the set
    * of starlark build settings for a given transition won't change.
    */
-  private Cache<ConfigurationTransition, ImmutableSet<Label>> starlarkBuildSettingsCache =
+  private Cache<Object, ImmutableSet<Label>> starlarkBuildSettingsCache =
       Caffeine.newBuilder().softValues().build();
 
   /**
@@ -77,7 +77,9 @@ public final class StarlarkTransitionCache {
    */
   public ImmutableSet<Label> getAllStarlarkBuildSettings(
       ConfigurationTransition root, ImmutableMap<String, Label> flagsAliases) {
-    var cachedValue = starlarkBuildSettingsCache.getIfPresent(root);
+    Object settingsKey =
+        root instanceof StarlarkTransition starlark ? starlark.settingsCacheKey() : root;
+    var cachedValue = starlarkBuildSettingsCache.getIfPresent(settingsKey);
     if (cachedValue != null) {
       return cachedValue;
     }
@@ -95,7 +97,7 @@ public final class StarlarkTransitionCache {
     }
 
     ImmutableSet<Label> result = keyBuilder.build();
-    starlarkBuildSettingsCache.put(root, result);
+    starlarkBuildSettingsCache.put(settingsKey, result);
     return result;
   }
 

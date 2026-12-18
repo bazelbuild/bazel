@@ -392,6 +392,7 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
             cfg = my_transition,
             attrs = {
                 "my_configurable_attr": attr.bool(default = False),
+                "unread_for_diagnostic": attr.string(),
             },
         )
         """);
@@ -421,6 +422,7 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
             + "Either this attribute does not exist for this rule or the attribute "
             + "was not resolved because it is set by a select that reads flags the transition "
             + "may set.");
+    assertContainsEvent("unread_for_diagnostic");
   }
 
   @Test
