@@ -173,7 +173,26 @@ public class CombinedCacheClientFactoryTest {
                         retrier,
                         /* checkActionResultIntegrity= */ true)))
         .hasMessageThat()
-        .contains("Remote cache proxy unsupported: bad-proxy");
+        .contains("Remote proxy unsupported: 'bad-proxy'");
+  }
+
+  @Test
+  public void createHttpCacheWithHttpProxy() throws IOException {
+    remoteOptions.setRemoteCache("http://doesnotexist.com");
+    remoteOptions.setRemoteProxy("http://127.0.0.1:3128");
+
+    CombinedCacheClientFactory.CombinedCacheClient combinedCacheClient =
+        CombinedCacheClientFactory.create(
+            remoteOptions,
+            remoteOptions.getDiskCachePath(workingDirectory),
+            /* creds= */ null,
+            authAndTlsOptions,
+            workingDirectory,
+            digestUtil,
+            retrier,
+            /* checkActionResultIntegrity= */ true);
+
+    assertThat(combinedCacheClient.remoteCacheClient()).isInstanceOf(HttpCacheClient.class);
   }
 
   @Test

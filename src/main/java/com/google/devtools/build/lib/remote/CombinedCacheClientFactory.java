@@ -21,6 +21,7 @@ import com.google.common.base.Ascii;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
+import com.google.devtools.build.lib.authandtls.RemoteProxy;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient;
 import com.google.devtools.build.lib.remote.disk.DiskCacheClient;
 import com.google.devtools.build.lib.remote.http.HttpCacheClient;
@@ -92,7 +93,21 @@ public final class CombinedCacheClientFactory {
           Ascii.toLowerCase(uri.getScheme()).startsWith("http"),
           "remoteCache should start with http");
 
-      if (options.getRemoteProxy() != null) {
+      RemoteProxy proxy = RemoteProxy.parse(options.getRemoteProxy());
+      if (proxy instanceof RemoteProxy.Http httpProxy) {
+        return HttpCacheClient.create(
+            httpProxy,
+            uri,
+            Math.toIntExact(options.getRemoteTimeout().toSeconds()),
+            options.getRemoteMaxConnections(),
+            options.getRemoteVerifyDownloads(),
+            effectiveHeaders(options),
+            digestUtil,
+            retrier,
+            creds,
+            authAndTlsOptions);
+      }
+      if (proxy != null) {
         if (options.getRemoteProxy().startsWith("unix:")) {
           return HttpCacheClient.create(
               new DomainSocketAddress(
