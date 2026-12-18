@@ -23,6 +23,9 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ListMultimap;
+import com.google.devtools.build.lib.actions.ActionEnvironment;
+import com.google.devtools.build.lib.actions.ActionEnvironment.MappedValue;
+import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
@@ -39,8 +42,10 @@ import com.google.devtools.build.lib.rules.cpp.CcToolchainVariables.VariableValu
 import com.google.devtools.build.lib.skyframe.serialization.testutils.RoundTripping;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
@@ -463,6 +468,69 @@ public final class CcToolchainFeaturesTest extends BuildViewTestCase {
             CppActionNames.CPP_COMPILE, createVariables("v", "1"), PathMapper.NOOP);
 
     assertThat(env).containsExactly("foo", "1").inOrder();
+  }
+
+  @Test
+  public void testBoundEnvDistinguishesArtifactFromIdenticalLiteral() throws Exception {
+    scratch.file(
+        "lib/BUILD",
+        "genrule(name = 'files', outs = ['libshared.so', 'llvm-nm'], cmd = 'touch $(OUTS)')");
+    Artifact library = getArtifact("//lib:libshared.so");
+    String libraryPath = library.getExecPathString();
+    String toolPath = getArtifact("//lib:llvm-nm").getExecPathString();
+    // Give both templates the same chunk boundaries so their keys must distinguish whether
+    // the library argument can be mapped.
+    String commandPrefix = "%{path:" + toolPath + "} %{flags}";
+    FeatureConfiguration configuration =
+        buildFeatures(
+                """
+                features = [feature(
+                    name = 'inspect_symbols',
+                    env_sets = [env_set(
+                        actions = ['c++-link-dynamic-library'],
+                        env_entries = [
+                            env_entry(key = 'artifact', value = '%s'),
+                            env_entry(key = 'literal', value = '%s'),
+                        ],
+                    )],
+                )]
+                """
+                    .formatted(commandPrefix + "%{input}", commandPrefix + libraryPath))
+            .getFeatureConfiguration(ImmutableSet.of("inspect_symbols"));
+    ImmutableMap<String, Object> env =
+        configuration.getBoundEnvironmentVariables(
+            CppActionNames.CPP_LINK_DYNAMIC_LIBRARY,
+            CcToolchainVariables.builder()
+                .addVariable("flags", "--dynamic ")
+                .addVariable("input", library)
+                .build());
+    ActionEnvironment artifact = commandEnvironment(env.get("artifact"));
+    ActionEnvironment literal = commandEnvironment(env.get("literal"));
+    PathMapper mapper = path -> PathFragment.create("mapped").getRelative(path.getBaseName());
+
+    assertThat(artifact.getFixedEnv()).isEqualTo(literal.getFixedEnv());
+    assertThat(environmentKey(artifact)).isNotEqualTo(environmentKey(literal));
+
+    var mapped = new HashMap<String, String>();
+    literal.resolve(mapped, ImmutableMap.of(), mapper);
+    assertThat(mapped).containsExactly("COMMAND", "mapped/llvm-nm --dynamic " + libraryPath);
+
+    ActionEnvironment restored = RoundTripping.roundTrip(artifact);
+    assertThat(environmentKey(restored)).isEqualTo(environmentKey(artifact));
+    mapped.clear();
+    restored.resolve(mapped, ImmutableMap.of(), mapper);
+    assertThat(mapped).containsExactly("COMMAND", "mapped/llvm-nm --dynamic mapped/libshared.so");
+  }
+
+  private static ActionEnvironment commandEnvironment(Object command) {
+    return ActionEnvironment.EMPTY.withOverridingMappedVariables(
+        ImmutableMap.of("COMMAND", (MappedValue) command));
+  }
+
+  private static String environmentKey(ActionEnvironment environment) {
+    Fingerprint fingerprint = new Fingerprint();
+    environment.addTo(fingerprint);
+    return fingerprint.hexDigestAndReset();
   }
 
   private String getExpansionOfFlag(String value) throws Exception {

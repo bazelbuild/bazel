@@ -835,15 +835,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       builder.setProgressMessageFromStarlark((String) progressMessage);
     }
 
-    ImmutableMap<String, String> env = ImmutableMap.of();
-    if (envUnchecked != Starlark.NONE) {
-      env = ImmutableMap.copyOf(Dict.cast(envUnchecked, String.class, String.class, "env"));
-    }
-    if (Starlark.truth(useDefaultShellEnv)) {
-      builder.useDefaultShellEnvironment(env);
-    } else {
-      builder.setEnvironment(env);
-    }
+    setEnvironment(builder, envUnchecked, Starlark.truth(useDefaultShellEnv));
 
     ImmutableMap<String, String> executionInfo =
         getExecutionInfo(executionRequirementsUnchecked, ruleContext);
@@ -879,6 +871,41 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
 
     // Always register the action
     registerAction(builder.build(ruleContext));
+  }
+
+  private static void setEnvironment(
+      SpawnAction.Builder builder, Object envUnchecked, boolean useDefaultShellEnv)
+      throws EvalException {
+    ImmutableMap<String, String> env = ImmutableMap.of();
+    if (envUnchecked != Starlark.NONE) {
+      var envDict = (Dict<?, ?>) envUnchecked;
+      var fixed = ImmutableMap.<String, String>builderWithExpectedSize(envDict.size());
+      ImmutableMap.Builder<String, ActionEnvironment.MappedValue> mapped = null;
+      for (var entry : envDict.entrySet()) {
+        if (entry.getKey() instanceof String key && entry.getValue() instanceof String literal) {
+          fixed.put(key, literal);
+        } else if (entry.getKey() instanceof String key
+            && entry.getValue() instanceof ActionEnvironment.MappedValue value) {
+          if (mapped == null) {
+            mapped = ImmutableMap.builder();
+          }
+          mapped.put(key, value);
+        } else {
+          throw Starlark.errorf(
+              "got dict<%s, %s> for 'env', want dict<string, string>",
+              Starlark.type(entry.getKey()), Starlark.type(entry.getValue()));
+        }
+      }
+      env = fixed.buildOrThrow();
+      if (mapped != null) {
+        builder.setMappedEnvironment(mapped.buildOrThrow());
+      }
+    }
+    if (useDefaultShellEnv) {
+      builder.useDefaultShellEnvironment(env);
+    } else {
+      builder.setEnvironment(env);
+    }
   }
 
   public static String determineExecGroup(

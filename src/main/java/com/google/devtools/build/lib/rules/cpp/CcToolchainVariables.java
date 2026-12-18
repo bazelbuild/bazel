@@ -26,6 +26,7 @@ import com.google.common.collect.Interner;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
 import com.google.common.collect.Sets.SetView;
+import com.google.devtools.build.lib.actions.ActionEnvironment.MappedValue;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
@@ -36,9 +37,11 @@ import com.google.devtools.build.lib.concurrent.BlazeInterners;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures.ExpansionException;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
+import com.google.devtools.build.lib.skyframe.serialization.ObjectCodec.MemoizationEquality;
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import com.google.devtools.build.lib.starlarkbuildapi.cpp.CcToolchainVariablesApi;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -78,16 +81,40 @@ public abstract class CcToolchainVariables implements CcToolchainVariablesApi {
      * @param variables binding of variable names to their values for a single flag expansion.
      */
     String expand(CcToolchainVariables variables, PathMapper pathMapper) throws ExpansionException;
+
+    BoundChunk bind(CcToolchainVariables variables) throws ExpansionException;
+  }
+
+  /**
+   * A chunk whose only remaining input is the execution-time path mapper. Implementations serialize
+   * by value because interned action environments can share equal chunks.
+   */
+  sealed interface BoundChunk extends StringChunk, MappedValue {
+    @Override
+    default String expand(CcToolchainVariables variables, PathMapper pathMapper) {
+      return expand(pathMapper);
+    }
+
+    @Override
+    default void addToFingerprint(Fingerprint fingerprint) {
+      fingerprint.addString(getClass().getName());
+      fingerprint.addString(expand(PathMapper.NOOP));
+    }
+
+    @Override
+    default BoundChunk bind(CcToolchainVariables variables) {
+      return this;
+    }
   }
 
   /** A plain text chunk of a string (containing no variables). */
   @Immutable
-  @AutoCodec
+  @AutoCodec(memoizationEquality = MemoizationEquality.BY_VALUE)
   @VisibleForSerialization
-  record StringLiteralChunk(String text) implements StringChunk {
+  record StringLiteralChunk(String text) implements BoundChunk {
 
     @Override
-    public String expand(CcToolchainVariables variables, PathMapper pathMapper) {
+    public String expand(PathMapper pathMapper) {
       return text;
     }
   }
@@ -107,20 +134,36 @@ public abstract class CcToolchainVariables implements CcToolchainVariablesApi {
       // groups.
       return variables.getStringVariable(variableName, pathMapper);
     }
+
+    @Override
+    public BoundChunk bind(CcToolchainVariables variables) throws ExpansionException {
+      VariableValue value = variables.getVariable(variableName, PathMapper.NOOP);
+      return switch (value) {
+        // Output-directory stripping leaves source artifacts untouched and maps every derived
+        // artifact by its exec path. Bind that immutable path because assigning the generating
+        // action key can change artifact equality after the environment has been interned.
+        case ArtifactValue(var artifact) ->
+            artifact.isSourceArtifact()
+                ? new StringLiteralChunk(artifact.getExecPathString())
+                : new RelativePathChunk(artifact.getExecPath());
+        case MappableScalar scalar -> scalar;
+        default -> new StringLiteralChunk(value.getStringValue(variableName, PathMapper.NOOP));
+      };
+    }
   }
 
   /** A chunk of an exec path that can be mapped upon expansion. */
   @Immutable
-  @AutoCodec
+  @AutoCodec(memoizationEquality = MemoizationEquality.BY_VALUE)
   @VisibleForSerialization
-  record RelativePathChunk(PathFragment execPath) implements StringChunk {
+  record RelativePathChunk(PathFragment execPath) implements BoundChunk {
 
     RelativePathChunk {
       checkArgument(!execPath.isAbsolute(), "execPath is not relative: %s", execPath);
     }
 
     @Override
-    public String expand(CcToolchainVariables variables, PathMapper pathMapper) {
+    public String expand(PathMapper pathMapper) {
       return pathMapper.map(execPath).getPathString();
     }
   }
@@ -603,13 +646,17 @@ public abstract class CcToolchainVariables implements CcToolchainVariablesApi {
     }
   }
 
-  /**
-   * Most leaves in the variable sequence node tree are simple string values. Note that this should
-   * never live outside of {@code expand}, as the object overhead is prohibitively expensive.
-   */
+  private sealed interface MappableScalar extends VariableValueAdapter, BoundChunk {
+    @Override
+    default String getStringValue(String variableName, PathMapper pathMapper) {
+      return expand(pathMapper);
+    }
+  }
+
+  /** String leaf whose value may contain paths subject to heuristic mapping. */
   @Immutable
-  @AutoCodec
-  record StringValue(String value) implements VariableValueAdapter {
+  @AutoCodec(memoizationEquality = MemoizationEquality.BY_VALUE)
+  record StringValue(String value) implements MappableScalar {
     private static final String STRING_VARIABLE_TYPE_NAME = "string";
 
     StringValue(String value) {
@@ -617,7 +664,7 @@ public abstract class CcToolchainVariables implements CcToolchainVariablesApi {
     }
 
     @Override
-    public String getStringValue(String variableName, PathMapper pathMapper) {
+    public String expand(PathMapper pathMapper) {
       return pathMapper.mapHeuristically(value);
     }
 
@@ -687,13 +734,13 @@ public abstract class CcToolchainVariables implements CcToolchainVariablesApi {
   }
 
   @Immutable
-  @AutoCodec
+  @AutoCodec(memoizationEquality = MemoizationEquality.BY_VALUE)
   @VisibleForSerialization
-  record PathFragmentValue(PathFragment value) implements VariableValueAdapter {
+  record PathFragmentValue(PathFragment value) implements MappableScalar {
     private static final String PATH_FRAGMENT_VARIABLE_TYPE_NAME = "pathfragment";
 
     @Override
-    public String getStringValue(String variableName, PathMapper pathMapper) {
+    public String expand(PathMapper pathMapper) {
       return pathMapper.map(value).getSafePathString();
     }
 

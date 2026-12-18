@@ -17,6 +17,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Interner;
 import com.google.common.collect.Sets;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import net.starlark.java.eval.StarlarkValue;
 
 /**
  * Environment variables for build or test actions.
@@ -54,6 +56,17 @@ import java.util.TreeSet;
  * to reanalyze the entire dependency graph.
  */
 public abstract class ActionEnvironment {
+
+  /**
+   * An immutable, analysis-validated environment value whose paths expand with the spawn's mapper.
+   * Only native code can construct these values.
+   */
+  public interface MappedValue extends StarlarkValue {
+    String expand(PathMapper pathMapper);
+
+    /** Fingerprints the template, including which parts are subject to path mapping. */
+    void addToFingerprint(Fingerprint fingerprint);
+  }
 
   @SerializationConstant public static final ActionEnvironment EMPTY = new EmptyActionEnvironment();
 
@@ -136,6 +149,10 @@ public abstract class ActionEnvironment {
    */
   public abstract ImmutableMap<String, String> getFixedEnv();
 
+  ImmutableMap<String, String> getFixedEnv(PathMapper pathMapper) {
+    return getFixedEnv();
+  }
+
   /**
    * Returns the 'inherited' part of the environment, i.e., those environment variables that are
    * inherited from the client environment and therefore have no fixed value here. This should only
@@ -167,8 +184,14 @@ public abstract class ActionEnvironment {
    * <p>We pass in a map to mutate to avoid creating and merging intermediate maps.
    */
   public final void resolve(Map<String, String> result, Map<String, String> clientEnv) {
+    resolve(result, clientEnv, PathMapper.NOOP);
+  }
+
+  /** Resolves fixed values with the mapper used to stage the spawn's inputs and outputs. */
+  public final void resolve(
+      Map<String, String> result, Map<String, String> clientEnv, PathMapper pathMapper) {
     checkNotNull(clientEnv);
-    result.putAll(getFixedEnv());
+    result.putAll(getFixedEnv(pathMapper));
     for (String var : getInheritedEnv()) {
       String value = clientEnv.get(var);
       if (value != null) {
@@ -185,6 +208,20 @@ public abstract class ActionEnvironment {
     f.addStringMap(getFixedEnv());
     f.addStrings(getInheritedEnv());
     f.addStrings(getUnsetEnv());
+    var mappedVars = getMappedVariables();
+    if (!mappedVars.isEmpty()) {
+      f.addString("mapped environment");
+      f.addInt(mappedVars.size());
+      for (var entry : mappedVars.entrySet()) {
+        f.addString(entry.getKey());
+        entry.getValue().addToFingerprint(f);
+      }
+    }
+  }
+
+  /** Only effective bindings contribute. A literal override can have the same unmapped text. */
+  ImmutableMap<String, MappedValue> getMappedVariables() {
+    return ImmutableMap.of();
   }
 
   /**
@@ -198,7 +235,16 @@ public abstract class ActionEnvironment {
     if (this == EMPTY) {
       return create(ImmutableMap.copyOf(fixedVars), ImmutableSet.of(), ImmutableSet.of());
     }
-    return CompoundActionEnvironment.of(this, ImmutableMap.copyOf(fixedVars));
+    return CompoundActionEnvironment.of(this, ImmutableMap.copyOf(fixedVars), ImmutableMap.of());
+  }
+
+  /** Overlays action-provided mapped variables, overriding fixed, inherited, and unset values. */
+  public final ActionEnvironment withOverridingMappedVariables(
+      Map<String, MappedValue> mappedVars) {
+    return mappedVars.isEmpty()
+        ? this
+        : CompoundActionEnvironment.of(
+            this, ImmutableMap.of(), ImmutableSortedMap.copyOf(mappedVars));
   }
 
   private static final class EmptyActionEnvironment extends ActionEnvironment {
@@ -298,31 +344,60 @@ public abstract class ActionEnvironment {
         BlazeInterners.newWeakInterner();
 
     private final ActionEnvironment base;
+    // Each layer adds either ordinary fixed variables or action-provided mapped overrides.
     private final ImmutableMap<String, String> fixedVars;
+    private final ImmutableMap<String, MappedValue> mappedVars;
 
     private CompoundActionEnvironment(
-        ActionEnvironment base, ImmutableMap<String, String> fixedVars) {
+        ActionEnvironment base,
+        ImmutableMap<String, String> fixedVars,
+        ImmutableMap<String, MappedValue> mappedVars) {
       this.base = base;
       this.fixedVars = fixedVars;
+      this.mappedVars = mappedVars;
     }
 
     @AutoCodec.Instantiator
     static CompoundActionEnvironment of(
-        ActionEnvironment base, ImmutableMap<String, String> fixedVars) {
-      return interner.intern(new CompoundActionEnvironment(base, fixedVars));
+        ActionEnvironment base,
+        ImmutableMap<String, String> fixedVars,
+        ImmutableMap<String, MappedValue> mappedVars) {
+      return interner.intern(new CompoundActionEnvironment(base, fixedVars, mappedVars));
     }
 
     @Override
     public ImmutableMap<String, String> getFixedEnv() {
-      return ImmutableMap.<String, String>builder()
-          .putAll(base.getFixedEnv())
-          .putAll(fixedVars)
-          .buildKeepingLast();
+      return getFixedEnv(PathMapper.NOOP);
+    }
+
+    @Override
+    ImmutableMap<String, String> getFixedEnv(PathMapper pathMapper) {
+      var env = ImmutableMap.<String, String>builder().putAll(base.getFixedEnv(pathMapper));
+      env.putAll(fixedVars);
+      for (var entry : mappedVars.entrySet()) {
+        env.put(entry.getKey(), entry.getValue().expand(pathMapper));
+      }
+      return env.buildKeepingLast();
+    }
+
+    @Override
+    ImmutableMap<String, MappedValue> getMappedVariables() {
+      var previous = base.getMappedVariables();
+      if (previous.isEmpty()) {
+        return mappedVars;
+      }
+      var effective = new TreeMap<>(previous);
+      effective.keySet().removeAll(fixedVars.keySet());
+      effective.putAll(mappedVars);
+      return ImmutableMap.copyOf(effective);
     }
 
     @Override
     public ImmutableSet<String> getInheritedEnv() {
-      return base.getInheritedEnv();
+      var inherited = base.getInheritedEnv();
+      return mappedVars.isEmpty() || inherited.isEmpty()
+          ? inherited
+          : Sets.difference(inherited, mappedVars.keySet()).immutableCopy();
     }
 
     @Override
@@ -332,12 +407,13 @@ public abstract class ActionEnvironment {
       if (baseUnsetEnv.isEmpty()) {
         return baseUnsetEnv;
       }
-      return Sets.difference(baseUnsetEnv, fixedVars.keySet()).immutableCopy();
+      var overrides = mappedVars.isEmpty() ? fixedVars.keySet() : mappedVars.keySet();
+      return Sets.difference(baseUnsetEnv, overrides).immutableCopy();
     }
 
     @Override
     public int estimatedSize() {
-      return base.estimatedSize() + fixedVars.size();
+      return base.estimatedSize() + fixedVars.size() + mappedVars.size();
     }
 
     @Override
@@ -348,12 +424,14 @@ public abstract class ActionEnvironment {
       if (!(o instanceof CompoundActionEnvironment that)) {
         return false;
       }
-      return base.equals(that.base) && fixedVars.equals(that.fixedVars);
+      return base.equals(that.base)
+          && fixedVars.equals(that.fixedVars)
+          && mappedVars.equals(that.mappedVars);
     }
 
     @Override
     public int hashCode() {
-      return HashCodes.hashObjects(base, fixedVars);
+      return HashCodes.hashObjects(base, fixedVars, mappedVars);
     }
   }
 }
