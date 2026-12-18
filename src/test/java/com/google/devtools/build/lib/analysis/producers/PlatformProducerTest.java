@@ -207,6 +207,46 @@ public final class PlatformProducerTest extends ProducerTestCase {
             true);
   }
 
+  @Test
+  public void negatedFlagAliasWithValue_fails() throws Exception {
+    scratch.overwriteFile(
+        "starlark/flags.bzl",
+        """
+        string_flag = rule(implementation = lambda ctx: [], build_setting = config.string(flag = True))
+        """);
+    scratch.overwriteFile(
+        "starlark/BUILD",
+        """
+        load("//starlark:flags.bzl", "string_flag")
+        string_flag(
+            name = "flag",
+            build_setting_default = "value",
+        )
+        """);
+    scratch.overwriteFile(
+        "lookup/BUILD",
+        """
+        platform(
+            name = "basic",
+            flags = ["--noaliasname=value"],
+        )
+        """);
+
+    Label platformLabel = Label.parseCanonicalUnchecked("//lookup:basic");
+    OptionsParsingException e =
+        assertThrows(
+            OptionsParsingException.class,
+            () ->
+                fetch(
+                    platformLabel,
+                    /* flagAliasMappings= */ ImmutableMap.of(
+                        "aliasname", Label.parseCanonicalUnchecked("//starlark:flag"))));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo("Illegal use of 'no' prefix on non-boolean option: @@//starlark:flag");
+  }
+
   private PlatformValue fetch(Label platformLabel, ImmutableMap<String, Label> flagAliasMappings)
       throws InvalidPlatformException, OptionsParsingException, InterruptedException {
     PlatformInfoSink sink = new PlatformInfoSink();

@@ -148,10 +148,9 @@ public final class FlagAliasTest {
             "build", "--rc_source=/somewhere/.blazerc", "--flag_alias=foo=//bar", "--nofoo=1");
     DetailedExitCode unused =
         optionHandler.parseOptions(args, eventHandler, ImmutableList.builder());
-    assertThat(eventHandler.getEvents())
-        .contains(
-            Event.error("--nofoo=1 :: Unexpected value after boolean option: --nofoo=1")
-                .withTag(BAD_OPTION_TAG));
+    // Whether the value or the "no" prefix is at fault is only known after loading the flag.
+    assertThat(eventHandler.hasErrors()).isFalse();
+    assertThat(parser.getSkippedArgs()).containsExactly("--no//bar=1");
   }
 
   @Test

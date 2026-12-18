@@ -2812,7 +2812,7 @@ public final class OptionsParserTest {
     OptionsParsingException e =
         assertThrows(OptionsParsingException.class, () -> parser.parse("--nofoo=1"));
 
-    assertThat(e).hasMessageThat().isEqualTo("Unexpected value after boolean option: --nofoo=1");
+    assertThat(e).hasMessageThat().isEqualTo("Unexpected value after boolean option: --nobar=1");
   }
 
   @Test

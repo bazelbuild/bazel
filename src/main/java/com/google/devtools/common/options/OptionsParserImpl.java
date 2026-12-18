@@ -992,6 +992,7 @@ class OptionsParserImpl {
    *   swapShorthandAlias("--foo") returns "--bar"
    *   swapShorthandAlias("--foo=1") returns "--bar=1"
    *   swapShorthandAlias("--nofoo") returns "--nobar"
+   *   swapShorthandAlias("--nofoo=1") returns "--nobar=1"
    *   swapShorthandAlias("--baz") returns "--baz"
    * </pre>
    *
@@ -1001,7 +1002,7 @@ class OptionsParserImpl {
    * <p>This method returns immediately when aliasFlag is not set via the builder, which is an
    * implicit disabling of the aliasing functionality.
    */
-  private String swapShorthandAlias(String arg) throws OptionsParsingException {
+  private String swapShorthandAlias(String arg) {
     if (aliasFlag == null || !arg.startsWith("--")) {
       return arg;
     }
@@ -1024,10 +1025,8 @@ class OptionsParserImpl {
     if (alias == null) {
       return arg;
     }
-    if (equalSign != -1) {
-      throw new OptionsParsingException("Unexpected value after boolean option: " + arg, arg);
-    }
-    return "--no" + alias;
+    // A value is always an error here, but which one depends on the type of the aliased flag.
+    return (equalSign != -1) ? "--no" + alias + arg.substring(equalSign) : "--no" + alias;
   }
 
   private boolean containsSkippedPrefix(String arg) {

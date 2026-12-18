@@ -98,7 +98,7 @@ public final class ParsedFlagsFunction implements SkyFunction {
       // native options, --nofoo becomes --no//bar unless nofoo is itself an alias.
       boolean noPrefix = false;
       Label actualFlag = flagAliasMappings.get(flagName);
-      if (actualFlag == null && delimiterIndex == -1 && flagName.startsWith("no")) {
+      if (actualFlag == null && flagName.startsWith("no")) {
         actualFlag = flagAliasMappings.get(flagName.substring(2));
         noPrefix = actualFlag != null;
       }

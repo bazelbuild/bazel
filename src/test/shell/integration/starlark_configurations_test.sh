@@ -873,7 +873,7 @@ function test_rc_flag_alias_no_prefix_on_bool_flag() {
   expect_log "^--//$pkg:myflag=false$"
 
   bazel build //$pkg:reader --nomyflag=false >& "$TEST_log" && fail "Expected failure"
-  expect_log "Unexpected value after boolean option: --nomyflag=false"
+  expect_log "Unexpected value after boolean option: --no//$pkg:myflag=false"
 }
 
 function test_rc_flag_alias_no_prefix_on_non_bool_flag() {
@@ -884,6 +884,9 @@ function test_rc_flag_alias_no_prefix_on_non_bool_flag() {
   write_build_setting_bzl
 
   bazel build //$pkg:my_drink --nodrink >& "$TEST_log" && fail "Expected failure"
+  expect_log "Illegal use of 'no' prefix on non-boolean option: //$pkg:type"
+
+  bazel build //$pkg:my_drink --nodrink=coffee >& "$TEST_log" && fail "Expected failure"
   expect_log "Illegal use of 'no' prefix on non-boolean option: //$pkg:type"
 }
 
