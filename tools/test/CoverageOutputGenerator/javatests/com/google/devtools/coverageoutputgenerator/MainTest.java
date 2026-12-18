@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.Before;
 import org.junit.Rule;
@@ -108,6 +109,34 @@ public class MainTest {
     assertThat(exitCode).isEqualTo(0);
     assertThat(output.toFile().exists()).isTrue();
     assertThat(output.toFile().length()).isGreaterThan(0L);
+  }
+
+  @Test
+  public void testPartitionBySizeSeparatesLargeFiles() throws Exception {
+    List<File> files = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      File file = temporaryFolder.newFile();
+      Files.write(file.toPath(), new byte[i < 8 ? 1 : 1000]);
+      files.add(file);
+    }
+
+    List<List<File>> partitions = Main.partitionBySize(files, 4);
+
+    assertThat(partitions)
+        .containsExactly(
+            files.subList(0, 9), files.subList(9, 10), files.subList(10, 11), files.subList(11, 12))
+        .inOrder();
+  }
+
+  @Test
+  public void testPartitionBySizeWithFewerFilesThanPartitions() throws Exception {
+    List<File> files = new ArrayList<>();
+    files.add(temporaryFolder.newFile());
+    files.add(temporaryFolder.newFile());
+
+    List<List<File>> partitions = Main.partitionBySize(files, 4);
+
+    assertThat(partitions).containsExactly(files.subList(0, 1), files.subList(1, 2)).inOrder();
   }
 
   private void assertParallelParse(int numLcovFiles, int numSourceFiles, int numLinesPerSourceFile)
