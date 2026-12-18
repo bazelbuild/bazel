@@ -433,6 +433,21 @@ public final class DepsetTest {
   }
 
   @Test
+  public void wrappingSingleTransitiveDepsetRespectsOwnerScope() throws Exception {
+    ev.exec("unowned = depset(['a', 'b'])");
+    try (var _ = NestedSetOwnerScope.enter("//pkg:target")) {
+      ev.exec(
+          "owned = depset(transitive = [unowned])",
+          "again = depset(transitive = [owned])",
+          "next = depset(['c'])");
+      assertThat(get("owned").getSet().getOwner()).isEqualTo("//pkg:target");
+      assertThat(get("owned").getSet().getIndex()).isEqualTo(0);
+      assertThat(get("again")).isSameInstanceAs(get("owned"));
+      assertThat(get("next").getSet().getIndex()).isEqualTo(1);
+    }
+  }
+
+  @Test
   public void testSingleNonEmptyTransitiveAndMatchingDirectUnwrapped() throws Exception {
     ev.exec("inner = depset([1])", "outer = depset([1], transitive = [depset(), inner, depset()])");
     assertThat(ev.lookup("outer")).isSameInstanceAs(ev.lookup("inner"));

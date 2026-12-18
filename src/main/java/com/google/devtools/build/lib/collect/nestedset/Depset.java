@@ -385,6 +385,9 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
               + "on the depset and vice versa.",
       useStarlarkThread = true)
   public StarlarkList<Object> toListForStarlark(StarlarkThread thread) throws EvalException {
+    if (set.isEmpty()) {
+      return StarlarkList.newList(thread.mutability());
+    }
     return StarlarkList.copyOf(thread.mutability(), this.toList());
   }
 
@@ -392,6 +395,23 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
   public static Depset fromDirectAndTransitive(
       Order order, List<Object> direct, List<Depset> transitive, boolean strict)
       throws EvalException {
+    if (direct.isEmpty()) {
+      if (transitive.isEmpty()) {
+        return order.emptyDepset();
+      }
+      if (transitive.size() == 1) {
+        Depset only = transitive.get(0);
+        if (only.isEmpty()) {
+          return order.emptyDepset();
+        }
+        // Match NestedSetBuilder's identity rule. In an owner scope, wrapping an
+        // unowned nested set must still consume a fresh index.
+        if (only.getOrder() == order
+            && (only.set.getOwner() != null || NestedSetOwnerScope.current() == null)) {
+          return only;
+        }
+      }
+    }
     NestedSetBuilder<Object> builder = NestedSetBuilder.newBuilder(order);
     Class<?> type = null;
 
@@ -432,6 +452,9 @@ public final class Depset implements StarlarkValue, Debug.ValueWithDebugAttribut
       return builder.getOrder().emptyDepset();
     }
     NestedSet<?> set = builder.build();
+    if (transitive.isEmpty()) {
+      return new Depset(type, set);
+    }
     // If the nested set was optimized to one of the transitive elements, reuse the corresponding
     // depset.
     for (Depset x : transitive) {
