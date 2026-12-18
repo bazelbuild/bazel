@@ -102,6 +102,9 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
   // externalFs.
   private final ConcurrentHashMap<String, String> markerFileContents = new ConcurrentHashMap<>();
   private final Set<String> reposWithLostFiles = ConcurrentHashMap.newKeySet();
+  // The native directories for which the targets of all symlinks below them have been materialized
+  // during the current command.
+  private final Set<PathFragment> nativeDirsWithMaterializedTargets = ConcurrentHashMap.newKeySet();
 
   // Per-build information that is set in beforeCommand and cleared in afterCommand.
   @Nullable private CombinedCache cache;
@@ -179,6 +182,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
     // The evaluator may have been replaced during the command.
     invalidateRepoDirectories(evaluator.get(), reposWithLostFiles);
     reposWithLostFiles.clear();
+    nativeDirsWithMaterializedTargets.clear();
     this.evaluator = null;
   }
 
@@ -599,7 +603,8 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
 
   /**
    * Materializes the subtree rooted at the given path to the native file system if it lies in a
-   * repo whose contents are currently only available in memory.
+   * repo whose contents are currently only available in memory or can be reached from the path
+   * through native symlinks.
    *
    * <p>This is used to make the files below a source directory action input available to local
    * actions, which access them through the native file system.
@@ -607,37 +612,86 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
   @Override
   public void ensureSubtreeMaterialized(PathFragment path)
       throws IOException, InterruptedException {
-    if (fsForPath(path) != externalFs) {
-      // A native directory can contain symlinks into repos that are served from memory, which a
-      // local action reads through the symlinks.
-      materializeSymlinkTargetsBelow(nativeFs.getPath(path));
+    if (markerFileContents.isEmpty()) {
       return;
     }
-    materializeSubtree(path);
+    PathFragment target = resolveIntoMemory(path);
+    if (target != null) {
+      materializeSubtree(target);
+      return;
+    }
+    // A native directory can contain symlinks into repos that are served from memory, which a
+    // local action reads through the symlinks. The directory may be large and the input of many
+    // actions, so it is only visited once per command. All repos that its symlinks lead into have
+    // been fetched before the first of these actions runs.
+    if (nativeDirsWithMaterializedTargets.contains(path)) {
+      return;
+    }
+    materializeSymlinkTargetsBelow(nativeFs.getPath(path), new HashSet<>());
+    nativeDirsWithMaterializedTargets.add(path);
   }
 
   /**
-   * Materializes the files and subtrees of repos served from memory that symlinks below the given
-   * native directory point to, following chains of native symlinks on the way.
+   * Materializes the files and subtrees of repos served from memory that can be reached from the
+   * given native directory through native symlinks.
    */
-  private void materializeSymlinkTargetsBelow(Path nativeDir)
+  private void materializeSymlinkTargetsBelow(Path nativeDir, Set<Path> visitedDirs)
       throws IOException, InterruptedException {
-    if (!nativeDir.isDirectory(Symlinks.NOFOLLOW)) {
+    if (!nativeDir.isDirectory() || !visitedDirs.add(nativeDir.resolveSymbolicLinks())) {
       return;
     }
     for (Dirent dirent : nativeDir.readdir(Symlinks.NOFOLLOW)) {
       Path child = nativeDir.getChild(dirent.getName());
       switch (dirent.getType()) {
-        case DIRECTORY -> materializeSymlinkTargetsBelow(child);
+        case DIRECTORY -> materializeSymlinkTargetsBelow(child, visitedDirs);
         case SYMLINK -> {
-          PathFragment target = resolveNativeSymlinkIntoMemory(child);
-          if (target != null && externalFs.getPath(target).exists()) {
+          PathFragment target = resolveIntoMemory(child.asFragment());
+          if (target == null) {
+            materializeSymlinkTargetsBelow(child, visitedDirs);
+          } else if (externalFs.getPath(target).exists()) {
             materializeSubtree(target);
           }
         }
         default -> {}
       }
     }
+  }
+
+  @Override
+  @Nullable
+  public PathFragment resolveIntoMemory(PathFragment path) throws IOException {
+    for (int i = 0; i <= MAX_SYMLINKS && path != null; i++) {
+      if (fsForPath(path) == externalFs) {
+        return path;
+      }
+      path = followFirstNativeSymlink(path);
+    }
+    return null;
+  }
+
+  /**
+   * Returns the given path with the topmost native symlink on it replaced by its target, or null if
+   * there is none.
+   *
+   * <p>The native file system can't be relied on to resolve the path, since the target of a symlink
+   * may not exist there or only contain the files that have been materialized so far.
+   */
+  @Nullable
+  private PathFragment followFirstNativeSymlink(PathFragment path) throws IOException {
+    for (int i = 1; i <= path.segmentCount(); i++) {
+      PathFragment prefix = path.subFragment(0, i);
+      FileStatus status = nativeFs.statIfFound(prefix, /* followSymlinks= */ false);
+      if (status == null) {
+        return null;
+      }
+      if (status.isSymbolicLink()) {
+        return prefix
+            .getParentDirectory()
+            .getRelative(nativeFs.readSymbolicLink(prefix))
+            .getRelative(path.subFragment(i));
+      }
+    }
+    return null;
   }
 
   private void materializeSubtree(PathFragment path) throws IOException, InterruptedException {

@@ -322,8 +322,10 @@ public class RemoteOutputChecker implements OutputChecker {
   public static boolean mayBeRemote(ActionInput actionInput) {
     return !(actionInput instanceof Artifact artifact
         && artifact.isSourceArtifact()
-        // Source artifacts in the main repo don't need to be fetched.
-        && (artifact.getOwner() == null || artifact.getOwner().getRepository().isMain()));
+        && (artifact.getOwner() == null || artifact.getOwner().getRepository().isMain())
+        // Source artifacts in the main repo don't need to be fetched unless they are symlinks into
+        // an external repo that may only be available in memory.
+        && !(artifact.getRoot().getRoot().getFileSystem() instanceof LazyMaterializer));
   }
 
   /** Returns whether this {@link ActionInput} should be downloaded. */

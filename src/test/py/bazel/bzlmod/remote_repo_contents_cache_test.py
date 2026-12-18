@@ -705,6 +705,184 @@ class RemoteRepoContentsCacheTest(
     with open(self.Path('bazel-bin/main/out.txt')) as f:
       self.assertEqual(f.read(), 'data for adata for a')
 
+  def _setupMainRepoSymlinksIntoCachedRepos(self, links_by_package):
+    """Creates packages with symlinks, each into a cached repo of its own.
+
+    The repos are served from memory with none of their files on disk when this
+    returns.
+
+    Args:
+      links_by_package: maps the name of each package to the targets of its
+        symlinks by path. A target that starts with 'repo/' lies in the cached
+        repo of the package.
+    """
+    self.ScratchFile(
+        'MODULE.bazel',
+        ['repo = use_repo_rule("//:repo.bzl", "repo")']
+        + [f'repo(name = "repo_{package}")' for package in links_by_package],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'root\')")',
+            '  rctx.file("tree/sub/data.txt", rctx.original_name)',
+            '  rctx.symlink("tree/sub/data.txt", "tree/link.txt")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    repo_dirs = []
+    for package, links in links_by_package.items():
+      repo_dir = self.RepoDir('repo_' + package)
+      repo_dirs.append(repo_dir)
+      for link, target in links.items():
+        link_path = self.Path(os.path.join(package, link))
+        os.makedirs(os.path.dirname(link_path), exist_ok=True)
+        if target.startswith('repo/'):
+          target = os.path.join(repo_dir, target.removeprefix('repo/'))
+        os.symlink(target, link_path)
+
+    fetch = ['build'] + [f'@repo_{p}//:root' for p in links_by_package]
+    _, _, stderr = self.RunBazel(fetch)
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(fetch)
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    for repo_dir in repo_dirs:
+      self.assertFalse(os.path.exists(os.path.join(repo_dir, 'tree')))
+
+  def testMainRepoSymlinksIntoCachedRepos_localAction(self):
+    if self.IsWindows():
+      self.skipTest('requires symlinks')
+    # The symlinks in each package, the source file or directory that is the
+    # input of a local action and the path at which the action reads the data.
+    cases = {
+        'file': ({'link': 'repo/tree/sub/data.txt'}, 'link', 'link'),
+        'file_to_symlink': ({'link': 'repo/tree/link.txt'}, 'link', 'link'),
+        'file_below_symlink': (
+            {'link': 'repo/tree'},
+            'link/sub/data.txt',
+            'link/sub/data.txt',
+        ),
+        'file_through_symlink': (
+            {'tree': 'repo/tree', 'link': 'tree/sub/data.txt'},
+            'link',
+            'link',
+        ),
+        'dir': ({'link': 'repo/tree'}, 'link', 'link/sub/data.txt'),
+        'dir_below_symlink': (
+            {'link': 'repo/tree'},
+            'link/sub',
+            'link/sub/data.txt',
+        ),
+        'file_in_dir': (
+            {'dir/nested/link': 'repo/tree/sub/data.txt'},
+            'dir',
+            'dir/nested/link',
+        ),
+        'dir_in_dir': (
+            {'dir/nested/link': 'repo/tree'},
+            'dir',
+            'dir/nested/link/sub/data.txt',
+        ),
+        'dir_in_linked_dir': (
+            {'dir/nested/link': 'repo/tree', 'link': 'dir'},
+            'link',
+            'link/nested/link/sub/data.txt',
+        ),
+    }
+    self._setupMainRepoSymlinksIntoCachedRepos(
+        {package: links for package, (links, _, _) in cases.items()}
+    )
+    for package, (_, src, read_path) in cases.items():
+      self.ScratchFile(
+          package + '/BUILD.bazel',
+          [
+              'genrule(',
+              '  name = "read",',
+              f'  srcs = ["{src}"],',
+              '  outs = ["out.txt"],',
+              f'  cmd = "cat {package}/{read_path} > $@",',
+              '  tags = ["no-cache"],',
+              ')',
+          ],
+      )
+
+    def StatLinks():
+      stats = {}
+      for package, (links, _, _) in cases.items():
+        for link in links:
+          stat = os.lstat(self.Path(os.path.join(package, link)))
+          stats[package, link] = (stat.st_ino, stat.st_mtime_ns)
+      return stats
+
+    stats = StatLinks()
+    _, _, stderr = self.RunBazel(
+        ['build', '--keep_going'] + [f'//{package}:read' for package in cases]
+    )
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    for package in cases:
+      with open(self.Path(f'bazel-bin/{package}/out.txt')) as f:
+        self.assertEqual(f.read(), 'repo_' + package)
+    # The symlinks are part of the source tree and must not be replaced.
+    self.assertEqual(StatLinks(), stats)
+
+  def testMainRepoSymlinksIntoCachedRepo_run(self):
+    if self.IsWindows():
+      self.skipTest('requires symlinks')
+    self._setupMainRepoSymlinksIntoCachedRepos({
+        'main': {
+            'link': 'repo/tree/sub/data.txt',
+            'dir/link': 'repo/tree',
+        }
+    })
+    self.ScratchFile(
+        'main/launcher.bzl',
+        [
+            'def _launcher_impl(ctx):',
+            '  exe = ctx.actions.declare_file(ctx.label.name + ".sh")',
+            '  ctx.actions.write(',
+            '    exe,',
+            '    """#!/bin/sh',
+            'cd "$0.runfiles/_main/main"',
+            'cat %s',
+            '""" % ctx.attr.read_path,',
+            '    is_executable = True,',
+            '  )',
+            '  return [DefaultInfo(',
+            '    executable = exe,',
+            '    runfiles = ctx.runfiles(files = [ctx.file.src]),',
+            '  )]',
+            'launcher = rule(',
+            '  implementation = _launcher_impl,',
+            '  attrs = {',
+            '    "src": attr.label(allow_single_file = True),',
+            '    "read_path": attr.string(),',
+            '  },',
+            '  executable = True,',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'main/BUILD.bazel',
+        [
+            'load("//main:launcher.bzl", "launcher")',
+            'launcher(name = "run_file", src = "link", read_path = "link")',
+            (
+                'launcher(name = "run_dir", src = "dir", read_path ='
+                ' "dir/link/link.txt")'
+            ),
+        ],
+    )
+
+    for target in ['run_file', 'run_dir']:
+      _, stdout, stderr = self.RunBazel(['run', '//main:' + target])
+      self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+      self.assertEqual(stdout, ['repo_main'])
+
   def testRecordedInputs_differentInputs(self):
     platform_file = self.ScratchFile('platform.txt')
 
