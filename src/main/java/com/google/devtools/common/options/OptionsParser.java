@@ -594,6 +594,12 @@ public class OptionsParser implements OptionsParsingResult {
         .forEach(visitor);
   }
 
+  @Override
+  @Nullable
+  public OptionDefinition getOptionDefinitionFromName(String name) {
+    return impl.getOptionDefinitionFromName(name);
+  }
+
   /**
    * Returns a description of the option.
    *
