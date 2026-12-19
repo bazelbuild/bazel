@@ -1730,7 +1730,10 @@ public class GrpcCacheClientTest {
     Backoff mockBackoff = Mockito.mock(Backoff.class);
     Mockito.when(mockBackoff.nextDelayMillis(any(Exception.class))).thenReturn(-1L);
     GrpcCacheClient client = newClient(Options.getDefaults(RemoteOptions.class), () -> mockBackoff);
-    final Digest digest = DIGEST_UTIL.computeAsUtf8("abcdefg");
+    byte[] bytes = new byte[1024 * 1024 - 1];
+    new Random(1).nextBytes(bytes);
+    ByteString payload = ByteString.copyFrom(bytes);
+    Digest digest = DIGEST_UTIL.compute(bytes);
     serviceRegistry.addService(
         new ByteStreamImplBase() {
           @Override
@@ -1738,17 +1741,58 @@ public class GrpcCacheClientTest {
             if (request.getReadOffset() == 0) {
               // First attempt: send partial data and fail
               responseObserver.onNext(
-                  ReadResponse.newBuilder().setData(ByteString.copyFromUtf8("abcd")).build());
+                  ReadResponse.newBuilder().setData(payload.substring(0, 1)).build());
               responseObserver.onError(Status.DEADLINE_EXCEEDED.asException());
             } else {
-              // Retry attempt: server ignores read_offset and sends full 7 bytes from offset 0
-              responseObserver.onNext(
-                  ReadResponse.newBuilder().setData(ByteString.copyFromUtf8("abcdefg")).build());
+              // Retry attempt: server ignores read_offset and resends the entire file
+              responseObserver.onNext(ReadResponse.newBuilder().setData(payload).build());
               responseObserver.onCompleted();
             }
           }
         });
-    IOException e = assertThrows(IOException.class, () -> downloadBlob(context, client, digest));
+    var out = new ByteArrayOutputStream();
+    var download = client.downloadBlob(context, digest, out);
+    IOException e = assertThrows(IOException.class, () -> getFromFuture(download));
     assertThat(e).hasMessageThat().contains("Received more bytes than expected");
+    assertThat(out.toByteArray()).isEqualTo(new byte[] {bytes[0]});
+  }
+
+  @Test
+  public void downloadsKeepTheirBytesDuringOverlappingWrites() throws Exception {
+    var client = newClient();
+    var first = ByteString.copyFromUtf8("first");
+    var second = ByteString.copyFromUtf8("other");
+    var firstDigest = DIGEST_UTIL.compute(first.toByteArray());
+    var secondDigest = DIGEST_UTIL.compute(second.toByteArray());
+    serviceRegistry.addService(
+        new ByteStreamImplBase() {
+          @Override
+          public void read(ReadRequest request, StreamObserver<ReadResponse> out) {
+            var data = request.getResourceName().contains(firstDigest.getHash()) ? first : second;
+            out.onNext(ReadResponse.newBuilder().setData(data).build());
+            out.onCompleted();
+          }
+        });
+
+    // Exercise reuse if an earlier write has returned a buffer.
+    assertThat(downloadBlob(context, client, firstDigest)).isEqualTo(first.toByteArray());
+    try (var otherDownloads = Executors.newSingleThreadExecutor()) {
+      var stream =
+          new ByteArrayOutputStream() {
+            @Override
+            public void write(byte[] bytes, int off, int len) {
+              // Finish a second download before accepting the first download's bytes.
+              var other = otherDownloads.submit(() -> downloadBlob(context, client, secondDigest));
+              try {
+                assertThat(other.get(30, SECONDS)).isEqualTo(second.toByteArray());
+              } catch (Exception e) {
+                throw new AssertionError(e);
+              }
+              super.write(bytes, off, len);
+            }
+          };
+      getFromFuture(client.downloadBlob(context, firstDigest, stream));
+      assertThat(stream.toByteArray()).isEqualTo(first.toByteArray());
+    }
   }
 }
