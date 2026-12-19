@@ -121,11 +121,11 @@ the installer from the terminal using `curl` as a workaround; see Step 2 above.
 ### Step 4: Set up your environment
 
 If you ran the Bazel installer with the `--user` flag as above, the Bazel
-executable is installed in your `HOME/bin` directory.
+executable is installed in your `$HOME/bin` directory.
 It's a good idea to add this directory to your default paths, as follows:
 
 ```posix-terminal
-export PATH="PATH:HOME/bin"
+export PATH="$PATH:$HOME/bin"
 ```
 
 You can also add this command to your `~/.bashrc`, `~/.zshrc`, or `~/.profile`
