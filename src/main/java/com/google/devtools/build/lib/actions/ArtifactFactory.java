@@ -294,9 +294,12 @@ public class ArtifactFactory implements ArtifactResolver {
     executedPaths.weakIntern(output.getExecPath());
   }
 
-  @SuppressWarnings("ReferenceEquality") // Prefer a path supplied by the action cache.
   private PathFragment execPath(ArtifactRoot root, PathFragment rootRelativePath) {
-    PathFragment execPath = root.getExecPath().getRelative(rootRelativePath);
+    return canonicalize(root.getExecPath().getRelative(rootRelativePath));
+  }
+
+  @SuppressWarnings("ReferenceEquality") // Prefer a path supplied by the action cache.
+  private PathFragment canonicalize(PathFragment execPath) {
     PathFragment cached = execPathCanonicalizer.apply(execPath);
     return cached == execPath ? executedPaths.weakInternIfPresent(execPath) : cached;
   }
@@ -355,10 +358,14 @@ public class ArtifactFactory implements ArtifactResolver {
    * computed as {@code root.getRelative(rootRelativePath).relativeTo(root.execRoot)}.
    */
   // TODO(bazel-team): Don't allow root == execRootParent.
+  @SuppressWarnings("ReferenceEquality") // Keep a full path if the cache already retains it.
   public DerivedArtifact getDerivedArtifact(
       PathFragment rootRelativePath, ArtifactRoot root, ArtifactOwner owner) {
     validatePath(rootRelativePath, root);
-    return DerivedArtifact.create(root, execPath(root, rootRelativePath), (ActionLookupKey) owner);
+    PathFragment full = root.getExecPath().getRelative(rootRelativePath);
+    PathFragment cached = canonicalize(full);
+    return new DerivedArtifact(
+        root, cached, (ActionLookupKey) owner, cached == full ? rootRelativePath : null);
   }
 
   /**
