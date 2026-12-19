@@ -375,6 +375,7 @@ java_library(
         "Actions.java",
         "FailAction.java",
         "MapBasedActionGraph.java",
+        "OutputPathOverlaps.java",
         "RichDataProducingAction.java",
         "RunfilesTreeAction.java",
     ],
@@ -439,6 +440,7 @@ java_library(
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:escape",
+        "//third_party/java/guava:hash",
         "//third_party/java/jsr305_annotations",
     ],
 )
