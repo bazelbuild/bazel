@@ -266,6 +266,13 @@ class BuildResultPrinter {
     return !hasFailures;
   }
 
+  /**
+   * Classifies targets and returns the remaining successful-result budget.
+   *
+   * <p>Once the budget is negative, {@link #outputTargets} suppresses all successful results.
+   * Continue recording the successful targets for failure accounting, but skip collecting their
+   * artifacts.
+   */
   private static int splitConfiguredTargetsByResultReturnRemaining(
       Collection<ConfiguredTarget> configuredTargets,
       BuildResult result,
@@ -301,6 +308,9 @@ class BuildResultPrinter {
       } else if (successfulTargets.contains(target)
           && !unsuccessfulValidationTargets.contains(targetKey)) {
         succeeded.add(target);
+        if (essentialBudget < 0) {
+          continue;
+        }
         ArrayList<Artifact> artifactsToPrint =
             getArtifactsToPrint(target, context, outputGroupsToHide);
         artifactsToPrintPerTarget.add(artifactsToPrint);
@@ -377,6 +387,13 @@ class BuildResultPrinter {
     return "nothing to build";
   }
 
+  /**
+   * Classifies aspects and returns the remaining successful-result budget.
+   *
+   * <p>Once the budget is negative, {@link #outputTargets} suppresses all successful results.
+   * Continue recording the successful aspects for failure accounting, but skip collecting their
+   * artifacts.
+   */
   private static int splitAspectsByResultReturnRemaining(
       Collection<AspectKey> aspectsToPrint,
       ImmutableMap<AspectKey, ConfiguredAspect> aspects,
@@ -392,6 +409,9 @@ class BuildResultPrinter {
     for (AspectKey aspect : aspectsToPrint) {
       if (successfulAspects.contains(aspect)) {
         succeeded.add(aspect);
+        if (essentialBudget < 0) {
+          continue;
+        }
         ArrayList<Artifact> artifactsToPrint =
             getArtifactsToPrint(aspects.get(aspect), context, outputGroupsToHide);
         artifactsToPrintPerAspect.add(artifactsToPrint);
