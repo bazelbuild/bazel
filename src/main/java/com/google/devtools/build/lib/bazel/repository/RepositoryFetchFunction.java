@@ -258,7 +258,12 @@ public final class RepositoryFetchFunction implements SkyFunction {
 
     if (shouldUseCachedRepoContents(env, repoDefinition)) {
       // Make sure marker file is up-to-date; correctly describes the current repository state
-      if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()) {
+      if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()
+          // A repo from the repo contents cache is up-to-date, but may not be read-only as
+          // requested, or vice versa. Then a matching entry is looked up or fetched instead.
+          && !(repoContentsCache.isEnabled()
+              && repoContentsCache.isLinkedToEntryWithOtherReadOnlySetting(
+                  repoRoot, digestWriter.predeclaredInputHash))) {
         return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
       }
       if (env.valuesMissing()) {
@@ -376,7 +381,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
           try {
             newCacheEntry =
                 repoContentsCache.moveToCache(
-                    repoRoot, digestWriter.markerPath, digestWriter.predeclaredInputHash);
+                    repoRoot,
+                    digestWriter.markerPath,
+                    digestWriter.predeclaredInputHash,
+                    env.getListener());
           } catch (IOException e) {
             throw new RepositoryFunctionException(
                 new IOException(
