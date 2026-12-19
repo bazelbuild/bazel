@@ -919,11 +919,15 @@ java_library(
 
 java_library(
     name = "runfiles_tree",
-    srcs = ["RunfilesTree.java"],
+    srcs = [
+        "RunfilesLayout.java",
+        "RunfilesTree.java",
+    ],
     deps = [
         ":artifacts",
         "//src/main/java/com/google/devtools/build/lib/analysis:symlink_entry",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_configuration",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",

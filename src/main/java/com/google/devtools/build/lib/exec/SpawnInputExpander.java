@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import javax.annotation.Nullable;
 
 /**
  * A helper class for spawn strategies to turn runfiles suppliers into input mappings. This class
@@ -65,60 +66,57 @@ public final class SpawnInputExpander {
       Map<PathFragment, ActionInput> inputMap,
       InputMetadataProvider inputMetadataProvider,
       PathMapper pathMapper) {
-    addSingleRunfilesTreeToInputs(
-        inputMap,
-        runfilesTree.getExecPath(),
-        runfilesTree.getMapping(),
-        inputMetadataProvider,
-        pathMapper);
+    PathFragment root = runfilesTree.getExecPath();
+    Preconditions.checkArgument(!root.isAbsolute(), root);
+    runfilesTree
+        .getLayout()
+        .visit(
+            directory -> {
+              PathFragment parent = root.getRelative(directory);
+              return (name, artifact) ->
+                  addRunfile(
+                      inputMap,
+                      root,
+                      parent.getRelative(name),
+                      artifact,
+                      inputMetadataProvider,
+                      pathMapper);
+            });
   }
 
-  /**
-   * Gathers the mapping for a single runfiles tree into {@code inputMap}.
-   *
-   * <p>This should not be a public interface, it's only there to support legacy code until we
-   * figure out how not to call this method (or else how to make this method more palatable)
-   */
-  public void addSingleRunfilesTreeToInputs(
+  private void addRunfile(
       Map<PathFragment, ActionInput> inputMap,
       PathFragment root,
-      Map<PathFragment, Artifact> mappings,
+      PathFragment location,
+      @Nullable Artifact artifact,
       InputMetadataProvider inputMetadataProvider,
       PathMapper pathMapper) {
-    Preconditions.checkArgument(!root.isAbsolute(), root);
-    for (Map.Entry<PathFragment, Artifact> mapping : mappings.entrySet()) {
-      PathFragment location = root.getRelative(mapping.getKey());
-      Artifact artifact = mapping.getValue();
-      if (artifact == null) {
-        addMapping(
-            inputMap, mapForRunfiles(pathMapper, root, location), VirtualActionInput.EMPTY_MARKER);
-        continue;
-      }
-      Preconditions.checkArgument(!artifact.isRunfilesTree(), artifact);
-      if (artifact.isTreeArtifact()) {
-        TreeArtifactValue treeArtifactValue = inputMetadataProvider.getTreeMetadata(artifact);
-        ArchivedTreeArtifact archivedTreeArtifact =
-            expandArchivedTreeArtifacts ? null : treeArtifactValue.getArchivedArtifact();
-        if (archivedTreeArtifact != null) {
-          addMapping(inputMap, mapForRunfiles(pathMapper, root, location), archivedTreeArtifact);
-        } else if (treeArtifactValue.getChildren().isEmpty()) {
-          addMapping(inputMap, mapForRunfiles(pathMapper, root, location), artifact);
-        } else {
-          for (TreeFileArtifact input : treeArtifactValue.getChildren()) {
-            addMapping(
-                inputMap,
-                mapForRunfiles(pathMapper, root, location)
-                    .getRelative(input.getParentRelativePath()),
-                input);
-          }
-        }
-      } else if (artifact.isFileset()) {
-        // TODO(bazel-team): Add path mapping support for filesets.
-        FilesetOutputTree filesetOutput = inputMetadataProvider.getFileset(artifact);
-        addFilesetManifest(location, artifact, filesetOutput, inputMap);
-      } else {
+    if (artifact == null) {
+      addMapping(
+          inputMap, mapForRunfiles(pathMapper, root, location), VirtualActionInput.EMPTY_MARKER);
+      return;
+    }
+    Preconditions.checkArgument(!artifact.isRunfilesTree(), artifact);
+    if (artifact.isTreeArtifact()) {
+      TreeArtifactValue treeArtifactValue = inputMetadataProvider.getTreeMetadata(artifact);
+      ArchivedTreeArtifact archivedTreeArtifact =
+          expandArchivedTreeArtifacts ? null : treeArtifactValue.getArchivedArtifact();
+      if (archivedTreeArtifact != null) {
+        addMapping(inputMap, mapForRunfiles(pathMapper, root, location), archivedTreeArtifact);
+      } else if (treeArtifactValue.getChildren().isEmpty()) {
         addMapping(inputMap, mapForRunfiles(pathMapper, root, location), artifact);
+      } else {
+        PathFragment mapped = mapForRunfiles(pathMapper, root, location);
+        for (TreeFileArtifact input : treeArtifactValue.getChildren()) {
+          addMapping(inputMap, mapped.getRelative(input.getParentRelativePath()), input);
+        }
       }
+    } else if (artifact.isFileset()) {
+      // TODO(bazel-team): Add path mapping support for filesets.
+      FilesetOutputTree filesetOutput = inputMetadataProvider.getFileset(artifact);
+      addFilesetManifest(location, artifact, filesetOutput, inputMap);
+    } else {
+      addMapping(inputMap, mapForRunfiles(pathMapper, root, location), artifact);
     }
   }
 

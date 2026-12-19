@@ -17,6 +17,7 @@ import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.NULL_ACTION_OWNER;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -34,6 +35,7 @@ import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
+import java.io.ByteArrayOutputStream;
 import java.io.Writer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -141,13 +143,14 @@ public final class SourceManifestActionTest extends BuildViewTestCase {
     @Override
     public void writeEntry(
         Writer manifestWriter,
+        String prefix,
         PathFragment rootRelativePath,
         @Nullable PathFragment symlinkTarget) {
       assertWithMessage("Expected manifest input to be exhausted")
           .that(expectedSequence)
           .isNotEmpty();
       Map.Entry<PathFragment, Artifact> expectedEntry = expectedSequence.remove(0);
-      assertThat(rootRelativePath)
+      assertThat(PathFragment.create(prefix).getRelative(rootRelativePath))
           .isEqualTo(
               PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME)
                   .getRelative(expectedEntry.getKey()));
@@ -194,6 +197,38 @@ public final class SourceManifestActionTest extends BuildViewTestCase {
             .getFileContents(reporter);
     assertThat(mockWriter.unconsumedInputs()).isEqualTo(0);
     assertThat(manifestContents).isEmpty();
+  }
+
+  @Test
+  public void symlinkManifestOrdersAndEscapesNamesAfterApplyingRootOverrides() throws Exception {
+    var main = PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
+    var python = fakeManifest.get(PathFragment.create("trivial/trivial.py"));
+    var files =
+        new Runfiles.Builder()
+            .addSymlink(PathFragment.create("pkg/a b"), buildFile)
+            .addSymlink(PathFragment.create("../r+/asset"), python)
+            .addSymlink(PathFragment.create("../A/tool"), python)
+            .addSymlink(PathFragment.create("pkg/config"), buildFile)
+            .addRootSymlink(main.getRelative("pkg/config"), python)
+            .build();
+    var action =
+        new SourceManifestAction(
+            ManifestType.SOURCE_SYMLINKS, NULL_ACTION_OWNER, manifestOutputFile, files);
+    var expected =
+        """
+        A/tool /workspace/trivial/trivial.py
+         %1$s/pkg/a\\sb /workspace/trivial/BUILD
+        %1$s/pkg/config /workspace/trivial/trivial.py
+        r+/asset /workspace/trivial/trivial.py
+        """
+            .formatted(LabelConstants.MAIN_REPO_DIR_NAME);
+
+    var actual = new ByteArrayOutputStream();
+    action
+        .newDeterministicWriter(ActionsTestUtil.createContextForFileWriteAction(reporter))
+        .writeTo(actual);
+    assertThat(actual.toByteArray()).isEqualTo(expected.getBytes(ISO_8859_1));
+    assertThat(action.getFileContents(reporter)).isEqualTo(expected);
   }
 
   @Test
