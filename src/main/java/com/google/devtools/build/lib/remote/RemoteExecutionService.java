@@ -1003,8 +1003,7 @@ public class RemoteExecutionService {
   private void createSymlinks(Iterable<SymlinkMetadata> symlinks) throws IOException {
     for (SymlinkMetadata symlink : symlinks) {
       // Defense-in-depth: ensure the symlink is a strict descendant of the exec root even though
-      // parseActionResultMetadata already confines output paths to declared spawn outputs and
-      // single-segment Tree children.
+      // parseActionResultMetadata already confines output paths to declared spawn outputs.
       if (!symlink.path().startsWith(execRoot) || symlink.path().equals(execRoot)) {
         throw new IOException(
             String.format(
@@ -1030,6 +1029,30 @@ public class RemoteExecutionService {
         symlink.path().delete();
         symlink.path().createSymbolicLink(symlink.target());
       }
+    }
+  }
+
+  /**
+   * Creates the symlinks contained in a tree artifact.
+   *
+   * <p>A malformed {@link Tree} may contain a symlink and a directory with the same name, or with
+   * names that only differ in case. The directories leading up to each symlink are therefore
+   * created without following symlinks, so that no symlink is placed outside of the tree through
+   * another one.
+   */
+  private static void createSymlinksInTree(Path treeRoot, Iterable<SymlinkMetadata> symlinks)
+      throws IOException {
+    for (SymlinkMetadata symlink : symlinks) {
+      Path dir = treeRoot;
+      for (String segment : symlink.path().getParentDirectory().relativeTo(treeRoot).segments()) {
+        dir = dir.getChild(segment);
+        if (!dir.createDirectory() && !dir.isDirectory(Symlinks.NOFOLLOW)) {
+          throw new IOException(
+              String.format(
+                  "Failed to create symlink %s: %s is not a directory", symlink.path(), dir));
+        }
+      }
+      symlink.path().createSymbolicLink(symlink.target());
     }
   }
 
@@ -1536,19 +1559,12 @@ public class RemoteExecutionService {
           Iterables.transform(finishedDownloads, FileMetadata::path), realToTmpPath);
     }
 
-    List<SymlinkMetadata> symlinksInDirectories = new ArrayList<>();
-    for (Entry<Path, DirectoryMetadata> entry : metadata.directories()) {
-      for (SymlinkMetadata symlink : entry.getValue().symlinks()) {
-        symlinksInDirectories.add(symlink);
-      }
-    }
-
-    Iterable<SymlinkMetadata> symlinks =
-        Iterables.concat(metadata.symlinks(), symlinksInDirectories);
-
     // Create the symbolic links after all downloads are finished, because dangling symlinks
     // might not be supported on all platforms.
-    createSymlinks(symlinks);
+    createSymlinks(metadata.symlinks());
+    for (Entry<Path, DirectoryMetadata> entry : metadata.directories()) {
+      createSymlinksInTree(entry.getKey(), entry.getValue().symlinks());
+    }
 
     if (result.success()) {
       // Check that all mandatory outputs are created.
