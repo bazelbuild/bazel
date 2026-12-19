@@ -442,6 +442,29 @@ public class CombinedCacheTest {
   }
 
   @Test
+  public void knownInputTree_defersCommandUploadUntilPermitIsReleased() throws Exception {
+    var cache = newRemoteExecutionCache(new InMemoryCacheClient());
+    var context = RemoteActionExecutionContext.create(metadata);
+    Path path = execRoot.getRelative("input");
+    FileSystemUtils.writeContentAsLatin1(path, "file");
+    var tree = merkleTreeComputer.buildForFiles(ImmutableMap.of(path.relativeTo(execRoot), path));
+    var cold = cache.ensureTreePresent(context, tree, ImmutableMap.of(), /* force= */ false);
+    assertThat(getFromFuture(cache.findMissingDigests(context, tree.allDigests()))).isEmpty();
+    cold.finish();
+
+    Message command = Digest.newBuilder().setHash("a new command").build();
+    Digest digest = digestUtil.compute(command);
+    var digests = ImmutableSet.of(digest);
+    var upload =
+        cache.ensureTreePresent(
+            context, tree, ImmutableMap.of(digest, command), /* force= */ false);
+
+    assertThat(getFromFuture(cache.findMissingDigests(context, digests))).containsExactly(digest);
+    upload.finish();
+    assertThat(getFromFuture(cache.findMissingDigests(context, digests))).isEmpty();
+  }
+
+  @Test
   public void ensureInputsPresent_blobsLostAfterUpload_forceReuploadsDirectoryProtos()
       throws Exception {
     InMemoryCacheClient cacheProtocol = new InMemoryCacheClient();
