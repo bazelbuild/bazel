@@ -71,6 +71,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -460,6 +461,89 @@ public class ByteStreamUploaderTest {
     Mockito.verify(mockBackoff, Mockito.times(1))
         .nextDelayMillis(any(StatusRuntimeException.class));
     Mockito.verify(mockBackoff, Mockito.times(1)).getRetryAttempts();
+  }
+
+  @Test
+  public void progressRegainedAfterServerLosesItDoesNotResetRetries() throws Exception {
+    RemoteRetrier retrier =
+        TestUtils.newRemoteRetrier(
+            () ->
+                new RemoteRetrier.ExponentialBackoff(
+                    Duration.ofMillis(1),
+                    Duration.ofMillis(1),
+                    /* multiplier= */ 2,
+                    /* jitter= */ 0,
+                    /* maxAttempts= */ 3),
+            (e) -> Result.TRANSIENT_FAILURE,
+            retryService);
+    ByteStreamUploader uploader =
+        new ByteStreamUploader(
+            INSTANCE_NAME,
+            referenceCountedChannel,
+            CallCredentialsProvider.NO_CREDENTIALS,
+            retrier,
+            /* digestFunction= */ DigestFunction.Value.SHA256);
+
+    byte[] blob = new byte[CHUNK_SIZE * 2 + 1];
+    new Random().nextBytes(blob);
+
+    Chunker chunker = Chunker.builder().setInput(blob).setChunkSize(CHUNK_SIZE).build();
+    Digest digest = DIGEST_UTIL.compute(blob);
+
+    int writesBeforeGivingUp = 100;
+    AtomicInteger writes = new AtomicInteger();
+    serviceRegistry.addService(
+        new ByteStreamImplBase() {
+          long committedSize = 0;
+
+          @Override
+          public StreamObserver<WriteRequest> write(StreamObserver<WriteResponse> streamObserver) {
+            writes.incrementAndGet();
+            return new StreamObserver<WriteRequest>() {
+              boolean failed = false;
+
+              @Override
+              public void onNext(WriteRequest writeRequest) {
+                long offset = writeRequest.getWriteOffset();
+                if (failed || offset != committedSize) {
+                  return;
+                }
+                failed = true;
+                if (offset > 0) {
+                  committedSize = 0;
+                  streamObserver.onError(
+                      Status.ABORTED
+                          .withDescription(
+                              String.format("offset %d does not match committed size 0", offset))
+                          .asException());
+                  return;
+                }
+                committedSize = writeRequest.getData().size();
+                streamObserver.onError(Status.UNAVAILABLE.asException());
+              }
+
+              @Override
+              public void onError(Throwable throwable) {}
+
+              @Override
+              public void onCompleted() {}
+            };
+          }
+
+          @Override
+          public void queryWriteStatus(
+              QueryWriteStatusRequest request, StreamObserver<QueryWriteStatusResponse> response) {
+            response.onNext(
+                QueryWriteStatusResponse.newBuilder()
+                    .setCommittedSize(committedSize)
+                    .setComplete(writes.get() >= writesBeforeGivingUp)
+                    .build());
+            response.onCompleted();
+          }
+        });
+
+    assertThrows(IOException.class, () -> uploadBlob(uploader, context, digest, chunker));
+    assertThat(writes.get()).isLessThan(writesBeforeGivingUp);
   }
 
   @Test
