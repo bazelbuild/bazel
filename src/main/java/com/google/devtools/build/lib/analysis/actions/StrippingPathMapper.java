@@ -187,6 +187,20 @@ public final class StrippingPathMapper implements PathMapper {
   }
 
   @Override
+  public int compareMappedPaths(PathFragment a, PathFragment b) {
+    // Only paths within the output root can change order, and only if
+    // their configuration prefixes differ.
+    if (a.startsWith(outputRoot) && b.startsWith(outputRoot)) {
+      int end = configEnd(a, outputRoot);
+      if (end != configEnd(b, outputRoot)
+          || (end >= 0 && !a.getPathString().regionMatches(0, b.getPathString(), 0, end))) {
+        return PathMapper.super.compareMappedPaths(a, b);
+      }
+    }
+    return PathFragment.HIERARCHICAL_COMPARATOR.compare(a, b);
+  }
+
+  @Override
   public int computeExecPathLengthDiff(DerivedArtifact artifact) {
     PathFragment execPath = artifact.getExecPath();
     if (!isOutputPath(execPath, outputRoot)) {
@@ -367,16 +381,18 @@ public final class StrippingPathMapper implements PathMapper {
 
   /** Private utility method: Is this a strippable path? */
   private static boolean isOutputPath(PathFragment pathFragment, PathFragment outputRoot) {
-    if (!pathFragment.startsWith(outputRoot)) {
-      return false;
-    }
+    return pathFragment.startsWith(outputRoot) && configEnd(pathFragment, outputRoot) >= 0;
+  }
+
+  /** Slash following the configuration segment, for paths under the output root. */
+  private static int configEnd(PathFragment pathFragment, PathFragment outputRoot) {
     // Files directly below the output root, such as the workspace status files, don't have a
     // configuration segment and are thus not strippable.
     int configStart = outputRoot.getPathString().length() + 1;
     if (isArchivedTreeArtifactPath(pathFragment)) {
       configStart += ARCHIVED_TREE_ARTIFACTS_SEGMENT.length() + 1;
     }
-    return pathFragment.getPathString().indexOf('/', configStart) >= 0;
+    return pathFragment.getPathString().indexOf('/', configStart);
   }
 
   /**
