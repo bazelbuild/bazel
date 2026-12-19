@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ParamFileActionInput;
@@ -66,6 +67,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -432,6 +434,69 @@ public class SandboxHelpersTest {
         .containsEntry("input.txt", PathFragment.create("input.txt"));
     assertThat(contents.dirMap().get("execroot").dirMap().get("pkg").fileMap())
         .doesNotContainKey("unexpected");
+  }
+
+  @Test
+  public void cleanExisting_mixedRunfilesDirectoryKeepsOnlyMatchingLinks() throws Exception {
+    Path workDir = scratch.dir("/sandbox/execroot");
+    ArtifactRoot root = ArtifactRoot.asDerivedRoot(execRoot, ArtifactRoot.RootType.OUTPUT, "out");
+    var tree = ActionsTestUtil.createTreeArtifactWithGeneratingAction(root, "tree");
+    var other = ActionsTestUtil.createTreeArtifactWithGeneratingAction(root, "other");
+    var child = Artifact.TreeFileArtifact.createTreeOutput(tree, "a/b");
+    var otherChild = Artifact.TreeFileArtifact.createTreeOutput(other, "a/b");
+    var alias = PathFragment.create("runfiles/alias");
+    var keep = PathFragment.create("runfiles/keep");
+    var previous = new TreeMap<PathFragment, ActionInput>(PathFragment.HIERARCHICAL_COMPARATOR);
+    var toRoot = PathFragment.create("root");
+    var treeDirToRoot = PathFragment.create("runfiles/root");
+    var rootInput = ActionInputHelper.fromPath(PathFragment.EMPTY_FRAGMENT);
+    previous.put(toRoot, rootInput);
+    previous.put(treeDirToRoot, rootInput);
+    previous.put(alias, child);
+    previous.put(keep, Artifact.TreeFileArtifact.createTreeOutput(tree, "keep"));
+    previous.put(PathFragment.create("runfiles/other"), otherChild);
+    previous.put(
+        PathFragment.create("runfiles/loose"), ActionsTestUtil.createArtifact(root, "loose"));
+    SandboxInputs inputs = SandboxHelpers.processInputFiles(previous, execRoot);
+    workDir.getChild("runfiles").createDirectory();
+    for (var entry : inputs.getFiles().entrySet()) {
+      workDir.getRelative(entry.getKey()).createSymbolicLink(entry.getValue());
+    }
+    SandboxContents contents =
+        SandboxHelpers.createContentMap(
+            workDir, execRoot, inputs, SandboxOutputs.getEmptyInstance());
+
+    // Simulate a subprocess replacing both links to the exec root.
+    for (var name : ImmutableList.of(toRoot, treeDirToRoot)) {
+      workDir.getRelative(name).delete();
+      workDir.getRelative(name).createSymbolicLink(execRoot.getChild("elsewhere"));
+    }
+
+    // The alias still has the same tree-relative name, but now points into a different tree.
+    var changed = new TreeMap<>(previous);
+    changed.put(alias, otherChild);
+    inputs = SandboxHelpers.processInputFiles(changed, execRoot);
+    Set<PathFragment> files = new LinkedHashSet<>();
+    Set<PathFragment> dirs = new LinkedHashSet<>();
+    SandboxHelpers.populateInputsAndDirsToCreate(
+        ImmutableSet.of(),
+        files,
+        dirs,
+        inputs.getFiles().keySet(),
+        SandboxOutputs.getEmptyInstance());
+    SandboxHelpers.cleanExisting(
+        workDir.getParentDirectory(),
+        inputs,
+        files,
+        dirs,
+        workDir,
+        treeDeleter,
+        execRoot,
+        contents);
+
+    assertThat(files).containsExactly(alias, toRoot, treeDirToRoot);
+    assertThat(workDir.getRelative(keep).readSymbolicLink())
+        .isEqualTo(execRoot.getRelative("out/tree/keep").asFragment());
   }
 
   @Test

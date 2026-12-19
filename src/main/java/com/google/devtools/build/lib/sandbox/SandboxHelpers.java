@@ -32,6 +32,7 @@ import com.google.common.collect.Maps;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.UserExecException;
@@ -363,15 +364,16 @@ public final class SandboxHelpers {
         continue;
       }
       PathFragment pathRelativeToWorkDir = absPath.relativeTo(workDir);
-      Path expectedTarget = inputs.getFiles().get(pathRelativeToWorkDir);
+      ActionInput expectedTarget = inputs.targets.get(pathRelativeToWorkDir);
       PathFragment stashedTarget = dirent.getValue();
       boolean shouldKeep =
           stashedTarget == null
-              ? expectedTarget == null && inputs.getFiles().containsKey(pathRelativeToWorkDir)
+              ? expectedTarget == null && inputs.targets.containsKey(pathRelativeToWorkDir)
               : expectedTarget != null
-                  && (stashedTarget.isAbsolute()
-                      ? stashedTarget.equals(expectedTarget.asFragment())
-                      : isRelativeTo(expectedTarget, execRoot, stashedTarget));
+                  // Preserve sandbox reuse behavior for a link to the exec root itself.
+                  // The stash cannot assume that such a link still points there.
+                  && !stashedTarget.isEmpty()
+                  && stashedTarget.equals(linkPath(expectedTarget, execRoot));
       if (shouldKeep) {
         Preconditions.checkState(inputsToCreate.remove(pathRelativeToWorkDir));
       } else {
@@ -423,14 +425,14 @@ public final class SandboxHelpers {
     }
   }
 
-  /** Returns whether {@code path} is {@code root.getRelative(relativePath)}. */
-  private static boolean isRelativeTo(Path path, Path root, PathFragment relativePath) {
-    // This runs for every input, so it avoids allocating the joined path.
-    String pathString = path.getPathString();
-    return pathString.length()
-            == root.getPathString().length() + 1 + relativePath.getPathString().length()
-        && path.startsWith(root)
-        && path.asFragment().endsWith(relativePath);
+  private static PathFragment linkPath(ActionInput input, Path execRoot) {
+    PathFragment path = input.getExecPath();
+    if (!path.isAbsolute() && !path.containsUplevelReferences()) {
+      // Artifacts already hold this path, even when mapped elsewhere in the sandbox.
+      return path;
+    }
+    Path full = execRoot.getRelative(path);
+    return full.startsWith(execRoot) ? full.relativeTo(execRoot) : full.asFragment();
   }
 
   /**
@@ -627,6 +629,7 @@ public final class SandboxHelpers {
   /** Wrapper class for the inputs of a sandbox. */
   public static final class SandboxInputs {
     private final Map<PathFragment, Path> files;
+    private final Map<PathFragment, ActionInput> targets;
     private final Map<VirtualActionInput, byte[]> virtualInputs;
     private final Map<PathFragment, PathFragment> symlinks;
 
@@ -637,7 +640,21 @@ public final class SandboxHelpers {
         Map<PathFragment, Path> files,
         Map<VirtualActionInput, byte[]> virtualInputs,
         Map<PathFragment, PathFragment> symlinks) {
+      this(
+          files,
+          Maps.transformValues(
+              files, p -> p == null ? null : ActionInputHelper.fromPath(p.asFragment())),
+          virtualInputs,
+          symlinks);
+    }
+
+    private SandboxInputs(
+        Map<PathFragment, Path> files,
+        Map<PathFragment, ActionInput> targets,
+        Map<VirtualActionInput, byte[]> virtualInputs,
+        Map<PathFragment, PathFragment> symlinks) {
       this.files = files;
+      this.targets = targets;
       this.virtualInputs = virtualInputs;
       this.symlinks = symlinks;
     }
@@ -665,6 +682,7 @@ public final class SandboxHelpers {
     public SandboxInputs limitedCopy(Set<PathFragment> allowed) {
       return new SandboxInputs(
           Maps.filterKeys(files, allowed::contains),
+          Maps.filterKeys(targets, allowed::contains),
           ImmutableMap.of(),
           Maps.filterKeys(symlinks, allowed::contains));
     }
@@ -698,7 +716,7 @@ public final class SandboxHelpers {
     Preconditions.checkArgument(
         Objects.equals(inputMap.comparator(), HIERARCHICAL_COMPARATOR),
         "inputMap must be sorted by PathFragment.HIERARCHICAL_COMPARATOR");
-    Map<PathFragment, Path> inputFiles = new TreeMap<>();
+    Map<PathFragment, ActionInput> inputFiles = new TreeMap<>();
     Map<PathFragment, PathFragment> inputSymlinks = new TreeMap<>();
     Map<VirtualActionInput, byte[]> virtualInputs = new HashMap<>();
 
@@ -724,14 +742,15 @@ public final class SandboxHelpers {
         inputSymlinks.put(pathFragment, inputPath.readSymbolicLink());
       } else {
         lastFile = pathFragment;
-        Path inputPath =
-            actionInput instanceof EmptyActionInput
-                ? null
-                : execRoot.getRelative(actionInput.getExecPath());
-        inputFiles.put(pathFragment, inputPath);
+        inputFiles.put(pathFragment, actionInput instanceof EmptyActionInput ? null : actionInput);
       }
     }
-    return new SandboxInputs(inputFiles, virtualInputs, inputSymlinks);
+    return new SandboxInputs(
+        Maps.transformValues(
+            inputFiles, f -> f == null ? null : execRoot.getRelative(f.getExecPath())),
+        inputFiles,
+        virtualInputs,
+        inputSymlinks);
   }
 
   /**
@@ -856,22 +875,14 @@ public final class SandboxHelpers {
   public static SandboxContents createContentMap(
       Path workDir, Path execRoot, SandboxInputs inputs, SandboxOutputs outputs) {
     Map<PathFragment, SandboxContents> contentsMap = CompactHashMap.create();
-    for (Map.Entry<PathFragment, Path> entry : inputs.getFiles().entrySet()) {
+    for (var entry : inputs.targets.entrySet()) {
       PathFragment parent = entry.getKey().getParentDirectory();
       boolean parentWasPresent = !addParent(contentsMap, parent);
-      Path target = entry.getValue();
-      PathFragment stashedTarget;
-      if (target == null) {
-        stashedTarget = null;
-      } else if (isRelativeTo(target, execRoot, entry.getKey())) {
-        // The input's path is usually its exec path, which its artifact retains anyway.
-        stashedTarget = entry.getKey();
-      } else if (target.startsWith(execRoot)) {
-        stashedTarget = target.relativeTo(execRoot);
-      } else {
-        stashedTarget = target.asFragment();
-      }
-      contentsMap.get(parent).fileMap().put(entry.getKey().getBaseName(), stashedTarget);
+      var target = entry.getValue();
+      contentsMap
+          .get(parent)
+          .fileMap
+          .put(entry.getKey().getBaseName(), target == null ? null : linkPath(target, execRoot));
       addAllParents(contentsMap, parentWasPresent, parent);
     }
     for (Map.Entry<PathFragment, PathFragment> entry : inputs.getSymlinks().entrySet()) {
