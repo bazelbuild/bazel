@@ -321,6 +321,16 @@ public class WindowsFileSystemTest {
 
     linkPath.createSymbolicLink(targetPath, targetType);
 
+    if (!createSymbolicLinks && targetType == SymlinkTargetType.DIRECTORY) {
+      // A junction to a file can't be followed, but it can be read and deleted like any other.
+      assertThat(linkPath.isSymbolicLink()).isTrue();
+      assertThat(linkPath.readSymbolicLink()).isEqualTo(targetPath.asFragment());
+      assertThat(linkPath.delete()).isTrue();
+      assertThat(linkPath.exists(Symlinks.NOFOLLOW)).isFalse();
+      assertThat(FileSystemUtils.readContent(targetPath, ISO_8859_1)).isEqualTo("hello");
+      return;
+    }
+
     if (createSymbolicLinks) {
       assertThat(linkPath.isSymbolicLink()).isTrue();
       assertThat(linkPath.readSymbolicLink()).isEqualTo(targetPath.asFragment());
