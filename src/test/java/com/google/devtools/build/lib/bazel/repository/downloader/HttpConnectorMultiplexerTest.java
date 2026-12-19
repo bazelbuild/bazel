@@ -36,13 +36,19 @@ import com.google.devtools.build.lib.bazel.repository.downloader.RetryingInputSt
 import com.google.devtools.build.lib.events.EventHandler;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLConnection;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -137,6 +143,128 @@ public class HttpConnectorMultiplexerTest {
             any(Reconnector.class),
             any(Optional.class));
     verifyNoMoreInteractions(connector, streamFactory);
+  }
+
+  @Test
+  public void userRangeHeader_interruptedResponse_resumesAtCorrectRange() throws Exception {
+    int rangeStart = 1048576;
+    int rangeEnd = 3145727;
+    int bytesReadBeforeFailure = 127360;
+    byte[] rangedData = new byte[rangeEnd - rangeStart + 1];
+    for (int i = 0; i < rangedData.length; i++) {
+      rangedData[i] = (byte) (i % 251);
+    }
+
+    InputStream interruptedStream =
+        new InputStream() {
+          private final ByteArrayInputStream delegate =
+              new ByteArrayInputStream(
+                  Arrays.copyOf(rangedData, bytesReadBeforeFailure));
+
+          @Override
+          public int read() throws IOException {
+            int result = delegate.read();
+            if (result == -1) {
+              throw new SocketTimeoutException("body interrupted");
+            }
+            return result;
+          }
+
+          @Override
+          public int read(byte[] buffer, int offset, int length) throws IOException {
+            int result = delegate.read(buffer, offset, length);
+            if (result == -1) {
+              throw new SocketTimeoutException("body interrupted");
+            }
+            return result;
+          }
+
+          @Override
+          public void close() {}
+        };
+
+    HttpURLConnection initialConnection = mock(HttpURLConnection.class);
+    when(initialConnection.getURL()).thenReturn(TEST_URL.toURL());
+    when(initialConnection.getHeaderField("Accept-Ranges")).thenReturn("bytes");
+    when(initialConnection.getHeaderField("Content-Length"))
+        .thenReturn(String.valueOf(rangedData.length));
+    when(initialConnection.getHeaderField("Content-Range"))
+        .thenReturn(
+            String.format("bytes %d-%d/%d", rangeStart, rangeEnd, rangeEnd + 1));
+    when(initialConnection.getInputStream()).thenReturn(interruptedStream);
+
+    int resumedStart = rangeStart + bytesReadBeforeFailure;
+    HttpURLConnection resumedConnection = mock(HttpURLConnection.class);
+    when(resumedConnection.getURL()).thenReturn(TEST_URL.toURL());
+    when(resumedConnection.getResponseCode()).thenReturn(HttpURLConnection.HTTP_PARTIAL);
+    when(resumedConnection.getHeaderField("Content-Range"))
+        .thenReturn(
+            String.format("bytes %d-%d/%d", resumedStart, rangeEnd, rangeEnd + 1));
+    when(resumedConnection.getHeaderField("Content-Length"))
+        .thenReturn(String.valueOf(rangedData.length - bytesReadBeforeFailure));
+    when(resumedConnection.getInputStream())
+        .thenReturn(
+            new ByteArrayInputStream(
+                Arrays.copyOfRange(rangedData, bytesReadBeforeFailure, rangedData.length)));
+
+    HttpConnector localConnector = mock(HttpConnector.class);
+    AtomicInteger connectionCalls = new AtomicInteger();
+    AtomicReference<ImmutableMap<String, List<String>>> reconnectHeaders =
+        new AtomicReference<>();
+    when(localConnector.connect(
+            any(URI.class), any(HttpConnector.RequestHeadersProvider.class)))
+        .thenAnswer(
+            invocation -> {
+              URI url = invocation.getArgument(0);
+              HttpConnector.RequestHeadersProvider headerProvider = invocation.getArgument(1);
+              ImmutableMap<String, List<String>> headers = headerProvider.get(url);
+              if (connectionCalls.getAndIncrement() == 0) {
+                return initialConnection;
+              }
+              reconnectHeaders.set(headers);
+              return resumedConnection;
+            });
+
+    ProgressInputStream.Factory progressInputStreamFactory =
+        mock(ProgressInputStream.Factory.class);
+    when(progressInputStreamFactory.create(any(InputStream.class), any(), any(URI.class), any()))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    HttpConnectorMultiplexer localMultiplexer =
+        new HttpConnectorMultiplexer(
+            eventHandler, localConnector, new HttpStream.Factory(progressInputStreamFactory));
+
+    try (HttpStream stream =
+        localMultiplexer.connect(
+            TEST_URL,
+            Optional.empty(),
+            ImmutableMap.of(
+                "Range", ImmutableList.of("bytes=" + rangeStart + "-" + rangeEnd)),
+            StaticCredentials.EMPTY,
+            Optional.empty())) {
+      assertThat(toByteArray(stream)).isEqualTo(rangedData);
+    }
+
+    assertThat(reconnectHeaders.get())
+        .containsEntry(
+            "Range", ImmutableList.of("bytes=" + resumedStart + "-" + rangeEnd));
+  }
+
+  @Test
+  public void mergeHeaders_extraHeadersOverrideUserHeadersCaseInsensitively() {
+    ImmutableMap<String, List<String>> baseHeaders =
+        ImmutableMap.of(
+            "range", ImmutableList.of("bytes=1048576-3145727"),
+            "User-Agent", ImmutableList.of("Bazel/test"));
+    ImmutableMap<String, List<String>> extraHeaders =
+        ImmutableMap.of("Range", ImmutableList.of("bytes=1175936-3145727"));
+
+    ImmutableMap<String, List<String>> merged =
+        HttpConnectorMultiplexer.mergeHeaders(baseHeaders, extraHeaders);
+
+    assertThat(merged)
+        .containsExactly(
+            "Range", ImmutableList.of("bytes=1175936-3145727"),
+            "User-Agent", ImmutableList.of("Bazel/test"));
   }
 
   @Test
