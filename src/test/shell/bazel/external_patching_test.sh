@@ -64,7 +64,7 @@ function get_extrepourl() {
   fi
 }
 
-test_patch_file() {
+do_test_patch_file() {
   EXTREPODIR=`pwd`
   EXTREPOURL="$(get_extrepourl ${EXTREPODIR})"
 
@@ -88,6 +88,7 @@ http_archive(
   urls=["${EXTREPOURL}/ext.zip"],
   build_file_content="exports_files([\"foo.sh\"])",
   patches = ["//:patch_foo.sh"],
+  $1
   patch_cmds = ["find . -name '*.sh' -exec sed -i.orig '1s|#!/usr/bin/env sh\$|/bin/sh\$|' {} +"],
 )
 EOF
@@ -134,6 +135,56 @@ EOF
   foopath=`bazel info bazel-genfiles`/foo.sh
   grep -q 'Here be' $foopath || fail "expected unpatched file"
   grep -q 'env' $foopath || fail "expected unpatched file"
+}
+
+test_patch_file() {
+  do_test_patch_file ""
+}
+
+test_patch_file_with_patch_tool() {
+  do_test_patch_file 'patch_tool = "patch",'
+}
+
+test_patch_file_with_patch_args() {
+  do_test_patch_file 'patch_args = ["-l"],'
+}
+
+test_utils_patch_with_in_repository_patch() {
+  mkdir main
+  cd main
+  cat > ext.bzl <<'EOF'
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "patch")
+
+def _impl(ctx):
+  ctx.file("foo.txt", "before\n")
+  ctx.file("local.patch", """\
+--- foo.txt
++++ foo.txt
+@@ -1 +1 @@
+-before
++after
+""")
+  patch(ctx, patches = ["local.patch"], patch_tool = "patch")
+  ctx.file("BUILD.bazel", 'exports_files(["foo.txt"])')
+
+ext = repository_rule(implementation = _impl)
+EOF
+  cat > "$(setup_module_dot_bazel)" <<'EOF'
+ext = use_repo_rule("//:ext.bzl", "ext")
+ext(name = "ext")
+EOF
+  cat > BUILD <<'EOF'
+genrule(
+  name = "patched",
+  srcs = ["@ext//:foo.txt"],
+  outs = ["patched.txt"],
+  cmd = "cp $< $@",
+)
+EOF
+  bazel build :patched
+  local foopath
+  foopath="$(bazel info bazel-bin)/patched.txt"
+  grep -q '^after$' "${foopath}" || fail "expected the in-repository patch to be applied"
 }
 
 test_patch_failed() {
