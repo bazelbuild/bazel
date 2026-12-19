@@ -127,6 +127,22 @@ public final class PlatformUtilsTest {
   }
 
   @Test
+  public void getPlatformProto_includesXcodeVersionRequirement() throws Exception {
+    Spawn spawn =
+        new SpawnBuilder("dummy")
+            .withExecutionInfo("requires-xcode:16.0", "")
+            .withExecutionInfo("requires-xcode-label:beta", "")
+            .withExecutionInfo("supports-xcode-requirements-set", "")
+            .withExecutionInfo("requires-darwin", "")
+            .build();
+    Platform expected =
+        Platform.newBuilder()
+            .addProperties(Platform.Property.newBuilder().setName("requires-xcode:16.0"))
+            .build();
+    assertThat(PlatformUtils.getPlatformProto(spawn, null)).isEqualTo(expected);
+  }
+
+  @Test
   public void getPlatformProto_onlyBazelOnlyExecutionRequirements_treatedAsUnset()
       throws Exception {
     ImmutableMap<String, String> execProperties = ImmutableMap.of("no-remote-exec", "1");

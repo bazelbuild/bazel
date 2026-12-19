@@ -119,6 +119,16 @@ public final class PlatformUtils {
     } else {
       properties.putAll(defaultExecProperties);
     }
+    // Xcode rules add this execution requirement only when
+    // --experimental_include_xcode_execution_requirements is enabled.
+    spawn
+        .getExecutionInfo()
+        .forEach(
+            (key, value) -> {
+              if (key.startsWith(ExecutionRequirements.REQUIRES_XCODE + ":")) {
+                properties.putIfAbsent(key, value);
+              }
+            });
     properties.putAll(additionalProperties);
 
     if (properties.isEmpty()) {
