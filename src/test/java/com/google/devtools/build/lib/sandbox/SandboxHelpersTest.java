@@ -437,7 +437,8 @@ public class SandboxHelpersTest {
   }
 
   @Test
-  public void cleanExisting_mixedRunfilesDirectoryKeepsOnlyMatchingLinks() throws Exception {
+  public void cleanExisting_mixedRunfilesDirectoryKeepsOnlyMatchingLinks(
+      @TestParameter boolean wasTreeChild) throws Exception {
     Path workDir = scratch.dir("/sandbox/execroot");
     ArtifactRoot root = ArtifactRoot.asDerivedRoot(execRoot, ArtifactRoot.RootType.OUTPUT, "out");
     var tree = ActionsTestUtil.createTreeArtifactWithGeneratingAction(root, "tree");
@@ -453,6 +454,11 @@ public class SandboxHelpersTest {
     previous.put(toRoot, rootInput);
     previous.put(treeDirToRoot, rootInput);
     previous.put(alias, child);
+    var renamed = PathFragment.create("runfiles/renamed");
+    previous.put(renamed, child);
+    var sameFile = PathFragment.create("runfiles/same");
+    var ordinary = ActionInputHelper.fromPath(child.getExecPath());
+    previous.put(sameFile, wasTreeChild ? child : ordinary);
     previous.put(keep, Artifact.TreeFileArtifact.createTreeOutput(tree, "keep"));
     previous.put(PathFragment.create("runfiles/other"), otherChild);
     previous.put(
@@ -475,6 +481,8 @@ public class SandboxHelpersTest {
     // The alias still has the same tree-relative name, but now points into a different tree.
     var changed = new TreeMap<>(previous);
     changed.put(alias, otherChild);
+    changed.put(renamed, Artifact.TreeFileArtifact.createTreeOutput(tree, "a/different"));
+    changed.put(sameFile, wasTreeChild ? ordinary : child);
     inputs = SandboxHelpers.processInputFiles(changed, execRoot);
     Set<PathFragment> files = new LinkedHashSet<>();
     Set<PathFragment> dirs = new LinkedHashSet<>();
@@ -494,7 +502,9 @@ public class SandboxHelpersTest {
         execRoot,
         contents);
 
-    assertThat(files).containsExactly(alias, toRoot, treeDirToRoot);
+    assertThat(files).containsExactly(alias, renamed, toRoot, treeDirToRoot);
+    assertThat(workDir.getRelative(sameFile).readSymbolicLink())
+        .isEqualTo(execRoot.getRelative(child.getExecPath()).asFragment());
     assertThat(workDir.getRelative(keep).readSymbolicLink())
         .isEqualTo(execRoot.getRelative("out/tree/keep").asFragment());
   }
