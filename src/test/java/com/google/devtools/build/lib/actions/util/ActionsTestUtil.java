@@ -1057,6 +1057,13 @@ public final class ActionsTestUtil {
     }
   }
 
+  /** Initializes the cached fields included in reflection-based comparisons with decoded actions. */
+  public static void prepareActionForSerializationDump(ActionAnalysisMetadata action) {
+    ensureMemoizedIsInitializedIsSet(action);
+    // Decoding a derived artifact reconstructs its full exec path.
+    action.getOutputs().forEach(Artifact::getExecPath);
+  }
+
   /**
    * Ensures the special, meaningless, `memoizedIsInitialized` field in {@link ActionOwner} is set.
    *
