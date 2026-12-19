@@ -1398,6 +1398,11 @@ public class RemoteExecutionService {
     // from completing sooner under the dynamic execution strategy.
     Map<Path, Path> realToTmpPath = new HashMap<>();
 
+    // Files that are not downloaded to disk. Their metadata is injected into the action file system
+    // at the very end: it takes precedence over the files on disk, so if anything fails before that
+    // and the action runs locally instead, it would hide the outputs of that execution.
+    List<FileMetadata> filesToInject = new ArrayList<>();
+
     for (FileMetadata file : metadata.files()) {
       if (realToTmpPath.containsKey(file.path)) {
         continue;
@@ -1415,13 +1420,7 @@ public class RemoteExecutionService {
         if (hasBazelOutputService) {
           downloadsBuilder.add(immediateFuture(file));
         } else {
-          checkNotNull(remoteActionFileSystem)
-              .injectRemoteFile(
-                  file.path().asFragment(),
-                  DigestUtil.toBinaryDigest(file.digest()),
-                  file.digest().getSizeBytes(),
-                  expirationTime,
-                  isInMemoryOutputFile);
+          filesToInject.add(file);
         }
 
         if (isInMemoryOutputFile) {
@@ -1470,13 +1469,7 @@ public class RemoteExecutionService {
         } else if (hasBazelOutputService) {
           downloadsBuilder.add(immediateFuture(file));
         } else {
-          checkNotNull(remoteActionFileSystem)
-              .injectRemoteFile(
-                  file.path().asFragment(),
-                  DigestUtil.toBinaryDigest(file.digest()),
-                  file.digest().getSizeBytes(),
-                  expirationTime,
-                  /* inMemoryOutput= */ false);
+          filesToInject.add(file);
         }
       }
     }
@@ -1575,6 +1568,17 @@ public class RemoteExecutionService {
                 action.getActionKey(),
                 result.actionResult));
       }
+    }
+
+    for (FileMetadata file : filesToInject) {
+      checkNotNull(remoteActionFileSystem)
+          .injectRemoteFile(
+              file.path().asFragment(),
+              DigestUtil.toBinaryDigest(file.digest()),
+              file.digest().getSizeBytes(),
+              expirationTime,
+              inMemoryOutput != null
+                  && file.path().relativeTo(execRoot).equals(inMemoryOutputPath));
     }
 
     if (inMemoryOutput != null && inMemoryOutputData.get() != null) {
