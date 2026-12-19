@@ -299,7 +299,8 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
                     + " symlink to create (directory or file). Unless both"
                     + " <code>--windows_enable_symlinks</code> and"
                     + " <code>--windows_enable_directory_symlinks</code> are enabled, directories"
-                    + " use junctions instead."
+                    + " use junctions instead. Without <code>--windows_enable_symlinks</code>, files"
+                    + " use junctions too."
                     + " It has no effect on other operating systems."),
         @Param(
             name = "is_executable",

@@ -96,8 +96,15 @@ public class UnresolvedSymlinkAction extends AbstractAction {
       throws ActionExecutionException {
 
     Path outputPath = actionExecutionContext.getInputPath(getPrimaryOutput());
+    // Without native support for symlinks, an existing target file would be copied. The target is
+    // not an input of this action, so the output would depend on whether the target already exists.
+    // Declaring the target to be a directory always results in a link (a junction on Windows).
+    SymlinkTargetType linkTargetType =
+        outputPath.getFileSystem().supportsSymbolicLinksNatively(outputPath.asFragment())
+            ? targetType
+            : SymlinkTargetType.DIRECTORY;
     try {
-      outputPath.createSymbolicLink(getTargetPathFragment(), targetType);
+      outputPath.createSymbolicLink(getTargetPathFragment(), linkTargetType);
     } catch (IOException e) {
       String message =
           String.format(

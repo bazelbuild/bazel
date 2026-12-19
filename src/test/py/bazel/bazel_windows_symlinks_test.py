@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+
 from absl.testing import absltest
 from src.test.py.bazel import test_base
 
@@ -58,6 +60,41 @@ class BazelWindowsSymlinksTest(test_base.TestBase):
 
     if not any(['is a dangling symbolic link' in l for l in stderr]):
       self.fail('FAIL:\n | stderr:\n | %s' % '\n | '.join(stderr))
+
+  def testTargetPathToExistingFile(self):
+    self.ScratchFile(
+        'foo/defs.bzl',
+        [
+            'def _link_impl(ctx):',
+            '    link = ctx.actions.declare_symlink(ctx.label.name)',
+            '    ctx.actions.symlink(',
+            '        output = link,',
+            '        target_path = ctx.attr.target_path,',
+            '    )',
+            '    return DefaultInfo(files = depset([link]))',
+            'link = rule(',
+            '    implementation = _link_impl,',
+            '    attrs = {"target_path": attr.string()},',
+            ')',
+        ],
+    )
+    target = self.ScratchFile('foo/sample', ['sample'])
+    self.ScratchFile(
+        'foo/BUILD',
+        [
+            'load(":defs.bzl", "link")',
+            'link(',
+            '    name = "link",',
+            '    target_path = "%s",' % target.replace('\\', '/'),
+            ')',
+        ],
+    )
+    # The target isn't an input of the action, so the output must be a link even
+    # if the target already exists.
+    self.RunBazel(['build', '//foo:link'])
+    link = self.Path('bazel-bin/foo/link')
+    self.AssertPathIsSymlink(link)
+    self.assertTrue(os.readlink(link).endswith('\\foo\\sample'))
 
 
 if __name__ == '__main__':
