@@ -319,7 +319,7 @@
     "//:repositories.bzl%async_profiler_repos": {
       "general": {
         "bzlTransitiveDigest": "eG2GxC9jRldZe0W/5jX4DwwAHqBwgklCcZF8hZaeMdQ=",
-        "usagesDigest": "6wyyweyEYhSL96JggVV4f0Wjda6aTcL/DF6YOVLCAcg=",
+        "usagesDigest": "SArFw17AseBIWfFXaRcC6wEPOQP1gOkJCnv+sU/Gbdo=",
         "recordedInputs": [
           "REPO_MAPPING:,async_profiler +async_profiler_repos+async_profiler",
           "REPO_MAPPING:,async_profiler_linux_arm64 +async_profiler_repos+async_profiler_linux_arm64",
@@ -377,7 +377,7 @@
     "@@bazel_ci_rules+//:rbe_config.bzl%rbe_config_extension": {
       "general": {
         "bzlTransitiveDigest": "YxbbJz9gYdazaj5RePCEcYS8g/C5QDL+HwwZOmeE6wM=",
-        "usagesDigest": "dwDp3hyI4lFlG+VH9aCcMyFxqebHtZGvmbqz277hzUE=",
+        "usagesDigest": "3r2dmCdocE4OMHfxNN61UkXEvZnnAu3+v31/szBIN8M=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "rbe_ubuntu2404": {
