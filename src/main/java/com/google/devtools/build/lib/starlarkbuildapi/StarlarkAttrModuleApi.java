@@ -158,7 +158,11 @@ public interface StarlarkAttrModuleApi extends StarlarkValue {
           + "value of this parameter must be a functon that gets access to the values of the "
           + "attributes of the rule that either are not dependencies or are marked as available "
           + "for dependency resolution. It must return either a dormant dependency or a list of "
-          + "them depending on the type of the attribute";
+          + "them depending on the type of the attribute.<p>If the attribute is also marked "
+          + "available for dependency resolution, other materializers can read the targets it "
+          + "returns. Such attributes are materialized in the order they are declared, so their "
+          + "materializers see the ones declared before them but not the ones declared after; "
+          + "the remaining materializers see all of them.";
 
   String ALLOW_EMPTY_ARG = "allow_empty";
   String ALLOW_EMPTY_DOC = "True if the attribute can be empty.";

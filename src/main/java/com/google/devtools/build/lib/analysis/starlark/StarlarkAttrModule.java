@@ -193,8 +193,9 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
       attrs =
           StructProvider.STRUCT.create(
               attributeMap,
-              "attribute '%s' not available in materializer (it's not an attribute of the rule or"
-                  + " it's not marked with 'for_dependency_resolution')");
+              "attribute '%s' not available in materializer (it's not an attribute of the rule,"
+                  + " it's not marked with 'for_dependency_resolution', or it's a materializing"
+                  + " attribute that is not evaluated yet)");
     }
 
     @StarlarkMethod(
@@ -237,7 +238,8 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
 
       for (Attribute attribute : rule.getAttributes()) {
         if (attribute.getType().getLabelClass() == LabelClass.DEPENDENCY
-            && !attribute.isForDependencyResolution()) {
+            && (!attribute.isForDependencyResolution()
+                || !prerequisiteMap.containsKey(attribute.getName()))) {
           continue;
         }
 
@@ -503,15 +505,10 @@ public final class StarlarkAttrModule implements StarlarkAttrModuleApi {
     }
 
     if (builder.getValueSource() == AttributeValueSource.MATERIALIZER) {
-      // Note that isMandatory() and isForDependencyResolution() may be set via a dedicated argument
-      // or via an (undocumented) flag in flagsArg; so we validate their state only after processing
-      // flags.
+      // Note that isMandatory() may be set via a dedicated argument or via an (undocumented) flag
+      // in flagsArg; so we validate its state only after processing flags.
       if (builder.isMandatory()) {
         throw Starlark.errorf("The 'materializer' and 'mandatory' parameters are incompatible");
-      }
-      if (builder.isForDependencyResolution()) {
-        throw Starlark.errorf(
-            "The 'materializer' and 'for_dependency_resolution' parameters are incompatible");
       }
     }
 
