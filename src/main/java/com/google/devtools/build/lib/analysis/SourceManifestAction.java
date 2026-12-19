@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.RunfilesLayout;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.analysis.Runfiles.RunfilesConflictReceiver;
 import com.google.devtools.build.lib.analysis.actions.AbstractFileWriteAction;
@@ -52,8 +53,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
-import java.util.Map;
-import java.util.SortedMap;
 import javax.annotation.Nullable;
 
 /**
@@ -91,12 +90,16 @@ public final class SourceManifestAction extends AbstractFileWriteAction
      * Writes a single line of manifest output.
      *
      * @param manifestWriter the output stream
+     * @param prefix empty or the workspace name and slash, neither requiring escaping
      * @param rootRelativePath path of an entry relative to the manifest's root
      * @param symlinkTarget target of the entry at {@code rootRelativePath} if it is a symlink,
      *     otherwise {@code null}
      */
     void writeEntry(
-        Writer manifestWriter, PathFragment rootRelativePath, @Nullable PathFragment symlinkTarget)
+        Writer manifestWriter,
+        String prefix,
+        PathFragment rootRelativePath,
+        @Nullable PathFragment symlinkTarget)
         throws IOException;
 
     /** Fulfills {@link com.google.devtools.build.lib.actions.AbstractAction#getMnemonic()} */
@@ -230,7 +233,8 @@ public final class SourceManifestAction extends AbstractFileWriteAction
   public void writeTo(OutputStream out, @Nullable EventHandler eventHandler) throws IOException {
     writeFile(
         out,
-        runfiles.getRunfilesInputs(
+        runfiles.getLayout(
+            RunfilesConflictReceiver.NO_OP,
             repoMappingManifest,
             preferTargetConfigurationRunfiles ? getPrimaryOutput().getRoot() : null),
         /* inputMetadataProvider= */ null);
@@ -280,8 +284,8 @@ public final class SourceManifestAction extends AbstractFileWriteAction
           }
         };
 
-    SortedMap<PathFragment, Artifact> runfilesInputs =
-        runfiles.getRunfilesInputs(
+    RunfilesLayout runfilesInputs =
+        runfiles.getLayout(
             receiver,
             repoMappingManifest,
             preferTargetConfigurationRunfiles ? getPrimaryOutput().getRoot() : null);
@@ -314,34 +318,37 @@ public final class SourceManifestAction extends AbstractFileWriteAction
    */
   private void writeFile(
       OutputStream out,
-      SortedMap<PathFragment, Artifact> output,
+      RunfilesLayout output,
       @Nullable InputMetadataProvider inputMetadataProvider)
       throws IOException {
     Writer manifestFile = new BufferedWriter(new OutputStreamWriter(out, ISO_8859_1));
-    for (Map.Entry<PathFragment, Artifact> line : output.entrySet()) {
-      Artifact artifact = line.getValue();
-      PathFragment symlinkTarget;
-      if (artifact == null) {
-        symlinkTarget = null;
-      } else if (artifact.isSymlink()) {
-        if (inputMetadataProvider != null) {
-          FileArtifactValue metadata =
-              checkNotNull(
-                  inputMetadataProvider.getInputMetadata(artifact),
-                  "missing metadata for %s",
-                  artifact);
-          symlinkTarget =
-              PathFragment.createAlreadyNormalized(metadata.getUnresolvedSymlinkTarget());
-        } else {
-          symlinkTarget = artifact.getPath().readSymbolicLink();
-        }
-      } else {
-        symlinkTarget = artifact.getPath().asFragment();
-      }
-      manifestWriter.writeEntry(manifestFile, line.getKey(), symlinkTarget);
-    }
-
+    output.visit(
+        directory -> {
+          String prefix = directory.isEmpty() ? "" : directory.getPathString() + "/";
+          return (name, artifact) ->
+              manifestWriter.writeEntry(
+                  manifestFile, prefix, name, manifestTarget(artifact, inputMetadataProvider));
+        });
     manifestFile.flush();
+  }
+
+  @Nullable
+  private static PathFragment manifestTarget(
+      @Nullable Artifact artifact, @Nullable InputMetadataProvider inputMetadataProvider)
+      throws IOException {
+    if (artifact == null) {
+      return null;
+    }
+    if (!artifact.isSymlink()) {
+      return artifact.getPath().asFragment();
+    }
+    if (inputMetadataProvider == null) {
+      return artifact.getPath().readSymbolicLink();
+    }
+    FileArtifactValue metadata =
+        checkNotNull(
+            inputMetadataProvider.getInputMetadata(artifact), "missing metadata for %s", artifact);
+    return PathFragment.createAlreadyNormalized(metadata.getUnresolvedSymlinkTarget());
   }
 
   @Override
@@ -401,6 +408,7 @@ public final class SourceManifestAction extends AbstractFileWriteAction
       @Override
       public void writeEntry(
           Writer manifestWriter,
+          String prefix,
           PathFragment rootRelativePath,
           @Nullable PathFragment symlinkTarget)
           throws IOException {
@@ -418,10 +426,12 @@ public final class SourceManifestAction extends AbstractFileWriteAction
                 || (symlinkTarget != null && symlinkTarget.getPathString().indexOf('\n') != -1);
         if (needsEscaping) {
           manifestWriter.append(' ');
-          manifestWriter.append(ROOT_RELATIVE_PATH_ESCAPER.escape(rootRelativePathString));
-        } else {
-          manifestWriter.append(rootRelativePathString);
         }
+        manifestWriter.append(prefix);
+        manifestWriter.append(
+            needsEscaping
+                ? ROOT_RELATIVE_PATH_ESCAPER.escape(rootRelativePathString)
+                : rootRelativePathString);
         // This trailing whitespace is REQUIRED to process the single entry line correctly.
         manifestWriter.append(' ');
         if (symlinkTarget != null) {
@@ -469,9 +479,11 @@ public final class SourceManifestAction extends AbstractFileWriteAction
       @Override
       public void writeEntry(
           Writer manifestWriter,
+          String prefix,
           PathFragment rootRelativePath,
           @Nullable PathFragment symlinkTarget)
           throws IOException {
+        manifestWriter.append(prefix);
         manifestWriter.append(rootRelativePath.getPathString());
         manifestWriter.append('\n');
       }

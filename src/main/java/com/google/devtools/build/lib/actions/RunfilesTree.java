@@ -33,6 +33,11 @@ public interface RunfilesTree {
   /** Returns the mapping from the location in the runfiles tree to the artifact that's there. */
   SortedMap<PathFragment, Artifact> getMapping();
 
+  /** Returns the resolved layout in root-relative path order. */
+  default RunfilesLayout getLayout() {
+    return RunfilesLayout.fromMapping(getMapping());
+  }
+
   /**
    * Returns artifacts the runfiles tree contain symlinks to.
    *
