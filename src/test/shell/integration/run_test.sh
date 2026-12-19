@@ -144,6 +144,35 @@ EOF
   assert_contains "Hello, kitty" output2 || fail "Output is not OK."
 }
 
+function test_replaced_runfiles_root_with_nobuild_runfile_links() {
+  if is_windows; then
+    return
+  fi
+  write_cc_source_files
+  echo 'int main() { return 0; }' > cc/kitty.cc
+
+  local tree=bazel-bin/cc/kitty.runfiles
+  local mode
+  for mode in no yes; do
+    local flags=(--nobuild_runfile_links --enable_runfiles="$mode")
+    bazel run "${flags[@]}" //cc:kitty || fail "initial run failed"
+
+    # Give the link target a matching manifest to exercise warm manifest reuse too.
+    local sibling="$TEST_TMPDIR/sibling-$mode"
+    local old="$TEST_TMPDIR/old-tree-$mode"
+    mv "$tree" "$old"
+    mkdir "$sibling"
+    cp "$old/MANIFEST" "$sibling/"
+    ln -s "$sibling" "$tree"
+
+    bazel run "${flags[@]}" //cc:kitty || fail "second run failed"
+    [[ ! -L "$sibling/MANIFEST" ]] || fail "replaced sibling manifest with a link"
+    cmp "$old/MANIFEST" "$sibling/MANIFEST" || fail "modified sibling manifest"
+    [[ ! -e "$sibling/_main" ]] || fail "created a workspace directory in sibling"
+    [[ ! -L "$tree" ]] || fail "reused link as runfiles directory"
+  done
+}
+
 function test_runfiles_updated_correctly_with_nobuild_runfile_links {
   if is_windows; then
     # TODO(laszlocsomor): fix this test on Windows, and enable it.

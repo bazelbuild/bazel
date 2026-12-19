@@ -129,6 +129,7 @@ public class RunfilesTreeUpdater {
         var outputManifestStat = outputManifest.statIfFound(Symlinks.NOFOLLOW);
         if (outputManifestStat != null
             && !outputManifestStat.isSymbolicLink()
+            && runfilesDir.isDirectory(Symlinks.NOFOLLOW)
             && Arrays.equals(
                 DigestUtils.getDigestWithManualFallback(
                     outputManifestExecPath, outputManifest, xattrProvider, outputManifestStat),
@@ -143,10 +144,6 @@ public class RunfilesTreeUpdater {
       }
     } catch (IOException e) {
       // Ignore it - we will just try to create runfiles directory.
-    }
-
-    if (!runfilesDir.exists()) {
-      runfilesDir.createDirectoryAndParents();
     }
 
     SymlinkTreeHelper helper = new SymlinkTreeHelper(inputManifest, outputManifest, runfilesDir);
