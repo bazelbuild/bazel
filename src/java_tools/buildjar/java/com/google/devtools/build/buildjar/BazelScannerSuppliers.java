@@ -196,11 +196,26 @@ import com.google.errorprone.bugpatterns.time.TemporalAccessorGetChronoField;
 import com.google.errorprone.bugpatterns.time.ZoneIdOfZ;
 import com.google.errorprone.scanner.BuiltInCheckerSuppliers;
 import com.google.errorprone.scanner.ScannerSupplier;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.ServiceLoader;
 
 /** A factory for the {@link ScannerSupplier} that supplies Error Prone checks for Bazel. */
 final class BazelScannerSuppliers {
+  /**
+   * Returns a {@link ScannerSupplier} containing both Bazel's default checks and custom checks
+   * discovered dynamically via {@link ServiceLoader}.
+   */
   static ScannerSupplier bazelChecks() {
-    return BuiltInCheckerSuppliers.allChecks().filter(Predicates.in(ENABLED_ERRORS));
+    ServiceLoader<BugChecker> loader =
+        ServiceLoader.load(BugChecker.class, BazelScannerSuppliers.class.getClassLoader());
+    List<Class<? extends BugChecker>> checkers = new ArrayList<>();
+    for (BugChecker checker : loader) {
+      checkers.add(checker.getClass());
+    }
+    return BuiltInCheckerSuppliers.allChecks()
+        .filter(Predicates.in(ENABLED_ERRORS))
+        .plus(ScannerSupplier.fromBugCheckerClasses(checkers));
   }
 
   // The list of default Error Prone errors as of 2023-8-17, generated from:
