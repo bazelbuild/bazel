@@ -97,6 +97,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
   @Nullable private ImmutableList<ConfiguredTargetKey> configuredTargetKeys;
 
   @Nullable private Map<Label, List<BuildConfigurationKey>> configurationsByLabel;
+  private final boolean indexAllPatterns;
 
   @Override
   protected KeyExtractor<CqueryNode, ActionLookupKey> getConfiguredTargetKeyExtractor() {
@@ -114,6 +115,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
       PathPackageLocator pkgPath,
       Supplier<WalkableGraph> walkableGraphSupplier,
       @Nullable ImmutableList<ConfiguredTargetKey> configuredTargetKeys,
+      boolean indexAllPatterns,
       Set<Setting> settings,
       TopLevelArtifactContext topLevelArtifactContext,
       LabelPrinter labelPrinter) {
@@ -133,6 +135,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
     this.configuredTargetKeyExtractor = CqueryNode::getLookupKey;
     this.topLevelArtifactContext = topLevelArtifactContext;
     this.configuredTargetKeys = configuredTargetKeys;
+    this.indexAllPatterns = indexAllPatterns;
   }
 
   public ConfiguredTargetQueryEnvironment(
@@ -146,6 +149,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
       PathPackageLocator pkgPath,
       Supplier<WalkableGraph> walkableGraphSupplier,
       @Nullable ImmutableList<ConfiguredTargetKey> configuredTargetKeys,
+      boolean indexAllPatterns,
       CqueryOptions cqueryOptions,
       TopLevelArtifactContext topLevelArtifactContext,
       LabelPrinter labelPrinter) {
@@ -160,6 +164,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
         pkgPath,
         walkableGraphSupplier,
         configuredTargetKeys,
+        indexAllPatterns,
         cqueryOptions.toSettings(),
         topLevelArtifactContext,
         labelPrinter);
@@ -286,7 +291,8 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
         };
 
     Map<Label, List<BuildConfigurationKey>> labelConfigurations =
-        transitiveConfigurationKeys.size() > 1 && usesConfigurationIndex(patternToEval)
+        transitiveConfigurationKeys.size() > 1
+                && (indexAllPatterns || usesConfigurationIndex(patternToEval))
             ? getConfigurationsByLabel()
             : null;
     return QueryTaskFutureImpl.ofDelegate(

@@ -80,9 +80,23 @@ public final class CqueryProcessor extends PostAnalysisQueryProcessor<CqueryNode
             .addAll(env.getRuntime().getQueryFunctions())
             .build();
     CqueryOptions cqueryOptions = request.getOptions(CqueryOptions.class);
+    var skyframeExecutor = env.getSkyframeExecutor();
+    // With an explicit universe, a query may only look up a few of its top-level targets.
+    boolean indexAllPatterns =
+        cqueryOptions.getOutputFormat().equals("label")
+            && cqueryOptions.getUniverseScope().isEmpty()
+            && transitiveConfigurations.size() >= 16
+            && (long) configurations.size() * transitiveConfigurations.size()
+                >= Math.max(
+                    65_536, skyframeExecutor.getEvaluator().getInMemoryGraph().valuesSize());
+    if (indexAllPatterns && configuredTargetKeys == null) {
+      // Repository-wide wildcards already collected their keys with the configurations.
+      // For other patterns, only scan again if it costs less than looking up every pair.
+      configuredTargetKeys = skyframeExecutor.getAnalysisGraphKeys(true).configuredTargetKeys();
+    }
     StarlarkSemantics starlarkSemantics =
-        env.getSkyframeExecutor()
-            .getEffectiveStarlarkSemantics(env.getOptions().getOptions(BuildLanguageOptions.class));
+        skyframeExecutor.getEffectiveStarlarkSemantics(
+            env.getOptions().getOptions(BuildLanguageOptions.class));
     return new ConfiguredTargetQueryEnvironment(
         request.getKeepGoing(),
         env.getReporter(),
@@ -94,6 +108,7 @@ public final class CqueryProcessor extends PostAnalysisQueryProcessor<CqueryNode
         env.getPackageManager().getPackagePath(),
         () -> walkableGraph,
         configuredTargetKeys,
+        indexAllPatterns,
         cqueryOptions,
         request.getTopLevelArtifactContext(),
         request

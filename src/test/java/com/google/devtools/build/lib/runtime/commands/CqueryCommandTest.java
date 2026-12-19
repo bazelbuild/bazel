@@ -78,6 +78,70 @@ public final class CqueryCommandTest extends BuildIntegrationTestCase {
   }
 
   @Test
+  public void wideLabelQuery_preservesSplitConfigurationsAndSources() throws Exception {
+    assertWideLabelQueryRows();
+  }
+
+  @Test
+  public void wideLabelQueryWithExplicitUniverse_preservesSplitConfigurationsAndSources()
+      throws Exception {
+    assertWideLabelQueryRows("--universe_scope=//wide:*");
+  }
+
+  private void assertWideLabelQueryRows(String... extraOptions) throws Exception {
+    write(
+        "wide/defs.bzl",
+        """
+        def _impl(ctx):
+            return []
+
+        flavor = rule(implementation = _impl, build_setting = config.string(flag = True))
+
+        def _split(settings, attr):
+            return [{"//wide:flavor": str(i)} for i in range(128)]
+
+        fanout = rule(implementation = _impl, attrs = {
+            "dep": attr.label(cfg = transition(
+                implementation = _split,
+                inputs = [],
+                outputs = ["//wide:flavor"],
+            )),
+        })
+        """);
+    write("wide/data", "hello");
+    // Enough labels and configurations to exercise the whole-graph index.
+    write(
+        "wide/BUILD",
+        """
+        load(":defs.bzl", "fanout", "flavor")
+        flavor(name = "flavor", build_setting_default = "")
+        [filegroup(name = str(i)) for i in range(512)]
+        filegroup(name = "leaf", srcs = ["data"])
+        alias(name = "alias", actual = ":leaf")
+        fanout(name = "root", dep = ":alias")
+        """);
+    var out = new RecordingOutErr();
+    var result =
+        dispatcher.exec(
+            ImmutableList.<String>builder()
+                .add("cquery")
+                .addAll(runtimeWrapper.getOptions())
+                .add(extraOptions)
+                .add("//wide:*")
+                .build(),
+            "test",
+            out);
+    assertThat(result.isSuccess()).isTrue();
+    var rows = out.outAsLatin1().lines().toList();
+    assertThat(rows).contains("//wide:data (null)");
+    for (String label : ImmutableList.of("//wide:leaf", "//wide:alias")) {
+      var instances = rows.stream().filter(row -> row.startsWith(label + " (")).toList();
+      assertThat(instances).hasSize(129); // Top-level configuration plus each split.
+      assertThat(instances).containsNoDuplicates();
+    }
+  }
+
+  @Test
   public void maxQueryExpressionDepthExceededFails() throws Exception {
     RecordingOutErr outErr = new RecordingOutErr();
     BlazeCommandResult result =
