@@ -52,6 +52,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /** A value representing an executed action. */
@@ -212,6 +213,12 @@ public abstract class ActionExecutionValue implements SkyValue {
   TreeArtifactValue getTreeArtifactValue(Artifact artifact) {
     checkArgument(artifact.isTreeArtifact(), artifact);
     return null;
+  }
+
+  /** Visits the output artifacts retained in this result. */
+  void forEachOutput(Consumer<Artifact> visitor) {
+    getAllFileValues().keySet().forEach(visitor);
+    getAllTreeArtifactValues().keySet().forEach(visitor);
   }
 
   /**
@@ -381,6 +388,11 @@ public abstract class ActionExecutionValue implements SkyValue {
     public final ImmutableMap<Artifact, FileArtifactValue> getAllFileValues() {
       return ImmutableMap.of(artifact, value);
     }
+
+    @Override
+    void forEachOutput(Consumer<Artifact> visitor) {
+      visitor.accept(artifact);
+    }
   }
 
   /** The result of an action that produces rich data. */
@@ -464,6 +476,11 @@ public abstract class ActionExecutionValue implements SkyValue {
     @Override
     public ImmutableMap<Artifact, FileArtifactValue> getAllFileValues() {
       return ImmutableMap.of();
+    }
+
+    @Override
+    void forEachOutput(Consumer<Artifact> visitor) {
+      visitor.accept(treeArtifact);
     }
   }
 
