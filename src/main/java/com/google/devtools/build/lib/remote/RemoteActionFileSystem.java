@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
@@ -111,7 +112,7 @@ public class RemoteActionFileSystem extends FileSystem {
   private final InputMetadataProvider inputArtifactData;
   private final TreeArtifactDirectoryCache inputTreeArtifactDirectoryCache;
   private final PathCanonicalizer pathCanonicalizer;
-  private final RemoteActionInputFetcher inputFetcher;
+  private final ActionInputPrefetcher inputPrefetcher;
   private final FileSystem localFs;
   private final RemoteInMemoryFileSystem remoteOutputTree;
   // Concurrent access is rare and most builds don't have lost inputs.
@@ -243,13 +244,13 @@ public class RemoteActionFileSystem extends FileSystem {
       PathFragment execRootFragment,
       String relativeOutputPath,
       InputMetadataProvider inputArtifactData,
-      RemoteActionInputFetcher inputFetcher) {
+      ActionInputPrefetcher inputPrefetcher) {
     super(localFs.getDigestFunction());
     this.execRoot = checkNotNull(execRootFragment, "execRootFragment");
     this.outputBase = execRoot.getRelative(checkNotNull(relativeOutputPath, "relativeOutputPath"));
     this.inputArtifactData = checkNotNull(inputArtifactData, "inputArtifactData");
     this.inputTreeArtifactDirectoryCache = new TreeArtifactDirectoryCache();
-    this.inputFetcher = checkNotNull(inputFetcher, "inputFetcher");
+    this.inputPrefetcher = checkNotNull(inputPrefetcher, "inputPrefetcher");
     this.localFs = checkNotNull(localFs, "localFs");
     this.remoteOutputTree = new RemoteInMemoryFileSystem(getDigestFunction());
     this.pathCanonicalizer =
@@ -427,7 +428,7 @@ public class RemoteActionFileSystem extends FileSystem {
       // TODO(tjgq): Also look up the remote output tree.
       return immediateVoidFuture();
     }
-    return inputFetcher.prefetchFiles(
+    return inputPrefetcher.prefetchFiles(
         action,
         /* spawn= */ null,
         () -> ImmutableList.of(input),

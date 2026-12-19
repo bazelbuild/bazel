@@ -156,6 +156,7 @@ java_library(
         ":remote_output_service",
         ":remote_server_capabilities",
         ":repository_remote_helpers_factory_impl",
+        ":running_command_input_prefetcher",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/actions:important_output_handler",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
@@ -506,7 +507,6 @@ java_library(
     ],
     deps = [
         ":path_canonicalizer",
-        ":remote_action_input_fetcher",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:action_input",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
@@ -794,6 +794,7 @@ java_library(
         ":remote_action_input_fetcher",
         ":remote_output_checker",
         ":remote_rewound_action_synchronizer",
+        ":running_command_input_prefetcher",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/actions:output_checker",
@@ -811,6 +812,17 @@ java_library(
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:eventbus",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "running_command_input_prefetcher",
+    srcs = ["RunningCommandInputPrefetcher.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_input",
+        "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
     ],
 )

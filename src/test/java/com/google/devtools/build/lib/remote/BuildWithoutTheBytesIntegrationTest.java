@@ -23,11 +23,14 @@ import static org.junit.Assume.assumeTrue;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Sets;
+import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.actions.SpawnResult;
+import com.google.devtools.build.lib.analysis.TargetCompleteEvent;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
+import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.dynamic.DynamicExecutionModule;
 import com.google.devtools.build.lib.remote.options.RemoteStartupOptions;
@@ -52,6 +55,7 @@ import com.google.devtools.common.options.OptionsBase;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.junit.ClassRule;
@@ -461,6 +465,37 @@ public class BuildWithoutTheBytesIntegrationTest extends BuildWithoutTheBytesInt
     // Changing output mode should not invalidate SkyFrame's in-memory caching.
     assertThat(actionEventCollector.getNumActionNodesEvaluated()).isEqualTo(0);
     events.assertContainsInfo("0 processes");
+  }
+
+  @Test
+  public void replayedTargetCompleteEvent_outputsAreDownloadedByCurrentCommand() throws Exception {
+    write(
+        "a/BUILD",
+        """
+        genrule(
+            name = "foo",
+            outs = ["foo.txt"],
+            cmd = "echo foo > $@",
+        )
+        """);
+    buildTarget("//a:foo");
+    assertOutputsDoNotExist("//a:foo");
+    List<String> contents = new ArrayList<>();
+    getRuntimeWrapper()
+        .registerSubscriber(
+            new Object() {
+              @Subscribe
+              public void targetComplete(TargetCompleteEvent event) throws IOException {
+                for (LocalFile file : event.referencedLocalFiles()) {
+                  contents.add(readContent(file.path, UTF_8));
+                }
+              }
+            });
+
+    buildTarget("//a:foo");
+
+    events.assertContainsInfo("0 processes");
+    assertThat(contents).containsExactly("foo\n");
   }
 
   @Test

@@ -54,6 +54,7 @@ public class RemoteOutputService implements OutputService {
 
   private final BlazeDirectories directories;
   private final boolean rewindLostInputs;
+  private final RunningCommandInputPrefetcher runningCommandInputPrefetcher;
 
   private RewoundActionSynchronizer rewoundActionSynchronizer = RewoundActionSynchronizer.NOOP;
 
@@ -61,9 +62,13 @@ public class RemoteOutputService implements OutputService {
   @Nullable private RemoteActionInputFetcher actionInputFetcher;
   @Nullable private LeaseService leaseService;
 
-  RemoteOutputService(BlazeDirectories directories, boolean rewindLostInputs) {
+  RemoteOutputService(
+      BlazeDirectories directories,
+      boolean rewindLostInputs,
+      RunningCommandInputPrefetcher runningCommandInputPrefetcher) {
     this.directories = checkNotNull(directories);
     this.rewindLostInputs = rewindLostInputs;
+    this.runningCommandInputPrefetcher = checkNotNull(runningCommandInputPrefetcher);
   }
 
   void setRemoteOutputChecker(RemoteOutputChecker remoteOutputChecker) {
@@ -225,7 +230,11 @@ public class RemoteOutputService implements OutputService {
       ActionInputMap actionInputMap) {
     FileSystem remoteFileSystem =
         new RemoteActionFileSystem(
-            fileSystem, execRoot, relativeOutputPath, actionInputMap, actionInputFetcher);
+            fileSystem,
+            execRoot,
+            relativeOutputPath,
+            actionInputMap,
+            runningCommandInputPrefetcher);
     return ArtifactPathResolver.createPathResolver(remoteFileSystem, fileSystem.getPath(execRoot));
   }
 
