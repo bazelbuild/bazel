@@ -91,7 +91,6 @@ import com.google.devtools.build.lib.util.OptionsUtils;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
-import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
@@ -1024,7 +1023,8 @@ public class RunCommand implements BlazeCommand {
     }
 
     try {
-      runfilesTreeUpdater.updateRunfiles(ImmutableList.of(runfilesSupport.getRunfilesTree()));
+      runfilesTreeUpdater.updateRunfiles(
+          runfilesSupport.getRunfilesTreeArtifact(), runfilesSupport.getRunfilesTree());
     } catch (ExecException | IOException e) {
       throw new RunfilesException(
           "Failed to create runfiles symlinks: " + e.getMessage(),
@@ -1037,13 +1037,7 @@ public class RunCommand implements BlazeCommand {
     // If the binary we run is in fact a test, it will expect to be able to chdir into the runfiles
     // directory. See https://github.com/bazelbuild/bazel/issues/10621
     try {
-      // The updater may have skipped this tree (e.g., links were built eagerly).
-      Path root = runfilesSupport.getRunfilesDirectory();
-      var stat = root.statIfFound(Symlinks.NOFOLLOW);
-      if (stat != null && !stat.isDirectory()) {
-        throw new IOException("Not a runfiles directory: " + root);
-      }
-      root.getRelative(LabelConstants.MAIN_REPO_DIR_NAME).createDirectoryAndParents();
+      runfilesTreeUpdater.ensureWorkspaceDirectory(runfilesSupport.getRunfilesTreeArtifact());
     } catch (IOException e) {
       throw new RunfilesException(
           "Failed to create runfiles directories: " + e.getMessage(),

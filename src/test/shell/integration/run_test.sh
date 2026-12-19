@@ -173,6 +173,29 @@ function test_replaced_runfiles_root_with_nobuild_runfile_links() {
   done
 }
 
+function test_symlinked_ancestor_of_cached_runfiles_tree() {
+  if is_windows; then
+    return
+  fi
+  write_cc_source_files
+  echo 'int main() { return 0; }' > cc/kitty.cc
+  local flags=(--nobuild_runfile_links --noenable_runfiles)
+  bazel run "${flags[@]}" //cc:kitty || fail "initial run failed"
+
+  # Keep the action outputs available through the link. The second run can
+  # then reach the updater without reexecuting any action in the package.
+  local sibling="$TEST_TMPDIR/sibling"
+  mv bazel-bin/cc "$sibling"
+  ln -s "$sibling" bazel-bin/cc
+  touch "$sibling/kitty.runfiles/keep"
+
+  local rc=0
+  bazel run "${flags[@]}" //cc:kitty >& "$TEST_log" || rc=$?
+  [[ -f "$sibling/kitty.runfiles/keep" ]] || fail "modified the sibling tree"
+  [[ $rc != 0 ]] || fail "staging should have rejected the package symlink"
+  expect_log "not a directory: .*/cc"
+}
+
 function test_runfiles_updated_correctly_with_nobuild_runfile_links {
   if is_windows; then
     # TODO(laszlocsomor): fix this test on Windows, and enable it.
