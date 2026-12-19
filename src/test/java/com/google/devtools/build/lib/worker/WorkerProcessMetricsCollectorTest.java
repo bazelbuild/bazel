@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.worker;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -415,8 +416,78 @@ public class WorkerProcessMetricsCollectorTest {
     ResourceSnapshot snapshot =
         spyCollector.collectResourceUsage(OS.WINDOWS, ImmutableSet.of(PROCESS_ID_1));
 
-    // On non-linux and non-darwin, it should always return an empty snapshot.
-    assertThat(snapshot).isEqualTo(ResourceSnapshot.create(ImmutableMap.of(), collectionTime));
+    // On non-linux and non-darwin, memory usage can't be collected.
+    assertThat(snapshot).isNull();
+  }
+
+  @Test
+  public void testCollectMetrics_windows_keepsWorkersThatExecutedActionsAlive() {
+    WorkerProcessStatus status = new WorkerProcessStatus();
+    status.maybeUpdateStatus(Status.ALIVE);
+    spyCollector.registerWorker(
+        WORKER_ID_1,
+        PROCESS_ID_1,
+        status,
+        JAVAC_MNEMONIC,
+        /* isMultiplex= */ true,
+        /* isSandboxed= */ false,
+        WORKER_KEY_HASH_1,
+        /* cgroup= */ null);
+    spyCollector.onWorkerFinishExecution(PROCESS_ID_1);
+    doAnswer(unused -> spyCollector.collectResourceUsage(OS.WINDOWS, ImmutableSet.of(PROCESS_ID_1)))
+        .when(spyCollector)
+        .collectResourceUsage();
+
+    ImmutableList<WorkerProcessMetrics> metrics = spyCollector.getLiveWorkerProcessMetrics();
+
+    assertThat(metrics.stream().flatMap(m -> m.getWorkerIds().stream()).collect(toImmutableSet()))
+        .containsExactly(WORKER_ID_1);
+    assertThat(status.get()).isEqualTo(Status.ALIVE);
+    assertThat(status.isValid()).isTrue();
+  }
+
+  @Test
+  public void testCollectMetrics_emptySnapshot_marksWorkersThatExecutedActionsKilled()
+      throws Exception {
+    WorkerProcessStatus status = new WorkerProcessStatus();
+    status.maybeUpdateStatus(Status.ALIVE);
+    spyCollector.registerWorker(
+        WORKER_ID_1,
+        PROCESS_ID_1,
+        status,
+        JAVAC_MNEMONIC,
+        /* isMultiplex= */ true,
+        /* isSandboxed= */ false,
+        WORKER_KEY_HASH_1,
+        /* cgroup= */ null);
+    spyCollector.onWorkerFinishExecution(PROCESS_ID_1);
+    Instant collectionTime = DEFAULT_CLOCK_START_INSTANT.plusSeconds(10);
+    doReturn(ResourceSnapshot.createEmpty(collectionTime))
+        .when(spyCollector)
+        .collectResourceUsage();
+
+    ImmutableList<WorkerProcessMetrics> metrics = spyCollector.getLiveWorkerProcessMetrics();
+
+    assertThat(metrics).isEmpty();
+    assertThat(status.get()).isEqualTo(Status.KILLED_UNKNOWN);
+  }
+
+  @Test
+  public void testCollectResourceUsage_linuxAndDarwin_exitedProcess_returnsEmptySnapshot() {
+    Instant collectionTime = DEFAULT_CLOCK_START_INSTANT.plusSeconds(10);
+    clock.setTime(collectionTime.toEpochMilli());
+    when(psInfoCollector.collectResourceUsage(any(), any()))
+        .thenReturn(ResourceSnapshot.createEmpty(collectionTime));
+    when(cgroupsInfoCollector.collectResourceUsage(any(), any()))
+        .thenReturn(ResourceSnapshot.createEmpty(collectionTime));
+
+    for (boolean useCgroups : new boolean[] {false, true}) {
+      spyCollector.setUseCgroupsOnLinux(useCgroups);
+      assertThat(spyCollector.collectResourceUsage(OS.LINUX, ImmutableSet.of(PROCESS_ID_1)))
+          .isEqualTo(ResourceSnapshot.createEmpty(collectionTime));
+    }
+    assertThat(spyCollector.collectResourceUsage(OS.DARWIN, ImmutableSet.of(PROCESS_ID_1)))
+        .isEqualTo(ResourceSnapshot.createEmpty(collectionTime));
   }
 
   @Test
