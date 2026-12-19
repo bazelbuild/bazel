@@ -24,6 +24,10 @@ import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.HashCodes;
+import com.google.devtools.build.lib.vfs.PathFragment;
+import java.lang.ref.WeakReference;
+import java.util.function.Function;
+import javax.annotation.Nullable;
 
 /**
  * The artifacts behind a runfiles tree.
@@ -44,6 +48,8 @@ public final class RunfilesArtifactValue implements RichArtifactData {
 
   private final FileArtifactValue metadata;
   private final RunfilesTree runfilesTree;
+
+  @Nullable private transient WeakReference<FileIndex> fileIndex;
 
   // Parallel lists.
   private final ImmutableList<Artifact> files;
@@ -143,6 +149,35 @@ public final class RunfilesArtifactValue implements RichArtifactData {
    */
   public Iterable<Artifact> getAllArtifacts() {
     return Iterables.concat(files, trees, filesets);
+  }
+
+  /** Read-only view of regular files indexed by exec path. */
+  interface FileIndex {
+    @Nullable
+    ActionInput getInput(PathFragment path);
+
+    @Nullable
+    FileArtifactValue getMetadata(PathFragment path);
+
+    int sizeForDebugging();
+  }
+
+  /**
+   * Returns the lookup shared by current consumers. The factory must publish an immutable view. A
+   * weak reference lets its storage be collected when the last action finishes, even while Skyframe
+   * retains this value.
+   */
+  synchronized FileIndex fileIndex(Function<RunfilesArtifactValue, FileIndex> create) {
+    FileIndex index = fileIndex == null ? null : fileIndex.get();
+    if (index == null) {
+      index = create.apply(this);
+      fileIndex = new WeakReference<>(index);
+    }
+    return index;
+  }
+
+  int fileCount() {
+    return files.size();
   }
 
   /** Visits the file artifacts that this runfiles artifact expands to, together with their data. */

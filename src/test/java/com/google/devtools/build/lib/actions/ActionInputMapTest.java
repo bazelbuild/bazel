@@ -17,8 +17,12 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.auto.value.AutoValue;
+import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
@@ -50,6 +54,80 @@ public final class ActionInputMapTest {
           new InMemoryFileSystem(DigestHashFunction.SHA256).getPath("/execroot"),
           RootType.OUTPUT,
           "bazel-out");
+
+  private RunfilesArtifactValue runfiles(Artifact... files) {
+    RunfilesTree tree = mock(RunfilesTree.class, CALLS_REAL_METHODS);
+    when(tree.getMapping()).thenReturn(Collections.emptySortedMap());
+    var metadata = ImmutableList.<FileArtifactValue>builder();
+    for (int i = 0; i < files.length; i++) {
+      metadata.add(TestMetadata.create(i));
+    }
+    return new RunfilesArtifactValue(
+        tree,
+        ImmutableList.copyOf(files),
+        metadata.build(),
+        ImmutableList.of(),
+        ImmutableList.of(),
+        ImmutableList.of(),
+        ImmutableList.of());
+  }
+
+  @Test
+  public void overlappingRunfiles_keepsFirstInputAndMetadataForEachPath() {
+    Artifact a = ActionsTestUtil.createArtifact(artifactRoot, "a");
+    Artifact b = ActionsTestUtil.createArtifact(artifactRoot, "b");
+    Artifact c = ActionsTestUtil.createArtifact(artifactRoot, "c");
+    ActionInput direct = new TestInput(a.getExecPathString());
+    map.put(direct, TestMetadata.create(9));
+    map.putFilesFrom(runfiles(a, b));
+    map.putFilesFrom(runfiles(ActionsTestUtil.createArtifact(artifactRoot, "b"), c));
+    map.put(new TestInput(b.getExecPathString()), TestMetadata.create(10));
+
+    assertThat(map.sizeForDebugging()).isEqualTo(3);
+    assertThat(map.getInput(a.getExecPath())).isSameInstanceAs(direct);
+    assertThat(map.getInput(b.getExecPath())).isSameInstanceAs(b);
+    assertThat(map.getInputMetadata(a)).isEqualTo(TestMetadata.create(9));
+    assertThat(map.getInputMetadata(b)).isEqualTo(TestMetadata.create(1));
+    assertThat(map.getMetadata(c.getExecPath())).isEqualTo(TestMetadata.create(1));
+
+    map.clear();
+
+    assertThat(map.sizeForDebugging()).isEqualTo(0);
+    assertThat(map.getInput(b.getExecPath())).isNull();
+    assertThat(map.getInputMetadata(a)).isNull();
+  }
+
+  @Test
+  public void runfilesWithRepeatedFile_keepsFirstMetadata() {
+    Artifact a = ActionsTestUtil.createArtifact(artifactRoot, "a");
+    Artifact b = ActionsTestUtil.createArtifact(artifactRoot, "b");
+    map.putFilesFrom(runfiles(a, a, b));
+
+    assertThat(map.sizeForDebugging()).isEqualTo(2);
+    assertThat(map.getInputMetadata(a)).isEqualTo(TestMetadata.create(0));
+    assertThat(map.getInputMetadata(b)).isEqualTo(TestMetadata.create(2));
+  }
+
+  @Test
+  public void runfilesAndTreeAtSameExecPath_reportsConflict(@TestParameter boolean treeFirst) {
+    TreeArtifact tree = createTreeArtifact("tree");
+    Artifact samePath =
+        ActionsTestUtil.createArtifactWithExecPath(artifactRoot, tree.getExecPath());
+    var runfiles = runfiles(ActionsTestUtil.createArtifact(artifactRoot, "a"), samePath);
+    if (treeFirst) {
+      map.putTreeArtifact(tree, TreeArtifactValue.empty());
+      var error =
+          assertThrows(IllegalArgumentException.class, () -> map.putFilesFrom(runfiles));
+      assertThat(error).hasMessageThat().contains("overwrite tree artifact with a file");
+    } else {
+      map.putFilesFrom(runfiles);
+      var error =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> map.putTreeArtifact(tree, TreeArtifactValue.empty()));
+      assertThat(error).hasMessageThat().contains("overwrite file with a tree artifact");
+    }
+  }
 
   @Test
   public void basicPutAndLookup() {

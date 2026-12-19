@@ -64,11 +64,15 @@ final class ActionInputMapHelper {
           // execution.
           // Instead, the way the SpawnInputExpander expands runfiles is via the Runfiles class
           // which contains all artifacts in the runfiles tree minus the MANIFEST file.
-          runfilesArtifactValue.forEachFile(
-              (artifact, metadata) -> {
-                inputMap.put(artifact, metadata);
-                consumer.accumulate(metadata);
-              });
+          if (consumer == MetadataConsumerForMetrics.NO_OP) {
+            inputMap.putFilesFrom(runfilesArtifactValue);
+          } else {
+            runfilesArtifactValue.forEachFile(
+                (artifact, metadata) -> {
+                  inputMap.put(artifact, metadata);
+                  consumer.accumulate(metadata);
+                });
+          }
           runfilesArtifactValue.forEachTree(
               (treeArtifact, metadata) -> {
                 expandTreeArtifactAndPopulateArtifactData(treeArtifact, metadata, inputMap);
