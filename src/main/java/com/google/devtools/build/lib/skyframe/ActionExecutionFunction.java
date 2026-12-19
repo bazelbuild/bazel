@@ -272,22 +272,14 @@ public class ActionExecutionFunction implements SkyFunction {
 
     InputDiscoveryState state;
     if (action.discoversInputs()) {
-      state = env.getState(InputDiscoveryState::new);
       if (previousExecution != null
-          && !previousExecution.isDone()
-          && state.discoveredInputs == null) {
-        // This path is only reached when the previous execution failed with lost inputs and needed
-        // a Skyframe restart to prepare the rewind plan, since otherwise prepareForRewinding would
-        // have already cleaned up previousExecution. Because InputDiscoveryState is not guaranteed
-        // to survive Skyframe restarts and can be evicted from the compute state cache under memory
-        // pressure, clean up the stale ActionExecutionState so this evaluation re-runs
-        // checkInputs() and discoverInputs().
-        skyframeActionExecutor.prepareForRewinding(
-            actionLookupData,
-            action,
-            /* depsToRewind= */ ImmutableList.of(),
-            /* lostOwnOutputs= */ false);
-        previousExecution = null;
+          && previousExecution.pendingStateFor(actionLookupData)
+              instanceof InputDiscoveryState pending) {
+        // The pending step still owns these inputs after Skyframe drops its compute state.
+        // Use the same inputs to finish postprocessing, bubble an error or prepare a rewind.
+        state = pending;
+      } else {
+        state = env.getState(InputDiscoveryState::new);
       }
     } else {
       // Because this is a new state, all conditionals below about whether state has already done
@@ -921,6 +913,11 @@ public class ActionExecutionFunction implements SkyFunction {
 
     ActionPostprocessingImpl(InputDiscoveryState state) {
       this.state = state;
+    }
+
+    @Override
+    public InputDiscoveryState computeState() {
+      return state;
     }
 
     @Override
