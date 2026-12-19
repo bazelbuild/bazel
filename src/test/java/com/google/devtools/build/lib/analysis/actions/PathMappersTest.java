@@ -187,18 +187,39 @@ public class PathMappersTest extends BuildViewTestCase {
         """);
   }
 
-  @Test
-  public void starlarkRule_optedInViaExecutionRequirements() throws Exception {
+  private Spawn pathMappedStarlarkSpawn() throws Exception {
     addStarlarkRule(
         Dict.<String, String>builder().put("supports-path-mapping", "1").buildImmutable());
 
     SpawnAction action = (SpawnAction) getGeneratingActionForLabel("//pkg:my_rule");
-    Spawn spawn =
-        action.getSpawn(
-            new ActionExecutionContextBuilder()
-                .setMetadataProvider(new FakeActionInputFileCache())
-                .build());
+    return action.getSpawn(
+        new ActionExecutionContextBuilder()
+            .setMetadataProvider(new FakeActionInputFileCache())
+            .build());
+  }
 
+  @Test
+  public void compareMappedPaths_ordersByHierarchyAfterStripping() throws Exception {
+    var mapper = pathMappedStarlarkSpawn().getPathMapper();
+    var out = PathFragment.create(analysisMock.getProductName() + "-out");
+    var child = out.getRelative("z/bin/a/child");
+    var expected =
+        ImmutableList.of(
+            out.getRelative(":archived_tree_artifacts/z/bin/tree"),
+            child,
+            out.getRelative("k/bin/a-sibling"),
+            out.getRelative("k/bin/z"),
+            out.getRelative("status"),
+            PathFragment.create(out + "-sibling"));
+    assertThat(ImmutableList.sortedCopyOf(mapper::compareMappedPaths, expected.reverse()))
+        .containsExactlyElementsIn(expected)
+        .inOrder();
+    assertThat(mapper.compareMappedPaths(child, out.getRelative("k/bin/a/child"))).isEqualTo(0);
+  }
+
+  @Test
+  public void starlarkRule_optedInViaExecutionRequirements() throws Exception {
+    Spawn spawn = pathMappedStarlarkSpawn();
     assertThat(spawn.getPathMapper().isNoop()).isFalse();
     String outDir = analysisMock.getProductName() + "-out";
     assertThat(spawn.getArguments().stream().collect(toImmutableList()))
