@@ -25,6 +25,7 @@ import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -193,9 +194,9 @@ public final class HeaderDiscoveryTest {
     when(artifactResolver.resolveSourceArtifactsAsciiCaseInsensitively(any(), any()))
         .thenReturn(ImmutableList.of());
 
-    Path systemIncludeDir = fs.getPath("/C/Program Files/MSVC/include");
+    PathFragment systemIncludeDir = PathFragment.create("/C/Program Files/MSVC/include");
     // Compiler reports the path with different casing than the toolchain lists it.
-    Path dep = fs.getPath("/c/program files/msvc/include/windows.h");
+    PathFragment dep = PathFragment.create("/c/program files/msvc/include/windows.h");
 
     // Should not throw — the absolute path should be filtered out as a system include.
     NestedSet<Artifact> result =
@@ -219,8 +220,8 @@ public final class HeaderDiscoveryTest {
     when(artifactResolver.resolveSourceArtifactsAsciiCaseInsensitively(any(), any()))
         .thenReturn(ImmutableList.of());
 
-    Path systemIncludeDir = fs.getPath("/C/Program Files/MSVC/include");
-    Path dep = fs.getPath("/C/Program Files/MSVC/include/windows.h");
+    PathFragment systemIncludeDir = PathFragment.create("/C/Program Files/MSVC/include");
+    PathFragment dep = PathFragment.create("/C/Program Files/MSVC/include/windows.h");
 
     NestedSet<Artifact> result =
         HeaderDiscovery.discoverInputsFromDependencies(
@@ -249,7 +250,7 @@ public final class HeaderDiscoveryTest {
             windowsAction(),
             sourceFile,
             /* shouldValidateInclusions= */ true,
-            ImmutableList.of(execRoot.getRelative("pkg/foo.cc")),
+            ImmutableList.of(PathFragment.create("pkg/foo.cc")),
             /* permittedSystemIncludePrefixes= */ ImmutableList.of(),
             NestedSetBuilder.emptySet(Order.STABLE_ORDER),
             execRoot,
@@ -342,6 +343,67 @@ public final class HeaderDiscoveryTest {
     assertThat(result.toList()).containsExactly(variant2);
   }
 
+  @Test
+  public void windowsPlatform_driveLetterSystemInclude_matchesOnAnyHost() throws Exception {
+    ArtifactResolver artifactResolver = mock(ArtifactResolver.class);
+
+    // Parsed as Windows paths, these are absolute even on a non-Windows host.
+    PathFragment systemIncludeDir =
+        PathFragment.createForOs("C:/bzl/vs/VC/Tools/MSVC/include", OS.WINDOWS);
+    PathFragment dep =
+        PathFragment.createForOs("c:\\BZL\\vs\\VC\\Tools\\MSVC\\include\\cwchar", OS.WINDOWS);
+
+    NestedSet<Artifact> result =
+        discoverInputs(
+            windowsAction(),
+            artifactResolver,
+            ImmutableList.of(dep),
+            ImmutableList.of(systemIncludeDir),
+            NestedSetBuilder.emptySet(Order.STABLE_ORDER));
+
+    assertThat(result.toList()).isEmpty();
+  }
+
+  @Test
+  public void windowsPlatform_driveLetterNonSystemInclude_errorsAsAbsolute() {
+    ArtifactResolver artifactResolver = mock(ArtifactResolver.class);
+    PathFragment systemIncludeDir =
+        PathFragment.createForOs("C:/bzl/vs/VC/Tools/MSVC/include", OS.WINDOWS);
+    PathFragment dep = PathFragment.createForOs("D:\\elsewhere\\foo.h", OS.WINDOWS);
+
+    ActionExecutionException e =
+        assertThrows(
+            ActionExecutionException.class,
+            () ->
+                discoverInputs(
+                    windowsAction(),
+                    artifactResolver,
+                    ImmutableList.of(dep),
+                    ImmutableList.of(systemIncludeDir),
+                    NestedSetBuilder.emptySet(Order.STABLE_ORDER)));
+    assertThat(e).hasMessageThat().contains("absolute path inclusion(s)");
+    assertThat(e).hasMessageThat().contains("D:/elsewhere/foo.h");
+  }
+
+  @Test
+  public void windowsPlatform_backslashRelativeInclude_resolvesUnderExecRoot() throws Exception {
+    ArtifactResolver artifactResolver = mock(ArtifactResolver.class);
+    SourceArtifact header = sourceArtifact("pkg/include/header.h");
+    when(artifactResolver.resolveSourceArtifactsAsciiCaseInsensitively(
+            eq(PathFragment.create("pkg/include/header.h")), any()))
+        .thenReturn(ImmutableList.of(header));
+
+    NestedSet<Artifact> result =
+        discoverInputs(
+            windowsAction(),
+            artifactResolver,
+            ImmutableList.of(PathFragment.createForOs("pkg\\include\\header.h", OS.WINDOWS)),
+            ImmutableList.of(),
+            NestedSetBuilder.emptySet(Order.STABLE_ORDER));
+
+    assertThat(result.toList()).containsExactly(header);
+  }
+
   // Helpers
 
   private void checkHeaderInclusion(
@@ -354,7 +416,7 @@ public final class HeaderDiscoveryTest {
             new ActionsTestUtil.NullAction(),
             ActionsTestUtil.createArtifact(derivedArtifactRoot, derivedRoot.getRelative("foo.cc")),
             /* shouldValidateInclusions= */ true,
-            dependencies,
+            Lists.transform(dependencies, Path::asFragment),
             /* permittedSystemIncludePrefixes= */ ImmutableList.of(),
             includedHeaders,
             execRoot,
@@ -368,12 +430,27 @@ public final class HeaderDiscoveryTest {
       List<Path> dependencies,
       NestedSet<Artifact> allowedDerivedInputs)
       throws ActionExecutionException {
+    return discoverInputs(
+        action,
+        artifactResolver,
+        Lists.transform(dependencies, Path::asFragment),
+        /* permittedSystemIncludePrefixes= */ ImmutableList.of(),
+        allowedDerivedInputs);
+  }
+
+  private NestedSet<Artifact> discoverInputs(
+      ActionsTestUtil.NullAction action,
+      ArtifactResolver artifactResolver,
+      List<PathFragment> dependencies,
+      List<PathFragment> permittedSystemIncludePrefixes,
+      NestedSet<Artifact> allowedDerivedInputs)
+      throws ActionExecutionException {
     return HeaderDiscovery.discoverInputsFromDependencies(
         action,
         ActionsTestUtil.createArtifact(derivedArtifactRoot, derivedRoot.getRelative("foo.cc")),
         /* shouldValidateInclusions= */ true,
         dependencies,
-        /* permittedSystemIncludePrefixes= */ ImmutableList.of(),
+        permittedSystemIncludePrefixes,
         allowedDerivedInputs,
         execRoot,
         artifactResolver,

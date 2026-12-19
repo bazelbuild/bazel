@@ -69,8 +69,8 @@ final class HeaderDiscovery {
       Action action,
       Artifact sourceFile,
       boolean shouldValidateInclusions,
-      Collection<Path> dependencies,
-      List<Path> permittedSystemIncludePrefixes,
+      Collection<PathFragment> dependencies,
+      List<PathFragment> permittedSystemIncludePrefixes,
       NestedSet<Artifact> allowedDerivedInputs,
       Path execRoot,
       ArtifactResolver artifactResolver,
@@ -117,8 +117,8 @@ final class HeaderDiscovery {
       Action action,
       Artifact sourceFile,
       boolean shouldValidateInclusions,
-      Collection<Path> dependencies,
-      List<Path> permittedSystemIncludePrefixes,
+      Collection<PathFragment> dependencies,
+      List<PathFragment> permittedSystemIncludePrefixes,
       Map<PathFragment, Artifact> regularDerivedArtifacts,
       Map<PathFragment, TreeArtifact> treeArtifacts,
       Path execRoot,
@@ -133,31 +133,34 @@ final class HeaderDiscovery {
     boolean possiblyCaseInsensitiveFileSystem =
         getOsFromConstraintsOrHost(action.getExecutionPlatform()) == OS.WINDOWS;
     CompactHashSet<Artifact> sourceArtifactInputs = null;
-    for (Path execPath : dependencies) {
-      PathFragment execPathFragment = execPath.asFragment();
-      if (execPathFragment.isAbsolute()) {
-        if (possiblyCaseInsensitiveFileSystem) {
-          // Absolute includes from system paths are ignored. With a case-insensitive file system,
-          // the paths as reported by the compiler may differ in casing from those listed by the
-          // toolchain.
-          if (FileSystemUtils.startsWithAnyIgnoringCase(execPath, permittedSystemIncludePrefixes)) {
-            continue;
-          }
-        } else {
-          if (FileSystemUtils.startsWithAny(execPath, permittedSystemIncludePrefixes)) {
-            continue;
-          }
-        }
-        if (execPath.startsWith(execRoot)) {
-          execPathFragment = execPath.relativeTo(execRoot); // funky but tolerable path
-        } else {
-          // Since gcc is given only relative paths on the command line, non-builtin include paths
-          // here should never be absolute. If they are, it's probably due to a non-hermetic
-          // #include,
-          // and we should stop the build with an error.
-          absolutePathProblems.add(execPathFragment.getPathString());
+    PathFragment execRootFragment = execRoot.asFragment();
+    for (PathFragment dependency : dependencies) {
+      // Absolute dependencies use the exec platform's path semantics, which can differ from the
+      // host's when executing remotely, so they are compared as fragments rather than host paths.
+      PathFragment execPathFragment =
+          dependency.isAbsolute() ? dependency : execRootFragment.getRelative(dependency);
+      if (possiblyCaseInsensitiveFileSystem) {
+        // Absolute includes from system paths are ignored. With a case-insensitive file system,
+        // the paths as reported by the compiler may differ in casing from those listed by the
+        // toolchain.
+        if (FileSystemUtils.startsWithAnyIgnoringCase(
+            execPathFragment, permittedSystemIncludePrefixes)) {
           continue;
         }
+      } else {
+        if (FileSystemUtils.startsWithAny(execPathFragment, permittedSystemIncludePrefixes)) {
+          continue;
+        }
+      }
+      if (execPathFragment.startsWith(execRootFragment)) {
+        execPathFragment = execPathFragment.relativeTo(execRootFragment);
+      } else {
+        // Since gcc is given only relative paths on the command line, non-builtin include paths
+        // here should never be absolute. If they are, it's probably due to a non-hermetic
+        // #include,
+        // and we should stop the build with an error.
+        absolutePathProblems.add(execPathFragment.getPathString());
+        continue;
       }
       Collection<? extends Artifact> resolvedArtifacts = ImmutableList.of();
       Artifact derivedArtifact = regularDerivedArtifacts.get(execPathFragment);
