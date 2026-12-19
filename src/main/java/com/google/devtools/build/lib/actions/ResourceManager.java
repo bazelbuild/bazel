@@ -33,6 +33,8 @@ import com.google.devtools.build.lib.worker.WorkerPool;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -40,6 +42,7 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -168,7 +171,12 @@ public class ResourceManager implements ResourceEstimator {
   }
 
   public ResourceManager() {
-    this.allowOneActionOnResourceUnavailable = false;
+    this(new CriticalPathScheduler());
+  }
+
+  /** Shares bounded duration history across commands while resource usage stays per-command. */
+  public ResourceManager(CriticalPathScheduler scheduler) {
+    this.criticalPathScheduler = scheduler;
   }
 
   public void setAllowOneActionOnResourceUnavailable(boolean allowOneActionOnResourceUnavailable) {
@@ -201,12 +209,112 @@ public class ResourceManager implements ResourceEstimator {
   record WaitingRequest(ResourceRequest getResourceRequest, ResourceLatch getResourceLatch) {}
   ;
 
-  // Lists of blocked threads. Associated CountDownLatch object will always
-  // be initialized to 1 during creation in the acquire() method.
-  // We use LinkedList because we will need to remove elements from the middle frequently in the
-  // middle of iterating through the list.
+  private boolean criticalPathScheduling;
+  private final CriticalPathScheduler criticalPathScheduler;
+  private final Map<Integer, Double> localRank = new HashMap<>();
+  private long rankedGeneration = -1;
+
   @SuppressWarnings("JdkObsolete")
-  private final Deque<WaitingRequest> localRequests = new LinkedList<>();
+  private Collection<WaitingRequest> localRequests = new LinkedList<>();
+
+  // Backfill only CPUs the first blocked, measured action will not need.
+  private double reservedCpu;
+
+  public CriticalPathScheduler getCriticalPathScheduler() {
+    return criticalPathScheduler;
+  }
+
+  public synchronized void setCriticalPathScheduling(boolean enabled) {
+    Preconditions.checkState(localRequests.isEmpty());
+    criticalPathScheduling = enabled;
+    if (enabled) {
+      localRequests = new TreeSet<>(this::compareLocal);
+    } else {
+      localRequests = new LinkedList<>();
+    }
+  }
+
+  private static double requestedCpu(ResourceRequest request) {
+    return request.getResourceSet().getResources().getOrDefault(ResourceSet.CPU, 0.0);
+  }
+
+  private int compareLocal(WaitingRequest a, WaitingRequest b) {
+    ResourceRequest ra = a.getResourceRequest();
+    ResourceRequest rb = b.getResourceRequest();
+    int c =
+        Double.compare(
+            localRank.getOrDefault(rb.getId(), 0.0), localRank.getOrDefault(ra.getId(), 0.0));
+    if (c == 0) {
+      c = Double.compare(requestedCpu(rb), requestedCpu(ra));
+    }
+    return c != 0 ? c : Integer.compare(ra.getId(), rb.getId());
+  }
+
+  private synchronized void addLocalRequest(WaitingRequest waitingRequest) {
+    ResourceRequest request = waitingRequest.getResourceRequest();
+    localRank.put(request.getId(), criticalPathScheduler.rank(request.getOwner()));
+    localRequests.add(waitingRequest);
+  }
+
+  private void rerankLocalRequests() {
+    long generation = criticalPathScheduler.generation();
+    if (generation == rankedGeneration) {
+      return;
+    }
+    rankedGeneration = generation;
+    if (localRequests.isEmpty()) {
+      return;
+    }
+    ArrayList<WaitingRequest> queued = new ArrayList<>(localRequests);
+    localRequests.clear();
+    for (WaitingRequest w : queued) {
+      localRank.put(
+          w.getResourceRequest().getId(),
+          criticalPathScheduler.rank(w.getResourceRequest().getOwner()));
+    }
+    localRequests.addAll(queued);
+  }
+
+  private synchronized boolean isCpuBlocked(ResourceRequest request) {
+    double cpu = requestedCpu(request);
+    return cpu > 0 && !isCpuAvailable(Map.entry(ResourceSet.CPU, cpu));
+  }
+
+  private synchronized void processLocalRequests() throws IOException, InterruptedException {
+    if (localRequests.isEmpty()) {
+      return;
+    }
+    rerankLocalRequests();
+    try {
+      Iterator<WaitingRequest> iterator = localRequests.iterator();
+      while (iterator.hasNext()) {
+        WaitingRequest request = iterator.next();
+        ResourceRequest resourceRequest = request.getResourceRequest();
+        if (request.getResourceLatch().getLatch().getCount() == 0) {
+          // Cancelled by other side.
+          iterator.remove();
+          localRank.remove(resourceRequest.getId());
+          continue;
+        }
+        if (areResourcesAvailable(resourceRequest.getResourceSet())) {
+          Worker worker = incrementResources(resourceRequest);
+          request.getResourceLatch().setWorker(worker);
+          request.getResourceLatch().getLatch().countDown();
+          iterator.remove();
+          localRank.remove(resourceRequest.getId());
+        } else if (reservedCpu == 0
+            && isCpuBlocked(resourceRequest)
+            // Holding CPUs idle only pays off when the blocked request's rank is trustworthy.
+            && criticalPathScheduler.isMeasured(resourceRequest.getOwner())) {
+          reservedCpu =
+              requestedCpu(resourceRequest)
+                  * MIN_NECESSARY_RATIO.getOrDefault(ResourceSet.CPU, DEFAULT_MIN_NECESSARY_RATIO);
+        }
+      }
+    } finally {
+      reservedCpu = 0;
+    }
+  }
 
   @SuppressWarnings("JdkObsolete")
   private final Deque<WaitingRequest> dynamicWorkerRequests = new LinkedList<>();
@@ -319,6 +427,10 @@ public class ResourceManager implements ResourceEstimator {
       request.getResourceLatch().getLatch().countDown();
     }
     localRequests.clear();
+    localRank.clear();
+    rankedGeneration = -1;
+    reservedCpu = 0;
+    criticalPathScheduler.reset();
     dynamicWorkerRequests.clear();
     dynamicStandaloneRequests.clear();
 
@@ -449,11 +561,20 @@ public class ResourceManager implements ResourceEstimator {
     windowEstimationMemory += resources.getResources().getOrDefault(ResourceSet.MEMORY, 0.0);
     usedLocalTestCount += resources.getLocalTestCount();
     if (resources.getWorkerKey() != null) {
-      return this.workerPool.borrowWorker(resources.getWorkerKey());
+      Worker worker = this.workerPool.borrowWorker(resources.getWorkerKey());
+      recordResourceGrant(request);
+      return worker;
     }
 
     runningActions++;
+    recordResourceGrant(request);
     return null;
+  }
+
+  private void recordResourceGrant(ResourceRequest request) {
+    if (criticalPathScheduling && request.getPriority() == ResourcePriority.LOCAL) {
+      criticalPathScheduler.granted(request.getId(), request.getOwner());
+    }
   }
 
   /** Return true if any resources have been claimed through this manager. */
@@ -528,14 +649,25 @@ public class ResourceManager implements ResourceEstimator {
         checkResourceAvailable(availableResources.get(key), requested, key);
       }
     }
-    if (areResourcesAvailable(resources)) {
+    boolean queueAhead =
+        criticalPathScheduling
+            && request.getPriority() == ResourcePriority.LOCAL
+            && !localRequests.isEmpty();
+    if (!queueAhead && areResourcesAvailable(resources)) {
       Worker worker = incrementResources(request);
       return new ResourceLatch(/* latch= */ null, worker);
     }
     WaitingRequest waitingRequest =
         new WaitingRequest(request, new ResourceLatch(new CountDownLatch(1), /* worker= */ null));
     switch (request.getPriority()) {
-      case LOCAL -> localRequests.addLast(waitingRequest);
+      case LOCAL -> {
+        if (criticalPathScheduling) {
+          addLocalRequest(waitingRequest);
+          processLocalRequests();
+        } else {
+          localRequests.add(waitingRequest);
+        }
+      }
       case DYNAMIC_WORKER ->
           // Dynamic requests should be LIFO, because we are more likely to win the race on newer
           // actions.
@@ -580,16 +712,23 @@ public class ResourceManager implements ResourceEstimator {
     }
     runningActions--;
 
+    if (criticalPathScheduling) {
+      criticalPathScheduler.released(request.getId());
+    }
     processAllWaitingRequests();
   }
 
   private synchronized void processAllWaitingRequests() throws IOException, InterruptedException {
-    processWaitingRequests(localRequests);
+    if (criticalPathScheduling) {
+      processLocalRequests();
+    } else {
+      processWaitingRequests(localRequests);
+    }
     processWaitingRequests(dynamicWorkerRequests);
     processWaitingRequests(dynamicStandaloneRequests);
   }
 
-  private synchronized void processWaitingRequests(Deque<WaitingRequest> requests)
+  private synchronized void processWaitingRequests(Collection<WaitingRequest> requests)
       throws IOException, InterruptedException {
     if (requests.isEmpty()) {
       return;
@@ -743,11 +882,11 @@ public class ResourceManager implements ResourceEstimator {
       return isAvailable(
           available,
           used,
-          windowEstimationCpu + machineLoadProvider.getCurrentCpuUsage(),
+          windowEstimationCpu + machineLoadProvider.getCurrentCpuUsage() + reservedCpu,
           requested);
     }
 
-    return isAvailable(available, used, used, requested);
+    return isAvailable(available, used, used + reservedCpu, requested);
   }
 
   synchronized boolean isMemoryAvailable(Map.Entry<String, Double> resource) {
