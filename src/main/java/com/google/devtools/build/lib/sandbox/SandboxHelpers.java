@@ -354,7 +354,7 @@ public final class SandboxHelpers {
       SandboxContents stashContents)
       throws IOException, InterruptedException {
     Preconditions.checkNotNull(stashContents);
-    for (var dirent : stashContents.fileMap().entrySet()) {
+    for (var dirent : stashContents.fileMap.entrySet()) {
       if (Thread.interrupted()) {
         throw new InterruptedException();
       }
@@ -365,15 +365,12 @@ public final class SandboxHelpers {
       }
       PathFragment pathRelativeToWorkDir = absPath.relativeTo(workDir);
       ActionInput expectedTarget = inputs.targets.get(pathRelativeToWorkDir);
-      PathFragment stashedTarget = dirent.getValue();
+      Object stashedTarget = dirent.getValue();
       boolean shouldKeep =
           stashedTarget == null
               ? expectedTarget == null && inputs.targets.containsKey(pathRelativeToWorkDir)
               : expectedTarget != null
-                  // Preserve sandbox reuse behavior for a link to the exec root itself.
-                  // The stash cannot assume that such a link still points there.
-                  && !stashedTarget.isEmpty()
-                  && stashedTarget.equals(linkPath(expectedTarget, execRoot));
+                  && stashContents.matchesTarget(stashedTarget, expectedTarget, execRoot);
       if (shouldKeep) {
         Preconditions.checkState(inputsToCreate.remove(pathRelativeToWorkDir));
       } else {
@@ -428,7 +425,7 @@ public final class SandboxHelpers {
   private static PathFragment linkPath(ActionInput input, Path execRoot) {
     PathFragment path = input.getExecPath();
     if (!path.isAbsolute() && !path.containsUplevelReferences()) {
-      // Artifacts already hold this path, even when mapped elsewhere in the sandbox.
+      // Use the original path even when the input is mapped elsewhere in the sandbox.
       return path;
     }
     Path full = execRoot.getRelative(path);
@@ -840,16 +837,58 @@ public final class SandboxHelpers {
    * <p>The map keys are individual path segments.
    */
   public static final class SandboxContents {
-    private final Map<String, PathFragment> fileMap = CompactHashMap.create();
+    // One directory often contains many children of the same tree. Keep their resident suffix
+    // Strings in fileMap. Other targets keep the PathFragment from linkPath. Empty files map to
+    // null in either case.
+    @Nullable private PathFragment treeRoot;
+
+    private final Map<String, Object> fileMap = CompactHashMap.create();
     // Created on first use since most directories don't contain input symlinks.
     @Nullable private Map<String, PathFragment> symlinkMap;
     private final Map<String, SandboxContents> dirMap = CompactHashMap.create();
 
-    /**
-     * Maps names of known symlinks to input files to their target paths, relative to the exec root
-     * if they are below it, and names of empty files to null.
-     */
-    public Map<String, PathFragment> fileMap() {
+    private void addFile(String name, @Nullable ActionInput target, Path execRoot) {
+      if (target instanceof Artifact.TreeFileArtifact child) {
+        PathFragment tree = child.getParent().getExecPath();
+        if (treeRoot == null
+            && !tree.isEmpty()
+            && !tree.containsUplevelReferences()
+            && !PathFragment.isAbsolute(tree.getPathString())) {
+          treeRoot = tree;
+        }
+        if (tree.equals(treeRoot)) {
+          String relative = child.getTreeRelativePathString();
+          if (!relative.isEmpty()) {
+            fileMap.put(name, relative);
+            return;
+          }
+        }
+      }
+      fileMap.put(name, target == null ? null : linkPath(target, execRoot));
+    }
+
+    private boolean matchesTarget(Object stored, ActionInput target, Path execRoot) {
+      if (stored instanceof String relative) {
+        PathFragment tree = checkNotNull(treeRoot);
+        if (target instanceof Artifact.TreeFileArtifact child
+            && tree.equals(child.getParent().getExecPath())) {
+          return relative.equals(child.getTreeRelativePathString());
+        }
+        // An ordinary input can point to the same file. Match its path without expanding
+        // the stored name or reparsing a suffix that could start with a Windows drive letter.
+        PathFragment path = linkPath(target, execRoot);
+        String pathString = path.getPathString();
+        return path.startsWith(tree)
+            && pathString.length() == tree.getPathString().length() + 1 + relative.length()
+            && pathString.endsWith(relative);
+      }
+      PathFragment path = (PathFragment) stored;
+      // Always restage links to the exec root. A subprocess may have replaced the link.
+      return !path.isEmpty() && path.equals(linkPath(target, execRoot));
+    }
+
+    @VisibleForTesting
+    Map<String, ?> fileMap() {
       return fileMap;
     }
 
@@ -878,11 +917,7 @@ public final class SandboxHelpers {
     for (var entry : inputs.targets.entrySet()) {
       PathFragment parent = entry.getKey().getParentDirectory();
       boolean parentWasPresent = !addParent(contentsMap, parent);
-      var target = entry.getValue();
-      contentsMap
-          .get(parent)
-          .fileMap
-          .put(entry.getKey().getBaseName(), target == null ? null : linkPath(target, execRoot));
+      contentsMap.get(parent).addFile(entry.getKey().getBaseName(), entry.getValue(), execRoot);
       addAllParents(contentsMap, parentWasPresent, parent);
     }
     for (Map.Entry<PathFragment, PathFragment> entry : inputs.getSymlinks().entrySet()) {
@@ -952,7 +987,7 @@ public final class SandboxHelpers {
         }
         Path absPath = root.getChild(dirent.getName());
         if (dirent.getType().equals(SYMLINK)) {
-          if (stashContents.fileMap().get(dirent.getName()) != null
+          if (stashContents.fileMap.get(dirent.getName()) != null
               || stashContents.symlinkMap().containsKey(dirent.getName())) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
@@ -967,8 +1002,8 @@ public final class SandboxHelpers {
             stashContents.dirMap().remove(dirent.getName());
           }
         } else if (dirent.getType().equals(FILE)) {
-          if (stashContents.fileMap().containsKey(dirent.getName())
-              && stashContents.fileMap().get(dirent.getName()) == null
+          if (stashContents.fileMap.containsKey(dirent.getName())
+              && stashContents.fileMap.get(dirent.getName()) == null
               && absPath.stat().getLastChangeTimeNanos() < timestamp) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
@@ -979,7 +1014,7 @@ public final class SandboxHelpers {
         }
       }
       stashContents.dirMap().keySet().retainAll(dirsToKeep);
-      stashContents.fileMap().keySet().retainAll(filesAndSymlinksToKeep);
+      stashContents.fileMap.keySet().retainAll(filesAndSymlinksToKeep);
       stashContents.symlinkMap().keySet().retainAll(filesAndSymlinksToKeep);
     } else {
       for (var entry : stashContents.dirMap().entrySet()) {
