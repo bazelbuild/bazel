@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.sandbox;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -42,7 +44,7 @@ public abstract class AbstractContainerizingSandboxedSpawn implements SandboxedS
   final Path sandboxExecRoot;
   private final ImmutableList<String> arguments;
   private final ImmutableMap<String, String> environment;
-  final SandboxInputs inputs;
+  @Nullable private SandboxInputs inputsToStage;
   final SandboxOutputs outputs;
   private final Set<Path> writableDirs;
   protected final TreeDeleter treeDeleter;
@@ -66,7 +68,7 @@ public abstract class AbstractContainerizingSandboxedSpawn implements SandboxedS
     this.sandboxExecRoot = sandboxExecRoot;
     this.arguments = arguments;
     this.environment = environment;
-    this.inputs = inputs;
+    this.inputsToStage = inputs;
     this.outputs = outputs;
     this.writableDirs = writableDirs;
     this.treeDeleter = treeDeleter;
@@ -109,6 +111,7 @@ public abstract class AbstractContainerizingSandboxedSpawn implements SandboxedS
 
   @Override
   public void createFileSystem() throws IOException, InterruptedException {
+    SandboxInputs inputs = checkNotNull(inputsToStage, "Sandbox inputs already staged");
     // First compute all the inputs and directories that we need. This is based only on
     // `workerFiles`, `inputs` and `outputs` and won't do any I/O.
     Set<PathFragment> inputsToCreate = new LinkedHashSet<>();
@@ -130,7 +133,7 @@ public abstract class AbstractContainerizingSandboxedSpawn implements SandboxedS
 
     try (SilentCloseable c = Profiler.instance().profile("sandbox.filterInputsAndDirsToCreate")) {
       // Allow subclasses to filter out inputs and dirs that don't need to be created.
-      filterInputsAndDirsToCreate(inputsToCreate, dirsToCreate);
+      filterInputsAndDirsToCreate(inputs, inputsToCreate, dirsToCreate);
     }
 
     // Finally create what needs creating.
@@ -150,10 +153,12 @@ public abstract class AbstractContainerizingSandboxedSpawn implements SandboxedS
           sandboxPath,
           SandboxHelpers.takeContentMapTimestamp(sandboxExecRoot.getParentDirectory()));
     }
+    // Let the expanded input maps be collected while the subprocess runs.
+    inputsToStage = null;
   }
 
   protected void filterInputsAndDirsToCreate(
-      Set<PathFragment> inputsToCreate, Set<PathFragment> dirsToCreate)
+      SandboxInputs inputs, Set<PathFragment> inputsToCreate, Set<PathFragment> dirsToCreate)
       throws IOException, InterruptedException {}
 
   /**

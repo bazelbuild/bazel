@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
+import com.google.common.testing.GcFinalization;
 import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
@@ -38,6 +39,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.Collection;
 import java.util.Map;
 import java.util.function.Function;
@@ -184,6 +186,26 @@ public class AbstractContainerizingSandboxedSpawnTest {
     assertThat(outputsDir.getRelative("much/output2.txt").isFile(Symlinks.NOFOLLOW)).isTrue();
 
     assertThat(tracker.warningsCounter).isEqualTo(1);
+  }
+
+  private record StagedSpawn(SandboxedSpawn sandbox, WeakReference<SandboxInputs> inputs) {}
+
+  private StagedSpawn stageInput() throws Exception {
+    SandboxInputs inputs =
+        createSandboxInputs(/* files= */ ImmutableList.of(), /* symlinks= */ ImmutableList.of("a"));
+    SandboxedSpawn sandbox =
+        createContainerizingSandboxedSpawn(
+            inputs, SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()));
+    sandbox.createFileSystem();
+    return new StagedSpawn(sandbox, new WeakReference<>(inputs));
+  }
+
+  @Test
+  public void stagedInputsCollectibleWhileSandboxInUse() throws Exception {
+    StagedSpawn staged = stageInput();
+    GcFinalization.awaitClear(staged.inputs());
+    assertThat(listDirectory(sandboxExecRoot)).containsExactly(symlink("a"));
+    staged.sandbox().delete();
   }
 
   @Test
