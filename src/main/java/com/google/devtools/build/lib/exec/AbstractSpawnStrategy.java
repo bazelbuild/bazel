@@ -291,6 +291,22 @@ public abstract class AbstractSpawnStrategy implements SandboxedSpawnStrategy {
     }
 
     @Override
+    protected Iterable<? extends ActionInput> inputsToPrefetch() {
+      if (lazyInputMapping != null) {
+        return lazyInputMapping.values();
+      }
+      try (SilentCloseable c = Profiler.instance().profile("Resolve inputs to prefetch")) {
+        var inputs = new PrefetchInputs();
+        spawnInputExpander.expand(spawn, actionExecutionContext.getInputMetadataProvider(), inputs);
+        var expanded = inputs.expanded();
+        if (expanded != null) {
+          lazyInputMapping = expanded;
+        }
+        return inputs.values();
+      }
+    }
+
+    @Override
     public void report(ProgressStatus progress) {
       ActionExecutionMetadata action = spawn.getResourceOwner();
       if (action.getOwner() == null) {
