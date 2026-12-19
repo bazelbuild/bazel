@@ -957,12 +957,31 @@ public class RemoteExecutionService {
     }
   }
 
+  /**
+   * Deletes any (partially) downloaded output files and resets {@code lockedOutputs} to the state
+   * they were in before the spawn ran.
+   *
+   * <p>Since the outputs may contain symlinks materialized from the action result, they are deleted
+   * without following symlinks, so that a local fallback can't write through them.
+   */
   private void deletePartialDownloadedOutputs(
-      Map<Path, Path> realToTmpPath, FileOutErr tmpOutErr, Exception e) throws ExecException {
+      Map<Path, Path> realToTmpPath,
+      Collection<? extends ActionInput> lockedOutputs,
+      FileOutErr tmpOutErr,
+      Exception e)
+      throws ExecException {
     try {
       // Delete any (partially) downloaded output files.
       for (Path tmpPath : realToTmpPath.values()) {
         tmpPath.delete();
+      }
+
+      for (ActionInput output : lockedOutputs) {
+        Path path = execRoot.getRelative(output.getExecPath());
+        path.deleteTree();
+        if (output.isDirectory()) {
+          path.createDirectory();
+        }
       }
 
       tmpOutErr.clearOut();
@@ -1526,7 +1545,8 @@ public class RemoteExecutionService {
       // TODO(bazel-team): Consider adding better case-by-case exception handling instead of just
       // rethrowing
       captureCorruptedOutputs(e);
-      deletePartialDownloadedOutputs(realToTmpPath, tmpOutErr, e);
+      deletePartialDownloadedOutputs(
+          realToTmpPath, /* lockedOutputs= */ ImmutableList.of(), tmpOutErr, e);
       throw e;
     }
 
@@ -1551,46 +1571,54 @@ public class RemoteExecutionService {
       }
     }
 
-    if (hasBazelOutputService) {
-      // TODO(chiwang): Stage directories directly
-      ((BazelOutputService) outputService).stageArtifacts(finishedDownloads);
-    } else {
-      moveOutputsToFinalLocation(
-          Iterables.transform(finishedDownloads, FileMetadata::path), realToTmpPath);
-    }
-
-    // Create the symbolic links after all downloads are finished, because dangling symlinks
-    // might not be supported on all platforms.
-    createSymlinks(metadata.symlinks());
-    for (Entry<Path, DirectoryMetadata> entry : metadata.directories()) {
-      createSymlinksInTree(entry.getKey(), entry.getValue().symlinks());
-    }
-
-    if (result.success()) {
-      // Check that all mandatory outputs are created.
-      var missingMandatoryOutput = result.maybeGetMissingMandatoryOutput(action);
-      if (missingMandatoryOutput.isPresent()) {
-        throw new IOException(
-            "mandatory output %s was not created"
-                .formatted(prettyPrint(missingMandatoryOutput.get())));
+    try {
+      if (hasBazelOutputService) {
+        // TODO(chiwang): Stage directories directly
+        ((BazelOutputService) outputService).stageArtifacts(finishedDownloads);
+      } else {
+        moveOutputsToFinalLocation(
+            Iterables.transform(finishedDownloads, FileMetadata::path), realToTmpPath);
       }
 
-      if (result.executeResponse != null && !knownMissingCasDigests.isEmpty()) {
-        // A succeeded execution uploads outputs to CAS. Refresh our knowledge about missing
-        // digests.
-        var unused = updateKnownMissingCasDigests(knownMissingCasDigests, metadata);
+      // Create the symbolic links after all downloads are finished, because dangling symlinks
+      // might not be supported on all platforms.
+      createSymlinks(metadata.symlinks());
+      for (Entry<Path, DirectoryMetadata> entry : metadata.directories()) {
+        createSymlinksInTree(entry.getKey(), entry.getValue().symlinks());
       }
 
-      // When downloading outputs from just remotely executed action, the action result comes from
-      // Execution response which means, if disk cache is enabled, action result hasn't been
-      // uploaded to it. Upload action result to disk cache here so next build could hit it.
-      if (useDiskCache() && result.executeResponse != null) {
-        getFromFuture(
-            combinedCache.uploadActionResult(
-                context.withWriteCachePolicy(CachePolicy.DISK_CACHE_ONLY),
-                action.getActionKey(),
-                result.actionResult));
+      if (result.success()) {
+        // Check that all mandatory outputs are created.
+        var missingMandatoryOutput = result.maybeGetMissingMandatoryOutput(action);
+        if (missingMandatoryOutput.isPresent()) {
+          throw new IOException(
+              "mandatory output %s was not created"
+                  .formatted(prettyPrint(missingMandatoryOutput.get())));
+        }
+
+        if (result.executeResponse != null && !knownMissingCasDigests.isEmpty()) {
+          // A succeeded execution uploads outputs to CAS. Refresh our knowledge about missing
+          // digests.
+          var unused = updateKnownMissingCasDigests(knownMissingCasDigests, metadata);
+        }
+
+        // When downloading outputs from just remotely executed action, the action result comes
+        // from Execution response which means, if disk cache is enabled, action result hasn't been
+        // uploaded to it. Upload action result to disk cache here so next build could hit it.
+        if (useDiskCache() && result.executeResponse != null) {
+          getFromFuture(
+              combinedCache.uploadActionResult(
+                  context.withWriteCachePolicy(CachePolicy.DISK_CACHE_ONLY),
+                  action.getActionKey(),
+                  result.actionResult));
+        }
       }
+    } catch (IOException e) {
+      // The caller may fall back to local execution, which must not see the outputs materialized
+      // above.
+      deletePartialDownloadedOutputs(
+          realToTmpPath, action.getSpawn().getOutputFiles(), tmpOutErr, e);
+      throw e;
     }
 
     if (inMemoryOutput != null && inMemoryOutputData.get() != null) {

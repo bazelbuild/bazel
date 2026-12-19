@@ -2291,6 +2291,44 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
+  public void downloadOutputs_missingMandatoryOutput_resetsOutputs() throws Exception {
+    Path outsideDir = fs.getPath("/outside");
+    outsideDir.getChild("keep").createDirectoryAndParents();
+    ActionResult.Builder builder = ActionResult.newBuilder();
+    builder
+        .addOutputFileSymlinksBuilder()
+        .setPath("outputs/link")
+        .setTarget(outsideDir.getPathString());
+    builder
+        .addOutputDirectorySymlinksBuilder()
+        .setPath("outputs/dir")
+        .setTarget(outsideDir.getPathString());
+    RemoteActionResult result =
+        RemoteActionResult.createFromCache(CachedActionResult.remote(builder.build()));
+    Spawn spawn =
+        newSpawn(
+            ImmutableMap.of(),
+            ImmutableSet.of(
+                ActionsTestUtil.createArtifact(artifactRoot, execRoot.getRelative("outputs/link")),
+                ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+                    artifactRoot, PathFragment.create("outputs/dir")),
+                ActionsTestUtil.createArtifact(
+                    artifactRoot, execRoot.getRelative("outputs/missing"))));
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    createOutputDirectories(spawn);
+
+    IOException e = assertThrows(IOException.class, () -> service.downloadOutputs(action, result));
+
+    assertThat(e).hasMessageThat().containsMatch("mandatory output .+ was not created");
+    // A local fallback must not be able to write through the symlinks.
+    assertThat(execRoot.getRelative("outputs/link").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(execRoot.getRelative("outputs/dir").isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(execRoot.getRelative("outputs/dir").getDirectoryEntries()).isEmpty();
+    assertThat(outsideDir.getDirectoryEntries()).containsExactly(outsideDir.getChild("keep"));
+  }
+
+  @Test
   public void downloadOutputs_pathUnmapped() throws Exception {
     // Test that the output of a remote action with path mapping applied is downloaded into the
     // correct unmapped local path.
@@ -4076,5 +4114,6 @@ public class RemoteExecutionServiceTest {
 
     assertThat(e).hasMessageThat().contains("outputs/dir/sub");
     assertThat(outsideDir.getDirectoryEntries()).isEmpty();
+    assertThat(execRoot.getRelative("outputs/dir").getDirectoryEntries()).isEmpty();
   }
 }
