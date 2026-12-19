@@ -18,6 +18,9 @@ import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.NULL_ACTION_OWNER;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.NULL_ARTIFACT_OWNER;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -31,6 +34,8 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.stream.IntStream;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -101,6 +106,104 @@ public class ArtifactFactoryTest {
   }
 
   @Test
+  public void overlappingRootsStillDetectTheSameOutput() throws Exception {
+    var nested =
+        ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "out-root", "x", "bin", "foo");
+    var first = artifactFactory.getDerivedArtifact(fooRelative, outRoot, NULL_ARTIFACT_OWNER);
+    var second =
+        artifactFactory.getDerivedArtifact(
+            fooRelative.relativeTo(fooPath), nested, NULL_ARTIFACT_OWNER);
+
+    assertThat(first.compareTo(second)).isEqualTo(0);
+    assertThat(first.getRootRelativePath()).isEqualTo(fooRelative);
+    assertThat(second.getRootRelativePath()).isEqualTo(PathFragment.create("foosource.txt"));
+    // Only one caller has requested the full path.
+    assertThat(first.getExecPath().hashCode()).isEqualTo(second.getExecPathHashCode());
+
+    ImmutableList<ActionAnalysisMetadata> actions =
+        ImmutableList.of(
+            new ActionsTestUtil.NullAction(first), new ActionsTestUtil.NullAction(second));
+    assertThrows(
+        ActionConflictException.class,
+        () ->
+            Actions.assignOwnersAndThrowIfConflict(
+                new ActionKeyContext(), actions, NULL_ARTIFACT_OWNER));
+  }
+
+  @Test
+  public void differentRootsKeepCaseSensitiveExecPathOrdering() {
+    var nested =
+        ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "out-root", "x", "bin", "foo");
+    var upper =
+        artifactFactory.getDerivedArtifact(
+            fooPath.getRelative("A"), outRoot, NULL_ARTIFACT_OWNER);
+    var lower =
+        artifactFactory.getDerivedArtifact(
+            PathFragment.create("a"), nested, NULL_ARTIFACT_OWNER);
+
+    assertThat(upper.compareTo(lower)).isLessThan(0);
+    assertThat(upper.getExecPath().getBaseName()).isEqualTo("A");
+    assertThat(upper.compareTo(lower)).isLessThan(0);
+    assertThat(upper.getExecPath().compareTo(lower.getExecPath())).isLessThan(0);
+  }
+
+  @Test
+  public void overlappingRootsStillDetectAnOutputBelowAnother() throws Exception {
+    var nested =
+        ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "out-root", "x", "bin", "foo");
+    var parent = artifactFactory.getDerivedArtifact(fooPath, outRoot, NULL_ARTIFACT_OWNER);
+    var child =
+        artifactFactory.getDerivedArtifact(
+            PathFragment.create("foosource.txt"), nested, NULL_ARTIFACT_OWNER);
+
+    var parentAction = new ActionsTestUtil.NullAction(parent);
+    var childAction = new ActionsTestUtil.NullAction(child);
+    var graph = new MapBasedActionGraph(new ActionKeyContext());
+    graph.registerAction(parentAction);
+    graph.registerAction(childAction);
+
+    assertThat(Actions.findArtifactPrefixConflicts(graph, ImmutableList.of(child, parent)).keySet())
+        .containsExactly(parentAction, childAction);
+  }
+
+  @Test
+  public void driveLikeOutputPathsRemainRelative() {
+    var driveLike = PathFragment.create("pkg/C:/file").relativeTo("pkg");
+    var driveLikeRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, driveLike);
+    for (var output :
+        ImmutableList.of(
+            artifactFactory.getDerivedArtifact(driveLike, outRoot, NULL_ARTIFACT_OWNER),
+            artifactFactory.getDerivedArtifact(fooRelative, driveLikeRoot, NULL_ARTIFACT_OWNER))) {
+      PathFragment before = output.getRootRelativePath();
+      assertThat(before.isAbsolute()).isFalse();
+      assertThat(output.getExecPath().isAbsolute()).isFalse();
+      assertThat(output.getRootRelativePath().isAbsolute()).isFalse();
+      assertThat(output.getRootRelativePath()).isEqualTo(before);
+    }
+  }
+
+  @Test
+  public void artifactHashSurvivesActionAssignmentAndPathMaterialization() {
+    var output = artifactFactory.getDerivedArtifact(fooRelative, outRoot, NULL_ARTIFACT_OWNER);
+    int before = output.hashCode();
+    output.setGeneratingActionKey(ActionLookupData.create(NULL_ARTIFACT_OWNER, 3));
+    assertThat(output.getExecPath()).isEqualTo(outRoot.getExecPath().getRelative(fooRelative));
+    assertThat(output.hashCode()).isEqualTo(before);
+    assertThat(before).isEqualTo(Objects.hash(output.getExecPath(), NULL_ARTIFACT_OWNER));
+  }
+
+  @Test
+  public void concurrentPathReadersShareTheExecutionInternerEntry() {
+    var output = artifactFactory.getDerivedArtifact(fooRelative, outRoot, NULL_ARTIFACT_OWNER);
+    var paths = IntStream.range(0, 100).parallel().mapToObj(i -> output.getExecPath()).toList();
+    artifactFactory.rememberExecutedOutput(output);
+    var reanalyzed = artifactFactory.getDerivedArtifact(fooRelative, outRoot, NULL_ARTIFACT_OWNER);
+    for (PathFragment p : paths) {
+      assertThat(p).isSameInstanceAs(reanalyzed.getExecPath());
+    }
+  }
+
+  @Test
   public void testExecPathCanonicalizer() throws Exception {
     PathFragment canonicalSourceExecPath = PathFragment.create(fooRelative.getPathString());
     PathFragment canonicalDerivedExecPath =
@@ -122,6 +225,28 @@ public class ArtifactFactoryTest {
                 .getDerivedArtifact(fooRelative, outRoot, NULL_ARTIFACT_OWNER)
                 .getExecPath())
         .isEqualTo(outRoot.getExecPath().getRelative(fooRelative));
+  }
+
+  @Test
+  public void rememberExecutedOutputDoesNotExpandTreeFilePath() {
+    var child = mock(Artifact.TreeFileArtifact.class);
+
+    artifactFactory.rememberExecutedOutput(child);
+
+    verify(child, never()).getExecPath();
+  }
+
+  @Test
+  public void reanalysisReusesPathsFromExecution() {
+    var analyzed = artifactFactory.getDerivedArtifact(barRelative, outRoot, NULL_ARTIFACT_OWNER);
+    var executed = artifactFactory.getDerivedArtifact(barRelative, outRoot, NULL_ARTIFACT_OWNER);
+    artifactFactory.rememberExecutedOutput(executed);
+
+    artifactFactory.noteAnalysisStarting();
+    var reanalyzed = artifactFactory.getDerivedArtifact(barRelative, outRoot, NULL_ARTIFACT_OWNER);
+    assertThat(reanalyzed).isNotSameInstanceAs(executed);
+    assertThat(reanalyzed.getExecPath()).isSameInstanceAs(executed.getExecPath());
+    assertThat(reanalyzed.getExecPath()).isNotSameInstanceAs(analyzed.getExecPath());
   }
 
   @Test
