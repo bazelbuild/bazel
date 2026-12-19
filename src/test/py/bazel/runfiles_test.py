@@ -540,6 +540,104 @@ class RunfilesTest(test_base.TestBase):
     _, stdout, _ = self.RunBazel(["run", "//wrapped"])
     self.assertEqual(stdout, ["Hello, World!"])
 
+  def testWorkerToolWithRunfilesOnlyInCache(self):
+    # The runfiles tree of a worker's tool must be created after its files have
+    # been downloaded. This only fails on Windows without
+    # --windows_enable_symlinks, where a link to a missing file becomes a
+    # junction through which the file can't be opened.
+    self.AddBazelDep("rules_java")
+    self.ScratchFile(
+        "defs.bzl",
+        [
+            "def _impl(ctx):",
+            "    out = ctx.actions.declare_file(ctx.label.name)",
+            "    flags = ctx.actions.declare_file(ctx.label.name + '.flags')",
+            "    ctx.actions.write(flags, '')",
+            "    exe = ctx.executable._tool",
+            "    ctx.actions.run(",
+            "        executable = exe,",
+            "        arguments = [",
+            "            exe.path + '.runfiles/_main/data.txt',",
+            "            out.path,",
+            "            '@' + flags.path,",
+            "        ],",
+            "        inputs = [ctx.file.src, flags],",
+            "        outputs = [out],",
+            "        mnemonic = 'ReadRunfile',",
+            "        execution_requirements = {",
+            "            'supports-workers': '1',",
+            "            'requires-worker-protocol': 'json',",
+            "        },",
+            "    )",
+            "    return DefaultInfo(files = depset([out]))",
+            "read_runfile = rule(",
+            "    implementation = _impl,",
+            "    attrs = {",
+            "        'src': attr.label(allow_single_file = True),",
+            "        '_tool': attr.label(",
+            "            default = '//:tool',",
+            "            cfg = 'exec',",
+            "            executable = True,",
+            "        ),",
+            "    },",
+            ")",
+        ],
+    )
+    self.ScratchFile(
+        "BUILD",
+        [
+            'load("@rules_java//java:java_binary.bzl", "java_binary")',
+            'load(":defs.bzl", "read_runfile")',
+            "genrule(",
+            '  name = "data",',
+            '  outs = ["data.txt"],',
+            '  cmd = "echo hello > $@",',
+            ")",
+            "java_binary(",
+            '  name = "tool",',
+            '  srcs = ["Tool.java"],',
+            '  main_class = "Tool",',
+            '  data = ["data.txt"],',
+            ")",
+            'read_runfile(name = "out", src = "src.txt")',
+        ],
+    )
+    self.ScratchFile(
+        "Tool.java",
+        [
+            "import java.nio.file.*;",
+            "import java.util.Scanner;",
+            "public class Tool {",
+            "  public static void main(String[] args) throws Exception {",
+            "    Scanner requests = new Scanner(System.in);",
+            "    while (requests.hasNextLine()) {",
+            "      requests.nextLine();",
+            "      Files.copy(Path.of(args[0]), Path.of(args[1]));",
+            '      System.out.println("{\\"exitCode\\": 0}");',
+            "    }",
+            "  }",
+            "}",
+        ],
+    )
+    flags = [
+        "--enable_runfiles",
+        "--nobuild_runfile_links",
+        "--strategy=ReadRunfile=worker",
+        "--disk_cache=" + self.ScratchDir("disk_cache"),
+    ]
+    self.ScratchFile("src.txt", ["1"])
+    self.RunBazel(["build", "//:out"] + flags)
+    self.RunBazel(["clean", "--expunge"])
+
+    self.ScratchFile("src.txt", ["2"])
+    _, _, stderr = self.RunBazel(
+        ["build", "--remote_download_outputs=minimal", "//:out"] + flags
+    )
+
+    self.assertRegex("\n".join(stderr), r"processes: .*\bworker\b")
+    _, stdout, _ = self.RunBazel(["info", "bazel-bin"])
+    self.AssertFileContentContains(os.path.join(stdout[0], "out"), "hello")
+
   def writeWrapperRule(self):
     self.ScratchFile("rules/BUILD")
     self.ScratchFile(
