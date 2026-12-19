@@ -47,7 +47,7 @@ interface SandboxedSpawn extends DescribableExecutionUnit {
   /**
    * Creates the sandboxed execution root, making all {@code inputs} available for reading, making
    * sure that the parent directories of all {@code outputs} and that all {@code writableDirs} exist
-   * and can be written into.
+   * and can be written into. The runner calls this once before starting the subprocess.
    *
    * @throws IOException
    */
