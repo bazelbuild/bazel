@@ -302,6 +302,27 @@ public final class TreeArtifactValueTest {
   }
 
   @Test
+  public void lookupDistinguishesIdenticalBasenamesInDifferentDirectories() {
+    var tree = createTreeArtifact("bin/tree");
+    var rootFile = TreeFileArtifact.createTreeOutput(tree, "file");
+    var libFile = TreeFileArtifact.createTreeOutput(tree, "lib/file");
+    var rootMetadata = metadataWithId(1);
+    var libMetadata = metadataWithId(2);
+    var value =
+        TreeArtifactValue.newBuilder(tree)
+            .putChild(libFile, libMetadata)
+            .putChild(rootFile, rootMetadata)
+            .build();
+
+    var root = tree.getExecPath();
+    assertThat(value.findChildEntryByExecPath(root.getRelative("file")))
+        .isEqualTo(Map.entry(rootFile, rootMetadata));
+    assertThat(value.findChildEntryByExecPath(root.getRelative("lib/file")))
+        .isEqualTo(Map.entry(libFile, libMetadata));
+    assertThat(value.findChildEntryByExecPath(root.getRelative("library/file"))).isNull();
+  }
+
+  @Test
   public void findChildEntryByExecPath_returnsCorrectEntry() {
     TreeArtifact tree = createTreeArtifact("bin/tree");
     TreeFileArtifact file1 = TreeFileArtifact.createTreeOutput(tree, "file1");

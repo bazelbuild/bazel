@@ -579,6 +579,18 @@ public final class ArtifactTest {
   }
 
   @Test
+  public void treeFileArtifact_emptyChildName() {
+    TreeArtifact tree =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            rootDir, rootDir.getExecPath().getRelative("tree"));
+    TreeFileArtifact child = TreeFileArtifact.createTreeOutput(tree, "");
+
+    assertThat(child.getExecPath()).isEqualTo(tree.getExecPath());
+    assertThat(child.getParentRelativePath()).isEqualTo(PathFragment.EMPTY_FRAGMENT);
+    assertThat(child.getTreeRelativePathString()).isEmpty();
+  }
+
+  @Test
   public void archivedTreeArtifact_create_returnsArtifactInArchivedRoot() {
     ArtifactRoot root =
         ArtifactRoot.asDerivedRoot(execDir, RootType.OUTPUT, "blaze-out", "fastbuild");
