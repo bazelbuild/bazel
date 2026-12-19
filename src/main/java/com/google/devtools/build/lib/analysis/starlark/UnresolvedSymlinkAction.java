@@ -32,6 +32,7 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.SymlinkAction.Code;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SymlinkTargetType;
@@ -96,15 +97,9 @@ public class UnresolvedSymlinkAction extends AbstractAction {
       throws ActionExecutionException {
 
     Path outputPath = actionExecutionContext.getInputPath(getPrimaryOutput());
-    // Without native support for symlinks, an existing target file would be copied. The target is
-    // not an input of this action, so the output would depend on whether the target already exists.
-    // Declaring the target to be a directory always results in a link (a junction on Windows).
-    SymlinkTargetType linkTargetType =
-        outputPath.getFileSystem().supportsSymbolicLinksNatively(outputPath.asFragment())
-            ? targetType
-            : SymlinkTargetType.DIRECTORY;
     try {
-      outputPath.createSymbolicLink(getTargetPathFragment(), linkTargetType);
+      FileSystemUtils.createUnresolvedSymbolicLink(
+          outputPath, getTargetPathFragment(), targetType);
     } catch (IOException e) {
       String message =
           String.format(
