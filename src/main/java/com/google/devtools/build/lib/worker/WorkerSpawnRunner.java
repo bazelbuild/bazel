@@ -195,6 +195,17 @@ final class WorkerSpawnRunner implements SpawnRunner {
                 String.format(
                     "%s worker %s", spawn.getMnemonic(), spawn.getResourceOwner().describe()))) {
 
+      // With --remote_download_outputs=minimal, an input may exist only in the remote or disk cache
+      // until it is prefetched. It has to be on disk before the runfiles trees are created: on
+      // Windows without --windows_enable_symlinks, a link to a file that doesn't exist yet is
+      // created as a junction, through which the file can never be opened.
+      Stopwatch setupInputsStopwatch = Stopwatch.createStarted();
+      try (SilentCloseable c1 =
+          Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Preparing inputs")) {
+        context.prefetchInputsAndWait();
+      }
+      Duration setupInputsTime = setupInputsStopwatch.elapsed();
+
       try (var s = Profiler.instance().profile("updateRunfiles")) {
         List<RunfilesTree> runfilesTrees = new ArrayList<>();
         for (ActionInput toolFile : spawn.getToolFiles().toList()) {
@@ -223,6 +234,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
 
       spawnMetrics =
           SpawnMetrics.Builder.forWorkerExec()
+              .setSetupTime(setupInputsTime)
               .setInputFiles(inputFiles.getFiles().size() + inputFiles.getSymlinks().size());
       response =
           execInWorker(
@@ -411,15 +423,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
     ImmutableMap<VirtualActionInput, byte[]> virtualInputDigests =
         inputFiles.getVirtualInputDigests();
 
-    Stopwatch setupInputsStopwatch = Stopwatch.createStarted();
     boolean hasOutputFileLock = false;
-
-    try (SilentCloseable c =
-        Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Preparing inputs")) {
-      context.prefetchInputsAndWait();
-    }
-    Duration setupInputsTime = setupInputsStopwatch.elapsed();
-    spawnMetrics.setSetupTime(setupInputsTime);
 
     Stopwatch queueStopwatch = Stopwatch.createStarted();
     ResourceSet resourceSet =
