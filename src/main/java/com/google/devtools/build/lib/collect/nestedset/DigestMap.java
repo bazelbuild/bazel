@@ -111,8 +111,9 @@ final class DigestMap {
     if (allocatedSlots.incrementAndGet() >= table.nextResize) {
       long resizeLock = readWriteLock.writeLock();
       try {
-        // Guard against race to make sure only one thread resizes
-        if (table == this.table) {
+        // Writers waiting for the lock have already reserved slots. Even if another writer
+        // doubled the table, those reservations can still fill it and leave a probe spinning.
+        while (allocatedSlots.get() >= this.table.nextResize) {
           resizeTableWriteLocked();
         }
       } finally {

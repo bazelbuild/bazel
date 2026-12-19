@@ -109,13 +109,15 @@ public class DigestMapTest {
                   }
                 }
               });
+      thread.setDaemon(true);
       thread.start();
       threads.add(thread);
     }
     Thread.sleep(1000);
     done.set(true);
-    for (int i = 0; i < threadCount; ++i) {
-      threads.get(i).join(1000);
+    for (Thread thread : threads) {
+      thread.join(10000);
+      assertThat(thread.isAlive()).isFalse();
     }
     if (exception.get() != null) {
       throw exception.get();
