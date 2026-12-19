@@ -16,7 +16,7 @@ package com.google.devtools.build.lib.analysis.extra;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.NULL_ACTION_OWNER;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.NULL_LABEL;
-import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.ensureMemoizedIsInitializedIsSet;
+import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.prepareActionForSerializationDump;
 import static com.google.devtools.build.lib.skyframe.serialization.testutils.Dumper.dumpStructureWithEquivalenceReduction;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -257,7 +257,7 @@ public class ExtraActionTest extends FoundationTestCase {
             /* executionInfo= */ ImmutableMap.of("xyz", "2", "abc", "1"),
             "Executing extra action bla bla",
             "bla bla");
-    ensureMemoizedIsInitializedIsSet(extraAction);
+    prepareActionForSerializationDump(extraAction);
     String originalStructure = dumpStructureWithEquivalenceReduction(extraAction);
 
     extraAction.updateInputs(

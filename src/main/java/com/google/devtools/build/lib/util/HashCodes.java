@@ -44,8 +44,11 @@ public final class HashCodes {
   }
 
   public static int hashObjects(@Nullable Object o1, @Nullable Object o2) {
-    int h1 = hashObject(o1);
-    int h2 = hashObject(o2);
+    return hashInts(hashObject(o1), hashObject(o2));
+  }
+
+  /** Combines precomputed hash codes as {@link #hashObjects(Object, Object)} would. */
+  public static int hashInts(int h1, int h2) {
     return h2 + (MULTIPLIER * (h1 + MULTIPLIER));
   }
 
