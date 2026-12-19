@@ -24,6 +24,7 @@ import build.bazel.remote.execution.v2.Tree;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Maps;
 import com.google.common.hash.HashCode;
+import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
@@ -87,6 +88,34 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
         DUMMY_REMOTE_OUTPUT_CHECKER,
         ActionOutputDirectoryHelper.createForTesting(),
         OutputPermissions.READONLY);
+  }
+
+  @Test
+  public void prefetchLocalTreeFile_reportsInterruptionEvenWithNothingToDownload()
+      throws Exception {
+    var metadata = new HashMap<ActionInput, FileArtifactValue>();
+    var cas = new HashMap<HashCode, byte[]>();
+    var children =
+        createRemoteTreeArtifact(
+                "dir",
+                /* localContentMap= */ Map.of("child", "content"),
+                /* remoteContentMap= */ Map.of(),
+                metadata,
+                cas)
+            .getSecond();
+    var prefetcher = createPrefetcher(cas);
+    ListenableFuture<Void> result;
+    try {
+      Thread.currentThread().interrupt();
+      result =
+          prefetcher.prefetchFilesInterruptibly(
+              action, children, metadata::get, Priority.MEDIUM, Reason.INPUTS);
+    } finally {
+      // Clear the flag so that waiting only observes the result of prefetch.
+      Thread.interrupted();
+    }
+
+    assertThrows(InterruptedException.class, () -> wait(result));
   }
 
   @Test
