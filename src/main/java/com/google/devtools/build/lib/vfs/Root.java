@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.skyframe.serialization.AsyncObjectCodec;
 import com.google.devtools.build.lib.skyframe.serialization.DynamicCodec;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationContext;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
@@ -262,15 +263,16 @@ public abstract class Root implements Comparable<Root> {
   /** Serialization dependencies for {@link RootCodec}. */
   public static class RootCodecDependencies {
     private final ImmutableList<Root> likelyPopularRoots;
+    @Nullable private final Path externalReposRoot;
 
     /** Convenience constructor for an instance with no likely roots. */
     public RootCodecDependencies() {
-      this(ImmutableList.of());
+      this(ImmutableList.of(), /* externalReposRoot= */ null);
     }
 
     /** Convenience constructor for an instance with one likely root. */
     public RootCodecDependencies(Root likelyPopularRoot) {
-      this(ImmutableList.of(likelyPopularRoot));
+      this(ImmutableList.of(likelyPopularRoot), /* externalReposRoot= */ null);
     }
 
     /**
@@ -286,9 +288,20 @@ public abstract class Root implements Comparable<Root> {
      * coming first.
      */
     public RootCodecDependencies(Iterable<Root> likelyPopularRoots) {
+      this(likelyPopularRoots, /* externalReposRoot= */ null);
+    }
+
+    /**
+     * Creates an instance with the given likely roots and optional external repositories base path
+     * ({@code $OUTPUT_BASE/external}) for relocating external repository roots across distinct
+     * output bases.
+     */
+    public RootCodecDependencies(
+        Iterable<Root> likelyPopularRoots, @Nullable Path externalReposRoot) {
       this.likelyPopularRoots = ImmutableList.copyOf(likelyPopularRoots);
       // max length 255; value at index i encoded as number i + 1; value 0 means "not one of these".
       Preconditions.checkArgument(this.likelyPopularRoots.size() < 256);
+      this.externalReposRoot = externalReposRoot;
     }
   }
 
@@ -299,6 +312,10 @@ public abstract class Root implements Comparable<Root> {
 
   @SuppressWarnings("unused") // Used at run-time via classpath scanning + reflection.
   private static class RootCodec extends AsyncObjectCodec<Root> {
+
+    private static final byte ABSOLUTE_ROOT_TAG = 0;
+    private static final byte PATH_ROOT_TAG = 1;
+    private static final byte EXTERNAL_REPO_ROOT_TAG = 2;
 
     private static final DynamicCodec PATH_ROOT_CODEC = DynamicCodec.create(PathRoot.class);
     private static final DynamicCodec ABSOLUTE_ROOT_CODEC = DynamicCodec.create(AbsoluteRoot.class);
@@ -329,11 +346,19 @@ public abstract class Root implements Comparable<Root> {
       // Everything else.
       codedOut.write((byte) 0);
 
-      if (root instanceof PathRoot) {
-        codedOut.writeBoolNoTag(true);
+      if (root instanceof PathRoot pathRoot) {
+        Path externalReposRoot = codecDeps.externalReposRoot;
+        if (externalReposRoot != null && pathRoot.path.startsWith(externalReposRoot)) {
+          codedOut.write(EXTERNAL_REPO_ROOT_TAG);
+          codedOut.writeByteArrayNoTag(
+              StringUnsafe.getInternalStringBytes(
+                  pathRoot.path.relativeTo(externalReposRoot).getPathString()));
+          return;
+        }
+        codedOut.write(PATH_ROOT_TAG);
         PATH_ROOT_CODEC.serialize(context, root, codedOut);
       } else if (root instanceof AbsoluteRoot) {
-        codedOut.writeBoolNoTag(false);
+        codedOut.write(ABSOLUTE_ROOT_TAG);
         ABSOLUTE_ROOT_CODEC.serialize(context, root, codedOut);
       } else {
         throw new IllegalStateException("Unexpected Root: " + root);
@@ -351,9 +376,52 @@ public abstract class Root implements Comparable<Root> {
         return popularRoot;
       }
 
-      return (Root)
-          (codedIn.readBool() ? PATH_ROOT_CODEC : ABSOLUTE_ROOT_CODEC)
-              .deserializeAsync(context, codedIn);
+      int fallbackTag;
+      try {
+        fallbackTag = codedIn.readRawByte() & 0xFF;
+      } catch (IOException e) {
+        throw new SerializationException("Failed to read RootCodec fallback tag", e);
+      }
+      return switch (fallbackTag) {
+        case ABSOLUTE_ROOT_TAG -> (Root) ABSOLUTE_ROOT_CODEC.deserializeAsync(context, codedIn);
+        case PATH_ROOT_TAG -> (Root) PATH_ROOT_CODEC.deserializeAsync(context, codedIn);
+        case EXTERNAL_REPO_ROOT_TAG -> {
+          byte[] relPathBytes;
+          try {
+            relPathBytes = codedIn.readByteArray();
+          } catch (IOException e) {
+            throw new SerializationException(
+                "Failed to read external repository root relative path", e);
+          }
+          String relPath = StringUnsafe.newInstance(relPathBytes, StringUnsafe.LATIN1);
+          RootCodecDependencies codecDeps = context.getDependency(RootCodecDependencies.class);
+          Path externalReposRoot = codecDeps.externalReposRoot;
+          if (externalReposRoot == null) {
+            throw new SerializationException(
+                "Cannot deserialize external repository root '"
+                    + relPath
+                    + "' without configured externalReposRoot");
+          }
+          if (!PathFragment.isNormalized(relPath)) {
+            throw new SerializationException(
+                "Invalid relative external repository root path: " + relPath);
+          }
+          PathFragment relFragment = PathFragment.create(relPath);
+          if (relFragment.isAbsolute() || !relFragment.getPathString().equals(relPath)) {
+            throw new SerializationException(
+                "Invalid relative external repository root path: " + relPath);
+          }
+          Root relocated =
+              Root.fromPath(
+                  relFragment.isEmpty()
+                      ? externalReposRoot
+                      : externalReposRoot.getRelative(relFragment));
+          context.registerInitialValue(relocated);
+          yield relocated;
+        }
+        default ->
+            throw new SerializationException("Unknown RootCodec fallback tag " + fallbackTag);
+      };
     }
   }
 }
