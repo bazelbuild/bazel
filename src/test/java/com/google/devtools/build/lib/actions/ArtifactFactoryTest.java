@@ -18,6 +18,9 @@ import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.NULL_ACTION_OWNER;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.NULL_ARTIFACT_OWNER;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -222,6 +225,15 @@ public class ArtifactFactoryTest {
                 .getDerivedArtifact(fooRelative, outRoot, NULL_ARTIFACT_OWNER)
                 .getExecPath())
         .isEqualTo(outRoot.getExecPath().getRelative(fooRelative));
+  }
+
+  @Test
+  public void rememberExecutedOutputDoesNotExpandTreeFilePath() {
+    var child = mock(Artifact.TreeFileArtifact.class);
+
+    artifactFactory.rememberExecutedOutput(child);
+
+    verify(child, never()).getExecPath();
   }
 
   @Test

@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.actions.Artifact.FilesetArtifact;
 import com.google.devtools.build.lib.actions.Artifact.RunfilesArtifact;
 import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
@@ -291,7 +292,10 @@ public class ArtifactFactory implements ArtifactResolver {
 
   /** Allows reanalysis to reuse a path already retained by an execution result. */
   public void rememberExecutedOutput(Artifact output) {
-    executedPaths.weakIntern(output.getExecPath());
+    // A tree file produced by an action template does not retain its expanded exec path.
+    if (!(output instanceof TreeFileArtifact)) {
+      executedPaths.weakIntern(output.getExecPath());
+    }
   }
 
   private PathFragment execPath(ArtifactRoot root, PathFragment rootRelativePath) {
