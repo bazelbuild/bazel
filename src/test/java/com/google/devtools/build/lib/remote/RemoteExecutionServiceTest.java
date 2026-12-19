@@ -3014,13 +3014,14 @@ public class RemoteExecutionServiceTest {
     int uploadCount = Runtime.getRuntime().availableProcessors();
     CountDownLatch uploadsStarted = new CountDownLatch(uploadCount);
     CountDownLatch uploadsMayFinish = new CountDownLatch(1);
-    doAnswer(invocationOnMock -> {
-          uploadsStarted.countDown();
-          uploadsMayFinish.await();
-          return null;
-        })
+    doAnswer(
+            invocationOnMock -> {
+              uploadsStarted.countDown();
+              uploadsMayFinish.await();
+              return RemoteExecutionCache.InputUpload.DONE;
+            })
         .when(cache)
-        .ensureInputsPresent(any(), any(), any(), anyBoolean());
+        .ensureTreePresent(any(), any(), any(), anyBoolean());
     ActionInput input = ActionInputHelper.fromPath("inputs/foo");
     fakeFileCache.createScratchInput(input, "input-foo");
     RemoteExecutionService service = newRemoteExecutionService();
