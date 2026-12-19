@@ -204,7 +204,7 @@ public class TestAspects {
                   new RuleInfo(collectAspectData("rule " + ruleContext.getLabel(), ruleContext)))
               .setFilesToBuild(NestedSetBuilder.<Artifact>create(Order.STABLE_ORDER))
               .setRunfilesSupport(null, null)
-              .add(RunfilesProvider.class, RunfilesProvider.simple(Runfiles.EMPTY));
+              .addProvider(RunfilesProvider.class, RunfilesProvider.simple(Runfiles.EMPTY));
 
       if (ruleContext.getRule().getRuleClassObject().getName().equals("honest")) {
         builder.addStarlarkDeclaredProvider(
@@ -225,7 +225,7 @@ public class TestAspects {
               new RuleInfo(collectAspectData("rule " + ruleContext.getLabel(), ruleContext)))
           .setFilesToBuild(NestedSetBuilder.<Artifact>create(Order.STABLE_ORDER))
           .setRunfilesSupport(null, null)
-          .add(RunfilesProvider.class, RunfilesProvider.simple(Runfiles.EMPTY))
+          .addProvider(RunfilesProvider.class, RunfilesProvider.simple(Runfiles.EMPTY))
           .addStarlarkDeclaredProvider(StarlarkInfo.create(REQUIRED_PROVIDER, ImmutableMap.of()))
           .addStarlarkDeclaredProvider(StarlarkInfo.create(REQUIRED_PROVIDER2, ImmutableMap.of()))
           .build();
@@ -256,11 +256,10 @@ public class TestAspects {
 
       RuleConfiguredTargetBuilder builder =
           new RuleConfiguredTargetBuilder(ruleContext)
-              .addProvider(
-                  new RuleInfo(infoBuilder.build()))
+              .addProvider(new RuleInfo(infoBuilder.build()))
               .setFilesToBuild(NestedSetBuilder.<Artifact>create(Order.STABLE_ORDER))
               .setRunfilesSupport(null, null)
-              .add(RunfilesProvider.class, RunfilesProvider.simple(Runfiles.EMPTY));
+              .addProvider(RunfilesProvider.class, RunfilesProvider.simple(Runfiles.EMPTY));
 
       return builder.build();
     }

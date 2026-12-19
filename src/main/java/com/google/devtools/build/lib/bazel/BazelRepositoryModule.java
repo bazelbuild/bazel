@@ -43,6 +43,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModTidyFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.HiddenLockfileCache;
 import com.google.devtools.build.lib.bazel.bzlmod.LocalPathRepoSpecs;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionRepoMappingEntriesFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
@@ -106,6 +107,7 @@ import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.starlarkbuildapi.repository.RepositoryBootstrap;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -162,6 +164,7 @@ public class BazelRepositoryModule extends BlazeModule {
   private Optional<Path> vendorDirectory = Optional.empty();
   private List<String> allowedYankedVersions = ImmutableList.of();
   private RepositoryFetchFunction repositoryFetchFunction;
+  private HiddenLockfileCache hiddenLockfileCache;
   private SingleExtensionEvalFunction singleExtensionEvalFunction;
   private ModuleFileFunction moduleFileFunction;
   private RepoSpecFunction repoSpecFunction;
@@ -224,8 +227,10 @@ public class BazelRepositoryModule extends BlazeModule {
             nonstrictRepoEnvSupplier,
             directories,
             repositoryCache.getRepoContentsCache());
+    hiddenLockfileCache = new HiddenLockfileCache(directories.getOutputBase());
     singleExtensionEvalFunction =
-        new SingleExtensionEvalFunction(directories, repoEnvSupplier, nonstrictRepoEnvSupplier);
+        new SingleExtensionEvalFunction(
+            directories, hiddenLockfileCache, repoEnvSupplier, nonstrictRepoEnvSupplier);
 
     if (builtinModules == null) {
       builtinModules = ModuleFileFunction.getBuiltinModules();
@@ -244,8 +249,7 @@ public class BazelRepositoryModule extends BlazeModule {
         .addSkyFunction(SkyFunctions.MODULE_FILE, moduleFileFunction)
         .addSkyFunction(SkyFunctions.BAZEL_DEP_GRAPH, new BazelDepGraphFunction())
         .addSkyFunction(
-            SkyFunctions.BAZEL_LOCK_FILE,
-            new BazelLockFileFunction(directories.getWorkspace(), directories.getOutputBase()))
+            SkyFunctions.BAZEL_LOCK_FILE, new BazelLockFileFunction(directories.getWorkspace()))
         .addSkyFunction(SkyFunctions.BAZEL_FETCH_ALL, new BazelFetchAllFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MOD_TIDY, new BazelModTidyFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MOD_REGISTRATIONS, new BazelModRegistrationsFunction())
@@ -270,6 +274,10 @@ public class BazelRepositoryModule extends BlazeModule {
     filesystem = runtime.getFileSystem();
 
     credentialModule = Preconditions.checkNotNull(runtime.getBlazeModule(CredentialModule.class));
+  }
+
+  public HiddenLockfileCache getHiddenLockfileCache() {
+    return hiddenLockfileCache;
   }
 
   @Override
@@ -412,11 +420,20 @@ public class BazelRepositoryModule extends BlazeModule {
             Profiler.instance()
                 .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
           repositoryCache.getRepoContentsCache().acquireSharedLock();
-        } catch (IOException | InterruptedException e) {
+        } catch (IOException e) {
           throw new AbruptExitException(
               detailedExitCode(
-                  "could not acquire lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
+                  """
+                  Could not acquire lock on the repo contents cache [%s]: %s. Disable the repo \
+                  contents cache with `--repo_contents_cache=`, or specify \
+                  `--repo_contents_cache=<path on a filesystem that supports file locks>`.
+                  """
+                      .formatted(repoContentsCachePath, e.getMessage()),
+                  Code.BAD_REPO_CONTENTS_CACHE),
               e);
+        } catch (InterruptedException e) {
+          throw InterruptedFailureDetails.abruptExitException(
+              "interrupted while waiting for the lock on the repo contents cache", e);
         }
         env.addIdleTask(
             repositoryCache
@@ -513,8 +530,7 @@ public class BazelRepositoryModule extends BlazeModule {
             overrideMap.remove(override.repositoryName());
             continue;
           }
-          String repoPath = getAbsolutePath(override.path(), env);
-          overrideMap.put(override.repositoryName(), PathFragment.create(repoPath));
+          overrideMap.put(override.repositoryName(), getAbsolutePath(override.path(), env));
         }
         ImmutableMap<String, PathFragment> newOverrides = ImmutableMap.copyOf(overrideMap);
         if (!Maps.difference(overrides, newOverrides).areEqual()) {
@@ -532,8 +548,7 @@ public class BazelRepositoryModule extends BlazeModule {
             injectionMap.remove(injection.apparentName());
             continue;
           }
-          String repoPath = getAbsolutePath(injection.path(), env);
-          injectionMap.put(injection.apparentName(), PathFragment.create(repoPath));
+          injectionMap.put(injection.apparentName(), getAbsolutePath(injection.path(), env));
         }
         ImmutableMap<String, PathFragment> newInjections = ImmutableMap.copyOf(injectionMap);
         if (!Maps.difference(injections, newInjections).areEqual()) {
@@ -550,10 +565,10 @@ public class BazelRepositoryModule extends BlazeModule {
             moduleOverrideMap.remove(override.moduleName());
             continue;
           }
-          String modulePath = getAbsolutePath(override.path(), env);
+          PathFragment modulePath = getAbsolutePath(override.path(), env);
           moduleOverrideMap.put(
               override.moduleName(),
-              new NonRegistryOverride(LocalPathRepoSpecs.create(modulePath)));
+              new NonRegistryOverride(LocalPathRepoSpecs.create(modulePath.getPathString())));
         }
         ImmutableMap<String, ModuleOverride> newModOverrides =
             ImmutableMap.copyOf(moduleOverrideMap);
@@ -571,8 +586,7 @@ public class BazelRepositoryModule extends BlazeModule {
             moduleInjectionMap.remove(injection.moduleName());
             continue;
           }
-          String modulePath = getAbsolutePath(injection.path(), env);
-          moduleInjectionMap.put(injection.moduleName(), PathFragment.create(modulePath));
+          moduleInjectionMap.put(injection.moduleName(), getAbsolutePath(injection.path(), env));
         }
         ImmutableMap<String, PathFragment> newModuleInjections =
             ImmutableMap.copyOf(moduleInjectionMap);
@@ -769,21 +783,18 @@ public class BazelRepositoryModule extends BlazeModule {
         .collect(toImmutableList());
   }
 
+  private static final PathFragment WORKSPACE_PREFIX = PathFragment.create("%workspace%");
+
   /**
    * If the given path is absolute path, leave it as it is. If the given path is a relative path, it
-   * is relative to the current working directory. If the given path starts with '%workspace%, it is
-   * relative to the workspace root, which is the output of `bazel info workspace`.
-   *
-   * @return Absolute Path
+   * is relative to the current working directory. If the given path starts with '%workspace%', it
+   * is relative to the workspace root, which is the output of `bazel info workspace`.
    */
-  private String getAbsolutePath(String path, CommandEnvironment env) {
-    if (env.getWorkspace() != null) {
-      path = path.replace("%workspace%", env.getWorkspace().getPathString());
+  private PathFragment getAbsolutePath(PathFragment path, CommandEnvironment env) {
+    if (env.getWorkspace() != null && path.startsWith(WORKSPACE_PREFIX)) {
+      return env.getWorkspace().asFragment().getRelative(path.relativeTo(WORKSPACE_PREFIX));
     }
-    if (!PathFragment.isAbsolute(path)) {
-      path = env.getWorkingDirectory().getRelative(path).getPathString();
-    }
-    return path;
+    return env.getWorkingDirectory().asFragment().getRelative(path);
   }
 
   /**

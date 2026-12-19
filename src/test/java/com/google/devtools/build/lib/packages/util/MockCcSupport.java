@@ -22,8 +22,8 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.packages.util.Crosstool.CcToolchainConfig;
+import com.google.devtools.build.lib.rules.cpp.CppActionNames;
 import com.google.devtools.build.lib.rules.cpp.CppRuleClasses;
-import com.google.devtools.build.lib.rules.cpp.Link.LinkTargetType;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -93,7 +93,7 @@ public abstract class MockCcSupport {
       ImmutableList.of("static_library", "lib", ".a");
 
   public static final String EMPTY_EXECUTABLE_ACTION_CONFIG =
-      emptyActionConfigFor(LinkTargetType.EXECUTABLE.getActionName());
+      emptyActionConfigFor(CppActionNames.CPP_LINK_EXECUTABLE);
 
   public static final String EMPTY_CC_TOOLCHAIN =
       Joiner.on("\n")

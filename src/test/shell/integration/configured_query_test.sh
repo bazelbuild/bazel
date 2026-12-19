@@ -1959,4 +1959,27 @@ EOF
   assert_not_contains "rule_input: \"//$pkg:my_toolchain\"" output
 }
 
+function test_output_file_write_error() {
+  if is_windows || [[ ! -c /dev/full ]]; then
+    echo "Skipping test_output_file_write_error: /dev/full not available."
+    return
+  fi
+
+  local -r pkg=$FUNCNAME
+  mkdir -p "$pkg"
+  cat > "$pkg/BUILD" <<'EOF'
+genrule(
+    name = "a",
+    outs = ["a.txt"],
+    cmd = "echo a > $@",
+)
+EOF
+
+  local exit_code=0
+  bazel cquery "//$pkg:a" --output=graph --keep_going \
+    --output_file=/dev/full &> "$TEST_log" || exit_code=$?
+  assert_equals 36 "$exit_code"
+  expect_log "No space left on device"
+}
+
 run_suite "${PRODUCT_NAME} configured query tests"

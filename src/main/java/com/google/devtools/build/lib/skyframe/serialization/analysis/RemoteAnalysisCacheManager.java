@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
@@ -54,6 +55,11 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
   private final SettablePlatformConfigurationProvider platformConfigurationProvider;
 
   private final RemoteAnalysisCachingServerState currentInvocationState;
+
+  /** Formats a metadata query result into a user-facing message, or returns null for none. */
+  @Nullable
+  private final BiFunction<TopLevelTargetsMatchStatus, String, String>
+      metadataQueryMessageFormatter;
 
   /**
    * Bundles the three Skycache dependency views for a build invocation:
@@ -91,6 +97,7 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
     this.skycacheMetadataParams = null;
     this.platformConfigurationProvider = null;
     this.currentInvocationState = RemoteAnalysisCachingServerState.initializeEmpty();
+    this.metadataQueryMessageFormatter = null;
   }
 
   RemoteAnalysisCacheManager(
@@ -101,7 +108,9 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
       Future<? extends AnalysisCacheInvalidator> analysisCacheInvalidator,
       Collection<Label> topLevelTargets,
       boolean minimizeMemory,
-      SettablePlatformConfigurationProvider platformConfigurationProvider) {
+      SettablePlatformConfigurationProvider platformConfigurationProvider,
+      @Nullable
+          BiFunction<TopLevelTargetsMatchStatus, String, String> metadataQueryMessageFormatter) {
     this(
         mode,
         eventHandler,
@@ -112,7 +121,8 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
         minimizeMemory,
         /* keepGoing= */ false,
         platformConfigurationProvider,
-        RemoteAnalysisCachingServerState.initializeEmpty());
+        RemoteAnalysisCachingServerState.initializeEmpty(),
+        metadataQueryMessageFormatter);
   }
 
   RemoteAnalysisCacheManager(
@@ -125,7 +135,9 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
       boolean minimizeMemory,
       boolean keepGoing,
       SettablePlatformConfigurationProvider platformConfigurationProvider,
-      RemoteAnalysisCachingServerState currentInvocationState) {
+      RemoteAnalysisCachingServerState currentInvocationState,
+      @Nullable
+          BiFunction<TopLevelTargetsMatchStatus, String, String> metadataQueryMessageFormatter) {
     this.mode = mode;
     this.analysisCacheClient = analysisCacheClient;
     this.analysisCacheInvalidator = analysisCacheInvalidator;
@@ -136,6 +148,7 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
     this.skycacheMetadataParams = skycacheMetadataParams;
     this.platformConfigurationProvider = platformConfigurationProvider;
     this.currentInvocationState = Preconditions.checkNotNull(currentInvocationState);
+    this.metadataQueryMessageFormatter = metadataQueryMessageFormatter;
   }
 
   @Override
@@ -175,8 +188,15 @@ public class RemoteAnalysisCacheManager implements SkycacheCoordinator {
         if (matchStatus != TopLevelTargetsMatchStatus.MATCH_STATUS_MATCH) {
           bailedOut = true;
         }
-        eventHandler.post(
-            new SkycacheMetadataQueryResultEvent(matchStatus, result.statusMessage()));
+        if (metadataQueryMessageFormatter != null) {
+          String text = metadataQueryMessageFormatter.apply(matchStatus, result.statusMessage());
+          if (text != null) {
+            eventHandler.handle(
+                matchStatus == TopLevelTargetsMatchStatus.MATCH_STATUS_MATCH
+                    ? Event.info(text)
+                    : Event.warn(text));
+          }
+        }
       } catch (ExecutionException | TimeoutException e) {
         bailedOut = true;
         eventHandler.handle(

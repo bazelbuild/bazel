@@ -74,4 +74,12 @@ public interface Executor extends ActionContext.ActionContextRegistry {
 
   /** Whether this Executor expands param files when reporting subcommands or command failures. */
   boolean expandsParamFiles();
+
+  /**
+   * Whether this Executor reports unmapped execroot paths when reporting subcommands for
+   * path-mapped spawns.
+   */
+  default boolean unmapsSubcommandPaths() {
+    return false;
+  }
 }

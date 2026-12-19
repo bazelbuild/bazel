@@ -44,15 +44,23 @@ public class AspectValue extends BasicActionLookupValue
         : new AspectValueWithTransitivePackages(key, aspect, configuredAspect, transitivePackages);
   }
 
+  /** Returns the underlying real {@link AspectValue}, unwrapping {@link AspectValueForAlias}. */
+  public static AspectValue unwrapAlias(AspectValue aspectValue) {
+    return aspectValue instanceof AspectValueForAlias alias
+        ? alias.getReal()
+        : checkNotNull(aspectValue);
+  }
+
   public static AspectValue createForAlias(
       AspectKey key,
       Aspect aspect,
-      ConfiguredAspect configuredAspect,
+      AspectValue real,
       @Nullable NestedSet<Package.Metadata> transitivePackages) {
+    AspectValue unwrappedReal = unwrapAlias(real);
     return transitivePackages == null
-        ? new AspectValueForAlias(aspect, configuredAspect)
+        ? new AspectValueForAlias(aspect, unwrappedReal)
         : new AspectValueWithTransitivePackagesForAlias(
-            key, aspect, configuredAspect, transitivePackages);
+            key, aspect, unwrappedReal, transitivePackages);
   }
 
   // These variables are only non-final because they may be clear()ed to save memory. They are null
@@ -179,36 +187,94 @@ public class AspectValue extends BasicActionLookupValue
     }
   }
 
+  /**
+   * An {@link AspectValue} for a delegated alias aspect that reuses the inherited {@code providers}
+   * field (populated from the unwrapped real {@link AspectValue} so top-level aliased aspects
+   * survive {@code real.clear(true)} under {@code --discard_analysis_cache}) and delegates {@link
+   * #getActionsForStarlark()} to {@code real.getActions()} while leaving {@link #getActions()}
+   * empty to avoid double action ownership.
+   */
   @AutoCodec(deserializedInterface = DeserializedSkyValue.class)
   @VisibleForSerialization
   static class AspectValueForAlias extends AspectValue {
-    private AspectValueForAlias(Aspect aspect, ConfiguredAspect configuredAspect) {
-      super(aspect, configuredAspect);
+    @Nullable private AspectValue real;
+
+    private AspectValueForAlias(Aspect aspect, AspectValue real) {
+      this(
+          checkNotNull(aspect),
+          aspect.getDefinition().getAttributes().containsKey("$print_to_master_log"),
+          checkNotNull(real));
     }
 
     @AutoCodec.Instantiator
-    AspectValueForAlias(
-        ImmutableList<ActionAnalysisMetadata> actions,
-        Aspect aspect,
-        TransitiveInfoProviderMap providers,
-        boolean writesOutputToMasterLog) {
-      super(actions, aspect, providers, writesOutputToMasterLog);
+    AspectValueForAlias(Aspect aspect, boolean writesOutputToMasterLog, AspectValue real) {
+      super(ImmutableList.of(), aspect, real.getProviders(), writesOutputToMasterLog);
+      this.real = real;
+    }
+
+    private AspectValue getReal() {
+      return checkNotNull(real);
+    }
+
+    @Override
+    public ImmutableList<ActionAnalysisMetadata> getActionsForStarlark() {
+      return checkNotNull(real).getActions();
+    }
+
+    @Override
+    public void clear(boolean clearEverything) {
+      super.clear(clearEverything);
+      if (clearEverything) {
+        real = null;
+      }
+    }
+
+    @Override
+    protected ToStringHelper getStringHelper() {
+      return super.getStringHelper().add("real", real);
     }
   }
 
-  private static final class AspectValueWithTransitivePackagesForAlias
-      extends AspectValueWithTransitivePackages {
+  private static final class AspectValueWithTransitivePackagesForAlias extends AspectValueForAlias {
+    @Nullable
+    private transient NestedSet<Package.Metadata> transitivePackages; // Null after clear().
+
+    @Nullable private AspectKey key;
+
     private AspectValueWithTransitivePackagesForAlias(
         AspectKey key,
         Aspect aspect,
-        ConfiguredAspect configuredAspect,
+        AspectValue real,
         NestedSet<Package.Metadata> transitivePackages) {
-      super(key, aspect, configuredAspect, transitivePackages);
+      super(aspect, real);
+      this.transitivePackages = checkNotNull(transitivePackages);
+      this.key = checkNotNull(key);
+    }
+
+    @Override
+    public NestedSet<Package.Metadata> getTransitivePackages() {
+      return transitivePackages;
+    }
+
+    @Override
+    public AspectKey getKeyForTransitivePackageTracking() {
+      return checkNotNull(key);
+    }
+
+    @Override
+    public void clear(boolean clearEverything) {
+      super.clear(clearEverything);
+      transitivePackages = null;
+      key = null;
+    }
+
+    @Override
+    protected ToStringHelper getStringHelper() {
+      return super.getStringHelper().add("key", key).add("transitivePackages", transitivePackages);
     }
   }
 
   public static boolean isForAliasTarget(AspectValue aspectValue) {
-    return aspectValue instanceof AspectValueForAlias
-        || aspectValue instanceof AspectValueWithTransitivePackagesForAlias;
+    return aspectValue instanceof AspectValueForAlias;
   }
 }

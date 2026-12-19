@@ -24,7 +24,7 @@ import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionResultReceivedEvent;
 import com.google.devtools.build.lib.actions.cache.PostableActionCacheStats;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.buildevent.CriticalPathEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.ProfilerStartedEvent;
 import com.google.devtools.build.lib.events.Event;
@@ -105,19 +105,17 @@ public class BuildSummaryStatsModule extends BlazeModule {
     spawnStats.recordActionCacheStats(event.asProto());
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) {
+  @Override
+  public void buildComplete(BuildResult result) {
     try {
       // We might want to make this conditional on a flag; it can sometimes be a bit of a nuisance.
       List<String> items = new ArrayList<>();
-      items.add(String.format("Elapsed time: %.3fs", event.getResult().getElapsedSeconds()));
-      event
-          .getResult()
+      items.add(String.format("Elapsed time: %.3fs", result.getElapsedSeconds()));
+      result
           .getBuildToolLogCollection()
           .addDirectValue(
               "elapsed time",
-              String.format("%f", event.getResult().getElapsedSeconds())
-                  .getBytes(StandardCharsets.UTF_8));
+              String.format("%f", result.getElapsedSeconds()).getBytes(StandardCharsets.UTF_8));
 
       AggregatedCriticalPath criticalPath = AggregatedCriticalPath.EMPTY;
       if (criticalPathComputer != null) {
@@ -126,8 +124,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
           criticalPath = criticalPathComputer.aggregate();
           reporter.post(new CriticalPathEvent(criticalPath));
           items.add(criticalPath.toStringSummaryNoRemote());
-          event
-              .getResult()
+          result
               .getBuildToolLogCollection()
               .addDirectValue(
                   "critical path", criticalPath.toString().getBytes(StandardCharsets.UTF_8));
@@ -165,7 +162,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
         // modules in the profile, which is a compromise we are willing to make.
         try {
           Profiler.instance().stop();
-          profileEvent.getProfile().publish(event.getResult().getBuildToolLogCollection());
+          profileEvent.getProfile().publish(result.getBuildToolLogCollection());
         } catch (IOException e) {
           reporter.handle(Event.error("Error while writing profile file: " + e.getMessage()));
         }
@@ -176,8 +173,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
       reporter.handle(Event.info(Joiner.on(", ").join(items)));
       reporter.handle(Event.info(spawnSummaryString));
 
-      event
-          .getResult()
+      result
           .getBuildToolLogCollection()
           .addDirectValue("process stats", spawnSummaryString.getBytes(StandardCharsets.UTF_8));
     } finally {

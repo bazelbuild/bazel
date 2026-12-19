@@ -41,8 +41,6 @@ import org.junit.Test;
 import org.junit.runner.Description;
 import org.junit.runner.JUnitCore;
 import org.junit.runner.Request;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 import org.mockito.InOrder;
 import sun.misc.Signal;
 import sun.misc.SignalHandler;
@@ -50,7 +48,6 @@ import sun.misc.SignalHandler;
 /**
  * Tests for {@link JUnit4TestXmlListener}
  */
-@RunWith(JUnit4.class)
 public class JUnit4TestXmlListenerTest {
   private static final String CHARSET = "UTF-8";
   private final FakeSignalHandlers fakeSignalHandlers = new FakeSignalHandlers();

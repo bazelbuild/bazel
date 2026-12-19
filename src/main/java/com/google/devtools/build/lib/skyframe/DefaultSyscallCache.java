@@ -14,10 +14,13 @@
 package com.google.devtools.build.lib.skyframe;
 
 import static com.google.common.base.MoreObjects.firstNonNull;
+import static java.util.Objects.requireNonNull;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.google.common.base.Ascii;
+import com.google.common.base.Throwables;
+import com.google.common.util.concurrent.SettableFuture;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStatus;
@@ -27,6 +30,10 @@ import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
@@ -41,13 +48,16 @@ import javax.annotation.Nullable;
  */
 public final class DefaultSyscallCache implements SyscallCache {
 
-  private final Supplier<LoadingCache<Path, Object>> statCacheSupplier;
-  private final Supplier<LoadingCache<Path, Object>> readdirCacheSupplier;
+  private final Supplier<ConcurrentMap<Path, Object>> statCacheSupplier;
+  private final Supplier<ConcurrentMap<Path, Object>> readdirCacheSupplier;
 
-  private LoadingCache<Path, Object> statCache;
+  // Volatile because clear() replaces this cache at the end of analysis while concurrent lookups
+  // still run under Skymeld.
+  private volatile ConcurrentMap<Path, Object> statCache;
 
   /* Caches the result of readdir(<path>, Symlinks.NOFOLLOW) calls. */
-  private LoadingCache<Path, Object> readdirCache;
+  // Volatile for the same reason as statCache.
+  private volatile ConcurrentMap<Path, Object> readdirCache;
 
   private static final FileStatus NO_STATUS = new FakeFileStatus();
 
@@ -97,8 +107,8 @@ public final class DefaultSyscallCache implements SyscallCache {
   }
 
   private DefaultSyscallCache(
-      Supplier<LoadingCache<Path, Object>> statCacheSupplier,
-      Supplier<LoadingCache<Path, Object>> readdirCacheSupplier) {
+      Supplier<ConcurrentMap<Path, Object>> statCacheSupplier,
+      Supplier<ConcurrentMap<Path, Object>> readdirCacheSupplier) {
     this.statCacheSupplier = statCacheSupplier;
     this.readdirCacheSupplier = readdirCacheSupplier;
     clear();
@@ -139,28 +149,30 @@ public final class DefaultSyscallCache implements SyscallCache {
     }
 
     public DefaultSyscallCache build() {
-      Caffeine<Object, Object> statCacheBuilder = Caffeine.newBuilder();
-      if (maxStats != UNSET) {
-        statCacheBuilder.maximumSize(maxStats);
-      }
-      Caffeine<Object, Object> readdirCacheBuilder = Caffeine.newBuilder();
-      if (maxReaddirs != UNSET) {
-        readdirCacheBuilder.maximumSize(maxReaddirs);
-      }
-      if (initialCapacity != UNSET) {
-        statCacheBuilder.initialCapacity(initialCapacity);
-        readdirCacheBuilder.initialCapacity(initialCapacity);
-      }
       return new DefaultSyscallCache(
-          () -> statCacheBuilder.build(DefaultSyscallCache::statImpl),
-          () -> readdirCacheBuilder.build(DefaultSyscallCache::readdirImpl));
+          createMapSupplier(maxStats, initialCapacity),
+          createMapSupplier(maxReaddirs, initialCapacity));
+    }
+
+    private static <K, V> Supplier<ConcurrentMap<K, V>> createMapSupplier(
+        int maxSize, int initialCapacity) {
+      if (maxSize == UNSET) {
+        return initialCapacity == UNSET
+            ? ConcurrentHashMap::new
+            : () -> new ConcurrentHashMap<>(initialCapacity);
+      }
+      Caffeine<Object, Object> builder = Caffeine.newBuilder().maximumSize(maxSize);
+      if (initialCapacity != UNSET) {
+        builder.initialCapacity(initialCapacity);
+      }
+      return () -> builder.<K, V>build().asMap();
     }
   }
 
   @Override
   @SuppressWarnings("unchecked") // readdirImpl only returns Collection<Dirent> or IOException
   public Collection<Dirent> readdir(Path path) throws IOException {
-    Object result = readdirCache.get(path);
+    Object result = getOrLoad(readdirCache, path, DefaultSyscallCache::readdirImpl);
     if (result instanceof IOException ioException) {
       throw ioException;
     }
@@ -170,7 +182,7 @@ public final class DefaultSyscallCache implements SyscallCache {
   @Nullable
   @Override
   public FileStatus statIfFound(Path path, Symlinks symlinks) throws IOException {
-    Object result = statCache.get(path);
+    Object result = getOrLoad(statCache, path, DefaultSyscallCache::statImpl);
     if (result instanceof IOException ioException) {
       throw ioException;
     }
@@ -193,7 +205,7 @@ public final class DefaultSyscallCache implements SyscallCache {
     // over a list of directory entries as we do for cached readdir() entries. We don't ever expect
     // to get a cache hit if symlinks == Symlinks.NOFOLLOW and so we don't bother to check.
     if (symlinks == Symlinks.FOLLOW) {
-      Object result = statCache.getIfPresent(path);
+      Object result = getIfPresent(statCache, path);
       if (result != null && !(result instanceof IOException)) {
         if (result == NO_STATUS) {
           return null;
@@ -222,7 +234,7 @@ public final class DefaultSyscallCache implements SyscallCache {
     // would be resolved sequentially which can be slow on high-latency file systems. If we request
     // the type of a file with FOLLOW, and find a symlink in the directory, we fall back to doing a
     // stat.
-    if (readdirCache.getIfPresent(parent) instanceof Dirents dirents) {
+    if (getIfPresent(readdirCache, parent) instanceof Dirents dirents) {
       String baseName = path.getBaseName();
       Dirent.Type direntType = dirents.maybeGetDirentType(baseName);
       if (direntType != null) {
@@ -335,5 +347,65 @@ public final class DefaultSyscallCache implements SyscallCache {
     } catch (IOException e) {
       return e;
     }
+  }
+
+  /**
+   * Decouples filesystem syscalls from map computations via a short-lived {@link SettableFuture}
+   * placeholder so blocking I/O does not hold {@link ConcurrentHashMap} bin locks (preventing
+   * Caffeine {@code evictionLock} stalls on bounded caches and resize stalls during {@code
+   * ConcurrentHashMap.transfer}). Replacing the placeholder upon completion avoids retaining future
+   * wrappers in settled cache entries.
+   */
+  @SuppressWarnings("unchecked") // cache only stores V or SettableFuture<V>
+  private static <K, V> V getOrLoad(ConcurrentMap<K, Object> cache, K key, Function<K, V> loader) {
+    Object entry = cache.get(key);
+    if (entry == null) {
+      SettableFuture<V> future = SettableFuture.create();
+      Object existing = cache.putIfAbsent(key, future);
+      if (existing == null) {
+        V value;
+        try {
+          value = requireNonNull(loader.apply(key));
+        } catch (Throwable t) {
+          try {
+            cache.remove(key, future);
+          } catch (Throwable removeError) {
+            t.addSuppressed(removeError);
+          } finally {
+            future.setException(t);
+          }
+          throw t;
+        }
+        future.set(value);
+        cache.replace(key, future, value);
+        return value;
+      }
+      entry = existing;
+    }
+    if (entry instanceof SettableFuture<?> future) {
+      try {
+        return (V) Uninterruptibles.getUninterruptibly(future);
+      } catch (ExecutionException e) {
+        Throwables.throwIfUnchecked(e.getCause());
+        throw new AssertionError("Unexpected checked exception", e.getCause());
+      }
+    }
+    return (V) entry;
+  }
+
+  @Nullable
+  private static <K> Object getIfPresent(ConcurrentMap<K, Object> cache, K key) {
+    Object entry = cache.get(key);
+    if (entry instanceof SettableFuture<?> future) {
+      if (!future.isDone()) {
+        return null;
+      }
+      try {
+        return Uninterruptibles.getUninterruptibly(future);
+      } catch (ExecutionException e) {
+        return null;
+      }
+    }
+    return entry;
   }
 }

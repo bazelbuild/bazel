@@ -334,7 +334,7 @@ java_library(
     deps = [
         ":key_bytes_provider",
         ":write_status",
-        "//src/main/java/com/google/devtools/build/lib/util:bucket",
+        "//src/main/java/com/google/devtools/build/lib/util:decimal_bucketer",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",

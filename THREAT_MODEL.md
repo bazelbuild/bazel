@@ -65,7 +65,9 @@ and remote dep hosts).
 * **Remote execution/caching services**: services that execute build actions or
     store build artifacts. Bazel has no way to verify the correctness or
     integrity of the work performed by these services beyond a shallow checksum
-    verification for blobs, when one exists.
+    verification for blobs, when one exists. However, Bazel still validates
+    output paths when materializing remote outputs onto the local filesystem
+    (see "Path Traversal" below).
 * **Bzlmod registry**: The registry supplies the contents and checksums of
     remote dependencies when bzlmod is enabled, and is specified in the
     user's workspace.
@@ -172,8 +174,11 @@ Exploits that abuse vulnerabilities in these tools, or in the underlying
 Java runtime, are considered to be outside of Bazel's security scope.
 
 Some subtools are part of Bazel's execution model, such as the
-`process-wrapper` and `linux-sandbox`. Vulnerabilities in these tools should be
-considered in-scope.
+`process-wrapper` and `linux-sandbox`. Vulnerabilities in these tools themselves
+(such as memory corruption, argument/command injection, or privilege bugs)
+should be considered in-scope, whereas local sandbox breakouts by a malicious
+workspace or build action remain non-issues as described in `"Sandbox" Breakout`
+above.
 
 ## Real Issues
 
@@ -206,7 +211,9 @@ Bypassing these existing validations is a vulnerability.
     inputs only. It is trivially easy to abuse `rctx.execute()` and impossible
     for Bazel to defend against.
 * Materializing remote execution/caching outputs, including symlinks and
-  directory trees.
+  directory trees. Although remote services are otherwise trusted for action
+  correctness, bypassing Bazel's local output-root path validation when
+  materializing remote outputs is a vulnerability.
 
 Note that in most cases, the above exceptions are intended to prevent
 unintentional path traversal. Bazel cannot protect against generalized

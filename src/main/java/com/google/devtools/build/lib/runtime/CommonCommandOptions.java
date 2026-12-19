@@ -594,15 +594,6 @@ public abstract class CommonCommandOptions extends OptionsBase {
 
   public abstract void setBinaryPath(String value);
 
-  @Option(
-      name = "experimental_allow_project_files",
-      defaultValue = "false",
-      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
-      effectTags = {OptionEffectTag.CHANGES_INPUTS},
-      metadataTags = {OptionMetadataTag.EXPERIMENTAL, OptionMetadataTag.HIDDEN},
-      help = "Enable processing of +<file> parameters.")
-  public abstract boolean getAllowProjectFiles();
-
   // We could accept multiple of these, in the event where there's a chain of tools that led to a
   // Bazel invocation. We would not want to expect anything from the order of these, and would need
   // to guarantee that the "label" for each command line is unique. Unless a need is demonstrated,

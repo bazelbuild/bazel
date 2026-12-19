@@ -152,21 +152,5 @@ public class StringUtil {
     return appendTo;
   }
 
-  /**
-   * Returns the ordinal representation of the number.
-   */
-  public static String ordinal(int number) {
-    switch (number) {
-      case 1:
-        return "1st";
-      case 2:
-        return "2nd";
-      case 3:
-        return "3rd";
-      default:
-        return number + "th";
-    }
-  }
-
   private StringUtil() {}
 }

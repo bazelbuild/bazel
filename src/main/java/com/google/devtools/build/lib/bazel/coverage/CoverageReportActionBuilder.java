@@ -317,7 +317,6 @@ public final class CoverageReportActionBuilder {
         actionOwner,
         lcovArtifact,
         coverageArtifacts,
-        /* filesToIgnore= */ ImmutableSet.of(),
         /* includeDerivedArtifacts= */ true);
   }
 

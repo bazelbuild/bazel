@@ -7789,6 +7789,287 @@ public final class StarlarkRuleClassFunctionsTest extends BuildViewTestCase {
         .isTrue();
   }
 
+  @Test
+  public void attrFlags_invalidFlags_fail() throws Exception {
+    ev.checkEvalErrorContains(
+        "flag 'CHECK_ALLOWED_VALUES' cannot be used without specifying allowed values",
+        "attr.label(flags = ['CHECK_ALLOWED_VALUES'])");
+    ev.checkEvalErrorContains(
+        "flag 'TAGGABLE' is not supported for attribute of type",
+        "attr.label(flags = ['TAGGABLE', 'NONCONFIGURABLE'])");
+    ev.checkEvalErrorContains(
+        "flag 'TAGGABLE' requires flag 'NONCONFIGURABLE'", "attr.label_list(flags = ['TAGGABLE'])");
+  }
+
+  @Test
+  public void attrFlags_taggableLabelListWithNonconfigurable_succeeds() throws Exception {
+    scratch.file(
+        "taggable/defs.bzl",
+        """
+        def _impl(ctx):
+            return []
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "deps": attr.label_list(flags = ["TAGGABLE", "NONCONFIGURABLE"]),
+            },
+        )
+        """);
+    scratch.file(
+        "taggable/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        filegroup(name = "dep")
+        my_rule(name = "r", deps = [":dep"])
+        """);
+
+    Rule rule = getRuleContext(getConfiguredTarget("//taggable:r")).getRule();
+    assertNoEvents();
+    assertThat(rule.getRuleTags()).contains("//taggable:dep");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void attrFlags_silentRuleClassFilter_stringKeyedLabelDict() throws Exception {
+    scratch.file(
+        "silent/defs.bzl",
+        """
+        DictInfo = provider(fields = ["dict", "split_dict"])
+
+        def _trans_impl(settings, attr):
+            return {
+                "fastbuild_key": {"//command_line_option:compilation_mode": "fastbuild"},
+                "dbg_key": {"//command_line_option:compilation_mode": "dbg"},
+            }
+
+        _split_trans = transition(
+            implementation = _trans_impl,
+            inputs = [],
+            outputs = ["//command_line_option:compilation_mode"],
+        )
+
+        def _impl(ctx):
+            return [DictInfo(dict = ctx.attr.dict, split_dict = ctx.split_attr.split_dict)]
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "dict": attr.string_keyed_label_dict(
+                    allow_rules = ["filegroup"],
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+                "split_dict": attr.string_keyed_label_dict(
+                    allow_rules = ["filegroup"],
+                    cfg = _split_trans,
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+            },
+        )
+        """);
+    scratch.file(
+        "silent/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        filegroup(name = "allowed")
+        genrule(name = "filtered", outs = ["f.txt"], cmd = "touch $@")
+        my_rule(
+            name = "r",
+            dict = {"keep": ":allowed", "drop": ":filtered"},
+            split_dict = {"keep": ":allowed", "drop": ":filtered"},
+        )
+        """);
+
+    ConfiguredTarget target = getConfiguredTarget("//silent:r");
+    assertNoEvents();
+    StructImpl info =
+        (StructImpl)
+            target.get(
+                new StarlarkProvider.Key(
+                    keyForBuild(Label.parseCanonical("//silent:defs.bzl")), "DictInfo"));
+    Map<String, ConfiguredTarget> dict = (Map<String, ConfiguredTarget>) info.getValue("dict");
+    assertThat(dict.keySet()).containsExactly("keep");
+    assertThat(dict.get("keep").getLabel())
+        .isEqualTo(Label.parseCanonicalUnchecked("//silent:allowed"));
+
+    Map<String, Map<String, ConfiguredTarget>> splitDict =
+        (Map<String, Map<String, ConfiguredTarget>>) info.getValue("split_dict");
+    assertThat(splitDict.keySet()).containsExactly("fastbuild_key", "dbg_key");
+    assertThat(splitDict.get("fastbuild_key").keySet()).containsExactly("keep");
+    assertThat(splitDict.get("dbg_key").keySet()).containsExactly("keep");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void attrFlags_silentRuleClassFilter_labelListDict() throws Exception {
+    scratch.file(
+        "silent_list/defs.bzl",
+        """
+        DictInfo = provider(fields = ["dict", "split_dict"])
+
+        def _trans_impl(settings, attr):
+            return {
+                "fastbuild_key": {"//command_line_option:compilation_mode": "fastbuild"},
+                "dbg_key": {"//command_line_option:compilation_mode": "dbg"},
+            }
+
+        _split_trans = transition(
+            implementation = _trans_impl,
+            inputs = [],
+            outputs = ["//command_line_option:compilation_mode"],
+        )
+
+        def _impl(ctx):
+            return [DictInfo(dict = ctx.attr.dict, split_dict = ctx.split_attr.split_dict)]
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "dict": attr.label_list_dict(
+                    allow_rules = ["filegroup"],
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+                "split_dict": attr.label_list_dict(
+                    allow_rules = ["filegroup"],
+                    cfg = _split_trans,
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+            },
+        )
+        """);
+    scratch.file(
+        "silent_list/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        filegroup(name = "allowed")
+        genrule(name = "filtered", outs = ["f.txt"], cmd = "touch $@")
+        my_rule(
+            name = "r",
+            dict = {"mixed": [":allowed", ":filtered"], "only_drop": [":filtered"]},
+            split_dict = {"mixed": [":allowed", ":filtered"]},
+        )
+        """);
+
+    ConfiguredTarget target = getConfiguredTarget("//silent_list:r");
+    assertNoEvents();
+    StructImpl info =
+        (StructImpl)
+            target.get(
+                new StarlarkProvider.Key(
+                    keyForBuild(Label.parseCanonical("//silent_list:defs.bzl")), "DictInfo"));
+    Map<String, List<ConfiguredTarget>> dict =
+        (Map<String, List<ConfiguredTarget>>) info.getValue("dict");
+    assertThat(dict.keySet()).containsExactly("mixed", "only_drop");
+    assertThat(dict.get("mixed")).hasSize(1);
+    assertThat(dict.get("mixed").get(0).getLabel())
+        .isEqualTo(Label.parseCanonicalUnchecked("//silent_list:allowed"));
+    assertThat(dict.get("only_drop")).isEmpty();
+
+    Map<String, Map<String, List<ConfiguredTarget>>> splitDict =
+        (Map<String, Map<String, List<ConfiguredTarget>>>) info.getValue("split_dict");
+    assertThat(splitDict.keySet()).containsExactly("fastbuild_key", "dbg_key");
+    assertThat(splitDict.get("fastbuild_key").get("mixed")).hasSize(1);
+    assertThat(splitDict.get("dbg_key").get("mixed")).hasSize(1);
+  }
+
+  @Test
+  public void executableLabelWithMultiWaySplitTransition_failsGracefully() throws Exception {
+    scratch.file(
+        "exec_split/defs.bzl",
+        """
+        def _split_impl(settings, attr):
+            return {
+                "k1": {"//command_line_option:compilation_mode": "fastbuild"},
+                "k2": {"//command_line_option:compilation_mode": "dbg"},
+            }
+
+        _split_trans = transition(
+            implementation = _split_impl,
+            inputs = [],
+            outputs = ["//command_line_option:compilation_mode"],
+        )
+
+        def _tool_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name)
+            ctx.actions.write(out, "", is_executable = True)
+            return [DefaultInfo(executable = out)]
+
+        tool_rule = rule(implementation = _tool_impl, executable = True)
+
+        def _impl(ctx):
+            return []
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "tool": attr.label(cfg = _split_trans, executable = True),
+            },
+        )
+        """);
+    scratch.file(
+        "exec_split/BUILD",
+        """
+        load(":defs.bzl", "my_rule", "tool_rule")
+
+        tool_rule(name = "tool")
+        my_rule(name = "r", tool = ":tool")
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThat(getConfiguredTarget("//exec_split:r")).isNull();
+    assertContainsEvent(
+        "in tool attribute of my_rule rule //exec_split:r: must contain a single dependency");
+  }
+
+  @Test
+  public void executableLabelWithOneToOneStarlarkTransition_succeeds() throws Exception {
+    scratch.file(
+        "exec_one_to_one/defs.bzl",
+        """
+        def _trans_impl(settings, attr):
+            return {"//command_line_option:compilation_mode": "dbg"}
+
+        _trans = transition(
+            implementation = _trans_impl,
+            inputs = [],
+            outputs = ["//command_line_option:compilation_mode"],
+        )
+
+        def _tool_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name)
+            ctx.actions.write(out, "", is_executable = True)
+            return [DefaultInfo(executable = out)]
+
+        tool_rule = rule(implementation = _tool_impl, executable = True)
+
+        def _impl(ctx):
+            if ctx.executable.tool == None:
+                fail("expected executable")
+            return []
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "tool": attr.label(cfg = _trans, executable = True),
+            },
+        )
+        """);
+    scratch.file(
+        "exec_one_to_one/BUILD",
+        """
+        load(":defs.bzl", "my_rule", "tool_rule")
+
+        tool_rule(name = "tool")
+        my_rule(name = "r", tool = ":tool")
+        """);
+
+    assertThat(getConfiguredTarget("//exec_one_to_one:r")).isNotNull();
+    assertNoEvents();
+  }
+
   private SkyValue getDoneValue(SkyKey key) {
     try {
       return skyframeExecutor.getDoneSkyValueForIntrospection(key);

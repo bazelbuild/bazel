@@ -79,9 +79,7 @@ public class DirectoryTreeDigestFunctionTest extends FoundationTestCase {
 
     skyFunctions =
         ImmutableMap.<SkyFunctionName, SkyFunction>builder()
-            .put(
-                SkyFunctions.FILE,
-                new FileFunction(packageLocator, directories, externalFilesHelper))
+            .put(SkyFunctions.FILE, new FileFunction(packageLocator, directories))
             .put(
                 FileStateKey.FILE_STATE,
                 new FileStateFunction(

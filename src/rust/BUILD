@@ -14,7 +14,6 @@ filegroup(
         "//src/rust/client:srcs",
         "//src/rust/common:srcs",
         "//src/rust/platform:srcs",
-        "//src/rust/prelude:srcs",
         "//src/rust/util:srcs",
     ],
 )

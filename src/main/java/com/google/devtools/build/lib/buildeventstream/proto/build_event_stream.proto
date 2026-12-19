@@ -1433,6 +1433,15 @@ message BuildMetrics {
 
     StarlarkProviderStats starlark_provider_stats = 18;
 
+    // Number of analysis-phase ActionLookupKey SkyValues (configured targets,
+    // aspects, and other ActionLookupKey functions except
+    // ACTION_TEMPLATE_EXPANSION) and PACKAGE SkyValues that were built during
+    // the execution phase, grouped by SkyFunction. Subset of built_values,
+    // ordered highest-count-first. Populated only for non-Skymeld builds,
+    // which run a non-interleaved execution-phase evaluation; empty for
+    // Skymeld builds.
+    repeated EvaluationStat analysis_evaluations_during_execution = 19;
+
     // Removed due to overlap with EvaluationStat
     reserved 16;
   }
@@ -1716,6 +1725,12 @@ message BuildMetrics {
       bool use_fake_stamp_data = 4;
     }
     NodeVersion node_version = 32;
+
+    // Remote analysis cache misses and hits recorded during the execution
+    // phase, grouped by SkyFunction name. Populated only for non-Skymeld builds
+    // after ExecutionStartingEvent; empty for Skymeld builds.
+    repeated Entry analysis_misses_during_execution_by_skyfunction = 33;
+    repeated Entry analysis_hits_during_execution_by_skyfunction = 34;
   }
 
   RemoteAnalysisCacheStatistics remote_analysis_cache_statistics = 13;

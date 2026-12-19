@@ -1,0 +1,118 @@
+# Keep in sync with BUILD.tools.
+
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+
+FILES = [
+    "action_cache",
+    "bazel_flags",
+    "builtin",
+    "crash_debugging",
+    "crosstool_config",
+    "deps",
+    "desugar_deps",
+    "execution_graph",
+    "execution_statistics",
+    "extra_actions_base",
+    "file_invalidation_data",
+    "java_compilation",
+    "memory_pressure",
+    "strategy_policy",
+    "test_status",
+    "worker_protocol",
+]
+
+[proto_library(
+    name = s + "_proto",
+    srcs = [s + ".proto"],
+    visibility = ["//visibility:public"],
+) for s in FILES]
+
+proto_library(
+    name = "build_proto",
+    srcs = ["build.proto"],
+    visibility = ["//visibility:public"],
+    deps = [":stardoc_output_proto"],
+)
+
+proto_library(
+    name = "analysis_v2_proto",
+    srcs = ["analysis_v2.proto"],
+    visibility = ["//visibility:public"],
+    deps = [":build_proto"],
+)
+
+proto_library(
+    name = "command_server_proto",
+    srcs = ["command_server.proto"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":failure_details_proto",
+        "@protobuf//:any_proto",
+    ],
+)
+
+proto_library(
+    name = "failure_details_proto",
+    srcs = ["failure_details.proto"],
+    visibility = ["//visibility:public"],
+    deps = ["@protobuf//:descriptor_proto"],
+)
+
+proto_library(
+    name = "invocation_policy_proto",
+    srcs = ["invocation_policy.proto"],
+    visibility = ["//visibility:public"],
+    deps = [":strategy_policy_proto"],
+)
+
+proto_library(
+    name = "option_filters_proto",
+    srcs = ["option_filters.proto"],
+    visibility = ["//visibility:public"],
+)
+
+proto_library(
+    name = "command_line_proto",
+    srcs = ["command_line.proto"],
+    visibility = ["//visibility:public"],
+    deps = [":option_filters_proto"],
+)
+
+proto_library(
+    name = "cache_salt_proto",
+    srcs = ["cache_salt.proto"],
+    visibility = ["//visibility:public"],
+)
+
+proto_library(
+    name = "remote_scrubbing_proto",
+    srcs = ["remote_scrubbing.proto"],
+    visibility = ["//visibility:public"],
+)
+
+proto_library(
+    name = "spawn_proto",
+    srcs = ["spawn.proto"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@protobuf//:duration_proto",
+        "@protobuf//:timestamp_proto",
+    ],
+)
+
+proto_library(
+    name = "stardoc_output_proto",
+    srcs = ["stardoc_output.proto"],
+    visibility = ["//visibility:public"],
+)
+
+proto_library(
+    name = "xcode_proto",
+    srcs = ["xcode_config.proto"],
+    visibility = ["//visibility:public"],
+)
+
+# TODO: Add proto_library targets for the remaining 4 proto files
+# (bazel_output_service.proto, bazel_output_service_rev2.proto,
+# remote_execution_log.proto, and execution_graph_writer.proto) after
+# remoteapis is submitted to BCR.

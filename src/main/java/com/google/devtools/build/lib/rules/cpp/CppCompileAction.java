@@ -185,7 +185,10 @@ public class CppCompileAction extends AbstractAction
    * Used only during input discovery, when input discovery requires other actions to be executed
    * first.
    */
-  private Set<DerivedArtifact> usedModules;
+  private record PendingModuleDiscovery(
+      List<Artifact> usedHeaders, Set<DerivedArtifact> usedModules) {}
+
+  @Nullable private PendingModuleDiscovery pendingModuleDiscovery;
 
   private ImmutableSet<Artifact> usedCpp20Modules;
 
@@ -308,7 +311,7 @@ public class CppCompileAction extends AbstractAction
     this.needsIncludeValidation = needsIncludeValidation;
     this.builtInIncludeDirectories = builtInIncludeDirectories;
     this.additionalInputs = null;
-    this.usedModules = null;
+    this.pendingModuleDiscovery = null;
     this.topLevelModules = null;
     this.grepIncludes = grepIncludes;
     this.grepIncludesExecutionPlatform = grepIncludesExecutionPlatform;
@@ -585,9 +588,9 @@ public class CppCompileAction extends AbstractAction
     return this.topLevelModules;
   }
 
-  /** Returns the results of include scanning. */
+  /** Returns the results of include scanning, sorted by exec path. */
   @Nullable
-  private NestedSet<Artifact> findUsedHeaders(
+  private List<Artifact> findUsedHeaders(
       ActionExecutionContext actionExecutionContext, IncludeScanningHeaderData headerData)
       throws ActionExecutionException, InterruptedException {
     Preconditions.checkState(
@@ -603,7 +606,7 @@ public class CppCompileAction extends AbstractAction
         }
 
         Collections.sort(includes, Artifact.EXEC_PATH_COMPARATOR);
-        return NestedSetBuilder.wrap(Order.STABLE_ORDER, includes);
+        return includes;
       } catch (UncheckedIOException e) {
         throw new EnvironmentalExecException(
             e.getCause(),
@@ -672,6 +675,7 @@ public class CppCompileAction extends AbstractAction
     // Make sure to clear the additional inputs potentially left over from an old build (in case we
     // ran discoverInputs, but not beginExecution).
     clearAdditionalInputs();
+    pendingModuleDiscovery = null;
   }
 
   /**
@@ -686,7 +690,11 @@ public class CppCompileAction extends AbstractAction
         !sourceFile.isFileType(CppFileTypes.CPP_MODULE)
             || isCpp20ModuleCompilationAction(actionName));
 
-    if (additionalInputs == null) {
+    if (additionalInputs != null) {
+      return additionalInputs;
+    }
+
+    if (pendingModuleDiscovery == null) {
       List<String> options;
       try {
         options = getCompilerOptions();
@@ -740,38 +748,40 @@ public class CppCompileAction extends AbstractAction
               // IncludeScanningHeaderData.Builder#addDeclaredHeaders.
               .addDeclaredHeaders(additionalPrunableHeaders)
               .build();
-      additionalInputs = findUsedHeaders(actionExecutionContext, includeScanningHeaderData);
-      if (additionalInputs == null) {
+      List<Artifact> usedHeaders =
+          findUsedHeaders(actionExecutionContext, includeScanningHeaderData);
+      if (usedHeaders == null) {
         return null;
       }
-      usedModules = findUsedModules(additionalInputs.toSet());
-    }
-
-    if (usedModules == null) {
-      // There are two paths in which this can be reached:
-      // 1. This is not a modular compilation or one without include scanning. In either case, we
-      //    never compute used modules.
-      // 2. This function has completed on a previous execution, adding all used modules to
-      //    additionalInputs and resetting usedModules to null below.
-      // In either case, there is nothing more to do here.
-      return additionalInputs;
+      Set<DerivedArtifact> usedModules = findUsedModules(ImmutableSet.copyOf(usedHeaders));
+      if (usedModules == null) {
+        additionalInputs = NestedSetBuilder.wrap(Order.STABLE_ORDER, usedHeaders);
+        return additionalInputs;
+      }
+      pendingModuleDiscovery = new PendingModuleDiscovery(usedHeaders, usedModules);
     }
 
     CppDiscoveredModules requiredModules =
-        findMinimalSetOfRequiredModules(actionExecutionContext, usedModules);
+        findMinimalSetOfRequiredModules(
+            actionExecutionContext, pendingModuleDiscovery.usedModules());
     if (requiredModules == null) {
       return null;
     }
     setTopLevelModules(requiredModules.topLevel());
+    // Add the per-action include-scanned headers as direct leaves rather than nesting them in an
+    // unshared non-leaf child alongside requiredModules.transitivelyUsed(). Both
+    // ActionExecutionFunction#addDiscoveredInputs (avoiding an unshared ArtifactNestedSetKey) and
+    // #getDiscoveredSchedulingDepsFromIncludeScanning rely on this structure.
     additionalInputs =
-        NestedSetBuilder.fromNestedSet(additionalInputs)
+        NestedSetBuilder.<Artifact>stableOrder()
+            .addAll(pendingModuleDiscovery.usedHeaders())
             .addTransitive(requiredModules.transitivelyUsed())
             .build();
     if (getPrimaryOutput().isFileType(CppFileTypes.CPP_MODULE)
         && !isCpp20ModuleCompilationAction(actionName)) {
       this.discoveredModules = requiredModules.transitivelyUsed();
     }
-    usedModules = null;
+    pendingModuleDiscovery = null;
     return additionalInputs;
   }
 
@@ -787,15 +797,48 @@ public class CppCompileAction extends AbstractAction
       return null;
     }
 
-    var cppConfiguration = cppConfiguration();
-    Iterable<PathFragment> ignoreDirs =
-        cppConfiguration.isStrictSystemIncludes()
-            ? getBuiltInIncludeDirectories()
-            : getValidationIgnoredDirs();
+    Iterable<PathFragment> ignoreDirs = getEffectiveValidationIgnoredDirs();
     ImmutableSet<Artifact> additionalPrunableHeadersSet = additionalPrunableHeaders.toSet();
     return header ->
         additionalPrunableHeadersSet.contains(header)
             || FileSystemUtils.startsWithAny(header.getExecPath(), ignoreDirs);
+  }
+
+  /**
+   * Identifies discovered inputs from include scanning that are beneath {@link
+   * #getSchedulingDependencies()} when {@link #validateInclusions} does not run (i.e. no {@code .d}
+   * file or {@code /showIncludes}).
+   *
+   * <p>Avoids flattening {@link CcCompilationContext#getDeclaredIncludeSrcs()} or transitive module
+   * sets by filtering only the direct leaves of {@code scannedInputs} with {@link
+   * #getValidUndeclaredHeaderPredicate()}.
+   */
+  @VisibleForTesting
+  ImmutableSet<Artifact> getDiscoveredSchedulingDepsFromIncludeScanning(
+      @Nullable NestedSet<Artifact> scannedInputs) {
+    if (!shouldScanIncludes || !needsIncludeValidation || scannedInputs == null) {
+      return ImmutableSet.of();
+    }
+    Predicate<Artifact> isValidUndeclaredHeader = getValidUndeclaredHeaderPredicate();
+    if (isValidUndeclaredHeader == null) {
+      return ImmutableSet.of();
+    }
+    ImmutableSet<Artifact> excludedRoots =
+        additionalIncludeScanningRoots.isEmpty()
+            ? ImmutableSet.of()
+            : ImmutableSet.copyOf(additionalIncludeScanningRoots);
+    ImmutableSet.Builder<Artifact> result = ImmutableSet.builder();
+    for (Artifact input : scannedInputs.getLeaves()) {
+      if (!input.equals(sourceFile)
+          && !excludedRoots.contains(input)
+          && !input.isFileType(CppFileTypes.CPP_MODULE)
+          && !input.isTreeArtifact()
+          && !input.isChildOfDeclaredDirectory()
+          && !isValidUndeclaredHeader.test(input)) {
+        result.add(input);
+      }
+    }
+    return result.build();
   }
 
   @Override
@@ -1080,9 +1123,12 @@ public class CppCompileAction extends AbstractAction
   }
 
   static ParameterFileType getParameterFileType(FeatureConfiguration featureConfiguration) {
-    return featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES)
-        ? ParameterFileType.WINDOWS
-        : ParameterFileType.GCC_QUOTED;
+    if (!featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES)) {
+      return ParameterFileType.GCC_QUOTED;
+    }
+    return featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE)
+        ? ParameterFileType.WINDOWS_SINGLE_LINE
+        : ParameterFileType.WINDOWS;
   }
 
   @Override
@@ -1167,30 +1213,34 @@ public class CppCompileAction extends AbstractAction
    * configured target to be allowable for inclusion by this source. If no match is found, an error
    * is reported and an exception is thrown.
    *
+   * @return the subset of {@code inputsForValidation} found in {@link
+   *     CcCompilationContext#getDeclaredIncludeSrcs()}, or empty if inclusion validation is
+   *     disabled.
    * @throws ActionExecutionException iff there was an undeclared dependency
    */
   @VisibleForTesting
-  public void validateInclusions(
+  public ImmutableSet<Artifact> validateInclusions(
       ActionExecutionContext actionExecutionContext, NestedSet<Artifact> inputsForValidation)
       throws ActionExecutionException {
     if (!needsIncludeValidation) {
-      return;
+      return ImmutableSet.of();
     }
     IncludeProblems errors = new IncludeProblems();
+    Set<Artifact> declaredIncludeSrcs =
+        new HashSet<>(ccCompilationContext.getDeclaredIncludeSrcs().toList());
     Set<Artifact> allowedIncludes = new HashSet<>();
     allowedIncludes.addAll(mandatoryInputs.toList());
-    allowedIncludes.addAll(ccCompilationContext.getDeclaredIncludeSrcs().toList());
     allowedIncludes.addAll(additionalPrunableHeaders.toList());
 
-    Iterable<PathFragment> ignoreDirs =
-        cppConfiguration().isStrictSystemIncludes()
-            ? getBuiltInIncludeDirectories()
-            : getValidationIgnoredDirs();
+    Iterable<PathFragment> ignoreDirs = getEffectiveValidationIgnoredDirs();
 
+    ImmutableSet.Builder<Artifact> discoveredDeclaredIncludeSrcs = ImmutableSet.builder();
     // Copy the nested sets to hash sets for fast contains checking, but do so lazily.
     // Avoid immutable sets here to limit memory churn.
     for (Artifact input : inputsForValidation.toList()) {
-      if (!validateInclude(allowedIncludes, ignoreDirs, input)) {
+      if (declaredIncludeSrcs.contains(input)) {
+        discoveredDeclaredIncludeSrcs.add(input);
+      } else if (!validateInclude(allowedIncludes, ignoreDirs, input)) {
         errors.add(input.getExecPath().toString());
       }
     }
@@ -1203,6 +1253,13 @@ public class CppCompileAction extends AbstractAction
             + getSourceFile().prettyPrint()
             + "':",
         this);
+    return discoveredDeclaredIncludeSrcs.build();
+  }
+
+  private Iterable<PathFragment> getEffectiveValidationIgnoredDirs() {
+    return cppConfiguration().isStrictSystemIncludes()
+        ? getBuiltInIncludeDirectories()
+        : getValidationIgnoredDirs();
   }
 
   private Iterable<PathFragment> getValidationIgnoredDirs() {
@@ -1519,6 +1576,7 @@ public class CppCompileAction extends AbstractAction
     ArgumentsAndParamFileActionInput argumentsAndParamFileActionInput =
         getArgumentsForExecute(pathMapper);
 
+    NestedSet<Artifact> scannedInputs = shouldScanIncludes ? additionalInputs : null;
     if (shouldScanIncludes) {
       updateActionInputs(additionalInputs);
     }
@@ -1592,12 +1650,14 @@ public class CppCompileAction extends AbstractAction
               showIncludesFilterForStderr,
               pathMapper);
       updateActionInputs(discoveredInputs);
-      validateInclusions(actionExecutionContext, discoveredInputs);
-      return ActionResult.create(spawnResults);
+      ImmutableSet<Artifact> discoveredSchedulingDeps =
+          validateInclusions(actionExecutionContext, discoveredInputs);
+      return ActionResult.create(spawnResults, discoveredSchedulingDeps);
     }
 
     if (getDotdFile() == null) {
-      return ActionResult.create(spawnResults);
+      return ActionResult.create(
+          spawnResults, getDiscoveredSchedulingDepsFromIncludeScanning(scannedInputs));
     }
 
     // Post-execute "include scanning", which modifies the action inputs to match what the
@@ -1623,8 +1683,9 @@ public class CppCompileAction extends AbstractAction
     // hdrs_check: This cannot be switched off for C++ build actions,
     // because doing so would allow for incorrect builds.
     // HeadersCheckingMode.NONE should only be used for ObjC build actions.
-    validateInclusions(actionExecutionContext, discoveredInputs);
-    return ActionResult.create(spawnResults);
+    ImmutableSet<Artifact> discoveredSchedulingDeps =
+        validateInclusions(actionExecutionContext, discoveredInputs);
+    return ActionResult.create(spawnResults, discoveredSchedulingDeps);
   }
 
   record ArgumentsAndParamFileActionInput(
@@ -2010,7 +2071,7 @@ public class CppCompileAction extends AbstractAction
       if (includeScanningHeaderData == null) {
         return null;
       }
-      NestedSet<Artifact> usedHeaders =
+      List<Artifact> usedHeaders =
           findUsedHeaders(
               actionExecutionContext,
               includeScanningHeaderData
@@ -2027,9 +2088,9 @@ public class CppCompileAction extends AbstractAction
         return null;
       }
 
-      Set<DerivedArtifact> usedModules = findUsedModules(usedHeaders.toSet());
+      Set<DerivedArtifact> usedModules = findUsedModules(ImmutableSet.copyOf(usedHeaders));
       if (usedModules == null) {
-        return usedHeaders;
+        return NestedSetBuilder.wrap(Order.STABLE_ORDER, usedHeaders);
       }
       CppDiscoveredModules requiredModules =
           findMinimalSetOfRequiredModules(actionExecutionContext, usedModules);
@@ -2048,7 +2109,8 @@ public class CppCompileAction extends AbstractAction
       // However, storing them for all actions would waste memory.
       // We instead choose to make this function more expensive and let the people using shadowed
       // actions and extra action pay the cost.
-      return NestedSetBuilder.fromNestedSet(usedHeaders)
+      return NestedSetBuilder.<Artifact>stableOrder()
+          .addAll(usedHeaders)
           .addTransitive(requiredModules.transitivelyUsed())
           .build();
     } catch (CommandLineExpansionException e) {

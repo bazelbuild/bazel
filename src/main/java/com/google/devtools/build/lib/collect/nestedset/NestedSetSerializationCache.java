@@ -29,9 +29,11 @@ import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.skyframe.serialization.PackedFingerprint;
 import com.google.devtools.build.lib.skyframe.serialization.PutOperation;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationConstants;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
 /**
@@ -47,7 +49,7 @@ import javax.annotation.Nullable;
  */
 class NestedSetSerializationCache {
 
-  @VisibleForTesting static final int CANCELLATION_PARALLELISM_THRESHOLD = 1024;
+  @VisibleForTesting static final int CLEANUP_PARALLELISM_THRESHOLD = 1024;
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
@@ -82,19 +84,16 @@ class NestedSetSerializationCache {
     this.bugReporter = bugReporter;
   }
 
-  /** Cancels pending fetch futures and removes them from this cache. */
-  void cancelPendingFetches() {
-    var entries = fingerprintToContents.asMap().entrySet();
-    if (entries.isEmpty()) {
-      return;
-    }
-    var stream =
-        entries.size() > CANCELLATION_PARALLELISM_THRESHOLD
-            ? entries.parallelStream()
-            : entries.stream();
+  /** Cancels pending fetch futures and evicts failed write entries from this cache. */
+  void cleanUp() {
+    cancelPendingFetches();
+    evictFailedWrites();
+  }
+
+  private void cancelPendingFetches() {
     AtomicInteger canceled = new AtomicInteger();
-    stream.forEach(
-        entry -> {
+    entryStream(fingerprintToContents)
+        .forEach(entry -> {
           if (entry.getValue() instanceof Future<?> future) {
             if (future.cancel(/* mayInterruptIfRunning= */ false)) {
               canceled.incrementAndGet();
@@ -108,6 +107,33 @@ class NestedSetSerializationCache {
     if (canceled.get() > 0) {
       logger.atInfo().log("Canceled %d pending NestedSet fetch futures", canceled.get());
     }
+  }
+
+  private void evictFailedWrites() {
+    AtomicInteger evicted = new AtomicInteger();
+    entryStream(contentsToFingerprint)
+        .forEach(entry -> {
+          PutOperation putOp = entry.getValue();
+          Future.State state = putOp.writeStatus().state();
+          if (state == Future.State.FAILED || state == Future.State.CANCELLED) {
+            if (contentsToFingerprint.asMap().remove(entry.getKey(), putOp)) {
+              evicted.incrementAndGet();
+            }
+          }
+        });
+    if (evicted.get() > 0) {
+      logger.atInfo().log("Evicted %d failed NestedSet write entries", evicted.get());
+    }
+  }
+
+  private static <K, V> Stream<Map.Entry<K, V>> entryStream(Cache<K, V> cache) {
+    var entries = cache.asMap().entrySet();
+    if (entries.isEmpty()) {
+      return Stream.empty();
+    }
+    return entries.size() > CLEANUP_PARALLELISM_THRESHOLD
+        ? entries.parallelStream()
+        : entries.stream();
   }
 
   /**
@@ -167,7 +193,7 @@ class NestedSetSerializationCache {
           @Override
           public void onFailure(Throwable t) {
             if (t instanceof CancellationException) {
-              return; // Expected, see cancelPendingFetches().
+              return; // Expected, see cleanUp().
             }
             // Failure to fetch the NestedSet contents is unexpected, but the failed future can be
             // stored as the NestedSet children. This way the exception is only propagated if the

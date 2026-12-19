@@ -347,14 +347,9 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             .iterator()
             .next();
     action = (SpawnAction) getGeneratingAction(sharedObject);
-    if (analysisMock.isThisBazel()) {
-      // Bazel's MODULE.bazel pins rules_cc 0.2.25, which passes a single -Wl,-soname= flag.
-      assertThat(action.getArguments()).contains("-Wl,-soname=libhello_Slibhello.so");
-    } else {
-      assertThat(action.getArguments())
-          .containsAtLeast("-Xlinker", "-soname=libhello_Slibhello.so")
-          .inOrder();
-    }
+    assertThat(action.getArguments())
+        .containsAtLeast("-Xlinker", "-soname=libhello_Slibhello.so")
+        .inOrder();
   }
 
   @Test
@@ -365,7 +360,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             mockToolsConfig,
             CcToolchainConfig.builder()
                 .withArtifactNamePatterns(MockCcSupport.STATIC_LINK_TWEAKED_ARTIFACT_NAME_PATTERN));
-    useConfiguration("--features=" + Link.LinkTargetType.STATIC_LIBRARY.getActionName());
+    useConfiguration("--features=" + CppActionNames.CPP_LINK_STATIC_LIBRARY);
     ConfiguredTarget hello = getConfiguredTarget("//hello:hello");
     Artifact archive =
         FileType.filter(getFilesToBuild(hello).toList(), FileType.of(".lib")).iterator().next();
@@ -484,7 +479,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             CcToolchainConfig.builder()
                 .withArtifactNamePatterns(
                     MockCcSupport.STATIC_LINK_AS_DOT_A_ARTIFACT_NAME_PATTERN));
-    useConfiguration("--features=" + Link.LinkTargetType.STATIC_LIBRARY.getActionName());
+    useConfiguration("--features=" + CppActionNames.CPP_LINK_STATIC_LIBRARY);
     ConfiguredTarget hello = getConfiguredTarget("//hello:hello");
     Artifact archive =
         FileType.filter(getFilesToBuild(hello).toList(), CppFileTypes.ARCHIVE).iterator().next();

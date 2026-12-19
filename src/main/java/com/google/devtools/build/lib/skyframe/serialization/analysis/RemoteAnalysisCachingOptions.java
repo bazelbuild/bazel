@@ -13,13 +13,12 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization.analysis;
 
-import com.google.common.base.Ascii;
-import com.google.common.base.Joiner;
 import com.google.common.base.Strings;
 import com.google.common.hash.HashCode;
 import com.google.common.hash.Hashing;
 import com.google.devtools.common.options.Converter;
 import com.google.devtools.common.options.Converters.RangeConverter;
+import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
@@ -81,27 +80,11 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
 
   public abstract void setMode(RemoteAnalysisCacheMode value);
 
-  /** Converter for {@link RemoteAnalysisCacheMode}. */
+  /** Enum converter for {@link RemoteAnalysisCacheMode}. */
   private static class RemoteAnalysisCacheModeConverter
-      extends Converter.Contextless<RemoteAnalysisCacheMode> {
-    @Override
-    public RemoteAnalysisCacheMode convert(String input) throws OptionsParsingException {
-      for (RemoteAnalysisCacheMode value : RemoteAnalysisCacheMode.values()) {
-        if (Ascii.equalsIgnoreCase(value.toString(), input)) {
-          return value;
-        }
-      }
-      throw new OptionsParsingException(
-          "Not a valid remote analysis cache mode: '"
-              + input
-              + "' (should be "
-              + getTypeDescription()
-              + ")");
-    }
-
-    @Override
-    public String getTypeDescription() {
-      return Joiner.on(", ").join(RemoteAnalysisCacheMode.values());
+      extends EnumConverter<RemoteAnalysisCacheMode> {
+    RemoteAnalysisCacheModeConverter() {
+      super(RemoteAnalysisCacheMode.class, "Remote analysis cache mode");
     }
   }
 
@@ -138,16 +121,6 @@ public abstract class RemoteAnalysisCachingOptions extends OptionsBase {
               + " If enabled, Blaze will discard values after the analysis phase is"
               + " complete to provide Skycache writers with more headroom.")
   public abstract boolean getSkycacheMinimizeMemory();
-
-  @Option(
-      name = "experimental_analysis_cache_bail_on_missing_fingerprint",
-      defaultValue = "false",
-      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
-      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
-      help =
-          "If true, bails out from remote analysis cache retrieval if a single fingerprint is"
-              + " missing.")
-  public abstract boolean getAnalysisCacheBailOnMissingFingerprint();
 
   @Option(
       name = "experimental_skycache_analysis_only",

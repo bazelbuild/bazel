@@ -118,6 +118,7 @@ public class ObjcLibraryTest extends ObjcRuleTestCase {
         objc_library(
             name = "objc",
             srcs = ["objc.m"],
+            target_compatible_with = [],
         )
 
         cc_binary(

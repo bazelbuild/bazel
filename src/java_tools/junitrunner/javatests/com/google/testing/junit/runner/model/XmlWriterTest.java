@@ -22,13 +22,10 @@ import java.io.UnsupportedEncodingException;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.ExpectedException;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /**
  * Tests for {@link XmlWriter}
  */
-@RunWith(JUnit4.class)
 public class XmlWriterTest {
   private static final Joiner LINE_JOINER = Joiner.on(XmlWriter.EOL);
   private final ByteArrayOutputStream outputStream = new ByteArrayOutputStream();

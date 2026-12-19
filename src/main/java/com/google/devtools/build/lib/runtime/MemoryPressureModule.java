@@ -44,14 +44,18 @@ public final class MemoryPressureModule extends BlazeModule {
   public void beforeCommand(CommandEnvironment env) {
     eventBus = env.getEventBus();
     MemoryPressureOptions options = env.getOptions().getOptions(MemoryPressureOptions.class);
-    memoryPressureListener.initForInvocation(
-        eventBus,
-        GcThrashingDetector.createForCommand(options),
-        GcChurningDetector.createForCommand(options));
     highWaterMarkLimiter =
         new HighWaterMarkLimiter(env.getSkyframeExecutor(), env.getSyscallCache(), options);
+    ImmutableList.Builder<MemoryPressureEvent.Handler> listeners =
+        ImmutableList.<MemoryPressureEvent.Handler>builder().add(highWaterMarkLimiter);
+    if (env.getSkyframeExecutor() instanceof MemoryPressureEvent.Handler handler) {
+      listeners.add(handler);
+    }
+    memoryPressureListener.initForInvocation(
+        listeners.build(),
+        GcThrashingDetector.createForCommand(options),
+        GcChurningDetector.createForCommand(options));
     eventBus.register(this);
-    eventBus.register(highWaterMarkLimiter);
   }
 
   @Subscribe

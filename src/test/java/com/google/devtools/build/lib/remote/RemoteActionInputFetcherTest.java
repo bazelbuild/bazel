@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.remote;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
 
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.Directory;
@@ -46,6 +47,7 @@ import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SyscallCache;
+import com.google.devtools.build.skyframe.SkyFunction;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -212,7 +214,11 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
       }
       var repo = RepositoryName.create("repo");
       assertThat(
-              overlayFs.injectRemoteRepo(repo, Tree.newBuilder().setRoot(root).build(), "marker"))
+              overlayFs.injectRemoteRepo(
+                  repo,
+                  Tree.newBuilder().setRoot(root).build(),
+                  "marker",
+                  mock(SkyFunction.Environment.class)))
           .isTrue();
       // helper.bzl is prefetched before the repository's presence marker is installed.
       assertThat(fs.getPath(externalDir.getRelative("repo/helper.bzl")).isExecutable()).isFalse();

@@ -310,7 +310,6 @@ public final class JavaCompilationHelper {
               ruleContext.getActionOwner(execGroup),
               coverageArtifact,
               NestedSetBuilder.<Artifact>stableOrder().addAll(sourceFiles).build(),
-              /* filesToIgnore= */ ImmutableSet.of(),
               false));
     }
 

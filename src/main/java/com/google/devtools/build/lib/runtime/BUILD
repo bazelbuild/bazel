@@ -119,6 +119,7 @@ java_library(
     srcs = ["CommandLineEvent.java"],
     deps = [
         ":blaze_server_startup_options",
+        ":safe_request_logging",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/util:pair",
@@ -252,12 +253,14 @@ java_library(
     srcs = ["GotOptionsEvent.java"],
     deps = [
         ":common_command_options",
+        ":safe_request_logging",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/common/options",
         "//src/main/protobuf:invocation_policy_java_proto",
         "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -274,7 +277,6 @@ java_library(
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
-        "//third_party/java/guava:eventbus",
     ],
 )
 
@@ -535,24 +537,6 @@ java_library(
 java_library(
     name = "build_phase",
     srcs = ["BuildPhase.java"],
-)
-
-java_library(
-    name = "project_file_support",
-    srcs = ["ProjectFileSupport.java"],
-    deps = [
-        ":common_command_options",
-        ":project_file",
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//src/main/java/com/google/devtools/build/lib/pkgcache",
-        "//src/main/java/com/google/devtools/build/lib/pkgcache:package_options",
-        "//src/main/java/com/google/devtools/build/lib/runtime/events",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:bazel_skyframe_executor_constants",
-        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
-        "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//src/main/java/com/google/devtools/common/options",
-    ],
 )
 
 java_library(
@@ -831,7 +815,6 @@ java_library(
         ":instrumentation_output",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
-        "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/profiler",
@@ -845,7 +828,6 @@ java_library(
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
         "//third_party/java/guava:concurrent",
-        "//third_party/java/guava:eventbus",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -886,18 +868,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
         "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
-    ],
-)
-
-java_library(
-    name = "project_file",
-    srcs = ["ProjectFile.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
-        "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//src/main/java/com/google/devtools/common/options",
     ],
 )
 
@@ -945,6 +915,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions/cache",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
+        "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
         "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/exec:execution_options",
@@ -1079,8 +1050,6 @@ java_library(
         ":memory_pressure",
         ":original_unstructured_command_line_event",
         ":passive_experimental_event_handler",
-        ":project_file",
-        ":project_file_support",
         ":quiescing_executors_impl",
         ":rc_chunk_of_args",
         ":repository_remote_helpers_factory",

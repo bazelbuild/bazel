@@ -54,6 +54,15 @@ def _fix_link(m):
   return f"]({raw}"
 
 
+def _fix_html_href(m):
+  prefix, raw = m.group(1), m.group(3)
+  # Only keep .html extension for external links.
+  if raw.lower().startswith(("http://", "https://", "//")):
+    return m.group(0)
+
+  return f"{prefix}{raw}"
+
+
 def _fix_td_linebreaks(m):
   lb = "\n" if "\n" in m.group(1) else ""
   return f"<td>{lb}{m.group(1).strip()}{lb}</td>"
@@ -93,6 +102,10 @@ _DOUBLE_BRACKET_SUB = (
 _HTML_COMMENT_SUB = (r"{/* \1 */}", re.compile(r"<!--(.*?)-->", re.DOTALL))
 _ANCHOR_SUB = (r"{\1}", re.compile(r"\{:\s?(#[\S+]+)\s?\}"))
 _HTML_LINK_SUB = (_fix_link, re.compile(r"\]\(([^)]+)\.html"))
+_HTML_HREF_LINK_SUB = (
+    _fix_html_href,
+    re.compile(r"""((?<=\s)href\s*=\s*(["']))([^"'\n#?]+?)\.html(?=\2|[#?])"""),
+)
 _ANGLE_BRACKET_LINK_SUB = (r"\1", re.compile(r"<(https?://[^>]+)>"))
 # {# some comment #} -> {/* some comment */}
 _BAD_COMMENT_SUB = (
@@ -155,6 +168,7 @@ _SUBS = [
     _HTML_COMMENT_SUB,
     _ANCHOR_SUB,
     _HTML_LINK_SUB,
+    _HTML_HREF_LINK_SUB,
     _ANGLE_BRACKET_LINK_SUB,
     _BAD_COMMENT_SUB,
     _SELF_CLOSING_TAG_SUB,

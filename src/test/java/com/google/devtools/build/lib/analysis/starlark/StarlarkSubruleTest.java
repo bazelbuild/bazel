@@ -50,6 +50,7 @@ import com.google.devtools.build.lib.starlarkbuildapi.cpp.CppConfigurationApi;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import net.starlark.java.eval.BuiltinFunction;
 import net.starlark.java.eval.Sequence;
+import net.starlark.java.eval.Starlark;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -2109,6 +2110,140 @@ public class StarlarkSubruleTest extends BuildViewTestCase {
     ev.assertContainsError(
         "'//subrule_testing/rule:tool' is not visible from\n"
             + "target '//subrule_testing/subrule2:mysubrule.bzl'");
+  }
+
+  @Test
+  public void subruleAttr_labelListWithExecutableFlag_supported() throws Exception {
+    scratch.file(
+        "subrule_testing/defs.bzl",
+        """
+        MyInfo = provider(fields = ["tools", "empty_tools"])
+
+        def _subrule_impl(ctx, _tools, _empty_tools):
+            return ([t.label for t in _tools], _empty_tools)
+
+        _my_subrule = subrule(
+            implementation = _subrule_impl,
+            attrs = {
+                "_tools": attr.label_list(
+                    default = ["//subrule_testing:a", "//subrule_testing:b"],
+                    flags = ["EXECUTABLE"],
+                ),
+                "_empty_tools": attr.label_list(
+                    default = [],
+                    flags = ["EXECUTABLE"],
+                ),
+            },
+        )
+
+        def _rule_impl(ctx):
+            tools, empty_tools = _my_subrule()
+            return [MyInfo(tools = tools, empty_tools = empty_tools)]
+
+        my_rule = rule(implementation = _rule_impl, subrules = [_my_subrule])
+        """);
+    scratch.file(
+        "subrule_testing/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        filegroup(name = "a")
+        filegroup(name = "b")
+        my_rule(name = "r")
+        """);
+
+    StructImpl info = getProvider("//subrule_testing:r", "//subrule_testing:defs.bzl", "MyInfo");
+    assertNoEvents();
+    assertThat(Sequence.cast(info.getValue("tools"), Label.class, "tools"))
+        .containsExactly(
+            Label.parseCanonical("//subrule_testing:a"),
+            Label.parseCanonical("//subrule_testing:b"))
+        .inOrder();
+    assertThat(Sequence.cast(info.getValue("empty_tools"), Object.class, "empty_tools")).isEmpty();
+  }
+
+  @Test
+  public void subruleAttr_executableLabelFilteredOutBySilentRuleClassFilter_supported()
+      throws Exception {
+    scratch.file(
+        "subrule_testing/defs.bzl",
+        """
+        MyInfo = provider(fields = ["tool"])
+
+        def _subrule_impl(ctx, _tool):
+            return _tool
+
+        _my_subrule = subrule(
+            implementation = _subrule_impl,
+            attrs = {
+                "_tool": attr.label(
+                    default = "//subrule_testing:fg",
+                    allow_rules = ["genrule"],
+                    executable = True,
+                    cfg = "exec",
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+            },
+        )
+
+        def _rule_impl(ctx):
+            return [MyInfo(tool = _my_subrule())]
+
+        my_rule = rule(implementation = _rule_impl, subrules = [_my_subrule])
+        """);
+    scratch.file(
+        "subrule_testing/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        filegroup(name = "fg")
+        my_rule(name = "r")
+        """);
+
+    StructImpl info = getProvider("//subrule_testing:r", "//subrule_testing:defs.bzl", "MyInfo");
+    assertNoEvents();
+    assertThat(info.getValue("tool")).isEqualTo(Starlark.NONE);
+  }
+
+  @Test
+  public void subruleAttr_executableLabelWithoutFilesToRunProvider_failsGracefully()
+      throws Exception {
+    scratch.file(
+        "subrule_testing/defs.bzl",
+        """
+        def _subrule_impl(ctx, _tool):
+            return _tool
+
+        _my_subrule = subrule(
+            implementation = _subrule_impl,
+            attrs = {
+                "_tool": attr.label(
+                    default = "//subrule_testing:pg",
+                    executable = True,
+                    cfg = "exec",
+                    flags = ["SKIP_PREREQ_VALIDATOR_CHECKS"],
+                ),
+            },
+        )
+
+        def _rule_impl(ctx):
+            _my_subrule()
+            return []
+
+        my_rule = rule(implementation = _rule_impl, subrules = [_my_subrule])
+        """);
+    scratch.file(
+        "subrule_testing/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        package_group(name = "pg")
+        my_rule(name = "r")
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThat(getConfiguredTarget("//subrule_testing:r")).isNull();
+    assertContainsEvent("does not refer to a valid executable target");
   }
 
   private StructImpl getProvider(String targetLabel, String providerLabel, String providerName)

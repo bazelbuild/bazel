@@ -19,13 +19,17 @@ import static com.google.common.truth.Truth.assertThat;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestBase;
+import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.testutil.ManualClock;
+import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.Test;
@@ -77,8 +81,15 @@ public class StubbableFSBuildViewTest extends BuildViewTestBase {
             "//a");
 
     assertThat(result.hasError()).isTrue();
+    assertThat(DetailedExitCode.of(result.getFailureDetail()).getExitCode())
+        .isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(result.getFailureDetail().getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.PERSISTENT_INCONSISTENT_FILESYSTEM_ERROR);
     assertThat(result.getFailureDetail().getMessage())
-        .contains("command succeeded, but not all targets were analyzed");
+        .contains(
+            "Inconsistent filesystem operations. 'stat' said /workspace/b/BUILD is a file but then"
+                + " we later encountered error 'testException' which indicates that"
+                + " /workspace/b/BUILD is no longer a file.");
     assertThat(recorder.events).hasSize(1);
     assertThat(
             Iterables.getOnlyElement(recorder.events)
@@ -112,8 +123,15 @@ public class StubbableFSBuildViewTest extends BuildViewTestBase {
     AnalysisResult result = update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//a");
 
     assertThat(result.hasError()).isTrue();
+    assertThat(DetailedExitCode.of(result.getFailureDetail()).getExitCode())
+        .isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(result.getFailureDetail().getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.PERSISTENT_INCONSISTENT_FILESYSTEM_ERROR);
     assertThat(result.getFailureDetail().getMessage())
-        .contains("command succeeded, but not all targets were analyzed");
+        .contains(
+            "Inconsistent filesystem operations. 'stat' said /workspace/b/BUILD is a file but then"
+                + " we later encountered error 'testExeception' which indicates that"
+                + " /workspace/b/BUILD is no longer a file.");
     assertThat(recorder.events).hasSize(1);
     assertThat(
             Iterables.getOnlyElement(recorder.events)
@@ -128,9 +146,51 @@ public class StubbableFSBuildViewTest extends BuildViewTestBase {
                 + " /workspace/b/BUILD is no longer a file.");
   }
 
+  @Test
+  public void depBuildFileIoException_keepGoing_preservesOtherIoExceptionOverUserError()
+      throws Exception {
+    reporter.removeHandler(failFastHandler);
+    Path pathToBuildB = scratch.file("b/BUILD", "filegroup(name='b')");
+    scratch.file("a/BUILD", "filegroup(name='a', srcs=['//b:b'])");
+    scratch.file("c/BUILD", "filegroup(name='c', srcs=['//missing:missing'])");
+    scratch.file("good/BUILD", "filegroup(name='good')");
+    getStubbableFS().stubInputStreamError(pathToBuildB, new IOException("Input/output error"));
+
+    AnalysisResult result =
+        update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//c", "//a", "//good");
+
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getTargetsToBuild()).hasSize(1);
+    assertThat(DetailedExitCode.of(result.getFailureDetail()).getExitCode())
+        .isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(result.getFailureDetail().getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.OTHER_IO_EXCEPTION);
+    assertThat(result.getFailureDetail().getMessage()).contains("Input/output error");
+  }
+
+  @Test
+  public void depStarlarkIoException_keepGoing_preservesOtherIoException() throws Exception {
+    reporter.removeHandler(failFastHandler);
+    Path pathToBzl = scratch.file("b/defs.bzl", "X = 1");
+    scratch.file("b/BUILD", "load(':defs.bzl', 'X')", "filegroup(name='b')");
+    scratch.file("a/BUILD", "filegroup(name='a', srcs=['//b:b'])");
+    getStubbableFS().stubInputStreamError(pathToBzl, new IOException("Input/output error"));
+
+    AnalysisResult result = update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//a");
+
+    assertThat(result.hasError()).isTrue();
+    assertThat(DetailedExitCode.of(result.getFailureDetail()).getExitCode())
+        .isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(result.getFailureDetail().getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.OTHER_IO_EXCEPTION);
+    assertThat(result.getFailureDetail().getMessage()).contains("Input/output error");
+  }
+
   private static class StubbableFs extends InMemoryFileSystem {
 
     private final Map<PathFragment, IOException> stubbedFastDigestErrors = new HashMap<>();
+    private final Map<PathFragment, IOException> stubbedInputStreamErrors = new HashMap<>();
+    private final Map<PathFragment, byte[]> stubbedInputStreamDigests = new HashMap<>();
 
     StubbableFs(ManualClock manualClock) {
       super(manualClock, DigestHashFunction.SHA256);
@@ -140,13 +200,30 @@ public class StubbableFSBuildViewTest extends BuildViewTestBase {
       stubbedFastDigestErrors.put(path.asFragment(), error);
     }
 
+    void stubInputStreamError(Path path, IOException error) throws IOException {
+      PathFragment fragment = path.asFragment();
+      stubbedInputStreamDigests.put(fragment, getDigest(fragment));
+      stubbedInputStreamErrors.put(fragment, error);
+    }
+
     @Override
     @SuppressWarnings("UnsynchronizedOverridesSynchronized")
     public byte[] getFastDigest(PathFragment path) throws IOException {
       if (stubbedFastDigestErrors.containsKey(path)) {
         throw stubbedFastDigestErrors.get(path);
       }
+      if (stubbedInputStreamDigests.containsKey(path)) {
+        return stubbedInputStreamDigests.get(path);
+      }
       return getDigest(path);
+    }
+
+    @Override
+    public synchronized InputStream getInputStream(PathFragment path) throws IOException {
+      if (stubbedInputStreamErrors.containsKey(path)) {
+        throw stubbedInputStreamErrors.get(path);
+      }
+      return super.getInputStream(path);
     }
   }
 }

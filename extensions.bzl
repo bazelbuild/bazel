@@ -45,6 +45,8 @@ _RUST_BOOTSTRAP_ARTIFACTS = {
     "https://static.crates.io/crates/quote/quote-1.0.47.crate": "sha256-H79NsUKkc6jYDCa78YRU7UWL+NJsghnDMdrs/b0HkAE=",
     "https://static.crates.io/crates/syn/syn-2.0.119.crate": "sha256-hygxtkLRoHmZqWKjUe01uVXqLPyPOGIJHiokCoTxcpc=",
     "https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate": "sha256-osdU1sM3laHDJHJ0KOWn3ttbBhlfmJC9vLp2DT4kZWM=",
+    # Crates.io archives required by `@crates` targets linked into Bazel.
+    "https://static.crates.io/crates/libc/libc-0.2.186.crate": "sha256-aKuRAX/hbGIkhoQOTIPJo3r+/5eL0jm1KT1h7OWH3mY=",
 }
 
 ### Dependencies for building Bazel

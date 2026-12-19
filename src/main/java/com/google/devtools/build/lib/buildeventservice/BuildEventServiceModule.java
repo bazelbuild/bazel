@@ -84,6 +84,7 @@ import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.util.JsonFormat.TypeRegistry;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -882,6 +883,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
             .setStreamMetadata(getStreamMetadata(cmdEnv))
             .setProjectId(besOptions.getInstanceName())
             .setCheckPrecedingLifecycleEvents(besOptions.getBesCheckPrecedingLifecycleEvents())
+            .setPublishToken(getPublishToken(cmdEnv))
             .build();
 
     return new BuildEventServiceTransport.Builder()
@@ -1051,6 +1053,15 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
   /** Returns arbitrary metadata to be sent to the Build Event Service upon stream creation. */
   protected ImmutableList<Any> getStreamMetadata(CommandEnvironment cmdEnv) {
     return ImmutableList.of();
+  }
+
+  /**
+   * Returns the per-build secret publish token used to authenticate Build Event Service publish
+   * RPCs, or {@code null} if no publish token should be attached.
+   */
+  @Nullable
+  protected ByteString getPublishToken(CommandEnvironment cmdEnv) {
+    return null;
   }
 
   /** Returns the prefix used when printing the invocation ID in the command line. */

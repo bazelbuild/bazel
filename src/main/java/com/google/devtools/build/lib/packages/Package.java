@@ -65,6 +65,7 @@ import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -263,9 +264,11 @@ public class Package extends Packageoid {
     return metadata.sourceRoot();
   }
 
-  private static ImmutableList<Label> computeTransitiveLoads(Iterable<Module> directLoads) {
+  private static ImmutableList<Label> computeTransitiveLoads(
+      Iterable<Module> directLoads, ImmutableList<Label> extraLoads) {
     Set<Label> loads = new LinkedHashSet<>();
     BazelModuleContext.visitLoadGraphRecursively(directLoads, loads::add);
+    loads.addAll(extraLoads);
     return ImmutableList.copyOf(loads);
   }
 
@@ -1013,10 +1016,6 @@ public class Package extends Packageoid {
 
     void setPackageFunctionUsed() {
       packageFunctionUsed = true;
-    }
-
-    public Set<Target> getTargets() {
-      return recorder.getTargets();
     }
 
     /** Adds an environment group to the package. Not valid within symbolic macros. */
@@ -1821,6 +1820,7 @@ public class Package extends Packageoid {
     // PackageSettings#precomputeTransitiveLoads. See Package.Builder#setLoads.
     @Nullable protected ImmutableList<Module> directLoads;
     @Nullable protected ImmutableList<Label> transitiveLoads;
+    protected ImmutableList<Label> extraLoads = ImmutableList.of();
 
     @Override
     public boolean equals(Object obj) {
@@ -1885,7 +1885,7 @@ public class Package extends Packageoid {
       if (transitiveLoads != null) {
         return transitiveLoads;
       } else if (directLoads != null) {
-        return computeTransitiveLoads(directLoads);
+        return computeTransitiveLoads(directLoads, extraLoads);
       } else {
         // Declarations not fully initialized.
         return null;
@@ -1928,7 +1928,42 @@ public class Package extends Packageoid {
         }
       } else {
         BazelModuleContext.visitLoadGraphRecursively(directLoads, visitor);
+        for (Label load : extraLoads) {
+          visitor.visit(load);
+        }
       }
+    }
+
+    /** Returns any extra Starlark files added as implicit loads (e.g. allowlists). */
+    public ImmutableList<Label> getExtraLoads() {
+      return extraLoads;
+    }
+
+    /**
+     * Returns an immutable {@link Declarations} equal to this one with {@code additionalLoads}
+     * added to its extra loads (or {@code this} if all of them are already present).
+     */
+    public Declarations withExtraLoads(Collection<Label> additionalLoads) {
+      checkImmutable();
+      if (additionalLoads.isEmpty()) {
+        return this;
+      }
+      Set<Label> combinedExtra = new LinkedHashSet<>(extraLoads);
+      if (!combinedExtra.addAll(additionalLoads)) {
+        return this;
+      }
+      ImmutableList<Label> newExtraLoads = ImmutableList.copyOf(combinedExtra);
+      if (transitiveLoads != null) {
+        Set<Label> combinedTransitive = new LinkedHashSet<>(transitiveLoads);
+        combinedTransitive.addAll(newExtraLoads);
+        return new Declarations(
+            packageArgs,
+            makeEnv,
+            directLoads,
+            ImmutableList.copyOf(combinedTransitive),
+            newExtraLoads);
+      }
+      return new Declarations(packageArgs, makeEnv, directLoads, transitiveLoads, newExtraLoads);
     }
 
     @CanIgnoreReturnValue
@@ -1951,11 +1986,13 @@ public class Package extends Packageoid {
         PackageArgs packageArgs,
         ImmutableMap<String, String> makeEnv,
         @Nullable ImmutableList<Module> directLoads,
-        @Nullable ImmutableList<Label> transitiveLoads) {
+        @Nullable ImmutableList<Label> transitiveLoads,
+        ImmutableList<Label> extraLoads) {
       this.packageArgs = checkNotNull(packageArgs);
       this.makeEnv = checkNotNull(makeEnv);
       this.directLoads = directLoads;
       this.transitiveLoads = transitiveLoads;
+      this.extraLoads = checkNotNull(extraLoads);
       checkArgument(
           directLoads == null ^ transitiveLoads == null,
           "Exactly one of directLoads and transitiveLoads must be set");
@@ -1998,6 +2035,16 @@ public class Package extends Packageoid {
       }
 
       @CanIgnoreReturnValue
+      public Builder addExtraLoad(Label label) {
+        checkNotNull(label);
+        if (!this.extraLoads.contains(label)) {
+          this.extraLoads =
+              ImmutableList.<Label>builder().addAll(this.extraLoads).add(label).build();
+        }
+        return this;
+      }
+
+      @CanIgnoreReturnValue
       private Builder checkLoadsNotSet() {
         checkState(directLoads == null, "Direct loads already set: %s", directLoads);
         checkState(transitiveLoads == null, "Transitive loads already set: %s", transitiveLoads);
@@ -2005,7 +2052,13 @@ public class Package extends Packageoid {
       }
 
       public Declarations build() {
-        return new Declarations(packageArgs, makeEnv, directLoads, transitiveLoads);
+        if (transitiveLoads != null && !extraLoads.isEmpty()) {
+          Set<Label> combined = new LinkedHashSet<>(transitiveLoads);
+          combined.addAll(extraLoads);
+          return new Declarations(
+              packageArgs, makeEnv, directLoads, ImmutableList.copyOf(combined), extraLoads);
+        }
+        return new Declarations(packageArgs, makeEnv, directLoads, transitiveLoads, extraLoads);
       }
 
       public Builder() {

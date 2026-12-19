@@ -18,7 +18,6 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
-import com.google.common.eventbus.EventBus;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
@@ -44,15 +43,16 @@ import javax.management.openmbean.CompositeData;
 final class MemoryPressureListener implements NotificationListener {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
-  private final AtomicReference<EventBus> eventBus = new AtomicReference<>();
+  private final AtomicReference<ImmutableList<MemoryPressureEvent.Handler>> listeners =
+      new AtomicReference<>(ImmutableList.of());
   private final AtomicReference<GcThrashingDetector> gcThrashingDetector = new AtomicReference<>();
   private final AtomicReference<GcChurningDetector> gcChurnDetector = new AtomicReference<>();
   private final Executor oomDetectorExecutor;
-  private final Executor eventBusExecutor;
+  private final Executor listenerExecutor;
 
-  private MemoryPressureListener(Executor oomDetectorExecutor, Executor eventBusExecutor) {
+  private MemoryPressureListener(Executor oomDetectorExecutor, Executor listenerExecutor) {
     this.oomDetectorExecutor = oomDetectorExecutor;
-    this.eventBusExecutor = eventBusExecutor;
+    this.listenerExecutor = listenerExecutor;
   }
 
   static MemoryPressureListener create() {
@@ -62,10 +62,10 @@ final class MemoryPressureListener implements NotificationListener {
         // handleNotification for GC events is not a typical Java thread - it doesn't work with
         // debugger breakpoints and may not show up in thread dumps.
         //
-        // Keep OOM detectors on a separate thread from EventBus subscribers so a slow subscriber
+        // Keep OOM detectors on a separate thread from registered listeners so a slow listener
         // cannot starve GC thrashing or churning detection (b/594374246).
         createSingleThreadExecutor("memory-pressure-oom-detector-%d"),
-        createSingleThreadExecutor("memory-pressure-event-bus-%d"));
+        createSingleThreadExecutor("memory-pressure-listener-%d"));
   }
 
   private static Executor createSingleThreadExecutor(String nameFormat) {
@@ -82,7 +82,7 @@ final class MemoryPressureListener implements NotificationListener {
   static MemoryPressureListener createFromBeans(
       List<GarbageCollectorMXBean> gcBeans,
       Executor oomDetectorExecutor,
-      Executor eventBusExecutor) {
+      Executor listenerExecutor) {
     ImmutableList<NotificationEmitter> tenuredGcEmitters = findTenuredCollectorBeans(gcBeans);
     if (tenuredGcEmitters.isEmpty()) {
       if (gcBeans.isEmpty()) {
@@ -90,7 +90,7 @@ final class MemoryPressureListener implements NotificationListener {
             "No garbage collector MXBeans are available. Memory-pressure notifications are "
                 + "disabled, so optional caches cannot be limited based on heap usage and peak "
                 + "memory may be higher.");
-        return new MemoryPressureListener(oomDetectorExecutor, eventBusExecutor);
+        return new MemoryPressureListener(oomDetectorExecutor, listenerExecutor);
       }
       var names =
           gcBeans.stream()
@@ -103,7 +103,7 @@ final class MemoryPressureListener implements NotificationListener {
     }
 
     MemoryPressureListener memoryPressureListener =
-        new MemoryPressureListener(oomDetectorExecutor, eventBusExecutor);
+        new MemoryPressureListener(oomDetectorExecutor, listenerExecutor);
     tenuredGcEmitters.forEach(e -> e.addNotificationListener(memoryPressureListener, null, null));
     return memoryPressureListener;
   }
@@ -155,50 +155,43 @@ final class MemoryPressureListener implements NotificationListener {
       return;
     }
 
+    String gcCause = gcInfo.getGcCause();
     MemoryPressureEvent event =
         MemoryPressureEvent.newBuilder()
-            .setWasManualGc(gcInfo.getGcCause().equals("System.gc()"))
-            .setWasGcLockerInitiatedGc(gcInfo.getGcCause().equals("GCLocker Initiated GC"))
+            .setWasManualGc(
+                gcCause.equals("System.gc()") || gcCause.equals("Heap Inspection Initiated GC"))
+            .setWasGcLockerInitiatedGc(gcCause.equals("GCLocker Initiated GC"))
             .setWasFullGc(GarbageCollectionMetricsUtils.isFullGc(gcInfo))
             .setTenuredSpaceUsedBytes(tenuredSpaceUsedBytes)
             .setTenuredSpaceMaxBytes(tenuredSpaceMaxBytes)
             .setDuration(Duration.ofMillis(gcInfo.getGcInfo().getDuration()))
             .build();
     oomDetectorExecutor.execute(() -> handleOomDetectors(event));
-    eventBusExecutor.execute(() -> postToEventBus(event));
+    listenerExecutor.execute(() -> notifyListeners(event));
   }
 
   private void handleOomDetectors(MemoryPressureEvent event) {
     GcThrashingDetector gcThrashingDetector = this.gcThrashingDetector.get();
     if (gcThrashingDetector != null) {
-      // Invoke the GcThrashingDetector directly instead of through the EventBus. This is because
-      // the point of GcThrashingDetector is to [conditionally] crash Blaze, but if we crash in a
-      // EventBus subscriber that means that CrashEvent and CommandCompleteEvent posted by
-      // BugReporter#handleCrash never get handled because EventBus defers recursive posts until
-      // after the posting subscriber has returned, but GcThrashingDetector halts the JVM and never
-      // returns.
       gcThrashingDetector.handle(event);
     }
     GcChurningDetector gcChurningDetector = this.gcChurnDetector.get();
     if (gcChurningDetector != null) {
-      // Same reasoning as above for invoking GcChurningDetector directly.
       gcChurningDetector.handle(event);
     }
   }
 
-  private void postToEventBus(MemoryPressureEvent event) {
-    // A null EventBus implies memory pressure event between commands with no active EventBus.
-    EventBus eventBus = this.eventBus.get();
-    if (eventBus != null) {
-      eventBus.post(event);
+  private void notifyListeners(MemoryPressureEvent event) {
+    for (MemoryPressureEvent.Handler listener : listeners.get()) {
+      listener.handleMemoryPressure(event);
     }
   }
 
   void initForInvocation(
-      EventBus eventBus,
+      ImmutableList<MemoryPressureEvent.Handler> listeners,
       GcThrashingDetector gcThrashingDetector,
       GcChurningDetector gcChurningDetector) {
-    this.eventBus.set(eventBus);
+    this.listeners.set(listeners);
     this.gcThrashingDetector.set(gcThrashingDetector);
     this.gcChurnDetector.set(gcChurningDetector);
   }
@@ -218,7 +211,7 @@ final class MemoryPressureListener implements NotificationListener {
   }
 
   void reset() {
-    eventBus.set(null);
+    listeners.set(ImmutableList.of());
     gcThrashingDetector.set(null);
     gcChurnDetector.set(null);
   }

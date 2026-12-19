@@ -32,12 +32,17 @@ import com.google.devtools.build.lib.skyframe.actiongraph.v2.PrintTask.StreamedP
 import com.google.devtools.build.lib.skyframe.actiongraph.v2.PrintTask.TextProtoPrintTask;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.Message;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.PrintStream;
-import java.util.ArrayList;
-import java.util.concurrent.BlockingQueue;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.concurrent.Callable;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import javax.annotation.Nullable;
 
 /** Manages the various streamed output channels of aquery. This does not support JSON format. */
 public class StreamedConsumingOutputHandler implements AqueryConsumingOutputHandler {
@@ -46,26 +51,33 @@ public class StreamedConsumingOutputHandler implements AqueryConsumingOutputHand
   private final OutputType outputType;
   private final OutputStream outputStream;
   private final CodedOutputStream codedOutputStream;
-  private final PrintStream printStream;
+  @Nullable private final Writer writer;
 
-  private final Object exitLock = new Object();
-  private volatile boolean readyToExit = false;
-  private final BlockingQueue<PrintTask> queue;
+  private final ReentrantLock lock = new ReentrantLock();
+  private final Condition notEmpty = lock.newCondition();
+  private final Condition notFull = lock.newCondition();
+  private final Condition exited = lock.newCondition();
+  private final Deque<PrintTask> queue = new ArrayDeque<>();
+  private final int maxQueueSize;
+  private boolean readyToExit = false;
 
+  @SuppressWarnings("DefaultCharset")
   public StreamedConsumingOutputHandler(
       OutputType outputType,
       OutputStream outputStream,
       CodedOutputStream codedOutputStream,
-      PrintStream printStream,
-      BlockingQueue<PrintTask> queue) {
+      int maxQueueSize) {
     this.outputType = outputType;
     Preconditions.checkArgument(
         outputType == BINARY || outputType == DELIMITED_BINARY || outputType == TEXT,
         "Only proto, streamed_proto and textproto outputs should be streamed.");
+    Preconditions.checkArgument(maxQueueSize > 0, "maxQueueSize must be positive");
     this.outputStream = outputStream;
     this.codedOutputStream = codedOutputStream;
-    this.printStream = printStream;
-    this.queue = queue;
+    // This code intentionally uses the platform default encoding.
+    this.writer =
+        outputType == TEXT ? new BufferedWriter(new OutputStreamWriter(outputStream)) : null;
+    this.maxQueueSize = maxQueueSize;
   }
 
   @Override
@@ -111,106 +123,104 @@ public class StreamedConsumingOutputHandler implements AqueryConsumingOutputHand
 
   @Override
   public Callable<Void> startConsumer() {
-    return new AqueryOutputTaskConsumer(queue);
+    return new AqueryOutputTaskConsumer();
   }
 
   @Override
   public void stopConsumer(boolean discardRemainingTasks) throws InterruptedException {
-    if (discardRemainingTasks) {
-      queue.drainTo(new ArrayList<>());
-    }
-    // This lock ensures that the method actually waits until the consumer properly exits,
-    // which prevents a race condition with the #close() method below.
-    synchronized (exitLock) {
-      queue.put(POISON_PILL);
-      while (!readyToExit) {
-        exitLock.wait();
+    lock.lock();
+    try {
+      if (discardRemainingTasks) {
+        queue.clear();
+        notFull.signalAll();
       }
+      enqueueTask(POISON_PILL);
+      while (!readyToExit) {
+        exited.await();
+      }
+    } finally {
+      lock.unlock();
     }
   }
 
   /** Construct the printing task and put it in the queue. */
   void addTaskToQueue(Message message, int fieldNumber, String messageLabel) {
-    // This means that there was an exception in the consumer.
-    if (readyToExit) {
-      return;
-    }
-    PrintTask task;
-    switch (outputType) {
-      case BINARY:
-        task = ProtoPrintTask.create(message, fieldNumber);
-        break;
-      case DELIMITED_BINARY:
-        task = StreamedProtoPrintTask.create(message, fieldNumber);
-        break;
-      case TEXT:
-        task = TextProtoPrintTask.create(message, messageLabel);
-        break;
-      default:
-        throw new IllegalStateException("Unknown outputType: " + outputType);
-    }
+    PrintTask task =
+        switch (outputType) {
+          case BINARY -> ProtoPrintTask.create(message, fieldNumber);
+          case DELIMITED_BINARY -> StreamedProtoPrintTask.create(message, fieldNumber);
+          case TEXT -> TextProtoPrintTask.create(message, messageLabel);
+          default -> throw new IllegalStateException("Unknown outputType: " + outputType);
+        };
+    lock.lock();
     try {
-      queue.put(task);
+      enqueueTask(task);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private void enqueueTask(PrintTask task) throws InterruptedException {
+    while (queue.size() >= maxQueueSize && !readyToExit) {
+      notFull.await();
+    }
+    if (!readyToExit) {
+      queue.addLast(task);
+      notEmpty.signal();
     }
   }
 
   @Override
   public void close() throws IOException {
     switch (outputType) {
-      case BINARY:
-        codedOutputStream.flush();
-        break;
-      case DELIMITED_BINARY:
-        outputStream.flush();
-        break;
-      case TEXT:
-        printStream.flush();
-        break;
-      default:
-        throw new IllegalStateException("Unknown outputType: " + outputType);
+      case BINARY -> codedOutputStream.flush();
+      case DELIMITED_BINARY -> outputStream.flush();
+      case TEXT -> writer.flush();
+      default -> throw new IllegalStateException("Unknown outputType: " + outputType);
     }
   }
 
   // Only runs on 1 single thread.
   private class AqueryOutputTaskConsumer implements Callable<Void> {
-    private final BlockingQueue<PrintTask> queue;
-
-    AqueryOutputTaskConsumer(BlockingQueue<PrintTask> queue) {
-      this.queue = queue;
-    }
-
     @Override
     public Void call() throws InterruptedException, IOException {
       try {
         while (true) {
-          PrintTask nextTask = queue.take();
+          PrintTask nextTask;
+          lock.lock();
+          try {
+            while (queue.isEmpty()) {
+              notEmpty.await();
+            }
+            nextTask = queue.removeFirst();
+            notFull.signal();
+          } finally {
+            lock.unlock();
+          }
 
           if (nextTask.equals(POISON_PILL)) {
-            synchronized (exitLock) {
-              readyToExit = true;
-              exitLock.notify();
-            }
             return null;
           }
           switch (outputType) {
-            case BINARY:
-              ProtoPrintTask.print(codedOutputStream, (ProtoPrintTask) nextTask);
-              break;
-            case DELIMITED_BINARY:
-              StreamedProtoPrintTask.print(outputStream, (StreamedProtoPrintTask) nextTask);
-              break;
-            case TEXT:
-              TextProtoPrintTask.print(printStream, (TextProtoPrintTask) nextTask);
-              break;
-            default:
-              throw new IllegalStateException("Unknown outputType " + outputType.formatName());
+            case BINARY -> ProtoPrintTask.print(codedOutputStream, (ProtoPrintTask) nextTask);
+            case DELIMITED_BINARY ->
+                StreamedProtoPrintTask.print(outputStream, (StreamedProtoPrintTask) nextTask);
+            case TEXT -> TextProtoPrintTask.print(writer, (TextProtoPrintTask) nextTask);
+            default ->
+                throw new IllegalStateException("Unknown outputType " + outputType.formatName());
           }
         }
       } finally {
-        // In case of an exception.
-        readyToExit = true;
+        lock.lock();
+        try {
+          readyToExit = true;
+          notFull.signalAll();
+          exited.signalAll();
+        } finally {
+          lock.unlock();
+        }
       }
     }
   }

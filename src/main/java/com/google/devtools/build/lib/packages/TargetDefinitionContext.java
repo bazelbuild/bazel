@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.Semaphore;
 import javax.annotation.Nullable;
@@ -500,6 +501,18 @@ public abstract class TargetDefinitionContext implements StarlarkThreadContext {
 
   public boolean containsErrors() {
     return recorder.containsErrors();
+  }
+
+  public Set<Target> getTargets() {
+    return recorder.getTargets();
+  }
+
+  public void addExtraStarlarkFileLoad(Label label) {
+    if (pkg.declarations instanceof Package.Declarations.Builder declarationsBuilder) {
+      declarationsBuilder.addExtraLoad(label);
+    } else {
+      pkg.declarations = pkg.declarations.withExtraLoads(ImmutableList.of(label));
+    }
   }
 
   /**

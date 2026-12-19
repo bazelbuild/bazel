@@ -104,6 +104,7 @@ public final class Types {
   public static final StarlarkType INT = new IntType();
   public static final StarlarkType FLOAT = new FloatType();
   public static final StarlarkType STR = new StrType();
+  public static final StarlarkType ELLIPSIS = new EllipsisType();
   // The type of a reified type value; for example, the type of the symbol introduced by a type
   // alias statement.
   public static final StarlarkType TYPE = new TypeType();
@@ -136,6 +137,7 @@ public final class Types {
   public static final TypeConstructor INT_CONSTRUCTOR = wrapType("int", INT);
   public static final TypeConstructor FLOAT_CONSTRUCTOR = wrapType("float", FLOAT);
   public static final TypeConstructor STR_CONSTRUCTOR = wrapType("str", STR);
+  public static final TypeConstructor ELLIPSIS_CONSTRUCTOR = wrapType("EllipsisType", ELLIPSIS);
   public static final TypeConstructor LIST_CONSTRUCTOR = wrapTypeConstructor("list", Types::list);
   public static final TypeConstructor DICT_CONSTRUCTOR = wrapTypeConstructor("dict", Types::dict);
   public static final TypeConstructor SET_CONSTRUCTOR = wrapTypeConstructor("set", Types::set);
@@ -169,6 +171,7 @@ public final class Types {
         .put("int", INT_CONSTRUCTOR)
         .put("float", FLOAT_CONSTRUCTOR)
         .put("str", STR_CONSTRUCTOR)
+        .put("EllipsisType", ELLIPSIS_CONSTRUCTOR)
         .put("list", LIST_CONSTRUCTOR)
         .put("dict", DICT_CONSTRUCTOR)
         .put("set", SET_CONSTRUCTOR)
@@ -505,6 +508,27 @@ public final class Types {
     }
   }
 
+  private static final class EllipsisType extends StarlarkType {
+    // Singleton.
+    private EllipsisType() {}
+
+    @Override
+    public String typeRepr() {
+      // Like in Python
+      return "EllipsisType";
+    }
+
+    @Override
+    public int hashCode() {
+      return EllipsisType.class.hashCode();
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      return obj instanceof EllipsisType;
+    }
+  }
+
   /**
    * Compact representation of the set of indices of mandatory parameters in a function signature.
    * Used by {@link GeneralCallableType}.
@@ -835,10 +859,21 @@ public final class Types {
 
     public abstract int getNumMandatoryParameters();
 
-    /** Returns the type of a non-residual parameter by index (in "run-time order"). */
+    /**
+     * Returns the type of a non-residual parameter by index (in "run-time order").
+     *
+     * @throws IndexOutOfBoundsException if {@code i} is not in the range [0, {@link
+     *     #getNumNonResidualParameters()}).
+     */
     public abstract StarlarkType getParameterType(int i);
 
-    /** Returns whether the non-residual parameter at the given index is mandatory. */
+    /**
+     * Returns whether the non-residual parameter at the given index (in "run-time order") is
+     * mandatory.
+     *
+     * @throws IndexOutOfBoundsException if {@code i} is not in the range [0, {@link
+     *     #getNumNonResidualParameters()}).
+     */
     public abstract boolean isMandatory(int i);
 
     @Nullable
@@ -916,7 +951,8 @@ public final class Types {
           if (i >= that.getNumPositionalOnlyParameters()) {
             // The mandatory parameter can be satisfied as a keyword.
             String name = that.getParameterNames().get(i);
-            if (isMandatory(getKeywordParameterIndex(name))) {
+            int thisParameterIndex = getKeywordParameterIndex(name);
+            if (thisParameterIndex >= 0 && isMandatory(thisParameterIndex)) {
               // ... and `this` is guaranteed to supply a keyword.
               continue;
             }
@@ -1112,7 +1148,7 @@ public final class Types {
 
     @Override
     public boolean isMandatory(int i) {
-      return false;
+      throw new IndexOutOfBoundsException(i);
     }
 
     @Nullable
@@ -1208,6 +1244,7 @@ public final class Types {
 
     @Override
     public boolean isMandatory(int i) {
+      checkElementIndex(i, getNumNonResidualParameters());
       return true;
     }
 
@@ -2323,6 +2360,17 @@ public final class Types {
         return typeSupplier.get();
       }
     };
+  }
+
+  /**
+   * Returns a type constructor of the given arity and name that always evaluates to {@link #ANY}.
+   *
+   * <p>Used for the runtime value of a type alias statement when type tagging is disabled, so that
+   * the alias can still be exported and loaded, and applied with its declared arity.
+   */
+  public static TypeConstructor alwaysAnyConstructor(String name, int arity) {
+    checkArgument(arity >= 0, "arity must be non-negative, got %s", arity);
+    return arity == 0 ? wrapType(name, ANY) : new TypeConstructor.Composite(name, arity, ANY);
   }
 
   static ImmutableList<StarlarkType> toStarlarkTypes(

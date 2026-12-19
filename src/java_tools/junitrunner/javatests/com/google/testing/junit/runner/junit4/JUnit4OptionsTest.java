@@ -22,13 +22,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /**
  * Tests for {@link JUnit4Options}
  */
-@RunWith(JUnit4.class)
 public class JUnit4OptionsTest {
 
   private static final Map<String, String> EMPTY_ENV = Collections.emptyMap();

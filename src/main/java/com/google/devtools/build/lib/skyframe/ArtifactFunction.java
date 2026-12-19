@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.skyframe;
 
 import static com.google.devtools.build.lib.skyframe.SkyValueRetrieverUtils.retrieveRemoteSkyValue;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
@@ -43,7 +44,6 @@ import com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalFuncti
 import com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalValue.ResolvedFile;
 import com.google.devtools.build.lib.skyframe.TraversalRequest.DirectTraversalRoot;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
@@ -130,14 +130,14 @@ public final class ArtifactFunction implements SkyFunction {
     if (remoteCachingDependencies.mode().isRetrievalEnabled()
         && !remoteCachingDependencies.getSkycacheAnalysisOnly()
         && !actionExecutor.shouldSkipRetrieval(derivedArtifact.getGeneratingActionKey())) {
-      switch (retrieveRemoteSkyValue(
-          artifact, env, remoteCachingDependencies, SerializableSkyKeyComputeState::new)) {
-        case SkyValueRetriever.Restart unused:
+      switch (retrieveRemoteSkyValue(artifact, env, remoteCachingDependencies)) {
+        case SkyValueRetriever.Restart _ -> {
           return null;
-        case SkyValueRetriever.RetrievedValue v:
-          return v.value();
-        case SkyValueRetriever.NoCachedData unused:
-          break;
+        }
+        case SkyValueRetriever.RetrievedValue(SkyValue value) -> {
+          return value;
+        }
+        case SkyValueRetriever.NoCachedData _ -> {}
       }
     }
 
@@ -254,31 +254,6 @@ public final class ArtifactFunction implements SkyFunction {
         if (artifact.getParent().equals(parent)) {
           sawTreeChild = true;
           treeBuilder.putChild((TreeFileArtifact) artifact, entry.getValue());
-        }
-      }
-
-      for (Map.Entry<Artifact, TreeArtifactValue> entry :
-          actionExecutionValue.getAllTreeArtifactValues().entrySet()) {
-        Artifact artifact = entry.getKey();
-        Preconditions.checkState(
-            artifact.hasParent(),
-            "Parentless artifact %s found in ActionExecutionValue for %s: %s %s",
-            artifact,
-            actionKey,
-            actionExecutionValue,
-            artifactDependencies);
-        Preconditions.checkState(
-            artifact.isSubTreeArtifact(), "Artifact %s is not a subdirectory artifact", artifact);
-
-        if (artifact.getParent().equals(parent)) {
-          sawTreeChild = true;
-          // Flatten the TreeArtifactValue from subdirectories.
-          TreeArtifactValue treeArtifactValue =
-              Preconditions.checkNotNull(actionExecutionValue.getTreeArtifactValue(artifact));
-          for (Map.Entry<TreeFileArtifact, FileArtifactValue> childEntry :
-              treeArtifactValue.getChildValues().entrySet()) {
-            treeBuilder.putChild(childEntry.getKey(), childEntry.getValue());
-          }
         }
       }
 
@@ -531,7 +506,8 @@ public final class ArtifactFunction implements SkyFunction {
   public static final class SourceArtifactException extends Exception implements DetailedException {
     private final DetailedExitCode detailedExitCode;
 
-    private SourceArtifactException(DetailedExitCode detailedExitCode, Exception e) {
+    @VisibleForTesting
+    SourceArtifactException(DetailedExitCode detailedExitCode, Exception e) {
       super(detailedExitCode.getFailureDetail().getMessage(), e);
       this.detailedExitCode = detailedExitCode;
     }

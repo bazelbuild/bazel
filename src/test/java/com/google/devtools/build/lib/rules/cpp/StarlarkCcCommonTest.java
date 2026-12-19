@@ -1381,20 +1381,15 @@ public class StarlarkCcCommonTest extends BuildViewTestCase {
         ccCompilationContext.getDeclaredIncludeSrcs().toList().stream()
             .map(Artifact::getFilename)
             .collect(toImmutableList());
-    if (analysisMock.isThisBazel()) {
-      // Bazel's MODULE.bazel pins rules_cc 0.2.25, which omits direct_*_headers from headers.
-      assertThat(declaredIncludeSrcs).containsExactly("lib.h", "header.h", "dep1.h", "dep2.h");
-    } else {
-      assertThat(declaredIncludeSrcs)
-          .containsExactly(
-              "lib.h",
-              "header.h",
-              "public_header.h",
-              "private_header.h",
-              "textual_header.h",
-              "dep1.h",
-              "dep2.h");
-    }
+    assertThat(declaredIncludeSrcs)
+        .containsExactly(
+            "lib.h",
+            "header.h",
+            "public_header.h",
+            "private_header.h",
+            "textual_header.h",
+            "dep1.h",
+            "dep2.h");
 
     StructImpl myInfo = getMyInfoFromTarget(getConfiguredTarget("//a:r"));
 
@@ -6453,7 +6448,7 @@ public class StarlarkCcCommonTest extends BuildViewTestCase {
     setupCcOutputsTest();
     reporter.removeHandler(failFastHandler);
 
-    for (String extension : Link.OBJECT_FILETYPES.getExtensions()) {
+    for (String extension : ImmutableList.of(".o", ".obj", ".pic.o", ".opb", ".bc")) {
       scratch.deleteFile("foo/BUILD");
       scratch.file(
           "foo/BUILD",

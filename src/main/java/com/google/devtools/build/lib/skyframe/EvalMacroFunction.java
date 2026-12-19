@@ -205,6 +205,11 @@ public final class EvalMacroFunction implements SkyFunction {
     } catch (NoSuchPackageException e) {
       throw new EvalMacroFunctionException(e);
     }
+    StarlarkAllowlist.checkOversizedTransitiveClosureAllowlist(
+        packageFactory, packagePieceBuilder, env);
+    if (env.valuesMissing()) {
+      return null;
+    }
     PackagePiece.ForMacro packagePiece = packagePieceBuilder.finishBuild();
     packagePieceBuilder.getLocalEventHandler().replayOn(env.getListener());
 

@@ -54,7 +54,6 @@ import net.starlark.java.syntax.Location;
 import net.starlark.java.syntax.Resolver;
 import net.starlark.java.syntax.ReturnStatement;
 import net.starlark.java.syntax.SliceExpression;
-import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.Statement;
 import net.starlark.java.syntax.StringLiteral;
 import net.starlark.java.syntax.TokenKind;
@@ -62,7 +61,7 @@ import net.starlark.java.syntax.TypeAliasStatement;
 import net.starlark.java.syntax.TypeApplication;
 import net.starlark.java.syntax.TypeConstructor;
 import net.starlark.java.syntax.TypeTable;
-import net.starlark.java.syntax.Types.CallableType;
+import net.starlark.java.syntax.Types;
 import net.starlark.java.syntax.UnaryOperatorExpression;
 import net.starlark.java.syntax.VarStatement;
 
@@ -241,13 +240,6 @@ final class Eval {
         rfn.getParameters().size() - (rfn.hasKwargs() ? 1 : 0) - (rfn.hasVarargs() ? 1 : 0);
 
     StarlarkFunction fn = fn(fr);
-    // Used only for dynamic type checking of parameter default values; if there are no type
-    // annotations on the function's signature, there's nothing to type check.
-    @Nullable CallableType annotatedFunctionType = fn.getAnnotatedChildFunctionType(rfn);
-    boolean dynamicTypeCheckingEnabled =
-        fr.thread
-            .getSemantics()
-            .getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
     for (int i = 0; i < nparams; i++) {
       Expression expr = rfn.getParameters().get(i).getDefaultValue();
       if (expr == null && defaults == null) {
@@ -258,20 +250,6 @@ final class Eval {
       }
       Object defaultValue = expr == null ? StarlarkFunction.MANDATORY : eval(fr, expr);
       defaults[i - (nparams - defaults.length)] = defaultValue;
-
-      if (dynamicTypeCheckingEnabled && annotatedFunctionType != null) {
-        // Typecheck the default value
-        StarlarkType parameterType = annotatedFunctionType.getParameterType(i);
-        if (!TypeChecker.isValueSubtypeOf(
-            defaultValue, parameterType, fr.thread.getSemantics(), fr.thread.getTypeContext())) {
-          throw Starlark.errorf(
-              "%s(): parameter '%s' has default value of type '%s', declares '%s'",
-              rfn.getName(),
-              rfn.getParameterNames().get(i),
-              Starlark.getStarlarkType(defaultValue, fr.thread.getSemantics()),
-              parameterType);
-        }
-      }
     }
     if (defaults == null) {
       defaults = EMPTY;
@@ -357,14 +335,15 @@ final class Eval {
   private static TokenKind execTypeAlias(StarlarkThread.Frame fr, TypeAliasStatement node) {
     // The dynamic behavior of the type alias statement is to ignore the RHS, and to assign a
     // StarlarkValue wrapping the statically-computed type constructor (computed by TypeTagger and
-    // saved in the TypeTable) to the LHS.
+    // saved in the TypeTable) to the LHS. If type tagging is disabled, bind a dummy Any-valued type
+    // constructor of the same arity so the alias can still be exported and loaded.
     @Nullable TypeTable typeTable = fn(fr).getTypeTable();
-    // Assign a value to the type alias identifier only if type tagging is enabled.
-    if (typeTable != null) {
-      TypeConstructor typeConstructor =
-          checkNotNull(typeTable.getTypeConstructor(node.getIdentifier().getBinding()));
-      assignIdentifier(fr, node.getIdentifier(), TypeConstructorValue.of(typeConstructor));
-    }
+    TypeConstructor typeConstructor =
+        typeTable != null
+            ? checkNotNull(typeTable.getTypeConstructor(node.getIdentifier().getBinding()))
+            : Types.alwaysAnyConstructor(
+                node.getIdentifier().getName(), node.getParameters().size());
+    assignIdentifier(fr, node.getIdentifier(), TypeConstructorValue.of(typeConstructor));
     return TokenKind.PASS;
   }
 
@@ -673,9 +652,10 @@ final class Eval {
       case SliceExpression slice -> evalSlice(fr, slice);
       case StringLiteral str -> str.getValue();
       case UnaryOperatorExpression unop -> evalUnaryOperator(fr, unop);
-      // Ellipsis and TypeApplication only appear in type expressions and should be unreachable from
-      // evaluated code.
-      case Ellipsis _, TypeApplication _ ->
+      case Ellipsis ellipsis -> Starlark.ELLIPSIS;
+      // TypeApplication only appear in type expressions and should be unreachable from evaluated
+      // code.
+      case TypeApplication _ ->
           throw new IllegalArgumentException(
               "unexpected expression: " + expr.getClass().getSimpleName());
     };

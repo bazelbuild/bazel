@@ -30,23 +30,7 @@ fn page_base(page_id: u32) -> *mut u8 {
 
 #[gtest]
 fn alloc_write_read_and_dealloc_across_small_bins() {
-    let sizes = [
-        0usize,
-        1,
-        8,
-        9,
-        128,
-        129,
-        136,
-        160,
-        161,
-        256,
-        257,
-        512,
-        4_096,
-        4_097,
-        CompactAllocator::MAX_BLOCK_SIZE,
-    ];
+    let sizes = [0usize, 1, 8, 9, 128, 129, 136, 160, 161, 256, 257, 512, 4_096, 4_097, 8_192];
 
     // Allocate two blocks per size to verify non-overlap across bin and octave boundaries.
     let mut live: Vec<(CompactPtr<u8>, usize, u8)> = Vec::new();
@@ -85,10 +69,10 @@ fn alloc_write_read_and_dealloc_across_small_bins() {
 }
 
 #[gtest]
-fn alloc_honors_alignments_up_to_64_bytes() {
+fn alloc_honors_small_and_over_aligned_layouts() {
     let mut live: Vec<(CompactPtr<u8>, usize, u8)> = Vec::new();
     let mut seq = 0u8;
-    for &align in &[1usize, 2, 4, 8, 16, 32, 64] {
+    for &align in &[1usize, 2, 4, 8, 16, 32, 64, 128, 4_096, 65_536] {
         for &size in &[1usize, align, align + 7, 4_097] {
             for _ in 0..2 {
                 let layout = Layout::from_size_align(size, align).expect("valid layout");
@@ -228,13 +212,15 @@ fn concurrent_alloc_dealloc_and_evict() {
                 let tx = senders[t % CONSUMERS].clone();
                 s.spawn(move || {
                     for i in 0..ALLOCS_PER_PRODUCER {
-                        let size = match (t + i) % 4 {
-                            0 => 16,
-                            1 => 64,
-                            2 => 512,
-                            _ => 4_096,
+                        let (size, align) = match (t + i) % 6 {
+                            0 => (16, 8),
+                            1 => (64, 8),
+                            2 => (512, 8),
+                            3 => (4_096, 8),
+                            4 => (64, 128),
+                            _ => (16_384, 8),
                         };
-                        let layout = Layout::from_size_align(size, 8).expect("valid layout");
+                        let layout = Layout::from_size_align(size, align).expect("valid layout");
                         let cptr = CompactAllocator::alloc(layout);
                         let tag = ((t * 31 + i) & 0xff) as u8;
                         // SAFETY: `cptr` points to a freshly allocated block of `size` bytes.
@@ -312,15 +298,112 @@ fn dealloc_invalid_inputs_panic_without_poisoning_state() {
 }
 
 #[gtest]
-#[should_panic(expected = "supports sizes up to")]
-fn alloc_oversized_layout_panics() {
-    let layout = Layout::from_size_align(CompactAllocator::MAX_BLOCK_SIZE + 8, 8).expect("valid");
-    let _ = CompactAllocator::alloc(layout);
+fn oversized_and_over_aligned_allocations_unregister_immediately_on_dealloc() {
+    let _ = CompactAllocator::evict_empty_pages();
+    for &(size, align) in
+        &[(0usize, 128usize), (16, 128), (8_193, 1), (8_200, 8), (32_768, 64), (131_072, 4_096)]
+    {
+        let layout = Layout::from_size_align(size, align).expect("valid layout");
+        let cptr = CompactAllocator::alloc(layout);
+        let page_id = cptr.page_id();
+        let ptr = cptr.as_ptr();
+        expect_eq!(cptr.byte_offset(), 0);
+        expect_false!(page_base(page_id).is_null());
+        expect_eq!(ptr.addr() % align.max(PageTable::ALIGN), 0);
+        // Live standalone pages must never be evicted.
+        expect_eq!(CompactAllocator::evict_empty_pages(), 0);
+        // SAFETY: `cptr` points to a freshly allocated standalone block of `size` bytes.
+        unsafe {
+            if size > 0 {
+                ptr.write_bytes(0x5A, size);
+                let slice = std::slice::from_raw_parts(ptr, size);
+                expect_true!(slice.iter().all(|&b| b == 0x5A));
+            }
+            CompactAllocator::dealloc(cptr);
+        }
+        expect_true!(page_base(page_id).is_null());
+    }
 }
 
 #[gtest]
-#[should_panic(expected = "supports alignments up to")]
-fn alloc_over_aligned_layout_panics() {
-    let layout = Layout::from_size_align(64, CompactAllocator::MAX_ALIGN * 2).expect("valid");
+#[should_panic(expected = "unregistered page_id")]
+fn dealloc_standalone_double_free_panics_without_poisoning_state() {
+    let layout = Layout::from_size_align(8_200, 8).expect("valid layout");
+    struct VerifyNotPoisoned(Layout);
+    impl Drop for VerifyNotPoisoned {
+        fn drop(&mut self) {
+            let fresh = CompactAllocator::alloc(self.0);
+            // SAFETY: `fresh` was just allocated and is freed once.
+            unsafe {
+                CompactAllocator::dealloc(fresh);
+            }
+        }
+    }
+
+    let _verify = VerifyNotPoisoned(layout);
+    let cptr = CompactAllocator::alloc(layout);
+    let page_id = cptr.page_id();
+
+    // Valid dealloc succeeds and unregisters immediately.
+    // SAFETY: `cptr` was just allocated and is freed once here.
+    unsafe {
+        CompactAllocator::dealloc(cptr);
+    }
+    assert!(page_base(page_id).is_null());
+
+    // Double-free of an unregistered standalone page panics without poisoning `STATE`.
+    // SAFETY: Intentionally double-freeing an unregistered page to verify defensive panic.
+    unsafe {
+        CompactAllocator::dealloc(cptr);
+    }
+}
+
+#[gtest]
+#[should_panic(expected = "standalone block offset must be 0")]
+fn dealloc_standalone_nonzero_offset_panics_without_poisoning_state() {
+    let _ = CompactAllocator::evict_empty_pages();
+    let small_layout = Layout::from_size_align(32, 8).expect("valid layout");
+    let first = CompactAllocator::alloc(small_layout);
+    let stale_nonzero = CompactAllocator::alloc(small_layout);
+    assert_eq!(first.page_id(), stale_nonzero.page_id());
+    assert_eq!(stale_nonzero.byte_offset(), 32);
+
+    // SAFETY: `first` and `stale_nonzero` were just allocated and are freed once here.
+    unsafe {
+        CompactAllocator::dealloc(first);
+        CompactAllocator::dealloc(stale_nonzero);
+    }
+    assert_eq!(CompactAllocator::evict_empty_pages(), 1);
+
+    // `PageTable` recycles `page_id`s in LIFO order, so under `--test-threads=1` this standalone
+    // allocation reuses the exact `page_id` from `stale_nonzero`.
+    let standalone =
+        CompactAllocator::alloc(Layout::from_size_align(16_384, 8).expect("valid layout"));
+    assert_eq!(standalone.page_id(), stale_nonzero.page_id());
+
+    struct VerifyLiveAndFree(CompactPtr<u8>);
+    impl Drop for VerifyLiveAndFree {
+        fn drop(&mut self) {
+            assert!(!page_base(self.0.page_id()).is_null());
+            // SAFETY: `self.0` is still live because the invalid offset dealloc did not free it.
+            unsafe {
+                CompactAllocator::dealloc(self.0);
+            }
+            assert!(page_base(self.0.page_id()).is_null());
+        }
+    }
+    let _cleanup = VerifyLiveAndFree(standalone);
+
+    // SAFETY: Intentionally passing a stale non-zero offset for a live standalone page to verify
+    // defensive panic without freeing the live allocation or poisoning `STATE`.
+    unsafe {
+        CompactAllocator::dealloc(stale_nonzero);
+    }
+}
+
+#[gtest]
+#[should_panic(expected = "must not overflow")]
+fn alloc_overflowing_aligned_layout_panics() {
+    let layout = Layout::from_size_align(isize::MAX as usize, 1).expect("valid layout");
     let _ = CompactAllocator::alloc(layout);
 }

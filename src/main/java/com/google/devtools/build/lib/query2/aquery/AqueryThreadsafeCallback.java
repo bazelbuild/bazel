@@ -27,7 +27,6 @@ import com.google.devtools.build.lib.query2.PostAnalysisQueryEnvironment.TopLeve
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.TargetAccessor;
 import com.google.devtools.build.lib.skyframe.RuleConfiguredTargetValue;
 import java.io.OutputStream;
-import java.io.PrintStream;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -41,7 +40,7 @@ public abstract class AqueryThreadsafeCallback
     extends NamedThreadSafeOutputFormatterCallback<ConfiguredTargetValue> {
   protected final ExtendedEventHandler eventHandler;
   protected final AqueryOptions options;
-  protected final PrintStream printStream;
+  @Nullable protected final OutputStream outputStream;
   protected final ConfiguredTargetValueAccessor accessor;
   protected final TopLevelConfigurations topLevelConfigurations;
   @Nullable protected final TopLevelArtifactContext topLevelArtifactContext;
@@ -55,7 +54,7 @@ public abstract class AqueryThreadsafeCallback
       @Nullable TopLevelArtifactContext topLevelArtifactContext) {
     this.eventHandler = eventHandler;
     this.options = options;
-    this.printStream = out == null ? null : new PrintStream(out);
+    this.outputStream = out;
     this.accessor = (ConfiguredTargetValueAccessor) accessor;
     this.topLevelConfigurations = topLevelConfigurations;
     this.topLevelArtifactContext = topLevelArtifactContext;

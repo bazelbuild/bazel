@@ -16,13 +16,12 @@ package com.google.devtools.build.lib.runtime;
 import static com.google.common.base.Preconditions.checkState;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
-import com.google.common.eventbus.Subscribe;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.BuildResult.BuildToolLogCollection;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.profiler.Profiler;
@@ -99,8 +98,6 @@ public final class ThreadDumpModule extends BlazeModule {
             uploader);
     var oldThreadDumpTask = threadDumpTaskRef.getAndSet(threadDumpTask);
     checkState(oldThreadDumpTask == null);
-
-    env.getEventBus().register(this);
   }
 
   private static BuildEventArtifactUploader newUploader(
@@ -143,9 +140,9 @@ public final class ThreadDumpModule extends BlazeModule {
     }
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) {
-    shutdown(event.getResult().getBuildToolLogCollection());
+  @Override
+  public void buildComplete(BuildResult result) {
+    shutdown(result.getBuildToolLogCollection());
   }
 
   private void shutdown(@Nullable BuildToolLogCollection buildToolLogCollection) {

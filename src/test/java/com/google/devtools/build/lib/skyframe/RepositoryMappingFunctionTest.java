@@ -383,4 +383,74 @@ public class RepositoryMappingFunctionTest extends BuildViewTestCase {
     assertThat(builtinsMapping.get("_builtins")).isEqualTo(RepositoryName.create("_builtins"));
     assertThat(builtinsMapping.get("")).isEqualTo(RepositoryName.MAIN);
   }
+
+  @Test
+  public void testRepoNameMapping_rootModuleExtensionRepo() throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        module(name = "aaa", version = "0.1", repo_name = "aaa_repo")
+        ext = use_extension("//:ext.bzl", "ext")
+        use_repo(ext, "root_gen")
+        """);
+    scratch.file("BUILD");
+    scratch.file(
+        "ext.bzl",
+        """
+        def _repo_impl(ctx):
+            ctx.file("BUILD", "")
+        _repo = repository_rule(_repo_impl)
+        def _ext_impl(_ctx):
+            _repo(name = "root_gen")
+        ext = module_extension(_ext_impl)
+        """);
+
+    SkyKey skyKey = RepositoryMappingValue.key(RepositoryName.create("+ext+root_gen"));
+    EvaluationResult<RepositoryMappingValue> result = eval(skyKey);
+
+    assertThat(result.hasError()).isFalse();
+    RepositoryMappingValue mappingValue = result.get(skyKey);
+    assertThat(mappingValue.associatedModuleName()).isEqualTo("aaa");
+    assertThat(mappingValue.associatedModuleVersion()).isEqualTo("0.1");
+    assertThat(mappingValue.moduleRepoName()).isEqualTo("aaa_repo");
+  }
+
+  @Test
+  public void testRepoNameMapping_nonRegistryOverrideExtensionRepo() throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        module(name = "aaa", version = "0.1")
+        bazel_dep(name = "bbb")
+        local_path_override(module_name = "bbb", path = "/bbb")
+        ext = use_extension("@bbb//:ext.bzl", "ext")
+        use_repo(ext, "bbb_gen")
+        """);
+    scratch.file("/bbb/MODULE.bazel", "module(name = 'bbb', version = '2.0', repo_name = 'bbb_r')");
+    scratch.file("/bbb/BUILD");
+    scratch.file(
+        "/bbb/ext.bzl",
+        """
+        def _repo_impl(ctx):
+            ctx.file("BUILD", "")
+        _repo = repository_rule(_repo_impl)
+        def _ext_impl(_ctx):
+            _repo(name = "bbb_gen")
+        ext = module_extension(_ext_impl)
+        """);
+
+    SkyKey moduleKey = RepositoryMappingValue.key(RepositoryName.create("bbb+"));
+    EvaluationResult<RepositoryMappingValue> moduleResult = eval(moduleKey);
+    assertThat(moduleResult.hasError()).isFalse();
+    assertThat(moduleResult.get(moduleKey).associatedModuleName()).isEqualTo("bbb");
+    assertThat(moduleResult.get(moduleKey).associatedModuleVersion()).isEqualTo("2.0");
+    assertThat(moduleResult.get(moduleKey).moduleRepoName()).isEqualTo("bbb_r");
+
+    SkyKey extKey = RepositoryMappingValue.key(RepositoryName.create("bbb++ext+bbb_gen"));
+    EvaluationResult<RepositoryMappingValue> extResult = eval(extKey);
+    assertThat(extResult.hasError()).isFalse();
+    assertThat(extResult.get(extKey).associatedModuleName()).isEqualTo("bbb");
+    assertThat(extResult.get(extKey).associatedModuleVersion()).isEqualTo("2.0");
+    assertThat(extResult.get(extKey).moduleRepoName()).isEqualTo("bbb_r");
+  }
 }

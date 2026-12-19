@@ -158,7 +158,7 @@ public class BuiltinsInjectionTest extends BuildViewTestCase {
           .setFilesToBuild(
               NestedSetBuilder.wrap(Order.STABLE_ORDER, ruleContext.getOutputArtifacts()))
           .setRunfilesSupport(null, null)
-          .add(RunfilesProvider.class, RunfilesProvider.simple(Runfiles.EMPTY))
+          .addProvider(RunfilesProvider.class, RunfilesProvider.simple(Runfiles.EMPTY))
           .build();
     }
   }

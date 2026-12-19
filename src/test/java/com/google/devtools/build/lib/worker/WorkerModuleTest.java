@@ -26,7 +26,7 @@ import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase.RecordingExceptionHandler;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.events.EventBusEventHandler;
@@ -47,17 +47,18 @@ import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 /** Tests for WorkerModule. I bet you didn't see that coming, eh? */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public class WorkerModuleTest {
   @Rule public final MockitoRule mockito = MockitoJUnit.rule();
   @Mock CommandEnvironment env;
@@ -77,7 +78,7 @@ public class WorkerModuleTest {
     setupEnvironment("/outputRoot");
 
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
 
     assertThat(storedEventHandler.getEvents()).isEmpty();
     assertThat(fs.getPath("/outputRoot/outputBase/bazel-workers").exists()).isFalse();
@@ -98,7 +99,7 @@ public class WorkerModuleTest {
     setupEnvironment("/outputRoot");
 
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).isEmpty();
 
     Path workerDir = fs.getPath("/outputRoot/outputBase/bazel-workers");
@@ -108,7 +109,7 @@ public class WorkerModuleTest {
     WorkerPool oldPool = module.workerPool;
     options.setWorkerSandboxing(ImmutableList.of(Maps.immutableEntry("", true)));
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).isEmpty();
     assertThat(module.workerPool).isSameInstanceAs(oldPool);
     assertThat(aLog.exists()).isTrue();
@@ -122,7 +123,7 @@ public class WorkerModuleTest {
     setupEnvironment("/outputRoot");
 
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).isEmpty();
 
     // Log file from old root, doesn't get cleaned
@@ -134,7 +135,7 @@ public class WorkerModuleTest {
     WorkerPool oldPool = module.workerPool;
     setupEnvironment("/otherRootDir");
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).hasSize(1);
     assertThat(storedEventHandler.getEvents().get(0).getMessage())
         .contains("Worker factory configuration has changed");
@@ -157,7 +158,7 @@ public class WorkerModuleTest {
 
     module.beforeCommand(env);
     // Check that new pools/factories are made with default options
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).isEmpty();
 
     WorkerPool oldPool = module.workerPool;
@@ -167,7 +168,7 @@ public class WorkerModuleTest {
     when(request.getOptions(WorkerOptions.class)).thenReturn(newOptions);
 
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).hasSize(1);
     assertThat(storedEventHandler.getEvents().get(0).getMessage())
         .contains("Worker factory configuration has changed");
@@ -187,7 +188,7 @@ public class WorkerModuleTest {
     oldLog.createSymbolicLink(PathFragment.EMPTY_FRAGMENT);
 
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
 
     assertThat(storedEventHandler.getEvents()).isEmpty();
     assertThat(fs.getPath("/outputRoot/outputBase/bazel-workers").exists()).isTrue();
@@ -204,13 +205,13 @@ public class WorkerModuleTest {
 
     module.beforeCommand(env);
     // Check that new pools/factories are made with default options
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).isEmpty();
 
     WorkerPool oldPool = module.workerPool;
     options.setWorkerMaxMultiplexInstances(Lists.newArrayList(Maps.immutableEntry("foo", 42)));
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).hasSize(1);
     assertThat(storedEventHandler.getEvents().get(0).getMessage())
         .contains("Worker pool configuration has changed");
@@ -227,13 +228,13 @@ public class WorkerModuleTest {
 
     module.beforeCommand(env);
     // Check that new pools/factories are made with default options
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).isEmpty();
 
     WorkerPool oldPool = module.workerPool;
     options.setWorkerMaxInstances(Lists.newArrayList(Maps.immutableEntry("bar", 3)));
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(storedEventHandler.getEvents()).hasSize(1);
     assertThat(storedEventHandler.getEvents().get(0).getMessage())
         .contains("Worker pool configuration has changed");
@@ -252,7 +253,7 @@ public class WorkerModuleTest {
     Path workerDir = fs.getPath("/outputRoot/outputBase/bazel-workers");
 
     // Check that new pools/factories can be created without a worker dir.
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
 
     // But once we try to get a worker, it should fail. This forces a situation where we can't
     // have a workerDir.
@@ -281,14 +282,46 @@ public class WorkerModuleTest {
     Path staleTrash = trashBase.getChild("random-trash");
 
     staleTrash.createDirectoryAndParents();
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     // Trash is cleaned upon first build.
     assertThat(staleTrash.exists()).isFalse();
 
     staleTrash.createDirectoryAndParents();
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     // Trash is not cleaned upon subsequent builds.
     assertThat(staleTrash.exists()).isTrue();
+  }
+
+  @Test
+  public void buildComplete_respectsWorkerQuitAfterBuild(
+      @TestParameter boolean workerQuitAfterBuild)
+      throws IOException, AbruptExitException, OptionsParsingException {
+    WorkerModule module = new WorkerModule();
+    WorkerOptions options =
+        Options.parse(
+                WorkerOptions.class,
+                "--experimental_total_worker_memory_limit_mb=100",
+                workerQuitAfterBuild ? "--worker_quit_after_build" : "--noworker_quit_after_build")
+            .getOptions();
+    when(request.getOptions(WorkerOptions.class)).thenReturn(options);
+    setupEnvironment("/outputRoot");
+    when(startupOptionsProvider.getOptions(WorkerOptions.class)).thenReturn(options);
+    when(env.getOptions()).thenReturn(startupOptionsProvider);
+
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    assertThat(module.workerPool).isNotNull();
+    assertThat(module.workerLifecycleManager).isNotNull();
+
+    module.buildComplete(new BuildResult(/* startTimeMillis= */ 1));
+    module.afterCommand();
+
+    if (workerQuitAfterBuild) {
+      assertThat(module.workerPool).isNull();
+    } else {
+      assertThat(module.workerPool).isNotNull();
+    }
+    assertThat(module.workerLifecycleManager).isNull();
   }
 
   private void setupEnvironment(String rootDir) throws IOException, AbruptExitException {
@@ -331,11 +364,6 @@ public class WorkerModuleTest {
     when(env.getReporter())
         .thenReturn(new Reporter(new EventBusEventHandler(eventBus), storedEventHandler));
   }
-
-  private static BuildStartingEvent buildStartingEvent(BuildRequest request) {
-    return BuildStartingEvent.create("", false, request, "/workspace", "/workspace");
-  }
-
   @Test
   public void beforeCommand_clean_shutsDownWorkerPool() throws Exception {
     WorkerModule module = new WorkerModule();
@@ -344,7 +372,7 @@ public class WorkerModuleTest {
     setupEnvironment("/outputRoot");
 
     module.beforeCommand(env);
-    module.buildStarting(buildStartingEvent(request));
+    module.buildStarting(request);
     assertThat(module.workerPool).isNotNull();
 
     OptionsParser parser = OptionsParser.builder().optionsClasses(WorkerOptions.class).build();

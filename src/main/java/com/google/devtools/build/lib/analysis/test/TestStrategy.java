@@ -14,7 +14,6 @@
 
 package com.google.devtools.build.lib.analysis.test;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.base.Verify;
@@ -451,22 +450,6 @@ public abstract class TestStrategy implements TestActionContext {
     return executionOptions.getTestTmpDir() != null
         ? workspace.getRelative(executionOptions.getTestTmpDir()).getRelative(TEST_TMP_ROOT)
         : execRoot.getRelative(TEST_TMP_ROOT);
-  }
-
-  /**
-   * Returns a subset containing all variables in the given list if they are defined in the given
-   * environment.
-   */
-  @VisibleForTesting
-  public static Map<String, String> getMapping(
-      Iterable<String> variables, Map<String, String> environment) {
-    Map<String, String> result = new HashMap<>();
-    for (String var : variables) {
-      if (environment.containsKey(var)) {
-        result.put(var, environment.get(var));
-      }
-    }
-    return result;
   }
 
   protected static void closeSuppressed(Throwable e, @Nullable Closeable c) {

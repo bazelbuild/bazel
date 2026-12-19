@@ -100,10 +100,13 @@ public class BazelRuleClassProvider {
           .put(OS.WINDOWS, PathFragment.create("C:/msys64/usr/bin/bash.exe"))
           .put(OS.FREEBSD, PathFragment.create("/usr/local/bin/bash"))
           .put(OS.OPENBSD, PathFragment.create("/usr/local/bin/bash"))
-          .put(OS.LINUX, PathFragment.create("/bin/bash"))
-          .put(OS.DARWIN, PathFragment.create("/bin/bash"))
+          .put(OS.LINUX, FALLBACK_SHELL)
+          .put(OS.DARWIN, FALLBACK_SHELL)
           .put(OS.UNKNOWN, FALLBACK_SHELL)
           .buildOrThrow();
+
+  private static final PathFragment USR_BIN = PathFragment.create("usr/bin");
+  private static final PathFragment BIN = PathFragment.create("bin");
 
   /**
    * {@link com.google.devtools.build.lib.skyframe.config.BuildConfigurationFunction} constructs
@@ -363,10 +366,10 @@ public class BazelRuleClassProvider {
     // Attempt to compute the MSYS root (the real Windows path of "/") from `sh`.
     if (sh != null && sh.getParentDirectory() != null) {
       newPath = sh.getParentDirectory().getPathString();
-      if (sh.getParentDirectory().endsWith(PathFragment.create("usr/bin"))) {
+      if (sh.getParentDirectory().endsWith(USR_BIN)) {
         newPath +=
             ";" + sh.getParentDirectory().getParentDirectory().replaceName("bin").getPathString();
-      } else if (sh.getParentDirectory().endsWith(PathFragment.create("bin"))) {
+      } else if (sh.getParentDirectory().endsWith(BIN)) {
         newPath +=
             ";" + sh.getParentDirectory().replaceName("usr").getRelative("bin").getPathString();
       }

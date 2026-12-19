@@ -85,8 +85,4 @@ public final class ProgressEvent extends GenericBuildEvent {
     BuildEventId id = BuildEventIdUtil.progressId(number);
     return new ProgressEvent(id, ImmutableList.of(), out, err);
   }
-
-  public static BuildEvent finalProgressUpdate(int number) {
-    return finalProgressUpdate(number, null, null);
-  }
 }

@@ -13,6 +13,9 @@
 // limitations under the License.
 package com.google.devtools.common.options;
 
+import static java.util.stream.Collectors.joining;
+
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.CaffeineSpec;
 import com.google.common.base.Ascii;
 import com.google.common.base.Splitter;
@@ -661,22 +664,44 @@ public final class Converters {
   }
 
   /**
-   * A {@link Converter} for {@link com.github.benmanes.caffeine.cache.CaffeineSpec}. The spec may
-   * be empty, in which case this converter returns null.
+   * A {@link Converter} for {@link CaffeineSpec}. An empty spec returns an empty {@code
+   * CaffeineSpec}. Validates that the spec can build a standalone cache without a weigher or
+   * loader.
    */
   public static final class CaffeineSpecConverter extends Converter.Contextless<CaffeineSpec> {
     @Override
     public CaffeineSpec convert(String spec) throws OptionsParsingException {
       try {
-        return CaffeineSpec.parse(spec);
-      } catch (IllegalArgumentException e) {
+        CaffeineSpec caffeineSpec = CaffeineSpec.parse(spec);
+        if (spec.contains("initialCapacity")) {
+          // Validate the full spec through the builder so Caffeine rejects negative initial
+          // capacity, then drop it before build() to avoid eagerly allocating a large
+          // FrequencySketch (sized to the smaller of initialCapacity and maximumSize).
+          var _ = Caffeine.from(caffeineSpec);
+          String specWithoutInitialCapacity =
+              Splitter.on(',')
+                  .splitToStream(spec)
+                  .filter(option -> !isInitialCapacityOption(option))
+                  .collect(joining(","));
+          var _ = Caffeine.from(specWithoutInitialCapacity).build();
+        } else {
+          var _ = Caffeine.from(caffeineSpec).build();
+        }
+        return caffeineSpec;
+      } catch (IllegalArgumentException | IllegalStateException e) {
         throw new OptionsParsingException("Failed to parse CaffeineSpec: " + e.getMessage(), e);
       }
     }
 
     @Override
     public String getTypeDescription() {
-      return "Converts to a CaffeineSpec, or null if the input is empty";
+      return "a CaffeineSpec";
+    }
+
+    private static boolean isInitialCapacityOption(String option) {
+      int equalsIndex = option.indexOf('=');
+      String key = equalsIndex >= 0 ? option.substring(0, equalsIndex) : option;
+      return key.strip().equals("initialCapacity");
     }
   }
 

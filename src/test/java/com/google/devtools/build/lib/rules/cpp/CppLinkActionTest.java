@@ -544,19 +544,17 @@ action_configs = [action_config(
     SpawnAction linkAction = (SpawnAction) Iterables.getOnlyElement(getActions("//foo", "CppLink"));
 
     List<String> commandLine = linkAction.getArguments();
-    // Bazel's MODULE.bazel pins rules_cc 0.2.29, which passes -soname via a single -Wl, flag.
-    int offset = getAnalysisMock().isThisBazel() ? 0 : 1;
-    assertThat(commandLine).hasSize(12 + offset);
+    assertThat(commandLine).hasSize(13);
     assertThat(commandLine.get(0)).endsWith("custom/crosstool/scripts/link_dynamic_library.sh");
-    assertThat(commandLine.get(7 + offset)).isEqualTo("yes");
-    assertThat(commandLine.get(8 + offset))
+    assertThat(commandLine.get(8)).isEqualTo("yes");
+    assertThat(commandLine.get(9))
         .endsWith(
             getAnalysisMock().isThisBazel()
                 ? "cc/private/toolchain/build_interface_so"
                 : "tools/cpp/build_interface_so");
-    assertThat(commandLine.get(9 + offset)).endsWith("foo.so");
-    assertThat(commandLine.get(10 + offset)).endsWith("bin/foo/libfoo.ifso");
-    assertThat(commandLine.get(11 + offset)).isEqualTo("dynamic_library_linker_tool");
+    assertThat(commandLine.get(10)).endsWith("foo.so");
+    assertThat(commandLine.get(11)).endsWith("bin/foo/libfoo.ifso");
+    assertThat(commandLine.get(12)).isEqualTo("dynamic_library_linker_tool");
   }
 
   @Test

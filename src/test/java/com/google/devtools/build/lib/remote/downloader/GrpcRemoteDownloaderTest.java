@@ -311,7 +311,15 @@ public class GrpcRemoteDownloaderTest {
 
   @Test
   public void testFileUrl() throws Exception {
-    var fileUrl = URI.create("file:///my/local/file");
+    assertFileUrlDelegatesToFallback(URI.create("file:///my/local/file"));
+  }
+
+  @Test
+  public void testFileUrl_caseInsensitive_delegatesToFallback() throws Exception {
+    assertFileUrlDelegatesToFallback(URI.create("FILE://remote.example/share/file"));
+  }
+
+  private void assertFileUrlDelegatesToFallback(URI fileUrl) throws Exception {
     byte[] content = "example content".getBytes(UTF_8);
     serviceRegistry.addService(
         new FetchImplBase() {

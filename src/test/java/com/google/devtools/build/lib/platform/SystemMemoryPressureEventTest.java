@@ -16,84 +16,79 @@ package com.google.devtools.build.lib.platform;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
-import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
-import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.runfiles.Runfiles;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
-/** Tests {@link SystemMemoryPressureEvent} by sending fake notifications. */
+/** Tests {@link SystemMemoryPressureModule} by sending fake notifications. */
 @RunWith(JUnit4.class)
 public final class SystemMemoryPressureEventTest extends BuildIntegrationTestCase {
-  static class SystemMemoryPressureEventListener extends BlazeModule {
-    public int memoryPressureNormalEventCount = 0;
-    public int memoryPressureWarningEventCount = 0;
-    public int memoryPressureCriticalEventCount = 0;
-
-    @Override
-    public void beforeCommand(CommandEnvironment env) {
-      env.getEventBus().register(this);
-    }
-
-    @Subscribe
-    public void memoryPressureEvent(SystemMemoryPressureEvent event) {
-      switch (event.level()) {
-        case NORMAL:
-          ++memoryPressureNormalEventCount;
-          assertThat(event.logString()).isEqualTo("SystemMemoryPressureEvent: Normal");
-          break;
-        case WARNING:
-          ++memoryPressureWarningEventCount;
-          assertThat(event.logString()).isEqualTo("SystemMemoryPressureEvent: Warning");
-          break;
-
-        case CRITICAL:
-          ++memoryPressureCriticalEventCount;
-          assertThat(event.logString()).isEqualTo("SystemMemoryPressureEvent: Critical");
-          break;
-      }
-    }
-  }
-
-  private final SystemMemoryPressureEventListener eventListener =
-      new SystemMemoryPressureEventListener();
-
   @Override
   protected BlazeRuntime.Builder getRuntimeBuilder() throws Exception {
-    return super.getRuntimeBuilder()
-        .addBlazeModule(eventListener)
-        .addBlazeModule(new SystemMemoryPressureModule());
+    return super.getRuntimeBuilder().addBlazeModule(new SystemMemoryPressureModule());
   }
 
   @Test
+  @SuppressWarnings("deprecation") // Runfiles.create() is used in upstream Bazel tests.
   public void testMemoryPressure() throws Exception {
     Assume.assumeTrue(OS.getCurrent() == OS.DARWIN);
-    Runfiles runfiles = Runfiles.create();
-    String notifierFilePath =
-        runfiles.rlocation(
-            "io_bazel/src/test/java/com/google/devtools/build/lib/platform/darwin/notifier");
-    write(
-        "system_memory_pressure_event/BUILD",
-        "genrule(",
-        "  name = 'fire_memory_pressure_notifications',",
-        "  outs = ['fire_memory_pressure_notifications.out'],",
-        "  cmd = '"
-            + notifierFilePath
-            + " com.google.bazel.test.memorypressurelevel 0 > $@ && ' + ",
-        "        '"
-            + notifierFilePath
-            + " com.google.bazel.test.memorypressurelevel 1 >> $@ && ' + ",
-        "        '" + notifierFilePath + " com.google.bazel.test.memorypressurelevel 2 >> $@',",
-        ")");
-    buildTarget("//system_memory_pressure_event:fire_memory_pressure_notifications");
-    assertThat(eventListener.memoryPressureNormalEventCount).isGreaterThan(0);
-    assertThat(eventListener.memoryPressureWarningEventCount).isGreaterThan(0);
-    assertThat(eventListener.memoryPressureCriticalEventCount).isGreaterThan(0);
+    List<String> loggedMessages = new CopyOnWriteArrayList<>();
+    Logger logger = Logger.getLogger(SystemMemoryPressureMonitor.class.getName());
+    Handler handler =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            loggedMessages.add(record.getMessage());
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    logger.addHandler(handler);
+    try {
+      Runfiles runfiles = Runfiles.create();
+      String notifierFilePath =
+          runfiles.rlocation(
+              "io_bazel/src/test/java/com/google/devtools/build/lib/platform/darwin/notifier");
+      write(
+          "system_memory_pressure_event/BUILD",
+          "genrule(",
+          "  name = 'fire_memory_pressure_notifications',",
+          "  outs = ['fire_memory_pressure_notifications.out'],",
+          "  cmd = '"
+              + notifierFilePath
+              + " com.google.bazel.test.memorypressurelevel 0 > $@ && ' + ",
+          "        '"
+              + notifierFilePath
+              + " com.google.bazel.test.memorypressurelevel 1 >> $@ && ' + ",
+          "        '" + notifierFilePath + " com.google.bazel.test.memorypressurelevel 2 >> $@',",
+          ")");
+      buildTarget("//system_memory_pressure_event:fire_memory_pressure_notifications");
+      SystemMemoryPressureMonitor.Stats stats =
+          getRuntime().getBlazeModule(SystemMemoryPressureModule.class).stats();
+      assertThat(stats.normalCount()).isGreaterThan(0);
+      assertThat(stats.warningCount()).isGreaterThan(0);
+      assertThat(stats.criticalCount()).isGreaterThan(0);
+      assertThat(loggedMessages)
+          .containsAtLeast(
+              "SystemMemoryPressureEvent: Normal",
+              "SystemMemoryPressureEvent: Warning",
+              "SystemMemoryPressureEvent: Critical");
+    } finally {
+      logger.removeHandler(handler);
+    }
   }
 }

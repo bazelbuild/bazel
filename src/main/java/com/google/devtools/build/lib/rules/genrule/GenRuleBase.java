@@ -243,9 +243,7 @@ public abstract class GenRuleBase implements RuleConfiguredTargetFactory {
       List<? extends TransitiveInfoCollection> srcs) throws RuleErrorException;
 
   private static boolean isStampingEnabled(RuleContext ruleContext) {
-    // This intentionally does not call AnalysisUtils.isStampingEnabled(). That method returns false
-    // in the exec configuration (regardless of the attribute value), which is the behavior for
-    // binaries, but not genrules.
+    // Genrules allow stamping in the exec configuration, unlike binary rules.
     TriState stamp = ruleContext.attributes().get("stamp", BuildType.TRISTATE);
     return stamp == TriState.YES
         || (stamp == TriState.AUTO && ruleContext.getConfiguration().stampBinaries());

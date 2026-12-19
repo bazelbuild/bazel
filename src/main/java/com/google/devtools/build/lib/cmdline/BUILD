@@ -43,6 +43,7 @@ java_library(
         ":LabelValidator",
         ":batch_callback",
         ":query_exception_marker_interface",
+        ":repository_name_validator",
         "//src/main/java/com/google/devtools/build/docgen/annot",
         "//src/main/java/com/google/devtools/build/lib/actions:commandline_item",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
@@ -126,6 +127,18 @@ java_library(
     visibility = ["//visibility:public"],
     deps = [
         "//third_party/java/guava:annotations",
+        "//third_party/java/guava:base",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
+    name = "repository_name_validator",
+    srcs = ["RepositoryNameValidator.java"],
+    visibility = [
+        "//src/main/java/com/google/devtools/build/lib:build_lib",
+    ],
+    deps = [
         "//third_party/java/guava:base",
         "//third_party/java/jsr305_annotations",
     ],

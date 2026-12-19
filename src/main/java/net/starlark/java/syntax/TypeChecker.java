@@ -148,6 +148,7 @@ public final class TypeChecker extends NodeVisitor {
       case StringLiteral _ -> Types.STR;
       case IntLiteral _ -> Types.INT;
       case FloatLiteral _ -> Types.FLOAT;
+      case Ellipsis _ -> Types.ELLIPSIS;
       case CastExpression cast -> {
         var _ = infer(cast.getValue()); // only to verify the value expr is well-typed
         yield checkNotNull(
@@ -566,19 +567,21 @@ public final class TypeChecker extends NodeVisitor {
     }
 
     StarlarkType callFunctionType = infer(call.getFunction());
+    // Collect and type-check call's argument types (excluding *args and **kwargs, which were
+    // already collected and inferred above by VarargsArgument.of() and KwargsArgument.of()).
+    // Note: we want to type-check args nodes even if callFunctionType is Never or Any.
+    ImmutableList<StarlarkType> argTypes =
+        call.getArguments().stream()
+            .limit(numArgs)
+            .map(arg -> infer(arg.getValue()))
+            .collect(toImmutableList());
+
     if (callFunctionType.equals(Types.NEVER)) {
       return Types.NEVER;
     }
     if (callFunctionType.equals(Types.ANY) || callFunctionType.equals(Types.ANY_CALLABLE)) {
       return Types.ANY;
     }
-
-    // Collect call's argument types (excluding *args and **kwargs).
-    ImmutableList<StarlarkType> argTypes =
-        call.getArguments().stream()
-            .limit(numArgs)
-            .map(arg -> infer(arg.getValue()))
-            .collect(toImmutableList());
 
     ImmutableCollection<StarlarkType> callFunctionTypes = Types.unfoldUnion(callFunctionType);
     ArrayList<StarlarkType> returnTypes = new ArrayList<>();
@@ -690,6 +693,10 @@ public final class TypeChecker extends NodeVisitor {
   }
 
   private static record VarargsArgument(Expression expr, StarlarkType elementType) {
+    /**
+     * Constructs a {@link VarargsArgument} by inferring a call expression's {@code *args} node;
+     * verifies that its type is consistent with an iterable.
+     */
     @Nullable
     static VarargsArgument of(Argument.Star arg, TypeChecker checker) {
       Expression varargs = arg.getValue();
@@ -730,6 +737,10 @@ public final class TypeChecker extends NodeVisitor {
   }
 
   private static record KwargsArgument(Expression expr, StarlarkType valueType) {
+    /**
+     * Constructs a {@link KwargsArgument} by inferring a call expression's {@code **kwargs} node;
+     * verifies that its type is consistent with a string-keyed dict.
+     */
     @Nullable
     static KwargsArgument of(Argument.StarStar arg, TypeChecker checker) {
       Expression kwargs = arg.getValue();
@@ -758,8 +769,14 @@ public final class TypeChecker extends NodeVisitor {
       ImmutableCollection<StarlarkType> unfolded = Types.unfoldUnion(maybeMapping);
       ArrayList<StarlarkType> values = new ArrayList<>(unfolded.size());
       for (StarlarkType unfoldedElem : unfolded) {
-        // TODO: #28037 - Check getSubtypes() instead of relying purely on Java inheritance.
-        if (unfoldedElem instanceof Types.AbstractMappingType mapping
+        @Nullable
+        Types.AbstractMappingType mapping =
+            Types.upcast(
+                unfoldedElem,
+                Types.AbstractMappingType.class,
+                context,
+                Types.mapping(Types.ANY, Types.ANY));
+        if (mapping != null
             && StarlarkType.assignableFrom(Types.STR, mapping.getKeyType(), context)) {
           values.add(mapping.getValueType());
         } else {

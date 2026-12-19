@@ -94,4 +94,9 @@ public abstract class AbstractSkyFunctionEnvironmentForTesting
   public <T extends SkyKeyComputeState> T getState(Supplier<T> stateSupplier) {
     return stateSupplier.get();
   }
+
+  @Override
+  public <T extends SkyKeyComputeState> T getNonEvictableState(Supplier<T> stateSupplier) {
+    return stateSupplier.get();
+  }
 }

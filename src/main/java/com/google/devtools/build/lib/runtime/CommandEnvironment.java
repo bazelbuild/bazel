@@ -198,6 +198,7 @@ public class CommandEnvironment {
   private UiEventHandler uiEventHandler;
   @Nullable private volatile Consumer<Map<String, String>> makeEnvironmentListener;
   @Nullable private volatile BuildMetrics buildMetrics;
+  @Nullable private volatile CommandLineEvent.CanonicalCommandLineEvent canonicalCommandLineEvent;
 
   /**
    * Gets the {@link RemoteAnalysisCachingEventListener} for this invocation.
@@ -321,6 +322,7 @@ public class CommandEnvironment {
     this.commandStartTime = commandStartTime - commandOptions.getStartupTime();
     this.commandExtensions = ImmutableList.copyOf(commandExtensions);
     workspace.getSkyframeExecutor().setEventBus(eventBus);
+    workspace.getSkyframeExecutor().resetChangedFiles();
     eventBus.register(this);
     float httpTimeoutScaling = (float) commandOptions.getHttpTimeoutScaling();
     if (commandOptions.getHttpTimeoutScaling() <= 0) {
@@ -1225,7 +1227,6 @@ public class CommandEnvironment {
     Consumer<Map<String, String>> listener = this.makeEnvironmentListener;
     return listener != null ? listener : unused -> {};
   }
-
   public void setBuildMetrics(BuildMetrics buildMetrics) {
     this.buildMetrics = checkNotNull(buildMetrics);
   }
@@ -1233,5 +1234,15 @@ public class CommandEnvironment {
   @Nullable
   public BuildMetrics getBuildMetrics() {
     return buildMetrics;
+  }
+
+  public void setCanonicalCommandLineEvent(
+      CommandLineEvent.CanonicalCommandLineEvent canonicalCommandLineEvent) {
+    this.canonicalCommandLineEvent = checkNotNull(canonicalCommandLineEvent);
+  }
+
+  @Nullable
+  public CommandLineEvent.CanonicalCommandLineEvent getCanonicalCommandLineEvent() {
+    return canonicalCommandLineEvent;
   }
 }

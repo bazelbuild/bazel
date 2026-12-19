@@ -56,8 +56,8 @@ class WindowsFileOperationsTest : public ::testing::Test {
 
 TEST_F(WindowsFileOperationsTest, TestIsAbsoluteWindowsStylePath) {
   EXPECT_FALSE(IsAbsoluteNormalizedWindowsPath(L""));
-  EXPECT_TRUE(IsAbsoluteNormalizedWindowsPath(L"NUL"));
-  EXPECT_TRUE(IsAbsoluteNormalizedWindowsPath(L"nul"));
+  EXPECT_FALSE(IsAbsoluteNormalizedWindowsPath(L"NUL"));
+  EXPECT_FALSE(IsAbsoluteNormalizedWindowsPath(L"nul"));
   EXPECT_FALSE(IsAbsoluteNormalizedWindowsPath(L"c"));
   EXPECT_FALSE(IsAbsoluteNormalizedWindowsPath(L"\\\\?\\c"));
   EXPECT_FALSE(IsAbsoluteNormalizedWindowsPath(L"c:"));

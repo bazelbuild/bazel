@@ -16,8 +16,8 @@ package com.google.devtools.build.lib.outputfilter;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.eventbus.Subscribe;
+import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.OutputFilter;
 import com.google.devtools.build.lib.events.OutputFilter.RegexOutputFilter;
@@ -81,10 +81,9 @@ public final class OutputFilteringModule extends BlazeModule {
     this.autoOutputFilter = null;
   }
 
-  @Subscribe
-  @SuppressWarnings("unused")
-  public void buildStarting(BuildStartingEvent event) {
-    BuildRequestOptions requestOptions = env.getOptions().getOptions(BuildRequestOptions.class);
+  @Override
+  public void buildStarting(BuildRequest request) {
+    BuildRequestOptions requestOptions = request.getBuildOptions();
     Pattern outputFilter =
         (requestOptions != null) && (requestOptions.getOutputFilter() != null)
             ? requestOptions.getOutputFilter().regexPattern()
@@ -97,7 +96,10 @@ public final class OutputFilteringModule extends BlazeModule {
       // the command line (which are included by all auto output filters).
       env.getReporter().setOutputFilter(RegexOutputFilter.forPattern(outputFilter));
     } else {
-      this.autoOutputFilter = env.getOptions().getOptions(Options.class).getAutoOutputFilter();
+      Options options = request.getOptions(Options.class);
+      if (options != null) {
+        this.autoOutputFilter = options.getAutoOutputFilter();
+      }
     }
   }
 

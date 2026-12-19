@@ -1145,10 +1145,14 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
     return this;
   }
 
-  @SuppressWarnings("unchecked")
   @Override
   public <T extends SkyKeyComputeState> T getState(Supplier<T> stateSupplier) {
-    return (T) evaluatorContext.stateCache().get(skyKey, k -> stateSupplier.get());
+    return evaluatorContext.stateCache().get(skyKey, stateSupplier);
+  }
+
+  @Override
+  public <T extends SkyKeyComputeState> T getNonEvictableState(Supplier<T> stateSupplier) {
+    return evaluatorContext.stateCache().getNonEvictable(skyKey, stateSupplier);
   }
 
   boolean encounteredErrorDuringBubbling() {

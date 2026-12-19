@@ -65,7 +65,6 @@ import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.util.Either;
-import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.state.StateMachine;
 import com.google.devtools.common.options.OptionsParsingException;
@@ -439,8 +438,9 @@ final class DependencyProducer
     MaterializerRuleDependencySink materializerRuleDependencySink =
         new MaterializerRuleDependencySink();
 
+    record ErroringMaterializerTarget(ConfiguredTargetAndData target, int index) {}
     int materializedTargetsCount = 0;
-    List<Pair<ConfiguredTargetAndData, Integer>> erroringMaterializerTargetsUnderAnalysisTest =
+    List<ErroringMaterializerTarget> erroringMaterializerTargetsUnderAnalysisTest =
         new ArrayList<>();
 
     // There will be one ConfiguredTargetAndData in prerequisiteValues for each configuration this
@@ -471,9 +471,7 @@ final class DependencyProducer
 
       // Check that this materializer is in a label_list attribute. Since materializers can return
       // a variable number of targets, they cannot go into single-label-typed attributes.
-      if (attribute != null
-          && dep.isMaterializerRule()
-          && attribute.getType() != BuildType.LABEL_LIST) {
+      if (attribute != null && attribute.getType() != BuildType.LABEL_LIST) {
         sink.acceptDependencyError(
             DependencyError.of(
                 MaterializerException.materializerRuleException(
@@ -535,7 +533,8 @@ final class DependencyProducer
         Preconditions.checkState(dep.getConfiguration().allowAnalysisFailures());
         Preconditions.checkNotNull(
             dep.getConfiguredTarget().get(AnalysisFailureInfo.STARLARK_CONSTRUCTOR));
-        erroringMaterializerTargetsUnderAnalysisTest.add(new Pair<>(dep, materializedTargetsCount));
+        erroringMaterializerTargetsUnderAnalysisTest.add(
+            new ErroringMaterializerTarget(dep, materializedTargetsCount));
         // The materializer target is in error, so it will not be expanded, so only add 1 for itself
         materializedTargetsCount++;
       }
@@ -548,9 +547,8 @@ final class DependencyProducer
       prerequisiteValues = new ConfiguredTargetAndData[materializedTargetsCount];
 
       // But preserve any materializer target that was in error under analysis testing.
-      for (Pair<ConfiguredTargetAndData, Integer> pair :
-          erroringMaterializerTargetsUnderAnalysisTest) {
-        prerequisiteValues[pair.getSecond()] = pair.getFirst();
+      for (ErroringMaterializerTarget entry : erroringMaterializerTargetsUnderAnalysisTest) {
+        prerequisiteValues[entry.index()] = entry.target();
       }
     }
 

@@ -49,6 +49,7 @@ public final class EvalUtilsTest {
     assertThat(Starlark.type(StarlarkList.empty())).isEqualTo("list");
     assertThat(Starlark.type(Dict.empty())).isEqualTo("dict");
     assertThat(Starlark.type(Starlark.NONE)).isEqualTo("NoneType");
+    assertThat(Starlark.type(Starlark.ELLIPSIS)).isEqualTo("EllipsisType");
     assertThat(Starlark.type(new MockClassA())).isEqualTo("MockClassA");
     assertThat(Starlark.type(new MockClassB())).isEqualTo("MockClassA");
 
@@ -64,6 +65,7 @@ public final class EvalUtilsTest {
   public void testDatatypeMutabilityPrimitive() throws Exception {
     assertThat(Starlark.isImmutable("foo")).isTrue();
     assertThat(Starlark.isImmutable(StarlarkInt.of(3))).isTrue();
+    assertThat(Starlark.isImmutable(Starlark.ELLIPSIS)).isTrue();
   }
 
   @Test
@@ -98,6 +100,7 @@ public final class EvalUtilsTest {
       StarlarkInt.of(2),
       true,
       Starlark.NONE,
+      Starlark.ELLIPSIS,
       Tuple.of(StarlarkInt.of(1), StarlarkInt.of(2), StarlarkInt.of(3)),
       Tuple.of("1", "2", "3"),
       StarlarkList.of(mu, StarlarkInt.of(1), StarlarkInt.of(2), StarlarkInt.of(3)),
@@ -122,6 +125,13 @@ public final class EvalUtilsTest {
   public void testComparatorWithNones() throws Exception {
     assertThrows(
         ClassCastException.class, () -> Starlark.ORDERING.compare(Starlark.NONE, Starlark.NONE));
+  }
+
+  @Test
+  public void testComparatorWithEllipsis() throws Exception {
+    assertThrows(
+        ClassCastException.class,
+        () -> Starlark.ORDERING.compare(Starlark.ELLIPSIS, Starlark.ELLIPSIS));
   }
 
   @Test

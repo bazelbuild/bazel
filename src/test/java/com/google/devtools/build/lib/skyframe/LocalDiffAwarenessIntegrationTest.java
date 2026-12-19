@@ -21,9 +21,8 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.actions.BuildFailedException;
-import com.google.devtools.build.lib.actions.ChangedFilesMessage;
+import com.google.devtools.build.lib.actions.ChangedFiles;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.buildtool.util.SkyframeIntegrationTestBase;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
@@ -41,7 +40,6 @@ import com.google.devtools.common.options.OptionsBase;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.After;
 import org.junit.Before;
@@ -127,35 +125,31 @@ public class LocalDiffAwarenessIntegrationTest extends SkyframeIntegrationTestBa
     write(notIgnoredFilePath, "genrule(name='foo', outs=['out'], cmd='echo there > $@')");
     write(ignoredFilePath, "A = 1");
 
-    AtomicBoolean ignoredFileChanged = new AtomicBoolean();
-    AtomicBoolean notIgnoredFileChanged = new AtomicBoolean();
-    runtimeWrapper.registerSubscriber(
-        new Object() {
-          @Subscribe
-          private void onChangedFiles(ChangedFilesMessage changedFiles) {
-            ignoredFileChanged.compareAndSet(
-                false, changedFiles.changedFiles().contains(PathFragment.create(ignoredFilePath)));
-            notIgnoredFileChanged.compareAndSet(
-                false,
-                changedFiles.changedFiles().contains(PathFragment.create(notIgnoredFilePath)));
-          }
-        });
+    boolean ignoredFileChanged = false;
+    boolean trackedFileChanged = false;
 
     // Work around the inherent raciness of LocalDiffAwareness where the FS events are
     // delivered asynchronously and fast running test can trigger an incremental build
     // before the change is observed.
     for (int attempt = 0; attempt < 10; ++attempt) {
       buildTarget("//foo");
-      if (notIgnoredFileChanged.get() && !ignoredFileChanged.get()) {
+      ChangedFiles changedFiles = getSkyframeExecutor().getDrainedChangedFiles();
+      if (changedFiles != null) {
+        ignoredFileChanged |=
+            changedFiles.changedFiles().contains(PathFragment.create(ignoredFilePath));
+        trackedFileChanged |=
+            changedFiles.changedFiles().contains(PathFragment.create(notIgnoredFilePath));
+      }
+      if (trackedFileChanged && !ignoredFileChanged) {
         assertContents("there", "//foo");
         return;
       }
     }
 
-    if (!notIgnoredFileChanged.get()) {
+    if (!trackedFileChanged) {
       fail("Didn't observe file change within allowed number of retries");
     }
-    if (ignoredFileChanged.get()) {
+    if (ignoredFileChanged) {
       fail("Observed ignored file change");
     }
   }
@@ -341,18 +335,10 @@ public class LocalDiffAwarenessIntegrationTest extends SkyframeIntegrationTestBa
    * before the change is observed.
    */
   private void buildTargetWithRetryUntilSeesChange(String target, String path) throws Exception {
-    AtomicBoolean changed = new AtomicBoolean();
-    runtimeWrapper.registerSubscriber(
-        new Object() {
-          @Subscribe
-          private void onChangedFiles(ChangedFilesMessage changedFiles) {
-            changed.compareAndSet(
-                false, changedFiles.changedFiles().contains(PathFragment.create(path)));
-          }
-        });
     for (int attempt = 0; attempt < 10; ++attempt) {
       buildTarget(target);
-      if (changed.get()) {
+      ChangedFiles changedFiles = getSkyframeExecutor().getDrainedChangedFiles();
+      if (changedFiles != null && changedFiles.changedFiles().contains(PathFragment.create(path))) {
         return;
       }
     }

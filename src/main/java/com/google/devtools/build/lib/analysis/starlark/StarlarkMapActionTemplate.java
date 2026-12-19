@@ -265,7 +265,10 @@ public final class StarlarkMapActionTemplate extends ActionKeyComputer
           messageWithStack,
           e,
           this,
-          /* catastrophe= */ true,
+          // EvalException represents a user Starlark error (e.g. fail() or validation error) and
+          // must not abort --keep_going builds, matching CppCompileActionTemplate and
+          // LtoBackendActionTemplate.
+          /* catastrophe= */ false,
           makeDetailedExitCode(messageWithStack));
     } finally {
       context.close();

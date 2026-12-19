@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.PackageManager;
 import com.google.devtools.build.lib.pkgcache.TestFilter;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -57,6 +58,7 @@ public final class TargetPatternPhaseValue implements SkyValue {
   private final boolean hasError;
   private final boolean hasPostExpansionError;
   private final ImmutableList<ParsingFailure> parsingFailures;
+  @Nullable private final DetailedExitCode errorDetailedExitCode;
 
   TargetPatternPhaseValue(
       ImmutableSet<Label> targetLabels,
@@ -64,13 +66,15 @@ public final class TargetPatternPhaseValue implements SkyValue {
       ImmutableSet<Label> nonExpandedLabels,
       boolean hasError,
       boolean hasPostExpansionError,
-      ImmutableList<ParsingFailure> parsingFailures) {
+      ImmutableList<ParsingFailure> parsingFailures,
+      @Nullable DetailedExitCode errorDetailedExitCode) {
     this.targetLabels = targetLabels;
     this.testsToRunLabels = testsToRunLabels;
     this.nonExpandedLabels = nonExpandedLabels;
     this.hasError = hasError;
     this.hasPostExpansionError = hasPostExpansionError;
     this.parsingFailures = parsingFailures;
+    this.errorDetailedExitCode = errorDetailedExitCode;
   }
 
   /** Expensive. Results in a Skyframe evaluation. */
@@ -129,6 +133,15 @@ public final class TargetPatternPhaseValue implements SkyValue {
     return parsingFailures;
   }
 
+  /**
+   * Returns the most important {@link DetailedExitCode} encountered while parsing target patterns,
+   * or {@code null} if no target parsing exceptions were caught.
+   */
+  @Nullable
+  public DetailedExitCode getErrorDetailedExitCode() {
+    return errorDetailedExitCode;
+  }
+
   @Override
   public boolean equals(Object obj) {
     if (this == obj) {
@@ -142,7 +155,8 @@ public final class TargetPatternPhaseValue implements SkyValue {
         && this.nonExpandedLabels.equals(that.nonExpandedLabels)
         && this.hasError == that.hasError
         && this.hasPostExpansionError == that.hasPostExpansionError
-        && this.parsingFailures.equals(that.parsingFailures);
+        && this.parsingFailures.equals(that.parsingFailures)
+        && Objects.equals(this.errorDetailedExitCode, that.errorDetailedExitCode);
   }
 
   @Override
@@ -153,7 +167,8 @@ public final class TargetPatternPhaseValue implements SkyValue {
         this.nonExpandedLabels,
         this.hasError,
         this.hasPostExpansionError,
-        this.parsingFailures);
+        this.parsingFailures,
+        this.errorDetailedExitCode);
   }
 
   /** Create a target pattern phase value key. */

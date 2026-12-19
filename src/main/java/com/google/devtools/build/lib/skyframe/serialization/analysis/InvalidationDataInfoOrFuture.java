@@ -321,11 +321,11 @@ sealed interface InvalidationDataInfoOrFuture
         union.or(bitmap);
         return true;
       }
-      // Checks whether the union grew instead of using union.contains(bitmap), which can wrongly
-      // report a subset (b/565949795).
-      long before = union.getLongCardinality();
+      if (union.contains(bitmap)) {
+        return false;
+      }
       union.or(bitmap);
-      return union.getLongCardinality() != before;
+      return true;
     }
 
     @Override
