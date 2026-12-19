@@ -211,21 +211,9 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
               outputFormat, NamedThreadSafeOutputFormatterCallback.callbackNames(callbacks)));
     }
 
-    // A certain subset of output formatters support "streaming" results - the formatter is called
-    // multiple times where each call has only a some of the full query results (see
-    // StreamedOutputFormatter for details). cquery and aquery don't do this. But the reason is
-    // subtle and hard to follow. Post-analysis output formatters inherit from Callback, which
-    // declares "void process(Iterable<T> partialResult)". Its javadoc says that the subinterface
-    // BatchCallback may stream partial results. But post-analysis callbacks don't inherit
-    // BatchCallback!
-    //
-    // To protect against accidental feature regression (like implementing a callback that
-    // accidentally inherits BatchCallback), we explicitly disable streaming here. The aggregating
-    // callback collects the entire query's results, even if the query was evaluated in a streaming
-    // manner. Note that streaming query evaluation is a distinct concept from streaming output
-    // formatting. Once the complete query finishes, we replay the full results back to the original
-    // callback. That way callback implementations can safely assume they're only called once and
-    // the results for that call are indeed complete.
+    // Post-analysis formatters expect the complete, ordered result in one call, even when query
+    // evaluation produces batches. Waiting for evaluation also lets formatters suppress output
+    // for a failed query without buffering every formatted line.
     AggregateAllOutputFormatterCallback<T, Set<T>> aggregateResultsCallback =
         QueryUtil.newOrderedAggregateAllOutputFormatterCallback(postAnalysisQueryEnvironment);
     QueryEvalResult result =
@@ -235,11 +223,10 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
     }
     try {
       callback.start();
-      callback.process(aggregateResultsCallback.getResult());
-      // Under --keep_going, query evaluation completed and partial results were replayed above.
-      // Therefore, close() should not fail fast, allowing output formatters to flush
-      // streams and write closing proto/JSON structures.
-      callback.close(/* failFast= */ !result.getSuccess() && !request.getKeepGoing());
+      // Under --keep_going, emit partial results and let formatters close proto/JSON structures.
+      callback.finish(
+          aggregateResultsCallback.getResult(),
+          /* failFast= */ !result.getSuccess() && !request.getKeepGoing());
     } catch (IoExceptionInterruptedException e) {
       throw (IOException) e.getCause();
     }
