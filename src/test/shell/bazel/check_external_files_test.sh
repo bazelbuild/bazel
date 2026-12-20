@@ -96,6 +96,23 @@ local_repository(
 EOF
 }
 
+test_old_repo_cache_directory_is_checked_after_cache_moves() {
+  local cache
+  cache="$(bazel info output_base)/old-cache"
+  mkdir -p "$cache/ab" pkg
+  ln -s "$cache/ab" pkg/alias
+  echo 'filegroup(name="files", srcs=glob(["alias/*"]))' > pkg/BUILD
+  local flags=(--watchfs --noexperimental_check_external_repository_files)
+  local query='labels(srcs, //pkg:files)'
+  touch "$cache/ab/one"
+  bazel query "${flags[@]}" --repo_contents_cache="$cache" "$query" > "$TEST_log"
+  expect_log '^//pkg:alias/one$'
+
+  touch "$cache/ab/two"
+  bazel query "${flags[@]}" "$query" > "$TEST_log"
+  expect_log '^//pkg:alias/two$'
+}
+
 test_check_external_files() {
   setup_remote
   bazel build @remote//:g >& "$TEST_log" || fail "Expected build to succeed"
