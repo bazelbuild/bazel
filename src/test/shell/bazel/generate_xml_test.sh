@@ -92,6 +92,15 @@ function test_generated_testcase_has_classname() {
       "$TEST_TMPDIR/test.xml"
 }
 
+function test_generated_names_escape_xml_attributes() {
+  TEST_BINARY='./a&b/<"test"' "$GENERATE_XML" \
+      "$TEST_TMPDIR/missing-test.log" "$TEST_TMPDIR/test.xml" 1 0
+
+  local expected='name="a&amp;b/&lt;&quot;test&quot;"'
+  assert_contains "<testsuite $expected" "$TEST_TMPDIR/test.xml"
+  assert_contains "<testcase $expected" "$TEST_TMPDIR/test.xml"
+}
+
 function test_generated_log_trims_only_trailing_newlines() {
   printf '\n\nstart\n\nend\n\n' >"$TEST_TMPDIR/test.log"
   TEST_BINARY="some/test" "$GENERATE_XML" \

@@ -144,6 +144,11 @@ if [[ -n "${TEST_TOTAL_SHARDS+x}" ]] && ((TEST_TOTAL_SHARDS != 0)); then
   test_name="${test_name}"_shard_"${shard_num}"/"${TEST_TOTAL_SHARDS}"
 fi
 
+# The test name is used in double-quoted XML attributes.
+if [[ "$test_name" == *['&<"']* ]]; then
+  test_name="$(printf '%s' "$test_name" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/"/\&quot;/g')"
+fi
+
 FAILED=0
 {
   cat <<EOF
