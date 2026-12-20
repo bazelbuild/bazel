@@ -120,8 +120,9 @@ flag to specify start-up flags to workers, keyed by mnemonic. For instance,
 passing `--worker_extra_flag=javac=--debug` turns on debugging for Javac only.
 Only one worker flag can be set per use of this flag, and only for one mnemonic.
 Workers are not just created separately for each mnemonic, but also for
-variations in their start-up flags. Each combination of mnemonic and start-up
-flags is combined into a `WorkerKey`, and for each `WorkerKey` up to
+variations in their start-up flags and for each set of tool files (by path, not
+by content). Each combination of mnemonic, start-up flags and tool file paths is
+combined into a `WorkerKey`, and for each `WorkerKey` up to
 `worker_max_instances` workers may be created. See the next section for how the
 action configuration can also specify set-up flags.
 

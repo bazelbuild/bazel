@@ -13,16 +13,21 @@
 // limitations under the License.
 package com.google.devtools.build.lib.worker;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.hash.HashCode;
+import com.google.common.hash.Hasher;
+import com.google.common.hash.Hashing;
 import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
 import com.google.devtools.build.lib.util.CommandDescriptionForm;
 import com.google.devtools.build.lib.util.CommandFailureUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.Objects;
+import java.util.Set;
 import java.util.SortedMap;
 
 /**
@@ -30,7 +35,9 @@ import java.util.SortedMap;
  * {@link WorkerPoolImpl}.
  *
  * <p>We expect a small number of WorkerKeys per mnemonic. Unbounded creation of WorkerKeys will
- * break various things as well as render the workers less useful.
+ * break various things as well as render the workers less useful. Note that the paths (but not the
+ * contents) of the worker files are part of the key, so a mnemonic whose actions run different
+ * tools gets one key, and thus up to {@code --worker_max_instances} workers, per set of tools.
  */
 public final class WorkerKey {
   /** Build options. */
@@ -54,6 +61,14 @@ public final class WorkerKey {
 
   /** Worker files with the corresponding digest. */
   private final SortedMap<PathFragment, byte[]> workerFilesWithDigests;
+
+  /**
+   * Hash of the paths of the worker files, without their digests. It is part of the key so that
+   * actions with identical args (e.g. a shared launcher) but different tools get separate workers
+   * instead of destroying each other's in {@link WorkerFactory#validateWorker}. The digests stay
+   * out of the key so that a worker whose files changed on disk is replaced rather than left idle.
+   */
+  private final HashCode workerFilePathsHash;
 
   /** If true, the workers run inside a sandbox. */
   private final boolean sandboxed;
@@ -102,12 +117,24 @@ public final class WorkerKey {
     this.mnemonic = mnemonic;
     this.workerFilesCombinedHash = Preconditions.checkNotNull(workerFilesCombinedHash);
     this.workerFilesWithDigests = Preconditions.checkNotNull(workerFilesWithDigests);
+    this.workerFilePathsHash = hashPaths(workerFilesWithDigests.keySet());
     this.sandboxed = sandboxed;
     this.useInMemoryTracking = useInMemoryTracking;
     this.multiplex = multiplex;
     this.cancellable = cancellable;
     this.protocolFormat = protocolFormat;
     hash = calculateHashCode();
+  }
+
+  private static HashCode hashPaths(Set<PathFragment> paths) {
+    Hasher hasher = Hashing.sha256().newHasher();
+    for (PathFragment path : paths) {
+      String pathString = path.getPathString();
+      // Length-prefix each path so that different path lists cannot hash the same bytes.
+      hasher.putInt(pathString.length());
+      hasher.putString(pathString, UTF_8);
+    }
+    return hasher.hash();
   }
 
   public ImmutableList<String> getArgs() {
@@ -205,6 +232,9 @@ public final class WorkerKey {
     if (!this.protocolFormat.equals(workerKey.protocolFormat)) {
       return false;
     }
+    if (!workerFilePathsHash.equals(workerKey.workerFilePathsHash)) {
+      return false;
+    }
     return mnemonic.equals(workerKey.mnemonic);
   }
 
@@ -226,7 +256,8 @@ public final class WorkerKey {
         cancellable,
         sandboxed,
         useInMemoryTracking,
-        protocolFormat.toString());
+        protocolFormat.toString(),
+        workerFilePathsHash);
   }
 
   @Override
