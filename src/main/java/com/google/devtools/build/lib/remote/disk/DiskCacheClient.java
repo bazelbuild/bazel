@@ -43,7 +43,6 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.ExtensionRegistryLite;
 import java.io.BufferedOutputStream;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -472,9 +471,11 @@ public class DiskCacheClient {
 
   /** Flushes a file's contents to stable storage, where the filesystem supports it. */
   private static void syncFile(Path path) throws IOException {
-    try (InputStream in = path.getInputStream()) {
-      if (in instanceof FileInputStream fileInputStream) {
-        fileInputStream.getFD().sync();
+    // Nothing is written here, but Windows only flushes a file through a writable handle, and
+    // FileDescriptor#sync doesn't report the failure.
+    try (OutputStream out = path.getOutputStream(/* append= */ true)) {
+      if (out instanceof FileOutputStream fileOutputStream) {
+        fileOutputStream.getFD().sync();
       }
     }
   }
