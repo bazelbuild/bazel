@@ -440,8 +440,10 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     // preparation then replaces it with a directory, as in AbstractActionInputPrefetcher.
     assertThat(actionFs.delete(getOutputPath(outputPath))).isFalse();
     ActionOutputDirectoryHelper helper = ActionOutputDirectoryHelper.createForTesting();
-    helper.createOutputDirectories(
-        ImmutableList.of(ActionsTestUtil.createArtifact(outputRoot, "ns/b")));
+    boolean hasTrees =
+        helper.createOutputParentDirectories(
+            ImmutableList.of(ActionsTestUtil.createArtifact(outputRoot, "ns/b")));
+    assertThat(hasTrees).isFalse();
     assertThat(fs.getPath(namespace).isDirectory(Symlinks.NOFOLLOW)).isTrue();
     assertThat(fs.getPath(getOutputPath("missing")).exists()).isFalse();
     helper.createActionFsOutputDirectories(
