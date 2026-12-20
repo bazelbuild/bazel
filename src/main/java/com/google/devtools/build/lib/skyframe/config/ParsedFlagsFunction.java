@@ -25,9 +25,11 @@ import com.google.devtools.build.lib.cmdline.Label.PackageContext;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
+import com.google.devtools.build.lib.packages.BuildFileContainsErrorsException;
 import com.google.devtools.build.lib.packages.BuildSetting;
 import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
+import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.PackageGroup;
 import com.google.devtools.build.lib.packages.PackageGroupsRuleVisibility;
 import com.google.devtools.build.lib.packages.Rule;
@@ -296,11 +298,21 @@ public final class ParsedFlagsFunction implements SkyFunction {
       }
       try {
         SkyKey pkgKey = asLabel.getPackageIdentifier();
-        PackageValue pkg = (PackageValue) env.getValueOrThrow(pkgKey, NoSuchPackageException.class);
-        if (pkg == null) {
+        PackageValue pkgValue =
+            (PackageValue) env.getValueOrThrow(pkgKey, NoSuchPackageException.class);
+        if (pkgValue == null) {
           return null;
         }
-        return pkg.getPackage().getTarget(asLabel.getName());
+        Package pkg = pkgValue.getPackage();
+        if (pkg.containsErrors()) {
+          // Like target pattern evaluation, don't take a flag from a BUILD file that failed.
+          var e = new BuildFileContainsErrorsException(asLabel.getPackageIdentifier());
+          throw new TargetParsingException(
+              String.format("Failed to load %s: %s", name, e.getMessage()),
+              e,
+              DEPENDENCY_NOT_FOUND);
+        }
+        return pkg.getTarget(asLabel.getName());
       } catch (NoSuchPackageException | NoSuchTargetException e) {
         DetailedExitCode exitCode = e.getDetailedExitCode();
         throw exitCode.getExitCode().isInfrastructureFailure()
