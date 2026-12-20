@@ -39,6 +39,16 @@ sh_test(
     ],
 )
 
+sh_test(
+    name = "rolling_index_test",
+    size = "small",
+    srcs = ["ci/rolling_index_test.sh"],
+    data = [
+        "ci/build.sh",
+        "//scripts/release:srcs",
+    ],
+)
+
 filegroup(
     name = "jq_linux",
     srcs = select({

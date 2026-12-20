@@ -277,7 +277,8 @@ function release_to_gcs() {
       gcloud storage cp "gs://bazel/rolling.html" "${artifact_dir}"
 
       local file="${artifact_dir}/rolling.html"
-      local content="$(cat $file)"
+      local content
+      content="$(cat "$file")" || return 1
       local entry="<li><a href=\"https://releases.bazel.build/${track}/rolling/${release_name}/index.html\">${release_name}</a> ($(date +%F))</li>"
 
       if grep -q "$track" "$file"; then
