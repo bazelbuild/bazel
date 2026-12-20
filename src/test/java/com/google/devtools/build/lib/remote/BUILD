@@ -139,6 +139,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/remote:bazel_output_service_cluster",
         "//src/main/java/com/google/devtools/build/lib/remote:byte_stream_build_event_artifact_uploader",
         "//src/main/java/com/google/devtools/build/lib/remote:byte_stream_uploader",
+        "//src/main/java/com/google/devtools/build/lib/remote:channel_factory",
         "//src/main/java/com/google/devtools/build/lib/remote:chunker",
         "//src/main/java/com/google/devtools/build/lib/remote:client_api_version",
         "//src/main/java/com/google/devtools/build/lib/remote:combined_cache",
