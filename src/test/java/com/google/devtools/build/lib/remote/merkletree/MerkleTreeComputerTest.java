@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.junit.Assert.assertThrows;
 
 import build.bazel.remote.execution.v2.Digest;
@@ -127,6 +128,7 @@ public class MerkleTreeComputerTest {
     var merkleTreeComputer = createMerkleTreeComputer(/* uploader= */ null);
 
     var treeFileMetadataAccessed = new CountDownLatch(1);
+    var subtreeComputationInterrupted = new CountDownLatch(1);
     var delayedMetadataProvider =
         new DelegatingPairInputMetadataProvider(
             new InputMetadataProvider() {
@@ -138,7 +140,12 @@ public class MerkleTreeComputerTest {
                   return null;
                 }
                 treeFileMetadataAccessed.countDown();
-                Thread.sleep(Long.MAX_VALUE);
+                try {
+                  Thread.sleep(Long.MAX_VALUE);
+                } catch (InterruptedException e) {
+                  subtreeComputationInterrupted.countDown();
+                  throw e;
+                }
                 throw new IllegalStateException("not reached");
               }
 
@@ -209,6 +216,10 @@ public class MerkleTreeComputerTest {
     buildThread.interrupt();
     buildThread.join();
     assertThat(capturedThrowable.get()).isInstanceOf(InterruptedException.class);
+    // The cancellation only reaches the subtree computation once the spawn's own task on the build
+    // pool returns, which can be after buildForSpawn has thrown. A call made before then would join
+    // the subtree computation and wait forever, so wait until it can no longer be joined.
+    assertThat(subtreeComputationInterrupted.await(1, MINUTES)).isTrue();
 
     // Expected to succeed despite the subtree computation having been canceled.
     var unused =
