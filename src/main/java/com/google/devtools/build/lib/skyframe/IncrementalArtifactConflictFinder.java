@@ -28,7 +28,6 @@ import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionConflictException;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupValue;
-import com.google.devtools.build.lib.actions.Actions;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.MutableActionGraph;
 import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor;
@@ -339,7 +338,7 @@ public final class IncrementalArtifactConflictFinder {
         return null;
       }
       try {
-        for (Artifact output : action.getOutputs()) {
+        for (Artifact output : ArtifactConflictFinder.outputsForPrefixCheck(action)) {
           checkOutputPrefix(actionGraph, pathFragmentTrieRoot, output, badActionMap);
         }
       } catch (ActionConflictException e) {
@@ -354,7 +353,7 @@ public final class IncrementalArtifactConflictFinder {
       throws ActionConflictException, InterruptedException {
     threadSafeMutableActionGraph.registerAction(action);
 
-    for (Artifact output : action.getOutputs()) {
+    for (Artifact output : ArtifactConflictFinder.outputsForPrefixCheck(action)) {
       checkOutputPrefix(threadSafeMutableActionGraph, pathFragmentTrieRoot, output, null);
     }
   }
@@ -412,36 +411,27 @@ public final class IncrementalArtifactConflictFinder {
         // If 2 paths collide, we need to update the Trie to contain only the shorter one.
         // This is required for correctness: the set of subsequent paths that could conflict with
         // the longer path is a subset of that of the shorter path.
-        Artifact prefix;
-        Artifact child;
         if (newPathIsPrefixOfExisting) {
           existingNonLeafNode.put(newSegment, newArtifact);
-          prefix = newArtifact;
-          child = conflictingExistingArtifact;
-        } else {
-          prefix = conflictingExistingArtifact;
-          child = newArtifact;
         }
 
-        if (!Actions.isRunfilesArtifactPair(prefix, child)) {
-          ActionAnalysisMetadata priorAction =
-              Preconditions.checkNotNull(
-                  actionGraph.getGeneratingAction(conflictingExistingArtifact),
-                  conflictingExistingArtifact);
-          ActionAnalysisMetadata currentAction =
-              Preconditions.checkNotNull(actionGraph.getGeneratingAction(newArtifact), newArtifact);
-          ActionConflictException exception =
-              ActionConflictException.createPrefix(
-                  conflictingExistingArtifact, newArtifact, priorAction, currentAction);
-          if (badActionMap == null) {
-            throw exception;
-          }
-
-          badActionMap.put(priorAction, exception);
-          badActionMap.put(currentAction, exception);
-
-          break;
+        ActionAnalysisMetadata priorAction =
+            Preconditions.checkNotNull(
+                actionGraph.getGeneratingAction(conflictingExistingArtifact),
+                conflictingExistingArtifact);
+        ActionAnalysisMetadata currentAction =
+            Preconditions.checkNotNull(actionGraph.getGeneratingAction(newArtifact), newArtifact);
+        ActionConflictException exception =
+            ActionConflictException.createPrefix(
+                conflictingExistingArtifact, newArtifact, priorAction, currentAction);
+        if (badActionMap == null) {
+          throw exception;
         }
+
+        badActionMap.put(priorAction, exception);
+        badActionMap.put(currentAction, exception);
+
+        break;
       }
       existingTrieNode = matchingChildNode;
     }
