@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.BiConsumer;
+import java.util.function.ToIntFunction;
 import javax.annotation.Nullable;
 
 /**
@@ -96,6 +97,13 @@ public final class ActionInputMap implements InputMetadataProvider {
     next = new int[sizeHint];
     keys = new ActionInput[sizeHint];
     values = new Object[sizeHint];
+  }
+
+  @Nullable
+  static ToIntFunction<Artifact> positionsIfUnique(RunfilesFiles files) {
+    var index = new ActionInputMap(files.size);
+    files.forEach(index::put);
+    return index.size == files.size ? index::getIndex : null;
   }
 
   private int getIndex(ActionInput input) {
