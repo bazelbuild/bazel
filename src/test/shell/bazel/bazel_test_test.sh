@@ -1322,7 +1322,7 @@ function test_proto_annotations_in_directory_with_spaces() {
     TEST_UNDECLARED_OUTPUTS_MANIFEST="$root/MANIFEST" \
     TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR="$root/parts" \
     TEST_UNDECLARED_OUTPUTS_ANNOTATIONS="$root/ANNOTATIONS" \
-    bash "$wrapper" /bin/true || fail "test wrapper failed"
+    bash "$wrapper" /bin/sh -c : || fail "test wrapper failed"
   cmp "$root/expected" "$root/ANNOTATIONS.pb" || fail "incorrect proto annotations"
 }
 
