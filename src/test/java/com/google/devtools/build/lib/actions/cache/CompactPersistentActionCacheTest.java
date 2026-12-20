@@ -742,6 +742,36 @@ public class CompactPersistentActionCacheTest {
   }
 
   @Test
+  public void treeWithLongSharedPrefix_isCompressedAndRoundTrips() throws IOException {
+    var tree =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            artifactRoot, PathFragment.create("bin/tree"));
+    var values = ImmutableMap.<String, FileArtifactValue>builder();
+    String prefix = "nested/".repeat(160);
+    // The two UTF-8 basenames share the first byte of a multibyte character.
+    for (String name :
+        new String[] {
+          prefix + "a", prefix + "ab", prefix + "\u00c3\u00a8", prefix + "\u00c3\u00a9", "other"
+        }) {
+      values.put(name, createRemoteMetadata(TreeFileArtifact.createTreeOutput(tree, name), name));
+    }
+    var expected = values.buildOrThrow();
+    var metadata = createTreeMetadata(tree, expected, Optional.empty(), Optional.empty());
+    var key = PathFragment.create("key");
+    cache.put(
+        key, builder("key").addOutputTree(tree, metadata, /* saveTreeMetadata= */ true).build());
+    cache.save();
+
+    long uncompressedNames = expected.keySet().stream().mapToLong(String::length).sum();
+    assertThat(mapFile.getFileSize()).isLessThan(uncompressedNames);
+    var reloaded =
+        CompactPersistentActionCache.create(
+            cacheRoot, corruptedCacheRoot, tmpDir, clock, eventHandler);
+
+    assertThat(reloaded.get(key).getOutputTree(tree).childValues()).isEqualTo(expected);
+  }
+
+  @Test
   public void putAndGet_treeMetadata_onlySavesRemoteFileMetadata() throws IOException {
     TreeArtifact artifact =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(
