@@ -125,6 +125,7 @@ import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.XattrProvider;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
+import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.common.options.OptionsProvider;
 import java.io.FileNotFoundException;
@@ -1164,6 +1165,8 @@ public final class SkyframeActionExecutor {
    * The current implementation requires access to local fields in ActionExecutionFunction.
    */
   interface ActionPostprocessing {
+    SkyKeyComputeState computeState();
+
     void run(
         Environment env,
         Action action,
@@ -1213,6 +1216,11 @@ public final class SkyframeActionExecutor {
       this.postprocessing = postprocessing;
       this.discoveredInputs = discoveredInputs;
       this.previousOutputs = previousOutputs;
+    }
+
+    @Override
+    SkyKeyComputeState computeState() {
+      return postprocessing.computeState();
     }
 
     @SuppressWarnings("LogAndThrow") // Thrown exception shown in user output, not info logs.
@@ -1565,6 +1573,11 @@ public final class SkyframeActionExecutor {
           ActionExecutionValue value, ImmutableSet<Artifact> discoveredSchedulingDependencies) {
         this.value = value;
         this.discoveredSchedulingDependencies = discoveredSchedulingDependencies;
+      }
+
+      @Override
+      SkyKeyComputeState computeState() {
+        return ActionRunner.this.computeState();
       }
 
       @Override
