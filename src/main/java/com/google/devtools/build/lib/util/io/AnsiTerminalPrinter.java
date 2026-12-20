@@ -16,9 +16,12 @@ package com.google.devtools.build.lib.util.io;
 
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadCompatible;
+import java.io.BufferedOutputStream;
+import java.io.Flushable;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.PrintWriter;
+import java.io.PrintStream;
+import java.nio.charset.Charset;
 import java.util.EnumSet;
 import java.util.regex.Pattern;
 
@@ -39,7 +42,7 @@ import java.util.regex.Pattern;
  * constants should be used instead.
  */
 @ThreadCompatible
-public class AnsiTerminalPrinter {
+public class AnsiTerminalPrinter implements Flushable {
 
   private static final String MODE_PREFIX = "{#";
   private static final String MODE_SUFFIX = "#}";
@@ -68,29 +71,35 @@ public class AnsiTerminalPrinter {
   private static final Pattern PATTERN = Pattern.compile(MODE_PATTERN);
 
   private final OutputStream stream;
-  private final PrintWriter writer;
+  private final PrintStream writer;
+  private final boolean buffered;
   private final AnsiTerminal terminal;
   private boolean useColor;
   private Mode lastMode = Mode.DEFAULT;
 
-  /**
-   * Creates new instance using provided OutputStream and sets coloring logic
-   * for that instance.
-   */
+  /** Creates new instance using provided OutputStream and sets coloring logic for that instance. */
   public AnsiTerminalPrinter(OutputStream out, boolean useColor) {
+    this(out, useColor, /* buffered= */ false);
+  }
+
+  /** Batches text and ANSI sequences in a fixed-size buffer. Flush after the final write. */
+  public static AnsiTerminalPrinter buffered(OutputStream out, boolean useColor) {
+    return new AnsiTerminalPrinter(out, useColor, /* buffered= */ true);
+  }
+
+  private AnsiTerminalPrinter(OutputStream out, boolean useColor, boolean buffered) {
+    this.buffered = buffered;
     this.useColor = useColor;
-    terminal = new AnsiTerminal(out);
-    writer = new PrintWriter(out, true);
+    OutputStream formatted = buffered ? new BufferedOutputStream(out) : out;
+    terminal = new AnsiTerminal(formatted);
+    Charset charset = out instanceof PrintStream ps ? ps.charset() : Charset.defaultCharset();
+    writer = new PrintStream(formatted, /* autoFlush= */ false, charset);
     stream = out;
   }
 
   /**
-   * Writes the specified string to the output stream while injecting coloring
-   * sequences when appropriate mode keyword is found and flushes.
-   *
-   * List of supported mode keywords is defined by the enum {@link Mode}.
-   *
-   * See class documentation for details.
+   * Prints {@code str}, interpreting {@link Mode} markers. Flushes unless the printer was
+   * created with {@link #buffered}.
    */
   public void print(String str) {
     for (String part : PATTERN.split(str)) {
@@ -107,18 +116,24 @@ public class AnsiTerminalPrinter {
         }
       }
       writer.print(part);
-      writer.flush();
     }
+    if (!buffered) {
+      flush();
+    }
+  }
+
+  @Override
+  public void flush() {
+    writer.flush();
   }
 
   public void printLn(String str) {
     print(str + "\n");
   }
 
-  /**
-   * Returns the underlying OutputStream.
-   */
+  /** Flushes pending text before returning the original stream for raw output. */
   public OutputStream getOutputStream() {
+    flush();
     return stream;
   }
 

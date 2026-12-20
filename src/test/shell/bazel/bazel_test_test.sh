@@ -971,8 +971,14 @@ function test_detailed_test_summary_for_passed_test() {
 
   local java_native_tests=//examples/java-native/src/test/java/com/example/myproject
 
-  bazel test --test_summary=detailed "${java_native_tests}:hello" >& $TEST_log \
+  # Both case lines in this short report should reach the reporter together,
+  # even when the BEP itself isn't buffering writes.
+  local bep="$TEST_TMPDIR/summary.bep"
+  bazel test --test_summary=detailed --build_event_json_file="$bep" \
+    --bes_outerr_buffer_size=1 "${java_native_tests}:hello" >& "$TEST_log" \
     || fail "expected success"
+  awk '/"stdout":/ && /TestHello\.testNoArgument/ && /TestHello\.testWithArgument/ { found=1 }
+       END { exit !found }' "$bep" || fail "case lines reached the BEP as separate stdout events"
   expect_log 'PASSED.*com\.example\.myproject\.TestHello\.testNoArgument'
   expect_log 'PASSED.*com\.example\.myproject\.TestHello\.testWithArgument'
 }
