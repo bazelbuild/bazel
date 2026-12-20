@@ -77,7 +77,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
 
   // -------------------- Input --------------------
   private final PrerequisiteParameters parameters;
-  private final OrderedSetMultimap<DependencyKind, Label> dependencyLabels;
+  private OrderedSetMultimap<DependencyKind, Label> dependencyLabels;
 
   // -------------------- Output --------------------
   private final ResultSink sink;
@@ -89,16 +89,15 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
    * <p>The indices break down the result by the following.
    *
    * <ol>
-   *   <li>The entries of {@link #dependencyLabels}.
+   *   <li>Dependency edges in dispatch order, grouped by kind.
    *   <li>The configurations for that entry (more than one if there is a split transition).
    * </ol>
    *
-   * <p>It would not be straightforward to replace this with a {@link OrderedSetMultimap} because
-   * the child {@link DependencyProducer}s complete in an arbitrary order and the ordering of {@link
-   * #dependencyLabels} must be preserved. Additionally, this is a fairly hot codepath and the
-   * additional overhead of maps would consume significant resources.
+   * <p>Slot {@code i} belongs to {@code resultKinds[i]}, recorded at dispatch. Unlike
+   * {@code dependencyLabels.asMap()}, {@code dependencyLabels.keys()} can interleave attributes.
    */
   private final ConfiguredTargetAndData[][] results;
+  private final DependencyKind[] resultKinds;
 
   private OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> materializerTargets;
 
@@ -121,6 +120,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
     this.dependencyLabels = dependencyLabels;
     this.sink = sink;
     this.results = new ConfiguredTargetAndData[dependencyLabels.size()][];
+    this.resultKinds = new DependencyKind[results.length];
     this.computedAttributeAspects = null;
     this.computedToolchainsAspects = null;
   }
@@ -364,6 +364,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
           continue;
         }
 
+        resultKinds[currentIndex] = kind;
         if (onlyLoadTargetForAspectHints) {
           // Produce only the targets (not the configured targets) for aspect_hints, because we need
           // to check if the target's rule class has declared providers that match one or more
@@ -432,7 +433,10 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
   }
 
   private StateMachine evaluateMaterializersIfNeeded(Tasks tasks) throws InterruptedException {
-    return attributeResolutionStep(tasks, false, this::evaluateAspectHintsTargets);
+    var next = attributeResolutionStep(tasks, false, this::evaluateAspectHintsTargets);
+    // Release the label multimap while waiting for the final batch of lookups.
+    dependencyLabels = null;
+    return next;
   }
 
   /** Computes the aspects' propagation attribute names and toolchain types. */
@@ -489,19 +493,15 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
     sink.acceptTransition(kind, label, transition);
   }
 
-  @SuppressWarnings("MultimapKeys")
   private ImmutableSortedKeyListMultimap<String, ConfiguredTargetAndData> createMaterializerMap() {
     var result = ImmutableSortedKeyListMultimap.<String, ConfiguredTargetAndData>builder();
-    int i = 0;
-    // It's correct to call .keys() here: it's called once for every entry in the map (not just for
-    // every key), which is what's needed to keep in sync with the array in 'results'.
-    for (DependencyKind kind : dependencyLabels.keys()) {
-      ConfiguredTargetAndData[] deps = results[i++];
+    for (int i = 0; i < results.length; i++) {
+      ConfiguredTargetAndData[] deps = results[i];
       if (deps == null) {
         continue;
       }
 
-      Attribute attribute = kind.getAttribute();
+      Attribute attribute = resultKinds[i].getAttribute();
       if (attribute == null) {
         continue;
       }
@@ -557,23 +557,19 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
     return this::buildAndEmitResult;
   }
 
-  @SuppressWarnings("MultimapKeys")
   private StateMachine buildAndEmitResult(Tasks tasks) {
     if (lastError != null || parameters.transitiveState().hasRootCause()) {
       return DONE; // There was an error.
     }
 
     var output = new OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData>();
-    int i = 0;
-    // It's correct to call .keys() here: it's called once for every entry in the map (not just for
-    // every key), which is what's needed to keep in sync with the array in 'results'.
-    for (DependencyKind kind : dependencyLabels.keys()) {
-      ConfiguredTargetAndData[] result = results[i++];
+    for (int i = 0; i < results.length; i++) {
+      ConfiguredTargetAndData[] result = results[i];
       if (result == null) {
         return DONE; // There was an error.
       }
       for (ConfiguredTargetAndData dependency : result) {
-        output.put(kind, dependency);
+        output.put(resultKinds[i], dependency);
       }
     }
 
