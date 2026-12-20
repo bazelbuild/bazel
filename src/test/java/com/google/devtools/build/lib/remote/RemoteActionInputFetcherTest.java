@@ -15,6 +15,8 @@ package com.google.devtools.build.lib.remote;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
 import build.bazel.remote.execution.v2.Digest;
@@ -42,17 +44,24 @@ import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.options.RemoteOutputsMode;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.InMemoryCacheClient;
+import com.google.devtools.build.lib.testutil.TestThread;
+import com.google.devtools.build.lib.testutil.TestUtils;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SyscallCache;
+import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.SkyFunction;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -242,6 +251,95 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
       assertThat(overlayFs.getPath(externalDir.getRelative("repo/plain.txt")).isExecutable())
           .isFalse();
       assertThat(overlayFs.getPath(externalDir.getRelative("repo/run.sh")).isExecutable()).isTrue();
+    } finally {
+      overlayFs.afterCommand();
+    }
+  }
+
+  @Test
+  public void readRepoFile_whileMaterializationMovesItIntoPlace_waitsForMove() throws Exception {
+    byte[] contents = "contents".getBytes(StandardCharsets.UTF_8);
+    var digest = digestUtil.compute(contents);
+    var cache =
+        newCombinedCache(
+            digestUtil, Map.of(HashCode.fromBytes(DigestUtil.toBinaryDigest(digest)), contents));
+    var externalDir = PathFragment.create("/output_base/external");
+    var overlayFs = new RemoteExternalOverlayFileSystem(externalDir, fs);
+    var reporter = new Reporter(new EventBusEventHandler(eventBus));
+    var prefetcher =
+        new RemoteActionInputFetcher(
+            reporter,
+            "none",
+            "none",
+            cache,
+            overlayFs.getPath(execRoot.asFragment()),
+            tempPathGenerator,
+            DUMMY_REMOTE_OUTPUT_CHECKER,
+            ActionOutputDirectoryHelper.createForTesting(),
+            OutputPermissions.WRITABLE);
+    var buildFile = externalDir.getRelative("repo/BUILD.bazel");
+    var readContents = new AtomicReference<byte[]>();
+    var reader =
+        new TestThread(
+            () -> readContents.set(FileSystemUtils.readContent(overlayFs.getPath(buildFile))));
+    // Windows renames a file through a handle with delete access. The file is visible at its new
+    // path before that handle is closed, but can't be opened by java.io in between.
+    var renameHandleOpen = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (!invocation.getArgument(1).equals(buildFile)) {
+                return invocation.callRealMethod();
+              }
+              renameHandleOpen.set(true);
+              try {
+                var result = invocation.callRealMethod();
+                reader.start();
+                // Keep the handle open until the reader has either finished or waits for a lock.
+                awaitFinishedOrWaitingForLock(reader);
+                return result;
+              } finally {
+                renameHandleOpen.set(false);
+              }
+            })
+        .when(fs)
+        .renameTo(any(), any());
+    doAnswer(
+            invocation -> {
+              if (invocation.getArgument(0).equals(buildFile) && renameHandleOpen.get()) {
+                throw new FileNotFoundException(
+                    buildFile
+                        + " (The process cannot access the file because it is being used by"
+                        + " another process)");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fs)
+        .getInputStream(any());
+    overlayFs.beforeCommand(
+        cache,
+        prefetcher,
+        reporter,
+        "none",
+        "none",
+        () -> null,
+        Duration.ofHours(1));
+    try {
+      var repo = RepositoryName.create("repo");
+      var root =
+          Directory.newBuilder()
+              .addFiles(FileNode.newBuilder().setName("BUILD.bazel").setDigest(digest));
+      assertThat(
+              overlayFs.injectRemoteRepo(
+                  repo,
+                  Tree.newBuilder().setRoot(root).build(),
+                  "marker",
+                  mock(SkyFunction.Environment.class)))
+          .isTrue();
+
+      overlayFs.ensureMaterialized(repo, /* requester= */ null);
+
+      reader.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+      assertThat(readContents.get()).isEqualTo(contents);
     } finally {
       overlayFs.afterCommand();
     }

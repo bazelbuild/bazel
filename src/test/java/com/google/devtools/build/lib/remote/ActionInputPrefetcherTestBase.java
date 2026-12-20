@@ -44,6 +44,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -62,6 +63,8 @@ import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testing.vfs.SpiedFileSystem;
+import com.google.devtools.build.lib.testutil.TestThread;
+import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -74,6 +77,7 @@ import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.HashMap;
@@ -86,6 +90,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.AbstractOwnableSynchronizer;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.junit.Before;
@@ -479,6 +485,105 @@ public abstract class ActionInputPrefetcherTestBase {
                   .byDigest()
                   .values())
           .containsExactly(input);
+    }
+  }
+
+  @Test
+  public void prefetchFiles_externalRepoFile_waitsForMoveOfCancelledDownload() throws Exception {
+    Path path = fs.getPath("/external/repo/file");
+    byte[] contents = "hello world".getBytes(UTF_8);
+    HashCode hashCode = HASH_FUNCTION.getHashFunction().hashBytes(contents);
+
+    assertPrefetchWaitsForMoveOfCancelledDownload(
+        ActionInputHelper.fromPath(path.asFragment()),
+        path,
+        FileArtifactValue.createForRemoteFileWithMaterializationData(
+            hashCode.asBytes(),
+            contents.length,
+            /* locationIndex= */ 1,
+            /* expirationTime= */ null,
+            /* inMemoryOutput= */ false),
+        Map.of(hashCode, contents));
+  }
+
+  @Test
+  public void prefetchFiles_output_waitsForMoveOfCancelledDownload() throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Artifact artifact = createRemoteArtifact("file", "hello world", metadata, cas);
+
+    assertPrefetchWaitsForMoveOfCancelledDownload(
+        artifact, artifact.getPath(), metadata.get(artifact), cas);
+  }
+
+  private void assertPrefetchWaitsForMoveOfCancelledDownload(
+      ActionInput input, Path path, FileArtifactValue metadata, Map<HashCode, byte[]> cas)
+      throws Exception {
+    AbstractActionInputPrefetcher prefetcher = spy(createPrefetcher(cas));
+    SettableFuture<Void> download = SettableFuture.create();
+    mockDownload(prefetcher, cas, () -> download);
+    Callable<ListenableFuture<Void>> prefetch =
+        () ->
+            prefetcher.prefetchFilesInterruptibly(
+                action,
+                ImmutableList.of(input),
+                unused -> metadata,
+                Priority.MEDIUM,
+                Reason.INPUTS);
+    ListenableFuture<Void> cancelledPrefetch = prefetch.call();
+    TestThread cancellingThread =
+        new TestThread(() -> cancelledPrefetch.cancel(/* mayInterruptIfRunning= */ true));
+    TestThread secondPrefetchThread =
+        new TestThread(() -> ActionInputPrefetcherTestBase.wait(prefetch.call()));
+    // Windows renames a file through a handle with delete access. The file is visible at its new
+    // path before that handle is closed, but can't be opened by java.io in between.
+    AtomicBoolean renameHandleOpen = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              renameHandleOpen.set(true);
+              try {
+                var result = invocation.callRealMethod();
+                // The download is no longer in progress for others once its cancellation waits for
+                // this move.
+                cancellingThread.start();
+                awaitFinishedOrWaitingForLock(cancellingThread);
+                secondPrefetchThread.start();
+                awaitFinishedOrWaitingForLock(secondPrefetchThread);
+                return result;
+              } finally {
+                renameHandleOpen.set(false);
+              }
+            })
+        .when(fs)
+        .renameTo(any(), eq(path.asFragment()));
+    doAnswer(
+            invocation -> {
+              if (renameHandleOpen.get()) {
+                throw new FileNotFoundException(
+                    path
+                        + " (The process cannot access the file because it is being used by"
+                        + " another process)");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fs)
+        .getDigest(path.asFragment());
+
+    download.set(null);
+
+    cancellingThread.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+    secondPrefetchThread.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+    assertThat(cancelledPrefetch.isCancelled()).isTrue();
+    assertThat(FileSystemUtils.readContent(path, UTF_8)).isEqualTo("hello world");
+    // The second prefetch reuses the file that the cancelled download has moved into place.
+    verify(fs, times(1)).renameTo(any(), eq(path.asFragment()));
+  }
+
+  /** Waits until the thread has either finished or waits for a lock held by another thread. */
+  protected static void awaitFinishedOrWaitingForLock(Thread thread) {
+    while (thread.isAlive()
+        && !(LockSupport.getBlocker(thread) instanceof AbstractOwnableSynchronizer)) {
+      Thread.onSpinWait();
     }
   }
 
