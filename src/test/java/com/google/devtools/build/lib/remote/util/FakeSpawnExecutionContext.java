@@ -89,7 +89,7 @@ public class FakeSpawnExecutionContext implements SpawnExecutionContext {
   }
 
   @Override
-  public ListenableFuture<Void> prefetchInputs() {
+  public ListenableFuture<Void> prefetchInputs(@Nullable Iterable<? extends ActionInput> inputs) {
     throw new UnsupportedOperationException();
   }
 

@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.actions.ResourceManager;
 import com.google.devtools.build.lib.actions.ResourceManager.ResourceHandle;
 import com.google.devtools.build.lib.actions.ResourceManager.ResourcePriority;
 import com.google.devtools.build.lib.actions.ResourceSet;
-import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
@@ -70,6 +69,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -263,13 +263,11 @@ final class WorkerSpawnRunner implements SpawnRunner {
             /* keepEmptyTreeArtifacts= */ false,
             /* keepRunfilesTrees= */ !key.isSandboxed());
 
+    var execrootTrees = new ArrayList<Artifact>();
     for (ActionInput input : inputs) {
       if (input instanceof Artifact artifact && artifact.isRunfilesTree()) {
         // An unsandboxed worker reads this tree directly from the execroot.
-        RunfilesTree tree = inputFileCache.getRunfilesMetadata(artifact).getRunfilesTree();
-        try (var s = Profiler.instance().profile("updateRunfiles")) {
-          runfilesTreeUpdater.updateRunfiles(artifact, tree);
-        }
+        execrootTrees.add(artifact);
         continue;
       }
       byte[] digestBytes;
@@ -292,6 +290,11 @@ final class WorkerSpawnRunner implements SpawnRunner {
           .addInputsBuilder()
           .setPath(StringEncoding.internalToUnicode(input.getExecPathString()))
           .setDigest(digest);
+    }
+    if (!execrootTrees.isEmpty()) {
+      try (var s = Profiler.instance().profile("updateRunfiles")) {
+        runfilesTreeUpdater.updateRunfilesForSpawn(execrootTrees, context);
+      }
     }
     if (workerOptions.getWorkerVerbose()) {
       requestBuilder.setVerbosity(VERBOSE_LEVEL);

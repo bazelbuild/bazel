@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.exec;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.base.Splitter;
@@ -23,6 +24,7 @@ import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.analysis.RunfilesSupport;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.RunfileSymlinksMode;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
+import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -33,7 +35,9 @@ import com.google.devtools.build.lib.vfs.XattrProvider;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,11 +70,46 @@ public class RunfilesTreeUpdater {
     this.xattrProvider = xattrProvider;
   }
 
+  /** Stages the trees in the execroot for an unsandboxed spawn. */
+  public void updateRunfilesForSpawn(List<Artifact> trees, SpawnExecutionContext context)
+      throws ExecException, IOException, InterruptedException {
+    if (trees.isEmpty()) {
+      return;
+    }
+    // Expanding a tree for spawn input prefetch yields its files but omits its manifest.
+    var provider = context.getInputMetadataProvider();
+    var remoteManifests = new ArrayList<Artifact>();
+    for (Artifact artifact : trees) {
+      RunfilesTree tree = provider.getRunfilesMetadata(artifact).getRunfilesTree();
+      Artifact manifest = tree.getRunfilesManifest();
+      if (manifest == null
+          || tree.isBuildRunfileLinks()
+          || updatedTrees.containsKey(tree.getExecPath())) {
+        continue;
+      }
+      var metadata = provider.getInputMetadata(manifest);
+      if (checkNotNull(metadata, "Missing metadata for runfiles manifest %s", manifest)
+          .isRemote()) {
+        remoteManifests.add(manifest);
+      }
+    }
+    // A lost input can be retried. Do not memoize a failed download in updatedTrees.
+    if (!remoteManifests.isEmpty()) {
+      context.prefetchInputsAndWait(remoteManifests);
+    }
+
+    for (Artifact artifact : trees) {
+      RunfilesTree tree = provider.getRunfilesMetadata(artifact).getRunfilesTree();
+      updateRunfiles(artifact, tree);
+    }
+  }
+
   /** Stages the given runfiles tree if its links were not built eagerly. */
   public void updateRunfiles(Artifact artifact, RunfilesTree tree)
       throws ExecException, IOException, InterruptedException {
     PathFragment runfilesDir = tree.getExecPath();
-    if (tree.isBuildRunfileLinks()) {
+    Artifact manifest = tree.getRunfilesManifest();
+    if (tree.isBuildRunfileLinks() || manifest == null) {
       return;
     }
 
@@ -80,7 +119,7 @@ public class RunfilesTreeUpdater {
     if (priorFuture == null) {
       // We are the first attempt; update the runfiles tree and mark the future complete.
       try {
-        updateRunfilesTree(artifact, tree);
+        updateRunfilesTree(artifact, tree, manifest);
         freshFuture.complete(null);
       } catch (Exception e) {
         freshFuture.completeExceptionally(e);
@@ -134,10 +173,10 @@ public class RunfilesTreeUpdater {
     }
   }
 
-  private void updateRunfilesTree(Artifact artifact, RunfilesTree tree)
+  private void updateRunfilesTree(Artifact artifact, RunfilesTree tree, Artifact manifest)
       throws IOException, ExecException {
     Path runfilesDir = execRoot.getRelative(tree.getExecPath());
-    PathFragment inputManifestExecPath = RunfilesSupport.inputManifestExecPath(tree.getExecPath());
+    PathFragment inputManifestExecPath = manifest.getExecPath();
     Path inputManifest = execRoot.getRelative(inputManifestExecPath);
     var inputManifestStat = inputManifest.statIfFound();
     if (inputManifestStat == null) {

@@ -196,6 +196,7 @@ java_library(
     name = "runfiles_tree_updater",
     srcs = ["RunfilesTreeUpdater.java"],
     deps = [
+        ":spawn_runner",
         ":symlink_tree_helper",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",

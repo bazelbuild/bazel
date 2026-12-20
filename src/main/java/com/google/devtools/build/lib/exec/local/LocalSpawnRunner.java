@@ -356,10 +356,7 @@ public class LocalSpawnRunner implements SpawnRunner {
       }
 
       try (var s = Profiler.instance().profile("updateRunfiles")) {
-        for (Artifact tree : runfilesTrees) {
-          runfilesTreeUpdater.updateRunfiles(
-              tree, context.getInputMetadataProvider().getRunfilesMetadata(tree).getRunfilesTree());
-        }
+        runfilesTreeUpdater.updateRunfilesForSpawn(runfilesTrees, context);
       }
 
       stepLog(INFO, "running locally");
