@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.util;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
@@ -40,6 +41,18 @@ public class DependencySetTest {
 
   private DependencySet newDependencySet() {
     return new DependencySet(root);
+  }
+
+  @Test
+  public void dotDParser_literalRunsNextToEscapes() throws IOException {
+    String content = "dir/out.o : dir/caf\u00e9\\ header.h dir/$one$$two\\\r\n/three.h\n";
+    DependencySet result = newDependencySet().process(content.getBytes(ISO_8859_1));
+
+    assertThat(result.getOutputFileName()).isEqualTo("dir/out.o");
+    assertThat(result.getDependencies())
+        .containsExactly(
+            root.getRelative("dir/caf\u00e9 header.h"), root.getRelative("dir/$one$two/three.h"))
+        .inOrder();
   }
 
   @Test
