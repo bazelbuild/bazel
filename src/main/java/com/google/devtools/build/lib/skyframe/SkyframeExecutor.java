@@ -961,6 +961,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     map.put(
         SkyFunctions.TARGET_COMPLETION,
         TargetCompletor.targetCompletionFunction(
+            () -> memoizingEvaluator,
             pathResolverFactory,
             skyframeActionExecutor,
             topLevelArtifactsMetric,
@@ -969,6 +970,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     map.put(
         SkyFunctions.ASPECT_COMPLETION,
         AspectCompletor.aspectCompletionFunction(
+            () -> memoizingEvaluator,
             pathResolverFactory,
             skyframeActionExecutor,
             topLevelArtifactsMetric,

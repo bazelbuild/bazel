@@ -393,6 +393,11 @@ public final class RewindingTest extends BuildIntegrationTestCase {
   }
 
   @Test
+  public void dirtyRootSeesOutputRegeneratedByAnotherTarget() throws Exception {
+    helper.runDirtyRootSeesOutputRegeneratedByAnotherTarget();
+  }
+
+  @Test
   public void topLevelOutputRewound_regularFile() throws Exception {
     helper.runTopLevelOutputRewound_regularFile();
   }
