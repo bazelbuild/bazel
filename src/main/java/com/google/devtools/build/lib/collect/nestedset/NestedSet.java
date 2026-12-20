@@ -996,10 +996,47 @@ public abstract sealed class NestedSet<E> {
     }
 
     private static <E> ImmutableList<E> expand(Object[] children) {
+      ImmutableList<E> cached = cachedSoleTransitiveChild(children);
+      if (cached != null) {
+        return expandWithCachedChild(children, cached);
+      }
       CompactHashSet<E> members = CompactHashSet.createWithExpectedSize(128);
       VisitedArraySet arrays = new VisitedArraySet();
       arrays.add(children);
       walk(arrays, members, children);
+      return ImmutableList.copyOf(members);
+    }
+
+    @Nullable
+    private static <E> ImmutableList<E> cachedSoleTransitiveChild(Object[] children) {
+      Object[] transitive = null;
+      for (Object child : children) {
+        if (child instanceof Object[] array) {
+          if (transitive != null) {
+            // Multiple children may share descendants. Walk each descendant only once.
+            return null;
+          }
+          transitive = array;
+        }
+      }
+      return transitive == null ? null : (ImmutableList<E>) flattenedLists.get(transitive);
+    }
+
+    private static <E> ImmutableList<E> expandWithCachedChild(
+        Object[] children, ImmutableList<E> cached) {
+      // Count the transitive child's distinct members once, plus the direct leaves.
+      long expectedSize = (long) cached.size() + children.length - 1;
+      CompactHashSet<E> members =
+          CompactHashSet.createWithExpectedSize((int) Math.min(expectedSize, Integer.MAX_VALUE));
+      for (Object child : children) {
+        if (child instanceof Object[]) {
+          for (int i = 0; i < cached.size(); i++) {
+            members.add(cached.get(i));
+          }
+        } else {
+          members.add((E) child);
+        }
+      }
       return ImmutableList.copyOf(members);
     }
 
