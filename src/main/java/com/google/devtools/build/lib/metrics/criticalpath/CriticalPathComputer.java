@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.metrics.criticalpath;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Comparators;
 import com.google.common.collect.ImmutableList;
@@ -40,14 +42,12 @@ import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.skyframe.ActionTemplateExpansionValue.ActionTemplateExpansionKey;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewoundEvent;
 import com.google.devtools.build.skyframe.WalkableGraph;
-import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BinaryOperator;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
@@ -67,18 +67,6 @@ public class CriticalPathComputer {
   private static final int LARGEST_MEMORY_COMPONENTS_SIZE = 20;
   private static final int LARGEST_INPUT_SIZE_COMPONENTS_SIZE = 20;
   private static final int LARGEST_INPUT_COUNT_COMPONENTS_SIZE = 20;
-
-  /** Selects and returns the longer of two components (the first may be {@code null}). */
-  private static final BinaryOperator<CriticalPathComponent> SELECT_LONGER_COMPONENT =
-      (a, b) -> {
-        if (a == null) {
-          return b;
-        }
-        if (b == null) {
-          return a;
-        }
-        return a.getAggregatedElapsedTime().compareTo(b.getAggregatedElapsedTime()) < 0 ? b : a;
-      };
 
   // outputArtifactToComponent is accessed from multiple event handlers.
   private final ConcurrentMap<Artifact, CriticalPathComponent> outputArtifactToComponent =
@@ -363,14 +351,14 @@ public class CriticalPathComputer {
     for (Artifact input : action.getInputs().toList()) {
       addArtifactDependency(component, input, finishTimeNanos);
     }
-    if (Duration.ofNanos(finishTimeNanos - startTimeNanos).compareTo(Duration.ofMillis(-5)) < 0) {
+    if (finishTimeNanos - startTimeNanos < MILLISECONDS.toNanos(-5)) {
       // See note in {@link Clock#nanoTime} about non increasing subsequent #nanoTime calls.
       logger.atWarning().withStackTrace(StackSize.MEDIUM).log(
           "Negative duration time for [%s] %s with start: %s, finish: %s.",
           action.getMnemonic(), action.getPrimaryOutput(), startTimeNanos, finishTimeNanos);
     }
     component.finishActionExecution(startTimeNanos, finishTimeNanos, finalizeReason);
-    maxCriticalPath.accumulateAndGet(component, SELECT_LONGER_COMPONENT);
+    maxCriticalPath.accumulateAndGet(component, CriticalPathComponent::longerOf);
 
     if (isTemplateExpansionAction(action)) {
       for (Artifact output : action.getOutputs()) {
@@ -381,7 +369,7 @@ public class CriticalPathComputer {
           // such, we need to keep track of the longest critical path of this parent TreeArtifact by
           // updating the longest component whenever a template action completes.
           outputArtifactToComponent.merge(
-              treeFileArtifact.getParent(), component, SELECT_LONGER_COMPONENT);
+              treeFileArtifact.getParent(), component, CriticalPathComponent::longerOf);
         }
       }
     }

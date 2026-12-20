@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.metrics.criticalpath;
 
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
+
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Interner;
 import com.google.common.collect.Interners;
@@ -115,8 +117,7 @@ public class CriticalPathComponent {
       if (longestPhaseSpawnRunner == null && !finalizeReason.isEmpty()) {
         // This is probably not the best way to do it in face of getting called multiple times.
         longestPhaseSpawnRunner = RunnerDetails.of(finalizeReason, "");
-        longestRunningTotalDurationInMs =
-            (int) Duration.ofNanos(this.finishNanos - this.startNanos).toMillis();
+        longestRunningTotalDurationInMs = (int) NANOSECONDS.toMillis(finishNanos - startNanos);
       }
     }
 
@@ -363,6 +364,13 @@ public class CriticalPathComponent {
    */
   Duration getAggregatedElapsedTime() {
     return Duration.ofNanos(aggregatedElapsedTime);
+  }
+
+  static CriticalPathComponent longerOf(
+      @Nullable CriticalPathComponent current, CriticalPathComponent candidate) {
+    return current == null || current.aggregatedElapsedTime < candidate.aggregatedElapsedTime
+        ? candidate
+        : current;
   }
 
   /**

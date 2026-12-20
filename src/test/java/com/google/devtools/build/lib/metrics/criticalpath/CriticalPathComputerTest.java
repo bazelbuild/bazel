@@ -499,6 +499,14 @@ public class CriticalPathComputerTest extends FoundationTestCase {
     checkTopComponentsTimes(computer);
   }
 
+  @Test
+  public void equalDurationsKeepFirstCriticalPath() throws Exception {
+    var first = new NullAction(artifact("first"));
+    simulateActionExec(first, 1);
+    simulateActionExec(new NullAction(artifact("second")), 1);
+    assertThat(computer.getMaxCriticalPath().getAction()).isSameInstanceAs(first);
+  }
+
   /** Tests that we only record the top slowest components and that we drop the rest. */
   @Test
   public void testTopComponentsOverflow() throws Exception {
