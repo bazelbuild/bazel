@@ -110,6 +110,25 @@ public final class DirtinessCheckerUtilsTest {
   }
 
   @Test
+  public void externalRepoChecker_usesCurrentPackageLocator() {
+    var checker =
+        new DirtinessCheckerUtils.ExternalDirtinessChecker(
+            externalFilesHelper, EnumSet.of(ExternalFilesHelper.FileType.EXTERNAL_REPO));
+    var repoDir =
+        RootedPath.toRootedPath(
+            Root.fromPath(outputBase), LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
+    assertThat(checker.applies(repoDir)).isTrue();
+
+    pkgLocator.set(
+        new PathPackageLocator(
+            /* outputBase= */ null,
+            ImmutableList.of(srcRoot),
+            BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY));
+
+    assertThat(checker.applies(repoDir)).isFalse();
+  }
+
+  @Test
   public void check_usesSyscallCache_andReturnsNewValue(
       @TestParameter boolean externalChecker, @TestParameter boolean internalFile)
       throws IOException {

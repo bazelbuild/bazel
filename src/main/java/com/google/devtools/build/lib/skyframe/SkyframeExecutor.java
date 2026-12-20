@@ -4304,7 +4304,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
                     .getInMemoryGraph()
                     .collectDoneValues(
                         DirtinessCheckerUtils.createBasicFilesystemDirtinessChecker()::applies),
-                new UnionDirtinessChecker(ImmutableList.copyOf(dirtinessCheckers)));
+                new UnionDirtinessChecker(dirtinessCheckers));
       }
       if (externalDirtinessChecker != null) {
         recordingDiffer.invalidate(
