@@ -13,14 +13,20 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote.zstd;
 
+import com.github.luben.zstd.RecyclingBufferPool;
 import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Queue;
+import java.util.concurrent.ArrayBlockingQueue;
 
-/** An {@link OutputStream} that use zstd to decompress the content. */
+/** An {@link OutputStream} that decompresses zstd data as it is written. */
 public final class ZstdDecompressingOutputStream extends OutputStream {
+  // Keep at most 1 MiB of idle buffers for transferring decompressed bytes to the destination.
+  private static final Queue<byte[]> transferBuffers = new ArrayBlockingQueue<>(64);
+
   private final OutputStream out;
   private ByteArrayInputStream inner;
   private final ZstdInputStreamNoFinalizer zis;
@@ -39,7 +45,8 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
                   public int read(byte[] b, int off, int len) {
                     return inner.read(b, off, len);
                   }
-                })
+                },
+                RecyclingBufferPool.INSTANCE)
             .setContinuous(true);
   }
 
@@ -55,8 +62,20 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
 
   @Override
   public void write(byte[] b, int off, int len) throws IOException {
-    inner = new ByteArrayInputStream(b, off, len);
-    zis.transferTo(out);
+    byte[] buffer = transferBuffers.poll();
+    if (buffer == null) {
+      buffer = new byte[16 * 1024];
+    }
+    try {
+      inner = new ByteArrayInputStream(b, off, len);
+      int read;
+      while ((read = zis.read(buffer)) != -1) {
+        out.write(buffer, 0, read);
+      }
+    } finally {
+      inner = null;
+      transferBuffers.offer(buffer);
+    }
   }
 
   @Override
