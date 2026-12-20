@@ -1170,6 +1170,18 @@ public class RemoteExecutionService {
   private static DirectoryMetadata parseDirectory(
       Path parent, Directory dir, Map<Digest, Directory> childDirectoriesMap) throws IOException {
     ImmutableList.Builder<FileMetadata> filesBuilder = ImmutableList.builder();
+    ImmutableList.Builder<SymlinkMetadata> symlinksBuilder = ImmutableList.builder();
+    collectDirectoryEntries(parent, dir, childDirectoriesMap, filesBuilder, symlinksBuilder);
+    return new DirectoryMetadata(filesBuilder.build(), symlinksBuilder.build());
+  }
+
+  private static void collectDirectoryEntries(
+      Path parent,
+      Directory dir,
+      Map<Digest, Directory> childDirectoriesMap,
+      ImmutableList.Builder<FileMetadata> filesBuilder,
+      ImmutableList.Builder<SymlinkMetadata> symlinksBuilder)
+      throws IOException {
     for (FileNode file : dir.getFilesList()) {
       String name = unicodeToInternal(file.getName());
       validatePathComponent(name);
@@ -1181,7 +1193,6 @@ public class RemoteExecutionService {
               ByteString.EMPTY));
     }
 
-    ImmutableList.Builder<SymlinkMetadata> symlinksBuilder = ImmutableList.builder();
     for (SymlinkNode symlink : dir.getSymlinksList()) {
       String name = unicodeToInternal(symlink.getName());
       validatePathComponent(name);
@@ -1197,12 +1208,9 @@ public class RemoteExecutionService {
       Path childPath = parent.getRelative(name);
       Directory childDir =
           Preconditions.checkNotNull(childDirectoriesMap.get(directoryNode.getDigest()));
-      DirectoryMetadata childMetadata = parseDirectory(childPath, childDir, childDirectoriesMap);
-      filesBuilder.addAll(childMetadata.files());
-      symlinksBuilder.addAll(childMetadata.symlinks());
+      collectDirectoryEntries(
+          childPath, childDir, childDirectoriesMap, filesBuilder, symlinksBuilder);
     }
-
-    return new DirectoryMetadata(filesBuilder.build(), symlinksBuilder.build());
   }
 
   // The Tree message representing an empty directory.
