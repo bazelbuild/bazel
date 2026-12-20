@@ -242,6 +242,15 @@ public final class ParameterFileWriteAction extends AbstractFileWriteAction {
         PathMappers.getEffectiveOutputPathsMode(
             getOutputPathsMode(), getMnemonic(), getExecutionInfo()),
         fp);
+    // The fingerprint of a command line doesn't always depend on the output paths mode, see
+    // StarlarkCustomCommandLine.
+    PathMappers.addToFingerprint(
+        getMnemonic(),
+        getExecutionInfo(),
+        NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+        actionKeyContext,
+        getOutputPathsMode(),
+        fp);
   }
 
   @Override
