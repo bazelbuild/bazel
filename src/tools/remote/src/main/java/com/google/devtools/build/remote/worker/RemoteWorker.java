@@ -31,8 +31,6 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.io.ByteStreams;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.common.util.concurrent.ListeningScheduledExecutorService;
-import com.google.common.util.concurrent.MoreExecutors;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.sandbox.LinuxSandboxCommandLineBuilder;
@@ -46,7 +44,9 @@ import com.google.devtools.build.lib.util.SingleLineFormatter;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.DigestHashFunction.DigestFunctionConverter;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.windows.WindowsFileSystem;
 import com.google.devtools.build.remote.worker.http.HttpCacheServerInitializer;
@@ -65,7 +65,6 @@ import io.grpc.Status;
 import io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.NettyServerBuilder;
 import io.netty.bootstrap.ServerBootstrap;
-import io.netty.channel.Channel;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
@@ -80,6 +79,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -87,9 +87,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import javax.annotation.Nullable;
 
 /**
  * Implements a remote worker that accepts work items as protobufs. The server implementation is
@@ -314,8 +314,8 @@ public final class RemoteWorker {
     }
 
     Server server = b.build();
-    logger.atInfo().log("Starting gRPC server on port %d", workerOptions.getListenPort());
     server.start();
+    logger.atInfo().log("Started gRPC server on port %d", server.getPort());
 
     return server;
   }
@@ -331,6 +331,12 @@ public final class RemoteWorker {
           new File(internalToPlatform(workerOptions.getTlsCaCertificate().getPathString())));
     }
     return GrpcSslContexts.configure(sslContextBuilder, SslProvider.JDK);
+  }
+
+  private void writePortFile(@Nullable PathFragment portFile, int port) throws IOException {
+    if (portFile != null) {
+      FileSystemUtils.writeContentAsLatin1(getFileSystem().getPath(portFile), port + "\n");
+    }
   }
 
   private void createPidFile() throws IOException {
@@ -407,45 +413,44 @@ public final class RemoteWorker {
 
     DigestUtil digestUtil = new DigestUtil(SyscallCache.NO_CACHE, fs.getDigestFunction());
     OnDiskBlobStoreCache cache = new OnDiskBlobStoreCache(casPath, digestUtil, remoteWorkerOptions);
-    ListeningScheduledExecutorService retryService =
-        MoreExecutors.listeningDecorator(Executors.newScheduledThreadPool(1));
     RemoteWorker worker = new RemoteWorker(fs, remoteWorkerOptions, cache, sandboxPath, digestUtil);
 
-    final Server server = worker.startServer();
+    Server server = worker.startServer();
+    EventLoopGroup httpGroup = null;
+    try {
+      if (remoteWorkerOptions.getHttpListenPort() != 0
+          || remoteWorkerOptions.getHttpPortFile() != null) {
+        httpGroup = new NioEventLoopGroup();
+        worker.startHttpCache(httpGroup, cache);
+      } else {
+        logger.atInfo().log("Not starting HTTP cache server");
+      }
 
-    EventLoopGroup bossGroup = null;
-    EventLoopGroup workerGroup = null;
-    Channel ch = null;
-    if (remoteWorkerOptions.getHttpListenPort() != 0) {
-      // Configure the server.
-      bossGroup = new NioEventLoopGroup(1);
-      workerGroup = new NioEventLoopGroup();
-      ServerBootstrap b = new ServerBootstrap();
-      b.group(bossGroup, workerGroup)
-          .channel(NioServerSocketChannel.class)
-          .handler(new LoggingHandler(LogLevel.INFO))
-          .childHandler(new HttpCacheServerInitializer(new OnDiskHttpCacheServerHandler(cache)));
-      ch = b.bind(remoteWorkerOptions.getHttpListenPort()).sync().channel();
-      logger.atInfo().log(
-          "Started HTTP cache server on port %d", remoteWorkerOptions.getHttpListenPort());
-    } else {
-      logger.atInfo().log("Not starting HTTP cache server");
+      worker.writePortFile(remoteWorkerOptions.getGrpcPortFile(), server.getPort());
+      worker.createPidFile();
+      server.awaitTermination();
+    } finally {
+      server.shutdownNow();
+      if (httpGroup != null) {
+        httpGroup.shutdownGracefully();
+      }
     }
+  }
 
-    worker.createPidFile();
-
-    server.awaitTermination();
-    if (ch != null) {
-      ch.closeFuture().sync().get();
-    }
-
-    retryService.shutdownNow();
-    if (bossGroup != null) {
-      bossGroup.shutdownGracefully();
-    }
-    if (workerGroup != null) {
-      workerGroup.shutdownGracefully();
-    }
+  private void startHttpCache(EventLoopGroup group, OnDiskBlobStoreCache cache)
+      throws InterruptedException, IOException {
+    var channel =
+        new ServerBootstrap()
+            .group(group)
+            .channel(NioServerSocketChannel.class)
+            .handler(new LoggingHandler(LogLevel.INFO))
+            .childHandler(new HttpCacheServerInitializer(new OnDiskHttpCacheServerHandler(cache)))
+            .bind(workerOptions.getHttpListenPort())
+            .sync()
+            .channel();
+    int port = ((InetSocketAddress) channel.localAddress()).getPort();
+    logger.atInfo().log("Started HTTP cache server on port %d", port);
+    writePortFile(workerOptions.getHttpPortFile(), port);
   }
 
   private static Path prepareSandboxRunner(FileSystem fs, RemoteWorkerOptions remoteWorkerOptions)

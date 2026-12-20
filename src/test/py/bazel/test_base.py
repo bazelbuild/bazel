@@ -20,11 +20,11 @@ import hashlib
 import os
 import re
 import shutil
-import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from absl.testing import absltest
 import runfiles
@@ -504,14 +504,15 @@ class TestBase(absltest.TestCase):
         rstrip,
     )
 
-  def StartRemoteWorker(self, extra_args=()):
+  def StartRemoteWorker(self, extra_args=(), *, http=False):
     """Runs a "local remote worker" to run remote builds and tests on.
 
     Args:
       extra_args: list of str; additional flags for the worker.
+      http: If true, also start the HTTP cache and return its port.
 
     Returns:
-      int: port that the local remote worker runs on.
+      int: The bound port of the requested service, once the worker is ready.
     """
     self._worker_stdout = tempfile.TemporaryFile(dir=self._test_cwd)
     self._worker_stderr = tempfile.TemporaryFile(dir=self._test_cwd)
@@ -520,30 +521,27 @@ class TestBase(absltest.TestCase):
       # worker path must be as short as possible so we don't exceed Windows
       # path length limits, so we run straight in TEMP. This should ideally
       # be set to something like C:\temp. On CI this is set to D:\temp.
-      worker_path = tempfile.mkdtemp(dir=TestBase.GetEnv('TEMP'))
+      parent = TestBase.GetEnv('TEMP')
       worker_exe = self.Rlocation('io_bazel/src/tools/remote/worker.exe')
     else:
-      worker_path = tempfile.mkdtemp(dir=self._tests_root)
+      parent = self._tests_root
       worker_exe = self.Rlocation('io_bazel/src/tools/remote/worker')
-    self._cas_path = os.path.join(worker_path, 'cas')
+    self._worker_path = tempfile.mkdtemp(dir=parent)
+    self._cas_path = os.path.join(self._worker_path, 'cas')
     os.mkdir(self._cas_path)
 
-    # Get an open port. Unfortunately this seems to be the best option in
-    # Python.
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(('', 0))
-    port = s.getsockname()[1]
-    s.close()
-
+    port_file = os.path.join(self._worker_path, 'port')
+    port_flag = '--http_port_file=' if http else '--grpc_port_file='
     # Tip: To help debug remote build problems, add the --debug flag below.
     self._worker_proc = subprocess.Popen(
         [
             worker_exe,
             '--singlejar',
-            '--listen_port=' + str(port),
+            '--listen_port=0',
+            port_flag + port_file,
             # This path has to be extremely short to avoid Windows path
             # length restrictions.
-            '--work_path=' + worker_path,
+            '--work_path=' + self._worker_path,
             '--cas_path=' + self._cas_path,
             *extra_args,
         ],
@@ -553,15 +551,29 @@ class TestBase(absltest.TestCase):
         env=self._EnvMap(env_add=self._runfiles.EnvVars()),
     )
 
-    return port
+    self.addCleanup(self.StopRemoteWorker)
+    deadline = time.monotonic() + 120
+    while self._worker_proc.poll() is None:
+      if os.path.isfile(port_file):
+        with open(port_file) as f:
+          port = f.read()
+        if port.endswith('\n'):
+          return int(port)
+      if time.monotonic() >= deadline:
+        self.fail('Worker did not publish its port within 120 seconds')
+      time.sleep(0.05)
+    self.fail(f'Worker exited during startup ({self._worker_proc.returncode})')
 
   def StopRemoteWorker(self):
     """Stop the "local remote worker" started by StartRemoteWorker.
 
     Prints its stdout and stderr out for debug purposes.
     """
+    if self._worker_proc is None:
+      return
     self._worker_proc.terminate()
     self._worker_proc.wait()
+    self._worker_proc = None
 
     self._worker_stdout.seek(0)
     stdout_lines = [
@@ -581,7 +593,7 @@ class TestBase(absltest.TestCase):
       print('--------------------------')
       print('\n'.join(stderr_lines))
 
-    shutil.rmtree(self._cas_path)
+    shutil.rmtree(self._worker_path)
 
   def ClearRemoteCache(self):
     """Clears the CAS of the "local remote worker"."""
