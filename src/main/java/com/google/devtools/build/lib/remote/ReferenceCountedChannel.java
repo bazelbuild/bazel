@@ -14,28 +14,22 @@
 package com.google.devtools.build.lib.remote;
 
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
+import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 
 import build.bazel.remote.execution.v2.ServerCapabilities;
-import com.google.common.base.Throwables;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.remote.ChannelConnectionWithServerCapabilitiesFactory.ChannelConnectionWithServerCapabilities;
 import com.google.devtools.build.lib.remote.grpc.DynamicConnectionPool;
-import com.google.devtools.build.lib.remote.grpc.SharedConnectionFactory.SharedConnection;
 import com.google.devtools.build.lib.remote.util.RxFutures;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import com.google.errorprone.annotations.CheckReturnValue;
 import io.grpc.Channel;
 import io.netty.util.AbstractReferenceCounted;
 import io.netty.util.ReferenceCounted;
-import io.reactivex.rxjava3.annotations.CheckReturnValue;
 import io.reactivex.rxjava3.core.Single;
-import io.reactivex.rxjava3.core.SingleObserver;
-import io.reactivex.rxjava3.core.SingleSource;
-import io.reactivex.rxjava3.disposables.Disposable;
-import io.reactivex.rxjava3.functions.Function;
 import java.io.IOException;
-import java.util.concurrent.ExecutionException;
 import javax.annotation.Nullable;
 
 /**
@@ -46,7 +40,8 @@ import javax.annotation.Nullable;
  * <p>See {@link ReferenceCounted} for more information about reference counting.
  */
 public class ReferenceCountedChannel implements ReferenceCounted {
-  private final DynamicConnectionPool dynamicConnectionPool;
+  private final DynamicConnectionPool<ChannelConnectionWithServerCapabilities>
+      dynamicConnectionPool;
   private final AbstractReferenceCounted referenceCounted =
       new AbstractReferenceCounted() {
         @Override
@@ -71,8 +66,10 @@ public class ReferenceCountedChannel implements ReferenceCounted {
   public ReferenceCountedChannel(
       ChannelConnectionWithServerCapabilitiesFactory connectionFactory, int maxConnections) {
     this.dynamicConnectionPool =
-        new DynamicConnectionPool(
-            connectionFactory, connectionFactory.maxConcurrency(), maxConnections);
+        new DynamicConnectionPool<>(
+            Single.defer(connectionFactory::create),
+            connectionFactory.maxConcurrency(),
+            maxConnections);
   }
 
   /**
@@ -99,10 +96,7 @@ public class ReferenceCountedChannel implements ReferenceCounted {
         caps = cachedServerCapabilities;
         if (caps == null) {
           try (var s = Profiler.instance().profile("getServerCapabilities")) {
-            caps =
-                blockingGet(
-                    withChannelConnection(
-                        ChannelConnectionWithServerCapabilities::getServerCapabilities));
+            caps = getFromFuture(serverCapabilities());
             cachedServerCapabilities = caps;
           } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -115,100 +109,43 @@ public class ReferenceCountedChannel implements ReferenceCounted {
   }
 
   public ListenableFuture<ServerCapabilities> serverCapabilities() {
-    return RxFutures.toListenableFuture(
-        withChannelConnection(ChannelConnectionWithServerCapabilities::getServerCapabilities));
+    return dynamicConnectionPool.withConnection(
+        conn -> RxFutures.toListenableFuture(conn.getServerCapabilities()));
   }
 
   public boolean isShutdown() {
     return dynamicConnectionPool.isClosed();
   }
 
-  /**
-   * A specialized {@link Function} that can only throw {@link IOException} and {@link
-   * InterruptedException}.
-   */
+  /** An interruptible I/O operation. */
   @FunctionalInterface
-  public interface IOFunction<T, R> extends Function<T, R> {
-    @Override
+  public interface IOFunction<T, R> {
     R apply(T t) throws IOException, InterruptedException;
   }
 
   @CheckReturnValue
   public <T> ListenableFuture<T> withChannelFuture(
       IOFunction<Channel, ? extends ListenableFuture<T>> source) {
-    return RxFutures.toListenableFuture(
-        withChannel(channel -> RxFutures.toSingle(() -> source.apply(channel), directExecutor())));
+    return dynamicConnectionPool.withConnection(conn -> source.apply(conn.getChannel()));
   }
 
   public <T> T withChannelBlocking(IOFunction<Channel, T> source)
       throws IOException, InterruptedException {
-    return blockingGet(withChannel(channel -> Single.just(source.apply(channel))));
-  }
-
-  // prevents rxjava silent possible wrap of RuntimeException and misinterpretation
-  private <T> T blockingGet(Single<T> single) throws IOException, InterruptedException {
-    SettableFuture<T> future = SettableFuture.create();
-    single.subscribe(
-        new SingleObserver<T>() {
-          @Override
-          public void onError(Throwable t) {
-            future.setException(t);
-          }
-
-          @Override
-          public void onSuccess(T t) {
-            future.set(t);
-          }
-
-          @Override
-          public void onSubscribe(Disposable d) {
-            future.addListener(
-                () -> {
-                  if (future.isCancelled()) {
-                    d.dispose();
-                  }
-                },
-                directExecutor());
-          }
-        });
-
+    // Run on the caller's thread so an interrupt reaches the blocking RPC.
+    var ready = SettableFuture.<Channel>create();
+    var reservation =
+        dynamicConnectionPool.<Channel>withConnection(
+            conn -> {
+              ready.set(conn.getChannel());
+              return SettableFuture.create(); // Hold the permit until the caller's finally.
+            });
+    // Also wake the caller if setup failed before a channel became ready.
+    reservation.addListener(() -> ready.setFuture(reservation), directExecutor());
     try {
-      return future.get();
-    } catch (InterruptedException e) {
-      // Dispose of the queued subscription, which would otherwise run its callback on the thread
-      // that returns the next permit.
-      future.cancel(/* mayInterruptIfRunning= */ false);
-      throw e;
-    } catch (ExecutionException e) {
-      Throwable cause = e.getCause();
-      Throwables.throwIfInstanceOf(cause, IOException.class);
-      Throwables.throwIfInstanceOf(cause, InterruptedException.class);
-      Throwables.throwIfUnchecked(cause);
-      throw new IllegalStateException("Unexpected exception type", cause);
+      return source.apply(getFromFuture(ready));
+    } finally {
+      reservation.cancel(/* mayInterruptIfRunning= */ false);
     }
-  }
-
-  @CheckReturnValue
-  public <T> Single<T> withChannel(Function<Channel, ? extends SingleSource<? extends T>> source) {
-    return withChannelConnection(channelConnection -> source.apply(channelConnection.getChannel()));
-  }
-
-  private <T> Single<T> withChannelConnection(
-      Function<ChannelConnectionWithServerCapabilities, ? extends SingleSource<? extends T>>
-          source) {
-    return dynamicConnectionPool
-        .create()
-        .flatMap(
-            sharedConnection ->
-                Single.using(
-                    () -> sharedConnection,
-                    conn -> {
-                      var connection =
-                          (ChannelConnectionWithServerCapabilities)
-                              sharedConnection.getUnderlyingConnection();
-                      return source.apply(connection);
-                    },
-                    SharedConnection::close));
   }
 
   @Override

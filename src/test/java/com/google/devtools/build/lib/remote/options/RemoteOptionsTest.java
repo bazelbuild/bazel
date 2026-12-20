@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.remote.options;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import com.google.common.collect.ImmutableSortedMap;
@@ -175,6 +176,19 @@ public class RemoteOptionsTest {
     parser.parse("--disk_cache=custom/cache/dir");
     RemoteOptions options = parser.getOptions(RemoteOptions.class);
     assertThat(options.getDiskCache()).isEqualTo(PathFragment.create("custom/cache/dir"));
+  }
+
+  @Test
+  public void nonpositiveConcurrencyIsAnOptionError(@TestParameter({"0", "-1"}) String value) {
+    assertThrows(
+        OptionsParsingException.class,
+        () -> parseOptions("--remote_max_concurrency_per_connection=" + value));
+  }
+
+  @Test
+  public void positiveConcurrencyAcceptsHexadecimal() throws Exception {
+    var options = parseOptions("--remote_max_concurrency_per_connection=0x10");
+    assertThat(options.getRemoteMaxConcurrencyPerConnection()).isEqualTo(16);
   }
 
   private static RemoteOptions parseOptions(String... args) throws OptionsParsingException {
