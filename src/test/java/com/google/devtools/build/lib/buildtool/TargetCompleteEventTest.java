@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.buildtool;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
@@ -21,6 +22,7 @@ import com.google.common.collect.MoreCollectors;
 import com.google.common.eventbus.Subscribe;
 import com.google.common.io.BaseEncoding;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.OutputGroupInfo;
@@ -76,6 +78,26 @@ public final class TargetCompleteEventTest extends BuildIntegrationTestCase {
 
   private void afterBuildCommand() throws Exception {
     runtimeWrapper.newCommand();
+  }
+
+  @Test
+  public void reportsBuiltOutputsBeforeAndAfterMissingFile() throws Exception {
+    write("foo/BUILD", "filegroup(name = 'root', srcs = ['a.txt', 'b.txt', 'c.txt'])");
+    write("foo/a.txt", "first");
+    write("foo/c.txt", "last");
+    File bep = tmpFolder.newFile();
+    addOptions(
+        "--keep_going",
+        "--experimental_build_event_output_group_mode=default=named_set_of_files_only",
+        "--build_event_binary_file=" + bep.getAbsolutePath(),
+        "--bes_upload_mode=WAIT_FOR_UPLOAD_COMPLETE");
+
+    assertThrows(BuildFailedException.class, () -> buildTarget("//foo:root"));
+    afterBuildCommand();
+
+    assertThat(findOutputFileInBEPStream(bep, "a.txt")).isNotNull();
+    assertThat(findOutputFileInBEPStream(bep, "b.txt")).isNull();
+    assertThat(findOutputFileInBEPStream(bep, "c.txt")).isNotNull();
   }
 
   /**
