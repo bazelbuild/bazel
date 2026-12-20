@@ -900,7 +900,7 @@ public class FileSystemUtils {
     }
     int size = (int) fileSize;
     byte[] bytes = new byte[size];
-    try (InputStream in = asByteSource(path).openBufferedStream()) {
+    try (InputStream in = path.getInputStream()) {
       int read = ByteStreams.read(in, bytes, 0, size);
       if (read != size) {
         throw new ShortReadIOException(path, size, read);
