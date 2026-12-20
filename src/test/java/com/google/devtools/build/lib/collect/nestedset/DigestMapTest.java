@@ -21,8 +21,12 @@ import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Phaser;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.StampedLock;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
@@ -67,6 +71,34 @@ public class DigestMapTest {
       Fingerprint reference = fingerprint().addBytes(fingerprint().addInt(i).digestAndReset());
       assertThat(fingerprint.hexDigestAndReset()).isEqualTo(reference.hexDigestAndReset());
     }
+  }
+
+  @Test
+  public void resizeAccommodatesQueuedWriters() throws Exception {
+    // Make all five writers reserve a slot in the two-slot table before the first resize.
+    // Doubling it just once leaves the fifth writer looking for an empty slot forever.
+    int writers = 5;
+    Phaser reservations = new Phaser(writers);
+    StampedLock lock =
+        new StampedLock() {
+          @Override
+          public long writeLock() {
+            reservations.arriveAndAwaitAdvance();
+            return super.writeLock();
+          }
+        };
+    DigestMap map = new DigestMap(digestHashFunction, 2, lock);
+    CountDownLatch finished = new CountDownLatch(writers);
+    for (int i = 0; i < writers; i++) {
+      Thread.ofPlatform()
+          .daemon()
+          .start(
+              () -> {
+                map.insertAndReadDigest(new Object(), fingerprint(), fingerprint());
+                finished.countDown();
+              });
+    }
+    assertThat(finished.await(10, TimeUnit.SECONDS)).isTrue();
   }
 
   @Test
