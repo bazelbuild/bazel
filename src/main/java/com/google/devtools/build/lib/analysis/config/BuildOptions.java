@@ -64,6 +64,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Starlark;
+import net.starlark.java.eval.StarlarkList;
 
 /** Stores the command-line options from a set of configuration fragments. */
 // TODO(janakr): If overhead of FragmentOptions class names is too high, add constructor that just
@@ -77,7 +78,17 @@ public final class BuildOptions implements Cloneable {
   public static Map<Label, Object> labelizeStarlarkOptions(Map<String, Object> starlarkOptions) {
     return starlarkOptions.entrySet().stream()
         .collect(
-            Collectors.toMap(e -> Label.parseCanonicalUnchecked(e.getKey()), Map.Entry::getValue));
+            Collectors.toMap(
+                e -> Label.parseCanonicalUnchecked(e.getKey()),
+                e -> canonicalizeStarlarkOption(e.getValue())));
+  }
+
+  /**
+   * Stores a command-line list in the same form as a transition's list. Tuples remain distinct
+   * from lists. As for other settings, callers supplying Starlark values must freeze them.
+   */
+  public static Object canonicalizeStarlarkOption(Object value) {
+    return value instanceof List<?> ? Starlark.fromJava(value, /* mutability= */ null) : value;
   }
 
   public static BuildOptions getDefaultBuildOptionsForFragments(
@@ -175,7 +186,9 @@ public final class BuildOptions implements Cloneable {
                 (label, value) -> {
                   fp.addString(label.toString());
                   // Starlark types are observable to Starlark code, see b/478938163.
-                  addValueToFingerprint(fp, value, Starlark::type);
+                  // Preserve the type tag previously used for command-line lists.
+                  addValueToFingerprint(
+                      fp, value, v -> v instanceof StarlarkList<?> ? "List" : Starlark.type(v));
                 });
             checksum = fp.hexDigestAndReset();
           }
@@ -358,7 +371,7 @@ public final class BuildOptions implements Cloneable {
       for (FragmentOptions fragment : options.getNativeOptions()) {
         this.addFragmentOptions(fragment);
       }
-      this.addStarlarkOptions(options.getStarlarkOptions());
+      starlarkOptions.putAll(options.getStarlarkOptions());
       return this;
     }
 
@@ -397,14 +410,14 @@ public final class BuildOptions implements Cloneable {
      */
     @CanIgnoreReturnValue
     public Builder addStarlarkOptions(Map<Label, Object> options) {
-      starlarkOptions.putAll(options);
+      options.forEach(this::addStarlarkOption);
       return this;
     }
 
     /** Adds a Starlark option to the builder. Overrides previous instances of the same key. */
     @CanIgnoreReturnValue
     public Builder addStarlarkOption(Label key, Object value) {
-      starlarkOptions.put(key, value);
+      starlarkOptions.put(key, canonicalizeStarlarkOption(value));
       return this;
     }
 

@@ -2286,6 +2286,59 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
   }
 
   @Test
+  public void restoringListSettingReusesCliConfiguration() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        """
+        def _flag_impl(ctx):
+            ctx.build_setting_value.append("local")
+            if "local" in ctx.build_setting_value:
+                fail("a rule mutated the stored setting")
+
+        flag = rule(
+            implementation = _flag_impl,
+            build_setting = config.string_list(flag = True, repeatable = True),
+        )
+
+        def _toggle(settings, attr):
+            flags = settings["//test:flag"]
+            if "extra" in flags:
+                flags.remove("extra")
+            else:
+                flags.append("extra")
+            return {"//test:flag": flags}
+
+        toggle = rule(
+            implementation = lambda ctx: [],
+            attrs = {"dep": attr.label(cfg = transition(
+                implementation = _toggle,
+                inputs = ["//test:flag"],
+                outputs = ["//test:flag"],
+            ))},
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load(":defs.bzl", "flag", "toggle")
+
+        flag(name = "flag", build_setting_default = [])
+        toggle(name = "first", dep = ":second")
+        toggle(name = "second", dep = ":flag")
+        """);
+
+    useConfiguration("--//test:flag=a, b", "--//test:flag=c", "--//test:flag=c");
+    var first = getConfiguredTarget("//test:first");
+    var second = getDirectPrerequisite(first, "//test:second");
+    var leaf = getDirectPrerequisite(second, "//test:flag");
+    assertThat(second.getConfigurationKey()).isNotEqualTo(first.getConfigurationKey());
+    assertThat(leaf.getConfigurationKey()).isEqualTo(first.getConfigurationKey());
+
+    // Starting at the second edge exercises the flag rule with "extra" present.
+    assertThat(getConfiguredTarget("//test:second")).isNotNull();
+  }
+
+  @Test
   public void testTransitionOnAllowMultiplesBuildSettingAlwaysSeesListValue() throws Exception {
     scratch.file(
         "test/transitions.bzl",

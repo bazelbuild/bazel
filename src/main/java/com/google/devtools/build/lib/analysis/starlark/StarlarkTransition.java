@@ -14,7 +14,6 @@
 package com.google.devtools.build.lib.analysis.starlark;
 
 import com.google.common.base.Preconditions;
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
@@ -29,7 +28,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.build.lib.packages.Type.ConversionException;
-import java.util.ArrayList;
+import com.google.devtools.build.lib.packages.Types;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -257,36 +256,27 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
         inputAndOutputSettings,
         setting,
         options.getStarlarkOptions().keySet());
-    boolean allowsMultiple = details.buildSettingIsAllowsMultiple().contains(setting);
-    if (allowsMultiple) {
-      // if this setting allows multiple settings
-      if (!(newValue instanceof List<?> rawNewValueAsList)) {
-        throw new TransitionException(
-            String.format(
-                "'%s' allows multiple values and must be set"
-                    + " in transition using a starlark list instead of single value '%s'",
-                setting, newValue));
-      }
-      List<Object> convertedValue = new ArrayList<>();
-      Type<?> type = details.buildSettingToType().get(setting);
-      for (Object value : rawNewValueAsList) {
-        try {
-          convertedValue.add(type.convert(value, maybeAliasSetting));
-        } catch (ConversionException e) {
-          throw new TransitionException(e);
+    Type<?> type = details.buildSettingToType().get(setting);
+    Object defaultValue = details.buildSettingToDefault().get(setting);
+    try {
+      if (details.buildSettingIsAllowsMultiple().contains(setting)) {
+        if (!(newValue instanceof List<?> values)) {
+          throw new TransitionException(
+              String.format(
+                  "'%s' allows multiple values and must be set"
+                      + " in transition using a starlark list instead of single value '%s'",
+                  setting, newValue));
         }
+        for (Object value : values) {
+          type.convert(value, maybeAliasSetting);
+        }
+        return newValue.equals(defaultValue);
       }
-      return convertedValue.equals(ImmutableList.of(details.buildSettingToDefault().get(setting)));
-    } else {
-      // if this setting does not allow multiple settings
-      Object convertedValue;
-      try {
-        convertedValue =
-            details.buildSettingToType().get(setting).convert(newValue, maybeAliasSetting);
-      } catch (ConversionException e) {
-        throw new TransitionException(e);
-      }
-      return convertedValue.equals(details.buildSettingToDefault().get(setting));
+      Object converted = type.convert(newValue, maybeAliasSetting);
+      // A rule can distinguish a list from a tuple with the same elements.
+      return (type == Types.STRING_LIST ? newValue : converted).equals(defaultValue);
+    } catch (ConversionException e) {
+      throw new TransitionException(e);
     }
   }
 
