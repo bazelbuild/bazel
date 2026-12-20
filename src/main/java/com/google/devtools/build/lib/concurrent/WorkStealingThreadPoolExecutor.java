@@ -210,11 +210,9 @@ public final class WorkStealingThreadPoolExecutor extends AbstractExecutorServic
   @Nullable
   private Runnable scan() {
     int numWorkers = workers.size();
-    // Scan workers starting at a random location and with a fixed step. Use an arbitrary prime
-    // number for the step so that it shares no common divisor with `numWorkers`, thus ensuring
-    // that each of the `numWorkers` iterations visits a distinct worker.
     int i = ThreadLocalRandom.current().nextInt(numWorkers);
-    int step = 31;
+    // Visit every worker once. The prime stride is coprime to numWorkers unless it divides it.
+    int step = numWorkers % 31 == 0 ? 1 : 31;
     for (int n = numWorkers; n > 0; n--) {
       Runnable task = workers.get(i).steal();
       if (task != null) {
