@@ -225,10 +225,15 @@ public class DirtyAndInflightTrackingProgressReceiver implements InflightTrackin
     return ImmutableSet.copyOf(dirtyKeys);
   }
 
-  /** Transfers dirty keys to the evaluator at a quiescent deletion boundary. */
-  final Set<SkyKey> getAndClearUnenqueuedDirtyKeys() {
+  /** Called between evaluations. Leaves {@code toKeep} tracked and transfers the remaining set. */
+  final Set<SkyKey> takeDirtyKeysForDeletion(ImmutableSet<SkyKey> toKeep) {
     Set<SkyKey> keys = dirtyKeys;
-    dirtyKeys = Sets.newConcurrentHashSet();
+    dirtyKeys =
+        toKeep.isEmpty() ? Sets.newConcurrentHashSet() : ConcurrentHashMap.newKeySet(toKeep.size());
+    for (SkyKey key : toKeep) {
+      keys.remove(key);
+      dirtyKeys.add(key);
+    }
     return keys;
   }
 
