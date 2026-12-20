@@ -21,10 +21,13 @@ import com.google.common.base.Throwables;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.RunfilesTree;
+import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.analysis.RunfilesSupport;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.RunfileSymlinksMode;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
+import com.google.devtools.build.lib.server.FailureDetails.Spawn;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -81,10 +84,20 @@ public class RunfilesTreeUpdater {
     var remoteManifests = new ArrayList<Artifact>();
     for (Artifact artifact : trees) {
       RunfilesTree tree = provider.getRunfilesMetadata(artifact).getRunfilesTree();
+      if (tree.isBuildRunfileLinks()) {
+        continue;
+      }
       Artifact manifest = tree.getRunfilesManifest();
-      if (manifest == null
-          || tree.isBuildRunfileLinks()
-          || updatedTrees.containsKey(tree.getExecPath())) {
+      if (manifest == null) {
+        throw new UserExecException(
+            FailureDetail.newBuilder()
+                .setMessage(
+                    "Unsandboxed execution requires --build_runfile_manifests to stage "
+                        + tree.getExecPath())
+                .setSpawn(Spawn.newBuilder().setCode(Spawn.Code.EXECUTION_DENIED))
+                .build());
+      }
+      if (updatedTrees.containsKey(tree.getExecPath())) {
         continue;
       }
       var metadata = provider.getInputMetadata(manifest);
@@ -178,10 +191,7 @@ public class RunfilesTreeUpdater {
     Path runfilesDir = execRoot.getRelative(tree.getExecPath());
     PathFragment inputManifestExecPath = manifest.getExecPath();
     Path inputManifest = execRoot.getRelative(inputManifestExecPath);
-    var inputManifestStat = inputManifest.statIfFound();
-    if (inputManifestStat == null) {
-      return;
-    }
+    var inputManifestStat = inputManifest.stat();
     ensureDirectories(artifact, runfilesDir.getParentDirectory());
     PathFragment outputManifestExecPath =
         RunfilesSupport.outputManifestExecPath(tree.getExecPath());
