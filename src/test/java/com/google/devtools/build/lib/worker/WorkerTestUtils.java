@@ -347,6 +347,11 @@ public class WorkerTestUtils {
       }
 
       @Override
+      public int destroyIdleWorkers() {
+        return 0;
+      }
+
+      @Override
       public ImmutableSet<Integer> getIdleWorkers() throws InterruptedException {
         return ImmutableSet.of();
       }

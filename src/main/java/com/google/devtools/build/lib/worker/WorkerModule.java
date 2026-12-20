@@ -20,6 +20,8 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.eventbus.Subscribe;
+import com.google.devtools.build.lib.actions.ActionOutputsInUseEvent;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
@@ -55,6 +57,21 @@ public class WorkerModule extends BlazeModule {
   WorkerPoolConfig config;
   @VisibleForTesting WorkerPool workerPool;
   @VisibleForTesting @Nullable WorkerLifecycleManager workerLifecycleManager;
+
+  /**
+   * Whether a worker that runs or has opened a file prevents its deletion, which is only the case on
+   * Windows.
+   */
+  private final boolean idleWorkersMayHoldOutputs;
+
+  public WorkerModule() {
+    this(/* idleWorkersMayHoldOutputs= */ OS.getCurrent() == OS.WINDOWS);
+  }
+
+  @VisibleForTesting
+  WorkerModule(boolean idleWorkersMayHoldOutputs) {
+    this.idleWorkersMayHoldOutputs = idleWorkersMayHoldOutputs;
+  }
 
   @Override
   public Iterable<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
@@ -245,6 +262,20 @@ public class WorkerModule extends BlazeModule {
         checkNotNull(env.getOptions().getOptions(ExecutionOptions.class));
     registryBuilder.registerStrategy(
         new WorkerSpawnStrategy(spawnRunner, executionOptions), "worker");
+  }
+
+  /**
+   * Destroys the idle workers on Windows, where a worker from an earlier build that runs or has
+   * opened a previous output of the action prevents its deletion. A worker that runs a tool built
+   * by the action is idle, since the actions that use it depend on this one. One that has merely
+   * opened an output may be active, or share its process with an active multiplex worker, and is
+   * left alone.
+   */
+  @Subscribe
+  public void actionOutputsInUse(ActionOutputsInUseEvent event) {
+    if (idleWorkersMayHoldOutputs && workerPool != null && workerPool.destroyIdleWorkers() > 0) {
+      event.markReleased();
+    }
   }
 
   @Override
