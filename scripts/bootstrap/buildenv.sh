@@ -212,11 +212,11 @@ function run() {
     local errfile="${OUTPUT_DIR}/errors"
 
     echo "${@}" >"${errfile}"
-    if ! "${@}" >>"${errfile}" 2>&1; then
+    "${@}" >>"${errfile}" 2>&1 || {
       local exitcode=$?
       cat "${errfile}" 1>&2
-      exit $exitcode
-    fi
+      exit "$exitcode"
+    }
   fi
 }
 
