@@ -1513,6 +1513,30 @@ public final class ProfilerTest {
   }
 
   @Test
+  public void asyncProfileCanBeClosedWhenProfilerIsInactive() {
+    profiler.profileAsync("rpc", "inactive").close();
+  }
+
+  @Test
+  public void asyncProfileHonorsTaskSelection() throws Exception {
+    var buffer = start(ImmutableSet.of(ProfilerTask.PHASE), JSON_TRACE_FILE_FORMAT);
+    var rpc = profiler.profileAsync("rpc", "unselected");
+    try (var callback = Executors.newVirtualThreadPerTaskExecutor()) {
+      var phase = rpc.profile(ProfilerTask.PHASE, "selected");
+      clock.advanceMillis(100);
+      callback.submit(phase::close).get();
+      callback.submit(rpc::close).get();
+    } finally {
+      profiler.stop();
+    }
+
+    var trace = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
+    var names = trace.getTraceEvents().stream().map(TraceEvent::name).toList();
+    assertThat(names).contains("selected");
+    assertThat(names).doesNotContain("unselected");
+  }
+
+  @Test
   public void testVirtualThread() throws Exception {
     ByteArrayOutputStream buffer = start(getAllProfilerTasks(), JSON_TRACE_FILE_FORMAT);
 

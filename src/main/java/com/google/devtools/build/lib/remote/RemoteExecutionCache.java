@@ -36,6 +36,7 @@ import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
@@ -397,7 +398,8 @@ public class RemoteExecutionCache extends CombinedCache implements MerkleTreeUpl
   private Single<List<UploadTask>> findMissingBlobs(
       RemoteActionExecutionContext context, List<UploadTask> uploadTasks) {
     return Single.using(
-        () -> Profiler.instance().profile("findMissingDigests"),
+        // The Rx disposer can run on a different thread from the subscriber.
+        () -> profileTransfer("findMissingDigests"),
         ignored ->
             Single.fromObservable(
                 Observable.fromSingle(
@@ -442,10 +444,14 @@ public class RemoteExecutionCache extends CombinedCache implements MerkleTreeUpl
 
   private Flowable<TransferResult> waitForUploadTasks(List<UploadTask> uploadTasks) {
     return Flowable.using(
-        () -> Profiler.instance().profile("upload"),
+        () -> profileTransfer("upload"),
         ignored ->
             Flowable.fromIterable(uploadTasks)
                 .flatMapSingle(uploadTask -> toTransferResult(uploadTask.completion)),
         SilentCloseable::close);
+  }
+
+  private static SilentCloseable profileTransfer(String phase) {
+    return Profiler.instance().profileAsync("remote inputs", ProfilerTask.INFO, phase);
   }
 }
