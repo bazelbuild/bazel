@@ -46,7 +46,9 @@ import com.google.devtools.build.lib.util.SingleLineFormatter;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.DigestHashFunction.DigestFunctionConverter;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.windows.WindowsFileSystem;
 import com.google.devtools.build.remote.worker.http.HttpCacheServerInitializer;
@@ -80,6 +82,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -90,6 +93,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import javax.annotation.Nullable;
 
 /**
  * Implements a remote worker that accepts work items as protobufs. The server implementation is
@@ -314,8 +318,8 @@ public final class RemoteWorker {
     }
 
     Server server = b.build();
-    logger.atInfo().log("Starting gRPC server on port %d", workerOptions.getListenPort());
     server.start();
+    logger.atInfo().log("Started gRPC server on port %d", server.getPort());
 
     return server;
   }
@@ -331,6 +335,12 @@ public final class RemoteWorker {
           new File(internalToPlatform(workerOptions.getTlsCaCertificate().getPathString())));
     }
     return GrpcSslContexts.configure(sslContextBuilder, SslProvider.JDK);
+  }
+
+  private void writePortFile(@Nullable PathFragment portFile, int port) throws IOException {
+    if (portFile != null) {
+      FileSystemUtils.writeContentAsLatin1(getFileSystem().getPath(portFile), port + "\n");
+    }
   }
 
   private void createPidFile() throws IOException {
@@ -416,7 +426,8 @@ public final class RemoteWorker {
     EventLoopGroup bossGroup = null;
     EventLoopGroup workerGroup = null;
     Channel ch = null;
-    if (remoteWorkerOptions.getHttpListenPort() != 0) {
+    if (remoteWorkerOptions.getHttpListenPort() != 0
+        || remoteWorkerOptions.getHttpPortFile() != null) {
       // Configure the server.
       bossGroup = new NioEventLoopGroup(1);
       workerGroup = new NioEventLoopGroup();
@@ -426,12 +437,14 @@ public final class RemoteWorker {
           .handler(new LoggingHandler(LogLevel.INFO))
           .childHandler(new HttpCacheServerInitializer(new OnDiskHttpCacheServerHandler(cache)));
       ch = b.bind(remoteWorkerOptions.getHttpListenPort()).sync().channel();
-      logger.atInfo().log(
-          "Started HTTP cache server on port %d", remoteWorkerOptions.getHttpListenPort());
+      int port = ((InetSocketAddress) ch.localAddress()).getPort();
+      logger.atInfo().log("Started HTTP cache server on port %d", port);
+      worker.writePortFile(remoteWorkerOptions.getHttpPortFile(), port);
     } else {
       logger.atInfo().log("Not starting HTTP cache server");
     }
 
+    worker.writePortFile(remoteWorkerOptions.getGrpcPortFile(), server.getPort());
     worker.createPidFile();
 
     server.awaitTermination();
