@@ -347,7 +347,8 @@ public class BazelLockFileModule extends BlazeModule {
         RootedPath.toRootedPath(Root.fromPath(lockfileRoot), LabelConstants.MODULE_LOCKFILE_NAME);
     try (var outputStream = lockfilePath.asPath().getOutputStream();
         var outputStreamWriter = new OutputStreamWriter(outputStream, UTF_8);
-        var writer = new BufferedWriter(outputStreamWriter)) {
+        // On virtual threads, Gson's short writes repeatedly grow BufferedWriter's default array.
+        var writer = new BufferedWriter(outputStreamWriter, 8192)) {
       try {
         GsonTypeAdapterUtil.LOCKFILE_GSON.toJson(updatedLockfile, writer);
       } catch (JsonIOException e) {
