@@ -31,8 +31,6 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.io.ByteStreams;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.common.util.concurrent.ListeningScheduledExecutorService;
-import com.google.common.util.concurrent.MoreExecutors;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.sandbox.LinuxSandboxCommandLineBuilder;
@@ -90,7 +88,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nullable;
@@ -417,47 +414,47 @@ public final class RemoteWorker {
 
     DigestUtil digestUtil = new DigestUtil(SyscallCache.NO_CACHE, fs.getDigestFunction());
     OnDiskBlobStoreCache cache = new OnDiskBlobStoreCache(casPath, digestUtil, remoteWorkerOptions);
-    ListeningScheduledExecutorService retryService =
-        MoreExecutors.listeningDecorator(Executors.newScheduledThreadPool(1));
     RemoteWorker worker = new RemoteWorker(fs, remoteWorkerOptions, cache, sandboxPath, digestUtil);
 
     final Server server = worker.startServer();
 
     EventLoopGroup bossGroup = null;
     EventLoopGroup workerGroup = null;
-    Channel ch = null;
-    if (remoteWorkerOptions.getHttpListenPort() != 0
-        || remoteWorkerOptions.getHttpPortFile() != null) {
-      // Configure the server.
-      bossGroup = new NioEventLoopGroup(1);
-      workerGroup = new NioEventLoopGroup();
-      ServerBootstrap b = new ServerBootstrap();
-      b.group(bossGroup, workerGroup)
-          .channel(NioServerSocketChannel.class)
-          .handler(new LoggingHandler(LogLevel.INFO))
-          .childHandler(new HttpCacheServerInitializer(new OnDiskHttpCacheServerHandler(cache)));
-      ch = b.bind(remoteWorkerOptions.getHttpListenPort()).sync().channel();
-      int port = ((InetSocketAddress) ch.localAddress()).getPort();
-      logger.atInfo().log("Started HTTP cache server on port %d", port);
-      worker.writePortFile(remoteWorkerOptions.getHttpPortFile(), port);
-    } else {
-      logger.atInfo().log("Not starting HTTP cache server");
-    }
+    try {
+      Channel ch = null;
+      if (remoteWorkerOptions.getHttpListenPort() != 0
+          || remoteWorkerOptions.getHttpPortFile() != null) {
+        // Configure the server.
+        bossGroup = new NioEventLoopGroup(1);
+        workerGroup = new NioEventLoopGroup();
+        ServerBootstrap b = new ServerBootstrap();
+        b.group(bossGroup, workerGroup)
+            .channel(NioServerSocketChannel.class)
+            .handler(new LoggingHandler(LogLevel.INFO))
+            .childHandler(new HttpCacheServerInitializer(new OnDiskHttpCacheServerHandler(cache)));
+        ch = b.bind(remoteWorkerOptions.getHttpListenPort()).sync().channel();
+        int port = ((InetSocketAddress) ch.localAddress()).getPort();
+        logger.atInfo().log("Started HTTP cache server on port %d", port);
+        worker.writePortFile(remoteWorkerOptions.getHttpPortFile(), port);
+      } else {
+        logger.atInfo().log("Not starting HTTP cache server");
+      }
 
-    worker.writePortFile(remoteWorkerOptions.getGrpcPortFile(), server.getPort());
-    worker.createPidFile();
+      worker.writePortFile(remoteWorkerOptions.getGrpcPortFile(), server.getPort());
+      worker.createPidFile();
 
-    server.awaitTermination();
-    if (ch != null) {
-      ch.closeFuture().sync().get();
-    }
-
-    retryService.shutdownNow();
-    if (bossGroup != null) {
-      bossGroup.shutdownGracefully();
-    }
-    if (workerGroup != null) {
-      workerGroup.shutdownGracefully();
+      server.awaitTermination();
+      if (ch != null) {
+        ch.closeFuture().sync().get();
+      }
+    } finally {
+      server.shutdownNow();
+      if (bossGroup != null) {
+        bossGroup.shutdownGracefully();
+      }
+      if (workerGroup != null) {
+        workerGroup.shutdownGracefully();
+      }
     }
   }
 
