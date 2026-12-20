@@ -183,17 +183,6 @@ public class CompactPersistentActionCache implements ActionCache {
       return false;
     }
 
-    @Override
-    protected boolean shouldKeepJournal() {
-      // We must first flush the journal to get an accurate measure of its size.
-      flushJournal();
-      try {
-        return journalSize() * 100 < cacheSize();
-      } catch (IOException e) {
-        return false;
-      }
-    }
-
     public void flush() {
       flushJournal();
     }
@@ -268,17 +257,6 @@ public class CompactPersistentActionCache implements ActionCache {
         return true;
       }
       return false;
-    }
-
-    @Override
-    protected boolean shouldKeepJournal() {
-      // We must first flush the journal to get an accurate measure of its size.
-      flushJournal();
-      try {
-        return journalSize() * 100 < cacheSize();
-      } catch (IOException e) {
-        return false;
-      }
     }
   }
 
@@ -580,7 +558,10 @@ public class CompactPersistentActionCache implements ActionCache {
     }
     ActionCache.Entry entry = decode(data);
     if (entry != null && !entry.isCorrupted()) {
-      timestampMap.put(index, Timestamp.fromInstant(clock.now()));
+      Timestamp now = Timestamp.fromInstant(clock.now());
+      if (!now.equals(timestampMap.get(index))) {
+        timestampMap.put(index, now);
+      }
     }
     return entry;
   }
