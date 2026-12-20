@@ -144,6 +144,60 @@ EOF
   assert_contains "Hello, kitty" output2 || fail "Output is not OK."
 }
 
+function test_replaced_runfiles_root_with_nobuild_runfile_links() {
+  if is_windows; then
+    return
+  fi
+  write_cc_source_files
+  echo 'int main() { return 0; }' > cc/kitty.cc
+
+  local tree=bazel-bin/cc/kitty.runfiles
+  local mode
+  for mode in no yes; do
+    local flags=(--nobuild_runfile_links --enable_runfiles="$mode")
+    bazel run "${flags[@]}" //cc:kitty || fail "initial run failed"
+
+    # Give the link target a matching manifest to exercise warm manifest reuse too.
+    local sibling="$TEST_TMPDIR/sibling-$mode"
+    local old="$TEST_TMPDIR/old-tree-$mode"
+    mv "$tree" "$old"
+    mkdir "$sibling"
+    cp "$old/MANIFEST" "$sibling/"
+    ln -s "$sibling" "$tree"
+
+    bazel run "${flags[@]}" //cc:kitty || fail "second run failed"
+    [[ ! -L "$sibling/MANIFEST" ]] || fail "replaced sibling manifest with a link"
+    cmp "$old/MANIFEST" "$sibling/MANIFEST" || fail "modified sibling manifest"
+    [[ ! -e "$sibling/_main" ]] || fail "created a workspace directory in sibling"
+    [[ ! -L "$tree" ]] || fail "reused link as runfiles directory"
+  done
+}
+
+function test_symlinked_ancestor_of_cached_runfiles_tree() {
+  if is_windows; then
+    return
+  fi
+  write_cc_source_files
+  echo 'int main() { return 0; }' > cc/kitty.cc
+  local flags=(--nobuild_runfile_links --noenable_runfiles)
+  bazel run "${flags[@]}" //cc:kitty || fail "initial run failed"
+
+  # Keep the action outputs available through the link. The second run can
+  # then reach the updater without reexecuting any action in the package.
+  local sibling="$TEST_TMPDIR/sibling"
+  mv bazel-bin/cc "$sibling"
+  ln -s "$sibling" bazel-bin/cc
+  touch "$sibling/kitty.runfiles/keep"
+
+  local rc=0
+  bazel run "${flags[@]}" //cc:kitty >& "$TEST_log" || rc=$?
+  rm bazel-bin/cc
+  mv "$sibling" bazel-bin/cc
+  [[ -f bazel-bin/cc/kitty.runfiles/keep ]] || fail "modified the sibling tree"
+  [[ $rc != 0 ]] || fail "staging should have rejected the package symlink"
+  expect_log "not a directory: .*/cc"
+}
+
 function test_runfiles_updated_correctly_with_nobuild_runfile_links {
   if is_windows; then
     # TODO(laszlocsomor): fix this test on Windows, and enable it.
