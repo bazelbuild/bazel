@@ -419,7 +419,7 @@ if [[ -n "$TEST_UNDECLARED_OUTPUTS_ANNOTATIONS" && \
   (
    # length-delimited proto files
    shopt -s failglob
-   cat $TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR/*.pb > "${TEST_UNDECLARED_OUTPUTS_ANNOTATIONS}.pb"
+   cat "$TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR"/*.pb > "${TEST_UNDECLARED_OUTPUTS_ANNOTATIONS}.pb"
   ) 2> /dev/null
 fi
 

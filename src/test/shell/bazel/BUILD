@@ -483,7 +483,10 @@ sh_test(
     name = "bazel_test_test",
     timeout = "long",
     srcs = ["bazel_test_test.sh"],
-    data = [":test-deps"],
+    data = [
+        ":test-deps",
+        "//tools/test:test_setup",
+    ],
     shard_count = 3,
     tags = [
         "no-sandbox",
