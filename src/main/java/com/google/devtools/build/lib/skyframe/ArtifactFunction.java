@@ -63,10 +63,9 @@ import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 /**
- * A builder of values for {@link Artifact} keys when the key is not a simple generated artifact. To
- * save memory, ordinary generated artifacts (non-runfiles, non-tree) have their metadata accessed
- * directly from the corresponding {@link ActionExecutionValue}. This SkyFunction is therefore only
- * usable for source, runfiles trees and tree artifacts.
+ * Computes values for artifacts that {@link Artifact#key} returns as their own SkyKeys, including
+ * workspace status files. Ordinary generated artifacts get their metadata directly from the
+ * generating action's {@link ActionExecutionValue}, without a separate Skyframe node.
  */
 public final class ArtifactFunction implements SkyFunction {
 
@@ -125,6 +124,12 @@ public final class ArtifactFunction implements SkyFunction {
     }
 
     Artifact.DerivedArtifact derivedArtifact = (DerivedArtifact) artifact;
+
+    if (derivedArtifact.isWorkspaceStatusArtifact()) {
+      // Always read this invocation's workspace status, including when Skycache is enabled.
+      var status = (ActionExecutionValue) env.getValue(derivedArtifact.getGeneratingActionKey());
+      return status == null ? null : status.getExistingFileArtifactValue(artifact);
+    }
 
     SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()
