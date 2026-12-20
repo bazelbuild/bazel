@@ -21,6 +21,7 @@ import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.io.MoreFiles;
 import com.google.devtools.build.buildjar.instrumentation.JacocoInstrumentationProcessor;
@@ -30,6 +31,7 @@ import com.google.devtools.build.buildjar.javac.JavacOptions.FilteredJavacopts;
 import com.google.devtools.build.buildjar.javac.plugins.BlazeJavaCompilerPlugin;
 import com.google.devtools.build.buildjar.javac.plugins.dependency.DependencyModule;
 import com.google.devtools.build.buildjar.javac.plugins.processing.AnnotationProcessingModule;
+import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -90,6 +92,9 @@ public final class JavaLibraryBuildRequest {
   private final ImmutableList<BlazeJavaCompilerPlugin> plugins;
 
   private final OptionalInt requestId;
+
+  /** The work request's inputs, with their digests. */
+  private final ImmutableMap<String, ByteString> inputsAndDigest;
 
   /**
    * Constructs a build from a list of command args. Sets the same JavacRunner for both compilation
@@ -159,6 +164,30 @@ public final class JavaLibraryBuildRequest {
       @Nonnull Path workDir,
       OptionalInt requestId)
       throws InvalidCommandLineException, IOException {
+    this(optionsParser, extraPlugins, depsBuilder, workDir, requestId, ImmutableMap.of());
+  }
+
+  /**
+   * Constructs a build from a list of command args. Sets the same JavacRunner for both compilation
+   * and annotation processing.
+   *
+   * @param optionsParser the parsed command line args.
+   * @param extraPlugins extraneous plugins to use in addition to the strict dependency module.
+   * @param depsBuilder a preconstructed dependency module builder.
+   * @param workDir the sandbox directory of the work request, or empty.
+   * @param requestId the id of executed request to builder.
+   * @param inputsAndDigest the work request's inputs, with their digests.
+   * @throws InvalidCommandLineException on any command line error
+   */
+  public JavaLibraryBuildRequest(
+      OptionsParser optionsParser,
+      List<BlazeJavaCompilerPlugin> extraPlugins,
+      DependencyModule.Builder depsBuilder,
+      @Nonnull Path workDir,
+      OptionalInt requestId,
+      ImmutableMap<String, ByteString> inputsAndDigest)
+      throws InvalidCommandLineException, IOException {
+    this.inputsAndDigest = inputsAndDigest;
     // Keep this first as it is used by asPath.
     this.workDir = workDir;
     depsBuilder.setDirectJars(
@@ -404,6 +433,7 @@ public final class JavaLibraryBuildRequest {
             .processorPath(getProcessorPath())
             .plugins(getPlugins())
             .requestId(getRequestId())
+            .inputsAndDigest(inputsAndDigest)
             .workDir(workDir);
     addJavacArguments(builder);
     // Performance optimization: when reduced classpaths are enabled, stop the compilation after

@@ -103,6 +103,7 @@ java_library(
         "//src/java_tools/buildjar/java/com/google/devtools/build/buildjar/javac/plugins:processing",
         "//src/java_tools/buildjar/java/com/google/devtools/build/buildjar/javac/statistics",
         "//src/main/java/com/google/devtools/build/lib/worker:work_request_handlers",
+        "//src/main/protobuf:worker_protocol_java_proto",
         "//third_party/java/error_prone",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/guava:annotations",
@@ -111,6 +112,7 @@ java_library(
         "//third_party/java/guava:io",
         "//third_party/java/jacoco:core",
         "//third_party/java/jsr305_annotations",
+        "//third_party/java/protobuf:protobuf_lite",
     ],
 )
 

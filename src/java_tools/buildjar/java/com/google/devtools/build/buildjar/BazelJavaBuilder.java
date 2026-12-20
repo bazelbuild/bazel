@@ -16,6 +16,7 @@ package com.google.devtools.build.buildjar;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.buildjar.javac.BlazeJavacResult;
 import com.google.devtools.build.buildjar.javac.BlazeJavacResult.Status;
 import com.google.devtools.build.buildjar.javac.FormattedDiagnostic;
@@ -26,6 +27,9 @@ import com.google.devtools.build.buildjar.javac.plugins.errorprone.ErrorPronePlu
 import com.google.devtools.build.lib.worker.ProtoWorkerMessageProcessor;
 import com.google.devtools.build.lib.worker.WorkRequestHandler;
 import com.google.devtools.build.lib.worker.WorkRequestHandler.WorkRequestHandlerBuilder;
+import com.google.devtools.build.lib.worker.WorkerProtocol.Input;
+import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
+import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
@@ -35,6 +39,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.OptionalInt;
 import javax.annotation.Nonnull;
 
 /** The JavaBuilder main called by bazel. */
@@ -53,6 +58,7 @@ public class BazelJavaBuilder {
                           builder.parseAndBuild(
                               workRequest.getArgumentsList(),
                               Path.of(workRequest.getSandboxDir()),
+                              inputsAndDigest(workRequest),
                               printWriter)),
                   System.err,
                   new ProtoWorkerMessageProcessor(System.in, System.out))
@@ -81,16 +87,38 @@ public class BazelJavaBuilder {
     }
   }
 
-  public int parseAndBuild(List<String> args, @Nonnull Path workDir, PrintWriter pw) {
-    try {
-      JavaLibraryBuildRequest build = parse(args, workDir);
-      try (SimpleJavaLibraryBuilder builder =
-          build.getDependencyModule().reduceClasspath()
-              ? new ReducedClasspathJavaLibraryBuilder()
-              : new SimpleJavaLibraryBuilder()) {
+  /**
+   * Returns the paths of the work request's inputs, with their digests, for the worker's caches of
+   * class path jars and system images, which requests in multiplex sandboxes don't use.
+   */
+  private static ImmutableMap<String, ByteString> inputsAndDigest(WorkRequest workRequest) {
+    if (!workRequest.getSandboxDir().isEmpty()) {
+      return ImmutableMap.of();
+    }
+    ImmutableMap.Builder<String, ByteString> inputs = ImmutableMap.builder();
+    for (Input input : workRequest.getInputsList()) {
+      inputs.put(input.getPath(), input.getDigest());
+    }
+    return inputs.buildKeepingLast();
+  }
 
-        return build(builder, build, pw);
+  public int parseAndBuild(List<String> args, @Nonnull Path workDir, PrintWriter pw) {
+    return parseAndBuild(args, workDir, ImmutableMap.of(), pw);
+  }
+
+  public int parseAndBuild(
+      List<String> args,
+      @Nonnull Path workDir,
+      ImmutableMap<String, ByteString> inputsAndDigest,
+      PrintWriter pw) {
+    try {
+      BlazeJavacResult result = build(args, workDir, inputsAndDigest);
+      if (result.lostCachedInputs() && result.status() != Status.CANCELLED) {
+        // Another compilation closed a class path jar or system image that this one shared with
+        // it, like with a read on an interrupted thread, so build again without the caches.
+        result = build(args, workDir, ImmutableMap.of());
       }
+      return report(result, pw);
     } catch (InvalidCommandLineException e) {
       pw.println(CMDNAME + " threw exception: " + e.getMessage());
       return 1;
@@ -100,16 +128,24 @@ public class BazelJavaBuilder {
     }
   }
 
+  private BlazeJavacResult build(
+      List<String> args, Path workDir, ImmutableMap<String, ByteString> inputsAndDigest)
+      throws Exception {
+    JavaLibraryBuildRequest build = parse(args, workDir, inputsAndDigest);
+    try (SimpleJavaLibraryBuilder builder =
+        build.getDependencyModule().reduceClasspath()
+            ? new ReducedClasspathJavaLibraryBuilder()
+            : new SimpleJavaLibraryBuilder()) {
+      return builder.run(build);
+    }
+  }
+
   /**
-   * Uses {@code builder} to build the target passed in {@code buildRequest}. All errors and
-   * diagnostics should be written to {@code err}.
+   * Writes the errors and diagnostics of a build to {@code err}.
    *
    * @return An error code, 0 is success, any other value is an error.
    */
-  protected int build(
-      SimpleJavaLibraryBuilder builder, JavaLibraryBuildRequest buildRequest, Writer err)
-      throws Exception {
-    BlazeJavacResult result = builder.run(buildRequest);
+  private static int report(BlazeJavacResult result, Writer err) throws IOException {
     if (result.status() == Status.REQUIRES_FALLBACK) {
       return 0;
     }
@@ -131,11 +167,22 @@ public class BazelJavaBuilder {
   @VisibleForTesting
   public JavaLibraryBuildRequest parse(List<String> args, @Nonnull Path workDir)
       throws IOException, InvalidCommandLineException {
+    return parse(args, workDir, ImmutableMap.of());
+  }
+
+  public JavaLibraryBuildRequest parse(
+      List<String> args, @Nonnull Path workDir, ImmutableMap<String, ByteString> inputsAndDigest)
+      throws IOException, InvalidCommandLineException {
     OptionsParser optionsParser =
         new OptionsParser(args, JavacOptions.createWithWarningsAsErrorsDefault(ImmutableList.of()));
     ImmutableList<BlazeJavaCompilerPlugin> plugins =
         ImmutableList.of(new ErrorPronePlugin(BazelScannerSuppliers.bazelChecks()));
     return new JavaLibraryBuildRequest(
-        optionsParser, plugins, new DependencyModule.Builder(), workDir);
+        optionsParser,
+        plugins,
+        new DependencyModule.Builder(),
+        workDir,
+        OptionalInt.empty(),
+        inputsAndDigest);
   }
 }

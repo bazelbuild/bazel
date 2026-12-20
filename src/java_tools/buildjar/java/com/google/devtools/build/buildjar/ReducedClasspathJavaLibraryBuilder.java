@@ -57,8 +57,9 @@ public class ReducedClasspathJavaLibraryBuilder extends SimpleJavaLibraryBuilder
         javacRunner.invokeJavac(build.toBlazeJavacArguments(compressedClasspath));
 
     // If javac errored out and there's any chance that the cause was missing classpath entries,
-    // then give it another try with the full classpath.
-    boolean fallback = shouldFallBack(result);
+    // then give it another try with the full classpath. A compilation that lost cached inputs
+    // builds again without the caches instead, see BazelJavaBuilder.
+    boolean fallback = !result.lostCachedInputs() && shouldFallBack(result);
     if (fallback) {
       if (build.reduceClasspathMode() == ReduceClasspathMode.BAZEL_REDUCED) {
         return BlazeJavacResult.fallback();
