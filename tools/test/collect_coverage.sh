@@ -117,7 +117,7 @@ if [[ "$IS_COVERAGE_SPAWN" == "0" ]]; then
 
   # Always create the coverage report.
   if [[ "$SPLIT_COVERAGE_POST_PROCESSING" == "0" ]]; then
-    touch $COVERAGE_OUTPUT_FILE
+    touch "$COVERAGE_OUTPUT_FILE"
   fi
 
   # Execute the test.
@@ -145,10 +145,10 @@ if [[ "$SPLIT_COVERAGE_POST_PROCESSING" == "1" && "$IS_COVERAGE_SPAWN" == "0" ]]
 fi
 
 if [[ "$SPLIT_COVERAGE_POST_PROCESSING" == "1" && "$IS_COVERAGE_SPAWN" == "1" ]]; then
-  touch $COVERAGE_OUTPUT_FILE
+  touch "$COVERAGE_OUTPUT_FILE"
 fi
 # TODO(bazel-team): cd should be avoided.
-cd $ROOT
+cd "$ROOT"
 # Call the C++ code coverage collection script.
 if [[ -n "$GENERATE_LLVM_LCOV" && "$CC_CODE_COVERAGE_SCRIPT" ]]; then
     if ! eval "${CC_CODE_COVERAGE_SCRIPT}" && test -z "${IGNORE_COVERAGE_COLLECTION_FAILURES:-}"; then
@@ -199,30 +199,32 @@ done
 #                         unless --instrument_test_targets).
 
 if [[ "$IS_COVERAGE_SPAWN" == "1" ]]; then
-  COVERAGE_DIR=$(resolve_links $COVERAGE_DIR)
-  COVERAGE_MANIFEST=$(resolve_links $COVERAGE_MANIFEST)
+  COVERAGE_DIR=$(resolve_links "$COVERAGE_DIR")
+  COVERAGE_MANIFEST=$(resolve_links "$COVERAGE_MANIFEST")
 fi
 
-LCOV_MERGER_CMD="${LCOV_MERGER} --coverage_dir=${COVERAGE_DIR} \
-  --output_file=${COVERAGE_OUTPUT_FILE} \
-  --filter_sources=/usr/bin/.+ \
-  --filter_sources=/usr/lib/.+ \
-  --filter_sources=/usr/include.+ \
-  --filter_sources=/Applications/.+ \
-  --source_file_manifest=${COVERAGE_MANIFEST}"
+LCOV_MERGER_CMD=(
+  "$LCOV_MERGER"
+  "--coverage_dir=$COVERAGE_DIR"
+  "--output_file=$COVERAGE_OUTPUT_FILE"
+  --filter_sources=/usr/bin/.+
+  --filter_sources=/usr/lib/.+
+  --filter_sources=/usr/include.+
+  --filter_sources=/Applications/.+
+  "--source_file_manifest=$COVERAGE_MANIFEST"
+)
 
 if [[ $COVERAGE_REPORTED_TO_ACTUAL_SOURCES_FILE ]]; then
-  LCOV_MERGER_CMD="$LCOV_MERGER_CMD\
-  --sources_to_replace_file=$ROOT/$COVERAGE_REPORTED_TO_ACTUAL_SOURCES_FILE"
+  LCOV_MERGER_CMD+=("--sources_to_replace_file=$ROOT/$COVERAGE_REPORTED_TO_ACTUAL_SOURCES_FILE")
 fi
 
 if [[ $DISPLAY_LCOV_CMD ]] ; then
   echo "Running lcov_merger"
-  echo $LCOV_MERGER_CMD
+  echo "${LCOV_MERGER_CMD[@]}"
   echo "-----------------"
 fi
 
 # Runfiles variables are set to the runfiles of the test, which does not contain
 # the runfiles of the LCOV merger. Unset them so that it can find its own
 # runfiles tree.
-JAVA_RUNFILES= RUNFILES_DIR= RUNFILES_MANIFEST_FILE= exec $LCOV_MERGER_CMD
+JAVA_RUNFILES= RUNFILES_DIR= RUNFILES_MANIFEST_FILE= exec "${LCOV_MERGER_CMD[@]}"

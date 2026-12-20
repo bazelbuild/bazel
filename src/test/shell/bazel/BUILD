@@ -690,6 +690,14 @@ sh_test(
 )
 
 sh_test(
+    name = "collect_coverage_test",
+    size = "small",
+    srcs = ["collect_coverage_test.sh"],
+    data = ["//tools/test:collect_coverage"],
+    tags = ["no_windows"],
+)
+
+sh_test(
     name = "bazel_cc_code_coverage_test",
     srcs = ["bazel_cc_code_coverage_test.sh"],
     data = [
