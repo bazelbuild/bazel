@@ -72,10 +72,10 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
@@ -768,7 +768,7 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
 
     Completable download =
         usingTempPath(
-            (tempPath, alreadyDeleted) ->
+            (tempPath, publication) ->
                 toCompletable(
                         () ->
                             doDownloadFile(
@@ -782,15 +782,15 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
                                 reason),
                         directExecutor())
                     .doOnComplete(
-                        () -> {
-                          finalizeDownload(
-                              metadata,
-                              tempPath.forHostFileSystem(),
-                              finalPath,
-                              finalTreeRoot,
-                              permissionsMode);
-                          alreadyDeleted.set(true);
-                        }));
+                        () ->
+                            publication.publishUnlessDisposed(
+                                () ->
+                                    finalizeDownload(
+                                        metadata,
+                                        tempPath.forHostFileSystem(),
+                                        finalPath,
+                                        finalTreeRoot,
+                                        permissionsMode))));
 
     return downloadCache.execute(
         finalPath,
@@ -866,27 +866,75 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
   }
 
   private interface TaskWithTempPath {
-    Completable run(Path tempPath, AtomicBoolean alreadyDeleted);
+    Completable run(Path tempPath, TempPathPublication publication);
+  }
+
+  /**
+   * Coordinates moving a download from its temporary path to its final path with the disposal of
+   * the download.
+   *
+   * <p>Disposal waits for a publication that is in progress and prevents later ones. Once a
+   * download has been disposed, e.g. because all its callers have been interrupted, it thus no
+   * longer writes outside of its temporary path. Callers rely on this to delete the directory the
+   * download was writing to, such as an external repo that is about to be refetched.
+   */
+  private static final class TempPathPublication {
+    interface Publish {
+      void run() throws IOException;
+    }
+
+    private final ReentrantLock lock = new ReentrantLock();
+    private boolean published = false;
+    private boolean disposed = false;
+
+    /** Runs the given publication of the temporary path unless the download has been disposed. */
+    void publishUnlessDisposed(Publish publish) throws IOException {
+      lock.lock();
+      try {
+        if (disposed) {
+          // The downstream observer is disposed and won't observe the completion.
+          return;
+        }
+        publish.run();
+        published = true;
+      } finally {
+        lock.unlock();
+      }
+    }
+
+    /** Prevents further publications and returns whether the temporary path was not published. */
+    boolean dispose() {
+      lock.lock();
+      try {
+        disposed = true;
+        return !published;
+      } finally {
+        lock.unlock();
+      }
+    }
   }
 
   /**
    * Runs a task with a temporary path.
    *
-   * <p>The temporary path will be deleted once the task is done. Set {@code alreadyDeleted} to
-   * signal that deletion is no longer needed.
+   * <p>The temporary path will be deleted once the task is done unless the task has published it.
    */
   private Completable usingTempPath(TaskWithTempPath task) {
-    AtomicBoolean alreadyDeleted = new AtomicBoolean(false);
-    return Completable.using(
-        tempPathGenerator::generateTempPath,
-        (tempPath) -> task.run(tempPath, alreadyDeleted),
-        tempPath -> {
-          if (!alreadyDeleted.get()) {
-            deletePartialDownload(tempPath);
-          }
-        },
-        // Clean up after the upstream is disposed to ensure tempPath won't be touched further.
-        /* eager= */ false);
+    return Completable.defer(
+        () -> {
+          TempPathPublication publication = new TempPathPublication();
+          return Completable.using(
+              tempPathGenerator::generateTempPath,
+              (tempPath) -> task.run(tempPath, publication),
+              tempPath -> {
+                if (publication.dispose()) {
+                  deletePartialDownload(tempPath);
+                }
+              },
+              // Clean up after the upstream is disposed to ensure tempPath won't be touched
+              // further.
+              /* eager= */ false);
+        });
   }
 
   private static void deletePartialDownload(Path path) {
