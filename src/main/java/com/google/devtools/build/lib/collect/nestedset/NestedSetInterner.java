@@ -36,7 +36,7 @@ import net.starlark.java.eval.StarlarkValue;
  * evictions (b/544770151). Interning only the backing arrays achieves most of the memory savings
  * while maintaining deterministic instance identity.
  *
- * <p>{@link #internUnowned} interns whole sets for callers that never wrap them in a {@link
+ * <p>{@link #internUnowned} interns singleton sets for callers that never wrap them in a {@link
  * Depset}.
  */
 public final class NestedSetInterner {
@@ -119,7 +119,7 @@ public final class NestedSetInterner {
               return Arrays.hashCode(array);
             }
           });
-  private static final Cache<Object, NestedSet<?>> unownedSets =
+  private static final Cache<NestedSetsShouldBeInternedByEquality, NestedSet<?>> unownedSingletons =
       Caffeine.newBuilder().maximumSize(10000).build();
 
   private static boolean enabled() {
@@ -143,7 +143,11 @@ public final class NestedSetInterner {
   }
 
   /**
-   * Returns a canonical set with the same order and children as the given unowned set.
+   * Interns the given unowned set if it is a singleton.
+   *
+   * <p>Builders inline and deduplicate singleton leaves by value. For larger sets they deduplicate
+   * unowned transitive sets by identity. Interning those sets would let cache eviction determine
+   * whether a parent collapses into its only child, changing the fingerprint of the same union.
    *
    * <p>Only use this for sets that are never wrapped in a {@link Depset}, since Starlark compares
    * depsets by the identity of their sets.
@@ -152,22 +156,17 @@ public final class NestedSetInterner {
   public static <E extends NestedSetsShouldBeInternedByEquality> NestedSet<E> internUnowned(
       NestedSet<E> set) {
     checkArgument(set.getOwner() == null, "Owned sets can't be interned");
-    if (!enabled() || set.isEmpty()) {
+    if (!set.isSingleton() || !enabled()) {
       return set;
     }
-    // A singleton is keyed by its element, which never equals a wrapped children array.
-    Object key =
-        set.children instanceof Object[] array
-            ? equalityInterner.equivalence.wrap(array)
-            : set.children;
-    NestedSet<?> canonical = unownedSets.get(key, unused -> set);
+    NestedSet<?> canonical = unownedSingletons.get(set.getSingleton(), unused -> set);
     return canonical.getOrder() == set.getOrder() ? (NestedSet<E>) canonical : set;
   }
 
   public static void clear() {
     identityInterner.clearImpl();
     equalityInterner.clearImpl();
-    unownedSets.invalidateAll();
+    unownedSingletons.invalidateAll();
   }
 
   @Nullable

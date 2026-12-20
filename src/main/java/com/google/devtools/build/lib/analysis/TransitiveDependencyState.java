@@ -188,8 +188,8 @@ public final class TransitiveDependencyState {
 
       // Built without an owner because transitivePackages is transient Skyframe bookkeeping that
       // may be evaluated inside or outside NestedSetOwnerScope; RepoMappingManifestAction wraps it
-      // via NestedSetBuilder.owned when storing it in a serialized action field. Interned since
-      // many targets have the same transitive packages and Starlark never sees this set.
+      // via NestedSetBuilder.owned when storing it in a serialized action field.
+      // Interning singletons saves a wrapper per target when it only needs its own package.
       return NestedSetInterner.internUnowned(result.buildUnowned());
     }
   }

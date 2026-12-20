@@ -823,32 +823,23 @@ public final class NestedSetTest {
   }
 
   @Test
-  public void internUnowned_equalSets_returnsSameInstance() {
-    NestedSet<InternedByEquality> set = internedSet(Order.STABLE_ORDER, "a", "b");
+  public void internUnowned_equalSingletons_shareInstanceUntilEviction() {
     NestedSet<InternedByEquality> singleton = internedSet(Order.STABLE_ORDER, "a");
-    NestedSet<InternedByEquality> union =
-        NestedSetInterner.internUnowned(
-            NestedSetBuilder.<InternedByEquality>stableOrder()
-                .add(new InternedByEquality("c"))
-                .addTransitive(set)
-                .buildUnowned());
-
-    assertThat(internedSet(Order.STABLE_ORDER, "a", "b")).isSameInstanceAs(set);
     assertThat(internedSet(Order.STABLE_ORDER, "a")).isSameInstanceAs(singleton);
-    assertThat(
-            NestedSetInterner.internUnowned(
-                NestedSetBuilder.<InternedByEquality>stableOrder()
-                    .add(new InternedByEquality("c"))
-                    .addTransitive(internedSet(Order.STABLE_ORDER, "a", "b"))
-                    .buildUnowned()))
-        .isSameInstanceAs(union);
-
-    NestedSet<InternedByEquality> compileOrder = internedSet(Order.COMPILE_ORDER, "a", "b");
-    assertThat(compileOrder).isNotSameInstanceAs(set);
-    assertThat(compileOrder.getChildren()).isSameInstanceAs(set.getChildren());
+    assertThat(internedSet(Order.COMPILE_ORDER, "a")).isNotSameInstanceAs(singleton);
 
     NestedSetInterner.clear();
-    assertThat(internedSet(Order.STABLE_ORDER, "a", "b")).isNotSameInstanceAs(set);
+
+    assertThat(internedSet(Order.STABLE_ORDER, "a")).isNotSameInstanceAs(singleton);
+  }
+
+  @Test
+  public void internUnowned_equalNonSingletons_shareOnlyChildren() {
+    NestedSet<InternedByEquality> first = internedSet(Order.STABLE_ORDER, "a", "b");
+    NestedSet<InternedByEquality> second = internedSet(Order.STABLE_ORDER, "a", "b");
+
+    assertThat(first).isNotSameInstanceAs(second);
+    assertThat(first.getChildren()).isSameInstanceAs(second.getChildren());
   }
 
   @Test
