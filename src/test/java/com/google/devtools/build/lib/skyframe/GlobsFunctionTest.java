@@ -21,11 +21,15 @@ import com.google.common.base.Functions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import com.google.devtools.build.lib.actions.FileValue;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.io.FileSymlinkInfiniteExpansionException;
 import com.google.devtools.build.lib.packages.Globber;
 import com.google.devtools.build.lib.packages.Globber.Operation;
 import com.google.devtools.build.lib.skyframe.GlobsValue.GlobRequest;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
@@ -176,5 +180,66 @@ public final class GlobsFunctionTest extends GlobTestBase {
         .containsAnyOf(
             RootedPath.toRootedPath(Root.fromPath(root), pkgPath.getRelative("parent/sub1/self1")),
             RootedPath.toRootedPath(Root.fromPath(root), pkgPath.getRelative("parent/sub2/self2")));
+  }
+
+  @Test
+  public void testGlobs_externalRepoSkipsPackageLookupWhenListingHasNoBuildFile() throws Exception {
+    RepositoryName repo = RepositoryName.createUnvalidated("ext+");
+    Root repoRoot = Root.fromPath(externalRepoRoot(repo));
+    PackageIdentifier extPkg = PackageIdentifier.create(repo, PathFragment.create("pkg"));
+    Path extPkgPath = repoRoot.getRelative(extPkg.getPackageFragment());
+    extPkgPath.getRelative("src/deep").createDirectoryAndParents();
+    extPkgPath.getRelative("sub").createDirectoryAndParents();
+    extPkgPath.getRelative("notpkg/BUILD").createDirectoryAndParents();
+    extPkgPath.getRelative("lower").createDirectoryAndParents();
+    for (String file :
+        ImmutableList.of(
+            "BUILD",
+            "src/a.h",
+            "src/deep/b.h",
+            "sub/BUILD.bazel",
+            "sub/c.h",
+            "notpkg/BUILD/d.h",
+            "lower/build")) {
+      FileSystemUtils.createEmptyFile(extPkgPath.getRelative(file));
+    }
+
+    assertThat(
+            queryGlobsValue(
+                    GlobsValue.key(
+                        extPkg,
+                        repoRoot,
+                        ImmutableSet.of(GlobRequest.create("**", Operation.FILES))))
+                .getMatches()
+                .stream()
+                .map(PathFragment::getPathString)
+                .collect(toImmutableSet()))
+        .containsExactly("BUILD", "src/a.h", "src/deep/b.h", "notpkg/BUILD/d.h", "lower/build");
+    assertThat(
+            queryGlobsValue(
+                    GlobsValue.key(
+                        extPkg,
+                        repoRoot,
+                        ImmutableSet.of(GlobRequest.create("**", Operation.SUBPACKAGES))))
+                .getMatches()
+                .stream()
+                .map(PathFragment::getPathString)
+                .collect(toImmutableSet()))
+        .containsExactly("sub");
+
+    for (String dir : ImmutableList.of("src", "src/deep")) {
+      PathFragment dirFragment = extPkg.getPackageFragment().getRelative(dir);
+      assertThat(
+              evaluator.getExistingEntryAtCurrentlyEvaluatingVersion(
+                  PackageLookupValue.key(PackageIdentifier.create(repo, dirFragment))))
+          .isNull();
+      for (String buildFile : ImmutableList.of("BUILD", "BUILD.bazel")) {
+        assertThat(
+                evaluator.getExistingEntryAtCurrentlyEvaluatingVersion(
+                    FileValue.key(
+                        RootedPath.toRootedPath(repoRoot, dirFragment.getRelative(buildFile)))))
+            .isNull();
+      }
+    }
   }
 }
