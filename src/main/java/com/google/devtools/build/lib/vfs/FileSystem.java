@@ -895,7 +895,7 @@ public abstract class FileSystem {
               + "\" does not exist");
     }
 
-    if (exists(linkPath)) {
+    if (exists(linkPath, /* followSymlinks= */ false)) {
       throw new FileAlreadyExistsException(
           "New link file \"" + linkPath.getBaseName() + "\" already exists");
     }
