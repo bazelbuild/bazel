@@ -28,7 +28,7 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
   private static final Queue<byte[]> transferBuffers = new ArrayBlockingQueue<>(64);
 
   private final OutputStream out;
-  private ByteArrayInputStream inner;
+  private InputStream inner;
   private final ZstdInputStreamNoFinalizer zis;
 
   public ZstdDecompressingOutputStream(OutputStream out) throws IOException {
@@ -37,12 +37,12 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
         new ZstdInputStreamNoFinalizer(
                 new InputStream() {
                   @Override
-                  public int read() {
+                  public int read() throws IOException {
                     return inner.read();
                   }
 
                   @Override
-                  public int read(byte[] b, int off, int len) {
+                  public int read(byte[] b, int off, int len) throws IOException {
                     return inner.read(b, off, len);
                   }
                 },
@@ -56,18 +56,21 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
   }
 
   @Override
-  public void write(byte[] b) throws IOException {
-    write(b, 0, b.length);
+  public void write(byte[] b, int off, int len) throws IOException {
+    writeFrom(new ByteArrayInputStream(b, off, len));
   }
 
-  @Override
-  public void write(byte[] b, int off, int len) throws IOException {
+  /**
+   * Reads a compressed chunk without closing or retaining {@code input}. A zstd frame may span
+   * multiple chunks.
+   */
+  public void writeFrom(InputStream input) throws IOException {
     byte[] buffer = transferBuffers.poll();
     if (buffer == null) {
       buffer = new byte[16 * 1024];
     }
     try {
-      inner = new ByteArrayInputStream(b, off, len);
+      inner = input;
       int read;
       while ((read = zis.read(buffer)) != -1) {
         out.write(buffer, 0, read);
