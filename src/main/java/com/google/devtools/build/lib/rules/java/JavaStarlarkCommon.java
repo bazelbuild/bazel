@@ -484,6 +484,7 @@ public class JavaStarlarkCommon
     checkPrivateAccess(thread);
     RuleContext ruleContext = ctx.getRuleContext();
     BuildConfigurationValue configuration = ruleContext.getConfiguration();
+    String outputRootPrefix = ruleContext.getBinDirectory().getExecPath().getSegment(0) + "/";
     NestedSetBuilder<Artifact> toolsBuilder = NestedSetBuilder.stableOrder();
     Object executableForLine =
         switch (executableUnchecked) {
@@ -499,7 +500,14 @@ public class JavaStarlarkCommon
             toolsBuilder.addTransitive(executable.getFilesToRun());
             yield executableArtifact;
           }
-          case String executable -> executable;
+          case String executable -> {
+            if (executable.startsWith(outputRootPrefix)) {
+              throw Starlark.errorf(
+                  "expected File rather than output path string for executable, got: %s",
+                  executable);
+            }
+            yield executable;
+          }
           default ->
               throw Starlark.errorf(
                   "expected file, FilesToRunProvider, or string for executable, got: %s",
@@ -525,11 +533,26 @@ public class JavaStarlarkCommon
           throw Starlark.errorf(
               "expected sequence or depset for tools, got: %s", Starlark.type(toolsUnchecked));
     }
+    ImmutableList.Builder<Object> executableArgsBuilder =
+        ImmutableList.builderWithExpectedSize(executableArgs.size());
+    for (Object arg : executableArgs) {
+      switch (arg) {
+        case String s -> {
+          if (s.startsWith(outputRootPrefix)) {
+            throw Starlark.errorf(
+                "expected File rather than output path string in executable_args, got: %s", s);
+          }
+          executableArgsBuilder.add(s);
+        }
+        case Artifact a -> executableArgsBuilder.add(a);
+        default ->
+            throw Starlark.errorf(
+                "expected string or File in executable_args, got: %s", Starlark.type(arg));
+      }
+    }
     CustomCommandLine executableLine =
         executableLineCache.get(
-            new ExecutableLineKey(
-                executableForLine,
-                Sequence.cast(executableArgs, String.class, "executable_args").getImmutableList()));
+            new ExecutableLineKey(executableForLine, executableArgsBuilder.build()));
 
     @Nullable
     Artifact outputDepsProtoArtifact =
@@ -603,8 +626,6 @@ public class JavaStarlarkCommon
 
     ImmutableMap<String, String> env =
         ImmutableMap.copyOf(Dict.noneableCast(envUnchecked, String.class, String.class, "env"));
-    ActionEnvironment actionEnvironment =
-        configuration.getActionEnvironment().withAdditionalFixedVariables(env);
 
     ImmutableMap<String, String> executionRequirements =
         TargetUtils.getFilteredExecutionInfo(
@@ -617,6 +638,11 @@ public class JavaStarlarkCommon
     toolchainUnchecked = ctx.maybeOverrideToolchain(toolchainUnchecked);
     String execGroup =
         StarlarkActionFactory.determineExecGroup(ruleContext, Starlark.NONE, toolchainUnchecked);
+
+    ActionEnvironment actionEnvironment =
+        configuration
+            .getActionEnvironment(ruleContext.getExecutionPlatform(execGroup))
+            .withAdditionalFixedVariables(env);
 
     NestedSet<Artifact> dependencyArtifactsSet =
         classpathMode != JavaClasspathMode.OFF
@@ -649,7 +675,7 @@ public class JavaStarlarkCommon
             /* classpathMode= */ classpathMode));
   }
 
-  private record ExecutableLineKey(Object executable, ImmutableList<String> args) {}
+  private record ExecutableLineKey(Object executable, ImmutableList<Object> args) {}
 
   private static final LoadingCache<ExecutableLineKey, CustomCommandLine> executableLineCache =
       Caffeine.newBuilder().weakValues().build(JavaStarlarkCommon::buildExecutableLine);
@@ -668,7 +694,14 @@ public class JavaStarlarkCommon
       case String string -> builder.addDynamicString(string);
       default -> throw new AssertionError(key.executable());
     }
-    return builder.addAll(key.args()).build();
+    for (Object arg : key.args()) {
+      switch (arg) {
+        case Artifact artifact -> builder.addExecPath(artifact);
+        case String string -> builder.addDynamicString(string);
+        default -> throw new AssertionError(arg);
+      }
+    }
+    return builder.build();
   }
 
   static boolean isInstanceOfProvider(Object obj, Provider provider) {

@@ -18,6 +18,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -45,7 +46,8 @@ public final class AnalysisAndExecutionResult extends AnalysisResult {
       ImmutableSet<ConfiguredTarget> exclusiveTests,
       ImmutableSet<ConfiguredTarget> exclusiveIfLocalTests,
       TopLevelArtifactContext topLevelContext,
-      Collection<TargetAndConfiguration> topLevelTargetsWithConfigs) {
+      Collection<TargetAndConfiguration> topLevelTargetsWithConfigs,
+      @Nullable CoverageReportArtifacts coverageReportArtifacts) {
     super(
         configuration,
         targetsToBuild,
@@ -60,7 +62,8 @@ public final class AnalysisAndExecutionResult extends AnalysisResult {
         exclusiveIfLocalTests,
         topLevelContext,
         /* packageRoots= */ null,
-        topLevelTargetsWithConfigs);
+        topLevelTargetsWithConfigs,
+        coverageReportArtifacts);
     this.executionDetailedExitCode = executionDetailedExitCode;
   }
 
@@ -87,6 +90,7 @@ public final class AnalysisAndExecutionResult extends AnalysisResult {
         getExclusiveTests(),
         getExclusiveIfLocalTests(),
         getTopLevelContext(),
-        getTopLevelTargetsWithConfigs());
+        getTopLevelTargetsWithConfigs(),
+        getCoverageReportArtifacts());
   }
 }

@@ -335,7 +335,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             FileType.filter(getFilesToBuild(hello).toList(), CppFileTypes.SHARED_LIBRARY));
     SpawnAction action = (SpawnAction) getGeneratingAction(sharedObject);
     for (String option : action.getArguments()) {
-      assertThat(option).doesNotContain("-Wl,-soname");
+      assertThat(option).doesNotContain("-soname");
     }
 
     // With interface shared libraries.
@@ -347,7 +347,9 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             .iterator()
             .next();
     action = (SpawnAction) getGeneratingAction(sharedObject);
-    assertThat(action.getArguments()).contains("-Wl,-soname=libhello_Slibhello.so");
+    assertThat(action.getArguments())
+        .containsAtLeast("-Xlinker", "-soname=libhello_Slibhello.so")
+        .inOrder();
   }
 
   @Test
@@ -358,7 +360,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             mockToolsConfig,
             CcToolchainConfig.builder()
                 .withArtifactNamePatterns(MockCcSupport.STATIC_LINK_TWEAKED_ARTIFACT_NAME_PATTERN));
-    useConfiguration("--features=" + Link.LinkTargetType.STATIC_LIBRARY.getActionName());
+    useConfiguration("--features=" + CppActionNames.CPP_LINK_STATIC_LIBRARY);
     ConfiguredTarget hello = getConfiguredTarget("//hello:hello");
     Artifact archive =
         FileType.filter(getFilesToBuild(hello).toList(), FileType.of(".lib")).iterator().next();
@@ -477,7 +479,7 @@ public class CcLibraryConfiguredTargetTest extends BuildViewTestCase {
             CcToolchainConfig.builder()
                 .withArtifactNamePatterns(
                     MockCcSupport.STATIC_LINK_AS_DOT_A_ARTIFACT_NAME_PATTERN));
-    useConfiguration("--features=" + Link.LinkTargetType.STATIC_LIBRARY.getActionName());
+    useConfiguration("--features=" + CppActionNames.CPP_LINK_STATIC_LIBRARY);
     ConfiguredTarget hello = getConfiguredTarget("//hello:hello");
     Artifact archive =
         FileType.filter(getFilesToBuild(hello).toList(), CppFileTypes.ARCHIVE).iterator().next();

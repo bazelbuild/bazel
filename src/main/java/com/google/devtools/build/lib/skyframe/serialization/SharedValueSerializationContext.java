@@ -205,14 +205,10 @@ public abstract class SharedValueSerializationContext extends MemoizingSerializa
 
   @Override
   public final <T> void putSharedValue(
-      T child,
-      @Nullable Object distinguisher,
-      DeferredObjectCodec<T> codec,
-      CodedOutputStream codedOut)
+      T child, DeferredObjectCodec<T> codec, CodedOutputStream codedOut)
       throws IOException, SerializationException {
     SettableFuture<PutOperation> putOperation = SettableFuture.create();
-    Object previous =
-        fingerprintValueService.getOrClaimPutOperation(child, distinguisher, putOperation);
+    Object previous = fingerprintValueService.getOrClaimPutOperation(child, putOperation);
     if (previous != null) {
       // Uses the previous result and discards `putOperation`.
       if (previous instanceof ListenableFuture) {

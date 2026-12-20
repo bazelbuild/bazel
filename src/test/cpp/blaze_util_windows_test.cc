@@ -20,15 +20,18 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "src/main/cpp/blaze_util.h"
 #include "src/main/cpp/blaze_util_platform.h"
 #include "src/main/cpp/util/file.h"
 #include "src/main/cpp/util/file_platform.h"
 #include "src/main/cpp/util/path.h"
+#include "src/main/cpp/util/path_platform.h"
 #include "src/main/cpp/util/strings.h"
 #include "googletest/include/gtest/gtest.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 
 namespace blaze {
 
@@ -265,6 +268,102 @@ TEST_F(FindBashInPathTest, KeepsWindowsAppsBashWhenLocalAppDataIsEmpty) {
   ASSERT_TRUE(blaze_util::MakeDirectories(windows_apps, 0777));
   WriteBash(windows_apps);
   EXPECT_NE(FindBashInPath(windows_apps, windir_, ""), "");
+}
+
+class WindowsDumperTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    string test_tmpdir = GetPathEnv("TEST_TMPDIR");
+    ASSERT_FALSE(test_tmpdir.empty());
+    const ::testing::TestInfo* const test_info =
+        ::testing::UnitTest::GetInstance()->current_test_info();
+    root_ = blaze_util::Path(blaze_util::JoinPath(
+        test_tmpdir, string("windows_dumper_") + test_info->name()));
+    ASSERT_TRUE(blaze_util::RemoveRecursively(root_));
+    ASSERT_TRUE(blaze_util::MakeDirectories(root_, 0777));
+  }
+
+  blaze_util::Path root_;
+};
+
+// Verifies that WindowsDumper creates parent directories and writes file data.
+TEST_F(WindowsDumperTest, DumpAndFinishWritesFile) {
+  string error;
+  unique_ptr<embedded_binaries::Dumper> dumper(
+      embedded_binaries::Create(&error));
+  ASSERT_NE(dumper, nullptr) << error;
+
+  const string content = "hello";
+  const blaze_util::Path target = root_.GetRelative("subdir/foo.txt");
+  dumper->Dump(content.data(), content.size(), target);
+
+  EXPECT_TRUE(dumper->Finish(&error)) << error;
+  EXPECT_TRUE(error.empty()) << error;
+
+  string actual;
+  ASSERT_TRUE(blaze_util::ReadFile(target, &actual));
+  EXPECT_EQ(actual, content);
+}
+
+// Verifies that a parent directory creation failure is reported via Finish().
+TEST_F(WindowsDumperTest, ReportsErrorWhenParentDirectoryCreationFails) {
+  const blaze_util::Path blocking_file = root_.GetRelative("regular_file");
+  ASSERT_TRUE(blaze_util::WriteFile("x", blocking_file));
+
+  string error;
+  unique_ptr<embedded_binaries::Dumper> dumper(
+      embedded_binaries::Create(&error));
+  ASSERT_NE(dumper, nullptr) << error;
+
+  const string content = "hello";
+  dumper->Dump(content.data(), content.size(),
+               blocking_file.GetRelative("sub/foo.txt"));
+
+  EXPECT_FALSE(dumper->Finish(&error));
+  EXPECT_TRUE(absl::StrContains(error, "Couldn't create directory")) << error;
+}
+
+// Verifies that a file write failure is reported via Finish().
+TEST_F(WindowsDumperTest, ReportsErrorWhenFileWriteFails) {
+  const blaze_util::Path existing_dir = root_.GetRelative("existing_dir");
+  ASSERT_TRUE(blaze_util::MakeDirectories(existing_dir, 0777));
+
+  string error;
+  unique_ptr<embedded_binaries::Dumper> dumper(
+      embedded_binaries::Create(&error));
+  ASSERT_NE(dumper, nullptr) << error;
+
+  const string content = "hello";
+  dumper->Dump(content.data(), content.size(), existing_dir);
+
+  EXPECT_FALSE(dumper->Finish(&error));
+  EXPECT_TRUE(absl::StrContains(error, "Failed to write zipped file")) << error;
+}
+
+// Verifies that failures from multiple entries dispatched to the threadpool are
+// reported via Finish().
+TEST_F(WindowsDumperTest, ReportsErrorOnConcurrentWriteFailures) {
+  constexpr int kNumEntries = 32;
+  std::vector<blaze_util::Path> existing_dirs;
+  existing_dirs.reserve(kNumEntries);
+  for (int i = 0; i < kNumEntries; ++i) {
+    blaze_util::Path dir = root_.GetRelative("dir_" + std::to_string(i));
+    ASSERT_TRUE(blaze_util::MakeDirectories(dir, 0777));
+    existing_dirs.push_back(dir);
+  }
+
+  string error;
+  unique_ptr<embedded_binaries::Dumper> dumper(
+      embedded_binaries::Create(&error));
+  ASSERT_NE(dumper, nullptr) << error;
+
+  const string content = "hello";
+  for (const blaze_util::Path& dir : existing_dirs) {
+    dumper->Dump(content.data(), content.size(), dir);
+  }
+
+  EXPECT_FALSE(dumper->Finish(&error));
+  EXPECT_TRUE(absl::StrContains(error, "Failed to write zipped file")) << error;
 }
 
 }  // namespace blaze

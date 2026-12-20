@@ -16,7 +16,7 @@ package com.google.devtools.build.lib.bazel.bzlmod;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.cmdline.RepositoryNameValidator;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import java.util.List;
@@ -86,15 +86,14 @@ public final class YankedVersionsUtil {
             context);
       }
 
-      if (!RepositoryName.VALID_MODULE_NAME.matcher(pieces.get(0)).matches()) {
+      String error = RepositoryNameValidator.validateModuleName(pieces.get(0));
+      if (error != null) {
         throw ExternalDepsException.withMessage(
             FailureDetails.ExternalDeps.Code.VERSION_RESOLUTION_ERROR,
-            "Parsing %s failed, invalid module name '%s': valid names must 1) only contain"
-                + " lowercase letters (a-z), digits (0-9), dots (.), hyphens (-), and"
-                + " underscores (_); 2) begin with a lowercase letter; 3) end with a lowercase"
-                + " letter or digit.",
+            "Parsing %s failed, invalid module name '%s': %s",
             context,
-            pieces.get(0));
+            pieces.get(0),
+            error);
       }
 
       Version version;

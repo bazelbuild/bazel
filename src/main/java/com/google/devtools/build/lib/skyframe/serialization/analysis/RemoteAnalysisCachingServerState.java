@@ -19,18 +19,20 @@ import java.util.Objects;
 import javax.annotation.Nullable;
 
 /**
- * State to track information pertinent to Skyframe nodes that were deserialized from the remote
- * analysis cache through the lifetime of the Bazel server (until clean/shutdown), that is, across
- * multiple invocations.
+ * Immutable snapshot of the workspace and configuration state under which deserialized Skyframe
+ * nodes in memory were validated.
+ *
+ * <p>Persists on the Bazel server across invocations until reset, and is replaced right after
+ * invalidation checks run so later builds compare against the state used for any newly deserialized
+ * nodes.
  */
 public final class RemoteAnalysisCachingServerState {
 
-  /** The {@link FrontierNodeVersion} */
-  @Nullable private FrontierNodeVersion latestInvocationVersion;
+  @Nullable private final FrontierNodeVersion latestInvocationVersion;
 
-  @Nullable private ClientId latestInvocationClientId;
+  @Nullable private final ClientId latestInvocationClientId;
 
-  @Nullable private String latestInvocationUntrimmedConfigurationChecksum;
+  @Nullable private final String latestInvocationUntrimmedConfigurationChecksum;
 
   public RemoteAnalysisCachingServerState(
       @Nullable FrontierNodeVersion version,
@@ -41,51 +43,31 @@ public final class RemoteAnalysisCachingServerState {
     this.latestInvocationUntrimmedConfigurationChecksum = untrimmedConfigurationChecksum;
   }
 
-  /** Returns a {@link RemoteAnalysisCachingServerState} with empty/null fields. */
+  /** Returns an empty state with no recorded invocation. */
   public static RemoteAnalysisCachingServerState initializeEmpty() {
     return new RemoteAnalysisCachingServerState(
         /* version= */ null, /* clientId= */ null, /* untrimmedConfigurationChecksum= */ null);
   }
 
-  /** Returns {@link FrontierNodeVersion} of the latest (previous) invocation, if any. */
+  /** Returns the {@link FrontierNodeVersion} of the recorded invocation, if any. */
   @Nullable
   public FrontierNodeVersion version() {
     return latestInvocationVersion;
   }
 
-  /**
-   * Sets the {@link FrontierNodeVersion} of the remote analysis cache keys used in the current
-   * invocation.
-   *
-   * <p>This will be used to determine invalidation during the next invocation.
-   */
-  public void setVersion(FrontierNodeVersion version) {
-    this.latestInvocationVersion = version;
-  }
-
-  /** Returns the {@link ClientId} of the latest (previous) invocation, if any. */
+  /** Returns the {@link ClientId} of the recorded invocation, if any. */
   @Nullable
   public ClientId clientId() {
     return latestInvocationClientId;
   }
 
-  /** Sets the {@link ClientId} of the current invocation. */
-  public void setClientId(ClientId clientId) {
-    this.latestInvocationClientId = clientId;
-  }
-
   /**
-   * Returns the checksum of the untrimmed top-level configuration of the latest (previous)
-   * invocation, if any.
+   * Returns the checksum of the untrimmed top-level configuration of the recorded invocation, if
+   * any.
    */
   @Nullable
   public String untrimmedConfigurationChecksum() {
     return latestInvocationUntrimmedConfigurationChecksum;
-  }
-
-  /** Sets the checksum of the untrimmed top-level configuration of the current invocation. */
-  public void setUntrimmedConfigurationChecksum(@Nullable String untrimmedConfigurationChecksum) {
-    this.latestInvocationUntrimmedConfigurationChecksum = untrimmedConfigurationChecksum;
   }
 
   @Override

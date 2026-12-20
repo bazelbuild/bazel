@@ -222,10 +222,7 @@ public class GrpcCacheClientTest {
                     InProcessChannelBuilder.forName(fakeServerName)
                         .directExecutor()
                         .intercept(new CallCredentialsInterceptor(creds))
-                        .intercept(
-                            TracingMetadataUtils.newCacheHeadersInterceptor(
-                                remoteOptions.getRemoteHeaders(),
-                                remoteOptions.getRemoteCacheHeaders()));
+                        .intercept(TracingMetadataUtils.newCacheHeadersInterceptor(remoteOptions));
                 extraInterceptors.forEach(channelBuilder::intercept);
                 ManagedChannel ch = channelBuilder.build();
                 return Single.just(

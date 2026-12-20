@@ -314,6 +314,7 @@ public final class AnalysisPhaseRunner {
               request.reportIncompatibleTargets(),
               env.getReporter(),
               env.getEventBus(),
+              env.getMakeEnvironmentListener(),
               env.getRuntime().getBugReporter(),
               /* includeExecutionPhase= */ false,
               /* resourceManager= */ null,
@@ -321,6 +322,7 @@ public final class AnalysisPhaseRunner {
               /* executionSetupCallback= */ null,
               /* buildConfigurationsCreatedCallback= */ null,
               /* buildDriverKeyTestContext= */ null,
+              /* coverageArtifactsKnownCallback= */ null,
               env.getAdditionalConfigurationChangeEvent(),
               skycacheCoordinator,
               remoteAnalysisCacheReaderDeps);

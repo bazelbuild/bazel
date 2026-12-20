@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.actions.ActionGraph;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.PackageRoots;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import java.util.Collection;
@@ -42,6 +43,7 @@ public class AnalysisResult {
   private final ImmutableMap<AspectKey, ConfiguredAspect> aspects;
   private final PackageRoots packageRoots;
   private final Collection<TargetAndConfiguration> topLevelTargetsWithConfigs;
+  @Nullable private final CoverageReportArtifacts coverageReportArtifacts;
 
   AnalysisResult(
       BuildConfigurationValue configuration,
@@ -57,7 +59,8 @@ public class AnalysisResult {
       ImmutableSet<ConfiguredTarget> exclusiveIfLocalTests,
       TopLevelArtifactContext topLevelContext,
       PackageRoots packageRoots,
-      Collection<TargetAndConfiguration> topLevelTargetsWithConfigs) {
+      Collection<TargetAndConfiguration> topLevelTargetsWithConfigs,
+      @Nullable CoverageReportArtifacts coverageReportArtifacts) {
     this.configuration = configuration;
     this.targetsToBuild = targetsToBuild;
     this.aspects = aspects;
@@ -72,6 +75,7 @@ public class AnalysisResult {
     this.topLevelContext = topLevelContext;
     this.packageRoots = packageRoots;
     this.topLevelTargetsWithConfigs = topLevelTargetsWithConfigs;
+    this.coverageReportArtifacts = coverageReportArtifacts;
   }
 
   public BuildConfigurationValue getConfiguration() {
@@ -155,6 +159,12 @@ public class AnalysisResult {
     return topLevelTargetsWithConfigs;
   }
 
+  /** Returns the primary output artifacts of the coverage report actions, if any were created. */
+  @Nullable
+  public CoverageReportArtifacts getCoverageReportArtifacts() {
+    return coverageReportArtifacts;
+  }
+
   /**
    * Returns an equivalent {@link AnalysisResult}, except with {@code failureDetail} as its failure
    * detail if it has none yet; otherwise, returns this. With {@code --keep_going}, the failure
@@ -178,7 +188,8 @@ public class AnalysisResult {
         exclusiveIfLocalTests,
         topLevelContext,
         packageRoots,
-        topLevelTargetsWithConfigs);
+        topLevelTargetsWithConfigs,
+        coverageReportArtifacts);
   }
 
   /**
@@ -200,7 +211,8 @@ public class AnalysisResult {
         exclusiveIfLocalTests,
         topLevelContext,
         packageRoots,
-        topLevelTargetsWithConfigs);
+        topLevelTargetsWithConfigs,
+        coverageReportArtifacts);
   }
 
   /**
@@ -222,6 +234,7 @@ public class AnalysisResult {
         /* exclusiveIfLocalTests= */ ImmutableSet.of(),
         topLevelContext,
         packageRoots,
-        topLevelTargetsWithConfigs);
+        topLevelTargetsWithConfigs,
+        coverageReportArtifacts);
   }
 }

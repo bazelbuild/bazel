@@ -17,6 +17,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static java.lang.Math.min;
+import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.TimeUnit.MICROSECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
@@ -43,7 +44,6 @@ import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.AsyncSerializationTask;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
-import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.skyframe.serialization.PackedFingerprint;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -59,7 +59,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
-import javax.annotation.Nullable;
 
 /**
  * Helper class for checking which keys should be invalidated using a remote analysis cache service.
@@ -75,29 +74,25 @@ public final class AnalysisCacheInvalidator {
   private final RemoteAnalysisCacheClient analysisCacheClient;
   private final ObjectCodecs codecs;
   private final FingerprintValueService fingerprintService;
+  private final RemoteAnalysisCachingServerState currentState;
   private final ExtendedEventHandler eventHandler;
   private final RemoteAnalysisCachingEventListener eventListener;
-  private final FrontierNodeVersion currentVersion;
-  private final ClientId currentClientId;
-  @Nullable private final String currentUntrimmedConfigurationChecksum;
   private final SafeExecutor executor;
 
   public AnalysisCacheInvalidator(
       RemoteAnalysisCacheClient analysisCacheClient,
       ObjectCodecs objectCodecs,
       FingerprintValueService fingerprintValueService,
-      FrontierNodeVersion currentVersion,
-      ClientId currentClientId,
-      @Nullable String currentUntrimmedConfigurationChecksum,
+      RemoteAnalysisCachingServerState currentState,
       ExtendedEventHandler eventHandler,
       RemoteAnalysisCachingEventListener eventListener,
       SafeExecutor executor) {
     this.analysisCacheClient = checkNotNull(analysisCacheClient, "analysisCacheClient");
     this.codecs = checkNotNull(objectCodecs, "objectCodecs");
     this.fingerprintService = checkNotNull(fingerprintValueService, "fingerprintValueService");
-    this.currentVersion = checkNotNull(currentVersion, "currentVersion");
-    this.currentClientId = checkNotNull(currentClientId, "currentClientId");
-    this.currentUntrimmedConfigurationChecksum = currentUntrimmedConfigurationChecksum;
+    this.currentState = checkNotNull(currentState, "currentState");
+    checkNotNull(currentState.version(), "currentState.version");
+    checkNotNull(currentState.clientId(), "currentState.clientId");
     this.eventHandler = checkNotNull(eventHandler, "eventHandler");
     this.eventListener = checkNotNull(eventListener, "eventListener");
     this.executor = checkNotNull(executor, "executor");
@@ -108,13 +103,14 @@ public final class AnalysisCacheInvalidator {
    * invalidated.
    *
    * @param keysToLookupSupplier The supplier of set of SkyKeys to check.
+   * @param previousState The server state recorded for the previous invocation.
    * @return The subset of keysToLookup that got a cache miss should be invalidated locally.
    */
   public ImmutableSet<SkyKey> lookupKeysToInvalidate(
       Supplier<ImmutableSet<SkyKey>> keysToLookupSupplier,
-      RemoteAnalysisCachingServerState serverState)
+      RemoteAnalysisCachingServerState previousState)
       throws InterruptedException {
-    var previousVersion = serverState.version();
+    var previousVersion = previousState.version();
     if (previousVersion == null) {
       // TODO: b/439857268 - it looks like this can happen if the previous build was interrupted,
       // but the exact way that leads to the previous version being unset is not entirely clear.
@@ -124,18 +120,20 @@ public final class AnalysisCacheInvalidator {
       return keysToLookupSupplier.get(); // invalidate everything
     }
 
-    if (!previousVersion.equals(currentVersion)) {
+    if (!previousVersion.equals(currentState.version())) {
       logger.atInfo().log(
           "Skycache: Version changed during invalidation check. Previous version: %s, current"
               + " version: %s.",
-          previousVersion, currentVersion);
+          previousVersion, currentState.version());
       return keysToLookupSupplier.get(); // everything must be invalidated
     }
 
     boolean untrimmedConfigurationChanged =
         !Objects.equals(
-            currentUntrimmedConfigurationChecksum, serverState.untrimmedConfigurationChecksum());
-    if (!untrimmedConfigurationChanged && Objects.equals(currentClientId, serverState.clientId())) {
+            currentState.untrimmedConfigurationChecksum(),
+            previousState.untrimmedConfigurationChecksum());
+    if (!untrimmedConfigurationChanged
+        && Objects.equals(currentState.clientId(), previousState.clientId())) {
       // The current client state and untrimmed configuration are the same as the previous client
       // state, so no invalidation is needed because all deserialized keys are still valid.
       return ImmutableSet.of();
@@ -154,7 +152,7 @@ public final class AnalysisCacheInvalidator {
           keysToLookup.stream()
               .filter(AnalysisCacheInvalidator::hasTestOptions)
               .collect(toImmutableSet());
-      if (Objects.equals(currentClientId, serverState.clientId())) {
+      if (Objects.equals(currentState.clientId(), previousState.clientId())) {
         return untrimmedKeysToInvalidate;
       }
       keysToLookup = Sets.difference(keysToLookup, untrimmedKeysToInvalidate).immutableCopy();
@@ -258,7 +256,9 @@ public final class AnalysisCacheInvalidator {
     ListenableFuture<PackedFingerprint> fingerprint =
         Futures.transform(
             serializeKeyTask,
-            k -> fingerprintService.fingerprint(currentVersion.concat(k.getObject().toByteArray())),
+            k ->
+                fingerprintService.fingerprint(
+                    requireNonNull(currentState.version()).concat(k.getObject().toByteArray())),
             directExecutor());
 
     // 3. Submit the fingerprint to the analysis cache service

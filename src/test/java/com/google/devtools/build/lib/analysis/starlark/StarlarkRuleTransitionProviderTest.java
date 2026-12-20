@@ -1061,14 +1061,11 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
         """);
     writeRulesBuildSettingsAndBUILDforAliasedBuildSettingTransitionTests();
 
-    if (readAliasedTransitionInputs) {
-      useConfiguration(
-          "--incompatible_read_aliased_transition_inputs",
-          "--//test:cute-animal-fact=rats_are_ticklish");
-    } else {
-      // Also verifies that --incompatible_read_aliased_transition_inputs defaults to false.
-      useConfiguration("--//test:cute-animal-fact=rats_are_ticklish");
-    }
+    // The default of --incompatible_read_aliased_transition_inputs differs between Blaze and
+    // Bazel, so always set it explicitly.
+    useConfiguration(
+        "--incompatible_read_aliased_transition_inputs=" + readAliasedTransitionInputs,
+        "--//test:cute-animal-fact=rats_are_ticklish");
 
     ImmutableMap<Label, Object> starlarkOptions =
         getConfiguration(getConfiguredTarget("//test")).getOptions().getStarlarkOptions();
@@ -1096,14 +1093,11 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
         """);
     writeRulesBuildSettingsAndBUILDforAliasedBuildSettingTransitionTests();
 
-    if (readAliasedTransitionInputs) {
-      useConfiguration(
-          "--incompatible_read_aliased_transition_inputs",
-          "--//test:cute-animal-fact=rats_are_ticklish");
-    } else {
-      // Also verifies that --incompatible_read_aliased_transition_inputs defaults to false.
-      useConfiguration("--//test:cute-animal-fact=rats_are_ticklish");
-    }
+    // The default of --incompatible_read_aliased_transition_inputs differs between Blaze and
+    // Bazel, so always set it explicitly.
+    useConfiguration(
+        "--incompatible_read_aliased_transition_inputs=" + readAliasedTransitionInputs,
+        "--//test:cute-animal-fact=rats_are_ticklish");
 
     ImmutableMap<Label, Object> starlarkOptions =
         getConfiguration(getConfiguredTarget("//test")).getOptions().getStarlarkOptions();
@@ -2564,6 +2558,64 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
                 .get(DummyTestOptions.class)
                 .getFoo())
         .isEqualTo("second build");
+  }
+
+  @Test
+  public void testRuleTransitionMovesAwayFromInvalidConfiguration() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        """
+        def _invalid_suffix_impl(settings, attr):
+            return {"//command_line_option:platform_suffix": "//invalid:suffix"}
+
+        _invalid_suffix_transition = transition(
+            implementation = _invalid_suffix_impl,
+            inputs = [],
+            outputs = ["//command_line_option:platform_suffix"],
+        )
+
+        def _valid_suffix_impl(settings, attr):
+            return {"//command_line_option:platform_suffix": "valid"}
+
+        _valid_suffix_transition = transition(
+            implementation = _valid_suffix_impl,
+            inputs = [],
+            outputs = ["//command_line_option:platform_suffix"],
+        )
+
+        parent = rule(
+            implementation = lambda ctx: [],
+            attrs = {"dep": attr.label(cfg = _invalid_suffix_transition)},
+        )
+
+        child = rule(implementation = lambda ctx: [], cfg = _valid_suffix_transition)
+
+        string_flag = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = True),
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:defs.bzl", "child", "parent", "string_flag")
+
+        parent(
+            name = "parent",
+            dep = ":child",
+        )
+
+        child(name = "child")
+
+        string_flag(
+            name = "flag",
+            build_setting_default = "",
+        )
+        """);
+    // Flag scoping only kicks in with Starlark flags set.
+    useConfiguration("--//test:flag=value");
+
+    assertThat(getConfiguredTarget("//test:parent")).isNotNull();
   }
 
   private static class AnalysisRootCauseCollector {

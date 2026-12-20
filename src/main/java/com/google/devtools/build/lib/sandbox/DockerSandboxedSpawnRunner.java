@@ -68,6 +68,7 @@ final class DockerSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
   // src/main/java/com/google/devtools/build/lib/remote/RemoteOptions.java)
   private static final String CONTAINER_IMAGE_ENTRY_NAME = "container-image";
   private static final String DOCKER_IMAGE_PREFIX = "docker://";
+  private static final PathFragment EXECROOT_PREFIX = PathFragment.create("/execroot");
 
   /**
    * Returns whether the darwin sandbox is supported on the local machine by running docker info.
@@ -300,10 +301,7 @@ final class DockerSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
             baseImage,
             (image) -> {
               reporter.handle(Event.info("Preparing Docker image " + image + " for use..."));
-              String workDir =
-                  PathFragment.create("/execroot")
-                      .getRelative(execRoot.getBaseName())
-                      .getPathString();
+              String workDir = EXECROOT_PREFIX.getRelative(execRoot.getBaseName()).getPathString();
               StringBuilder dockerfile = new StringBuilder();
               dockerfile.append("ARG image\n");
               dockerfile.append("FROM $image\n");

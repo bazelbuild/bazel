@@ -13,17 +13,22 @@
 // limitations under the License.
 package com.google.devtools.build.lib.analysis;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.packages.Attribute.attr;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
+import static com.google.devtools.build.lib.skyframe.BzlLoadValue.keyForBuild;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ActionConflictException;
+import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions.IncludeConfigFragmentsEnum;
 import com.google.devtools.build.lib.analysis.config.Fragment;
 import com.google.devtools.build.lib.analysis.config.FragmentOptions;
@@ -38,9 +43,15 @@ import com.google.devtools.build.lib.packages.AspectParameters;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.NativeAspectClass;
 import com.google.devtools.build.lib.packages.RuleClass;
+import com.google.devtools.build.lib.packages.StarlarkProvider;
+import com.google.devtools.build.lib.packages.StructImpl;
+import com.google.devtools.build.lib.rules.config.FeatureFlagValue;
 import com.google.devtools.build.lib.rules.cpp.CppOptions;
 import com.google.devtools.build.lib.rules.java.JavaConfiguration;
 import com.google.devtools.build.lib.rules.java.JavaOptions;
+import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
+import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestRuleClassProvider;
 import com.google.devtools.build.lib.util.FileTypeSet;
@@ -53,6 +64,8 @@ import com.google.devtools.common.options.OptionEffectTag;
 import com.google.devtools.common.options.OptionsClass;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import javax.annotation.Nullable;
 import org.junit.Test;
@@ -778,6 +791,7 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
 
     assertThat(requiredFragments.defines()).containsExactly("x");
   }
+
   @Test
   public void provideTransitiveStarlarkOnlyMode() throws Exception {
     useConfiguration(
@@ -901,6 +915,567 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
     // The flag picks the toolchain, so it's required whether or not the flagged toolchain matched.
     assertThat(requiredFragments.starlarkOptions())
         .contains(Label.parseCanonicalUnchecked("//a:flag"));
+  }
+
+  /**
+   * Writes a library that two configurations share and an aspect on it that reads {@code
+   * //a:aspect_flag}. {@code //a:consumer} applies the aspect and returns its {@code AspectInfo}.
+   * The {@code with_settings} targets evaluate the consumer with the given flag values.
+   */
+  private void writeTrimmedAspectFiles() throws Exception {
+    scratch.overwriteFile(
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        """
+        package_group(
+            name = "function_transition_allowlist",
+            packages = [
+                "//a/...",
+            ],
+        )
+        """);
+    scratch.file(
+        "a/defs.bzl",
+        """
+        FlagInfo = provider(fields = ["value"])
+        AspectInfo = provider(fields = ["value", "file"])
+        ValuesInfo = provider(fields = ["values", "files"])
+
+        def _flag_impl(ctx):
+            return [FlagInfo(value = ctx.build_setting_value)]
+
+        string_flag = rule(
+            implementation = _flag_impl,
+            build_setting = config.string(flag = True),
+        )
+
+        def _reader_impl(ctx):
+            return [FlagInfo(value = ctx.attr._flag[FlagInfo].value)]
+
+        flag_reader = rule(
+            implementation = _reader_impl,
+            attrs = {"_flag": attr.label(default = "//a:aspect_flag")},
+        )
+
+        def _reader_aspect_impl(target, ctx):
+            value = ctx.attr._reader[FlagInfo].value
+            out = ctx.actions.declare_file(target.label.name + ".aspect")
+            ctx.actions.write(out, value)
+            return [AspectInfo(value = value, file = out)]
+
+        reader_aspect = aspect(
+            implementation = _reader_aspect_impl,
+            attrs = {"_reader": attr.label(default = "//a:reader")},
+        )
+
+        def _library_impl(ctx):
+            return []
+
+        library = rule(implementation = _library_impl)
+
+        def _consumer_impl(ctx):
+            return [ctx.attr.dep[AspectInfo]]
+
+        consumer = rule(
+            implementation = _consumer_impl,
+            attrs = {
+                "dep": attr.label(aspects = [reader_aspect]),
+                "_consumer_flag": attr.label(default = "//a:consumer_flag"),
+            },
+        )
+
+        def _settings_transition_impl(settings, attr):
+            return {
+                "//a:aspect_flag": attr.aspect_flag,
+                "//a:consumer_flag": attr.consumer_flag,
+            }
+
+        settings_transition = transition(
+            implementation = _settings_transition_impl,
+            inputs = [],
+            outputs = ["//a:aspect_flag", "//a:consumer_flag"],
+        )
+
+        def _with_settings_impl(ctx):
+            return [ctx.attr.dep[AspectInfo]]
+
+        with_settings = rule(
+            implementation = _with_settings_impl,
+            cfg = settings_transition,
+            attrs = {
+                "dep": attr.label(),
+                "aspect_flag": attr.string(),
+                "consumer_flag": attr.string(),
+            },
+        )
+
+        def _collect_impl(ctx):
+            return [ValuesInfo(
+                values = [dep[AspectInfo].value for dep in ctx.attr.deps],
+                files = [dep[AspectInfo].file for dep in ctx.attr.deps],
+            )]
+
+        collect = rule(
+            implementation = _collect_impl,
+            attrs = {"deps": attr.label_list()},
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(
+            ":defs.bzl",
+            "collect",
+            "consumer",
+            "flag_reader",
+            "library",
+            "string_flag",
+            "with_settings",
+        )
+
+        string_flag(
+            name = "aspect_flag",
+            build_setting_default = "default",
+        )
+
+        string_flag(
+            name = "consumer_flag",
+            build_setting_default = "default",
+        )
+
+        flag_reader(name = "reader")
+
+        library(name = "lib")
+
+        consumer(
+            name = "consumer",
+            dep = ":lib",
+        )
+
+        alias(
+            name = "lib_alias",
+            actual = ":lib",
+        )
+
+        consumer(
+            name = "alias_consumer",
+            dep = ":lib_alias",
+        )
+
+        with_settings(
+            name = "one",
+            aspect_flag = "one",
+            consumer_flag = "x",
+            dep = ":consumer",
+        )
+
+        with_settings(
+            name = "two",
+            aspect_flag = "two",
+            consumer_flag = "x",
+            dep = ":consumer",
+        )
+
+        with_settings(
+            name = "one_other_consumer_flag",
+            aspect_flag = "one",
+            consumer_flag = "y",
+            dep = ":consumer",
+        )
+
+        with_settings(
+            name = "alias_one",
+            aspect_flag = "one",
+            consumer_flag = "x",
+            dep = ":alias_consumer",
+        )
+
+        with_settings(
+            name = "alias_two",
+            aspect_flag = "two",
+            consumer_flag = "x",
+            dep = ":alias_consumer",
+        )
+
+        collect(
+            name = "aspect_flag_differs",
+            deps = [
+                ":one",
+                ":two",
+            ],
+        )
+
+        collect(
+            name = "consumer_flag_differs",
+            deps = [
+                ":one",
+                ":one_other_consumer_flag",
+            ],
+        )
+
+        collect(
+            name = "aspect_flag_differs_through_alias",
+            deps = [
+                ":alias_one",
+                ":alias_two",
+            ],
+        )
+        """);
+    useConfiguration("--include_config_fragments_provider=transitive", "--trim_configured_targets");
+  }
+
+  private StructImpl getValuesInfo(String label) throws Exception {
+    return (StructImpl)
+        getConfiguredTarget(label)
+            .get(
+                new StarlarkProvider.Key(
+                    keyForBuild(Label.parseCanonicalUnchecked("//a:defs.bzl")), "ValuesInfo"));
+  }
+
+  @Test
+  public void trimmedAspectUsesRequesterConfiguration() throws Exception {
+    writeTrimmedAspectFiles();
+
+    StructImpl info = getValuesInfo("//a:aspect_flag_differs");
+
+    // Both consumers share //a:lib, which doesn't read //a:aspect_flag. The aspect reads it, so
+    // each consumer gets the aspect evaluated with its own value.
+    assertThat((List<?>) info.getValue("values")).containsExactly("one", "two").inOrder();
+    List<?> files = (List<?>) info.getValue("files");
+    assertThat(files.get(0)).isNotEqualTo(files.get(1));
+  }
+
+  @Test
+  public void trimmedAspectThroughAliasUsesRequesterConfiguration() throws Exception {
+    writeTrimmedAspectFiles();
+
+    StructImpl info = getValuesInfo("//a:aspect_flag_differs_through_alias");
+
+    assertThat((List<?>) info.getValue("values")).containsExactly("one", "two").inOrder();
+  }
+
+  @Test
+  public void trimmedAspectIsSharedAcrossSettingsItDoesNotRequire() throws Exception {
+    writeTrimmedAspectFiles();
+
+    StructImpl info = getValuesInfo("//a:consumer_flag_differs");
+
+    // The consumers differ only in //a:consumer_flag, which the aspect doesn't require, so they
+    // share one aspect value.
+    assertThat((List<?>) info.getValue("values")).containsExactly("one", "one").inOrder();
+    List<?> files = (List<?>) info.getValue("files");
+    assertThat(files.get(0)).isEqualTo(files.get(1));
+  }
+
+  @Test
+  public void trimmedAspectsThatWriteTheSameFilesAgreeAfterNativeOptionTransitions()
+      throws Exception {
+    scratch.file(
+        "c/defs.bzl",
+        """
+        FlagInfo = provider(fields = ["value"])
+        SharedInfo = provider(fields = ["file", "files"])
+        LinkInfo = provider(fields = ["paths"])
+
+        def _string_flag_impl(ctx):
+            return [FlagInfo(value = ctx.build_setting_value)]
+
+        string_flag = rule(
+            implementation = _string_flag_impl,
+            build_setting = config.string(flag = True),
+        )
+
+        def _reader_impl(ctx):
+            return [FlagInfo(value = ctx.attr._flag[FlagInfo].value)]
+
+        flag_reader = rule(
+            implementation = _reader_impl,
+            attrs = {"_flag": attr.label(default = "//c:extra_flag")},
+        )
+
+        # Both aspects write <name>.shared, like go_proto_aspect_services and
+        # go_proto_aspect_no_services write the same Go archives.
+        def _shared_impl(target, ctx):
+            out = ctx.actions.declare_file(target.label.name + ".shared")
+            ctx.actions.write(
+                out,
+                "\\n".join([dep[SharedInfo].file.path for dep in ctx.rule.attr.deps]),
+            )
+            return [SharedInfo(
+                file = out,
+                files = depset(
+                    [out],
+                    transitive = [dep[SharedInfo].files for dep in ctx.rule.attr.deps],
+                ),
+            )]
+
+        aspect_with_extra = aspect(
+            implementation = _shared_impl,
+            attr_aspects = ["deps"],
+            attrs = {"_extra": attr.label(default = "//c:reader")},
+        )
+
+        plain_aspect = aspect(
+            implementation = _shared_impl,
+            attr_aspects = ["deps"],
+        )
+
+        def _library_impl(ctx):
+            return []
+
+        library = rule(
+            implementation = _library_impl,
+            attrs = {"deps": attr.label_list()},
+        )
+
+        def _consumer_impl(ctx):
+            return [ctx.attr.dep[SharedInfo]]
+
+        consumer_with_extra = rule(
+            implementation = _consumer_impl,
+            attrs = {"dep": attr.label(aspects = [aspect_with_extra])},
+        )
+
+        plain_consumer = rule(
+            implementation = _consumer_impl,
+            attrs = {"dep": attr.label(aspects = [plain_aspect])},
+        )
+
+        # Like the configuration of exec_binary tools: changes a native option and a build setting
+        # that only aspect_with_extra requires.
+        def _tool_transition_impl(settings, attr):
+            return {
+                "//command_line_option:features": ["tool"],
+                "//c:extra_flag": "x",
+            }
+
+        tool_transition = transition(
+            implementation = _tool_transition_impl,
+            inputs = [],
+            outputs = ["//command_line_option:features", "//c:extra_flag"],
+        )
+
+        # Like a linker, gets the files that both aspects write for //c:d.
+        def _tool_impl(ctx):
+            return [LinkInfo(paths = [
+                file.path
+                for dep in ctx.attr.deps
+                for file in dep[SharedInfo].files.to_list()
+                if file.basename == "d.shared"
+            ])]
+
+        tool = rule(
+            implementation = _tool_impl,
+            cfg = tool_transition,
+            attrs = {"deps": attr.label_list()},
+        )
+
+        def _top_impl(ctx):
+            return [ctx.attr.tool[LinkInfo]]
+
+        top = rule(
+            implementation = _top_impl,
+            attrs = {"tool": attr.label()},
+        )
+        """);
+    scratch.file(
+        "c/BUILD",
+        """
+        load(
+            ":defs.bzl",
+            "consumer_with_extra",
+            "flag_reader",
+            "library",
+            "plain_consumer",
+            "string_flag",
+            "tool",
+            "top",
+        )
+
+        string_flag(
+            name = "extra_flag",
+            build_setting_default = "default",
+        )
+
+        flag_reader(name = "reader")
+
+        library(name = "d")
+
+        library(
+            name = "q1",
+            deps = [":d"],
+        )
+
+        library(
+            name = "q2",
+            deps = [":d"],
+        )
+
+        consumer_with_extra(
+            name = "consumer_with_extra",
+            dep = ":q1",
+        )
+
+        plain_consumer(
+            name = "plain_consumer",
+            dep = ":q2",
+        )
+
+        tool(
+            name = "tool",
+            deps = [
+                ":consumer_with_extra",
+                ":plain_consumer",
+            ],
+        )
+
+        top(
+            name = "top",
+            tool = ":tool",
+        )
+        """);
+    useConfiguration("--include_config_fragments_provider=transitive", "--trim_configured_targets");
+
+    StructImpl info =
+        (StructImpl)
+            getConfiguredTarget("//c:top")
+                .get(
+                    new StarlarkProvider.Key(
+                        keyForBuild(Label.parseCanonicalUnchecked("//c:defs.bzl")), "LinkInfo"));
+
+    // In the tool's configuration, only aspect_with_extra requires //c:extra_flag, which differs
+    // from the top-level configuration. Both aspects must still evaluate //c:d in one
+    // configuration, or the tool gets two different files for //c:d.
+    List<?> paths = (List<?>) info.getValue("paths");
+    assertThat(paths).hasSize(2);
+    assertThat(paths.get(0)).isEqualTo(paths.get(1));
+  }
+
+  @Test
+  public void trimmedAspectPreservesCustomExecScopePartnerFlag() throws Exception {
+    scratch.overwriteFile(
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        """
+        package_group(
+            name = "function_transition_allowlist",
+            packages = [
+                "//d/...",
+            ],
+        )
+        """);
+    scratch.file(
+        "d/defs.bzl",
+        """
+        FlagInfo = provider(fields = ["value"])
+        AspectInfo = provider(fields = ["target_value", "exec_value"])
+
+        def _string_flag_impl(ctx):
+            return [FlagInfo(value = ctx.build_setting_value)]
+
+        string_flag = rule(
+            implementation = _string_flag_impl,
+            build_setting = config.string(flag = True),
+            attrs = {"scope": attr.string(default = "universal")},
+        )
+
+        def _reader_impl(ctx):
+            return [FlagInfo(value = ctx.attr._flag[FlagInfo].value)]
+
+        flag_reader = rule(
+            implementation = _reader_impl,
+            attrs = {"_flag": attr.label(default = "//d:target_flag")},
+        )
+
+        def _aspect_impl(target, ctx):
+            return [AspectInfo(
+                target_value = ctx.attr._target_reader[FlagInfo].value,
+                exec_value = ctx.attr._exec_reader[FlagInfo].value,
+            )]
+
+        exec_aspect = aspect(
+            implementation = _aspect_impl,
+            attrs = {
+                "_target_reader": attr.label(default = "//d:reader"),
+                "_exec_reader": attr.label(default = "//d:reader", cfg = "exec"),
+            },
+        )
+
+        def _library_impl(ctx):
+            return []
+
+        library = rule(implementation = _library_impl)
+
+        def _set_flags_impl(settings, attr):
+            return {
+                "//d:target_flag": "custom_target",
+                "//d:host_flag": attr.host_val,
+            }
+
+        set_flags = transition(
+            implementation = _set_flags_impl,
+            inputs = [],
+            outputs = ["//d:target_flag", "//d:host_flag"],
+        )
+
+        def _consumer_impl(ctx):
+            return [ctx.attr.dep[AspectInfo]]
+
+        consumer = rule(
+            implementation = _consumer_impl,
+            cfg = set_flags,
+            attrs = {
+                "dep": attr.label(aspects = [exec_aspect]),
+                "host_val": attr.string(),
+            },
+        )
+        """);
+    scratch.file(
+        "d/BUILD",
+        """
+        load(":defs.bzl", "consumer", "flag_reader", "library", "string_flag")
+
+        string_flag(
+            name = "host_flag",
+            build_setting_default = "host_default",
+            scope = "universal",
+        )
+
+        string_flag(
+            name = "target_flag",
+            build_setting_default = "target_default",
+            scope = "exec:--//d:host_flag",
+        )
+
+        flag_reader(name = "reader")
+
+        library(name = "lib")
+
+        consumer(
+            name = "consumer_one",
+            dep = ":lib",
+            host_val = "host_one",
+        )
+
+        consumer(
+            name = "consumer_two",
+            dep = ":lib",
+            host_val = "host_two",
+        )
+        """);
+    useConfiguration(
+        "--incompatible_exclude_starlark_flags_from_exec_config",
+        "--include_config_fragments_provider=transitive",
+        "--trim_configured_targets");
+
+    StarlarkProvider.Key aspectInfoKey =
+        new StarlarkProvider.Key(
+            keyForBuild(Label.parseCanonicalUnchecked("//d:defs.bzl")), "AspectInfo");
+    StructImpl infoOne = (StructImpl) getConfiguredTarget("//d:consumer_one").get(aspectInfoKey);
+    StructImpl infoTwo = (StructImpl) getConfiguredTarget("//d:consumer_two").get(aspectInfoKey);
+
+    assertThat(infoOne.getValue("target_value")).isEqualTo("custom_target");
+    assertThat(infoOne.getValue("exec_value")).isEqualTo("host_one");
+    assertThat(infoTwo.getValue("target_value")).isEqualTo("custom_target");
+    assertThat(infoTwo.getValue("exec_value")).isEqualTo("host_two");
   }
 
   private void writeTrimmingRules() throws Exception {
@@ -1743,5 +2318,883 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
         .containsAtLeast(
             Label.parseCanonicalUnchecked("//a:target_flag"),
             Label.parseCanonicalUnchecked("//a:host_flag"));
+  }
+
+  @Test
+  public void trimmedAspect_splitTransitionPreservesBranchesForAspectFlag() throws Exception {
+    writeTrimmingRules();
+    scratch.overwriteFile(
+        "a/defs.bzl",
+        """
+        FlagInfo = provider(fields = ["value"])
+        SplitInfo = provider(fields = ["by_key"])
+
+        string_flag = rule(
+            implementation = lambda ctx: FlagInfo(value = ctx.build_setting_value),
+            build_setting = config.string(flag = True),
+        )
+
+        reader = rule(
+            implementation = lambda ctx: FlagInfo(value = ctx.attr._flag[FlagInfo].value),
+            attrs = {"_flag": attr.label(default = "//a:aspect_flag")},
+        )
+
+        reading_aspect = aspect(
+            implementation = lambda target, ctx: [FlagInfo(value = ctx.attr._reader[FlagInfo].value)],
+            attrs = {"_reader": attr.label(default = "//a:reader")},
+        )
+
+        leaf = rule(implementation = lambda ctx: [])
+
+        split_on_aspect_flag = transition(
+            implementation = lambda settings, attr: {
+                "one": {"//a:aspect_flag": "one"},
+                "two": {"//a:aspect_flag": "two"},
+            },
+            inputs = [],
+            outputs = ["//a:aspect_flag"],
+        )
+
+        splitter = rule(
+            implementation = lambda ctx: [
+                SplitInfo(
+                    by_key = {k: v[FlagInfo].value for k, v in ctx.split_attr.dep.items()},
+                ),
+            ],
+            attrs = {
+                "dep": attr.label(cfg = split_on_aspect_flag, aspects = [reading_aspect]),
+            },
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(":defs.bzl", "leaf", "reader", "splitter", "string_flag")
+
+        string_flag(
+            name = "aspect_flag",
+            build_setting_default = "default",
+        )
+
+        reader(name = "reader")
+
+        leaf(name = "lib")
+
+        splitter(
+            name = "top",
+            dep = ":lib",
+        )
+        """);
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets");
+
+    StructImpl info =
+        (StructImpl)
+            getConfiguredTarget("//a:top")
+                .get(
+                    new StarlarkProvider.Key(
+                        keyForBuild(Label.parseCanonicalUnchecked("//a:defs.bzl")), "SplitInfo"));
+    assertThat((Map<?, ?>) info.getValue("by_key")).containsExactly("one", "one", "two", "two");
+  }
+
+  @Test
+  public void replaceUnrequiredStarlarkOptionsWithFallback() throws Exception {
+    BuildOptions baseOptions = getTargetConfiguration().getOptions();
+    Label requiredFlag = Label.parseCanonicalUnchecked("//a:required");
+    Label replacedFlag = Label.parseCanonicalUnchecked("//a:replaced");
+    Label removedFlag = Label.parseCanonicalUnchecked("//a:removed");
+    Label addedFlag = Label.parseCanonicalUnchecked("//a:added");
+    Label cfgFeatureFlag = Label.parseCanonicalUnchecked("//a:cfg_feature");
+    Label fbFeatureFlag = Label.parseCanonicalUnchecked("//a:fb_feature");
+    var cfgFeatureValue = new FeatureFlagValue.SetValue("cfg_ff");
+    var fbFeatureValue = new FeatureFlagValue.SetValue("fb_ff");
+
+    BuildConfigurationKey configKey =
+        BuildConfigurationKey.create(
+            baseOptions.toBuilder()
+                .addStarlarkOption(requiredFlag, "cfg_req")
+                .addStarlarkOption(replacedFlag, "cfg_val")
+                .addStarlarkOption(removedFlag, "cfg_only")
+                .addStarlarkOption(cfgFeatureFlag, cfgFeatureValue)
+                .build());
+    BuildOptions fallbackNativeDiff = baseOptions.clone();
+    fallbackNativeDiff.get(CoreOptions.class).setCpu("fallback_cpu");
+    BuildConfigurationKey fallbackKey =
+        BuildConfigurationKey.create(
+            fallbackNativeDiff.toBuilder()
+                .addStarlarkOption(requiredFlag, "fb_req")
+                .addStarlarkOption(replacedFlag, "fb_val")
+                .addStarlarkOption(addedFlag, "fb_only")
+                .addStarlarkOption(fbFeatureFlag, fbFeatureValue)
+                .build());
+
+    BuildConfigurationKey result =
+        RequiredFragmentsUtil.replaceUnrequiredStarlarkOptions(
+            configKey, ImmutableSet.of(requiredFlag), fallbackKey.getOptions());
+
+    assertThat(result.getOptions().getStarlarkOptions())
+        .containsExactly(
+            requiredFlag, "cfg_req",
+            replacedFlag, "fb_val",
+            addedFlag, "fb_only",
+            cfgFeatureFlag, cfgFeatureValue);
+    assertThat(result.getOptions().get(CoreOptions.class).getCpu())
+        .isEqualTo(configKey.getOptions().get(CoreOptions.class).getCpu());
+  }
+
+  private void writeTwoFlagTrimmedAspectSetup() throws Exception {
+    scratch.overwriteFile(
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        """
+        package_group(
+            name = "function_transition_allowlist",
+            packages = ["//a/..."],
+        )
+        """);
+    scratch.file(
+        "a/defs.bzl",
+        """
+        AspectInfo = provider(fields = ["file"])
+
+        string_flag = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = True),
+        )
+
+        def _aspect_impl(target, ctx):
+            out = ctx.actions.declare_file(target.label.name + ".aspect")
+            ctx.actions.write(out, "from_aspect")
+            return [AspectInfo(file = out), OutputGroupInfo(aspect_out = depset([out]))]
+
+        writer_aspect = aspect(implementation = _aspect_impl)
+
+        simple_rule = rule(
+            implementation = lambda ctx: [],
+            attrs = {"deps": attr.label_list()},
+        )
+
+        def _conflict_gen_impl(ctx):
+            out = ctx.actions.declare_file("lib.aspect")
+            ctx.actions.write(out, "from_conflict")
+            return [DefaultInfo(files = depset([out]))]
+
+        conflict_gen = rule(implementation = _conflict_gen_impl)
+
+        def _consumer_impl(ctx):
+            return [ctx.attr.dep[AspectInfo]]
+
+        set_f1 = transition(
+            implementation = lambda settings, attr: {"//flags1:f1": "on"},
+            inputs = [],
+            outputs = ["//flags1:f1"],
+        )
+
+        set_f2 = transition(
+            implementation = lambda settings, attr: {"//flags2:f2": "on"},
+            inputs = [],
+            outputs = ["//flags2:f2"],
+        )
+
+        with_f1_aspect = rule(
+            implementation = _consumer_impl,
+            cfg = set_f1,
+            attrs = {"dep": attr.label(aspects = [writer_aspect])},
+        )
+
+        with_f2_aspect = rule(
+            implementation = _consumer_impl,
+            cfg = set_f2,
+            attrs = {"dep": attr.label(aspects = [writer_aspect])},
+        )
+
+        with_f1 = rule(
+            implementation = lambda ctx: [],
+            cfg = set_f1,
+            attrs = {"dep": attr.label()},
+        )
+
+        with_f2 = rule(
+            implementation = lambda ctx: [],
+            cfg = set_f2,
+            attrs = {"dep": attr.label()},
+        )
+        """);
+    scratch.file(
+        "flags1/BUILD",
+        """
+        load("//a:defs.bzl", "string_flag")
+
+        package(default_visibility = ["//visibility:public"])
+
+        string_flag(
+            name = "f1",
+            build_setting_default = "default",
+        )
+        """);
+    scratch.file(
+        "flags2/BUILD",
+        """
+        load("//a:defs.bzl", "string_flag")
+
+        package(default_visibility = ["//visibility:public"])
+
+        string_flag(
+            name = "f2",
+            build_setting_default = "default",
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(
+            ":defs.bzl",
+            "conflict_gen",
+            "simple_rule",
+            "with_f1",
+            "with_f1_aspect",
+            "with_f2",
+            "with_f2_aspect",
+        )
+
+        simple_rule(name = "lib")
+
+        conflict_gen(name = "conflict_gen")
+
+        with_f1_aspect(
+            name = "consumer_one",
+            dep = ":lib",
+        )
+
+        with_f2_aspect(
+            name = "consumer_two",
+            dep = ":lib",
+        )
+
+        with_f1(
+            name = "conflict_one",
+            dep = ":conflict_gen",
+        )
+
+        with_f2(
+            name = "conflict_two",
+            dep = ":conflict_gen",
+        )
+        """);
+  }
+
+  private Artifact getAspectInfoFile(ConfiguredTarget target) throws Exception {
+    StructImpl info =
+        (StructImpl)
+            target.get(
+                new StarlarkProvider.Key(
+                    keyForBuild(Label.parseCanonicalUnchecked("//a:defs.bzl")), "AspectInfo"));
+    return (Artifact) info.getValue("file");
+  }
+
+  @Test
+  public void trimmedAspect_incrementalBrokenUnrequiredOwnerFlag() throws Exception {
+    writeTwoFlagTrimmedAspectSetup();
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets");
+
+    AnalysisResult result1 =
+        update(
+            ImmutableList.of("//a:consumer_one", "//a:consumer_two"),
+            /* keepGoing= */ false,
+            LOADING_PHASE_THREADS,
+            /* doAnalysis= */ true,
+            new EventBus());
+    ConfiguredTarget consumerOne =
+        findTargetByLabel(result1.getTargetsToBuild(), "//a:consumer_one");
+    ConfiguredTarget consumerTwo =
+        findTargetByLabel(result1.getTargetsToBuild(), "//a:consumer_two");
+    Artifact file1 = getAspectInfoFile(consumerOne);
+    Artifact file2 = getAspectInfoFile(consumerTwo);
+    assertThat(file1).isEqualTo(file2);
+
+    // Determine which consumer owns the shared aspect via the artifact's owning AspectKey.
+    Label f1 = Label.parseCanonicalUnchecked("//flags1:f1");
+    Label f2 = Label.parseCanonicalUnchecked("//flags2:f2");
+    BuildOptions ownerLookupOptions =
+        ((AspectKey) file1.getArtifactOwner()).getConfigurationKey().getOptions();
+    boolean oneOwns = Objects.equals(ownerLookupOptions.getStarlarkOptions().get(f1), "on");
+    String ownerFlagBuildFile = oneOwns ? "flags1/BUILD" : "flags2/BUILD";
+    String delegatedConsumerLabel = oneOwns ? "//a:consumer_two" : "//a:consumer_one";
+    String survivingMnemonic = getConfiguration(oneOwns ? consumerTwo : consumerOne).getMnemonic();
+    Label survivingFlag = oneOwns ? f2 : f1;
+    Label brokenFlag = oneOwns ? f1 : f2;
+
+    // Break the owner's unrequired flag package. Incrementally building only the delegated
+    // consumer under --nokeep_going must still succeed by rebuilding under its own configuration.
+    scratch.overwriteFile(ownerFlagBuildFile, "syntax error {{{");
+    invalidateFiles(ownerFlagBuildFile);
+
+    AnalysisResult result2 =
+        update(
+            ImmutableList.of(delegatedConsumerLabel),
+            /* keepGoing= */ false,
+            LOADING_PHASE_THREADS,
+            /* doAnalysis= */ true,
+            new EventBus());
+    assertThat(result2.hasError()).isFalse();
+    ConfiguredTarget rebuiltConsumer = Iterables.getOnlyElement(result2.getTargetsToBuild());
+    Artifact rebuiltFile = getAspectInfoFile(rebuiltConsumer);
+    assertThat(rebuiltFile.getExecPathString()).contains(survivingMnemonic);
+    BuildOptions rebuiltOwnerOptions =
+        ((AspectKey) rebuiltFile.getArtifactOwner()).getConfigurationKey().getOptions();
+    assertThat(rebuiltOwnerOptions.getStarlarkOptions()).containsEntry(survivingFlag, "on");
+    assertThat(rebuiltOwnerOptions.getStarlarkOptions()).doesNotContainKey(brokenFlag);
+  }
+
+  @Test
+  public void trimmedAspect_incrementalActionConflictDetection() throws Exception {
+    writeTwoFlagTrimmedAspectSetup();
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets");
+
+    AnalysisResult result1 =
+        update(
+            ImmutableList.of("//a:consumer_one", "//a:consumer_two"),
+            /* keepGoing= */ false,
+            LOADING_PHASE_THREADS,
+            /* doAnalysis= */ true,
+            new EventBus());
+    ConfiguredTarget consumerOne =
+        findTargetByLabel(result1.getTargetsToBuild(), "//a:consumer_one");
+    ConfiguredTarget consumerTwo =
+        findTargetByLabel(result1.getTargetsToBuild(), "//a:consumer_two");
+    Artifact file1 = getAspectInfoFile(consumerOne);
+    assertThat(file1).isEqualTo(getAspectInfoFile(consumerTwo));
+
+    Label f1 = Label.parseCanonicalUnchecked("//flags1:f1");
+    BuildOptions ownerLookupOptions =
+        ((AspectKey) file1.getArtifactOwner()).getConfigurationKey().getOptions();
+    boolean oneOwns = Objects.equals(ownerLookupOptions.getStarlarkOptions().get(f1), "on");
+    String delegatedConsumerLabel = oneOwns ? "//a:consumer_two" : "//a:consumer_one";
+    String matchingOwnerConflictLabel = oneOwns ? "//a:conflict_one" : "//a:conflict_two";
+
+    // Build 2 builds only the cached delegated consumer alongside a new target generating
+    // a/lib.aspect under the owner's configuration. Conflict checking must follow the aspect's
+    // delegation edge and detect the conflict.
+    reporter.removeHandler(failFastHandler);
+    assertThrows(
+        ViewCreationFailedException.class,
+        () ->
+            update(
+                ImmutableList.of(delegatedConsumerLabel, matchingOwnerConflictLabel),
+                /* keepGoing= */ false,
+                LOADING_PHASE_THREADS,
+                /* doAnalysis= */ true,
+                new EventBus()));
+    assertContainsEvent("file 'a/lib.aspect' is generated by these conflicting actions");
+  }
+
+  @Test
+  public void trimmedAspect_dependentAspectSeesTargetActionsThroughDelegatedBaseAspect()
+      throws Exception {
+    scratch.overwriteFile(
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        """
+        package_group(
+            name = "function_transition_allowlist",
+            packages = ["//a/..."],
+        )
+        """);
+    scratch.file(
+        "a/defs.bzl",
+        """
+        BuildSettingInfo = provider(fields = ["value"])
+        BaseAspectInfo = provider(fields = ["file"])
+        InspectorInfo = provider(fields = ["action_outputs"])
+
+        string_flag = rule(
+            implementation = lambda ctx: BuildSettingInfo(value = ctx.build_setting_value),
+            build_setting = config.string(flag = True),
+        )
+
+        def _base_aspect_impl(target, ctx):
+            val = ctx.attr._aspect_flag[BuildSettingInfo].value
+            out = ctx.actions.declare_file(target.label.name + "_" + val + ".base_aspect")
+            ctx.actions.write(out, val)
+            return [BaseAspectInfo(file = out.path)]
+
+        base_aspect = aspect(
+            implementation = _base_aspect_impl,
+            attrs = {
+                "_aspect_flag": attr.label(default = "//a:aspect_flag"),
+            },
+            provides = [BaseAspectInfo],
+        )
+
+        def _inspector_aspect_impl(target, ctx):
+            outputs = [
+                a.outputs.to_list()[0].path
+                for a in target.actions
+                if a.outputs.to_list() and a.outputs.to_list()[0].basename.endswith(".base_aspect")
+            ]
+            dep = getattr(ctx.rule.attr, "dep", None)
+            if dep != None and InspectorInfo in dep:
+                outputs = outputs + dep[InspectorInfo].action_outputs
+            return [InspectorInfo(action_outputs = outputs)]
+
+        inspector_aspect = aspect(
+            implementation = _inspector_aspect_impl,
+            attr_aspects = ["dep"],
+            required_aspect_providers = [BaseAspectInfo],
+        )
+
+        leaf_rule = rule(implementation = lambda ctx: [])
+
+        # Requires unreq_flag so wrapper is not trimmed across unreq_flag values, while //a:lib is
+        # trimmed and base_aspect delegates across unreq_flag values.
+        wrapper_rule = rule(
+            implementation = lambda ctx: [ctx.attr.dep[BaseAspectInfo]],
+            attrs = {
+                "dep": attr.label(aspects = [base_aspect]),
+                "_unreq_flag": attr.label(default = "//a:unreq_flag"),
+            },
+        )
+
+        def _set_flags_impl(settings, attr):
+            return {
+                "//a:aspect_flag": attr.aspect_val,
+                "//a:unreq_flag": attr.unreq_val,
+            }
+
+        set_flags = transition(
+            implementation = _set_flags_impl,
+            inputs = [],
+            outputs = ["//a:aspect_flag", "//a:unreq_flag"],
+        )
+
+        consumer = rule(
+            implementation = lambda ctx: [ctx.attr.dep[InspectorInfo]],
+            cfg = set_flags,
+            attrs = {
+                "dep": attr.label(aspects = [inspector_aspect]),
+                "aspect_val": attr.string(),
+                "unreq_val": attr.string(),
+            },
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(":defs.bzl", "consumer", "leaf_rule", "string_flag", "wrapper_rule")
+
+        string_flag(
+            name = "aspect_flag",
+            build_setting_default = "default",
+        )
+
+        string_flag(
+            name = "unreq_flag",
+            build_setting_default = "default",
+        )
+
+        leaf_rule(name = "lib")
+
+        wrapper_rule(
+            name = "wrapper",
+            dep = ":lib",
+        )
+
+        consumer(
+            name = "c_x",
+            dep = ":wrapper",
+            aspect_val = "v0",
+            unreq_val = "x",
+        )
+
+        consumer(
+            name = "c_y",
+            dep = ":wrapper",
+            aspect_val = "v0",
+            unreq_val = "y",
+        )
+        """);
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets");
+
+    AnalysisResult result =
+        update(
+            ImmutableList.of("//a:c_x", "//a:c_y"),
+            /* keepGoing= */ false,
+            LOADING_PHASE_THREADS,
+            /* doAnalysis= */ true,
+            new EventBus());
+    StarlarkProvider.Key infoKey =
+        new StarlarkProvider.Key(
+            keyForBuild(Label.parseCanonicalUnchecked("//a:defs.bzl")), "InspectorInfo");
+
+    StructImpl infoX =
+        (StructImpl) findTargetByLabel(result.getTargetsToBuild(), "//a:c_x").get(infoKey);
+    StructImpl infoY =
+        (StructImpl) findTargetByLabel(result.getTargetsToBuild(), "//a:c_y").get(infoKey);
+    List<?> outputsX = (List<?>) infoX.getValue("action_outputs");
+    List<?> outputsY = (List<?>) infoY.getValue("action_outputs");
+    assertThat(outputsX).hasSize(1);
+    assertThat((String) outputsX.get(0)).endsWith("lib_v0.base_aspect");
+    assertThat(outputsY).isEqualTo(outputsX);
+
+    Label libLabel = Label.parseCanonicalUnchecked("//a:lib");
+    ImmutableList<AspectValue> aliasedBaseAspects =
+        skyframeExecutor.getEvaluator().getInMemoryGraph().getAllNodeEntries().stream()
+            .filter(entry ->
+                entry.getKey() instanceof AspectKey aspectKey
+                    && aspectKey.getLabel().equals(libLabel)
+                    && aspectKey.getAspectName().contains("base_aspect")
+                    && entry.getValue() instanceof AspectValue aspectValue
+                    && AspectValue.isForAliasTarget(aspectValue))
+            .map(entry -> (AspectValue) entry.getValue())
+            .collect(toImmutableList());
+    assertThat(aliasedBaseAspects).isNotEmpty();
+    for (AspectValue aliased : aliasedBaseAspects) {
+      assertThat(aliased.getActions()).isEmpty();
+      assertThat(aliased.getActionsForStarlark()).hasSize(1);
+    }
+  }
+
+  @Test
+  public void trimmedAspect_doesNotShareAcrossDistinctBaseTargetConfigurationsOnIncrementalBuild()
+      throws Exception {
+    scratch.overwriteFile(
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        """
+        package_group(
+            name = "function_transition_allowlist",
+            packages = ["//a/..."],
+        )
+        """);
+    scratch.file(
+        "a/defs.bzl",
+        """
+        BuildSettingInfo = provider(fields = ["value"])
+        AspectInfo = provider(fields = ["base_out", "f1"])
+        PairInfo = provider(fields = ["target_out", "aspect_base_out", "f1"])
+
+        string_flag = rule(
+            implementation = lambda ctx: BuildSettingInfo(value = ctx.build_setting_value),
+            build_setting = config.string(flag = True),
+        )
+
+        def _leaf_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".out")
+            ctx.actions.write(out, "ok")
+            return [DefaultInfo(files = depset([out]))]
+
+        leaf_rule = rule(implementation = _leaf_impl)
+
+        def _my_aspect_impl(target, ctx):
+            f1 = ctx.attr._f1[BuildSettingInfo].value
+            base_out = target[DefaultInfo].files.to_list()[0].path
+            return [AspectInfo(base_out = base_out, f1 = f1)]
+
+        my_aspect = aspect(
+            implementation = _my_aspect_impl,
+            attrs = {"_f1": attr.label(default = "//a:f1")},
+        )
+
+        def _set_flags_impl(settings, attr):
+            return {
+                "//a:f1": attr.f1_val,
+                "//a:f2": attr.f2_val,
+            }
+
+        set_flags = transition(
+            implementation = _set_flags_impl,
+            inputs = [],
+            outputs = ["//a:f1", "//a:f2"],
+        )
+
+        def _plain_consumer_impl(ctx):
+            out = ctx.attr.dep[DefaultInfo].files.to_list()[0].path
+            return [PairInfo(target_out = out, aspect_base_out = "", f1 = "")]
+
+        plain_consumer = rule(
+            implementation = _plain_consumer_impl,
+            cfg = set_flags,
+            attrs = {
+                "dep": attr.label(),
+                "f1_val": attr.string(),
+                "f2_val": attr.string(),
+            },
+        )
+
+        def _aspect_consumer_impl(ctx):
+            target_out = ctx.attr.dep[DefaultInfo].files.to_list()[0].path
+            aspect_info = ctx.attr.dep[AspectInfo]
+            return [
+                PairInfo(
+                    target_out = target_out,
+                    aspect_base_out = aspect_info.base_out,
+                    f1 = aspect_info.f1,
+                )
+            ]
+
+        aspect_consumer = rule(
+            implementation = _aspect_consumer_impl,
+            cfg = set_flags,
+            attrs = {
+                "dep": attr.label(aspects = [my_aspect]),
+                "f1_val": attr.string(),
+                "f2_val": attr.string(),
+            },
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(":defs.bzl", "aspect_consumer", "leaf_rule", "plain_consumer", "string_flag")
+
+        string_flag(name = "f1", build_setting_default = "default")
+        string_flag(name = "f2", build_setting_default = "default")
+
+        leaf_rule(name = "lib")
+
+        plain_consumer(name = "plain_b1", dep = ":lib", f1_val = "x", f2_val = "1")
+        plain_consumer(name = "plain_c3", dep = ":lib", f1_val = "y", f2_val = "2")
+
+        aspect_consumer(name = "aspect_c3", dep = ":lib", f1_val = "y", f2_val = "2")
+        aspect_consumer(name = "aspect_b2", dep = ":lib", f1_val = "y", f2_val = "1")
+        aspect_consumer(name = "aspect_b1", dep = ":lib", f1_val = "x", f2_val = "1")
+        aspect_consumer(name = "aspect_b3", dep = ":lib", f1_val = "x", f2_val = "2")
+        """);
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets");
+
+    StarlarkProvider.Key pairInfoKey =
+        new StarlarkProvider.Key(
+            keyForBuild(Label.parseCanonicalUnchecked("//a:defs.bzl")), "PairInfo");
+
+    // Build 1: //a:lib requires neither f1 nor f2, so B1={f1=x,f2=1} and C3={f1=y,f2=2} share
+    // one owner in Skyframe; trimmedCtOwners is cleared at the end of Build 1.
+    AnalysisResult build1 =
+        update(
+            ImmutableList.of("//a:plain_b1", "//a:plain_c3"),
+            /* keepGoing= */ false,
+            LOADING_PHASE_THREADS,
+            /* doAnalysis= */ true,
+            new EventBus());
+    StructImpl plainB1Info =
+        (StructImpl) findTargetByLabel(build1.getTargetsToBuild(), "//a:plain_b1").get(pairInfoKey);
+    StructImpl plainC3Info =
+        (StructImpl) findTargetByLabel(build1.getTargetsToBuild(), "//a:plain_c3").get(pairInfoKey);
+    String build1LibOut = (String) plainB1Info.getValue("target_out");
+    assertThat(plainC3Info.getValue("target_out")).isEqualTo(build1LibOut);
+
+    // Determine which config (B1 or C3) won trimmedCtOwners in Build 1, then in Build 2 request
+    // the cached delegated target alongside the fresh target that produces the exact same
+    // trimmedKey ({f1=y,f2=1} when B1 won; {f1=x,f2=2} when C3 won).
+    Label libLabel = Label.parseCanonicalUnchecked("//a:lib");
+    Label f1Label = Label.parseCanonicalUnchecked("//a:f1");
+    String build1OwnerF1 =
+        skyframeExecutor.getEvaluator().getInMemoryGraph().getAllNodeEntries().stream()
+            .filter(entry ->
+                entry.getKey() instanceof ConfiguredTargetKey ctKey
+                    && ctKey.getLabel().equals(libLabel)
+                    && entry.getValue() instanceof ConfiguredTargetValue ctValue
+                    && ctValue.getConfiguredTarget().getLookupKey().equals(ctKey))
+            .map(entry ->
+                (String)
+                    ((ConfiguredTargetKey) entry.getKey())
+                        .getConfigurationKey()
+                        .getOptions()
+                        .getStarlarkOptions()
+                        .get(f1Label))
+            .findFirst()
+            .orElseThrow();
+    boolean b1Won = Objects.equals(build1OwnerF1, "x");
+    String cachedConsumer = b1Won ? "//a:aspect_c3" : "//a:aspect_b1";
+    String freshConsumer = b1Won ? "//a:aspect_b2" : "//a:aspect_b3";
+    String expectedF1 = b1Won ? "y" : "x";
+
+    // Build 2: cachedConsumer hits Build 1's delegated lib while freshConsumer builds a fresh lib
+    // in a distinct output root, yet both compute the same trimmedKey. Each consumer's aspect must
+    // still match its own base target's output root rather than delegating across base targets.
+    AnalysisResult build2 =
+        update(
+            ImmutableList.of(cachedConsumer, freshConsumer),
+            /* keepGoing= */ false,
+            LOADING_PHASE_THREADS,
+            /* doAnalysis= */ true,
+            new EventBus());
+    StructImpl cachedInfo =
+        (StructImpl) findTargetByLabel(build2.getTargetsToBuild(), cachedConsumer).get(pairInfoKey);
+    StructImpl freshInfo =
+        (StructImpl) findTargetByLabel(build2.getTargetsToBuild(), freshConsumer).get(pairInfoKey);
+    String cachedTargetOut = (String) cachedInfo.getValue("target_out");
+    String freshTargetOut = (String) freshInfo.getValue("target_out");
+    assertThat(cachedTargetOut).isEqualTo(build1LibOut);
+    assertThat(freshTargetOut).isNotEqualTo(cachedTargetOut);
+    assertThat(cachedInfo.getValue("f1")).isEqualTo(expectedF1);
+    assertThat(freshInfo.getValue("f1")).isEqualTo(expectedF1);
+    assertThat(cachedInfo.getValue("aspect_base_out")).isEqualTo(cachedTargetOut);
+    assertThat(freshInfo.getValue("aspect_base_out")).isEqualTo(freshTargetOut);
+  }
+
+  @Test
+  public void trimmedDependentAspect_doesNotShareAcrossDistinctBaseAspectsOnIncrementalBuild()
+      throws Exception {
+    scratch.overwriteFile(
+        "tools/allowlists/function_transition_allowlist/BUILD",
+        """
+        package_group(
+            name = "function_transition_allowlist",
+            packages = ["//a/..."],
+        )
+        """);
+    scratch.file(
+        "a/defs.bzl",
+        """
+        BuildSettingInfo = provider(fields = ["value"])
+        BaseAspectInfo = provider(fields = ["base_aspect_out"])
+        InspectorInfo = provider(fields = ["seen_base_aspect_out"])
+        PairInfo = provider(fields = ["direct_base_aspect_out", "inspector_seen_base_aspect_out"])
+
+        string_flag = rule(
+            implementation = lambda ctx: BuildSettingInfo(value = ctx.build_setting_value),
+            build_setting = config.string(flag = True),
+        )
+
+        leaf_rule = rule(implementation = lambda ctx: [])
+
+        def _base_aspect_impl(target, ctx):
+            f1 = ctx.attr._f1[BuildSettingInfo].value
+            out = ctx.actions.declare_file(target.label.name + "_" + f1 + ".base_aspect")
+            ctx.actions.write(out, f1)
+            return [BaseAspectInfo(base_aspect_out = out.path)]
+
+        base_aspect = aspect(
+            implementation = _base_aspect_impl,
+            attrs = {"_f1": attr.label(default = "//a:f1")},
+            provides = [BaseAspectInfo],
+        )
+
+        def _inspector_aspect_impl(target, ctx):
+            return [InspectorInfo(seen_base_aspect_out = target[BaseAspectInfo].base_aspect_out)]
+
+        inspector_aspect = aspect(
+            implementation = _inspector_aspect_impl,
+            required_aspect_providers = [BaseAspectInfo],
+        )
+
+        def _set_flags_impl(settings, attr):
+            return {
+                "//a:f1": attr.f1_val,
+                "//a:f2": attr.f2_val,
+            }
+
+        set_flags = transition(
+            implementation = _set_flags_impl,
+            inputs = [],
+            outputs = ["//a:f1", "//a:f2"],
+        )
+
+        plain_consumer = rule(
+            implementation = lambda ctx: [],
+            cfg = set_flags,
+            attrs = {
+                "dep": attr.label(),
+                "f1_val": attr.string(),
+                "f2_val": attr.string(),
+            },
+        )
+
+        base_consumer = rule(
+            implementation = lambda ctx: [ctx.attr.dep[BaseAspectInfo]],
+            cfg = set_flags,
+            attrs = {
+                "dep": attr.label(aspects = [base_aspect]),
+                "f1_val": attr.string(),
+                "f2_val": attr.string(),
+            },
+        )
+
+        def _inspector_consumer_impl(ctx):
+            return [
+                PairInfo(
+                    direct_base_aspect_out = ctx.attr.dep[BaseAspectInfo].base_aspect_out,
+                    inspector_seen_base_aspect_out =
+                        ctx.attr.dep[InspectorInfo].seen_base_aspect_out,
+                )
+            ]
+
+        inspector_consumer = rule(
+            implementation = _inspector_consumer_impl,
+            cfg = set_flags,
+            attrs = {
+                "dep": attr.label(aspects = [base_aspect, inspector_aspect]),
+                "f1_val": attr.string(),
+                "f2_val": attr.string(),
+            },
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(
+            ":defs.bzl",
+            "base_consumer",
+            "inspector_consumer",
+            "leaf_rule",
+            "plain_consumer",
+            "string_flag",
+        )
+
+        string_flag(name = "f1", build_setting_default = "default")
+        string_flag(name = "f2", build_setting_default = "default")
+
+        leaf_rule(name = "lib")
+
+        plain_consumer(name = "plain_ca", dep = ":lib", f1_val = "v0", f2_val = "a")
+        plain_consumer(name = "plain_cb", dep = ":lib", f1_val = "v0", f2_val = "b")
+        base_consumer(name = "base_ca", dep = ":lib", f1_val = "v0", f2_val = "a")
+
+        inspector_consumer(name = "inspect_ca", dep = ":lib", f1_val = "v0", f2_val = "a")
+        inspector_consumer(name = "inspect_cb", dep = ":lib", f1_val = "v0", f2_val = "b")
+        """);
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets");
+
+    // Build 1: //a:lib is shared across Ca={f1=v0,f2=a} and Cb={f1=v0,f2=b}, and base_aspect(Ca)
+    // is cached in Skyframe while trimmedAspectOwners is cleared after Build 1.
+    update(
+        ImmutableList.of("//a:plain_ca", "//a:plain_cb", "//a:base_ca"),
+        /* keepGoing= */ false,
+        LOADING_PHASE_THREADS,
+        /* doAnalysis= */ true,
+        new EventBus());
+
+    // Build 2: inspect_ca reuses cached base_aspect(Ca) while inspect_cb builds a fresh
+    // base_aspect(Cb) in a distinct output root, even though both see the same shared //a:lib.
+    // inspector_aspect must not delegate across the distinct base_aspect instances.
+    AnalysisResult build2 =
+        update(
+            ImmutableList.of("//a:inspect_ca", "//a:inspect_cb"),
+            /* keepGoing= */ false,
+            LOADING_PHASE_THREADS,
+            /* doAnalysis= */ true,
+            new EventBus());
+    StarlarkProvider.Key pairInfoKey =
+        new StarlarkProvider.Key(
+            keyForBuild(Label.parseCanonicalUnchecked("//a:defs.bzl")), "PairInfo");
+    StructImpl infoCa =
+        (StructImpl)
+            findTargetByLabel(build2.getTargetsToBuild(), "//a:inspect_ca").get(pairInfoKey);
+    StructImpl infoCb =
+        (StructImpl)
+            findTargetByLabel(build2.getTargetsToBuild(), "//a:inspect_cb").get(pairInfoKey);
+    String directBaseOutCa = (String) infoCa.getValue("direct_base_aspect_out");
+    String directBaseOutCb = (String) infoCb.getValue("direct_base_aspect_out");
+    assertThat(directBaseOutCa).isNotEqualTo(directBaseOutCb);
+    assertThat(infoCa.getValue("inspector_seen_base_aspect_out")).isEqualTo(directBaseOutCa);
+    assertThat(infoCb.getValue("inspector_seen_base_aspect_out")).isEqualTo(directBaseOutCb);
   }
 }

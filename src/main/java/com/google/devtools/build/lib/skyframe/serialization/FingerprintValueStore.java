@@ -17,103 +17,42 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.util.Bucket;
+import com.google.devtools.build.lib.util.DecimalBucketer.Bucket;
 import java.io.IOException;
-import java.util.List;
 import java.util.concurrent.CancellationException;
 import javax.annotation.Nullable;
 
 /** Encapsulates fingerprint keyed bytes storage system. */
 public interface FingerprintValueStore {
   /** Usage statistics. */
-  interface Stats {
-    long valueBytesReceived();
-
-    long valueBytesSent();
-
-    long keyBytesSent();
-
-    long entriesWritten();
-
-    long entriesFound();
-
-    long entriesNotFound();
-
-    long getBatches();
-
-    long setBatches();
-
-    List<Bucket> getLatencyMicros();
-
-    List<Bucket> setLatencyMicros();
-
-    List<Bucket> getBatchLatencyMicros();
-
-    List<Bucket> setBatchLatencyMicros();
-  }
+  record Stats(
+      long valueBytesReceived,
+      long valueBytesSent,
+      long keyBytesSent,
+      long entriesWritten,
+      long entriesFound,
+      long entriesNotFound,
+      long getBatches,
+      long setBatches,
+      ImmutableList<Bucket> getLatencyMicros,
+      ImmutableList<Bucket> setLatencyMicros,
+      ImmutableList<Bucket> getBatchLatencyMicros,
+      ImmutableList<Bucket> setBatchLatencyMicros) {}
 
   Stats EMPTY_STATS =
-      new Stats() {
-        @Override
-        public long valueBytesReceived() {
-          return 0;
-        }
-
-        @Override
-        public long valueBytesSent() {
-          return 0;
-        }
-
-        @Override
-        public long keyBytesSent() {
-          return 0;
-        }
-
-        @Override
-        public long entriesWritten() {
-          return 0;
-        }
-
-        @Override
-        public long entriesFound() {
-          return 0;
-        }
-
-        @Override
-        public long entriesNotFound() {
-          return 0;
-        }
-
-        @Override
-        public long getBatches() {
-          return 0;
-        }
-
-        @Override
-        public long setBatches() {
-          return 0;
-        }
-
-        @Override
-        public List<Bucket> getLatencyMicros() {
-          return ImmutableList.of();
-        }
-
-        @Override
-        public List<Bucket> setLatencyMicros() {
-          return ImmutableList.of();
-        }
-
-        @Override
-        public List<Bucket> getBatchLatencyMicros() {
-          return ImmutableList.of();
-        }
-
-        @Override
-        public List<Bucket> setBatchLatencyMicros() {
-          return ImmutableList.of();
-        }
-      };
+      new Stats(
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          ImmutableList.of(),
+          ImmutableList.of(),
+          ImmutableList.of(),
+          ImmutableList.of());
 
   default Stats getStats() {
     return EMPTY_STATS;
@@ -158,5 +97,4 @@ public interface FingerprintValueStore {
       super("Fingerprint value fetch cancelled", checkNotNull(cause));
     }
   }
-
 }

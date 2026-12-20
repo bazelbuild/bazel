@@ -68,6 +68,7 @@ import com.google.devtools.build.lib.server.FailureDetails.Execution;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalDeps;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
+import com.google.devtools.build.lib.skyframe.ArtifactFunction.SourceArtifactException;
 import com.google.devtools.build.lib.skyframe.ArtifactNestedSetFunction.ArtifactNestedSetEvalException;
 import com.google.devtools.build.lib.skyframe.AspectCompletionValue.AspectCompletionKey;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
@@ -88,6 +89,7 @@ import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -2474,6 +2476,57 @@ public class SkyframeErrorProcessorTest {
   }
 
   @Test
+  public void catastrophicSourceArtifactException_noKeepGoing_throwsCatastrophicBuildFailed() {
+    ConfiguredTargetKey key = configuredTargetKey("//src_err");
+    DetailedExitCode exitCode =
+        executionExitCode(
+            "error reading file '//src_err:f'", Execution.Code.SOURCE_INPUT_IO_EXCEPTION);
+    SourceArtifactException cause = new SourceArtifactException(exitCode, new IOException("boom"));
+    EvaluationResult<SkyValue> evalResult =
+        EvaluationResult.<SkyValue>builder()
+            .addError(key, errorInfo(cause))
+            .setCatastrophe(cause)
+            .build();
+
+    BuildFailedException thrown =
+        assertThrows(
+            BuildFailedException.class,
+            () ->
+                processErrors(
+                    evalResult, /* keepGoing= */ false, /* includeExecutionPhase= */ true));
+
+    assertThat(thrown.isCatastrophic()).isTrue();
+    assertThat(thrown.isErrorAlreadyShown()).isFalse();
+    assertThat(thrown.getDetailedExitCode()).isEqualTo(exitCode);
+    assertThat(bugReporter.bugReports).isEmpty();
+    assertThat(bugReporter.nonFatalBugReports).isEmpty();
+  }
+
+  @Test
+  public void catastrophicSourceArtifactException_keepGoing_reportsExecutionError()
+      throws Exception {
+    ConfiguredTargetKey key = configuredTargetKey("//src_err");
+    DetailedExitCode exitCode =
+        executionExitCode(
+            "error reading file '//src_err:f'", Execution.Code.SOURCE_INPUT_IO_EXCEPTION);
+    SourceArtifactException cause = new SourceArtifactException(exitCode, new IOException("boom"));
+    EvaluationResult<SkyValue> evalResult =
+        EvaluationResult.<SkyValue>builder()
+            .addError(key, errorInfo(cause))
+            .setCatastrophe(cause)
+            .build();
+
+    ErrorProcessingResult result =
+        processErrors(evalResult, /* keepGoing= */ true, /* includeExecutionPhase= */ true);
+
+    assertThat(result.executionDetailedExitCode()).isEqualTo(exitCode);
+    assertThat(result.hasAnalysisError()).isFalse();
+    assertThat(errorMessages()).containsExactly(cause.getMessage());
+    assertThat(bugReporter.bugReports).isEmpty();
+    assertThat(bugReporter.nonFatalBugReports).isEmpty();
+  }
+
+  @Test
   public void noKeepGoing_artifactNestedSetEvalException_preservesCatastrophicFlag(
       @TestParameter boolean catastrophic) {
     // An ArtifactNestedSetEvalException carries an isCatastrophic flag propagated from its child
@@ -2905,6 +2958,103 @@ public class SkyframeErrorProcessorTest {
                     bugReporter));
 
     assertThat(thrown).isSameInstanceAs(testExecException);
+  }
+
+  @Test
+  public void keepGoing_analysisDetailedExitCode_propagatesInfrastructureFailure()
+      throws Exception {
+    ConfiguredTargetKey key = configuredTargetKey("//io_err");
+    DetailedExitCode ioExitCode =
+        DetailedExitCode.of(
+            FailureDetail.newBuilder()
+                .setMessage("error loading package 'dep': Input/output error")
+                .setPackageLoading(
+                    PackageLoading.newBuilder().setCode(PackageLoading.Code.OTHER_IO_EXCEPTION))
+                .build());
+    ConfiguredValueCreationException cause =
+        new ConfiguredValueCreationException(
+            /* location= */ null,
+            "Analysis failed",
+            key.getLabel(),
+            /* configuration= */ null,
+            /* rootCauses= */ null,
+            ioExitCode);
+
+    ErrorProcessingResult result =
+        processErrors(
+            resultOf(key, errorInfo(cause)),
+            /* keepGoing= */ true,
+            /* includeExecutionPhase= */ false);
+
+    assertThat(result.hasAnalysisError()).isTrue();
+    assertThat(result.analysisDetailedExitCode()).isEqualTo(ioExitCode);
+    assertThat(result.executionDetailedExitCode()).isNull();
+  }
+
+  @Test
+  public void keepGoing_analysisDetailedExitCode_prefersInfrastructureOverNonInfrastructure()
+      throws Exception {
+    ConfiguredTargetKey userErrKey = configuredTargetKey("//user_err");
+    ConfiguredTargetKey infraErrKey = configuredTargetKey("//infra_err");
+    DetailedExitCode ioExitCode =
+        DetailedExitCode.of(
+            FailureDetail.newBuilder()
+                .setMessage("error loading package 'dep': Input/output error")
+                .setPackageLoading(
+                    PackageLoading.newBuilder().setCode(PackageLoading.Code.OTHER_IO_EXCEPTION))
+                .build());
+    ConfiguredValueCreationException infraCause =
+        new ConfiguredValueCreationException(
+            /* location= */ null,
+            "Analysis failed",
+            infraErrKey.getLabel(),
+            /* configuration= */ null,
+            /* rootCauses= */ null,
+            ioExitCode);
+
+    EvaluationResult<SkyValue> evaluationResult =
+        EvaluationResult.<SkyValue>builder()
+            .addError(userErrKey, errorInfo(analysisException("user error", userErrKey.getLabel())))
+            .addError(infraErrKey, errorInfo(infraCause))
+            .build();
+
+    ErrorProcessingResult result =
+        processErrors(evaluationResult, /* keepGoing= */ true, /* includeExecutionPhase= */ false);
+
+    assertThat(result.hasAnalysisError()).isTrue();
+    assertThat(result.analysisDetailedExitCode()).isEqualTo(ioExitCode);
+  }
+
+  @Test
+  public void keepGoing_analysisCycleOnly_analysisDetailedExitCodeIsNull() throws Exception {
+    ConfiguredTargetKey key = configuredTargetKey("//cycle");
+    CycleInfo cycle = CycleInfo.createCycleInfo(ImmutableList.of(key));
+
+    ErrorProcessingResult result =
+        processErrors(
+            resultOf(key, ErrorInfo.fromCycle(cycle)),
+            /* keepGoing= */ true,
+            /* includeExecutionPhase= */ false);
+
+    assertThat(result.hasAnalysisError()).isTrue();
+    assertThat(result.analysisDetailedExitCode()).isNull();
+  }
+
+  @Test
+  public void keepGoing_executionErrorOnly_analysisDetailedExitCodeIsNull() throws Exception {
+    ConfiguredTargetKey key = configuredTargetKey("//exec_err");
+    DetailedExitCode exitCode =
+        executionExitCode("action failed", Execution.Code.ACTION_NOT_UP_TO_DATE);
+
+    ErrorProcessingResult result =
+        processErrors(
+            resultOf(key, errorInfo(actionExecutionExceptionWithAction("action failed", exitCode))),
+            /* keepGoing= */ true,
+            /* includeExecutionPhase= */ true);
+
+    assertThat(result.hasAnalysisError()).isFalse();
+    assertThat(result.analysisDetailedExitCode()).isNull();
+    assertThat(result.executionDetailedExitCode()).isEqualTo(exitCode);
   }
 
   /**

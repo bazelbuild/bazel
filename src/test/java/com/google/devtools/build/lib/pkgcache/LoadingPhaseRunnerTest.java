@@ -258,8 +258,7 @@ public final class LoadingPhaseRunnerTest {
         .hasMessageThat()
         .contains(
             "invalid package name 'foo//bar': package names may not contain '//' path separators");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("foo//bar:missing");
+    assertThat(e.getTargetPattern()).isEqualTo("foo//bar:missing");
   }
 
   @Test
@@ -282,8 +281,7 @@ public final class LoadingPhaseRunnerTest {
     assertThat(result.hasError()).isTrue();
     tester.assertContainsError(
         "invalid package name 'foo//bar': package names may not contain '//' path separators");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("foo//bar:missing");
+    assertParsingFailure(result, "foo//bar:missing", "invalid package name 'foo//bar'");
   }
 
   @Test
@@ -411,8 +409,7 @@ public final class LoadingPhaseRunnerTest {
     assertThat(result.hasError()).isTrue();
     tester.assertContainsError(
         "no such package 'base': Package is considered deleted due to --deleted_packages");
-    ParsingFailedEvent err = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(err.getPattern()).isEqualTo("//base");
+    assertParsingFailure(result, "//base", "no such package 'base'");
   }
 
   private void writeBuildFilesForTestFiltering() throws Exception {
@@ -1155,9 +1152,31 @@ public final class LoadingPhaseRunnerTest {
   public void testParsingFailureReported() throws Exception {
     TargetPatternPhaseValue loadingResult = tester.loadKeepGoing("//does_not_exist");
     assertThat(loadingResult.hasError()).isTrue();
-    ParsingFailedEvent event = tester.findPostOnce(ParsingFailedEvent.class);
-    assertThat(event.getPattern()).isEqualTo("//does_not_exist");
-    assertThat(event.getMessage()).contains("BUILD file not found");
+    assertParsingFailure(loadingResult, "//does_not_exist", "BUILD file not found");
+  }
+
+  @Test
+  public void testParsingFailureReportedOnCacheHit() throws Exception {
+    for (int i = 0; i < 2; i++) {
+      TargetPatternPhaseValue result = tester.loadKeepGoing("//does_not_exist");
+      assertThat(result.hasError()).isTrue();
+      assertParsingFailure(result, "//does_not_exist", "BUILD file not found");
+    }
+
+    // Same for --nokeep_going cold and cached ErrorInfo.
+    for (int i = 0; i < 2; i++) {
+      TargetParsingException e =
+          assertThrows(TargetParsingException.class, () -> tester.load("//does_not_exist"));
+      assertThat(e.getTargetPattern()).isEqualTo("//does_not_exist");
+    }
+  }
+
+  private static void assertParsingFailure(
+      TargetPatternPhaseValue result, String expectedPattern, String expectedMessageSubstring) {
+    assertThat(result.getParsingFailures()).hasSize(1);
+    TargetPatternPhaseValue.ParsingFailure failure = result.getParsingFailures().get(0);
+    assertThat(failure.targetPattern()).isEqualTo(expectedPattern);
+    assertThat(failure.message()).contains(expectedMessageSubstring);
   }
 
   @Test
@@ -1788,6 +1807,54 @@ public final class LoadingPhaseRunnerTest {
         "load('//test_defs:foo_library.bzl', 'foo_library')",
         "foo_library(name = 't')\n");
     runTestPackageFileInconsistencyError(false, "//...");
+  }
+
+  @Test
+  public void testPackageIoException_keepGoing_preservesOtherIoExceptionOverUserError()
+      throws Exception {
+    tester.addFile(
+        "good/BUILD",
+        "load('//test_defs:foo_library.bzl', 'foo_library')",
+        "foo_library(name = 't')\n");
+    tester.addFile(
+        "bad/BUILD",
+        "load('//test_defs:foo_library.bzl', 'foo_library')",
+        "foo_library(name = 't')\n");
+    tester.throwExceptionOnGetInputStream(
+        tester.getWorkspace().getRelative("bad/BUILD"), new IOException("Input/output error"));
+
+    TargetPatternPhaseValue value = tester.loadKeepGoing("//missing:target", "//bad:t", "//good:t");
+
+    assertThat(value.hasError()).isTrue();
+    assertThat(value.getTargetLabels()).containsExactlyElementsIn(getLabels("//good:t"));
+    DetailedExitCode errorExitCode = value.getErrorDetailedExitCode();
+    assertThat(errorExitCode).isNotNull();
+    assertThat(errorExitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(errorExitCode.getFailureDetail().getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.OTHER_IO_EXCEPTION);
+    assertThat(errorExitCode.getFailureDetail().getMessage()).contains("Input/output error");
+  }
+
+  @Test
+  public void testStarlarkIoException_keepGoing_preservesOtherIoException() throws Exception {
+    tester.addFile("bad/defs.bzl", "X = 1");
+    tester.addFile(
+        "bad/BUILD",
+        "load(':defs.bzl', 'X')",
+        "load('//test_defs:foo_library.bzl', 'foo_library')",
+        "foo_library(name = 't')\n");
+    tester.throwExceptionOnGetInputStream(
+        tester.getWorkspace().getRelative("bad/defs.bzl"), new IOException("Input/output error"));
+
+    TargetPatternPhaseValue value = tester.loadKeepGoing("//bad:all");
+
+    assertThat(value.hasError()).isTrue();
+    DetailedExitCode errorExitCode = value.getErrorDetailedExitCode();
+    assertThat(errorExitCode).isNotNull();
+    assertThat(errorExitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(errorExitCode.getFailureDetail().getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.OTHER_IO_EXCEPTION);
+    assertThat(errorExitCode.getFailureDetail().getMessage()).contains("Input/output error");
   }
 
   @Test

@@ -73,7 +73,7 @@ import net.starlark.java.eval.StarlarkSemantics;
  */
 @Immutable
 public abstract class OutputGroupInfo extends StructImpl
-    implements StarlarkIndexable, StarlarkIterable<String>, OutputGroupInfoApi {
+    implements StarlarkIterable<String>, OutputGroupInfoApi {
   public static final String STARLARK_NAME = "output_groups";
 
   public static final OutputGroupInfoProvider STARLARK_CONSTRUCTOR = new OutputGroupInfoProvider();

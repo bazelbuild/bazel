@@ -20,11 +20,8 @@ import com.google.devtools.build.lib.testutil.TestUtils;
 import java.io.File;
 import java.io.IOException;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Tests interactions with the test environment related to sharding. */
-@RunWith(JUnit4.class)
 public class ShardingEnvironmentTest {
 
   @SuppressWarnings({"ResultOfMethodCallIgnored"})

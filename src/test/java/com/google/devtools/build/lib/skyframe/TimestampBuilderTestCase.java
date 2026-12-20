@@ -166,6 +166,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
             .build();
     options.parse();
     inMemoryCache = new InMemoryActionCache();
+    graphInconsistencyReceiver = GraphInconsistencyReceiver.THROWING;
     tsgm = new TimestampGranularityMonitor(clock);
     actions = new LinkedHashSet<>();
     actionTemplateExpansionFunction = new ActionTemplateExpansionFunction(actionKeyContext);
@@ -186,7 +187,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
   }
 
   protected BuilderWithResult createBuilder(ActionCache actionCache) throws Exception {
-    return createBuilder(actionCache, 1, /*keepGoing=*/ false);
+    return createBuilder(actionCache, 1, /* keepGoing= */ false);
   }
 
   /** Create a ParallelBuilder with a DatabaseDependencyChecker using the specified ActionCache. */
@@ -256,9 +257,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
                 .put(
                     FileStateKey.FILE_STATE,
                     new FileStateFunction(() -> tsgm, SyscallCache.NO_CACHE, externalFilesHelper))
-                .put(
-                    SkyFunctions.FILE,
-                    new FileFunction(pkgLocator, directories, externalFilesHelper))
+                .put(SkyFunctions.FILE, new FileFunction(pkgLocator, directories))
                 .put(
                     Artifact.ARTIFACT,
                     new ArtifactFunction(
@@ -293,7 +292,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
                 .buildOrThrow(),
             differencer,
             evaluationProgressReceiver,
-            GraphInconsistencyReceiver.THROWING,
+            graphInconsistencyReceiver,
             EventFilter.FULL_STORAGE,
             new EmittedEventState(),
             /* keepEdges= */ true,
@@ -406,6 +405,9 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
 
   /** A non-persistent cache. */
   protected InMemoryActionCache inMemoryCache;
+
+  protected GraphInconsistencyReceiver graphInconsistencyReceiver =
+      GraphInconsistencyReceiver.THROWING;
 
   protected SkyFunction actionTemplateExpansionFunction;
 

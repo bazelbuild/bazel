@@ -57,7 +57,6 @@ import com.google.devtools.build.lib.buildtool.buildevent.BuildInterruptedEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.NoExecutionEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.ReleaseReplaceableBuildEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.StartingAqueryDumpAfterBuildEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.UpdateOptionsEvent;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
@@ -116,6 +115,7 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheWri
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.CrashFailureDetails;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.RegexFilter;
@@ -141,6 +141,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
@@ -254,6 +255,9 @@ public class BuildTool {
       try (SilentCloseable c = Profiler.instance().profile("BuildStartingEvent")) {
         env.getEventBus()
             .post(BuildStartingEvent.create(env.getDirectories(), env.getOutputService(), request));
+        for (BlazeModule module : runtime.getBlazeModules()) {
+          module.buildStarting(request);
+        }
       }
       logger.atInfo().log("Build identifier: %s", request.getId());
 
@@ -269,6 +273,7 @@ public class BuildTool {
         targetPatternPhaseValue =
             evaluateTargetPatterns(
                 env.getReporter(),
+                env.getParsingFailedListener(),
                 env.getSkyframeExecutor(),
                 env.getRelativeWorkingDirectory(),
                 request.getKeepGoing(),
@@ -288,6 +293,7 @@ public class BuildTool {
                   ExtendedEventHandler
                       .NOOP, // Don't report this because it'll throw off our tracking of the
                   // complete target set.
+                  (unusedPattern, unusedMessage) -> {},
                   env.getSkyframeExecutor(),
                   env.getRelativeWorkingDirectory(),
                   request.getKeepGoing(),
@@ -342,23 +348,24 @@ public class BuildTool {
                         optionsParser.getSkippedArgs().stream())
                     .collect(toImmutableList())));
 
-        env.getEventBus()
-            .post(
-                new CanonicalCommandLineEvent(
-                    runtime.getProductName(),
-                    runtime.getStartupOptionsProvider(),
-                    request.getCommandName(),
-                    optionsParser.getResidue(),
-                    optionsParser
-                        .getOptions(BuildEventProtocolOptions.class)
-                        .getIncludeResidueInRunBepEvent(),
-                    optionsParser.getExplicitCommandLineStarlarkOptions(),
-                    optionsParser.getStarlarkOptions(),
-                    optionsParser.getStarlarkOptionsAllowingMultiple(),
-                    optionsParser.asListOfCanonicalOptions(),
-                    // This replaces the tentative CanonicalCommandLineEvent posted earlier in the
-                    // build in BlazeCommandDispatcher.
-                    /* replaceable= */ false));
+        CanonicalCommandLineEvent canonicalCommandLineEvent =
+            new CanonicalCommandLineEvent(
+                runtime.getProductName(),
+                runtime.getStartupOptionsProvider(),
+                request.getCommandName(),
+                optionsParser.getResidue(),
+                optionsParser
+                    .getOptions(BuildEventProtocolOptions.class)
+                    .getIncludeResidueInRunBepEvent(),
+                optionsParser.getExplicitCommandLineStarlarkOptions(),
+                optionsParser.getStarlarkOptions(),
+                optionsParser.getStarlarkOptionsAllowingMultiple(),
+                optionsParser.asListOfCanonicalOptions(),
+                // This replaces the tentative CanonicalCommandLineEvent posted earlier in the
+                // build in BlazeCommandDispatcher.
+                /* replaceable= */ false);
+        env.setCanonicalCommandLineEvent(canonicalCommandLineEvent);
+        env.getEventBus().post(canonicalCommandLineEvent);
         env.getEventBus().post(new UpdateOptionsEvent(optionsParser));
         maybeSetStopOnFirstFailure(optionsParser, result);
       } else {
@@ -455,11 +462,9 @@ public class BuildTool {
         // in the build. Ensure that build info is posted on every build.
         env.ensureBuildInfoPosted();
 
-        // Log stats and sync state even on failure.
+        // Log stats even on failure.
         if (skycacheCoordinator != null) {
-          if (readerDeps.mode().isRetrievalEnabled()
-              && (readerDeps.shouldBailOutOnMissingFingerprint()
-                  || skycacheCoordinator.bailedOut())) {
+          if (readerDeps.mode().isRetrievalEnabled() && skycacheCoordinator.bailedOut()) {
             reportOnlyBailOutReason(readerDeps);
           } else {
             logAnalysisCachingStats(readerDeps);
@@ -534,6 +539,7 @@ public class BuildTool {
 
   private static TargetPatternPhaseValue evaluateTargetPatterns(
       ExtendedEventHandler reporter,
+      BiConsumer<String, String> parsingFailedListener,
       SkyframeExecutor skyframeExecutor,
       PathFragment relativeWorkingDirectory,
       boolean keepGoing,
@@ -543,15 +549,26 @@ public class BuildTool {
       boolean shouldRunTests,
       final TargetValidator validator)
       throws LoadingFailedException, TargetParsingException, InterruptedException {
-    TargetPatternPhaseValue result =
-        skyframeExecutor.loadTargetPatternsWithFilters(
-            reporter,
-            targets,
-            relativeWorkingDirectory,
-            loadingOptions,
-            loadingPhaseThreadCount,
-            keepGoing,
-            shouldRunTests);
+    TargetPatternPhaseValue result;
+    try {
+      result =
+          skyframeExecutor.loadTargetPatternsWithFilters(
+              reporter,
+              targets,
+              relativeWorkingDirectory,
+              loadingOptions,
+              loadingPhaseThreadCount,
+              keepGoing,
+              shouldRunTests);
+    } catch (TargetParsingException e) {
+      if (e.getTargetPattern() != null) {
+        parsingFailedListener.accept(e.getTargetPattern(), Strings.nullToEmpty(e.getMessage()));
+      }
+      throw e;
+    }
+    for (TargetPatternPhaseValue.ParsingFailure failure : result.getParsingFailures()) {
+      parsingFailedListener.accept(failure.targetPattern(), failure.message());
+    }
     if (validator != null) {
       ImmutableSet<Target> targetLabels =
           result.getTargets(reporter, skyframeExecutor.getPackageManager());
@@ -662,29 +679,31 @@ public class BuildTool {
         result.setBuildConfiguration(analysisResult.getConfiguration());
         result.setActualTargets(analysisResult.getTargetsToBuild());
         result.setTestTargets(analysisResult.getTargetsToTest());
+        result.setCoverageReportArtifacts(analysisResult.getCoverageReportArtifacts());
 
         try (SilentCloseable c = Profiler.instance().profile("analysisPostProcessor.process")) {
           analysisPostProcessor.process(request, env, runtime, analysisResult);
         }
 
+        BuildFailedException executionFailure = null;
         if (needsExecutionPhase(request.getBuildOptions())) {
           try (SilentCloseable closeable = Profiler.instance().profile("ExecutionTool.init")) {
             executionTool.init();
           }
-          executionTool.executeBuild(
-              request.getId(),
-              analysisResult,
-              result,
-              analysisResult.getPackageRoots(),
-              request.getTopLevelArtifactContext());
+          try {
+            executionTool.executeBuild(
+                request.getId(),
+                analysisResult,
+                result,
+                analysisResult.getPackageRoots(),
+                request.getTopLevelArtifactContext());
+          } catch (BuildFailedException e) {
+            executionFailure = e;
+          }
         } else {
           env.getReporter().post(new NoExecutionEvent());
         }
-        FailureDetail delayedFailureDetail = analysisResult.getFailureDetail();
-        if (delayedFailureDetail != null) {
-          throw new BuildFailedException(
-              delayedFailureDetail.getMessage(), DetailedExitCode.of(delayedFailureDetail));
-        }
+        throwDelayedBuildFailure(executionFailure, analysisResult.getFailureDetail());
 
         // Only run this post-build step for builds with SequencedSkyframeExecutor. Enabling the
         // aquery dump format feature will disable Skymeld, so it only runs in the non-Skymeld path.
@@ -692,6 +711,7 @@ public class BuildTool {
             && request.getBuildOptions().getAqueryDumpAfterBuildFormat() != null) {
           try (SilentCloseable c = Profiler.instance().profile("postExecutionDumpSkyframe")) {
             dumpSkyframeStateAfterBuild(
+                result,
                 request.getOptions(BuildEventProtocolOptions.class),
                 request.getBuildOptions().getAqueryDumpAfterBuildFormat(),
                 request.getBuildOptions().getAqueryDumpAfterBuildOutputFile());
@@ -802,6 +822,9 @@ public class BuildTool {
       BuildResultListener buildResultListener = env.getBuildResultListener();
       result.setActualTargets(buildResultListener.getAnalyzedTargets());
       result.setTestTargets(buildResultListener.getAnalyzedTests());
+      if (analysisAndExecutionResult != null) {
+        result.setCoverageReportArtifacts(analysisAndExecutionResult.getCoverageReportArtifacts());
+      }
 
       if (!hasCatastrophe) {
         executionTool.nonCatastrophicFinalizations(
@@ -815,15 +838,37 @@ public class BuildTool {
     // This is the --keep_going code path: Time to throw the delayed exceptions.
     // Keeping legacy behavior: for execution errors, keep the message of the BuildFailedException
     // empty.
-    if (analysisAndExecutionResult.getExecutionDetailedExitCode() != null) {
-      throw new BuildFailedException(
-          null, analysisAndExecutionResult.getExecutionDetailedExitCode());
-    }
+    DetailedExitCode executionDetailedExitCode =
+        analysisAndExecutionResult.getExecutionDetailedExitCode();
+    BuildFailedException executionFailure =
+        executionDetailedExitCode != null
+            ? new BuildFailedException(null, executionDetailedExitCode)
+            : null;
+    throwDelayedBuildFailure(executionFailure, analysisAndExecutionResult.getFailureDetail());
+  }
 
-    FailureDetail delayedFailureDetail = analysisAndExecutionResult.getFailureDetail();
+  /**
+   * Throws the higher-priority delayed {@code --keep_going} failure, preferring execution over
+   * analysis on a tie (or when execution failed catastrophically).
+   */
+  private void throwDelayedBuildFailure(
+      @Nullable BuildFailedException executionFailure, @Nullable FailureDetail delayedFailureDetail)
+      throws BuildFailedException {
+    DetailedExitCode analysisDetailedExitCode =
+        delayedFailureDetail != null ? DetailedExitCode.of(delayedFailureDetail) : null;
+    if (executionFailure != null) {
+      if (executionFailure.isCatastrophic()
+          || DetailedExitCodeComparator.INSTANCE.compare(
+                  executionFailure.getDetailedExitCode(), analysisDetailedExitCode)
+              >= 0) {
+        throw executionFailure;
+      }
+      if (!executionFailure.isErrorAlreadyShown()) {
+        reportExceptionError(executionFailure);
+      }
+    }
     if (delayedFailureDetail != null) {
-      throw new BuildFailedException(
-          delayedFailureDetail.getMessage(), DetailedExitCode.of(delayedFailureDetail));
+      throw new BuildFailedException(delayedFailureDetail.getMessage(), analysisDetailedExitCode);
     }
   }
 
@@ -897,6 +942,7 @@ public class BuildTool {
    * <p>There are 2 possible output channels: a local file or a remote FS.
    */
   private void dumpSkyframeStateAfterBuild(
+      BuildResult result,
       @Nullable BuildEventProtocolOptions besOptions,
       String format,
       @Nullable PathFragment outputFilePathFragment)
@@ -929,18 +975,16 @@ public class BuildTool {
 
     if (localOutputFilePath != null) {
       getReporter().handle(Event.info("Writing aquery dump to " + localOutputFilePath));
-      getReporter()
-          .post(new StartingAqueryDumpAfterBuildEvent(localOutputFilePath, outputFileName));
+      result.getBuildToolLogCollection().addLocalFile(outputFileName, localOutputFilePath);
     } else {
       getReporter().handle(Event.info("Streaming aquery dump."));
-      getReporter().post(new StartingAqueryDumpAfterBuildEvent(streamingContext, outputFileName));
+      result.getBuildToolLogCollection().addUriFuture(outputFileName, streamingContext.uriFuture());
     }
 
     try (OutputStream outputStream = initOutputStream(streamingContext, localOutputFilePath);
-        PrintStream printStream = new PrintStream(outputStream);
         AqueryOutputHandler aqueryOutputHandler =
             ActionGraphProtoOutputFormatterCallback.constructAqueryOutputHandler(
-                OutputType.fromString(format), outputStream, printStream)) {
+                OutputType.fromString(format), outputStream)) {
       // These options are fixed for simplicity. We'll add more configurability if the need arises.
       ActionGraphDump actionGraphDump =
           new ActionGraphDump(
@@ -1136,7 +1180,11 @@ public class BuildTool {
       detailedExitCode = e.getDetailedExitCode();
       reportExceptionError(e);
     } catch (ViewCreationFailedException e) {
-      detailedExitCode = DetailedExitCode.of(ExitCode.PARSING_FAILURE, e.getFailureDetail());
+      DetailedExitCode failureExitCode = DetailedExitCode.of(e.getFailureDetail());
+      detailedExitCode =
+          failureExitCode.getExitCode().isInfrastructureFailure()
+              ? failureExitCode
+              : DetailedExitCode.of(ExitCode.PARSING_FAILURE, e.getFailureDetail());
       reportExceptionError(e);
     } catch (ExitException e) {
       detailedExitCode = e.getDetailedExitCode();
@@ -1245,11 +1293,6 @@ public class BuildTool {
     }
     if (dependenciesProvider.mode().isRetrievalEnabled()) {
       reportRemoteAnalysisRetrievalStats();
-      env.getSkyframeExecutor()
-          .syncRemoteAnalysisCachingState(
-              env.getRemoteAnalysisCachingEventListener().getSkyValueVersion(),
-              env.getRemoteAnalysisCachingEventListener().getClientId(),
-              env.getRemoteAnalysisCachingEventListener().getUntrimmedConfigurationChecksum());
     }
   }
 
@@ -1357,6 +1400,9 @@ public class BuildTool {
         ie = e;
       }
 
+      for (BlazeModule module : runtime.getBlazeModules()) {
+        module.buildComplete(result);
+      }
       env.getEventBus()
           .post(
               new BuildCompleteEvent(
@@ -1365,8 +1411,8 @@ public class BuildTool {
                       BuildEventIdUtil.buildToolLogs(), BuildEventIdUtil.buildMetrics())));
     }
     // Post the build tool logs event; the corresponding local files may be contributed from
-    // modules, and this has to happen after posting the BuildCompleteEvent because that's when
-    // modules add their data to the collection.
+    // modules, and this has to happen after calling BlazeModule#buildComplete and posting the
+    // BuildCompleteEvent because that's when modules add their data to the collection.
     env.getEventBus().post(result.getBuildToolLogCollection().freeze().toEvent());
     if (ie != null) {
       if (detailedExitCode.isSuccess()) {

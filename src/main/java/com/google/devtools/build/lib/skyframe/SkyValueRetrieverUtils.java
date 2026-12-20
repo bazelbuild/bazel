@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Re
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalResult;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievedValue;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.AnalysisValueWithMtsv;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheClient;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
@@ -40,7 +39,6 @@ import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.Version;
-import java.util.function.Supplier;
 
 /**
  * A wrapper around {@link SkyValueRetriever} to handle Bazel-on-Skyframe specific logic, metrics
@@ -49,18 +47,11 @@ import java.util.function.Supplier;
 public final class SkyValueRetrieverUtils {
 
   public static RetrievalResult retrieveRemoteSkyValue(
-      SkyKey key,
-      Environment env,
-      SkycacheReaderDepsProvider analysisCachingDeps,
-      Supplier<? extends SerializableSkyKeyComputeState> stateSupplier)
+      SkyKey key, Environment env, SkycacheReaderDepsProvider analysisCachingDeps)
       throws InterruptedException {
     if (env.inErrorBubbling()) {
       // Remote retrieval during error bubbling causes incorrect error propagation. See b/449016469.
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
-    }
-
-    if (analysisCachingDeps.shouldBailOutOnMissingFingerprint()) {
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     Label label =
@@ -74,17 +65,19 @@ public final class SkyValueRetrieverUtils {
 
     if (label == null) {
       // If there's no label, there's no cached data.
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     SkyValueRetriever retriever = analysisCachingDeps.getSkyValueRetriever();
     RemoteAnalysisCacheClient client = analysisCachingDeps.getAnalysisCacheClient();
     if (retriever == null || client == null) {
-      return new NoCachedData(MissReason.MISS_REASON_NOT_ATTEMPTED);
+      return NoCachedData.of(MissReason.MISS_REASON_NOT_ATTEMPTED);
     }
 
     RetrievalResult retrievalResult = null;
-    RetrievalContext state = env.getState(stateSupplier).getRetrievalContext();
+    // Keep retrieval state non-evictable so memory pressure doesn't drop in-flight lookups or miss
+    // markers mid-evaluation (see b/594374246#comment3).
+    RetrievalContext state = env.getNonEvictableState(RetrievalContext::new);
     if (state.isInitialQuery()) {
       state.setStartTimestampNanos(BlazeClock.nanoTime());
     }
@@ -93,14 +86,17 @@ public final class SkyValueRetrieverUtils {
           retriever.tryRetrieve(env, new DefaultDependOnFutureShim(env), client, key, state);
       retrievalResult =
           maybeUnwrapVersionedSkyValue(key, retrievalResult, env, analysisCachingDeps);
-      if (retrievalResult instanceof RetrievedValue || retrievalResult instanceof NoCachedData) {
+      if ((retrievalResult instanceof RetrievedValue || retrievalResult instanceof NoCachedData)
+          && state.markResultRecorded()) {
         analysisCachingDeps.recordRetrievalResult(
             retrievalResult, key, state.getPhaseDurationMicros());
       }
     } catch (SerializationException e) {
       // Don't crash the build if deserialization failed. Gracefully fallback to local evaluation.
-      analysisCachingDeps.recordSerializationException(e, key, state.getPhaseDurationMicros());
-      retrievalResult = new NoCachedData(e.getReason());
+      if (state.markResultRecorded()) {
+        analysisCachingDeps.recordSerializationException(e, key, state.getPhaseDurationMicros());
+      }
+      retrievalResult = NoCachedData.of(e.getReason());
     } finally {
       if (retrievalResult == Restart.RESTART) {
         state.addRestart();
@@ -137,7 +133,7 @@ public final class SkyValueRetrieverUtils {
       return new RetrievedValue(innerValue);
     }
     if (analysisCachingDeps.getSkycacheAnalysisOnly()) {
-      return new NoCachedData(MissReason.MISS_REASON_MISSING_MTSV);
+      return NoCachedData.of(MissReason.MISS_REASON_MISSING_MTSV);
     }
     return retrievalResult;
   }

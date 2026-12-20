@@ -24,7 +24,6 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.testing.EqualsTester;
 import com.google.devtools.build.lib.analysis.config.ConfigMatchingProvider;
 import com.google.devtools.build.lib.analysis.config.ConfigMatchingProvider.MatchResult;
-import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -32,7 +31,7 @@ import org.junit.runners.JUnit4;
 
 /** Tests of {@link PlatformInfo}. */
 @RunWith(JUnit4.class)
-public class PlatformInfoTest extends BuildViewTestCase {
+public class PlatformInfoTest {
 
   @Test
   public void builder() throws Exception {

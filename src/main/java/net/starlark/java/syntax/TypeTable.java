@@ -15,6 +15,7 @@
 package net.starlark.java.syntax;
 
 import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
@@ -71,16 +72,21 @@ public final class TypeTable {
   // getter because getters on the globalsDeclaredTypes operate after type checking has finished and
   // the type table is frozen.)
   @Nullable private Object[] globalsDeclaredTypes;
-  // Types of bindings (regardless of scope). Indexed by binding's sequence number. Elements may be
+  // Types of bindings (regardless of scope). Indexed by the binding's memory slot ID. Elements may
+  // be
   // * StarlarkType - for non-function symbols having a declared or inferred type, and for functions
   //   whose signature has type annotations.
   // * Resolver.Function - for functions with unannotated signatures; getAndCacheType() may update
   //   the latter to the former to cache the Type.untypedFunction()
   // * null - for non-function variables without static type information.
   private final Object[] bindingTypes;
-  // Type constructor values of bindings, indexed by the binding's sequence number. Sparse because
+  // Type constructor values of bindings, indexed by the binding's memory slot ID. Sparse because
   // most bindings are not type constructors; lazily initialized by setTypeConstructor().
   @Nullable private LinkedHashMap<Integer, TypeConstructor> typeConstructors;
+  // Target types of cast() expressions, indexed by the cast expression's sequence number. Null if
+  // the file has no cast expressions; otherwise allocated with length equal to the number of cast
+  // expressions in the file.
+  @Nullable private final StarlarkType[] castTypes;
   // Types of functions whose signatures have type annotations. Indexed by function's sequence
   // number. Lazily initialized by setAnnotatedFunctionType(). Contains nulls for functions with
   // unannotated signatures. Contains a subset of information in bindingTypes, but is helpful for
@@ -105,15 +111,17 @@ public final class TypeTable {
   TypeTable(Resolver.Function toplevel) {
     this(
         toplevel.getGlobals().size(),
-        toplevel.getNumBindingsInFile(),
+        toplevel.getNumBindingSlotsInFile(),
         // toplevel's function sequence number is the max function sequence number in the file.
-        toplevel.getFunctionId() + 1);
+        toplevel.getFunctionId() + 1,
+        toplevel.getNumCastExpressionsInFile());
   }
 
-  private TypeTable(int numGlobals, int numBindings, int numFunctions) {
+  private TypeTable(int numGlobals, int numBindingSlots, int numFunctions, int numCastExpressions) {
     this.numGlobals = numGlobals;
     this.numFunctions = numFunctions;
-    this.bindingTypes = new Object[numBindings];
+    this.bindingTypes = new Object[numBindingSlots];
+    this.castTypes = numCastExpressions == 0 ? null : new StarlarkType[numCastExpressions];
     this.functionsUsingTypeSyntax = new boolean[numFunctions];
   }
 
@@ -206,7 +214,7 @@ public final class TypeTable {
    * declared type (if given null).
    */
   private void setDeclaredTypeInternal(Resolver.Binding binding, @Nullable Object typeOrRfn) {
-    bindingTypes[binding.getBindingId()] = typeOrRfn;
+    bindingTypes[binding.getSlotId()] = typeOrRfn;
     if (binding.getScope().equals(Resolver.Scope.GLOBAL)) {
       boolean wantUpdateGlobal = typeOrRfn != null || globalsDeclaredTypes != null;
       if (wantUpdateGlobal) {
@@ -219,7 +227,7 @@ public final class TypeTable {
   }
 
   boolean hasBindingType(Resolver.Binding binding) {
-    return bindingTypes[binding.getBindingId()] != null;
+    return bindingTypes[binding.getSlotId()] != null;
   }
 
   /**
@@ -227,7 +235,7 @@ public final class TypeTable {
    * untyped / Any.
    */
   void setInferredType(Resolver.Binding binding, StarlarkType type) {
-    bindingTypes[binding.getBindingId()] = type;
+    bindingTypes[binding.getSlotId()] = type;
   }
 
   /**
@@ -259,7 +267,7 @@ public final class TypeTable {
       }
       typeConstructors = new LinkedHashMap<>();
     }
-    typeConstructors.put(binding.getBindingId(), typeConstructor);
+    typeConstructors.put(binding.getSlotId(), typeConstructor);
   }
 
   /**
@@ -269,7 +277,14 @@ public final class TypeTable {
    */
   @Nullable
   public TypeConstructor getTypeConstructor(Resolver.Binding binding) {
-    return typeConstructors == null ? null : typeConstructors.get(binding.getBindingId());
+    return typeConstructors == null ? null : typeConstructors.get(binding.getSlotId());
+  }
+
+  /** Records the target type of a {@link CastExpression}. */
+  void setCastType(CastExpression cast, StarlarkType type) {
+    int id = cast.getCastId();
+    checkArgument(id >= 0, "cast expression has not been resolved: %s", cast);
+    castTypes[id] = checkNotNull(type);
   }
 
   /**
@@ -304,7 +319,7 @@ public final class TypeTable {
    */
   @Nullable
   public StarlarkType getType(Resolver.Binding binding) {
-    int id = binding.getBindingId();
+    int id = binding.getSlotId();
     return switch (bindingTypes[id]) {
       case null -> null;
       case StarlarkType type -> type;
@@ -312,6 +327,17 @@ public final class TypeTable {
       default ->
           throw new IllegalStateException("Unexpected binding type entry: " + bindingTypes[id]);
     };
+  }
+
+  /**
+   * Returns the target type of the given {@link CastExpression}, or null if it has not been tagged
+   * in this table.
+   */
+  @Nullable
+  public StarlarkType getType(CastExpression cast) {
+    int id = cast.getCastId();
+    checkArgument(id >= 0, "cast expression has not been resolved: %s", cast);
+    return castTypes[id];
   }
 
   /**
@@ -345,7 +371,7 @@ public final class TypeTable {
    */
   @Nullable
   StarlarkType getAndCacheType(Resolver.Binding binding) {
-    int id = binding.getBindingId();
+    int id = binding.getSlotId();
     return switch (bindingTypes[id]) {
       case null -> null;
       case StarlarkType type -> type;

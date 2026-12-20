@@ -112,11 +112,7 @@ public class RemoteActionInputFetcher extends AbstractActionInputPrefetcher {
               case INPUTS -> "input";
               case OUTPUTS -> "output";
             },
-            action != null ? action.getMnemonic() : null,
-            action != null && action.getOwner().getLabel() != null
-                ? action.getOwner().getLabel().getCanonicalForm()
-                : null,
-            action != null ? action.getOwner().getConfigurationChecksum() : null);
+            action);
     RemoteActionExecutionContext context = RemoteActionExecutionContext.create(requestMetadata);
 
     Digest digest = DigestUtil.buildDigest(metadata.getDigest(), metadata.getSize());

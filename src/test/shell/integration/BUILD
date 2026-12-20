@@ -411,6 +411,7 @@ sh_test(
         "@bazel_tools//tools/bash/runfiles",
     ],
     tags = [
+        "cpu:4",
         # Bazel test requires sandboxing
         "no_windows",
     ],
@@ -1062,7 +1063,7 @@ sh_test(
         ":test-deps",
         "@bazel_tools//tools/bash/runfiles",
     ],
-    shard_count = 6,
+    shard_count = 2,
 )
 
 sh_test(

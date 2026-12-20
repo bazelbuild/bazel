@@ -21,20 +21,19 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.AbstractAction;
-import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.ActionResult;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.FilesetOutputTree;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.RichArtifactData;
 import com.google.devtools.build.lib.actions.RichDataProducingAction;
+import com.google.devtools.build.lib.actions.SymlinkOutputAction;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
@@ -57,7 +56,8 @@ import javax.annotation.Nullable;
  * Action to create a symlink to a known-to-exist target with alias semantics similar to a true copy
  * of the input (if any).
  */
-public final class SymlinkAction extends AbstractAction implements RichDataProducingAction {
+public final class SymlinkAction extends AbstractAction
+    implements RichDataProducingAction, SymlinkOutputAction {
   private static final String GUID = "7f4fab4d-d0a7-4f0f-8649-1d0337a21fee";
 
   /** Null when {@link #getPrimaryInput} is the target of the symlink. */
@@ -389,28 +389,20 @@ public final class SymlinkAction extends AbstractAction implements RichDataProdu
    * nothing. The output symlink will be read back from the filesystem after this action finishes
    * executing.
    */
-  public static void maybeInjectMetadata(Action symlinkAction, ActionExecutionContext ctx) {
+  public static void maybeInjectMetadata(
+      SymlinkOutputAction symlinkAction, ActionExecutionContext ctx) {
     if (ctx.getActionFileSystem() != null) {
       return; // Action filesystems are responsible for their own metadata injection.
     }
-    Artifact primaryInput = symlinkAction.getPrimaryInput();
-    if (primaryInput == null || primaryInput.isDirectory()) {
-      return;
-    }
-    FileArtifactValue metadata;
     try {
-      metadata = ctx.getInputMetadataProvider().getInputMetadata(primaryInput);
-    } catch (IOException e) {
-      return;
-    }
-    if (metadata != null) {
-      ctx.getOutputMetadataStore()
-          .injectFile(
-              symlinkAction.getPrimaryOutput(),
-              primaryInput instanceof SourceArtifact
-                  ? FileArtifactValue.createFromExistingWithResolvedPath(
-                      metadata, primaryInput.getPath().asFragment())
-                  : metadata);
+      FileArtifactValue metadata =
+          symlinkAction.reconstructOutputFileMetadata(
+              symlinkAction.getPrimaryOutput(), ctx.getInputMetadataProvider());
+      if (metadata != null) {
+        ctx.getOutputMetadataStore().injectFile(symlinkAction.getPrimaryOutput(), metadata);
+      }
+    } catch (IOException ignored) {
+      // Fall back to reading metadata from the filesystem after execution.
     }
   }
 

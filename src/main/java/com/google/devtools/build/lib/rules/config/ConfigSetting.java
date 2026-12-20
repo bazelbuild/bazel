@@ -362,6 +362,8 @@ Either remove one of these settings or ensure they match the same value.
     return new NoMatch(diffs.build());
   }
 
+  private static final PathFragment TOOLS_PACKAGE_PREFIX = PathFragment.create("tools");
+
   /**
    * Returns whether the given label falls under the {@code //tools} package (including subpackages)
    * of the tools repository.
@@ -372,12 +374,7 @@ Either remove one of these settings or ensure they match the same value.
     if (!packageId.getRepository().equals(toolsRepository)) {
       return false;
     }
-    try {
-      return packageId.getPackageFragment().subFragment(0, 1).equals(PathFragment.create("tools"));
-    } catch (IndexOutOfBoundsException e) {
-      // Top-level package (//).
-      return false;
-    }
+    return packageId.getPackageFragment().startsWith(TOOLS_PACKAGE_PREFIX);
   }
 
   /** User error when value settings can't be properly parsed. */

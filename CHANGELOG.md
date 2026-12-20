@@ -1,60 +1,65 @@
-## Release 11.0.0-pre.20261117.1 (2026-11-30)
+## Release 9.4.0 (2026-12-18)
 
 ```
-Baseline: 19a00038636e68d1cf7e5da0d09fd8a3f2bbdc35
+
+Release Notes:
+
+Configurability:
++ Platforms whose names contain `/` no longer fail analysis when used in output directory names. (#31705)
++ Visibility of implicit dependencies of subrules are checked against the subrule package instead of that of the rule. (#32018)
++ The new `--inject_module={module name}={path}` flag adds a module from a local path as a dependency of the root module, without editing `MODULE.bazel`. (#32023)
++ Tests on Windows no longer require Bash unless coverage is collected. (#32289)
++ **[Incompatible]** `--run_under=` now resets Bazel to its default behavior when no `--run_under` has been given (#32774)
++ `--file_write_strategy=remote` keeps the outputs of file write actions such as `ctx.actions.write` and `ctx.actions.expand_template` in the remote and/or disk cache instead of writing them to disk when building without the bytes. (#33016)
+
+Core:
++ Fixed a crash with `--keep_going` when the scope of a `genquery` depends on a failing module extension. (#31819)
++ Fix a crash when a remote build rediscovers a previously pruned runfiles tree after a rewind. (#32260)
++ With `--watchfs`, Bazel no longer keeps using the old spelling of a directory on a case-insensitive file system after a rename that only changed its case. (#32782)
++ Bazel receives Build Event Service ACKs faster, which shortens the wait at the end of commands that upload many build events. (#33431)
+
+ExternalDeps:
++ Added `--watch_registry` to pick up changes to a local `file://` registry without a server restart. (#32075)
++ Workspace-independent commands such as `version` work outside a workspace with `--downloader_config` set. (#32881)
++ Add `module_ctx.root_module` and `module_ctx.defining_module`. (#32960)
++ `module_ctx.watch()` and `repository_ctx.watch()` now accept multiple paths in one call. (#33080)
++ Credential helper failures now abort HTTP downloads instead of continuing without authentication. (#31744)
++ Fixed a bug where `Proxy-Authorization` headers could be sent to HTTPS origin servers when downloading through an authenticated proxy. (#33257)
++ `git_repository` now supports repositories using the SHA-256 object format. (#33272)
++ `bazel mod show_toolchains` and `bazel mod show_execution_platforms` print the toolchains and execution platforms that modules register, together with the toolchain types and the modules that own them. `--toolchain_type` limits the toolchains to those of the given types. (#33426)
++ Hardened external repository downloads, writes, and built-in patching against symlink path traversal. (#33259)
++ `--cache_computed_file_digests` now applies to all commands. When setting it in `.bazelrc`, prefer setting it on the `common` pseudo-command rather than on `build`. (#33306)
+
+General:
++ On Windows, the end of a test's output is no longer sometimes missing from its test log and `test.xml`. (#32383)
++ Updated the bundled JDK to 25.0.5.1. (#32796)
+
+Local-Exec:
++ Clean up unused stashed sandbox directories when shutting down the Bazel server. (#31753)
++ Bazel-generated fallback `test.xml` files now include `<properties>` entries (`bazel.xml.generator` and `bazel.test.status`) and mark timed-out attempts with `type="timeout"` on `<error>`. (#33267)
+
+Performance:
++ Fixed exclusive-if-local tag limiting concurrency on remote exec (#32921)
++ The new `File.rlocation_path` field returns the path of a file accepted by the `Rlocation` function of runfiles libraries. (#32959)
++ Actions that use path mapping no longer receive a broken path for `ctx.info_file` and `ctx.version_file`. (#33457)
++ The compact and expanded execution logs now record the host name of the (local or remote) executor in the new `executor_hostname` field. (#33273)
+
+Remote-Exec:
++ Prevent non-building commands from discarding skyframe nodes. (#32420)
++ Avoid redundant remote CAS uploads when using combined disk and remote caching with a cold disk cache. (#31987)
+
+Rules-Server:
++ Redact options with FULLY_REDACTED_IN_LOGS in server logs. (#32037)
++ On Windows, [`--experimental_strict_repo_env`](https://bazel.build/reference/command-line-reference#flag--experimental_strict_repo_env) now keeps `SYSTEMROOT` and `SYSTEMDRIVE` in the repository environment. (#32879)
++ `bazel info` now resolves label-typed options such as `--platforms` with the main repository mapping and applies `flag_alias()`es and Starlark flags when it prints configuration-dependent keys such as `bazel-bin`. (#32941)
++ Fixed a Bazel server keeping its command lock after its client was killed, which stalled later invocations. (#32963)
++ `--test_output=streamed` now streams the output of remotely executed tests while they run, on remote executors that advertise live output streams in `ExecuteOperationMetadata`. (#33181)
+
+
+Acknowledgements:
+
+This release contains contributions from many people at Google, as well as Adin Cebic, Albert Lloveras, Alex Scott, alex-the-third, Anil Durmus, Ankit Agarwal, Ara Nguyen, bazel.build machine account, Benjamin Peterson, Chris McDonald, Chuck Grindel, Daniel Burrell, David Sanderson, David Zbarsky, Dmitry Spikhalsky, Fabian Meumertzheim, George Gensure, Herdiyan Adam Putra, James Judd, John Cater, Justin, Kapunahele Wong, Kaylie, Keith Smiley, Lalita Hegade, Mai Hussien, Martin Kuntz Jacobsen, Mikhail Filippov, Morax, Ravi Agarwal, Robert Udrea, Régis Desgroppes, Showta Ishizaki, Simon Björklén, Son Luong Ngoc, Spencer Putt, Stephen Barrett, Tamir Duberstein, teaugene, Tyler French, UebelAndre, Will Stranton, willxiao-amzn, Xùdōng Yáng.
 ```
-
-Important changes:
-
-  - Document that target names allow spaces, backticks, and non-ASCII
-    characters.
-  - Workspace-independent commands such as `version` work outside a
-    workspace with `--downloader_config` set.
-  - Buffered stdout/stderr is now reported to the Build Event
-    Protocol at least once per second, so BES frontends show
-    up-to-date console output while long-running actions execute.
-  - Add the `--redact_client_env` startup flag to redact additional
-    client environment variables from the server log.
-
-This release contains contributions from many people at Google, as well as Armando Montanez, Chuck Grindel, David Zbarsky, Dmitry Spikhalsky, Fabian Meumertzheim, Fabian Meumertzheim, Tamir Duberstein.
-
-## Release 11.0.0-pre.20261114.1 (2026-11-19)
-
-```
-Baseline: 88c9fc464a967c973ae64c7cb251a4c31094e703
-
-Cherry picks:
-
-   + caddbfc7e1da6df83072c9aa5c0b44e7ad8de077:
-     Release 11.0.0-pre.20261114.1 (2026-11-19)
-   + bc2cfb77781fa1751df74d8dc07158d031ec0382:
-     Release 11.0.0-pre.20261114.1 (2026-11-19)
-```
-
-Incompatible changes:
-
-  - `kind()` and the `Kind` enum have been removed from `Expression`
-    and `Statement` types in the Starlark interpreter.
-
-Important changes:
-
-  - On Windows, the end of a test's output is no longer sometimes
-    missing from its test log and `test.xml`.
-  - Fixed exclusive-if-local tag limiting concurrency on remote exec
-  - On Windows,
-    [`--experimental_strict_repo_env`](https://bazel.build/reference/c
-    ommand-line-reference#flag--experimental_strict_repo_env) now
-    keeps `SYSTEMROOT` and `SYSTEMDRIVE` in the repository
-    environment.
-  - `bazel info` now resolves label-typed options such as
-    `--platforms` with the main repository mapping and applies
-    `flag_alias()`es and Starlark flags when it prints
-    configuration-dependent keys such as `bazel-bin`.
-  - Fixed the handling of non-ASCII characters in query, aquery and
-    cquery output, the Starlark debugger and Starlark CPU and memory
-    profiles.
-
-This release contains contributions from many people at Google, as well as Alex Scott, armandomontanez, David Zbarsky, Fabian Meumertzheim, Fabian Meumertzheim, gztong666, Ivan Verevkin, John Cater, Justin, Keith Smiley, Martin Kuntz Jacobsen, Michael Tänzer, Mikhail Filippov, Son Luong Ngoc, Tamir Duberstein, UebelAndre, Vanja Pejovic, Wade Carpenter.
 
 ## Release 9.3.3 (2026-11-19)
 

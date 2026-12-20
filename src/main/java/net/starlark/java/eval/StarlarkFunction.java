@@ -173,19 +173,6 @@ public sealed class StarlarkFunction implements StarlarkCallable {
     return annotatedFunctionTypes;
   }
 
-  /**
-   * Returns the Starlark type of an inner function having an annotated signature and instantiated
-   * by this function's evaluation, or null if type tagging was disabled or the inner function's
-   * signature doesn't have type annotations.
-   */
-  @Nullable
-  Types.CallableType getAnnotatedChildFunctionType(Resolver.Function childRfn) {
-    int id = childRfn.getFunctionId();
-    return annotatedFunctionTypes != null && id < annotatedFunctionTypes.length
-        ? annotatedFunctionTypes[id]
-        : null;
-  }
-
   // TODO(adonovan): many functions would be simpler if
   // parameterNames excluded the *args and **kwargs parameters,
   // (whose names are immaterial to the callee anyway). Do that.
@@ -625,33 +612,6 @@ public sealed class StarlarkFunction implements StarlarkCallable {
             kwargs == null ? Dict.of(thread.mutability()) : Dict.wrap(thread.mutability(), kwargs);
       }
 
-      boolean dynamicTyping =
-          thread
-              .getSemantics()
-              .getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
-
-      // Used only for dynamic type checking of argument values; if null, there's nothing to type
-      // check.
-      Types.CallableType functionType = dynamicTyping ? owner.getAnnotatedFunctionType() : null;
-      if (functionType != null) {
-        for (int i = 0; i < functionType.getNumNonResidualParameters(); i++) {
-          if (locals[i] == null) {
-            continue; // the default value is already type checked
-          }
-          StarlarkType parameterType = functionType.getParameterType(i);
-          if (!TypeChecker.isValueSubtypeOf(
-              locals[i], parameterType, thread.getSemantics(), thread.getTypeContext())) {
-            throw Starlark.errorf(
-                "in call to %s(), parameter '%s' got value of type '%s', want '%s'",
-                owner.getName(),
-                owner.getParameterNames().get(i),
-                Starlark.getStarlarkType(locals[i], thread.getSemantics()),
-                parameterType);
-          }
-        }
-        // TODO(ilist@): typecheck *args and **kwargs, once we have more than primitive types
-      }
-
       applyDefaultsReportMissingArgs();
       // Spill indicated locals to cells
       for (int index : rfn.getCellIndices()) {
@@ -665,24 +625,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
 
       Frame fr = thread.frame(0);
       fr.locals = locals;
-      Object returnValue = Eval.execFunctionBody(fr, rfn.getBody());
-
-      // Return value dynamic type check, if enabled.
-      if (functionType != null) {
-        if (!TypeChecker.isValueSubtypeOf(
-            returnValue,
-            functionType.getReturnType(),
-            thread.getSemantics(),
-            thread.getTypeContext())) {
-          throw Starlark.errorf(
-              "%s(): returns value of type '%s', declares '%s'",
-              owner.getName(),
-              Starlark.getStarlarkType(returnValue, thread.getSemantics()),
-              functionType.getReturnType());
-        }
-      }
-
-      return returnValue;
+      return Eval.execFunctionBody(fr, rfn.getBody());
     }
   }
 

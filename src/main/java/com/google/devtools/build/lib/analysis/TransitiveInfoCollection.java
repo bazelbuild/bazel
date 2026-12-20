@@ -36,7 +36,7 @@ import net.starlark.java.eval.StarlarkIndexable;
  * @see TransitiveInfoProvider
  */
 public interface TransitiveInfoCollection
-    extends StarlarkIndexable, ProviderCollection, TransitiveInfoCollectionApi, CommandLineItem {
+    extends ProviderCollection, TransitiveInfoCollectionApi, CommandLineItem {
 
   /**
    * Returns the label associated with this prerequisite.

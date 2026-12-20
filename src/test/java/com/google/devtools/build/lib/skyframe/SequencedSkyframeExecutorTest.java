@@ -61,6 +61,7 @@ import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.BasicActionLookupValue;
 import com.google.devtools.build.lib.actions.BuildFailedException;
+import com.google.devtools.build.lib.actions.ChangedFiles;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
@@ -2967,6 +2968,56 @@ public final class SequencedSkyframeExecutorTest extends BuildViewTestCase {
     assertThrows(
         InvalidConfigurationException.class,
         () -> skyframeExecutor.createConfiguration(reporter, buildOptions, /* keepGoing= */ false));
+  }
+
+  @Test
+  public void setChangedFilesListener_rejectsSecondListenerUntilCleared() {
+    skyframeExecutor.setChangedFilesListener(ignored -> {});
+    assertThrows(
+        IllegalStateException.class, () -> skyframeExecutor.setChangedFilesListener(ignored -> {}));
+
+    skyframeExecutor.setChangedFilesListener(null);
+    skyframeExecutor.setChangedFilesListener(ignored -> {});
+    skyframeExecutor.setChangedFilesListener(null);
+  }
+
+  @Test
+  public void drainChangedFiles_dispatchesOnceAndClearsListener() {
+    List<ChangedFiles> received = new ArrayList<>();
+    skyframeExecutor.setChangedFilesListener(received::add);
+
+    skyframeExecutor.drainChangedFiles();
+    skyframeExecutor.drainChangedFiles();
+
+    assertThat(received).hasSize(1);
+    assertThat(skyframeExecutor.getDrainedChangedFiles()).isSameInstanceAs(received.get(0));
+    // Listener was cleared during drain so registering a new one does not throw.
+    skyframeExecutor.setChangedFilesListener(ignored -> {});
+    skyframeExecutor.setChangedFilesListener(null);
+  }
+
+  @Test
+  public void resetChangedFiles_clearsDrainedStateAndListener() {
+    skyframeExecutor.drainChangedFiles();
+    assertThat(skyframeExecutor.getDrainedChangedFiles()).isNotNull();
+    skyframeExecutor.setChangedFilesListener(ignored -> {});
+
+    skyframeExecutor.resetChangedFiles();
+
+    assertThat(skyframeExecutor.getDrainedChangedFiles()).isNull();
+    skyframeExecutor.setChangedFilesListener(ignored -> {});
+    skyframeExecutor.setChangedFilesListener(null);
+  }
+
+  @Test
+  public void notifyCommandComplete_clearsListenerWhenAlreadyDrained() throws Exception {
+    skyframeExecutor.drainChangedFiles();
+    skyframeExecutor.setChangedFilesListener(ignored -> {});
+
+    skyframeExecutor.notifyCommandComplete(reporter);
+
+    skyframeExecutor.setChangedFilesListener(ignored -> {});
+    skyframeExecutor.setChangedFilesListener(null);
   }
 
   private void syncSkyframeExecutor() throws InterruptedException, AbruptExitException {

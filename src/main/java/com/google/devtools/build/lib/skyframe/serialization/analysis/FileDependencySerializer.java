@@ -67,6 +67,9 @@ import com.google.devtools.build.lib.skyframe.serialization.StringKey;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatus;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses.WriteStatusBuilder;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.ConstantFileData;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.ConstantListingData;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.ConstantNodeData;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.FileDataInfo;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.FileDataInfoOrFuture;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.InvalidationDataInfoOrFuture.FileInvalidationDataInfo;
@@ -527,7 +530,7 @@ final class FileDependencySerializer {
     public ListenableFuture<Void> apply(FileDataInfo parentData) {
       RootedPath realParentPath =
           switch (parentData) {
-            case CONSTANT_FILE ->
+            case ConstantFileData _ ->
                 // Assumes that BundledFileSystem does not symlink outside of BundledFileSystem.
                 uploader.parentRootedPath;
             case FileInvalidationDataInfo parentReference -> {
@@ -750,7 +753,7 @@ final class FileDependencySerializer {
     public ListenableFuture<Void> apply(FileDataInfo realParentData) {
       RootedPath resolvedParentRootedPath;
       switch (realParentData) {
-        case CONSTANT_FILE ->
+        case ConstantFileData _ ->
             // Assumes that symlinks in BundledFileSystem do not escape.
             resolvedParentRootedPath = parentPath;
         case FileInvalidationDataInfo parentReference -> {
@@ -813,7 +816,7 @@ final class FileDependencySerializer {
       long fileMtsv;
       RootedPath realPath;
       switch (info) {
-        case CONSTANT_FILE -> {
+        case ConstantFileData _ -> {
           // reached only for the root directory
           realPath = rootedPath;
           fileMtsv = LongVersionGetter.MINIMAL;
@@ -948,7 +951,7 @@ final class FileDependencySerializer {
         switch (node.getAnalysisDependency(i)) {
           case AbstractNestedFileOpNodes nestedKeys -> {
             switch (getSuccessfulNodeDataInfo(nestedKeys)) {
-              case CONSTANT_NODE -> {} // Constant nodes have no invalidation dependencies.
+              case ConstantNodeData _ -> {} // Constant nodes have no invalidation dependencies.
               case NodeInvalidationDataInfo nodeInfo -> nodeDependencies.add(nodeInfo);
             }
           }
@@ -1056,7 +1059,7 @@ final class FileDependencySerializer {
           case FileKey fileKey -> {
             switch (getSuccessfulFileDataInfo(fileKey)) {
               // Constant files never change; no invalidation data needed.
-              case CONSTANT_FILE -> {}
+              case ConstantFileData _ -> {}
               case FileInvalidationDataInfo fileInfo -> {
                 int id = leafIds.getAnalysisId(fileKey);
                 if (union.checkedAdd(id)) {
@@ -1069,7 +1072,7 @@ final class FileDependencySerializer {
           case DirectoryListingKey listingKey -> {
             switch (getSuccessfulListingDataInfo(listingKey)) {
               // Constant listings never change; no invalidation data needed.
-              case CONSTANT_LISTING -> {}
+              case ConstantListingData _ -> {}
               case ListingInvalidationDataInfo listingInfo -> {
                 int id = leafIds.getAnalysisId(listingKey);
                 if (union.checkedAdd(id)) {
@@ -1091,7 +1094,7 @@ final class FileDependencySerializer {
         case NestedFileOpNodesWithSource withSource -> {
           FileKey source = withSource.source();
           switch (getSuccessfulFileDataInfo(source)) {
-            case CONSTANT_FILE -> {} // Source file is constant; no invalidation data needed.
+            case ConstantFileData _ -> {} // Source file is constant; no invalidation data needed.
             case FileInvalidationDataInfo fileInfo -> {
               int sourceLeafId = leafIds.getSourceId(source);
               if (union.checkedAdd(sourceLeafId)) {

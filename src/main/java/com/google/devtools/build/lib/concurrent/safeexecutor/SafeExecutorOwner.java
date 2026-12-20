@@ -83,11 +83,6 @@ public final class SafeExecutorOwner implements SafeExecutor {
   }
 
   @Override
-  public Executor getInternalUnsafeExecutor() {
-    return delegate;
-  }
-
-  @Override
   public void execute(RejectionHandlingRunnable task) {
     Preconditions.checkNotNull(task, "task");
     try {
@@ -212,6 +207,17 @@ public final class SafeExecutorOwner implements SafeExecutor {
   @VisibleForTesting
   public boolean isTerminatedForTesting() {
     return delegate.isTerminated() && rejectionDispatcher.isTerminated();
+  }
+
+  /**
+   * Returns the underlying unsafe {@link Executor} delegate for Guava framework integration (e.g.
+   * {@link SafeFutures}).
+   *
+   * <p>Warning: Direct calls to {@code execute(Runnable)} on this executor bypass {@link
+   * SafeExecutor} rejection guards and should not be used in general application code.
+   */
+  Executor getInternalUnsafeExecutor() {
+    return delegate;
   }
 
   /**

@@ -33,6 +33,7 @@ import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.PathMapper;
@@ -41,6 +42,7 @@ import com.google.devtools.build.lib.analysis.ActionsProvider;
 import com.google.devtools.build.lib.analysis.BuildSettingProvider;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.RuleContext;
 import com.google.devtools.build.lib.analysis.RuleDefinition;
 import com.google.devtools.build.lib.analysis.TransitiveInfoCollection;
 import com.google.devtools.build.lib.analysis.actions.BuildInfoFileWriteAction;
@@ -1266,6 +1268,225 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     PathFragment fragment = artifact.getRootRelativePath();
     assertThat(fragment.getPathString()).isEqualTo("foo/a/c");
     assertThat(artifact.isTreeArtifact()).isTrue();
+  }
+
+  // Verifies valid in-package, normalized-uplevel, and same-package sibling (source and
+  // generated) symlinks.
+  @Test
+  public void declareSymlinkValid() throws Exception {
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//foo:foo"));
+
+    Artifact direct = (Artifact) ev.eval("ruleContext.actions.declare_symlink('sub/direct_link')");
+    Artifact normalized =
+        (Artifact) ev.eval("ruleContext.actions.declare_symlink('sub/../normalized_link')");
+    Artifact sourceSibling =
+        (Artifact)
+            ev.eval(
+                "ruleContext.actions.declare_symlink("
+                    + "'sibling_link', sibling = ruleContext.files.srcs[0])");
+    Artifact generatedSibling =
+        (Artifact)
+            ev.eval(
+                "ruleContext.actions.declare_symlink("
+                    + "'gen_sibling_link',"
+                    + " sibling = ruleContext.actions.declare_file('sub/generated.txt'))");
+
+    ImmutableList<Artifact> outputs =
+        ImmutableList.of(direct, normalized, sourceSibling, generatedSibling);
+    assertThat(outputs.stream().map(Artifact::getRootRelativePathString))
+        .containsExactly(
+            "foo/sub/direct_link",
+            "foo/normalized_link",
+            "foo/sibling_link",
+            "foo/sub/gen_sibling_link");
+    assertThat(outputs.stream().map(Artifact::isSymlink)).containsExactly(true, true, true, true);
+  }
+
+  // Verifies that declare_symlink accepts paths in a subpackage of the current package (both with
+  // and without a sibling), matching declare_file and declare_directory.
+  @Test
+  public void declareSymlinkValid_subpackage() throws Exception {
+    scratch.file("parent/subpkg/input.txt", "Input file");
+    scratch.file("parent/subpkg/BUILD", "exports_files(['input.txt'])");
+    scratch.file(
+        "parent/BUILD",
+        """
+        genrule(
+            name = 'target',
+            srcs = ['//parent/subpkg:input.txt'],
+            outs = ['out.txt'],
+            cmd = 'dummy',
+        )
+        """);
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//parent:target"));
+
+    Artifact direct =
+        (Artifact) ev.eval("ruleContext.actions.declare_symlink('subpkg/direct_link')");
+    Artifact sibling =
+        (Artifact)
+            ev.eval(
+                "ruleContext.actions.declare_symlink("
+                    + "'sibling_link', sibling = ruleContext.files.srcs[0])");
+
+    ImmutableList<Artifact> outputs = ImmutableList.of(direct, sibling);
+    assertThat(outputs.stream().map(Artifact::getRootRelativePathString))
+        .containsExactly("parent/subpkg/direct_link", "parent/subpkg/sibling_link");
+    assertThat(outputs.stream().map(Artifact::isSymlink)).containsExactly(true, true);
+  }
+
+  // Verifies that declare_symlink rejects an uplevel path outside the target package.
+  @Test
+  public void declareSymlinkInvalidDirectory_uplevelPath() throws Exception {
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//foo:foo"));
+    ev.checkEvalErrorContains(
+        "the output symlink 'other/link' is not under package directory 'foo' for target"
+            + " '//foo:foo'",
+        "ruleContext.actions.declare_symlink('../other/link')");
+  }
+
+  // Verifies that a sibling package sharing a name prefix (foo vs foo2) is rejected.
+  @Test
+  public void declareSymlinkInvalidDirectory_siblingPrefixPackage() throws Exception {
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//foo:foo"));
+    ev.checkEvalErrorContains(
+        "the output symlink 'foo2/link' is not under package directory 'foo' for target"
+            + " '//foo:foo'",
+        "ruleContext.actions.declare_symlink('../foo2/link')");
+  }
+
+  // Verifies that declare_symlink rejects absolute paths in both subpackages and the root package.
+  @Test
+  public void declareSymlinkInvalidDirectory_absolutePath() throws Exception {
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//foo:foo"));
+    ev.checkEvalErrorContains(
+        "the output symlink '/foo/link' is not under package directory 'foo' for target"
+            + " '//foo:foo'",
+        "ruleContext.actions.declare_symlink('/foo/link')");
+
+    scratch.file("BUILD", "filegroup(name = 'root_target')");
+    invalidatePackages();
+    setRuleContext(createRuleContext("//:root_target"));
+    ev.checkEvalErrorContains(
+        "the output symlink '/foo/link' is not under package directory '' for target"
+            + " '//:root_target'",
+        "ruleContext.actions.declare_symlink('/foo/link')");
+  }
+
+  // Verifies that declare_symlink rejects a sibling artifact from another package.
+  @Test
+  public void declareSymlinkInvalidDirectory_crossPackageSibling() throws Exception {
+    scratch.file("dep/input.txt", "Input file");
+    scratch.file("dep/BUILD", "exports_files(['input.txt'])");
+    scratch.file(
+        "caller/BUILD",
+        """
+        genrule(
+            name = 'target',
+            srcs = ['//dep:input.txt'],
+            outs = ['out.txt'],
+            cmd = 'dummy',
+        )
+        """);
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//caller:target"));
+    ev.checkEvalErrorContains(
+        "the output symlink 'dep/link' is not under package directory 'caller' for target"
+            + " '//caller:target'",
+        "ruleContext.actions.declare_symlink('link', sibling = ruleContext.files.srcs[0])");
+  }
+
+  // Verifies that declare_symlink rejects uplevel paths relative to a same-package sibling.
+  @Test
+  public void declareSymlinkInvalidDirectory_samePackageSiblingWithUplevel() throws Exception {
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//foo:foo"));
+    ev.checkEvalErrorContains(
+        "the output symlink 'other/link' is not under package directory 'foo' for target"
+            + " '//foo:foo'",
+        "ruleContext.actions.declare_symlink('../../other/link',"
+            + " sibling = ruleContext.actions.declare_file('sub/input.txt'))");
+  }
+
+  // Verifies that declare_symlink rejects an absolute path with a same-package sibling.
+  @Test
+  public void declareSymlinkInvalidDirectory_samePackageSiblingWithAbsolutePath() throws Exception {
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//foo:foo"));
+    ev.checkEvalErrorContains(
+        "the output symlink '/foo/link' is not under package directory 'foo' for target"
+            + " '//foo:foo'",
+        "ruleContext.actions.declare_symlink('/foo/link', sibling = ruleContext.files.srcs[0])");
+  }
+
+  // Verifies that declaring a symlink as a sibling of an empty-path artifact reports a clean error
+  // in both the root package and a subpackage.
+  @Test
+  public void declareSymlinkInvalidDirectory_emptyPathSibling() throws Exception {
+    useConfiguration("--allow_unresolved_symlinks");
+    setRuleContext(createRuleContext("//foo:foo"));
+    ev.checkEvalErrorContains(
+        "the output symlink 'other' is not under package directory 'foo' for target '//foo:foo'",
+        "ruleContext.actions.declare_symlink('other',"
+            + " sibling = ruleContext.actions.declare_symlink(''))");
+
+    scratch.file("BUILD", "filegroup(name = 'root_target')");
+    invalidatePackages();
+    setRuleContext(createRuleContext("//:root_target"));
+    ev.checkEvalErrorContains(
+        "cannot declare output symlink 'link' as a sibling of '', which has no parent directory",
+        "ruleContext.actions.declare_symlink('link',"
+            + " sibling = ruleContext.actions.declare_symlink(''))");
+  }
+
+  // Verifies RuleContext.getSymlinkArtifact requires paths to be under the package directory.
+  @Test
+  public void ruleContextGetSymlinkArtifact() throws Exception {
+    RuleContext fooRuleContext = createRuleContext("//foo:foo").getRuleContext();
+    ArtifactRoot fooBinDir = fooRuleContext.getBinDirectory();
+    Artifact valid =
+        fooRuleContext.getSymlinkArtifact(PathFragment.create("foo/sub/link"), fooBinDir);
+    assertThat(valid.getRootRelativePathString()).isEqualTo("foo/sub/link");
+    assertThat(valid.isSymlink()).isTrue();
+
+    for (String outsidePath : ImmutableList.of("bar/link", "foo2/link", "/foo/link", "../link")) {
+      PathFragment path = PathFragment.create(outsidePath);
+      IllegalStateException thrown =
+          assertThrows(
+              IllegalStateException.class,
+              () -> fooRuleContext.getSymlinkArtifact(path, fooBinDir));
+      assertThat(thrown)
+          .hasMessageThat()
+          .isEqualTo(
+              String.format(
+                  "Output artifact '%s' not under package directory 'foo' for target '//foo:foo'",
+                  outsidePath));
+    }
+
+    scratch.file("BUILD", "filegroup(name = 'root_target')");
+    invalidatePackages();
+    RuleContext rootRuleContext = createRuleContext("//:root_target").getRuleContext();
+    ArtifactRoot rootBinDir = rootRuleContext.getBinDirectory();
+    PathFragment absolutePath = PathFragment.create("/link");
+    IllegalStateException absoluteThrown =
+        assertThrows(
+            IllegalStateException.class,
+            () -> rootRuleContext.getSymlinkArtifact(absolutePath, rootBinDir));
+    assertThat(absoluteThrown)
+        .hasMessageThat()
+        .isEqualTo(
+            "Output artifact '/link' not under package directory '' for target '//:root_target'");
+
+    PathFragment uplevelPath = PathFragment.create("../link");
+    IllegalArgumentException uplevelThrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> rootRuleContext.getSymlinkArtifact(uplevelPath, rootBinDir));
+    assertThat(uplevelThrown).hasMessageThat().isEqualTo("../link");
   }
 
   @Test
@@ -2960,6 +3181,7 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     ev.update("action2", ev.eval("ruleContext.attr.dep[Actions].by_file[file2]"));
 
     assertThat(ev.eval("action1.inputs")).isInstanceOf(Depset.class);
+    assertThat(ev.eval("action1.tools")).isInstanceOf(Depset.class);
     assertThat(ev.eval("action1.outputs")).isInstanceOf(Depset.class);
 
     assertThat(ev.eval("action1.argv")).isEqualTo(Starlark.NONE);
@@ -2967,9 +3189,50 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     assertThat(ev.eval("action1.substitutions")).isEqualTo(Starlark.NONE);
 
     assertThat(ev.eval("action1.inputs.to_list()")).isEqualTo(ev.eval("[]"));
+    assertThat(ev.eval("action1.tools.to_list()")).isEqualTo(ev.eval("[]"));
     assertThat(ev.eval("action1.outputs.to_list()")).isEqualTo(ev.eval("[file1]"));
     assertThat(ev.eval("action2.inputs.to_list()")).isEqualTo(ev.eval("[file1]"));
+    assertThat(ev.eval("action2.tools.to_list()")).isEqualTo(ev.eval("[]"));
     assertThat(ev.eval("action2.outputs.to_list()")).isEqualTo(ev.eval("[file2]"));
+  }
+
+  @Test
+  public void testActionTools() throws Exception {
+    scratch.file(
+        "test/rules.bzl",
+        """
+        load('//test:providers.bzl', 'AInfo')
+        def _undertest_impl(ctx):
+          inp = ctx.actions.declare_file('inp.txt')
+          tool = ctx.actions.declare_file('tool.sh')
+          out = ctx.actions.declare_file('out.txt')
+          ctx.actions.write(output = inp, content = 'input')
+          ctx.actions.write(output = tool, content = '#!/bin/sh', is_executable = True)
+          ctx.actions.run_shell(
+              outputs = [out],
+              inputs = [inp],
+              tools = [tool],
+              command = tool.path + ' ' + inp.path + ' > ' + out.path,
+          )
+          return AInfo(inp = inp, tool = tool, out = out)
+        undertest_rule = rule(
+            implementation = _undertest_impl,
+            _skylark_testable = True,
+        )
+        """,
+        testingRuleDefinition);
+    scratch.file("test/BUILD", simpleBuildDefinition);
+    StarlarkRuleContext ruleContext = createRuleContext("//test:testing");
+    setRuleContext(ruleContext);
+    ev.update("AInfo", StarlarkProvider.builder(Location.BUILTIN).buildExported(A_KEY));
+    ev.update("inp", ev.eval("ruleContext.attr.dep[AInfo].inp"));
+    ev.update("tool", ev.eval("ruleContext.attr.dep[AInfo].tool"));
+    ev.update("out", ev.eval("ruleContext.attr.dep[AInfo].out"));
+    ev.update("action", ev.eval("ruleContext.attr.dep[Actions].by_file[out]"));
+
+    assertThat(ev.eval("action.tools")).isInstanceOf(Depset.class);
+    assertThat(ev.eval("action.tools.to_list()")).isEqualTo(ev.eval("[tool]"));
+    assertThat(ev.eval("action.inputs.to_list()")).isEqualTo(ev.eval("[inp, tool]"));
   }
 
   // For created_actions() tests, the "undertest" rule represents both the code under test and the

@@ -20,8 +20,10 @@ import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.getFirs
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
+import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
+import com.google.devtools.build.lib.actions.ActionTemplate;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
@@ -29,6 +31,7 @@ import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.FileProvider;
 import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkMapActionTemplate;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.events.NullEventHandler;
 import com.google.devtools.build.lib.packages.util.Crosstool.CcToolchainConfig;
@@ -104,7 +107,7 @@ cc_template_library = rule(
     assertThat(objectFiles.isTreeArtifact()).isTrue();
 
     ActionAnalysisMetadata metadata = getActionGraph().getGeneratingAction(objectFiles);
-    CppCompileActionTemplate compileActionTemplate = (CppCompileActionTemplate) metadata;
+    ActionTemplate<?> compileActionTemplate = asCompileActionTemplate(metadata);
 
     assertThat(Artifact.toRootRelativePaths(compileActionTemplate.getInputs()))
         .containsAtLeast(
@@ -118,12 +121,12 @@ cc_template_library = rule(
         TreeFileArtifact.createTreeOutput((TreeArtifact) sources, "children/child0.cc");
     TreeFileArtifact headerTreeFileArtifact =
         TreeFileArtifact.createTreeOutput((TreeArtifact) sources, "children/child0.h");
-    ImmutableList<CppCompileAction> compileActions =
+    ImmutableList<? extends Action> compileActions =
         compileActionTemplate.generateActionsForInputArtifacts(
             ImmutableList.of(sourceTreeFileArtifact, headerTreeFileArtifact),
             ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER,
             NullEventHandler.INSTANCE);
-    CppCompileAction compileAction = Iterables.getOnlyElement(compileActions);
+    CppCompileAction compileAction = (CppCompileAction) Iterables.getOnlyElement(compileActions);
 
     assertThat(Artifact.toRootRelativePaths(compileAction.getInputs()))
         .containsAtLeast(
@@ -141,6 +144,8 @@ cc_template_library = rule(
           .isEqualTo("main/_pic_objs/main/0/cc_sources");
       assertThat(Artifact.toRootRelativePaths(compileAction.getOutputs()))
           .contains("main/_pic_objs/main/0/cc_sources/children/child0.pic.o");
+      assertThat(compileAction.getDotdFile().getRootRelativePathString())
+          .isEqualTo("main/_pic_dotd/main/0/cc_sources/children/child0.pic.o.d");
     } else {
       assertThat(objectFiles.getExecPathString())
           .isEqualTo(binDir + "/main/_objs/main/0/cc_sources");
@@ -150,7 +155,20 @@ cc_template_library = rule(
           .isEqualTo("main/_objs/main/0/cc_sources");
       assertThat(Artifact.toRootRelativePaths(compileAction.getOutputs()))
           .contains("main/_objs/main/0/cc_sources/children/child0.o");
+      assertThat(compileAction.getDotdFile().getRootRelativePathString())
+          .isEqualTo("main/_dotd/main/0/cc_sources/children/child0.o.d");
     }
+
+    TreeFileArtifact asmTreeFileArtifact =
+        TreeFileArtifact.createTreeOutput((TreeArtifact) sources, "children/child0.s");
+    CppCompileAction asmCompileAction =
+        (CppCompileAction)
+            Iterables.getOnlyElement(
+                compileActionTemplate.generateActionsForInputArtifacts(
+                    ImmutableList.of(asmTreeFileArtifact),
+                    ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER,
+                    NullEventHandler.INSTANCE));
+    assertThat(asmCompileAction.getDotdFile()).isNull();
   }
 
   @Test
@@ -240,7 +258,8 @@ cc_template_library = rule(
         .setupCcToolchainConfig(
             mockToolsConfig,
             CcToolchainConfig.builder().withFeatures(CppRuleClasses.PARSE_HEADERS));
-    useConfiguration("--features=parse_headers", "--features=cc_include_scanning");
+    useConfiguration(
+        "--features=parse_headers", "--cc_include_scanning", "--features=cc_include_scanning");
     scratch.file(
         "main/BUILD",
         "load('//test:cc_template_library.bzl', 'cc_template_library')",
@@ -255,17 +274,18 @@ cc_template_library = rule(
         .isEqualTo(binDir + "/main/_objs/main/cc_headers");
 
     ActionAnalysisMetadata metadata = getActionGraph().getGeneratingAction(headerTokenFiles);
-    CppCompileActionTemplate compileActionTemplate = (CppCompileActionTemplate) metadata;
+    ActionTemplate<?> compileActionTemplate = asCompileActionTemplate(metadata);
 
     Artifact headers = getFirstArtifactEndingWith(compileActionTemplate.getInputs(), "cc_headers");
     TreeFileArtifact headerTreeFileArtifact =
         TreeFileArtifact.createTreeOutput((TreeArtifact) headers, "children/child0.h");
-    ImmutableList<CppCompileAction> headerCompileActions =
+    ImmutableList<? extends Action> headerCompileActions =
         compileActionTemplate.generateActionsForInputArtifacts(
             ImmutableList.of(headerTreeFileArtifact),
             ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER,
             NullEventHandler.INSTANCE);
-    CppCompileAction headerCompileAction = Iterables.getOnlyElement(headerCompileActions);
+    CppCompileAction headerCompileAction =
+        (CppCompileAction) Iterables.getOnlyElement(headerCompileActions);
 
     assertThat(Artifact.toRootRelativePaths(headerCompileAction.getInputs()))
         .containsAtLeast(
@@ -279,7 +299,7 @@ cc_template_library = rule(
 
   @Before
   public void setUp() throws Exception {
-    useConfiguration("--features=cc_include_scanning");
+    useConfiguration("--cc_include_scanning", "--features=cc_include_scanning");
   }
 
   private void writeTreeArtifactCcBzlAndHeader() throws Exception {
@@ -319,9 +339,9 @@ cc_template_library = rule(
         )
         """);
 
-    CppCompileActionTemplate libTemplate = findTemplate("//main:lib");
+    ActionTemplate<?> libTemplate = findTemplate("//main:lib");
     createBuildView();
-    CppCompileActionTemplate otherLibTemplate = findTemplate("//main:lib");
+    ActionTemplate<?> otherLibTemplate = findTemplate("//main:lib");
 
     assertThat(libTemplate).isNotSameInstanceAs(otherLibTemplate);
     assertThat(libTemplate.getKey(keyContext, /* inputMetadataProvider= */ null))
@@ -330,19 +350,44 @@ cc_template_library = rule(
 
   @Test
   public void testUsesCorrectModulesForNonPicCompiles() throws Exception {
-    useConfiguration("--compilation_mode=opt", "--features=cc_include_scanning");
+    useConfiguration(
+        "--compilation_mode=opt", "--cc_include_scanning", "--features=cc_include_scanning");
     CppCompileAction compileAction = createTestCaseUsingModules();
     assertThat(compileAction.getPrimaryOutput().getFilename()).isEqualTo("child0.o");
+    assertThat(compileAction.getDotdFile()).isNull();
     assertThat(artifactsToStrings(compileAction.getAllowedDerivedInputs()))
         .contains("bin main/_objs/a/a.pcm");
+    assertThat(artifactsToStrings(compileAction.getMandatoryInputs()))
+        .doesNotContain("bin main/_objs/a/a.pcm");
   }
 
   @Test
   public void testUsesCorrectModulesForPicCompiles() throws Exception {
     CppCompileAction compileAction = createTestCaseUsingModules();
     assertThat(compileAction.getPrimaryOutput().getFilename()).isEqualTo("child0.pic.o");
+    assertThat(compileAction.getDotdFile()).isNull();
     assertThat(artifactsToStrings(compileAction.getAllowedDerivedInputs()))
         .contains("bin main/_objs/a/a.pic.pcm");
+    assertThat(artifactsToStrings(compileAction.getMandatoryInputs()))
+        .doesNotContain("bin main/_objs/a/a.pic.pcm");
+  }
+
+  @Test
+  public void testHeaderModulesNotInTemplateInputsWithoutIncludeScanning() throws Exception {
+    useConfiguration("--nocc_include_scanning");
+    CppCompileAction compileAction = createTestCaseUsingModules();
+    assertThat(compileAction.getPrimaryOutput().getFilename()).isEqualTo("child0.pic.o");
+    assertThat(artifactsToStrings(compileAction.getMandatoryInputs()))
+        .contains("bin main/_objs/a/a.pic.pcm");
+  }
+
+  @Test
+  public void testNonPicHeaderModulesNotInTemplateInputsWithoutIncludeScanning() throws Exception {
+    useConfiguration("--compilation_mode=opt", "--nocc_include_scanning");
+    CppCompileAction compileAction = createTestCaseUsingModules();
+    assertThat(compileAction.getPrimaryOutput().getFilename()).isEqualTo("child0.o");
+    assertThat(artifactsToStrings(compileAction.getMandatoryInputs()))
+        .contains("bin main/_objs/a/a.pcm");
   }
 
   private CppCompileAction createTestCaseUsingModules() throws Exception {
@@ -375,24 +420,27 @@ cc_template_library = rule(
             deps = [":a"],
         )
         """);
-    CppCompileActionTemplate template = findTemplate("//main:lib");
+    ActionTemplate<?> template = findTemplate("//main:lib");
+    assertTemplateInputsContainNoHeaderModules(template);
     Artifact sources = getFirstArtifactEndingWith(template.getInputs(), "tree_artifact");
     TreeFileArtifact sourceTreeFileArtifact =
         TreeFileArtifact.createTreeOutput((TreeArtifact) sources, "children/child0.cc");
-    ImmutableList<CppCompileAction> compileActions =
+    ImmutableList<? extends Action> compileActions =
         template.generateActionsForInputArtifacts(
             ImmutableList.of(sourceTreeFileArtifact),
             ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER,
             NullEventHandler.INSTANCE);
-    return Iterables.getOnlyElement(compileActions);
+    return (CppCompileAction) Iterables.getOnlyElement(compileActions);
   }
 
   @Test
   public void testUsesCorrectModulesForNonPicHeaderCompiles() throws Exception {
-    useConfiguration("--compilation_mode=opt", "--features=cc_include_scanning");
+    useConfiguration(
+        "--compilation_mode=opt", "--cc_include_scanning", "--features=cc_include_scanning");
     CppCompileAction compileAction = createTestCaseUsingModulesForParseHeaders();
     // Header compile actions will always prefer PIC if available.
     assertThat(compileAction.getPrimaryOutput().getFilename()).isEqualTo("child0.h.processed");
+    assertThat(compileAction.getDotdFile()).isNull();
     assertThat(artifactsToStrings(compileAction.getAllowedDerivedInputs()))
         .contains("bin main/_objs/a/a.pic.pcm");
   }
@@ -401,6 +449,7 @@ cc_template_library = rule(
   public void testUsesCorrectModulesForPicHeaderCompiles() throws Exception {
     CppCompileAction compileAction = createTestCaseUsingModulesForParseHeaders();
     assertThat(compileAction.getPrimaryOutput().getFilename()).isEqualTo("child0.h.processed");
+    assertThat(compileAction.getDotdFile()).isNull();
     assertThat(artifactsToStrings(compileAction.getAllowedDerivedInputs()))
         .contains("bin main/_objs/a/a.pic.pcm");
   }
@@ -441,16 +490,107 @@ cc_template_library = rule(
             deps = [":a"],
         )
         """);
-    CppCompileActionTemplate template = findTemplate("//main:lib");
+    ActionTemplate<?> template = findTemplate("//main:lib");
+    assertTemplateInputsContainNoHeaderModules(template);
     Artifact sources = getFirstArtifactEndingWith(template.getInputs(), "tree_artifact");
     TreeFileArtifact headerTreeFileArtifact =
         TreeFileArtifact.createTreeOutput((TreeArtifact) sources, "children/child0.h");
-    ImmutableList<CppCompileAction> compileActions =
+    ImmutableList<? extends Action> compileActions =
         template.generateActionsForInputArtifacts(
             ImmutableList.of(headerTreeFileArtifact),
             ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER,
             NullEventHandler.INSTANCE);
-    return Iterables.getOnlyElement(compileActions);
+    return (CppCompileAction) Iterables.getOnlyElement(compileActions);
+  }
+
+  @Test
+  public void testSeparateHeaderModuleNotInTemplateInputs() throws Exception {
+    getAnalysisMock()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(MockCcSupport.HEADER_MODULES_FEATURES, CppRuleClasses.SUPPORTS_PIC));
+    scratch.file("bazel_internal/test_rules/cc/BUILD");
+    scratch.file(
+        "bazel_internal/test_rules/cc/separate_module_template.bzl",
+        """
+        load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+
+        def _impl(ctx):
+            sources = ctx.actions.declare_directory("tree_sources")
+            ctx.actions.run_shell(
+                outputs = [sources],
+                command = "touch %s/a.cc" % sources.path,
+            )
+            feature_configuration = cc_common.configure_features(
+                ctx = ctx,
+                cc_toolchain = ctx.toolchains["__TOOLS_REPOSITORY__//tools/cpp:toolchain_type"].cc,
+                requested_features = ctx.features,
+                unsupported_features = ctx.disabled_features,
+            )
+            _, compilation_outputs = cc_common.compile(
+                actions = ctx.actions,
+                feature_configuration = feature_configuration,
+                cc_toolchain = ctx.toolchains["__TOOLS_REPOSITORY__//tools/cpp:toolchain_type"].cc,
+                srcs = [sources],
+                public_hdrs = ctx.files.hdrs,
+                separate_module_headers = ctx.files.separate_hdrs,
+                name = ctx.label.name,
+            )
+            return [DefaultInfo(files = depset(compilation_outputs.pic_objects))]
+
+        separate_module_template = rule(
+            implementation = _impl,
+            attrs = {
+                "hdrs": attr.label_list(allow_files = True),
+                "separate_hdrs": attr.label_list(allow_files = True),
+            },
+            toolchains = ["__TOOLS_REPOSITORY__//tools/cpp:toolchain_type"],
+            fragments = ["cpp"],
+        )
+        """
+            .replace("__TOOLS_REPOSITORY__", TestConstants.TOOLS_REPOSITORY.toString()));
+    scratch.file("main/pub.h", "int pub();");
+    scratch.file("main/sep.h", "int sep();");
+    scratch.file(
+        "main/BUILD",
+        """
+        load("//bazel_internal/test_rules/cc:separate_module_template.bzl", "separate_module_template")
+
+        separate_module_template(
+            name = "lib",
+            hdrs = ["pub.h"],
+            separate_hdrs = ["sep.h"],
+            features = [
+                "header_modules",
+                "use_header_modules",
+            ],
+        )
+        """);
+
+    ActionTemplate<?> template = findTemplate("//main:lib");
+    assertTemplateInputsContainNoHeaderModules(template);
+    Artifact sources = getFirstArtifactEndingWith(template.getInputs(), "tree_sources");
+    TreeFileArtifact sourceTreeFileArtifact =
+        TreeFileArtifact.createTreeOutput((TreeArtifact) sources, "a.cc");
+    ImmutableList<? extends Action> compileActions =
+        template.generateActionsForInputArtifacts(
+            ImmutableList.of(sourceTreeFileArtifact),
+            ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER,
+            NullEventHandler.INSTANCE);
+    CppCompileAction compileAction = (CppCompileAction) Iterables.getOnlyElement(compileActions);
+    assertThat(artifactsToStrings(compileAction.getAllowedDerivedInputs()))
+        .contains("bin main/_objs/lib/lib.sep.pic.pcm");
+  }
+
+  private static void assertTemplateInputsContainNoHeaderModules(ActionTemplate<?> template) {
+    // Action templates must not declare .pcm header modules as template inputs, or
+    // ActionTemplateExpansionFunction will eagerly evaluate every transitive .pcm module in
+    // Skyframe before include scanning runs.
+    for (Artifact input : template.getInputs().toList()) {
+      assertThat(input.getFilename()).doesNotMatch(".*\\.pcm$");
+    }
   }
 
   @Test
@@ -479,21 +619,39 @@ cc_template_library = rule(
         )
         """);
 
-    CppCompileActionTemplate lib1Template = findTemplate("//main:lib1");
-    CppCompileActionTemplate lib2Template = findTemplate("//main:lib2");
+    ActionTemplate<?> lib1Template = findTemplate("//main:lib1");
+    ActionTemplate<?> lib2Template = findTemplate("//main:lib2");
 
     assertThat(lib1Template.getKey(keyContext, /* inputMetadataProvider= */ null))
         .isNotEqualTo(lib2Template.getKey(keyContext, /* inputMetadataProvider= */ null));
   }
 
-  private CppCompileActionTemplate findTemplate(String target) throws Exception {
+  private static ActionTemplate<?> asCompileActionTemplate(ActionAnalysisMetadata metadata) {
+    // TODO: narrow to StarlarkMapActionTemplate once Bazel switches to a version of rules_cc
+    // that uses starlarkified CppCompileActionTemplate.
+    if (metadata instanceof CppCompileActionTemplate template) {
+      return template;
+    }
+    if (metadata instanceof StarlarkMapActionTemplate template) {
+      return template;
+    }
+    throw new AssertionError(
+        "Expected CppCompileActionTemplate or StarlarkMapActionTemplate, got " + metadata);
+  }
+
+  private ActionTemplate<?> findTemplate(String target) throws Exception {
     RuleConfiguredTarget configuredTarget = (RuleConfiguredTarget) getConfiguredTarget(target);
     for (ActionAnalysisMetadata metadata : configuredTarget.getActions()) {
-      if (metadata instanceof CppCompileActionTemplate cppCompileActionTemplate) {
-        return cppCompileActionTemplate;
+      // TODO: narrow to StarlarkMapActionTemplate once Bazel switches to a version of rules_cc
+      // that uses starlarkified CppCompileActionTemplate.
+      if (metadata instanceof CppCompileActionTemplate
+          || metadata instanceof StarlarkMapActionTemplate) {
+        return (ActionTemplate<?>) metadata;
       }
     }
-    throw new AssertionError("No CppCompileActionTemplate in " + configuredTarget.getActions());
+    throw new AssertionError(
+        "No CppCompileActionTemplate or StarlarkMapActionTemplate in "
+            + configuredTarget.getActions());
   }
 
 }

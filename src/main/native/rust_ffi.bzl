@@ -18,6 +18,7 @@
 # Adding a crate here links it into the server and exports all of its `bazel_*`
 # symbols on Linux, macOS, and Windows.
 RUST_FFI_DEPS = [
+    "//src/rust/common:panic_handler_ffi",
     # Installs TrackingAllocator as the #[global_allocator] for all Rust code in
     # every binary that links these crates.
     "//src/rust/common:tracking_allocator_ffi",
@@ -27,5 +28,6 @@ RUST_FFI_DEPS = [
 # Test-only Rust FFI crates linked alongside RUST_FFI_DEPS in the test native
 # bundle (never shipped in production Blaze/Bazel binaries).
 RUST_TEST_FFI_DEPS = [
+    "//src/rust/common:panic_test_helper_ffi",
     "//src/rust/common:tracking_allocator_test_ffi",
 ]

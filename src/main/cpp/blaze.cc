@@ -27,7 +27,6 @@
 
 #include <assert.h>
 #include <fcntl.h>
-#include <grpc/grpc.h>
 #include <grpc/support/time.h>
 #include <grpcpp/channel.h>
 #include <grpcpp/client_context.h>
@@ -85,6 +84,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/time/time.h"
+#include "grpc/grpc.h"
 
 using blaze_util::GetLastErrorString;
 
@@ -1180,6 +1180,9 @@ bool BlazeServer::Connect() {
   // locally over gRPC; so we want to ignore any configured proxies when setting
   // up a gRPC channel to the server.
   channel_args.SetInt(GRPC_ARG_ENABLE_HTTP_PROXY, 0);
+  // Use a fixed 1MiB flow control window. Good enough for a loopback interface.
+  channel_args.SetInt(GRPC_ARG_HTTP2_BDP_PROBE, 0);
+  channel_args.SetInt(GRPC_ARG_HTTP2_STREAM_LOOKAHEAD_BYTES, 1024 * 1024);
   std::shared_ptr<grpc::Channel> channel(grpc::CreateCustomChannel(
       port, grpc::InsecureChannelCredentials(), channel_args));
   std::unique_ptr<CommandServer::Stub> client(CommandServer::NewStub(channel));

@@ -18,9 +18,6 @@ import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Throwables.throwIfInstanceOf;
 import static com.google.common.base.Throwables.throwIfUnchecked;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.RemovalCause;
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -49,7 +46,6 @@ import com.google.devtools.build.skyframe.NodeEntry.DirtyType;
 import com.google.devtools.build.skyframe.NodeEntry.LifecycleState;
 import com.google.devtools.build.skyframe.NodeEntry.NodeValueAndRdepsToSignal;
 import com.google.devtools.build.skyframe.QueryableGraph.Reason;
-import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunction.Reset;
 import com.google.devtools.build.skyframe.SkyFunctionEnvironment.UndonePreviouslyRequestedDeps;
 import com.google.devtools.build.skyframe.SkyFunctionException.ReifiedSkyFunctionException;
@@ -104,11 +100,7 @@ abstract class AbstractParallelEvaluator {
   final ParallelEvaluatorContext evaluatorContext;
   final CycleDetector cycleDetector;
 
-  final Cache<SkyKey, SkyKeyComputeState> stateCache =
-      Caffeine.newBuilder()
-          .executor(Runnable::run) // run the removalListener immediately in the same thread
-          .removalListener((SkyKey k, SkyKeyComputeState v, RemovalCause cause) -> v.close())
-          .build();
+  final ComputeStateCache stateCache = new ComputeStateCache();
 
   AbstractParallelEvaluator(
       ProcessableGraph graph,
@@ -139,7 +131,9 @@ abstract class AbstractParallelEvaluator {
             errorInfoManager,
             graphInconsistencyReceiver,
             executor,
-            () -> new NodeEntryVisitor(executor, progressReceiver, Evaluate::new, stateCache),
+            () ->
+                new NodeEntryVisitor(
+                    executor, progressReceiver, Evaluate::new, stateCache.evictableCache()),
             stateCache,
             keepGoing);
   }
@@ -174,8 +168,7 @@ abstract class AbstractParallelEvaluator {
         this.depth = evaluatorContext.getNodeDepth(skyKey);
         boolean started =
             alreadyStarted
-                || (!skyKey.supportsPartialReevaluation()
-                    && stateCache.getIfPresent(skyKey) != null);
+                || (!skyKey.supportsPartialReevaluation() && stateCache.contains(skyKey));
         this.tier = started ? PriorityTier.IN_PROGRESS : PriorityTier.DEPTH_ORDERED;
       } else {
         // Priority fields are unused when DFS scheduling is disabled or skyKey routes to a
@@ -812,6 +805,7 @@ abstract class AbstractParallelEvaluator {
           // If the child error was catastrophic, committing this parent to the graph is not
           // necessary, but since we don't do error bubbling in catastrophes, it doesn't violate any
           // invariants either.
+          stateCache.invalidate(skyKey);
           Set<SkyKey> reverseDeps = env.commitAndGetParents(nodeEntry, /* expectDoneDeps= */ true);
           evaluatorContext.signalParentsAndEnqueueIfReady(
               skyKey, reverseDeps, nodeEntry.getVersion());

@@ -524,19 +524,9 @@ public class StarlarkCustomCommandLine extends CommandLine {
 
     private static boolean isChildOfSeenTreeArtifact(
         Artifact artifact, Set<Artifact> seenTreeArtifacts) {
-      if (seenTreeArtifacts.isEmpty() || !artifact.hasParent()) {
-        return false;
-      }
-      Artifact parent = artifact.getParent();
-      // Loop to handle subtree artifacts, even though in practice subtrees can only have one
-      // ancestor tree.
-      while (parent != null) {
-        if (seenTreeArtifacts.contains(parent)) {
-          return true;
-        }
-        parent = parent.getParent();
-      }
-      return false;
+      return !seenTreeArtifacts.isEmpty()
+          && artifact.hasParent()
+          && seenTreeArtifacts.contains(artifact.getParent());
     }
 
     private static List<Object> expandDirectories(

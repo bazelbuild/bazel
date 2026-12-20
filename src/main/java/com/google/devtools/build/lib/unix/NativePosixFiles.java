@@ -66,21 +66,19 @@ final class NativePosixFiles {
   static native void link(String oldpath, String newpath) throws NativePosixFilesException;
 
   /** How stat() and lstat() should handle errors. */
-  static final class StatErrorHandling {
+  enum StatErrorHandling {
+    /** Always throw an exception. */
+    ALWAYS_THROW('a'),
+    /** Throw an exception unless the error is ENOENT/ENOTDIR, in which case return null. */
+    THROW_UNLESS_NOT_FOUND('f'),
+    /** Never throw an exception. Return null instead. */
+    NEVER_THROW('n');
+
     private final char code;
 
-    private StatErrorHandling(char code) {
+    StatErrorHandling(char code) {
       this.code = code;
     }
-
-    /** Always throw an exception. */
-    static final StatErrorHandling ALWAYS_THROW = new StatErrorHandling('a');
-
-    /** Throw an exception unless the error is ENOENT/ENOTDIR, in which case return null. */
-    static final StatErrorHandling THROW_UNLESS_NOT_FOUND = new StatErrorHandling('f');
-
-    /** Never throw an exception. Return null instead. */
-    static final StatErrorHandling NEVER_THROW = new StatErrorHandling('n');
 
     private char getCode() {
       return code;
@@ -166,32 +164,23 @@ final class NativePosixFiles {
   /** A directory entry and its corresponding type, as returned by readdir(). */
   record Dirent(String name, Type type) {
     /** The type of the directory entry. */
-    static final class Type {
+    enum Type {
       /** Regular file. */
-      static final Type FILE = new Type();
-
+      FILE,
       /** Directory. */
-      static final Type DIRECTORY = new Type();
-
+      DIRECTORY,
       /** Symbolic link. */
-      static final Type SYMLINK = new Type();
-
+      SYMLINK,
       /** Character special device. */
-      static final Type CHAR = new Type();
-
+      CHAR,
       /** Block special device. */
-      static final Type BLOCK = new Type();
-
+      BLOCK,
       /** Named pipe. */
-      static final Type FIFO = new Type();
-
+      FIFO,
       /** Unix domain socket. */
-      static final Type SOCKET = new Type();
-
+      SOCKET,
       /** Unknown type. */
-      static final Type UNKNOWN = new Type();
-
-      private Type() {}
+      UNKNOWN,
     }
   }
 

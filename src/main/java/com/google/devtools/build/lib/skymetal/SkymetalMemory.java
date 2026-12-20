@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.skymetal;
 
 import static java.util.Objects.requireNonNull;
 
+import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 
 /**
@@ -44,6 +45,16 @@ public final class SkymetalMemory {
    */
   public static void reclaimOnGcNotification() {
     // TODO: b/587713227 - Reclaim native Skymetal memory once native-backed subsystems land.
+  }
+
+  /**
+   * Reclaims native Skymetal memory immediately after an explicit JVM GC at a quiescent point,
+   * using the default {@link MemoryMXBean}.
+   *
+   * @see #reclaimAfterExplicitGc(MemoryMXBean)
+   */
+  public static void reclaimAfterExplicitGc() {
+    reclaimAfterExplicitGc(ManagementFactory.getMemoryMXBean());
   }
 
   /**

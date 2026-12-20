@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.PackageManager;
 import com.google.devtools.build.lib.pkgcache.TestFilter;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -43,23 +44,37 @@ import javax.annotation.Nullable;
 @VisibleForTesting
 public final class TargetPatternPhaseValue implements SkyValue {
 
+  /** A target pattern that failed to parse and its error message. */
+  public record ParsingFailure(String targetPattern, String message) {
+    public ParsingFailure {
+      Preconditions.checkNotNull(targetPattern);
+      Preconditions.checkNotNull(message);
+    }
+  }
+
   private final ImmutableSet<Label> targetLabels;
   @Nullable private final ImmutableSet<Label> testsToRunLabels;
   private final ImmutableSet<Label> nonExpandedLabels;
   private final boolean hasError;
   private final boolean hasPostExpansionError;
+  private final ImmutableList<ParsingFailure> parsingFailures;
+  @Nullable private final DetailedExitCode errorDetailedExitCode;
 
   TargetPatternPhaseValue(
       ImmutableSet<Label> targetLabels,
       ImmutableSet<Label> testsToRunLabels,
       ImmutableSet<Label> nonExpandedLabels,
       boolean hasError,
-      boolean hasPostExpansionError) {
+      boolean hasPostExpansionError,
+      ImmutableList<ParsingFailure> parsingFailures,
+      @Nullable DetailedExitCode errorDetailedExitCode) {
     this.targetLabels = targetLabels;
     this.testsToRunLabels = testsToRunLabels;
     this.nonExpandedLabels = nonExpandedLabels;
     this.hasError = hasError;
     this.hasPostExpansionError = hasPostExpansionError;
+    this.parsingFailures = parsingFailures;
+    this.errorDetailedExitCode = errorDetailedExitCode;
   }
 
   /** Expensive. Results in a Skyframe evaluation. */
@@ -114,6 +129,19 @@ public final class TargetPatternPhaseValue implements SkyValue {
     return hasPostExpansionError;
   }
 
+  public ImmutableList<ParsingFailure> getParsingFailures() {
+    return parsingFailures;
+  }
+
+  /**
+   * Returns the most important {@link DetailedExitCode} encountered while parsing target patterns,
+   * or {@code null} if no target parsing exceptions were caught.
+   */
+  @Nullable
+  public DetailedExitCode getErrorDetailedExitCode() {
+    return errorDetailedExitCode;
+  }
+
   @Override
   public boolean equals(Object obj) {
     if (this == obj) {
@@ -126,7 +154,9 @@ public final class TargetPatternPhaseValue implements SkyValue {
         && Objects.equals(this.testsToRunLabels, that.testsToRunLabels)
         && this.nonExpandedLabels.equals(that.nonExpandedLabels)
         && this.hasError == that.hasError
-        && this.hasPostExpansionError == that.hasPostExpansionError;
+        && this.hasPostExpansionError == that.hasPostExpansionError
+        && this.parsingFailures.equals(that.parsingFailures)
+        && Objects.equals(this.errorDetailedExitCode, that.errorDetailedExitCode);
   }
 
   @Override
@@ -136,7 +166,9 @@ public final class TargetPatternPhaseValue implements SkyValue {
         this.testsToRunLabels,
         this.nonExpandedLabels,
         this.hasError,
-        this.hasPostExpansionError);
+        this.hasPostExpansionError,
+        this.parsingFailures,
+        this.errorDetailedExitCode);
   }
 
   /** Create a target pattern phase value key. */

@@ -20,13 +20,10 @@ import static org.junit.Assert.assertThrows;
 
 import java.util.Properties;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /**
  * Tests for {@link JUnit4Config}.
  */
-@RunWith(JUnit4.class)
 public class JUnit4ConfigTest {
 
   private JUnit4Config createConfigWithApiVersion(String apiVersion) {

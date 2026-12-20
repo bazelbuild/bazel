@@ -1561,6 +1561,224 @@ EOF
        || fail "Parsed dict not equal to expected value"
 }
 
+# Tests that use_netrc looks up the host that a URL refers to according to
+# RFC 3986, ignoring case, and that it ignores URLs whose authority contains
+# user information or is malformed. Since the .netrc file has a default entry,
+# ignoring a URL is observable: the URL is absent from the result.
+function test_use_netrc_url_authority() {
+  cat > .netrc <<'EOF'
+machine foo.example.org
+login foousername
+password foopass
+
+machine foo.example.org.
+login foodotusername
+password foodotpass
+
+machine MIXED.EXAMPLE.ORG
+login mixedupperusername
+password mixedupperpass
+
+machine Mixed.Example.Org
+login mixedusername
+password mixedpass
+
+machine [::1]
+login ipv6username
+password ipv6pass
+
+machine [2001:db8::1]
+login ipv6docusername
+password ipv6docpass
+
+# Password-only entry that is combined with an authorization pattern.
+machine bar.example.org
+password barpass
+
+# Entry without a password: matching URLs only cause a warning.
+machine qux.example.org
+
+default
+login defaultusername
+password defaultpass
+EOF
+  # The URLs are kept in a .bzl file written from a quoted here-document, so
+  # that the backslashes below reach Starlark unchanged.
+  cat > urls.bzl <<'EOF'
+urls = [
+    "https://foo.example.org/file1.tar",
+    # The scheme and the host are matched case-insensitively. An exact match of
+    # the host takes precedence, otherwise the last matching machine or pattern
+    # is used.
+    "HTTPS://FOO.EXAMPLE.ORG/file2.tar",
+    "https://MIXED.EXAMPLE.ORG/file3.tar",
+    "https://mixed.example.org/file4.tar",
+    "http://[2001:DB8::1]:8080/file5.tar",
+    "https://BAR.EXAMPLE.ORG#file6",
+    "https://Bar.Example.Org/file7.tar",
+    # The authority ends at the first "/", "?" or "#".
+    "https://foo.example.org?file=8",
+    "https://foo.example.org#file9",
+    "https://foo.example.org:/pkg/@scope/file10.tgz",
+    "https://foo.example.org/pkg/@scope/file11.tgz?a=b@c#d@e",
+    "https://other.example.org?@foo.example.org/file12.tar",
+    "https://other.example.org#@foo.example.org/file13.tar",
+    # An IPv6 address is looked up including its brackets.
+    "http://[::1]:8080/file14.tar",
+    "http://[::1]/file15.tar",
+    "http://[::1]:/f",
+    # A trailing dot is part of the host.
+    "https://foo.example.org./file16.tar",
+    # No machine matches, so the default entry is used.
+    "https://other.example.org/file17.tar",
+    # Case-variant duplicates of the same URL each receive an entry in the
+    # returned dict; getAuthHeaders deduplicates URI-equal keys.
+    "HTTPS://FOO.EXAMPLE.ORG/x",
+    "https://foo.example.org/x",
+    # Numeric ports are accepted even when they overflow Java's port range;
+    # URI.toURL() throws MalformedURLException before any request is sent.
+    "https://foo.example.org:99999999999/f",
+    # The matching machine has no password, so the default entry is not used.
+    "https://QUX.EXAMPLE.ORG/f",
+
+    # All remaining URLs are ignored.
+    # User information.
+    "https://foo.example.org:443@other.example.org/f",
+    "https://foo.example.org:abc@other.example.org/f",
+    "https://bar.example.org:443@other.example.org/f",
+    "https://user@foo.example.org/f",
+    "https://@foo.example.org/f",
+    "https://a@b@foo.example.org/f",
+    "http://[::1]@other.example.org/f",
+    "http://user@[::1]:8080/f",
+    # No host.
+    "https://:8080/f",
+    "https:///f",
+    "https://",
+    # Missing or unsupported scheme.
+    "//foo.example.org/f",
+    "foo.example.org/f",
+    "ftp://foo.example.org/f",
+    # Malformed port.
+    "https://foo.example.org:abc/f",
+    "https://foo.example.org:443:8080/f",
+    "http://[::1]:abc/f",
+    # Characters that are not allowed in a host.
+    "https://foo.example.org%40other.example.org/f",
+    "https://other.example.org\\foo/f",
+    "https://other.example.org /f",
+    "https://other.example.org\t/f",
+    "https://other.example.org\n/f",
+    "https://bücher.example.org/f",
+    # Malformed or unsupported IPv6 address.
+    "http://[]/f",
+    "http://[:]/f",
+    "http://[123]/f",
+    "http://[::1/f",
+    "http://[::1]extra/f",
+    "http://[fe80::1%25eth0]:8080/f",
+]
+EOF
+  cat > def.bzl <<'EOF'
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "read_netrc", "use_netrc")
+load("//:urls.bzl", "urls")
+
+def _impl(ctx):
+  rc = read_netrc(ctx, ctx.attr.path)
+  auth = use_netrc(rc, urls, {
+      "Bar.Example.Org": "Other <password>",
+      "bar.example.org": "Token <password>",
+  })
+  ctx.file("data.bzl", "auth = %s" % (auth,))
+  ctx.file("BUILD", "")
+  ctx.file("REPO.bazel", "")
+
+authrepo = repository_rule(
+  implementation = _impl,
+  attrs = {"path": attr.string()},
+)
+EOF
+
+  netrc_dir="$(pwd)"
+  if is_windows; then
+    netrc_dir="$(cygpath -m ${netrc_dir})"
+  fi
+
+  cat > $(setup_module_dot_bazel) <<EOF
+authrepo = use_repo_rule("//:def.bzl", "authrepo")
+
+authrepo(name = "auth", path = "${netrc_dir}/.netrc")
+EOF
+  cat > expected.bzl <<'EOF'
+def _basic(login, password):
+  return {"type": "basic", "login": login, "password": password}
+
+def _pattern(pattern, password):
+  return {"type": "pattern", "pattern": pattern, "password": password}
+
+_FOO = _basic("foousername", "foopass")
+_FOO_DOT = _basic("foodotusername", "foodotpass")
+_MIXED = _basic("mixedusername", "mixedpass")
+_MIXED_UPPER = _basic("mixedupperusername", "mixedupperpass")
+_IPV6 = _basic("ipv6username", "ipv6pass")
+_IPV6_DOC = _basic("ipv6docusername", "ipv6docpass")
+_BAR = _pattern("Token <password>", "barpass")
+_BAR_MIXED = _pattern("Other <password>", "barpass")
+_DEFAULT = _basic("defaultusername", "defaultpass")
+
+expected = {
+    "https://foo.example.org/file1.tar": _FOO,
+    "HTTPS://FOO.EXAMPLE.ORG/file2.tar": _FOO,
+    "https://MIXED.EXAMPLE.ORG/file3.tar": _MIXED_UPPER,
+    "https://mixed.example.org/file4.tar": _MIXED,
+    "http://[2001:DB8::1]:8080/file5.tar": _IPV6_DOC,
+    "https://BAR.EXAMPLE.ORG#file6": _BAR,
+    "https://Bar.Example.Org/file7.tar": _BAR_MIXED,
+    "https://foo.example.org?file=8": _FOO,
+    "https://foo.example.org#file9": _FOO,
+    "https://foo.example.org:/pkg/@scope/file10.tgz": _FOO,
+    "https://foo.example.org/pkg/@scope/file11.tgz?a=b@c#d@e": _FOO,
+    "https://other.example.org?@foo.example.org/file12.tar": _DEFAULT,
+    "https://other.example.org#@foo.example.org/file13.tar": _DEFAULT,
+    "http://[::1]:8080/file14.tar": _IPV6,
+    "http://[::1]/file15.tar": _IPV6,
+    "http://[::1]:/f": _IPV6,
+    "https://foo.example.org./file16.tar": _FOO_DOT,
+    "https://other.example.org/file17.tar": _DEFAULT,
+    "HTTPS://FOO.EXAMPLE.ORG/x": _FOO,
+    "https://foo.example.org/x": _FOO,
+    "https://foo.example.org:99999999999/f": _FOO,
+}
+EOF
+  cat > verify.bzl <<'EOF'
+load("@auth//:data.bzl", "auth")
+load("//:expected.bzl", "expected")
+load("//:urls.bzl", "urls")
+
+def check_equal_expected():
+  for url in urls:
+    if auth.get(url) != expected.get(url):
+      print("Computed value for %r: %s" % (url, auth.get(url)))
+      print("Expected value for %r: %s" % (url, expected.get(url)))
+  if auth == expected:
+    return "OK"
+  else:
+    return "BAD"
+EOF
+  cat > BUILD <<'EOF'
+load("//:verify.bzl", "check_equal_expected")
+genrule(
+  name = "check_expected",
+  outs = ["check_expected.txt"],
+  cmd = "echo %s > $@" % (check_equal_expected(),)
+)
+EOF
+  bazel build //:check_expected &> $TEST_log || fail "Expected success"
+  grep 'OK' `bazel info bazel-bin`/check_expected.txt \
+       || fail "Authentication merged incorrectly"
+  expect_log "WARNING: Found machine in \.netrc for URL https://QUX\.EXAMPLE\.ORG/f, but no password\."
+}
+
 function test_use_netrc() {
     # Test the starlark utility function use_netrc.
   cat > .netrc <<'EOF'
@@ -1688,6 +1906,69 @@ EOF
   grep 'OK' `bazel info bazel-bin`/check_expected.txt \
        || fail "Authentication information should not have been reevaluated"
   expect_not_log "authrepo is being evaluated"
+}
+
+function test_use_netrc_falsy_patterns() {
+  cat > .netrc <<'EOF'
+machine example.com
+login user
+password secret
+EOF
+  cat > def.bzl <<'EOF'
+load("@bazel_tools//tools/build_defs/repo:utils.bzl", "read_netrc", "use_netrc")
+
+def _impl(ctx):
+  rc = read_netrc(ctx, ctx.attr.path)
+  expected = {
+      "https://example.com/foo.tar": {
+          "type": "basic",
+          "login": "user",
+          "password": "secret",
+      },
+  }
+  results = [
+      use_netrc({}, [], "") == {},
+      use_netrc({}, [], None) == {},
+      use_netrc(rc, ["https://example.com/foo.tar"], "") == expected,
+      use_netrc(rc, ["https://example.com/foo.tar"], None) == expected,
+  ]
+  ctx.file("data.bzl", "ok = %s" % (all(results),))
+  ctx.file("BUILD", "")
+  ctx.file("REPO.bazel", "")
+
+authrepo = repository_rule(
+    implementation = _impl,
+    attrs = {"path": attr.string()},
+)
+EOF
+
+  netrc_dir="$(pwd)"
+  if is_windows; then
+    netrc_dir="$(cygpath -m ${netrc_dir})"
+  fi
+
+  cat > $(setup_module_dot_bazel) <<EOF
+authrepo = use_repo_rule("//:def.bzl", "authrepo")
+
+authrepo(name = "auth", path = "${netrc_dir}/.netrc")
+EOF
+  cat > verify.bzl <<'EOF'
+load("@auth//:data.bzl", "ok")
+
+def check():
+  return "OK" if ok else "BAD"
+EOF
+  cat > BUILD <<'EOF'
+load("//:verify.bzl", "check")
+genrule(
+  name = "check",
+  outs = ["check.txt"],
+  cmd = "echo %s > $@" % (check(),),
+)
+EOF
+  bazel build //:check &> $TEST_log || fail "Expected success"
+  grep 'OK' `bazel info bazel-bin`/check.txt \
+       || fail "use_netrc failed with falsy patterns"
 }
 
 # Sets up a repository rule that calls `read_user_netrc` and a target that

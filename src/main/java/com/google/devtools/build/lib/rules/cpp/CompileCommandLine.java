@@ -20,6 +20,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.actions.AbstractCommandLine;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.CommandLineExpansionException;
+import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures.ExpansionException;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures.FeatureConfiguration;
@@ -133,10 +134,20 @@ public final class CompileCommandLine {
     return new AbstractCommandLine() {
 
       @Override
-      public Iterable<String> arguments() throws CommandLineExpansionException {
+      public ImmutableList<String> arguments() throws CommandLineExpansionException {
+        return arguments(/* inputMetadataProvider= */ null, PathMapper.NOOP);
+      }
+
+      @Override
+      public ImmutableList<String> arguments(
+          @Nullable InputMetadataProvider inputMetadataProvider, PathMapper pathMapper)
+          throws CommandLineExpansionException {
         CcToolchainVariables overwrittenVariables = cppCompileAction.getOverwrittenVariables();
-        List<String> compilerOptions = getCompilerOptions(overwrittenVariables, PathMapper.NOOP);
-        return ImmutableList.<String>builder().add(getToolPath()).addAll(compilerOptions).build();
+        List<String> compilerOptions = getCompilerOptions(overwrittenVariables, pathMapper);
+        return ImmutableList.<String>builder()
+            .add(getToolPathForCommandLine(pathMapper))
+            .addAll(compilerOptions)
+            .build();
       }
     };
   }

@@ -101,6 +101,50 @@ java_test(
     ],
 )
 
+java_binary(
+    name = "panic_handler_test_helper",
+    testonly = True,
+    srcs = ["PanicHandlerTestHelper.java"],
+    jvm_flags = ["--enable-native-access=ALL-UNNAMED"],
+    main_class = "com.google.devtools.build.lib.skymetal.PanicHandlerTestHelper",
+    runtime_deps = [
+        "//src/main/java/com/google/devtools/build/lib/jni:rust_test_ffi",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skymetal:skymetal_bridge",
+        "//src/main/java/com/google/devtools/build/lib/skymetal:skymetal_panic_handler",
+        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
+    ],
+)
+
+java_test(
+    name = "SkymetalPanicHandlerTest",
+    timeout = "short",
+    srcs = ["SkymetalPanicHandlerTest.java"],
+    data = [":panic_handler_test_helper"],
+    env = select({
+        "@platforms//os:linux": {
+            # Force the same locale as Bazel's client so non-ASCII paths can be
+            # created and passed through ProcessBuilder.
+            "LC_ALL": "en_US.ISO-8859-1",
+        },
+        "//conditions:default": {},
+    }),
+    jvm_flags = [
+        "--enable-native-access=ALL-UNNAMED",
+        "-Dpanic.handler.test.helper=$(rlocationpath :panic_handler_test_helper)",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skymetal:skymetal_panic_handler",
+        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
+        "//src/main/protobuf:failure_details_java_proto",
+        "//third_party/java/junit",
+        "//third_party/java/protobuf",
+        "//third_party/java/truth",
+        "@rules_java//java/runfiles",
+    ],
+)
+
 java_library(
     name = "tracking_allocator_test_utils",
     srcs = ["TrackingAllocatorTestUtils.java"],

@@ -802,8 +802,7 @@ public final class SharedValueDeserializationContextTest {
     public void serialize(
         SerializationContext context, InternedValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.value, /* distinguisher= */ null, DeferredSharedElementCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.value, DeferredSharedElementCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -813,7 +812,6 @@ public final class SharedValueDeserializationContextTest {
       InternedValue value = new InternedValue();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           DeferredSharedElementCodec.INSTANCE,
           value,
           (parent, v) -> parent.value = (SharedElement) v);
@@ -912,8 +910,7 @@ public final class SharedValueDeserializationContextTest {
     @Override
     public void serialize(SerializationContext context, ContainerA obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.element, /* distinguisher= */ null, DeferredSharedElementCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.element, DeferredSharedElementCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -923,7 +920,6 @@ public final class SharedValueDeserializationContextTest {
       ContainerA container = new ContainerA(null);
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           DeferredSharedElementCodec.INSTANCE,
           container,
           (parent, v) -> parent.element = (SharedElement) v);
@@ -948,11 +944,7 @@ public final class SharedValueDeserializationContextTest {
     @Override
     public void serialize(SerializationContext context, ContainerB obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.element,
-          /* distinguisher= */ null,
-          DeferredOtherSharedElementCodec.INSTANCE,
-          codedOut);
+      context.putSharedValue(obj.element, DeferredOtherSharedElementCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -962,7 +954,6 @@ public final class SharedValueDeserializationContextTest {
       ContainerB container = new ContainerB(null);
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           DeferredOtherSharedElementCodec.INSTANCE,
           container,
           (parent, v) -> parent.element = (OtherSharedElement) v);
@@ -1061,10 +1052,8 @@ public final class SharedValueDeserializationContextTest {
     public void serialize(
         SerializationContext context, NotNestedSetContainer container, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          container.first.getContents(), /* distinguisher= */ null, firstArrayCodec, codedOut);
-      context.putSharedValue(
-          container.second.getContents(), /* distinguisher= */ null, nestedArrayCodec, codedOut);
+      context.putSharedValue(container.first.getContents(), firstArrayCodec, codedOut);
+      context.putSharedValue(container.second.getContents(), nestedArrayCodec, codedOut);
     }
 
     @Override
@@ -1074,7 +1063,6 @@ public final class SharedValueDeserializationContextTest {
       var container = new NotNestedSetContainer();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           firstArrayCodec,
           container,
           (c, v) -> {
@@ -1085,7 +1073,6 @@ public final class SharedValueDeserializationContextTest {
           });
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           nestedArrayCodec,
           container,
           (c, v) -> c.second = new NotNestedSet((Object[]) v));

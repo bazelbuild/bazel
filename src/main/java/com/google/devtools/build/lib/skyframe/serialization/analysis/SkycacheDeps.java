@@ -24,13 +24,13 @@ import com.google.common.eventbus.EventBus;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics.UploadPhaseTimings;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
-import com.google.devtools.build.lib.events.Event;
-import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueCache;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
+import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.Fingerprinter;
 import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.KeyValueWriter;
@@ -42,6 +42,7 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.Re
 import com.google.devtools.build.lib.versioning.LongVersionGetter;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.SkyKey;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeoutException;
@@ -61,7 +62,6 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
   private static final long CLIENT_LOOKUP_TIMEOUT_SEC = 20L;
 
   private final RemoteAnalysisCacheMode mode;
-  private final boolean bailOutOnMissingFingerprint;
   private final String serializedFrontierProfile;
   private final RemoteAnalysisCachingEventListener listener;
   private final FrontierNodeVersion frontierNodeVersion;
@@ -84,18 +84,14 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
   private final EventBus eventBus;
   private final LongVersionGetter versionGetter;
 
-  private final AtomicBoolean bailedOut = new AtomicBoolean();
   private final AtomicBoolean sawCacheHit = new AtomicBoolean();
-  private final ExtendedEventHandler eventHandler;
 
   public static SkycacheDeps createDisabled() {
     return new SkycacheDeps();
   }
 
   SkycacheDeps(
-      ExtendedEventHandler eventHandler,
       RemoteAnalysisCacheMode mode,
-      boolean bailOutOnMissingFingerprint,
       RemoteAnalysisCachingServicesSupplier servicesSupplier,
       RemoteAnalysisCachingEventListener listener,
       ListenableFuture<ObjectCodecs> objectCodecs,
@@ -103,17 +99,16 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       String serializedFrontierProfile,
       boolean skycacheAnalysisOnly,
       boolean emitUploadedEvents,
+      int maxSerializationCacheSize,
       Fingerprinter fingerprinterForAnalysisCaching,
       InMemoryGraph graph,
       EventBus eventBus,
       LongVersionGetter versionGetter,
       SafeExecutor commandExecutor) {
     this.mode = mode;
-    this.bailOutOnMissingFingerprint = bailOutOnMissingFingerprint;
     this.skycacheAnalysisOnly = skycacheAnalysisOnly;
     this.emitUploadedEvents = emitUploadedEvents;
     this.serializedFrontierProfile = serializedFrontierProfile;
-    this.eventHandler = eventHandler;
 
     this.objectCodecs = objectCodecs;
     this.listener = listener;
@@ -129,7 +124,8 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
                     new FingerprintValueService(
                         commandExecutor,
                         store,
-                        new FingerprintValueCache(FingerprintValueCache.SyncMode.NOT_LINKED),
+                        new FingerprintValueCache(
+                            FingerprintValueCache.SyncMode.NOT_LINKED, maxSerializationCacheSize),
                         fingerprinterForAnalysisCaching),
                 directExecutor());
     this.fingerprintValueService =
@@ -147,11 +143,9 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
 
   private SkycacheDeps() {
     this.mode = RemoteAnalysisCacheMode.OFF;
-    this.bailOutOnMissingFingerprint = false;
     this.skycacheAnalysisOnly = false;
     this.emitUploadedEvents = false;
     this.serializedFrontierProfile = "";
-    this.eventHandler = null;
     this.objectCodecs = null;
     this.listener = null;
     this.frontierNodeVersion = null;
@@ -237,10 +231,23 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
     return analysisCacheClient.get();
   }
 
+  FingerprintValueStore.Stats getFingerprintValueStoreStatsIfReady() {
+    FingerprintValueService service = fingerprintValueService.getIfDone();
+    return service == null ? FingerprintValueStore.EMPTY_STATS : service.getStats();
+  }
+
+  RemoteAnalysisCacheClient.Stats getAnalysisCacheClientStatsIfReady() {
+    RemoteAnalysisCacheClient client = analysisCacheClient.getIfDone();
+    return client == null ? RemoteAnalysisCacheClient.EMPTY_STATS : client.getStats();
+  }
+
   @Override
   @Nullable
   public FileOpNodeMemoizingLookup getFileOpNodes() throws InterruptedException {
     checkEnabled();
+    if (!mode.isUploadEnabled()) {
+      return null;
+    }
 
     if (fileOpNodes != null) {
       return fileOpNodes;
@@ -277,7 +284,8 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
       return null;
     }
     ObjectCodecs codecs = getObjectCodecs();
-    FileOpNodeMemoizingLookup fileOp = Preconditions.checkNotNull(getFileOpNodes());
+    FileOpNodeMemoizingLookup fileOp =
+        mode.isUploadEnabled() ? Preconditions.checkNotNull(getFileOpNodes()) : null;
 
     synchronized (this) {
       if (skyValueRetriever == null) {
@@ -317,6 +325,7 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
                 frontierNodeVersion,
                 graph,
                 eventBus,
+                listener::recordSerializedNode,
                 versionGetter,
                 emitUploadedEvents,
                 fileOp);
@@ -367,33 +376,15 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
   }
 
   @Override
-  public boolean shouldBailOutOnMissingFingerprint() {
+  public void recordSerializedNode(SkyKey key) {
     checkEnabled();
-    if (!bailOutOnMissingFingerprint) {
-      return false;
-    }
-    if (bailedOut.get()) {
-      return true;
-    }
+    listener.recordSerializedNode(key);
+  }
 
-    try {
-      FingerprintValueService service = getFingerprintValueService();
-      boolean retVal = service != null && service.getStats().entriesNotFound() > 0;
-      if (retVal && bailedOut.compareAndSet(false, true)) {
-        eventHandler.handle(
-            Event.warn(
-                "Skycache: falling back to local evaluation due to unexpected missing cache"
-                    + " entries"));
-        RemoteAnalysisCacheClient client = getAnalysisCacheClient();
-        if (client != null) {
-          client.bailOutDueToMissingFingerprint();
-        }
-      }
-      return retVal;
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return false;
-    }
+  @Override
+  public void recordUploadPhaseTimings(UploadPhaseTimings timings) {
+    checkEnabled();
+    listener.recordUploadPhaseTimings(timings);
   }
 
   @Override
@@ -446,6 +437,25 @@ public class SkycacheDeps implements SkycacheWriterDepsProvider, SkycacheReaderD
           initialized = true;
         }
         return resolvedValue;
+      }
+    }
+
+    /**
+     * Returns the resolved value without blocking or acquiring locks if it is already available, or
+     * {@code null} otherwise.
+     */
+    @Nullable
+    private T getIfDone() {
+      if (initialized) {
+        return resolvedValue;
+      }
+      if (future == null || !future.isDone() || future.isCancelled()) {
+        return null;
+      }
+      try {
+        return Futures.getDone(future);
+      } catch (ExecutionException | CancellationException e) {
+        return null;
       }
     }
   }

@@ -59,7 +59,6 @@ java_library(
         "CachedActionEvent.java",
         "CachingActionEvent.java",
         "DiscoveredInputsEvent.java",
-        "InjectedActionExecutionEvent.java",
         "RunningActionEvent.java",
         "ScanningActionEvent.java",
         "SchedulingActionEvent.java",
@@ -262,8 +261,8 @@ java_library(
 )
 
 java_library(
-    name = "changed_files_message",
-    srcs = ["ChangedFilesMessage.java"],
+    name = "changed_files",
+    srcs = ["ChangedFiles.java"],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib:build_lib",
         "//src/main/java/com/google/devtools/build/lib:full_access",
@@ -308,6 +307,7 @@ java_library(
         "ActionCacheChecker.java",
         "ActionCacheUtils.java",
         "NotifyOnActionCacheHit.java",
+        "SymlinkOutputAction.java",
     ],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib:build_lib",
@@ -395,7 +395,7 @@ java_library(
         ":action_key_context",
         ":action_log_buffer_path_generator",
         ":action_lookup_value",
-        ":changed_files_message",
+        ":changed_files",
         ":commandline",
         ":commandline_limits",
         ":completion_context",
@@ -722,14 +722,6 @@ java_library(
 )
 
 java_library(
-    name = "file_artifact_metadata",
-    srcs = ["FileArtifactMetadata.java"],
-    deps = [
-        ":has_digest",
-    ],
-)
-
-java_library(
     name = "file_metadata",
     srcs = [
         "FileArtifactValue.java",
@@ -742,7 +734,6 @@ java_library(
     ],
     deps = [
         ":artifacts",
-        ":file_artifact_metadata",
         ":has_digest",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/io:inconsistent_filesystem_exception",
@@ -965,11 +956,6 @@ java_library(
 )
 
 java_library(
-    name = "action_execution_inactivity_event",
-    srcs = ["ActionExecutionInactivityEvent.java"],
-)
-
-java_library(
     name = "virtual_action_input",
     srcs = ["VirtualActionInput.java"],
     deps = [
@@ -1025,6 +1011,7 @@ java_library(
         ":artifacts",
         ":build_configuration_event",
         ":exec_exception",
+        ":execution_requirements",
         ":file_metadata",
         ":fileset_output_tree",
         ":localhost_capacity",

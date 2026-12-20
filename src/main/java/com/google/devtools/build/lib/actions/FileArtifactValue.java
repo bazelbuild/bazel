@@ -81,7 +81,7 @@ import javax.annotation.Nullable;
  */
 @Immutable
 @ThreadSafe
-public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadata {
+public abstract class FileArtifactValue implements SkyValue, HasDigest {
   /**
    * The type of the underlying file system object. If it is a regular file, then it is guaranteed
    * to have a digest. Otherwise it does not have a digest.
@@ -101,6 +101,10 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
    */
   @Override
   public abstract byte[] getDigest();
+
+  /** Returns the file's size, or 0 if the underlying file system object is not a file. */
+  // TODO(ulfjack): Throw an exception if it's not a file.
+  public abstract long getSize();
 
   /**
    * Returns the last modified time in nanoseconds since UNIX epoch; see the documentation of {@link
@@ -185,12 +189,12 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
     throw new UnsupportedOperationException();
   }
 
-  @Override
+  /** Returns whether the file contents exist remotely. */
   public boolean isRemote() {
     return false;
   }
 
-  @Override
+  /** Returns the location index for remote files. For non-remote files, returns 0. */
   public int getLocationIndex() {
     return 0;
   }
@@ -227,6 +231,59 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
   // TODO(lberki): This is very similar to couldBeModifiedSince(). Check if we can unify these.
   public abstract boolean wasModifiedSinceDigest(PathFragment digestCacheKey, Path path)
       throws IOException;
+
+  /**
+   * Returns whether the contents of the file at {@code path} differ from those described by this
+   * metadata.
+   *
+   * <p>In contrast to {@link #wasModifiedSinceDigest}, a file that has been rewritten or replaced
+   * with identical contents is not considered modified. This makes this method suitable for
+   * checking whether the metadata still describes the file, but not for checking whether a reader
+   * of the file may have observed an intermediate state.
+   *
+   * <p>This is cheap if the {@link FileContentsProxy} of the file matches {@link
+   * #getContentsProxy}. Otherwise, the file is read to compare its digest with {@link #getDigest}.
+   *
+   * @param digestCacheKey the key under which {@link DigestUtils} caches the file's digest, see
+   *     {@link DigestUtils#manuallyComputeDigest(PathFragment, Path, FileStatus)}
+   * @param path the path to stat and, if necessary, read
+   * @param ignoreCtimeChanges whether to assume that the contents are unchanged if only the ctime
+   *     of the file changed. Callers that change the ctime themselves, e.g. by creating hard links
+   *     to the file, can set this to avoid recomputing the digest.
+   * @return false if this metadata has no contents proxy, e.g. because it describes a remote file
+   *     that hasn't been materialized
+   */
+  public final boolean contentsDifferFromDigest(
+      PathFragment digestCacheKey, Path path, boolean ignoreCtimeChanges) throws IOException {
+    FileContentsProxy proxy = getContentsProxy();
+    if (proxy == null) {
+      return false;
+    }
+    var stat = path.statIfFound(Symlinks.FOLLOW);
+    if (stat == null || !stat.isFile()) {
+      // The file no longer exists or changed type, so it certainly has changed.
+      return true;
+    }
+    var newProxy = FileContentsProxy.create(stat);
+    if (proxy.equals(newProxy) || (ignoreCtimeChanges && !proxy.isModified(newProxy))) {
+      // If the proxy is the same, then the file certainly hasn't been modified. This is the common
+      // case, so we check it first.
+      return false;
+    }
+    return digestDiffers(getDigest(), digestCacheKey, path, stat);
+  }
+
+  private static boolean digestDiffers(
+      @Nullable byte[] digest, PathFragment digestCacheKey, Path path, FileStatus stat)
+      throws IOException {
+    if (digest == null) {
+      // The contents can't be compared, so cautiously report them as modified.
+      return true;
+    }
+    byte[] newDigest =
+        DigestUtils.getDigestWithManualFallback(digestCacheKey, path, SyscallCache.NO_CACHE, stat);
+    return !Arrays.equals(digest, newDigest);
+  }
 
   /**
    * Returns whether the two {@link FileArtifactValue} instances could be considered the same for
@@ -694,10 +751,7 @@ public abstract class FileArtifactValue implements SkyValue, FileArtifactMetadat
       // Note that this path is always taken when using the hermetic Linux sandbox, but the
       // associated cost should amortize over the next build as the digest will be cached under the
       // new stat.
-      byte[] newDigest =
-          DigestUtils.getDigestWithManualFallback(
-              digestCacheKey, path, SyscallCache.NO_CACHE, stat);
-      return !Arrays.equals(digest, newDigest);
+      return digestDiffers(digest, digestCacheKey, path, stat);
     }
 
     @Override

@@ -13,8 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.bazel;
 
-import static com.google.devtools.build.lib.bazel.BazelServices.BAZEL_SERVICES;
-
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.BlazeVersionInfo;
@@ -110,7 +108,7 @@ public final class Bazel {
     // use of SubprocessBuilder.
     WindowsSubprocessFactory.maybeInstallWindowsSubprocessFactory();
     BlazeVersionInfo.setBuildInfo(tryGetBuildInfo());
-    BlazeRuntime.main(BAZEL_MODULES, BAZEL_SERVICES, args, JniLoader.getJniLoadError());
+    BlazeRuntime.main(BAZEL_MODULES, args, JniLoader.getJniLoadError());
   }
 
   /**

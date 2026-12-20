@@ -79,7 +79,6 @@ import com.google.devtools.build.lib.analysis.config.StarlarkTransitionCache;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.analysis.test.AnalysisFailurePropagationException;
-import com.google.devtools.build.lib.analysis.test.CoverageArtifactsKnownEvent;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics;
@@ -134,6 +133,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -187,6 +187,8 @@ public final class SkyframeBuildView {
 
   private final StarlarkTransitionCache starlarkTransitionCache = new StarlarkTransitionCache();
   private final ConcurrentHashMap<ConfiguredTargetKey, ConfiguredTargetKey> trimmedCtOwners =
+      new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<TrimmedAspectOwnerKey, AspectKey> trimmedAspectOwners =
       new ConcurrentHashMap<>();
   // Tracks ActionLookupKeys whose values were delegated via trimming so that, if dirtied on an
   // incremental build, they rebuild directly instead of re-checking a potentially unrelated owner
@@ -527,6 +529,7 @@ public final class SkyframeBuildView {
           /* hasLoadingError= */ false,
           /* hasAnalysisError= */ false,
           /* hasActionConflicts= */ false,
+          /* analysisDetailedExitCode= */ null,
           cts,
           evaluationResult.getWalkableGraph(),
           aspects,
@@ -663,6 +666,7 @@ public final class SkyframeBuildView {
         errorProcessingResult.hasLoadingError(),
         evaluationResult.hasError() || foundActionConflictInLatestCheck,
         foundActionConflictInLatestCheck,
+        errorProcessingResult.analysisDetailedExitCode(),
         cts,
         evaluationResult.getWalkableGraph(),
         aspects,
@@ -692,6 +696,7 @@ public final class SkyframeBuildView {
       ResourceManager resourceManager,
       BuildResultListener buildResultListener,
       CoverageReportActionsWrapperSupplier coverageReportActionsWrapperSupplier,
+      @Nullable Consumer<ImmutableSet<Artifact>> coverageArtifactsKnownCallback,
       boolean keepGoing,
       boolean skipIncompatibleExplicitTargets,
       boolean checkForActionConflicts,
@@ -866,7 +871,9 @@ public final class SkyframeBuildView {
           ImmutableSet<Artifact> coverageReportArtifacts =
               coverageReportActionsWrapperSupplier.getCoverageReportArtifacts(
                   buildResultListener.getAnalyzedTargets(), buildResultListener.getAnalyzedTests());
-          eventBus.post(CoverageArtifactsKnownEvent.create(coverageReportArtifacts));
+          if (coverageArtifactsKnownCallback != null) {
+            coverageArtifactsKnownCallback.accept(coverageReportArtifacts);
+          }
           additionalArtifactsResult =
               skyframeExecutor.evaluate(
                   Artifact.keys(coverageReportArtifacts),
@@ -968,6 +975,7 @@ public final class SkyframeBuildView {
           /* hasLoadingError= */ errorProcessingResult.hasLoadingError(),
           /* hasAnalysisError= */ errorProcessingResult.hasAnalysisError(),
           /* hasActionConflicts= */ foundActionConflictInLatestCheck,
+          errorProcessingResult.analysisDetailedExitCode(),
           successfulConfiguredTargets,
           mainEvaluationResult.getWalkableGraph(),
           successfulAspects,
@@ -993,7 +1001,8 @@ public final class SkyframeBuildView {
     // analysis cache is discarded below.
     transitiveTargetCounter.analysisEnded(
         skyframeExecutor.getEvaluator().getInMemoryGraph(),
-        buildResultListener.getAnalyzedTargets());
+        buildResultListener.getAnalyzedTargets(),
+        eventBus);
     if (conflictCheckingMode != NONE) {
       // Now that we have the full picture, it's time to collect the metrics of the whole graph.
       BuildGraphMetrics.Builder buildGraphMetricsBuilder =
@@ -1572,6 +1581,19 @@ public final class SkyframeBuildView {
     return trimmedCtOwners;
   }
 
+  /**
+   * Key for sharing trimmed aspects only when the trimmed aspect key, the base configured target's
+   * configuration, and any unwrapped direct base aspect owners match.
+   */
+  record TrimmedAspectOwnerKey(
+      AspectKey trimmedKey,
+      @Nullable BuildConfigurationKey baseTargetConfigurationKey,
+      ImmutableList<AspectValue> directBaseAspects) {}
+
+  ConcurrentHashMap<TrimmedAspectOwnerKey, AspectKey> getTrimmedAspectOwners() {
+    return trimmedAspectOwners;
+  }
+
   void recordTrimmedDelegation(ActionLookupKey key) {
     if (skyframeExecutor.tracksStateForIncrementality()) {
       trimmedDelegatedKeys.add(key);
@@ -1580,6 +1602,7 @@ public final class SkyframeBuildView {
 
   private void clearTrimmingCaches() {
     trimmedCtOwners.clear();
+    trimmedAspectOwners.clear();
     RequiredFragmentsUtil.clearCaches();
   }
 

@@ -51,9 +51,11 @@ import javax.annotation.Nullable;
 /** A builder for {@link StarlarkBuildSettingsDetailsValue} instances. */
 final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
 
-  // Use the plain strings rather than reaching into the Alias class and adding a dependency edge.
+  // Use the plain strings rather than reaching into the Alias / ConfigRuleClasses classes and
+  // adding dependency edges.
   private static final String ALIAS_RULE_NAME = "alias";
   private static final String ALIAS_ACTUAL_ATTRIBUTE_NAME = "actual";
+  private static final String CONFIG_FEATURE_FLAG_RULE_NAME = "config_feature_flag";
 
   StarlarkBuildSettingsDetailsFunction() {}
 
@@ -65,7 +67,9 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
 
     // Ideally, callers would bypass StarlarkBuildSettingsDetailsFunction entirely when the
     // key is empty but provide a fast escape here just in case.
-    if (key.buildSettings().isEmpty() && key.hostFlags().isEmpty()) {
+    if (key.buildSettings().isEmpty()
+        && key.featureFlags().isEmpty()
+        && key.hostFlags().isEmpty()) {
       return StarlarkBuildSettingsDetailsValue.EMPTY;
     }
 
@@ -128,14 +132,16 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
     ImmutableMap<Label, CustomExecScopeValue> implicitCustomExecScopes =
         customExecScopeValuesBuilder.buildOrThrow();
     ImmutableSet<Label> effectiveBuildSettings =
-        ImmutableSet.<Label>builder()
-            .addAll(key.buildSettings())
-            .addAll(implicitCustomExecScopes.keySet())
-            .build();
+        implicitCustomExecScopes.isEmpty()
+            ? key.buildSettings()
+            : ImmutableSet.<Label>builder()
+                .addAll(key.buildSettings())
+                .addAll(implicitCustomExecScopes.keySet())
+                .build();
 
     try {
       ImmutableMap<PackageIdentifier, PackageValue> buildSettingPackages =
-          getBuildSettingPackages(env, effectiveBuildSettings);
+          getBuildSettingAndFeatureFlagPackages(env, effectiveBuildSettings, key.featureFlags());
       if (buildSettingPackages == null) {
         return null;
       }
@@ -148,6 +154,16 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
                       setting -> setting,
                       setting -> getActual(buildSettingPackages, setting).getAssociatedRule()));
       ImmutableSet<Rule> actualRules = ImmutableSet.copyOf(rawSettingToActualRule.values());
+
+      Map<Label, Rule> featureFlagToActualRule = new HashMap<>();
+      for (Label featureFlag : key.featureFlags()) {
+        Rule actualFeatureFlag = getActualFeatureFlag(buildSettingPackages, featureFlag);
+        if (actualFeatureFlag != null) {
+          featureFlagToActualRule.put(featureFlag, actualFeatureFlag);
+        }
+      }
+      ImmutableSet<Rule> actualFeatureFlagRules =
+          ImmutableSet.copyOf(featureFlagToActualRule.values());
 
       // Calculate info based on the actual rules
       // Different rules have different labels so don't need a merge function
@@ -168,10 +184,19 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
               .collect(toImmutableSet());
 
       // Calculate the alias table (filtering out non-aliases!)
-      ImmutableMap<Label, Label> aliasToActual =
-          rawSettingToActualRule.entrySet().stream()
-              .filter(entry -> !entry.getKey().equals(entry.getValue().getLabel()))
-              .collect(toImmutableMap(Map.Entry::getKey, entry -> entry.getValue().getLabel()));
+      ImmutableMap.Builder<Label, Label> aliasToActualBuilder = ImmutableMap.builder();
+      for (Map.Entry<Label, Rule> entry : rawSettingToActualRule.entrySet()) {
+        if (!entry.getKey().equals(entry.getValue().getLabel())) {
+          aliasToActualBuilder.put(entry.getKey(), entry.getValue().getLabel());
+        }
+      }
+      for (Map.Entry<Label, Rule> entry : featureFlagToActualRule.entrySet()) {
+        if (!entry.getKey().equals(entry.getValue().getLabel())
+            && !rawSettingToActualRule.containsKey(entry.getKey())) {
+          aliasToActualBuilder.put(entry.getKey(), entry.getValue().getLabel());
+        }
+      }
+      ImmutableMap<Label, Label> aliasToActual = aliasToActualBuilder.buildOrThrow();
 
       // Calculate scope info based on the actual rules
       ImmutableMap.Builder<Label, Scope.ScopeType> buildSettingToScopeType = ImmutableMap.builder();
@@ -193,6 +218,22 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
         Object onLeaveScopeValue = getOnLeaveScopeValue(rule);
         if (onLeaveScopeValue != null) {
           buildSettingToOnLeaveScopeValue.put(rule.getLabel(), onLeaveScopeValue);
+        }
+      }
+      for (Rule rule : actualFeatureFlagRules) {
+        Scope.ScopeType scopeType = getScopeType(rule);
+        if (scopeType.scopeType().startsWith("exec:")) {
+          throw new TransitionException(
+              String.format(
+                  "Invalid \"scope\" attribute value \"%s\" on config_feature_flag %s: custom"
+                      + " exec scopes are not supported on config_feature_flag",
+                  scopeType.scopeType(), rule.getLabel()));
+        }
+        // Feature flags are unconditionally stripped in exec transitions, so only project scopes
+        // are needed here (omitting buildSettingToScopeType avoids copying them into exec options
+        // only to strip them again).
+        if (scopeType.scopeType().equals(Scope.ScopeType.PROJECT)) {
+          projectScopedBuildSettings.add(rule.getLabel());
         }
       }
 
@@ -224,7 +265,9 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
       }
 
       return StarlarkBuildSettingsDetailsValue.create(
-          key.buildSettings(),
+          effectiveBuildSettings,
+          key.featureFlags(),
+          key.hostFlags(),
           buildSettingToDefault,
           buildSettingToType,
           buildSettingIsAllowsMultiple,
@@ -257,12 +300,24 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
   private static ImmutableMap<PackageIdentifier, PackageValue> getBuildSettingPackages(
       SkyFunction.Environment env, ImmutableSet<Label> buildSettings)
       throws InterruptedException, TransitionException {
+    return getBuildSettingAndFeatureFlagPackages(env, buildSettings, ImmutableSet.of());
+  }
+
+  @Nullable
+  private static ImmutableMap<PackageIdentifier, PackageValue>
+      getBuildSettingAndFeatureFlagPackages(
+          SkyFunction.Environment env,
+          ImmutableSet<Label> buildSettings,
+          ImmutableSet<Label> featureFlags)
+          throws InterruptedException, TransitionException {
     HashMap<PackageIdentifier, PackageValue> buildSettingPackages = new HashMap<>();
     // This happens before cycle detection so keep track of all seen build settings to ensure
     // we don't get stuck in endless loops (e.g. //alias1->//alias2 && //alias2->alias1)
     Set<Label> allSeenBuildSettings = new HashSet<>();
+    Set<Label> allSeenFeatureFlags = new HashSet<>();
     ImmutableSet<Label> unverifiedBuildSettings = buildSettings;
-    while (!unverifiedBuildSettings.isEmpty()) {
+    ImmutableSet<Label> unverifiedFeatureFlags = featureFlags;
+    while (!unverifiedBuildSettings.isEmpty() || !unverifiedFeatureFlags.isEmpty()) {
       for (Label buildSetting : unverifiedBuildSettings) {
         if (!allSeenBuildSettings.add(buildSetting)) {
           throw new TransitionException(
@@ -271,25 +326,101 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
                   buildSetting));
         }
       }
-      ImmutableSet<PackageIdentifier> packageKeys =
-          getPackageKeysFromLabels(unverifiedBuildSettings);
-      SkyframeLookupResult newlyLoaded = env.getValuesAndExceptions(packageKeys);
-      if (env.valuesMissing()) {
-        return null;
+      ImmutableSet.Builder<Label> remainingFeatureFlags = ImmutableSet.builder();
+      for (Label featureFlag : unverifiedFeatureFlags) {
+        if (allSeenFeatureFlags.add(featureFlag)) {
+          remainingFeatureFlags.add(featureFlag);
+        }
       }
-      for (PackageIdentifier packageKey : packageKeys) {
-        try {
-          SkyValue skyValue = newlyLoaded.getOrThrow(packageKey, NoSuchPackageException.class);
-          if (skyValue == null) {
+      unverifiedFeatureFlags = remainingFeatureFlags.build();
+      if (unverifiedBuildSettings.isEmpty() && unverifiedFeatureFlags.isEmpty()) {
+        break;
+      }
+
+      ImmutableSet<PackageIdentifier> buildSettingPackageKeys =
+          getPackageKeysFromLabels(unverifiedBuildSettings);
+      ImmutableSet<PackageIdentifier> featureFlagPackageKeys =
+          getPackageKeysFromLabels(unverifiedFeatureFlags);
+
+      // Feature flag labels may originate from non-existent packages in transitive_configs. Check
+      // PackageLookupValue first so missing packages don't trigger NoSuchPackageException (which
+      // would fail --nokeep_going builds) when requesting PackageValue.
+      ImmutableSet<PackageIdentifier> existingFeatureFlagPackageKeys;
+      if (featureFlagPackageKeys.isEmpty()) {
+        existingFeatureFlagPackageKeys = ImmutableSet.of();
+      } else {
+        ImmutableMap.Builder<PackageIdentifier, PackageLookupValue.Key> lookupKeysBuilder =
+            ImmutableMap.builder();
+        for (PackageIdentifier packageKey : featureFlagPackageKeys) {
+          if (!buildSettingPackages.containsKey(packageKey)
+              && !buildSettingPackageKeys.contains(packageKey)) {
+            lookupKeysBuilder.put(packageKey, PackageLookupValue.key(packageKey));
+          }
+        }
+        ImmutableMap<PackageIdentifier, PackageLookupValue.Key> lookupKeys =
+            lookupKeysBuilder.buildOrThrow();
+        if (lookupKeys.isEmpty()) {
+          existingFeatureFlagPackageKeys = ImmutableSet.of();
+        } else {
+          SkyframeLookupResult lookupResult = env.getValuesAndExceptions(lookupKeys.values());
+          if (env.valuesMissing()) {
             return null;
           }
-          buildSettingPackages.put(packageKey, (PackageValue) skyValue);
-        } catch (NoSuchPackageException e) {
-          throw new TransitionException(e);
+          ImmutableSet.Builder<PackageIdentifier> existingBuilder = ImmutableSet.builder();
+          for (Map.Entry<PackageIdentifier, PackageLookupValue.Key> entry : lookupKeys.entrySet()) {
+            PackageLookupValue lookupValue =
+                (PackageLookupValue) lookupResult.get(entry.getValue());
+            if (lookupValue == null) {
+              return null;
+            }
+            if (lookupValue.packageExists()) {
+              existingBuilder.add(entry.getKey());
+            }
+          }
+          existingFeatureFlagPackageKeys = existingBuilder.build();
+        }
+      }
+
+      ImmutableSet<PackageIdentifier> packageKeys =
+          existingFeatureFlagPackageKeys.isEmpty()
+              ? buildSettingPackageKeys
+              : buildSettingPackageKeys.isEmpty()
+                  ? existingFeatureFlagPackageKeys
+                  : ImmutableSet.<PackageIdentifier>builder()
+                      .addAll(buildSettingPackageKeys)
+                      .addAll(existingFeatureFlagPackageKeys)
+                      .build();
+      if (!packageKeys.isEmpty()) {
+        SkyframeLookupResult newlyLoaded = env.getValuesAndExceptions(packageKeys);
+        if (env.valuesMissing()) {
+          return null;
+        }
+        for (PackageIdentifier packageKey : buildSettingPackageKeys) {
+          try {
+            SkyValue skyValue = newlyLoaded.getOrThrow(packageKey, NoSuchPackageException.class);
+            if (skyValue == null) {
+              return null;
+            }
+            buildSettingPackages.put(packageKey, (PackageValue) skyValue);
+          } catch (NoSuchPackageException e) {
+            throw new TransitionException(e);
+          }
+        }
+        for (PackageIdentifier packageKey : existingFeatureFlagPackageKeys) {
+          try {
+            SkyValue skyValue = newlyLoaded.getOrThrow(packageKey, NoSuchPackageException.class);
+            if (skyValue == null) {
+              return null;
+            }
+            buildSettingPackages.put(packageKey, (PackageValue) skyValue);
+          } catch (NoSuchPackageException e) {
+            // In --keep_going mode, treat packages that failed to load as having default scope.
+          }
         }
       }
       unverifiedBuildSettings =
           verifyBuildSettingsAndGetAliases(buildSettingPackages, unverifiedBuildSettings);
+      unverifiedFeatureFlags = getFeatureFlagAliases(buildSettingPackages, unverifiedFeatureFlags);
     }
     return ImmutableMap.copyOf(buildSettingPackages);
   }
@@ -371,6 +502,72 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
       }
     }
     return actualSettingBuilder.build();
+  }
+
+  private static ImmutableSet<Label> getFeatureFlagAliases(
+      Map<PackageIdentifier, PackageValue> packages, Set<Label> featureFlags) {
+    ImmutableSet.Builder<Label> actualFeatureFlagBuilder = ImmutableSet.builder();
+    for (Label featureFlag : featureFlags) {
+      PackageValue packageValue = packages.get(featureFlag.getPackageIdentifier());
+      if (packageValue == null) {
+        continue;
+      }
+      Target target;
+      try {
+        target = packageValue.getPackage().getTarget(featureFlag.getName());
+      } catch (NoSuchTargetException e) {
+        continue;
+      }
+      Rule rule = target.getAssociatedRule();
+      if (rule != null && rule.getRuleClass().equals(ALIAS_RULE_NAME)) {
+        Object actualValue = rule.getAttr(ALIAS_ACTUAL_ATTRIBUTE_NAME);
+        if (actualValue instanceof Label label) {
+          actualFeatureFlagBuilder.add(label);
+        }
+      }
+    }
+    return actualFeatureFlagBuilder.build();
+  }
+
+  @Nullable
+  private static Rule getActualFeatureFlag(
+      Map<PackageIdentifier, PackageValue> packages, Label featureFlag) {
+    Set<Label> seen = null;
+    Label current = featureFlag;
+    while (true) {
+      PackageValue packageValue = packages.get(current.getPackageIdentifier());
+      if (packageValue == null) {
+        return null;
+      }
+      Target target;
+      try {
+        target = packageValue.getPackage().getTarget(current.getName());
+      } catch (NoSuchTargetException e) {
+        return null;
+      }
+      Rule rule = target.getAssociatedRule();
+      if (rule == null) {
+        return null;
+      }
+      if (rule.getRuleClass().equals(CONFIG_FEATURE_FLAG_RULE_NAME)) {
+        return rule;
+      }
+      if (rule.getRuleClass().equals(ALIAS_RULE_NAME)) {
+        Object actualValue = rule.getAttr(ALIAS_ACTUAL_ATTRIBUTE_NAME);
+        if (actualValue instanceof Label next) {
+          if (seen == null) {
+            seen = new HashSet<>();
+            seen.add(current);
+          }
+          if (!seen.add(next)) {
+            return null;
+          }
+          current = next;
+          continue;
+        }
+      }
+      return null;
+    }
   }
 
   /**
@@ -508,8 +705,15 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
     return scope.equals(Type.STRING.getDefaultValue()) ? Scope.ScopeType.DEFAULT : scope;
   }
 
-  private static Scope.ScopeType getScopeType(Rule rule) {
-    return new Scope.ScopeType(getScopeAttribute(rule));
+  private static Scope.ScopeType getScopeType(Rule rule) throws TransitionException {
+    String scope = getScopeAttribute(rule);
+    try {
+      return new Scope.ScopeType(scope);
+    } catch (IllegalArgumentException e) {
+      throw new TransitionException(
+          String.format("Invalid \"scope\" attribute value \"%s\" on %s", scope, rule.getLabel()),
+          e);
+    }
   }
 
   private static Object getDefault(Rule rule) {

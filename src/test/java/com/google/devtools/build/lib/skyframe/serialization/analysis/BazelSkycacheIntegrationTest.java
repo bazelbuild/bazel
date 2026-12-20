@@ -20,7 +20,6 @@ import static java.util.concurrent.ForkJoinPool.commonPool;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
-import com.google.common.eventbus.Subscribe;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
@@ -29,7 +28,6 @@ import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
-import com.google.devtools.build.lib.runtime.CommandStartEvent;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.WorkspaceStatusValue;
@@ -45,7 +43,6 @@ import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -54,18 +51,6 @@ import org.junit.runners.JUnit4;
 public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestBase {
   private final LongVersionGetter versionGetter = mock(LongVersionGetter.class);
   private final FailingFingerprintValueStore failingStore = new FailingFingerprintValueStore();
-
-  @Before
-  public void injectVersionGetter() {
-    runtimeWrapper.registerSubscriber(
-        new Object() {
-          @Subscribe
-          public void commandStart(CommandStartEvent event) {
-            CommandEnvironment env = getCommandEnvironment();
-            env.setVersionGetter(versionGetter);
-          }
-        });
-  }
 
   private static class FailingFingerprintValueStore implements FingerprintValueStore {
     private final FingerprintValueStore delegate = new InMemoryFingerprintValueStore();
@@ -111,6 +96,11 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     }
 
     @Override
+    public void commandStart(CommandEnvironment env) {
+      env.setVersionGetter(versionGetter);
+    }
+
+    @Override
     protected RemoteAnalysisCachingServicesSupplier getAnalysisCachingServicesSupplier(
         BlazeRuntime runtime) {
       return new TestServicesSupplier(failingStore);
@@ -151,7 +141,7 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     setupScenarioWithAspects();
     assertUploadSuccess("//bar:one");
 
-    var listener = getCommandEnvironment().getRemoteAnalysisCachingEventListener();
+    var listener = getSkycacheListener();
     assertThat(listener.getSerializedKeysCount()).isAtLeast(9); // for Bazel
     assertThat(listener.getSkyfunctionCounts().count(SkyFunctions.CONFIGURED_TARGET))
         .isAtLeast(9); // for Bazel
@@ -198,8 +188,7 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
 
     assertUploadSuccess("//tree:my_tree");
 
-    var serializedKeys =
-        getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSerializedKeys();
+    var serializedKeys = getSkycacheListener().getSerializedKeys();
 
     // Verify that tree artifacts (which are DerivedArtifacts that do not have generating action
     // keys)
@@ -219,8 +208,7 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     var unused = getSkyframeExecutor().getWorkspaceStatusArtifacts(events.reporter());
     assertUploadSuccess("//bar:one");
 
-    var serializedKeys =
-        getCommandEnvironment().getRemoteAnalysisCachingEventListener().getSerializedKeys();
+    var serializedKeys = getSkycacheListener().getSerializedKeys();
 
     // Verify that unshareable artifacts/actions (such as constant metadata artifacts or status
     // actions) are NOT serialized, but they DO exist in the graph (proving we actually filtered

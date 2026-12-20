@@ -53,6 +53,7 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.server.FailureDetails.StarlarkLoading.Code;
 import com.google.devtools.build.lib.skyframe.StarlarkBuiltinsFunction.BuiltinsFailedException;
+import com.google.devtools.build.lib.supplier.InterruptibleSupplier;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.Pair;
@@ -782,10 +783,6 @@ public class BzlLoadFunction implements SkyFunction {
       return null;
     }
     RepositoryMapping repoMapping = repoMappingValue.repositoryMapping();
-    RepositoryMapping mainRepoMapping = getMainRepositoryMapping(key, env);
-    if (mainRepoMapping == null) {
-      return null;
-    }
     var repoMappingRecorder = new Label.SimpleRepoMappingRecorder();
     ImmutableList<Pair<String, Location>> programLoads = getLoadsFromProgram(prog);
     ImmutableList<Label> loadLabels =
@@ -852,7 +849,7 @@ public class BzlLoadFunction implements SkyFunction {
       BzlLoadValue v = loadValues.get(i++);
       loadMap.put(load.first, v.getModule()); // dups ok
       fp.addBytes(v.getTransitiveDigest());
-      repoMappingRecorder.record(v.getRecordedRepoMappings());
+      repoMappingRecorder.recordTransitive(v.getRecordedRepoMappings());
     }
 
     // Retrieve predeclared symbols and complete the digest computation.
@@ -883,11 +880,10 @@ public class BzlLoadFunction implements SkyFunction {
     Module module =
         Module.withPredeclaredAndData(builtins.starlarkSemantics, predeclared, bazelModuleContext);
 
-    // Type-tag and type-check the program
-    if (typeOptions.wantStaticTypeChecking() || typeOptions.wantDynamicTypeChecking()) {
+    // Type-tag and (if enabled) statically type-check the program.
+    if (typeOptions.wantTypeExporting()) {
       try {
-        prog =
-            Starlark.withTypeInfo(prog, module, typeOptions.wantStaticTypeChecking(), loadMap::get);
+        prog = Starlark.withTypeInfo(prog, module, typeOptions.wantTypeChecking(), loadMap::get);
       } catch (SyntaxError.Exception e) {
         Event.replayEventsOn(env.getListener(), e.errors());
         throw typingFailed(label);
@@ -903,20 +899,30 @@ public class BzlLoadFunction implements SkyFunction {
             ruleClassProvider.getToolsRepository(),
             ruleClassProvider.getNoExplicitMnemonicAllowlist(),
             ruleClassProvider.getConfigurationFragmentMap(),
-            mainRepoMapping);
+            mainRepoMappingSupplierFor(key, env));
 
     // executeBzlFile may post events to the Environment's handler, but events do not matter when
     // caching BzlLoadValues. Note that executing the code mutates the Module and
     // BzlInitThreadContext.
-    executeBzlFile(
-        prog,
-        key,
-        module,
-        loadMap,
-        context,
-        builtins.starlarkSemantics,
-        env.getListener(),
-        repoMappingRecorder);
+    try {
+      executeBzlFile(
+          prog,
+          key,
+          module,
+          loadMap,
+          context,
+          builtins.starlarkSemantics,
+          env.getListener(),
+          repoMappingRecorder);
+    } catch (Starlark.UncheckedEvalException e) {
+      if (!LazyMainRepoMapping.isMissingDep(e)) {
+        throw e;
+      }
+      // A label was printed before the main repo mapping was available. Restart and execute the
+      // .bzl file again once it is.
+      Preconditions.checkState(env.valuesMissing());
+      return null;
+    }
 
     BzlVisibility bzlVisibility = context.getBzlVisibility();
     if (bzlVisibility == null) {
@@ -926,7 +932,23 @@ public class BzlLoadFunction implements SkyFunction {
     // visibility doesn't need to be introspected by any Starlark builtin methods, and because the
     // alternative would mean mutating or overwriting the BazelModuleContext after evaluation.
     return new BzlLoadValue(
-        module, transitiveDigest, bzlVisibility, repoMappingRecorder.recordedEntries());
+        module, transitiveDigest, bzlVisibility, repoMappingRecorder.recordedEntrySet());
+  }
+
+  /**
+   * Returns a lazy supplier of the main repo mapping for use by {@code Label#debugPrint} during
+   * .bzl initialization, or null for builtins and the Bzlmod bootstrap. These .bzl files are loaded
+   * while computing the main repo mapping, so a dependency on it would form a cycle. Without a
+   * supplier, label display falls back to canonical repository names.
+   */
+  @Nullable
+  private static InterruptibleSupplier<RepositoryMapping> mainRepoMappingSupplierFor(
+      BzlLoadValue.Key key, Environment env) {
+    if (key instanceof BzlLoadValue.KeyForBuiltins
+        || key instanceof BzlLoadValue.KeyForBzlmodBootstrap) {
+      return null;
+    }
+    return LazyMainRepoMapping.supplier(env);
   }
 
   @Nullable
@@ -941,30 +963,13 @@ public class BzlLoadFunction implements SkyFunction {
       return RepositoryMappingValue.createSpecial(
           RepositoryMapping.create(
               ImmutableMap.of("bazel_tools", RepositoryName.BAZEL_TOOLS),
-              RepositoryName.BAZEL_TOOLS));
+              RepositoryName.BAZEL_TOOLS),
+          RepositoryName.BAZEL_TOOLS.getName());
     }
 
     // This is either a .bzl loaded from BUILD files, or a .bzl loaded for bzlmod, so we can just
     // use the full repo mapping from RepositoryMappingFunction.
     return (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(repoName));
-  }
-
-  @Nullable
-  private static RepositoryMapping getMainRepositoryMapping(BzlLoadValue.Key key, Environment env)
-      throws InterruptedException {
-    if (key instanceof BzlLoadValue.KeyForBuiltins
-        || key instanceof BzlLoadValue.KeyForBzlmodBootstrap) {
-      // For builtins and @bazel_tools, the key's local repo mapping can be used as the main repo
-      // mapping.
-      RepositoryMappingValue repoMappingValue = getRepositoryMappingValue(key, env);
-      return repoMappingValue == null ? null : repoMappingValue.repositoryMapping();
-    }
-    var mainRepositoryMappingValue =
-        (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(RepositoryName.MAIN));
-    if (mainRepositoryMappingValue == null) {
-      return null;
-    }
-    return mainRepositoryMappingValue.repositoryMapping();
   }
 
   /**
@@ -1337,8 +1342,6 @@ public class BzlLoadFunction implements SkyFunction {
       Fingerprint fp,
       BzlCompileValue.TypeOptions typeOptions) {
     BazelStarlarkEnvironment starlarkEnv = ruleClassProvider.getBazelStarlarkEnvironment();
-    boolean resolveTypeSyntax =
-        typeOptions.wantStaticTypeChecking() || typeOptions.wantDynamicTypeChecking();
     if (key.isSclDialect()) {
       // .scl doesn't use injection and doesn't care what kind of key it is.
       return starlarkEnv.getStarlarkGlobals().getSclToplevels();
@@ -1351,19 +1354,21 @@ public class BzlLoadFunction implements SkyFunction {
               .isEmpty();
       if (key instanceof BzlLoadValue.KeyForBuild) {
         if (injectionDisabled) {
-          return resolveTypeSyntax
+          return typeOptions.wantTypeExporting()
               ? starlarkEnv.getUninjectedBuildBzlEnvWithExtraTypeConstructors()
               : starlarkEnv.getUninjectedBuildBzlEnv();
         }
         fp.addBytes(builtins.transitiveDigest);
-        return resolveTypeSyntax
+        return typeOptions.wantTypeExporting()
             ? builtins.predeclaredForBuildBzlWithExtraTypeConstructors
             : builtins.predeclaredForBuildBzl;
       } else if (key instanceof BzlLoadValue.KeyForBzlmod) {
         // TODO(#11954): We should converge all .bzl dialects regardless of whether they're loaded
         //  by BUILD or MODULE.
         if (injectionDisabled || key instanceof BzlLoadValue.KeyForBzlmodBootstrap) {
-          return starlarkEnv.getUninjectedModuleBzlEnv();
+          return typeOptions.wantTypeExporting()
+              ? starlarkEnv.getUninjectedModuleBzlEnvWithExtraTypeConstructors()
+              : starlarkEnv.getUninjectedModuleBzlEnv();
         }
         // Note that we don't actually fingerprint the injected builtins here. The actual builtins
         // values should not be used in MODULE-loaded .bzl files; they're only injected to avoid
@@ -1374,9 +1379,11 @@ public class BzlLoadFunction implements SkyFunction {
         // prohibit any meaningful use of injected builtins in MODULE-loaded .bzl files. This
         // additionally means that native repo rules should not be migrated to @_builtins; they
         // should just live in @bazel_tools instead.
-        return builtins.predeclaredForModuleBzl;
+        return typeOptions.wantTypeExporting()
+            ? builtins.predeclaredForModuleBzlWithExtraTypeConstructors
+            : builtins.predeclaredForModuleBzl;
       } else if (key instanceof BzlLoadValue.KeyForBuiltins) {
-        return resolveTypeSyntax
+        return typeOptions.wantTypeExporting()
             ? starlarkEnv.getBuiltinsBzlEnvWithExtraTypeConstructors()
             : starlarkEnv.getBuiltinsBzlEnv();
       } else {

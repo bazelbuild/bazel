@@ -22,6 +22,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 
 import com.google.common.base.Suppliers;
+import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -64,6 +65,7 @@ import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.BatchStat;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileStateKey;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileStatusWithDigest;
@@ -90,6 +92,7 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
@@ -102,8 +105,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Test;
@@ -274,6 +279,16 @@ public final class FilesystemValueCheckerTest {
   }
 
   @Before
+  public final void enableDigestCache() {
+    DigestUtils.configureCache(/* maximumSize= */ 100);
+  }
+
+  @After
+  public final void disableDigestCache() {
+    DigestUtils.configureCache(/* maximumSize= */ 0);
+  }
+
+  @Before
   public void setUp() throws Exception {
     ImmutableMap.Builder<SkyFunctionName, SkyFunction> skyFunctions = ImmutableMap.builder();
 
@@ -301,8 +316,7 @@ public final class FilesystemValueCheckerTest {
             Suppliers.ofInstance(new TimestampGranularityMonitor(BlazeClock.instance())),
             SyscallCache.NO_CACHE,
             externalFilesHelper));
-    skyFunctions.put(
-        SkyFunctions.FILE, new FileFunction(pkgLocator, directories, externalFilesHelper));
+    skyFunctions.put(SkyFunctions.FILE, new FileFunction(pkgLocator, directories));
     skyFunctions.put(
         FileSymlinkCycleUniquenessFunction.NAME, new FileSymlinkCycleUniquenessFunction());
     skyFunctions.put(
@@ -673,6 +687,49 @@ public final class FilesystemValueCheckerTest {
     result = evaluator.evaluate(skyKeys, EVALUATION_OPTIONS);
     assertThat(result.hasError()).isFalse();
     assertEmptyDiff(getDirtyFilesystemKeys(evaluator, checker));
+  }
+
+  @Test
+  public void testTouchedLoadingPhaseFilesNotDirty() throws Exception {
+    FilesystemValueChecker checker =
+        new FilesystemValueChecker(
+            /* tsgm= */ null,
+            SyscallCache.NO_CACHE,
+            XattrProviderOverrider.NO_OVERRIDE,
+            FSVC_THREADS_FOR_TEST);
+
+    var buildFile = fs.getPath("/pkg/BUILD");
+    var bzlFile = fs.getPath("/pkg/defs.bzl");
+    buildFile.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(buildFile, "filegroup(name = 'foo')");
+    FileSystemUtils.writeContentAsLatin1(bzlFile, "X = 1");
+
+    RootedPath buildKey =
+        FileStateValue.key(RootedPath.toRootedPath(Root.absoluteRoot(fs), buildFile.asFragment()));
+    RootedPath bzlKey =
+        FileStateValue.key(RootedPath.toRootedPath(Root.absoluteRoot(fs), bzlFile.asFragment()));
+    var skyKeys = ImmutableList.<SkyKey>of(buildKey, bzlKey);
+    EvaluationResult<SkyValue> result = evaluator.evaluate(skyKeys, EVALUATION_OPTIONS);
+    assertThat(result.hasError()).isFalse();
+    assertThat(((FileStateValue) result.get(buildKey)).getDigest()).isNotNull();
+    assertThat(((FileStateValue) result.get(bzlKey)).getDigest()).isNotNull();
+    assertEmptyDiff(getDirtyFilesystemKeys(evaluator, checker));
+
+    // Touching the files updates their ctime and mtime, but not their contents.
+    fs.advanceClockMillis(1);
+    buildFile.setLastModifiedTimeNanos(42);
+    bzlFile.setLastModifiedTimeNanos(42);
+    assertEmptyDiff(getDirtyFilesystemKeys(evaluator, checker));
+
+    // Neither does rewriting the same contents.
+    fs.advanceClockMillis(1);
+    FileSystemUtils.writeContentAsLatin1(bzlFile, "X = 1");
+    assertEmptyDiff(getDirtyFilesystemKeys(evaluator, checker));
+
+    // Changing the contents while keeping the size does.
+    fs.advanceClockMillis(1);
+    FileSystemUtils.writeContentAsLatin1(buildFile, "filegroup(name = 'bar')");
+    assertDiffWithNewValues(getDirtyFilesystemKeys(evaluator, checker), buildKey);
   }
 
   @Test
@@ -2041,6 +2098,43 @@ public final class FilesystemValueCheckerTest {
         return stat.getNodeId();
       }
     };
+  }
+
+  @Test
+  public void getNewAndOldValues_doesNotRetraverseLazyKeysForLogging() throws Exception {
+    var path = RootedPath.toRootedPath(Root.fromPath(pkgRoot), PathFragment.create("file"));
+    SkyKey checkedKey = FileStateValue.key(path);
+    SkyKey skippedKey = FileValue.key(path);
+    var predicateCalls = new AtomicInteger();
+    var keys =
+        Collections2.filter(
+            ImmutableList.of(checkedKey, skippedKey),
+            key -> {
+              predicateCalls.incrementAndGet();
+              return true;
+            });
+    var dirtinessChecker =
+        new SkyValueDirtinessChecker() {
+          @Override
+          public boolean applies(SkyKey key) {
+            return key.equals(checkedKey);
+          }
+
+          @Override
+          public SkyValue createNewValue(
+              SkyKey key, SyscallCache syscallCache, @Nullable TimestampGranularityMonitor tsgm) {
+            return FileStateValue.NONEXISTENT_FILE_STATE_NODE;
+          }
+        };
+    var checker =
+        new FilesystemValueChecker(
+            null, SyscallCache.NO_CACHE, XattrProviderOverrider.NO_OVERRIDE, 1);
+
+    var result = checker.getNewAndOldValues(mock(WalkableGraph.class), keys, dirtinessChecker);
+
+    assertThat(result.changedKeysWithNewValues()).containsKey(checkedKey);
+    assertThat(result.changedKeysWithoutNewValues()).isEmpty();
+    assertThat(predicateCalls.get()).isEqualTo(2);
   }
 
   private static Diff getDirtyFilesystemKeys(

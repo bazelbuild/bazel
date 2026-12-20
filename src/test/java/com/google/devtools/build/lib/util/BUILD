@@ -106,7 +106,6 @@ java_test(
     name = "DecimalBucketerTest",
     srcs = ["DecimalBucketerTest.java"],
     deps = [
-        "//src/main/java/com/google/devtools/build/lib/util:bucket",
         "//src/main/java/com/google/devtools/build/lib/util:decimal_bucketer",
         "//third_party/java/junit",
         "//third_party/java/truth",
@@ -194,6 +193,7 @@ java_test(
     name = "HeapOffsetHelperTest",
     srcs = ["HeapOffsetHelperTest.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/bugreport",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure_module",

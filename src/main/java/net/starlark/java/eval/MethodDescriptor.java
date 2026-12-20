@@ -200,7 +200,7 @@ final class MethodDescriptor {
       ParamType[] allowedTypes = paramAnnotations[i].allowedTypes();
       // User supplied type
       if (allowedTypes.length > 0) {
-        parameterTypes.add(starlarkTypeFromAnnotation(allowedTypes));
+        parameterTypes.add(starlarkTypeFromAnnotation(allowedTypes, /* objectIsAny= */ false));
       } else {
         parameterTypes.add(
             Starlark.getStarlarkTypeFromJavaType(methodParamTypes[i], /* objectIsAny= */ false));
@@ -258,19 +258,18 @@ final class MethodDescriptor {
     }
   }
 
-  private StarlarkType starlarkTypeFromAnnotation(ParamType[] paramTypes) {
+  static StarlarkType starlarkTypeFromAnnotation(ParamType[] paramTypes, boolean objectIsAny) {
     return Types.union(
         Arrays.stream(paramTypes)
-            .map(
-                paramType -> {
-                  if (paramType.type().getTypeParameters().length == 1) {
-                    return new ParameterizedTypeImpl(
-                        paramType.type(), new Type[] {paramType.generic1()});
-                  } else {
-                    return paramType.type();
-                  }
-                })
-            .map(t -> Starlark.getStarlarkTypeFromJavaType(t, /* objectIsAny= */ false))
+            .map(paramType -> {
+              if (paramType.type().getTypeParameters().length == 1) {
+                return new ParameterizedTypeImpl(
+                    paramType.type(), new Type[] {paramType.generic1()});
+              } else {
+                return paramType.type();
+              }
+            })
+            .map(t -> Starlark.getStarlarkTypeFromJavaType(t, objectIsAny))
             .collect(toImmutableSet()));
   }
 

@@ -53,12 +53,36 @@ java_test(
 )
 
 java_library(
+    name = "recording_event_listener",
+    testonly = True,
+    srcs = [
+        "RecordingRemoteAnalysisCachingEventListener.java",
+        "RecordingRemoteAnalysisCachingModule.java",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skyvalue_retriever",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:event_listener",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_coordinator",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_reader_deps_provider",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_miss_reason_java_proto",
+        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:eventbus",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
     name = "SkycacheIntegrationTestBase",
     testonly = True,
     srcs = ["SkycacheIntegrationTestBase.java"],
     visibility = ["//visibility:public"],
     deps = [
         ":SkycacheIntegrationTestHelpers",
+        ":recording_event_listener",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_data",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_key",
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_directories",
@@ -88,8 +112,12 @@ java_library(
     srcs = ["SkycacheIntegrationTestHelpers.java"],
     visibility = ["//visibility:public"],
     deps = [
+        ":recording_event_listener",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_coordinator",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_reader_deps_provider",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:skycache_writer_deps_provider",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/truth",
@@ -106,7 +134,6 @@ java_test(
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_directories",
         "//src/main/java/com/google/devtools/build/lib/concurrent/safeexecutor:safe_executor",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
-        "//src/main/java/com/google/devtools/build/lib/runtime:command_start_event",
         "//src/main/java/com/google/devtools/build/lib/skyframe:sky_functions",
         "//src/main/java/com/google/devtools/build/lib/skyframe:workspace_status_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
@@ -120,7 +147,6 @@ java_test(
         "//src/main/java/com/google/devtools/build/lib/versioning:long_version_getter",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
-        "//third_party/java/guava:eventbus",
         "//third_party/java/junit",
         "//third_party/java/mockito",
         "//third_party/java/truth",
@@ -142,6 +168,7 @@ java_test(
 java_test(
     name = "FileOpNodeMemoizingLookupTest",
     srcs = ["FileOpNodeMemoizingLookupTest.java"],
+    shard_count = 4,
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_data",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_key",
@@ -352,6 +379,24 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:file_dependency_deserializer",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:versioned_changes",
         "//third_party/java/guava:collect",
+    ],
+)
+
+java_test(
+    name = "RemoteAnalysisCachingEventListenerTest",
+    size = "small",
+    srcs = ["RemoteAnalysisCachingEventListenerTest.java"],
+    deps = [
+        ":recording_event_listener",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skyvalue_retriever",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:event_listener",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis/proto:analysis_cache_service_miss_reason_java_proto",
+        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
     ],
 )
 

@@ -14,15 +14,16 @@
 
 package com.google.devtools.build.lib.platform;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.flogger.GoogleLogger;
-import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.jni.JniLoader;
 import com.google.devtools.build.lib.util.OS;
+import com.google.errorprone.annotations.ThreadSafe;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 import java.util.function.IntConsumer;
-import javax.annotation.Nullable;
-import javax.annotation.concurrent.GuardedBy;
 
 /** A singleton that is the java side interface for dealing with memory pressure events. */
+@ThreadSafe
 public final class SystemMemoryPressureMonitor {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
   private static final boolean IS_DARWIN = OS.getCurrent() == OS.DARWIN;
@@ -31,11 +32,24 @@ public final class SystemMemoryPressureMonitor {
     JniLoader.loadJni();
   }
 
+  /** Memory pressure statistics collected during a command. */
+  public record Stats(int normalCount, int warningCount, int criticalCount) {
+    public static final Stats EMPTY = new Stats(0, 0, 0);
+  }
+
   private static final SystemMemoryPressureMonitor singleton = new SystemMemoryPressureMonitor();
 
   @GuardedBy("this")
-  @Nullable
-  private Reporter reporter;
+  private boolean monitoringActive;
+
+  @GuardedBy("this")
+  private int normalCount;
+
+  @GuardedBy("this")
+  private int warningCount;
+
+  @GuardedBy("this")
+  private int criticalCount;
 
   public static SystemMemoryPressureMonitor getInstance() {
     return singleton;
@@ -87,26 +101,46 @@ public final class SystemMemoryPressureMonitor {
         default -> throw new IllegalStateException("Unknown memory pressure level: " + number);
       };
     }
-  };
+  }
 
   /** Return current memory pressure */
   public Level level() {
     return Level.fromInt(systemMemoryPressure());
   }
 
-  public synchronized void setReporter(@Nullable Reporter reporter) {
-    this.reporter = reporter;
-    int pressure = systemMemoryPressure();
+  public synchronized void startCommand() {
+    startCommand(systemMemoryPressure());
+  }
+
+  @VisibleForTesting
+  public synchronized void startCommand(int pressure) {
+    normalCount = 0;
+    warningCount = 0;
+    criticalCount = 0;
+    monitoringActive = true;
     if (Level.fromInt(pressure) != Level.NORMAL) {
       memoryPressureCallback(pressure);
     }
   }
 
-  synchronized void memoryPressureCallback(int value) {
-    SystemMemoryPressureEvent event = new SystemMemoryPressureEvent(Level.fromInt(value));
-    if (reporter != null) {
-      reporter.post(event);
+  public synchronized void stopCommand() {
+    monitoringActive = false;
+  }
+
+  public synchronized Stats stats() {
+    return new Stats(normalCount, warningCount, criticalCount);
+  }
+
+  @VisibleForTesting
+  public synchronized void memoryPressureCallback(int value) {
+    Level level = Level.fromInt(value);
+    logger.atInfo().log("SystemMemoryPressureEvent: %s", level.logString());
+    if (monitoringActive) {
+      switch (level) {
+        case NORMAL -> normalCount++;
+        case WARNING -> warningCount++;
+        case CRITICAL -> criticalCount++;
+      }
     }
-    logger.atInfo().log("%s", event.logString());
   }
 }

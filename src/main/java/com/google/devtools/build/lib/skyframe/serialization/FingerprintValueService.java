@@ -103,6 +103,16 @@ public final class FingerprintValueService implements KeyValueWriter {
     return createForTesting(new InMemoryFingerprintValueStore(), mode);
   }
 
+  @VisibleForTesting
+  public static FingerprintValueService createForTesting(
+      FingerprintValueCache.SyncMode mode, int maxSerializationCacheSize) {
+    return new FingerprintValueService(
+        new SafeExecutorOwner(newSingleThreadExecutor()),
+        new InMemoryFingerprintValueStore(),
+        new FingerprintValueCache(mode, maxSerializationCacheSize),
+        NONPROD_FINGERPRINTER);
+  }
+
   private static FingerprintValueService createForTesting(
       FingerprintValueStore store, FingerprintValueCache.SyncMode mode) {
     return new FingerprintValueService(
@@ -180,7 +190,7 @@ public final class FingerprintValueService implements KeyValueWriter {
 
   public FingerprintValueStore.Stats getStats() {
     FingerprintValueStore.Stats storeStats = store.getStats();
-    return new StatsImpl(
+    return new FingerprintValueStore.Stats(
         storeStats.valueBytesReceived(),
         storeStats.valueBytesSent(),
         storeStats.keyBytesSent(),
@@ -209,18 +219,15 @@ public final class FingerprintValueService implements KeyValueWriter {
 
   /** Delegates to {@link FingerprintValueCache#getOrClaimPutOperation}. */
   @Nullable
-  Object getOrClaimPutOperation(
-      Object obj, @Nullable Object distinguisher, ListenableFuture<PutOperation> putOperation) {
-    return cache.getOrClaimPutOperation(obj, distinguisher, putOperation);
+  Object getOrClaimPutOperation(Object obj, ListenableFuture<PutOperation> putOperation) {
+    return cache.getOrClaimPutOperation(obj, putOperation);
   }
 
   /** Delegates to {@link FingerprintValueCache#getOrClaimGetOperation}. */
   @Nullable
   Object getOrClaimGetOperation(
-      PackedFingerprint fingerprint,
-      @Nullable Object distinguisher,
-      ListenableFuture<Object> getOperation) {
-    return cache.getOrClaimGetOperation(fingerprint, distinguisher, getOperation);
+      PackedFingerprint fingerprint, ListenableFuture<Object> getOperation) {
+    return cache.getOrClaimGetOperation(fingerprint, getOperation);
   }
 
   /** Computes the fingerprint of {@code bytes}. */
@@ -275,6 +282,11 @@ public final class FingerprintValueService implements KeyValueWriter {
   @VisibleForTesting
   public PackedFingerprint getCachedFingerprintForTesting(Object object) {
     return (PackedFingerprint) cache.getSerializationCache().getIfPresent(object);
+  }
+
+  @VisibleForTesting
+  public long getSerializationCacheSizeForTesting() {
+    return cache.getSerializationCache().estimatedSize();
   }
 
   @VisibleForTesting

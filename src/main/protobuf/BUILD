@@ -432,6 +432,26 @@ filegroup(
 )
 
 filegroup(
+    name = "embedded_tools",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel_protos",
+            "MODULE.bazel_protos",
+        ],
+    ) + [
+        "//src/main/protobuf/project:srcs",
+    ],
+    visibility = ["//src:__pkg__"],
+)
+
+filegroup(
+    name = "bazel_protos_srcs",
+    srcs = glob(["*.proto"]),
+    visibility = ["//:__pkg__"],
+)
+
+filegroup(
     name = "dist_jars",
     srcs = [s + "_java_proto_srcs" for s in FILES] + [
         ":analysis_v2_java_proto_srcs",
@@ -458,4 +478,12 @@ filegroup(
 exports_files(
     ["execution_statistics.proto"],
     visibility = ["//src/test:__subpackages__"],
+)
+
+exports_files(
+    [
+        "BUILD.bazel_protos",
+        "MODULE.bazel_protos",
+    ],
+    visibility = ["//:__pkg__"],
 )

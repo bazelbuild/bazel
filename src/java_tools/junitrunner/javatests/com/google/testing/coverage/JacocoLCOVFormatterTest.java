@@ -21,11 +21,8 @@ import com.google.common.collect.ImmutableSet;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Tests the source path handling logic in {@link JacocoLCOVFormatter}. */
-@RunWith(JUnit4.class)
 public class JacocoLCOVFormatterTest {
 
   @Test

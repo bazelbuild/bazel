@@ -173,7 +173,7 @@ public class RemoteSpawnRunnerWithGrpcRemoteExecutorTest {
 
   private static final OutputFile DUMMY_OUTPUT =
       OutputFile.newBuilder()
-          .setPath("dummy.txt")
+          .setPath("foo")
           .setDigest(
               Digest.newBuilder()
                   .setHash("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
@@ -196,7 +196,7 @@ public class RemoteSpawnRunnerWithGrpcRemoteExecutorTest {
 
   private static final OutputDirectory DUMMY_OUTPUT_DIRECTORY =
       OutputDirectory.newBuilder()
-          .setPath("dummy")
+          .setPath("bar")
           .setTreeDigest(DIGEST_UTIL.compute(DUMMY_OUTPUT_TREE))
           .build();
 
@@ -309,10 +309,7 @@ public class RemoteSpawnRunnerWithGrpcRemoteExecutorTest {
               public Single<ChannelConnectionWithServerCapabilities> create() {
                 ManagedChannel ch =
                     InProcessChannelBuilder.forName(fakeServerName)
-                        .intercept(
-                            TracingMetadataUtils.newExecHeadersInterceptor(
-                                remoteOptions.getRemoteHeaders(),
-                                remoteOptions.getRemoteExecHeaders()))
+                        .intercept(TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions))
                         .directExecutor()
                         .build();
                 ServerCapabilities caps =

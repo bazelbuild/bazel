@@ -8,6 +8,7 @@ java_test(
         "TimeoutTestWatcherTest.java",
     ],
     tags = ["black_box_test"],
+    test_class = "com.google.devtools.build.lib.blackbox.junit.TimeoutTestWatcherTest",
     visibility = ["//src/test/java/com/google/devtools/build/lib/blackbox/tests:__pkg__"],
     deps = [
         "//third_party:guava",

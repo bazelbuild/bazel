@@ -74,7 +74,6 @@ import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptio
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BuildViewProvider;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheMode;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
@@ -82,6 +81,7 @@ import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContex
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.state.Driver;
@@ -201,8 +201,8 @@ public final class ConfiguredTargetFunction implements SkyFunction {
     }
   }
 
-  private static class State extends SerializableSkyKeyComputeState
-      implements TargetAndConfigurationProducer.ResultSink {
+  private static class State
+      implements SkyKeyComputeState, TargetAndConfigurationProducer.ResultSink {
     /**
      * Drives a {@link TargetAndConfigurationProducer} that sets the {@link
      * #targetAndConfigurationResult} when complete.
@@ -252,7 +252,6 @@ public final class ConfiguredTargetFunction implements SkyFunction {
   @Override
   public SkyValue compute(SkyKey key, Environment env)
       throws ReportedException, UnreportedException, DependencyException, InterruptedException {
-    Supplier<State> stateSupplier = () -> new State(storeTransitivePackages, prerequisitePackages);
     ConfiguredTargetKey configuredTargetKey = (ConfiguredTargetKey) key.argument();
     SkyframeBuildView view = buildViewProvider.getSkyframeBuildView();
 
@@ -269,19 +268,19 @@ public final class ConfiguredTargetFunction implements SkyFunction {
 
     SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()) {
-      switch (retrieveRemoteSkyValue(
-          configuredTargetKey, env, remoteCachingDependencies, stateSupplier)) {
-        case SkyValueRetriever.Restart unused:
+      switch (retrieveRemoteSkyValue(configuredTargetKey, env, remoteCachingDependencies)) {
+        case SkyValueRetriever.Restart _ -> {
           return null;
-        case SkyValueRetriever.RetrievedValue v:
+        }
+        case SkyValueRetriever.RetrievedValue(SkyValue value) -> {
           analysisProgress.doneDownloadedConfiguredTarget();
-          return v.value();
-        case SkyValueRetriever.NoCachedData unused:
-          break;
+          return value;
+        }
+        case SkyValueRetriever.NoCachedData _ -> {}
       }
     }
 
-    State state = env.getState(stateSupplier);
+    State state = env.getState(() -> new State(storeTransitivePackages, prerequisitePackages));
     var computeDependenciesState = state.computeDependenciesState;
     if (computeDependenciesState.targetAndConfiguration == null) {
       computeTargetAndConfiguration(env, state, configuredTargetKey);

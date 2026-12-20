@@ -18,10 +18,12 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.Streams.stream;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.createModuleKey;
 import static com.google.devtools.build.skyframe.EvaluationResultSubjectFactory.assertThatEvaluationResult;
 import static java.util.Arrays.stream;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
@@ -39,6 +41,7 @@ import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
@@ -56,11 +59,13 @@ import com.google.devtools.build.lib.packages.PackageValidator;
 import com.google.devtools.build.lib.packages.PackageValidator.InvalidPackageException;
 import com.google.devtools.build.lib.packages.Packageoid;
 import com.google.devtools.build.lib.packages.RuleVisibility;
+import com.google.devtools.build.lib.packages.StarlarkNativeModule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.runtime.QuiescingExecutorsImpl;
+import com.google.devtools.build.lib.server.FailureDetails.Filesystem;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.skyframe.GlobsValue.GlobRequest;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
@@ -70,6 +75,7 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.Pair;
+import com.google.devtools.build.lib.vfs.DetailedIOException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileAccessException;
@@ -89,6 +95,7 @@ import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
 import com.google.devtools.build.skyframe.RecordingDifferencer;
+import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.common.options.Options;
@@ -107,7 +114,12 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.junit.Before;
@@ -853,6 +865,146 @@ public class PackageFunctionTest extends BuildViewTestCase {
             ModifiedFileSet.builder().modify(PathFragment.create("foo/irrelevant")).build(),
             Root.fromPath(rootDirectory));
     assertThat(validPackageoidWithoutErrors("foo")).isSameInstanceAs(pkg);
+  }
+
+  @Test
+  public void externalPackageNotInvalidatedWhenMainRepoMappingChanges() throws Exception {
+    // In Blaze, TOOLS_REPOSITORY is RepositoryName.MAIN, so @_builtins depends on the main repo
+    // mapping and StarlarkBuiltinsValue invalidates all packages when MODULE.bazel changes.
+    assumeTrue(analysisMock.isThisBazel());
+    registry.addModule(createModuleKey("foo", "1.0"), "module(name='foo',version='1.0')");
+    registry.addModule(createModuleKey("bar", "1.0"), "module(name='bar',version='1.0')");
+    scratch.file(moduleRoot.getRelative("foo+1.0/REPO.bazel").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("foo+1.0/pkg/BUILD").getPathString(),
+        """
+        load(":defs.bzl", "my_filegroup")
+
+        my_filegroup(name = "foo")
+        """);
+    scratch.file(
+        moduleRoot.getRelative("foo+1.0/pkg/defs.bzl").getPathString(),
+        """
+        def my_filegroup(name):
+            native.filegroup(
+                name = name,
+                srcs = ["@foo//pkg:file", Label("//pkg:other_file")],
+            )
+        """);
+    scratch.file(moduleRoot.getRelative("bar+1.0/REPO.bazel").getPathString());
+    scratch.file(moduleRoot.getRelative("bar+1.0/BUILD").getPathString());
+    scratch.overwriteFile("MODULE.bazel", "bazel_dep(name = 'foo', version = '1.0')");
+    scratch.file("pkg/BUILD", "filegroup(name = 'main')");
+    invalidatePackages();
+
+    Package externalPkg = getTarget("@@foo+//pkg:foo").getPackage();
+    Package mainPkg = getTarget("//pkg:main").getPackage();
+    RepositoryMapping mainRepoMappingBefore = getSkyframeExecutor().getMainRepoMapping(reporter);
+
+    // Adding a bazel_dep to the root module changes the main repo mapping, but not the mapping of
+    // any other repo.
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "bazel_dep(name = 'foo', version = '1.0')",
+        "bazel_dep(name = 'bar', version = '1.0')");
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("MODULE.bazel")).build(),
+            Root.fromPath(rootDirectory));
+
+    assertThat(getSkyframeExecutor().getMainRepoMapping(reporter))
+        .isNotEqualTo(mainRepoMappingBefore);
+    // Packages in the main repo depend on the main repo mapping and thus have to be reloaded...
+    assertThat(getTarget("//pkg:main").getPackage()).isNotSameInstanceAs(mainPkg);
+    // ... but packages in other repos do not.
+    assertThat(getTarget("@@foo+//pkg:foo").getPackage()).isSameInstanceAs(externalPkg);
+  }
+
+  @Test
+  public void externalPackagePrintingLabelIsInvalidatedWhenMainRepoMappingChanges()
+      throws Exception {
+    registry.addModule(createModuleKey("foo", "1.0"), "module(name='foo',version='1.0')");
+    registry.addModule(createModuleKey("bar", "1.0"), "module(name='bar',version='1.0')");
+    scratch.file(moduleRoot.getRelative("foo+1.0/REPO.bazel").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("foo+1.0/pkg/BUILD").getPathString(),
+        """
+        load(":defs.bzl", "my_filegroup")
+
+        my_filegroup(name = "foo")
+        """);
+    scratch.file(
+        moduleRoot.getRelative("foo+1.0/pkg/defs.bzl").getPathString(),
+        """
+        def my_filegroup(name):
+            print("label:", Label("//pkg:file"))
+            native.filegroup(name = name)
+        """);
+    scratch.file(moduleRoot.getRelative("bar+1.0/REPO.bazel").getPathString());
+    scratch.file(moduleRoot.getRelative("bar+1.0/BUILD").getPathString());
+    scratch.overwriteFile("MODULE.bazel", "bazel_dep(name = 'foo', version = '1.0')");
+    invalidatePackages();
+
+    Package externalPkg = getTarget("@@foo+//pkg:foo").getPackage();
+    // Printed labels use the apparent repo name from the main repo's perspective.
+    assertContainsEvent("label: @foo//pkg:file");
+
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "bazel_dep(name = 'foo', version = '1.0')",
+        "bazel_dep(name = 'bar', version = '1.0')");
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("MODULE.bazel")).build(),
+            Root.fromPath(rootDirectory));
+    eventCollector.clear();
+
+    // Printing a label makes the package depend on the main repo mapping, so unlike the package in
+    // the test above, it is reloaded when the mapping changes.
+    assertThat(getTarget("@@foo+//pkg:foo").getPackage()).isNotSameInstanceAs(externalPkg);
+    assertContainsEvent("label: @foo//pkg:file");
+  }
+
+  @Test
+  public void macroPrintsLabelBeforeMainRepoMappingIsComputed(@TestParameter boolean finalizer)
+      throws Exception {
+    preparePackageLoading(ComputationMode.MONOLITHIC_PACKAGE);
+    scratch.file("/foo/MODULE.bazel", "module(name = 'foo')");
+    scratch.file(
+        "/foo/pkg/BUILD",
+        """
+        load(":defs.bzl", "my_macro")
+
+        my_macro(name = "foo")
+        """);
+    scratch.file(
+        "/foo/pkg/defs.bzl",
+        """
+        def _impl(name, visibility):
+            print("label:", Label("//pkg:file"))
+            native.filegroup(name = name)
+
+        my_macro = macro(implementation = _impl, finalizer = %s)
+        """
+            .formatted(finalizer ? "True" : "False"));
+    // Unlike a registry module's repo, this repo is defined without the main repo mapping, so the
+    // macro is the first to request it.
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "bazel_dep(name = 'foo')",
+        "local_path_override(module_name = 'foo', path = '/foo')");
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("MODULE.bazel")).build(),
+            Root.fromPath(rootDirectory));
+
+    assertThat(getTarget("@@foo+//pkg:foo").getPackage().containsErrors()).isFalse();
+    assertContainsEvent("label: @foo//pkg:file");
+    assertThat(getSkyframeExecutor().getPackageProgressReceiver().progressState())
+        .isEqualTo(new Pair<>("1 packages loaded", ""));
   }
 
   @Test
@@ -2472,6 +2624,118 @@ public class PackageFunctionTest extends BuildViewTestCase {
     // prelude, so there's no intention of adding such a feature.
 
     // Another possible test case: Verify how prelude applies to WORKSPACE files.
+  }
+
+  private enum GlobIoFailureCase {
+    SYMLINK_LOOP(Level.INFO) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        // A real symlink loop rather than a stubbed error, so that Skyframe detects the cycle
+        // itself instead of evaluating to the stubbed exception.
+        FileSystemUtils.ensureSymbolicLink(dir, dir);
+      }
+    },
+    NON_INFRASTRUCTURE_DETAILED_IO(Level.INFO) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(
+            dir,
+            new DetailedIOException(
+                "non-infrastructure failure",
+                new IOException("bad value"),
+                Filesystem.Code.DEFAULT_DIGEST_HASH_FUNCTION_INVALID_VALUE,
+                Transience.PERSISTENT));
+      }
+    },
+    INFRASTRUCTURE_DETAILED_IO(Level.WARNING) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(
+            dir,
+            new DetailedIOException(
+                "infrastructure failure",
+                new IOException("jni unavailable"),
+                Filesystem.Code.FILESYSTEM_JNI_NOT_AVAILABLE,
+                Transience.PERSISTENT));
+      }
+    },
+    GENERIC_IO(Level.WARNING) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(dir, new IOException("generic io error"));
+      }
+    };
+
+    @SuppressWarnings("Immutable") // Level instances are immutable.
+    final Level expectedLevel;
+
+    GlobIoFailureCase(Level expectedLevel) {
+      this.expectedLevel = expectedLevel;
+    }
+
+    /** Makes stat of {@code dir} fail with the error this case stands for. */
+    abstract void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException;
+  }
+
+  private ImmutableList<LogRecord> captureStarlarkNativeGlobErrorLogs(Runnable action) {
+    List<LogRecord> records = new CopyOnWriteArrayList<>();
+    Logger starlarkNativeLogger = Logger.getLogger(StarlarkNativeModule.class.getName());
+    Level previousLevel = starlarkNativeLogger.getLevel();
+    Handler recordHandler =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            records.add(record);
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    recordHandler.setLevel(Level.ALL);
+    starlarkNativeLogger.setLevel(Level.ALL);
+    starlarkNativeLogger.addHandler(recordHandler);
+    try {
+      action.run();
+    } finally {
+      starlarkNativeLogger.removeHandler(recordHandler);
+      starlarkNativeLogger.setLevel(previousLevel);
+    }
+    return records.stream()
+        .filter(r -> r.getMessage() != null && r.getMessage().contains("Exception processing"))
+        .collect(toImmutableList());
+  }
+
+  @Test
+  public void globIoException_logsAtLevelBasedOnInfrastructureFailure(
+      @TestParameter GlobIoFailureCase failureCase) throws Exception {
+    reporter.removeHandler(failFastHandler);
+    scratch.file("foo/BUILD", "glob(['sub/*.txt'])");
+    failureCase.makeStatFail(fs, scratch.resolve("foo/sub"));
+    preparePackageLoading(ComputationMode.MONOLITHIC_PACKAGE);
+
+    ImmutableList<LogRecord> globRecords =
+        captureStarlarkNativeGlobErrorLogs(() -> {
+          try {
+            EvaluationResult<PackageoidValue> result =
+                SkyframeExecutorTestUtils.evaluate(
+                    getSkyframeExecutor(), getSkyKey("foo"), /* keepGoing= */ true, reporter);
+            assertThatEvaluationResult(result).hasError();
+          } catch (InterruptedException e) {
+            throw new AssertionError(e);
+          }
+        });
+
+    assertThat(globRecords).isNotEmpty();
+    for (LogRecord record : globRecords) {
+      assertThat(record.getLevel()).isEqualTo(failureCase.expectedLevel);
+      assertThat(record.getThrown()).isInstanceOf(IOException.class);
+    }
   }
 
   private static class CustomInMemoryFs extends InMemoryFileSystem {

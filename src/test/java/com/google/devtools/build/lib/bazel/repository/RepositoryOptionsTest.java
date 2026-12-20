@@ -45,39 +45,37 @@ public class RepositoryOptionsTest {
   public void testOverrideConverter() throws Exception {
     RepositoryOverride actual = converter.convert("foo=/bar");
     assertThat(actual.repositoryName()).isEqualTo("foo");
-    assertThat(PathFragment.create(actual.path())).isEqualTo(PathFragment.create("/bar"));
+    assertThat(actual.path()).isEqualTo(PathFragment.create("/bar"));
   }
 
   @Test
   public void testOverridePathWithEqualsSign() throws Exception {
     RepositoryOverride actual = converter.convert("foo=/bar=/baz");
     assertThat(actual.repositoryName()).isEqualTo("foo");
-    assertThat(PathFragment.create(actual.path())).isEqualTo(PathFragment.create("/bar=/baz"));
+    assertThat(actual.path()).isEqualTo(PathFragment.create("/bar=/baz"));
   }
 
   @Test
   public void testOverridePathWithTilde() throws Exception {
     RepositoryOverride actual = converter.convert("foo=~/bar");
     assertThat(actual.repositoryName()).isEqualTo("foo");
-    assertThat(PathFragment.create(actual.path()))
-        .isEqualTo(PathFragment.create(USER_HOME.value() + "/bar"));
+    assertThat(actual.path()).isEqualTo(PathFragment.create(USER_HOME.value() + "/bar"));
   }
 
   @Test
   public void testModuleOverridePathWithTilde() throws Exception {
     var converter = new ModuleOverrideConverter();
     ModuleNameAndPath actual = converter.convert("foo=~/bar");
-    assertThat(PathFragment.create(actual.path()))
-        .isEqualTo(PathFragment.create(USER_HOME.value() + "/bar"));
+    assertThat(actual.path()).isEqualTo(PathFragment.create(USER_HOME.value() + "/bar"));
   }
 
   @Test
   public void testModuleOverrideRelativePath() throws Exception {
     var converter = new ModuleOverrideConverter();
     ModuleNameAndPath actual = converter.convert("foo=%workspace%/bar");
-    assertThat(actual.path()).isEqualTo("%workspace%/bar");
+    assertThat(actual.path()).isEqualTo(PathFragment.create("%workspace%/bar"));
     actual = converter.convert("foo=../../bar");
-    assertThat(actual.path()).isEqualTo("../../bar");
+    assertThat(actual.path()).isEqualTo(PathFragment.create("../../bar"));
   }
 
   @Test
@@ -100,7 +98,7 @@ public class RepositoryOptionsTest {
     var converter = new ModuleInjectionConverter();
     ModuleNameAndPath actual = converter.convert("foo=%workspace%/bar");
     assertThat(actual.moduleName()).isEqualTo("foo");
-    assertThat(actual.path()).isEqualTo("%workspace%/bar");
+    assertThat(actual.path()).isEqualTo(PathFragment.create("%workspace%/bar"));
   }
 
   @Test

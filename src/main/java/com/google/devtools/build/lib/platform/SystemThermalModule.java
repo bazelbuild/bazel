@@ -14,20 +14,21 @@
 
 package com.google.devtools.build.lib.platform;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
-import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.jni.JniLoader;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
 import com.google.devtools.build.lib.util.OS;
+import com.google.errorprone.annotations.ThreadSafe;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 import java.util.function.IntConsumer;
-import javax.annotation.Nullable;
-import javax.annotation.concurrent.GuardedBy;
 
 /** Detects suspension events. */
+@ThreadSafe
 public final class SystemThermalModule extends BlazeModule {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
   private static final boolean IS_DARWIN = OS.getCurrent() == OS.DARWIN;
@@ -36,9 +37,22 @@ public final class SystemThermalModule extends BlazeModule {
     JniLoader.loadJni();
   }
 
+  /** Thermal statistics collected during a command. */
+  public record Stats(int eventCount, int highestLoad, int lowestLoad) {
+    public static final Stats EMPTY = new Stats(0, Integer.MIN_VALUE, Integer.MAX_VALUE);
+  }
+
   @GuardedBy("this")
-  @Nullable
-  private Reporter reporter;
+  private boolean monitoringActive;
+
+  @GuardedBy("this")
+  private int eventCount;
+
+  @GuardedBy("this")
+  private int highestLoad = Integer.MIN_VALUE;
+
+  @GuardedBy("this")
+  private int lowestLoad = Integer.MAX_VALUE;
 
   static void registerThermalJni(IntConsumer callback) {
     if (IS_DARWIN) {
@@ -55,20 +69,32 @@ public final class SystemThermalModule extends BlazeModule {
   private static native int thermalLoadNative();
 
   @Override
-  public void workspaceInit(
+  public synchronized void workspaceInit(
       BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {
     registerThermalJni(this::thermalCallback);
   }
 
   @Override
   public synchronized void beforeCommand(CommandEnvironment env) {
-    this.reporter = env.getReporter();
-    reportThermalEvent(true, thermalLoad());
+    startCommand(thermalLoad());
+  }
+
+  @VisibleForTesting
+  public synchronized void startCommand(int initialThermalLoad) {
+    eventCount = 0;
+    highestLoad = Integer.MIN_VALUE;
+    lowestLoad = Integer.MAX_VALUE;
+    monitoringActive = true;
+    reportThermalEvent(true, initialThermalLoad);
   }
 
   @Override
   public synchronized void afterCommand() {
-    this.reporter = null;
+    monitoringActive = false;
+  }
+
+  public synchronized Stats stats() {
+    return new Stats(eventCount, highestLoad, lowestLoad);
   }
 
   /**
@@ -86,7 +112,8 @@ public final class SystemThermalModule extends BlazeModule {
    *       <li>100 - kOSThermalPressureLevelSleeping (Machine is going to sleep to lower heat).
    *     </ul>
    */
-  synchronized void thermalCallback(int value) {
+  @VisibleForTesting
+  public synchronized void thermalCallback(int value) {
     reportThermalEvent(false, value);
   }
 
@@ -106,8 +133,7 @@ public final class SystemThermalModule extends BlazeModule {
     if (OS.getCurrent() == OS.DARWIN) {
       osDescription = macOSThermalDescription(value);
     }
-    SystemThermalEvent event = new SystemThermalEvent(value, osDescription);
-    String logString = event.logString();
+    String logString = String.format("SystemThermalEvent: %d (%s)", value, osDescription);
 
     if (value < 0 || value > 100) {
       // values outside this range are not expected.
@@ -119,8 +145,19 @@ public final class SystemThermalModule extends BlazeModule {
       // Don't spam the logs if we have a nominal value at startup.
       logger.atInfo().log("%s", logString);
     }
-    if (reporter != null) {
-      reporter.post(event);
+
+    if (monitoringActive) {
+      if (highestLoad >= lowestLoad || value != 0) {
+        // We don't want to record an initial value as being an anomaly unless the thermalLoad
+        // starts off at a non-nominal level.
+        eventCount++;
+      }
+      if (value > highestLoad) {
+        highestLoad = value;
+      }
+      if (value < lowestLoad) {
+        lowestLoad = value;
+      }
     }
   }
 }

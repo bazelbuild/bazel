@@ -19,13 +19,13 @@ import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.baseNam
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
-import com.google.devtools.build.lib.analysis.AnalysisUtils;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.RunEnvironmentInfo;
 import com.google.devtools.build.lib.analysis.actions.SpawnAction;
@@ -36,6 +36,8 @@ import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.packages.util.Crosstool.CcToolchainConfig;
 import com.google.devtools.build.lib.packages.util.MockCcSupport;
 import com.google.devtools.build.lib.packages.util.MockToolsConfig;
@@ -533,79 +535,6 @@ public class CcCommonTest extends BuildViewTestCase {
         "cc_library(name = 'lib_with_dash_static',",
         "   srcs = [ 'ok.cc' ],",
         "   linkopts = [ '-static' ])");
-  }
-
-  @Test
-  public void testStampTests_enabled() throws Exception {
-    writeStampTestFiles();
-
-    useConfiguration("--stamp");
-    assertStamping(false, "//test:a");
-    assertStamping(false, "//test:b");
-    assertStamping(true, "//test:c");
-    assertStamping(true, "//test:d");
-    assertStamping(false, "//test:e");
-    assertStamping(true, "//test:f");
-  }
-
-  @Test
-  public void testStampTests_disabled() throws Exception {
-    writeStampTestFiles();
-
-    useConfiguration("--nostamp");
-    assertStamping(false, "//test:a");
-    assertStamping(false, "//test:b");
-    assertStamping(true, "//test:c");
-    assertStamping(false, "//test:d");
-    assertStamping(false, "//test:e");
-    assertStamping(true, "//test:f");
-  }
-
-  private void writeStampTestFiles() throws Exception {
-    scratch.file(
-        "test/BUILD",
-        """
-        load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-        load("@rules_cc//cc:cc_test.bzl", "cc_test")
-        cc_test(
-            name = "a",
-            srcs = ["a.cc"],
-        )
-
-        cc_test(
-            name = "b",
-            srcs = ["b.cc"],
-            stamp = 0,
-        )
-
-        cc_test(
-            name = "c",
-            srcs = ["c.cc"],
-            stamp = 1,
-        )
-
-        cc_binary(
-            name = "d",
-            srcs = ["d.cc"],
-        )
-
-        cc_binary(
-            name = "e",
-            srcs = ["e.cc"],
-            stamp = 0,
-        )
-
-        cc_binary(
-            name = "f",
-            srcs = ["f.cc"],
-            stamp = 1,
-        )
-        """);
-  }
-
-  private void assertStamping(boolean enabled, String label) throws Exception {
-    assertThat(AnalysisUtils.isStampingEnabled(getRuleContext(getConfiguredTarget(label))))
-        .isEqualTo(enabled);
   }
 
   @Test
@@ -1372,6 +1301,42 @@ public class CcCommonTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testClangClSingleLineCompilerParamFile() throws Exception {
+    if (!AnalysisMock.get().isThisBazel()) {
+      return;
+    }
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(
+                    CppRuleClasses.TARGETS_WINDOWS,
+                    CppRuleClasses.COMPILER_PARAM_FILE,
+                    CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES,
+                    CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE,
+                    CppRuleClasses.COPY_DYNAMIC_LIBRARIES_TO_BINARY));
+    scratch.file(
+        "a/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        cc_library(
+            name = "foo",
+            srcs = ["foo.cc"],
+            copts = [
+                "/I",
+                "'include dir'",
+            ],
+        )
+        """);
+    CppCompileAction cppCompileAction = getCppCompileAction("//a:foo");
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    cppCompileAction.getArgumentsForExecute(PathMapper.NOOP).paramFileActionInput().writeTo(out);
+    assertThat(out.toString(UTF_8)).contains("/I \"include dir\"");
+  }
+
+  @Test
   public void testCcLibraryLoadedThroughMacro() throws Exception {
     setupTestCcLibraryLoadedThroughMacro(/* loadMacro= */ true);
     assertThat(getConfiguredTarget("//a:a")).isNotNull();
@@ -1468,5 +1433,160 @@ public class CcCommonTest extends BuildViewTestCase {
     Iterable<String> temps =
         ActionsTestUtil.baseArtifactNames(getOutputGroup(generateLinkMapTest, "linkmap"));
     assertThat(temps).containsExactly("generate_linkmap_test.map");
+  }
+
+  @Test
+  public void validateInclusions_returnsDeclaredHeadersIncludingSystemIncludeDirs()
+      throws Exception {
+    scratch.file(
+        "ext/ext.bzl",
+        """
+        load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+        load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+
+        def _impl(ctx):
+            return [CcInfo(
+                compilation_context = cc_common.create_compilation_context(
+                    headers = depset(ctx.files.hdrs),
+                    system_includes = depset(["ext"]),
+                ),
+            )]
+
+        ext_hdrs = rule(
+            implementation = _impl,
+            attrs = {"hdrs": attr.label_list(allow_files = True)},
+        )
+        """);
+    scratch.file("ext/declared.h");
+    scratch.file("ext/undeclared.h");
+    scratch.file(
+        "ext/BUILD",
+        """
+        load(":ext.bzl", "ext_hdrs")
+        exports_files(["undeclared.h"])
+        ext_hdrs(
+            name = "ext_dep",
+            hdrs = ["declared.h"],
+        )
+        """);
+    scratch.file("pkg/lib.cc");
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        cc_library(
+            name = "lib",
+            srcs = ["lib.cc"],
+            deps = ["//ext:ext_dep"],
+        )
+        """);
+
+    useConfiguration("--nostrict_system_includes");
+    CppCompileAction action = getCppCompileAction("//pkg:lib");
+    assertThat(action.getCcCompilationContext().getSystemIncludeDirs())
+        .contains(PathFragment.create("ext"));
+    Artifact declaredHdr = getSourceArtifact("ext/declared.h");
+    Artifact undeclaredHdr = getSourceArtifact("ext/undeclared.h");
+    Artifact sourceFile = getSourceArtifact("pkg/lib.cc");
+
+    ImmutableSet<Artifact> discoveredSchedulingDeps =
+        action.validateInclusions(
+            /* actionExecutionContext= */ null,
+            NestedSetBuilder.create(Order.STABLE_ORDER, declaredHdr, undeclaredHdr, sourceFile));
+
+    assertThat(discoveredSchedulingDeps).containsExactly(declaredHdr);
+  }
+
+  @Test
+  public void getDiscoveredSchedulingDepsFromIncludeScanning_filtersNonSchedulingLeaves()
+      throws Exception {
+    scratch.file(
+        "sys/sys.bzl",
+        """
+        load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+        load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+
+        def _impl(ctx):
+            return [CcInfo(
+                compilation_context = cc_common.create_compilation_context(
+                    headers = depset(ctx.files.hdrs),
+                    system_includes = depset(["sys"]),
+                ),
+            )]
+
+        sys_hdrs = rule(
+            implementation = _impl,
+            attrs = {"hdrs": attr.label_list(allow_files = True)},
+        )
+        """);
+    scratch.file("sys/sys.h");
+    scratch.file(
+        "sys/BUILD",
+        """
+        load(":sys.bzl", "sys_hdrs")
+        exports_files(["sys.h"])
+        sys_hdrs(name = "sys_dep")
+        """);
+    scratch.file(
+        "pkg/tree.bzl",
+        """
+        def _impl(ctx):
+            d = ctx.actions.declare_directory(ctx.label.name)
+            ctx.actions.run_shell(outputs = [d], command = "mkdir -p " + d.path)
+            return [DefaultInfo(files = depset([d]))]
+
+        gen_tree = rule(implementation = _impl)
+        """);
+    scratch.file("pkg/declared.h");
+    scratch.file("pkg/mod.pcm");
+    scratch.file("pkg/root.def");
+    scratch.file("pkg/lib.cc");
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        load(":tree.bzl", "gen_tree")
+        exports_files(["mod.pcm"])
+        gen_tree(name = "tree")
+        cc_library(
+            name = "lib",
+            srcs = ["lib.cc"],
+            hdrs = ["declared.h"],
+            additional_compiler_inputs = ["root.def"],
+            deps = ["//sys:sys_dep"],
+        )
+        """);
+
+    useConfiguration(
+        "--cc_include_scanning",
+        "--features=cc_include_scanning",
+        "--nocc_dotd_files",
+        "--nostrict_system_includes");
+    CppCompileAction action = getCppCompileAction("//pkg:lib");
+    assertThat(action.shouldScanIncludes()).isTrue();
+    assertThat(action.getDotdFile()).isNull();
+
+    Artifact declaredHdr = getSourceArtifact("pkg/declared.h");
+    Artifact sysHdr = getSourceArtifact("sys/sys.h");
+    Artifact pcm = getSourceArtifact("pkg/mod.pcm");
+    Artifact scanRoot = getSourceArtifact("pkg/root.def");
+    Artifact treeArtifact = getFilesToBuild(getConfiguredTarget("//pkg:tree")).getSingleton();
+    Artifact sourceFile = getSourceArtifact("pkg/lib.cc");
+    assertThat(action.getIncludeScannerSources()).contains(scanRoot);
+    assertThat(treeArtifact.isTreeArtifact()).isTrue();
+
+    NestedSet<Artifact> transitiveModules = NestedSetBuilder.create(Order.STABLE_ORDER, pcm);
+    NestedSet<Artifact> scannedInputs =
+        NestedSetBuilder.<Artifact>stableOrder()
+            .add(declaredHdr)
+            .add(sysHdr)
+            .add(scanRoot)
+            .add(treeArtifact)
+            .add(sourceFile)
+            .addTransitive(transitiveModules)
+            .build();
+
+    assertThat(action.getDiscoveredSchedulingDepsFromIncludeScanning(scannedInputs))
+        .containsExactly(declaredHdr);
   }
 }

@@ -31,7 +31,7 @@
 namespace blaze_jni {
 
 // These need to be kept in sync with constants in
-// j/c/g/devtools/build/lib/platform/SystemSuspensionEvent.java
+// j/c/g/devtools/build/lib/platform/SystemSuspensionModule.java
 enum SuspensionReason {
   SuspensionReasonSIGTSTP = 0,
   SuspensionReasonSIGCONT = 1,

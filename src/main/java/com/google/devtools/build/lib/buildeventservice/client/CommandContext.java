@@ -14,24 +14,90 @@
 
 package com.google.devtools.build.lib.buildeventservice.client;
 
-import java.util.List;
-import java.util.Set;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
+
+import com.google.auto.value.AutoBuilder;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
+import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
 import javax.annotation.Nullable;
 
 /** Context for a build command. */
-public interface CommandContext {
-  String buildId();
+public record CommandContext(
+    String buildId,
+    String invocationId,
+    int attemptNumber,
+    ImmutableSet<String> keywords,
+    @Nullable String projectId,
+    boolean checkPrecedingLifecycleEvents,
+    @Nullable ByteString publishToken,
+    ImmutableList<Any> streamMetadata) {
 
-  String invocationId();
+  /** Expected byte length of a per-build publish token. */
+  public static final int PUBLISH_TOKEN_LENGTH = 32;
 
-  int attemptNumber();
+  public CommandContext {
+    checkNotNull(buildId, "buildId");
+    checkNotNull(invocationId, "invocationId");
+    checkNotNull(keywords, "keywords");
+    checkArgument(attemptNumber >= 1, "attemptNumber must be >= 1");
+    if (publishToken != null) {
+      checkArgument(
+          publishToken.size() == PUBLISH_TOKEN_LENGTH,
+          "publishToken must be %s bytes, got %s",
+          PUBLISH_TOKEN_LENGTH,
+          publishToken.size());
+    }
+    checkNotNull(streamMetadata, "streamMetadata");
+  }
 
-  Set<String> keywords();
+  @Override
+  public String toString() {
+    return "CommandContext["
+        + "buildId="
+        + buildId
+        + ", invocationId="
+        + invocationId
+        + ", attemptNumber="
+        + attemptNumber
+        + ", keywords="
+        + keywords
+        + ", projectId="
+        + projectId
+        + ", checkPrecedingLifecycleEvents="
+        + checkPrecedingLifecycleEvents
+        + ", publishToken="
+        + (publishToken != null ? "<REDACTED>" : "null")
+        + ", streamMetadata="
+        + streamMetadata
+        + "]";
+  }
 
-  @Nullable
-  String projectId();
+  public static Builder builder() {
+    return new AutoBuilder_CommandContext_Builder().setStreamMetadata(ImmutableList.of());
+  }
 
-  boolean checkPrecedingLifecycleEvents();
+  /** Builder for {@link CommandContext}. */
+  @AutoBuilder
+  public abstract static class Builder {
+    public abstract Builder setBuildId(String buildId);
 
-  List<byte[]> streamMetadata();
+    public abstract Builder setInvocationId(String invocationId);
+
+    public abstract Builder setAttemptNumber(int attemptNumber);
+
+    public abstract Builder setKeywords(ImmutableSet<String> keywords);
+
+    public abstract Builder setProjectId(@Nullable String projectId);
+
+    public abstract Builder setCheckPrecedingLifecycleEvents(boolean checkPrecedingLifecycleEvents);
+
+    public abstract Builder setPublishToken(@Nullable ByteString publishToken);
+
+    public abstract Builder setStreamMetadata(ImmutableList<Any> streamMetadata);
+
+    public abstract CommandContext build();
+  }
 }

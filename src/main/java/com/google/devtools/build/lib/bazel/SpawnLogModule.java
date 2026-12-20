@@ -15,7 +15,6 @@ package com.google.devtools.build.lib.bazel;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
-import com.google.common.eventbus.Subscribe;
 import com.google.common.primitives.Booleans;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.Spawn;
@@ -24,7 +23,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader.UploadContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.CompactSpawnLogContext;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
@@ -35,6 +34,7 @@ import com.google.devtools.build.lib.exec.ModuleActionContextRegistry;
 import com.google.devtools.build.lib.exec.SpawnLogContext;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.runtime.BlazeModule;
+import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.Execution;
@@ -60,6 +60,7 @@ public final class SpawnLogModule extends BlazeModule {
 
   @Nullable private SpawnLogContext spawnLogContext;
   @Nullable private Path outputPath;
+  @Nullable private Path convenienceLink;
   @Nullable private ListenableFuture<String> uriFuture;
   @Nullable private String logName;
 
@@ -68,6 +69,7 @@ public final class SpawnLogModule extends BlazeModule {
   private void clear() {
     spawnLogContext = null;
     outputPath = null;
+    convenienceLink = null;
     uriFuture = null;
     logName = null;
     abruptExit = null;
@@ -150,6 +152,17 @@ public final class SpawnLogModule extends BlazeModule {
             new BufferedOutputStream(uploadContext.getOutputStream(), OUTPUT_BUFFER_SIZE);
         uriFuture = uploadContext.uriFuture();
         displayName = logName + "-stream";
+      } else if (executionOptions.getExecutionLogCompactFile() != null) {
+        outputPath =
+            BlazeRuntime.manageRetainedOutputs(
+                outputBase,
+                "execution_log-",
+                ".binpb.zst",
+                env.getCommandId().toString(),
+                executionOptions.getExecutionLogsToRetain());
+        convenienceLink = outputBase.getChild(logName);
+        outputStream = new BufferedOutputStream(outputPath.getOutputStream(), OUTPUT_BUFFER_SIZE);
+        displayName = outputPath.toString();
       } else {
         // Path is empty but streaming is not enabled. Disable logging.
         env.getBlazeModuleEnvironment()
@@ -158,7 +171,7 @@ public final class SpawnLogModule extends BlazeModule {
                     DetailedExitCode.of(
                         FailureDetail.newBuilder()
                             .setMessage(
-                                "--execution_log_{compact,binary,json}_file is empty, but"
+                                "--execution_log_{binary,json}_file is empty, but"
                                     + " --experimental_stream_log_file_uploads is not enabled."
                                     + " Execution log will not be uploaded to the BEP.")
                             .setExecutionOptions(
@@ -261,8 +274,6 @@ public final class SpawnLogModule extends BlazeModule {
 
   @Override
   public void executorInit(CommandEnvironment env, BuildRequest request, ExecutorBuilder builder) {
-    env.getEventBus().register(this);
-
     try {
       initOutputs(env);
     } catch (IOException e) {
@@ -276,8 +287,8 @@ public final class SpawnLogModule extends BlazeModule {
     }
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) {
+  @Override
+  public void buildComplete(BuildResult result) {
     // The log must be finalized in buildComplete() instead of afterCommand(), because it's our
     // last chance to publish it to the build event protocol.
 
@@ -289,12 +300,17 @@ public final class SpawnLogModule extends BlazeModule {
 
     try {
       spawnLogContext.close();
+      if (convenienceLink != null) {
+        checkNotNull(outputPath);
+        convenienceLink.delete();
+        convenienceLink.createSymbolicLink(PathFragment.create(outputPath.getBaseName()));
+      }
       if (spawnLogContext.shouldPublish()) {
         checkNotNull(logName);
         if (uriFuture != null) {
-          event.getResult().getBuildToolLogCollection().addUriFuture(logName, uriFuture);
+          result.getBuildToolLogCollection().addUriFuture(logName, uriFuture);
         } else {
-          event.getResult().getBuildToolLogCollection().addLocalFile(logName, outputPath);
+          result.getBuildToolLogCollection().addLocalFile(logName, outputPath);
         }
       }
     } catch (IOException e) {

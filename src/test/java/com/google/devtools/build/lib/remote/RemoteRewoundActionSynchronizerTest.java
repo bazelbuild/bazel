@@ -522,43 +522,6 @@ public final class RemoteRewoundActionSynchronizerTest {
   }
 
   /**
-   * A consumer of a tree artifact declared by an {@link ActionTemplate} excludes the rewinding of
-   * every expanded action populating it, including one whose only output in the tree is an empty
-   * subdirectory and which thus doesn't generate any of the tree's files.
-   */
-  @Test
-  public void expandedActionRewound_emptySubdirectoryProducer_waitsForTreeConsumer(
-      @TestParameter boolean inflateFineLocksFirst) throws Exception {
-    FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
-    ArtifactRoot root = ArtifactRoot.asDerivedRoot(fs.getPath("/exec"), RootType.OUTPUT, "out");
-    var owner = ActionsTestUtil.NULL_ARTIFACT_OWNER;
-    TreeArtifact tree = newTreeArtifact(root, "tree", ActionLookupData.create(owner, 0));
-    ActionTemplateExpansionKey expansion = ActionTemplateExpansionValue.key(owner, 0);
-    TreeArtifact subdirectory =
-        TreeArtifact.createSubTreeArtifact(tree, PathFragment.create("empty"), expansion);
-    subdirectory.setGeneratingActionKey(ActionLookupData.create(expansion, 0));
-    Action producer = newAction(ImmutableList.of(subdirectory), ImmutableList.of());
-    DerivedArtifact consumerOutput =
-        (DerivedArtifact) ActionsTestUtil.createArtifact(root, "consumer.out");
-    consumerOutput.setGeneratingActionKey(ActionLookupData.create(owner, 1));
-    Action consumer = newAction(ImmutableList.of(consumerOutput), ImmutableList.of(tree));
-
-    InputMetadataProvider metadataProvider = mock(InputMetadataProvider.class);
-    mockTemplateExpansion(owner, ImmutableList.of(producer));
-
-    maybeInflateFineLocks(inflateFineLocksFirst);
-
-    var preparation = new TestThread(() -> rewind(producer));
-    try (SilentCloseable execution =
-        synchronizer.enterActionExecution(
-            consumer, /* wasRewound= */ false, NO_DISCOVERED_INPUTS, metadataProvider)) {
-      preparation.start();
-      waitUntilState(preparation, Thread.State.WAITING);
-    }
-    preparation.joinAndAssertState(DEADLOCK_TIMEOUT_MILLIS);
-  }
-
-  /**
    * A consumer of one output tree of an {@link ActionTemplate} doesn't depend on expanded actions
    * that only populate another output tree of the same template and thus must not wait for their
    * rewinding, whereas it does exclude the rewinding of the actions populating its own tree.

@@ -208,7 +208,7 @@ public final class ConfigurationsForTargetsTest extends AnalysisTestCase {
           return null;
         }
         state.dependencyContext =
-            DependencyContext.create(
+            new DependencyContext(
                 ToolchainCollection.<UnloadedToolchainContext>builder()
                     .addDefaultContext(
                         UnloadedToolchainContextImpl.builder(
@@ -768,6 +768,23 @@ public final class ConfigurationsForTargetsTest extends AnalysisTestCase {
                 new FakeBuildDriverKeyTestContext("parallel", false, false),
                 reporter))
         .isEqualTo(TestType.EXCLUSIVE);
+  }
+
+  @Test
+  public void configuredTargetDoesNotDependDirectlyOnStarlarkSemantics() throws Exception {
+    scratch.file(
+        "a/BUILD",
+        """
+        filegroup(name = "a")
+        """);
+    ConfiguredTarget target = Iterables.getOnlyElement(update("//a:a").getTargetsToBuild());
+    Iterable<SkyKey> directDeps =
+        skyframeExecutor
+            .getEvaluator()
+            .getInMemoryGraph()
+            .getIfPresent(target.getLookupKey())
+            .getDirectDeps();
+    assertThat(directDeps).doesNotContain(PrecomputedValue.STARLARK_SEMANTICS.getKey());
   }
 
   private static class FakeBuildDriverKeyTestContext implements BuildDriverKeyTestContext {

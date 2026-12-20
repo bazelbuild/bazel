@@ -489,7 +489,6 @@ java_library(
         ":blaze_directories",
         ":configured_target",
         ":extra_action_artifacts_provider",
-        ":make_environment_event",
         ":provider_collection",
         ":test/coverage_report_action_factory",
         ":test/test_trimming_transition_factory",
@@ -763,12 +762,6 @@ java_library(
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
     ],
-)
-
-java_library(
-    name = "make_environment_event",
-    srcs = ["MakeEnvironmentEvent.java"],
-    deps = ["//third_party/java/guava:collect"],
 )
 
 java_library(
@@ -1712,19 +1705,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/skyframe:coverage_report_value",
         "//third_party/java/guava:collect",
-        "//third_party/java/guava:eventbus",
         "//third_party/java/jsr305_annotations",
-    ],
-)
-
-java_library(
-    name = "test/coverage_artifacts_known_event",
-    srcs = ["test/CoverageArtifactsKnownEvent.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//third_party/java/auto:auto_value",
-        "//third_party/java/guava:collect",
     ],
 )
 
@@ -2171,6 +2152,7 @@ java_library(
         ":analysis_core",
         ":configured_target",
         ":target_and_configuration",
+        ":test/coverage_report_action_factory",
         ":top_level_artifact_context",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
@@ -2194,6 +2176,7 @@ java_library(
         ":file_provider",
         ":provider_collection",
         ":top_level_artifact_context",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_input_prefetcher",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
@@ -2243,6 +2226,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/packages",
         "//src/main/java/com/google/devtools/build/lib/packages:configured_attribute_mapper",
+        "//src/main/java/com/google/devtools/build/lib/rules/config:feature_flag_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe:configured_target_and_data",
         "//src/main/java/com/google/devtools/build/lib/skyframe/config",
         "//third_party/java/guava:base",
@@ -2339,6 +2323,7 @@ java_library(
         ":analysis_result",
         ":configured_target",
         ":target_and_configuration",
+        ":test/coverage_report_action_factory",
         ":top_level_artifact_context",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_configuration",

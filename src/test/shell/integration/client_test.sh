@@ -27,10 +27,9 @@ function strip_lines_from_bazel_cc() {
   # sed can't redirect back to its input file (it'll only generate an empty
   # file). In newer versions of gnu sed there is a -i option to edit in place.
 
-  # Ignore common warnings caused by the environment on our CI workers.
+  # Ignore transient startup messages on slow CI workers.
   clean_log=$(\
     sed \
-    -e '/^WARNING: ignoring JAVA_TOOL_OPTIONS in environment.$/d' \
     -e '/^\.\.\. still trying to connect to local B[azel]* server ([1-9][0-9]*) after [1-9][0-9]* seconds \.\.\.\.*$/d' \
     $TEST_log)
 
@@ -926,7 +925,7 @@ function test_macos_qos_class() {
 function test_ignores_jdk_option_environment_variables() {
   bazel shutdown  # Environment variables are only checked on server startup
   _JAVA_OPTIONS=--wat1 JDK_JAVA_OPTIONS=--wat2 JAVA_TOOL_OPTIONS=--wat3 \
-    bazel version >&$TEST_log || fail "_JAVA_OPTIONS not ignored"
+    bazel --client_debug version >&$TEST_log || fail "_JAVA_OPTIONS not ignored"
 
   expect_log ".*ignoring _JAVA_OPTIONS"
   expect_log ".*ignoring JDK_JAVA_OPTIONS"
@@ -1299,6 +1298,26 @@ EOF
       && fail "bazel query works in output directory"
     true # reset $?, otherwise test would fail
   ) || fail "test_error_in_output_directory failed"
+}
+
+function test_clean_expunge_async_shell_metacharacters() {
+  local ob_parent="${TEST_TMPDIR}/clean_meta"
+  mkdir -p "${ob_parent}"
+  # Cover leading `-` (option injection in find/chmod/rm), `;` (unquoted
+  # command separation), `$(...)` (double-quoted command substitution), and
+  # `'` (breaking out of single quotes).
+  # Uses the POSIX `:` builtin with redirection so it triggers even with an
+  # empty PATH.
+  local my_output_base="${ob_parent}/-ob;:>p1;\$(:>p2)';:>p3;'"
+  bazel --output_base="${my_output_base}" info >& "$TEST_log" || fail "Expected success"
+  mkdir -p "${my_output_base}/ro"
+  touch "${my_output_base}/ro/f"
+  chmod 0555 "${my_output_base}/ro"
+  bazel --output_base="${my_output_base}" clean --expunge_async >& "$TEST_log" || fail "Expected success"
+  assert_output_base_deleted "${my_output_base}"
+  if [[ -e "${ob_parent}/p1" || -e "${ob_parent}/p2" || -e "${ob_parent}/p3" ]]; then
+    fail "Shell metacharacters in output_base were executed: $(ls -la "${ob_parent}")"
+  fi
 }
 
 run_suite "Tests of the bazel client."

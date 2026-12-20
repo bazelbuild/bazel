@@ -44,11 +44,6 @@ public final class CaseInsensitiveFileSystem extends PathTransformingDelegateFil
   }
 
   @Override
-  protected PathFragment fromDelegatePath(PathFragment delegatePath) {
-    return delegatePath;
-  }
-
-  @Override
   public void renameTo(PathFragment sourcePath, PathFragment targetPath) throws IOException {
     // Keep the spelling of the target's base name so that renames can change the case of an entry.
     PathFragment targetParent = toDelegatePath(targetPath.getParentDirectory());

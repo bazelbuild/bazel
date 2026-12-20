@@ -1153,8 +1153,8 @@ EOF
   bazel aquery --output=text ${QUERY} > output 2> "$TEST_log" \
     || fail "Expected success"
   cat output >> "$TEST_log"
-  expect_log_n "CppCompileActionTemplate compiling.*.cc" 1 \
-    "Expected exactly 1 CppCompileActionTemplates."
+  expect_log_n "StarlarkMapActionTemplate with output TreeArtifacts" 1 \
+    "Expected exactly 1 StarlarkMapActionTemplate."
   assert_contains "Outputs:.*tree_artifact_artifact (TreeArtifact)\]$" output
   # The tree artifact is also an input of the CppCompileActionTemplate, and must
   # be labeled there too so it is distinguishable from a regular file input.
@@ -1171,8 +1171,9 @@ EOF
   else
     expected_num_actions=2
   fi
-  expect_log_n "CppCompileActionTemplate compiling.*.cc" $expected_num_actions \
-    "Expected exactly $expected_num_actions CppCompileActionTemplates."
+  expect_log_n "StarlarkMapActionTemplate with output TreeArtifacts" \
+    $expected_num_actions \
+    "Expected exactly $expected_num_actions StarlarkMapActionTemplate."
   assert_contains "Outputs:.*tree_artifact_artifact (TreeArtifact)\]$" output
 
   bazel aquery --output=textproto --noinclude_commandline ${QUERY} > output \
@@ -2267,6 +2268,32 @@ EOF
   bazel aquery --prune_unused_actions "//$pkg:my_target" > output 2> "$TEST_log" || fail "Expected success"
   assert_contains "Mnemonic: ActionOne" output
   assert_not_contains "Mnemonic: ActionTwo" output
+}
+
+function test_output_file_write_error() {
+  if is_windows || [[ ! -c /dev/full ]]; then
+    echo "Skipping test_output_file_write_error: /dev/full not available."
+    return
+  fi
+
+  local pkg="${FUNCNAME[0]}"
+  mkdir -p "$pkg"
+  cat > "$pkg/BUILD" <<'EOF'
+genrule(
+    name = "a",
+    outs = ["a.txt"],
+    cmd = "echo a > $@",
+)
+EOF
+
+  local fmt
+  for fmt in text textproto; do
+    local exit_code=0
+    bazel aquery "//$pkg:a" --output="$fmt" --keep_going \
+      --output_file=/dev/full &> "$TEST_log" || exit_code=$?
+    assert_equals 36 "$exit_code"
+    expect_log "No space left on device"
+  done
 }
 
 run_suite "${PRODUCT_NAME} action graph query tests"

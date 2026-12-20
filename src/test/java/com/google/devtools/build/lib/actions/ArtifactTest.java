@@ -273,13 +273,6 @@ public final class ArtifactTest {
             ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER);
     expansionOutput.setGeneratingActionKey(
         ActionLookupData.create(ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER, 0));
-    TreeArtifact expansionSubdir =
-        TreeArtifact.createSubTreeArtifact(
-            templateExpansionTree,
-            PathFragment.create("subdir"),
-            ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER);
-    expansionSubdir.setGeneratingActionKey(
-        ActionLookupData.create(ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER, 1));
 
     FilesetArtifact fileset =
         FilesetArtifact.create(
@@ -318,7 +311,6 @@ public final class ArtifactTest {
                 archivedTree,
                 customArchivedTree,
                 expansionOutput,
-                expansionSubdir,
                 fileset,
                 runfiles,
                 symlink,

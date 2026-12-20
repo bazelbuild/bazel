@@ -21,6 +21,10 @@ public abstract class FileSymlinkException extends IOException {
     super(message);
   }
 
+  protected FileSymlinkException(String message, Throwable cause) {
+    super(message, cause);
+  }
+
   /** Returns a description of the problem that is suitable for printing to users. */
   // TODO(nharmata): Consider unifying this with AbstractFileChainUniquenessFunction.
   public abstract String getUserFriendlyMessage();

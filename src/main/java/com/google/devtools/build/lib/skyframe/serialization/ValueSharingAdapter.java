@@ -38,7 +38,7 @@ public final class ValueSharingAdapter<T> extends DeferredObjectCodec<T> {
   @Override
   public void serialize(SerializationContext context, T obj, CodedOutputStream codedOut)
       throws SerializationException, IOException {
-    context.putSharedValue(obj, /* distinguisher= */ null, baseCodec, codedOut);
+    context.putSharedValue(obj, baseCodec, codedOut);
   }
 
   @Override
@@ -46,8 +46,7 @@ public final class ValueSharingAdapter<T> extends DeferredObjectCodec<T> {
       AsyncDeserializationContext context, CodedInputStream codedIn)
       throws SerializationException, IOException {
     var builder = SimpleDeferredValue.<T>create();
-    context.getSharedValue(
-        codedIn, /* distinguisher= */ null, baseCodec, builder, SimpleDeferredValue::set);
+    context.getSharedValue(codedIn, baseCodec, builder, SimpleDeferredValue::set);
     return builder;
   }
 }

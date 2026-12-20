@@ -84,6 +84,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
 
   private final boolean insertDependencies;
   private final boolean inMemoryJdeps;
+  private final boolean outputRootRelativePath;
   private final NestedSet<Artifact> additionalArtifactsForPathMapping;
 
   private JavaHeaderCompileAction(
@@ -99,6 +100,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
       String mnemonic,
       boolean insertDependencies,
       boolean inMemoryJdeps,
+      boolean outputRootRelativePath,
       NestedSet<Artifact> additionalArtifactsForPathMapping) {
     super(
         owner,
@@ -113,6 +115,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
         mnemonic);
     this.insertDependencies = insertDependencies;
     this.inMemoryJdeps = inMemoryJdeps;
+    this.outputRootRelativePath = outputRootRelativePath;
     this.additionalArtifactsForPathMapping = additionalArtifactsForPathMapping;
   }
 
@@ -137,6 +140,12 @@ public final class JavaHeaderCompileAction extends SpawnAction {
   @Override
   protected void afterExecute(
       ActionExecutionContext context, List<SpawnResult> spawnResults, PathMapper pathMapper) {
+    JavaCompileActionContext javaContext = context.getContext(JavaCompileActionContext.class);
+    if (!((insertDependencies && javaContext != null)
+        || !pathMapper.isNoop()
+        || outputRootRelativePath)) {
+      return;
+    }
     // The first entry represents the successful execution, see SpawnStrategy#exec
     SpawnResult spawnResult = spawnResults.get(0);
     Artifact outputDepsProto = Iterables.get(getOutputs(), 1);
@@ -149,7 +158,6 @@ public final class JavaHeaderCompileAction extends SpawnAction {
               getAdditionalArtifactsForPathMapping(),
               context,
               pathMapper);
-      JavaCompileActionContext javaContext = context.getContext(JavaCompileActionContext.class);
       if (insertDependencies && javaContext != null) {
         javaContext.insertDependencies(outputDepsProto, fullOutputDeps);
       }
@@ -463,12 +471,6 @@ public final class JavaHeaderCompileAction extends SpawnAction {
         classpathMode = JavaClasspathMode.OFF;
       }
 
-      ActionEnvironment actionEnvironment =
-          ruleContext
-              .getConfiguration()
-              .getActionEnvironment()
-              .withAdditionalFixedVariables(utf8Environment);
-
       OnDemandString progressMessage =
           new JavaHeaderCompileProgressMessage(
               /* output= */ outputJar,
@@ -564,6 +566,12 @@ public final class JavaHeaderCompileAction extends SpawnAction {
               ? ruleContext.getActionOwner(execGroup)
               : ruleContext.getActionOwner();
 
+      ActionEnvironment actionEnvironment =
+          ruleContext
+              .getConfiguration()
+              .getActionEnvironment(actionOwner.getExecutionPlatform())
+              .withAdditionalFixedVariables(utf8Environment);
+
       if (useDirectClasspath) {
         NestedSet<Artifact> classpath;
         NestedSet<Artifact> additionalArtifactsForPathMapping;
@@ -613,6 +621,7 @@ public final class JavaHeaderCompileAction extends SpawnAction {
                 /* insertDependencies= */ classpathMode == JavaClasspathMode.BAZEL
                     || classpathMode == JavaClasspathMode.BAZEL_NO_FALLBACK,
                 javaConfiguration.inmemoryJdepsFiles(),
+                javaConfiguration.experimentalTurbineOutputRootRelativePath(),
                 additionalArtifactsForPathMapping));
         return;
       }

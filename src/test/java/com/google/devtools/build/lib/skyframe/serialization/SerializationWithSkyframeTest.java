@@ -344,8 +344,7 @@ public final class SerializationWithSkyframeTest {
     public void serialize(
         SerializationContext context, SharedExampleValue value, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          value.value(), /* distinguisher= */ null, exampleValueCodec(), codedOut);
+      context.putSharedValue(value.value(), exampleValueCodec(), codedOut);
     }
 
     @Override
@@ -354,11 +353,7 @@ public final class SerializationWithSkyframeTest {
         throws SerializationException, IOException {
       var builder = new SharedExampleValueBuilder();
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          exampleValueCodec(),
-          builder,
-          SharedExampleValueBuilder::setValue);
+          codedIn, exampleValueCodec(), builder, SharedExampleValueBuilder::setValue);
       return builder;
     }
   }

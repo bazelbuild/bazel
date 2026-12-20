@@ -322,6 +322,11 @@ vector<string> GetServerExeArgs(const blaze_util::Path& jvm_path,
   } else {
     result.push_back("--nowindows_enable_symlinks");
   }
+  if (startup_options.windows_enable_directory_symlinks) {
+    result.push_back("--windows_enable_directory_symlinks");
+  } else {
+    result.push_back("--nowindows_enable_directory_symlinks");
+  }
   if (startup_options.delete_output_base_on_shutdown) {
     result.push_back("--delete_output_base_on_shutdown");
   } else {
@@ -619,7 +624,7 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
   for (const auto& var :
        {"_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS"}) {
     if (blaze::ExistsEnv(var)) {
-      BAZEL_LOG(WARNING) << "ignoring " << var << " in environment.";
+      BAZEL_LOG(INFO) << "ignoring " << var << " in environment.";
       result[var] = EnvVarValue(EnvVarAction::UNSET, "");
     }
   }

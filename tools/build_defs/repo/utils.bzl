@@ -241,6 +241,8 @@ def patch(ctx, patches = None, patch_cmds = None, patch_cmds_win = None, patch_t
             ctx.patch(patchfile, strip, directory = patch_directory or "")
     else:
         for patchfile in patches:
+            # Auto-watching also permits patches generated inside this repository.
+            ctx.read(patchfile, watch = "auto")
             command = "{patchtool} {patch_args} < {patchfile}".format(
                 patchtool = patch_tool,
                 patchfile = ctx.path(patchfile),
@@ -414,8 +416,68 @@ def parse_netrc(contents, filename = "a .netrc file"):
         netrc[currentmachinename] = currentmachine
     return netrc
 
+# The characters that use_netrc accepts in the port, the host name and the IPv6
+# address of a URL. RFC 3986 allows more of them in a host, e.g.,
+# percent-encoded ones, but URLs with such a host are ignored.
+_DIGITS = "0123456789"
+_HOST_NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" + _DIGITS + "-._"
+_IPV6_ADDRESS_CHARS = "abcdefABCDEF" + _DIGITS + ":."
+
+def _consists_of(s, chars):
+    for c in s.elems():
+        if c not in chars:
+            return False
+    return True
+
+def _get_netrc_host(url):
+    """Returns the host of an http(s) URL, for looking it up in a netrc dict.
+
+    The URL is parsed as specified by RFC 3986, section 3.2, so that the result
+    is the host that a request for the URL is sent to.
+
+    Args:
+      url: the URL.
+
+    Returns:
+      the host, including the brackets of an IPv6 address, or None if the URL
+      is not an http(s) URL or if its authority is anything but a host name or
+      an IPv6 address with an optional port, e.g., if it contains user
+      information.
+    """
+    scheme, separator, rest = url.partition("://")
+    if not separator or scheme.lower() not in ["http", "https"]:
+        # For other protocols, bazel currently does not support
+        # authentication. So ignore them.
+        return None
+
+    # The authority ends at the first "/", "?" or "#".
+    authority = rest
+    for delimiter in ["/", "?", "#"]:
+        authority = authority.partition(delimiter)[0]
+
+    # Split off the optional port. A ":" within an IPv6 address doesn't start it.
+    host, colon, port = authority.rpartition(":")
+    if not colon or "]" in port:
+        host, port = authority, ""
+    if not _consists_of(port, _DIGITS):
+        return None
+
+    if host.startswith("[") and host.endswith("]"):
+        # An IPv6 address, which has at least two colons. Keep the brackets, as
+        # java.net.URI.getHost() does.
+        valid = host.count(":") >= 2 and _consists_of(host[1:-1], _IPV6_ADDRESS_CHARS)
+    else:
+        valid = host != "" and _consists_of(host, _HOST_NAME_CHARS)
+    return host if valid else None
+
 def use_netrc(netrc, urls, patterns):
     """Compute an auth dict from a parsed netrc file and a list of URLs.
+
+    The host of each URL is determined as specified by RFC 3986 and compared
+    case-insensitively with the machine names in `netrc` and the keys of
+    `patterns`. If several of them differ only in case, an exact match takes
+    precedence, otherwise the last one is used. URLs with user information or a
+    malformed authority are ignored.
 
     Args:
       netrc: a netrc file already parsed to a dict, e.g., as obtained from
@@ -430,26 +492,28 @@ def use_netrc(netrc, urls, patterns):
       as well as the mapping of "type" to "basic" or "pattern".
     """
     auth = {}
+    patterns = patterns or {}
+    netrc_lower = {machine.lower(): info for machine, info in netrc.items()}
+    patterns_lower = {host.lower(): pattern for host, pattern in patterns.items()}
     for url in urls:
-        schemerest = url.split("://", 1)
-        if len(schemerest) < 2:
+        host = _get_netrc_host(url)
+        if not host:
             continue
-        if not (schemerest[0] in ["http", "https"]):
-            # For other protocols, bazel currently does not support
-            # authentication. So ignore them.
-            continue
-        host = schemerest[1].split("/")[0].split(":")[0]
+        host_lower = host.lower()
         if host in netrc:
             authforhost = netrc[host]
+        elif host_lower in netrc_lower:
+            authforhost = netrc_lower[host_lower]
         elif "" in netrc:
             authforhost = netrc[""]
         else:
             continue
 
-        if host in patterns:
+        pattern = patterns.get(host, patterns_lower.get(host_lower))
+        if pattern != None:
             auth_dict = {
                 "type": "pattern",
-                "pattern": patterns[host],
+                "pattern": pattern,
             }
 
             if "login" in authforhost:

@@ -260,8 +260,7 @@ public class MemoizerTest {
     @Override
     public void serialize(SerializationContext context, Wrapper obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.value, /* distinguisher= */ null, DeferredStringCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.value, DeferredStringCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -270,11 +269,7 @@ public class MemoizerTest {
         throws SerializationException, IOException {
       WrapperBuilder builder = new WrapperBuilder();
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          DeferredStringCodec.INSTANCE,
-          builder,
-          WrapperBuilder::setValue);
+          codedIn, DeferredStringCodec.INSTANCE, builder, WrapperBuilder::setValue);
       return builder;
     }
 

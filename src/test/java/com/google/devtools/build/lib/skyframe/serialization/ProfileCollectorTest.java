@@ -366,8 +366,7 @@ public final class ProfileCollectorTest {
     public void serialize(
         SerializationContext context, ExampleLeafSharer obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.leaf, /* distinguisher= */ null, DeferredExampleLeafCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.leaf, DeferredExampleLeafCodec.INSTANCE, codedOut);
     }
 
     @Override
@@ -377,11 +376,7 @@ public final class ProfileCollectorTest {
       ExampleLeafSharer result = new ExampleLeafSharer();
       context.registerInitialValue(result);
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          DeferredExampleLeafCodec.INSTANCE,
-          result,
-          ExampleLeafSharer::setLeaf);
+          codedIn, DeferredExampleLeafCodec.INSTANCE, result, ExampleLeafSharer::setLeaf);
       return result;
     }
   }

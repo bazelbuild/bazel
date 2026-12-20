@@ -172,6 +172,11 @@ final class StateInformingSkyFunctionEnvironment implements SkyFunction.Environm
     return delegate.getState(stateSupplier);
   }
 
+  @Override
+  public <T extends SkyKeyComputeState> T getNonEvictableState(Supplier<T> stateSupplier) {
+    return delegate.getNonEvictableState(stateSupplier);
+  }
+
   interface Informee {
     void inform() throws InterruptedException;
   }

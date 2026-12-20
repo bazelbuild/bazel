@@ -134,6 +134,8 @@ public final class SkyFunctions {
       SkyFunctionName.createHermetic("REGISTERED_EXECUTION_PLATFORMS");
   public static final SkyFunctionName REGISTERED_TOOLCHAINS =
       SkyFunctionName.createHermetic("REGISTERED_TOOLCHAINS");
+  public static final SkyFunctionName TOOLCHAIN_DECLARATIONS =
+      SkyFunctionName.createHermetic("TOOLCHAIN_DECLARATIONS");
   public static final SkyFunctionName SINGLE_TOOLCHAIN_RESOLUTION =
       SkyFunctionName.createHermetic("SINGLE_TOOLCHAIN_RESOLUTION");
   public static final SkyFunctionName TOOLCHAIN_RESOLUTION =
@@ -150,6 +152,8 @@ public final class SkyFunctions {
 
   public static final SkyFunctionName BAZEL_MOD_TIDY =
       SkyFunctionName.createHermetic("BAZEL_MOD_TIDY");
+  public static final SkyFunctionName BAZEL_MOD_REGISTRATIONS =
+      SkyFunctionName.createHermetic("BAZEL_MOD_REGISTRATIONS");
   public static final SkyFunctionName BAZEL_MODULE_RESOLUTION =
       SkyFunctionName.createHermetic("BAZEL_MODULE_RESOLUTION");
   public static final SkyFunctionName BAZEL_MODULE_INSPECTION =

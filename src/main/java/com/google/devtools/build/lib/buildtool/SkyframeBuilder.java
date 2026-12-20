@@ -53,11 +53,13 @@ import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeCompa
 import com.google.devtools.build.lib.vfs.ModifiedFileSet;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.common.options.OptionsProvider;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -74,6 +76,7 @@ public class SkyframeBuilder implements Builder {
   private final ActionOutputDirectoryHelper actionOutputDirectoryHelper;
   private final ActionCacheChecker actionCacheChecker;
   private final BugReporter bugReporter;
+  @Nullable private final Consumer<Instant> actionExecutionInactivityCallback;
 
   @VisibleForTesting
   public SkyframeBuilder(
@@ -86,6 +89,30 @@ public class SkyframeBuilder implements Builder {
       ActionInputPrefetcher actionInputPrefetcher,
       ActionOutputDirectoryHelper actionOutputDirectoryHelper,
       BugReporter bugReporter) {
+    this(
+        skyframeExecutor,
+        resourceManager,
+        actionCacheChecker,
+        actionExecutionSalt,
+        modifiedOutputFiles,
+        fileCache,
+        actionInputPrefetcher,
+        actionOutputDirectoryHelper,
+        bugReporter,
+        /* actionExecutionInactivityCallback= */ null);
+  }
+
+  SkyframeBuilder(
+      SkyframeExecutor skyframeExecutor,
+      ResourceManager resourceManager,
+      ActionCacheChecker actionCacheChecker,
+      String actionExecutionSalt,
+      ModifiedFileSet modifiedOutputFiles,
+      InputMetadataProvider fileCache,
+      ActionInputPrefetcher actionInputPrefetcher,
+      ActionOutputDirectoryHelper actionOutputDirectoryHelper,
+      BugReporter bugReporter,
+      @Nullable Consumer<Instant> actionExecutionInactivityCallback) {
     this.resourceManager = resourceManager;
     this.skyframeExecutor = skyframeExecutor;
     this.actionCacheChecker = actionCacheChecker;
@@ -95,6 +122,7 @@ public class SkyframeBuilder implements Builder {
     this.actionInputPrefetcher = actionInputPrefetcher;
     this.actionOutputDirectoryHelper = actionOutputDirectoryHelper;
     this.bugReporter = bugReporter;
+    this.actionExecutionInactivityCallback = actionExecutionInactivityCallback;
   }
 
   @Override
@@ -146,7 +174,7 @@ public class SkyframeBuilder implements Builder {
         new ActionExecutionInactivityWatchdog(
             executionProgressReceiver.createInactivityMonitor(statusReporter),
             executionProgressReceiver.createInactivityReporter(
-                statusReporter, isBuildingExclusiveArtifacts),
+                statusReporter, isBuildingExclusiveArtifacts, actionExecutionInactivityCallback),
             options.getOptions(BuildRequestOptions.class).getProgressReportInterval());
 
     skyframeExecutor.setActionExecutionProgressReportingObjects(executionProgressReceiver,

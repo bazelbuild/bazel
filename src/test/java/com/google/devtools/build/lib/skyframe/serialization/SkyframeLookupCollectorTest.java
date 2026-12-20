@@ -82,7 +82,7 @@ public final class SkyframeLookupCollectorTest {
     assertThat(parent.get()).isSameInstanceAs(value);
 
     // Calling abandon on an already-completed lookup must not change the result.
-    lookup.abandon(new StateEvictedException());
+    lookup.abandon(StateEvictedException.INSTANCE);
     assertThat(lookup.isDone()).isTrue();
     assertThat(Futures.getDone(lookup)).isNull();
   }

@@ -17,6 +17,7 @@
 import json
 import os
 import pathlib
+import re
 import tempfile
 
 from absl.testing import absltest
@@ -1561,13 +1562,6 @@ class BazelLockfileTest(test_base.TestBase):
     stderr = '\n'.join(stderr)
     self.assertIn('before: original', stderr)
     self.assertIn('after: modified', stderr)
-    self.assertIn(
-        'WARNING: file info or contents of @@//data.txt changed during the'
-        ' evaluation of module extension @@//:extension.bzl%ext, which will'
-        ' cause it to be re-evaluated the next time Bazel is run. Report this'
-        ' issue to its maintainers.',
-        stderr,
-    )
 
     # The recorded digest no longer matches the file on disk, so the lockfile
     # is out of date and --lockfile_mode=error rejects it instead of
@@ -1588,12 +1582,11 @@ class BazelLockfileTest(test_base.TestBase):
 
     # The file was modified by the extension itself, which invalidates the
     # recorded digest and thus results in a re-evaluation. This time, the
-    # extension doesn't change the file's contents, so there is no warning.
+    # extension doesn't change the file's contents.
     _, _, stderr = self.RunBazel(['build', '@repo'])
     stderr = '\n'.join(stderr)
     self.assertIn('before: modified', stderr)
     self.assertIn('after: modified', stderr)
-    self.assertNotIn('WARNING: file info or contents', stderr)
 
     # The re-evaluation left the file unchanged, so the extension is now stable
     # and the lockfile is up to date.
@@ -1601,7 +1594,6 @@ class BazelLockfileTest(test_base.TestBase):
     stderr = '\n'.join(stderr)
     self.assertNotIn('before:', stderr)
     self.assertNotIn('after:', stderr)
-    self.assertNotIn('WARNING: file info or contents', stderr)
 
   def testOldVersion(self):
     self.ScratchFile('MODULE.bazel')
@@ -4549,6 +4541,206 @@ class BazelLockfileTest(test_base.TestBase):
     self._dropFactsFromLockfile(extension_id)
 
     self.RunBazel(['build', '@hello//:all', '--lockfile_mode=error'])
+
+  def testNarrowBuildAfterLockfileUpdateKeepsUnrelatedPackages(self):
+    """Regression test for https://github.com/bazelbuild/bazel/issues/33075."""
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext_a = use_extension("//:extension.bzl", "ext_a")',
+            'use_repo(ext_a, "a")',
+            'ext_b = use_extension("//:extension.bzl", "ext_b")',
+            'use_repo(ext_b, "b")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD.bazel")',
+            '  rctx.file("defs.bzl", "VALUE = 1")',
+            '_repo = repository_rule(implementation = _repo_impl)',
+            'def _ext_a_impl(mctx):',
+            '  _repo(name = "a")',
+            '  mctx.read(mctx.path(Label("//:input_a.txt")))',
+            'def _ext_b_impl(mctx):',
+            '  _repo(name = "b")',
+            '  return mctx.extension_metadata(reproducible = True)',
+            'ext_a = module_extension(implementation = _ext_a_impl)',
+            'ext_b = module_extension(implementation = _ext_b_impl)',
+        ],
+    )
+    self.ScratchFile('input_a.txt', ['1'])
+    self.ScratchFile(
+        'pa/BUILD.bazel',
+        ['load("@a//:defs.bzl", "VALUE")', 'filegroup(name = "t")'],
+    )
+    for i in range(3):
+      self.ScratchFile(
+          'p%d/BUILD.bazel' % i,
+          ['load("@b//:defs.bzl", "VALUE")', 'filegroup(name = "t")'],
+      )
+    all_targets = ['//pa:t', '//p0:t', '//p1:t', '//p2:t']
+    self.RunBazel(['build', '--nobuild'] + all_targets)
+
+    def assert_reloaded_packages(input_a, flags, expected):
+      # Rerunning ext_a rewrites the lockfile, so the next command sees every
+      # node that depends on the lockfile as dirty.
+      self.ScratchFile('input_a.txt', [input_a])
+      self.RunBazel(['build', '--nobuild'] + flags + all_targets)
+      # The narrow build only verifies the dirty nodes of p0, which change
+      # prune.
+      self.RunBazel(['build', '--nobuild'] + flags + ['//p0:t'])
+      _, _, stderr = self.RunBazel(['build', '--nobuild'] + flags + all_targets)
+      stderr = '\n'.join(stderr)
+      match = re.search(r'Analyzed \d+ targets \((\d+) packages loaded', stderr)
+      self.assertIsNotNone(match, stderr)
+      self.assertEqual(match.group(1), expected, stderr)
+
+    # Without the flag, the dirty-node GC deletes the nodes of p1 and p2 even
+    # though they would change prune.
+    assert_reloaded_packages(
+        '2', ['--noexperimental_keep_change_prunable_nodes_during_gc'], '3'
+    )
+    # Only pa is reloaded since the narrow build didn't rerun ext_a.
+    assert_reloaded_packages('3', [], '1')
+
+  def _dirtiedSkyFunctions(self, bep_file):
+    with open(bep_file, 'r') as f:
+      for line in f:
+        event = json.loads(line)
+        if 'buildMetrics' in event:
+          graph_metrics = event['buildMetrics'].get('buildGraphMetrics', {})
+          return {
+              stat['skyfunctionName']
+              for stat in graph_metrics.get('dirtiedValues', [])
+          }
+    self.fail('no build metrics in ' + bep_file)
+
+  def _setUpReproducibleExtensionWithInput(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'ext = use_extension("//:extension.bzl", "ext")',
+            'use_repo(ext, "repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD.bazel", "filegroup(name = \'t\')")',
+            '_repo = repository_rule(implementation = _repo_impl)',
+            'def _ext_impl(mctx):',
+            '  print("evaluating ext")',
+            '  _repo(name = "repo")',
+            '  value = mctx.read(mctx.path(Label("//:input.txt"))).strip()',
+            '  return mctx.extension_metadata(',
+            '    reproducible = True,',
+            '    facts = {"input": {"value": value}},',
+            '  )',
+            'ext = module_extension(implementation = _ext_impl)',
+        ],
+    )
+
+  def testHiddenLockfileUpdateDoesNotDirtyNextCommand(self):
+    """Regression test for https://github.com/bazelbuild/bazel/issues/33075."""
+    self._setUpReproducibleExtensionWithInput()
+    self.ScratchFile('input.txt', ['1'])
+    self.RunBazel(['build', '@repo//:t'])
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = f.read()
+    with open(self.hidden_lockfile, 'r') as f:
+      hidden_lockfile = f.read()
+
+    # Changing the input but not the facts reruns the extension and only
+    # rewrites the hidden lockfile.
+    self.ScratchFile('input.txt', ['1', ''])
+    _, _, stderr = self.RunBazel(['build', '@repo//:t'])
+    self.assertIn('evaluating ext', ''.join(stderr))
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      self.assertEqual(f.read(), lockfile)
+    with open(self.hidden_lockfile, 'r') as f:
+      self.assertNotEqual(f.read(), hidden_lockfile)
+
+    bep_file = self.Path('bep.json')
+    _, _, stderr = self.RunBazel(
+        ['build', '@repo//:t', '--build_event_json_file=' + bep_file]
+    )
+    self.assertNotIn('evaluating ext', ''.join(stderr))
+    self.assertEqual(
+        self._dirtiedSkyFunctions(bep_file)
+        & {'BAZEL_LOCK_FILE', 'SINGLE_EXTENSION_EVAL'},
+        set(),
+    )
+
+  def testHiddenLockfileFactsStayCurrent(self):
+    self._setUpReproducibleExtensionWithInput()
+    # Bazel must not rely on checking the hidden lockfile on disk.
+    flags = ['--experimental_check_output_files=false']
+    self.ScratchFile('input.txt', ['1'])
+    self.RunBazel(['build', '@repo//:t'] + flags)
+
+    # The workspace lockfile changes along with the facts, so the next command
+    # compares them to the hidden lockfile's.
+    self.ScratchFile('input.txt', ['2'])
+    _, _, stderr = self.RunBazel(['build', '@repo//:t'] + flags)
+    self.assertIn('evaluating ext', ''.join(stderr))
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      self.assertEqual(
+          json.loads(f.read())['facts']['//:extension.bzl%ext'],
+          {'input': {'value': '2'}},
+      )
+
+    # The hidden lockfile is still current after a clean, a lockfile mode
+    # change and a server restart.
+    self.RunBazel(['clean'])
+    _, _, stderr = self.RunBazel(['build', '@repo//:t'] + flags)
+    self.assertNotIn('evaluating ext', ''.join(stderr))
+    _, _, stderr = self.RunBazel(
+        ['build', '@repo//:t', '--lockfile_mode=off'] + flags
+    )
+    self.assertIn('evaluating ext', ''.join(stderr))
+    _, _, stderr = self.RunBazel(
+        ['build', '@repo//:t', '--lockfile_mode=error'] + flags
+    )
+    self.assertNotIn('evaluating ext', ''.join(stderr))
+    self.RunBazel(['shutdown'])
+    _, _, stderr = self.RunBazel(
+        ['build', '@repo//:t', '--lockfile_mode=error'] + flags
+    )
+    self.assertNotIn('evaluating ext', ''.join(stderr))
+
+  def testFailedHiddenLockfileWriteIsRetried(self):
+    self._setUpReproducibleExtensionWithInput()
+    self.ScratchFile('input.txt', ['1'])
+    self.RunBazel(['build', '@repo//:t'])
+
+    # Changing the facts updates the hidden lockfile, but writing it fails
+    # since a directory is in the way, even for root and on Windows.
+    os.remove(self.hidden_lockfile)
+    os.mkdir(self.hidden_lockfile)
+    self.addCleanup(
+        lambda: os.path.isdir(self.hidden_lockfile)
+        and os.rmdir(self.hidden_lockfile)
+    )
+    self.ScratchFile('input.txt', ['2'])
+    self.RunBazel(['build', '@repo//:t'])
+    self.assertTrue(os.path.isdir(self.hidden_lockfile))
+
+    # The next command writes it once that is possible again.
+    os.rmdir(self.hidden_lockfile)
+    self.RunBazel(['build', '@repo//:t'])
+    self.assertTrue(
+        os.path.isfile(self.hidden_lockfile), 'hidden lockfile not rewritten'
+    )
+    with open(self.hidden_lockfile, 'r') as f:
+      self.assertEqual(
+          json.loads(f.read())['facts']['//:extension.bzl%ext'],
+          {'input': {'value': '2'}},
+      )
 
 
 if __name__ == '__main__':

@@ -41,7 +41,6 @@ import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.No
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalResult;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievedValue;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForCacheServiceResponse;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForFutureLookupContinuation;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.WaitingForFutureResult;
@@ -68,6 +67,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -874,7 +874,7 @@ public final class SkyValueRetrieverTest {
 
     // Simulates an in-flight lookup being abandoned due to state eviction (e.g. from memory
     // pressure).
-    lookups.get(0).abandon(new StateEvictedException());
+    lookups.get(0).abandon(StateEvictedException.INSTANCE);
 
     var thrown =
         assertThrows(
@@ -896,22 +896,20 @@ public final class SkyValueRetrieverTest {
     assertThat(thrown)
         .hasMessageThat()
         .contains("lookup abandoned during deserialization for " + key);
-    assertThat(thrown).hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown).hasCauseThat().isSameInstanceAs(StateEvictedException.INSTANCE);
 
     var thrownByLookup0 = assertThrows(ExecutionException.class, lookups.get(0)::get).getCause();
-    assertThat(thrownByLookup0).isInstanceOf(StateEvictedException.class);
+    assertThat(thrownByLookup0).isSameInstanceAs(StateEvictedException.INSTANCE);
 
     var thrownByLookup1 = assertThrows(ExecutionException.class, lookups.get(1)::get).getCause();
-    assertThat(thrownByLookup1).isInstanceOf(StateEvictedException.class);
+    assertThat(thrownByLookup1).isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
   public void cleanupSerializationState_handlesEvictionGracefully() throws Exception {
     var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
     var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
-    var computeState = new SerializableSkyKeyComputeState();
-    var state = computeState.getRetrievalContext();
-    assertThat(computeState.getRetrievalContext()).isSameInstanceAs(state);
+    var state = new RetrievalContext();
     RemoteAnalysisCacheClient analysisCacheClient =
         createFakeAnalysisCacheClient(analysisCacheServiceData);
 
@@ -940,7 +938,7 @@ public final class SkyValueRetrieverTest {
     assertThat(state.getState()).isInstanceOf(WaitingForLookupContinuation.class);
 
     // Simulates compute state eviction before the next tryRetrieve call.
-    computeState.close();
+    state.close();
 
     var thrown =
         assertThrows(
@@ -954,7 +952,10 @@ public final class SkyValueRetrieverTest {
                         key,
                         state));
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
-    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
@@ -1051,7 +1052,10 @@ public final class SkyValueRetrieverTest {
                         key2,
                         state2));
     assertThat(thrown2).hasMessageThat().contains("waiting for deserialization result for " + key2);
-    assertThat(thrown2).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown2)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
 
     var thrown1 =
         assertThrows(
@@ -1065,7 +1069,10 @@ public final class SkyValueRetrieverTest {
                         key1,
                         state1));
     assertThat(thrown1).hasMessageThat().contains("waiting for deserialization result for " + key1);
-    assertThat(thrown1).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown1)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
@@ -1090,8 +1097,7 @@ public final class SkyValueRetrieverTest {
             fingerprintValueService,
             analysisCacheServiceData);
 
-    var computeState = new SerializableSkyKeyComputeState();
-    var state = computeState.getRetrievalContext();
+    var state = new RetrievalContext();
     RetrievalResult result =
         createSkyValueRetriever(fingerprintValueService, codecs, CONSTANT_FOR_TESTING)
             .tryRetrieve(
@@ -1105,13 +1111,12 @@ public final class SkyValueRetrieverTest {
 
     // Simulates concurrent compute state eviction before the transition to
     // WaitingForFutureLookupContinuation / WaitingForLookupContinuation.
-    computeState.close();
+    state.close();
     captured
         .get(0)
         .set(
-            new LookupResult(
-                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes())),
-                MissReason.MISS_REASON_UNSPECIFIED));
+            LookupResult.forHit(
+                analysisCacheServiceData.get(ByteString.copyFrom(cacheKey.toBytes()))));
 
     var thrown =
         assertThrows(
@@ -1125,12 +1130,14 @@ public final class SkyValueRetrieverTest {
                         key,
                         state));
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
-    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
-  public void serializableSkyKeyComputeState_closeBeforeGetRetrievalContext_handlesLateAccess()
-      throws Exception {
+  public void retrievalContext_closeBeforeTryRetrieve_handlesLateAccess() throws Exception {
     var fingerprintValueService = FingerprintValueService.createForAnalysisCacheTesting();
     var analysisCacheServiceData = new HashMap<ByteString, ByteString>();
     RemoteAnalysisCacheClient analysisCacheClient =
@@ -1147,12 +1154,8 @@ public final class SkyValueRetrieverTest {
         fingerprintValueService,
         analysisCacheServiceData);
 
-    var computeState = new SerializableSkyKeyComputeState();
-    computeState.close();
-
-    RetrievalContext context = computeState.getRetrievalContext();
-    assertThat(context).isNotNull();
-    assertThat(computeState.getRetrievalContext()).isSameInstanceAs(context);
+    var context = new RetrievalContext();
+    context.close();
 
     var thrown =
         assertThrows(
@@ -1166,7 +1169,10 @@ public final class SkyValueRetrieverTest {
                         key,
                         context));
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
-    assertThat(thrown).hasCauseThat().hasCauseThat().isInstanceOf(StateEvictedException.class);
+    assertThat(thrown)
+        .hasCauseThat()
+        .hasCauseThat()
+        .isSameInstanceAs(StateEvictedException.INSTANCE);
   }
 
   @Test
@@ -1192,16 +1198,15 @@ public final class SkyValueRetrieverTest {
     Future<?> abandonFuture;
     try {
       abandonFuture =
-          executor.submit(
-              () -> {
-                try {
-                  doLookupEntered.await();
-                  abandonStarted.countDown();
-                  continuation.abandon(new StateEvictedException());
-                } catch (InterruptedException e) {
-                  Thread.currentThread().interrupt();
-                }
-              });
+          executor.submit(() -> {
+            try {
+              doLookupEntered.await();
+              abandonStarted.countDown();
+              continuation.abandon(StateEvictedException.INSTANCE);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          });
 
       ListenableFuture<?> processResult =
           continuation.process(
@@ -1258,7 +1263,8 @@ public final class SkyValueRetrieverTest {
 
     assertThat(thrown).hasMessageThat().contains("waiting for deserialization result for " + key);
     assertThat(thrown).hasCauseThat().hasMessageThat().contains("error setting value");
-    assertThat(state.getState()).isEqualTo(new NoCachedData(MissReason.MISS_REASON_UNSPECIFIED));
+    assertThat(state.getState())
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
   }
 
   private enum FailureLocation {
@@ -1326,7 +1332,8 @@ public final class SkyValueRetrieverTest {
         assertThat(thrown).hasCauseThat().hasCauseThat().isSameInstanceAs(failure);
       }
     }
-    assertThat(state.getState()).isEqualTo(new NoCachedData(MissReason.MISS_REASON_UNSPECIFIED));
+    assertThat(state.getState())
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
 
     // A subsequent Skyframe restart during local fallback immediately sees NoCachedData.
     assertThat(
@@ -1336,7 +1343,7 @@ public final class SkyValueRetrieverTest {
                 analysisCacheClient,
                 key,
                 state))
-        .isEqualTo(new NoCachedData(MissReason.MISS_REASON_UNSPECIFIED));
+        .isSameInstanceAs(NoCachedData.of(MissReason.MISS_REASON_UNSPECIFIED));
   }
 
   @Test
@@ -1580,6 +1587,16 @@ public final class SkyValueRetrieverTest {
     assertThat(first).isEqualTo(second);
   }
 
+  @Test
+  public void noCachedData_returnsCanonicalInstancePerReason() {
+    for (MissReason reason : EnumSet.allOf(MissReason.class)) {
+      NoCachedData first = NoCachedData.of(reason);
+      assertThat(first.reason()).isEqualTo(reason);
+      assertThat(NoCachedData.of(reason)).isSameInstanceAs(first);
+    }
+    assertThrows(NullPointerException.class, () -> NoCachedData.of(null));
+  }
+
   @CanIgnoreReturnValue
   private PackedFingerprint uploadKeyValuePair(
       SkyKey key,
@@ -1642,11 +1659,9 @@ public final class SkyValueRetrieverTest {
           ByteString key = invocation.getArgument(0);
           ByteString value = data.get(key);
           return immediateFuture(
-              new LookupResult(
-                  value,
-                  value == null
-                      ? MissReason.MISS_REASON_SKYVALUE_MISS
-                      : MissReason.MISS_REASON_UNSPECIFIED));
+              value == null
+                  ? LookupResult.forMiss(MissReason.MISS_REASON_SKYVALUE_MISS)
+                  : LookupResult.forHit(value));
         });
 
     return result;
@@ -1747,7 +1762,7 @@ public final class SkyValueRetrieverTest {
         codedOut.writeBoolNoTag(false);
       } else {
         codedOut.writeBoolNoTag(true);
-        context.putSharedValue(obj.ref, null, this, codedOut);
+        context.putSharedValue(obj.ref, this, codedOut);
       }
     }
 
@@ -1763,7 +1778,7 @@ public final class SkyValueRetrieverTest {
       }
 
       ValueWithReferenceBuilder sharedResult = new ValueWithReferenceBuilder(id);
-      context.getSharedValue(codedIn, null, this, sharedResult, ValueWithReferenceBuilder::setRef);
+      context.getSharedValue(codedIn, this, sharedResult, ValueWithReferenceBuilder::setRef);
       return sharedResult;
     }
   }
@@ -1790,7 +1805,7 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, TrivialValue value, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(value, /* distinguisher= */ null, TRIVIAL_SKY_VALUE_CODEC, codedOut);
+      context.putSharedValue(value, TRIVIAL_SKY_VALUE_CODEC, codedOut);
     }
 
     @Override
@@ -1798,12 +1813,7 @@ public final class SkyValueRetrieverTest {
         AsyncDeserializationContext context, CodedInputStream codedIn)
         throws SerializationException, IOException {
       var builder = SimpleDeferredValue.<TrivialValue>create();
-      context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          TRIVIAL_SKY_VALUE_CODEC,
-          builder,
-          SimpleDeferredValue::set);
+      context.getSharedValue(codedIn, TRIVIAL_SKY_VALUE_CODEC, builder, SimpleDeferredValue::set);
       return builder;
     }
   }
@@ -1823,7 +1833,7 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, TrivialValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(obj, /* distinguisher= */ null, TRIVIAL_SKY_VALUE_CODEC, codedOut);
+      context.putSharedValue(obj, TRIVIAL_SKY_VALUE_CODEC, codedOut);
     }
 
     @Override
@@ -1833,7 +1843,6 @@ public final class SkyValueRetrieverTest {
       var builder = SimpleDeferredValue.<TrivialValue>create();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           TRIVIAL_SKY_VALUE_CODEC,
           builder,
           (b, v) -> {
@@ -1902,7 +1911,7 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, TrivialValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(obj, /* distinguisher= */ null, innerCodec, codedOut);
+      context.putSharedValue(obj, innerCodec, codedOut);
     }
 
     @Override
@@ -1912,7 +1921,6 @@ public final class SkyValueRetrieverTest {
       var builder = SimpleDeferredValue.<TrivialValue>create();
       context.getSharedValue(
           codedIn,
-          /* distinguisher= */ null,
           innerCodec,
           builder,
           (b, v) -> {
@@ -1939,10 +1947,8 @@ public final class SkyValueRetrieverTest {
     public void serialize(
         SerializationContext context, MultiLookupValue obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.value1(), /* distinguisher= */ null, exampleValueCodec(), codedOut);
-      context.putSharedValue(
-          obj.value2(), /* distinguisher= */ null, exampleValueCodec(), codedOut);
+      context.putSharedValue(obj.value1(), exampleValueCodec(), codedOut);
+      context.putSharedValue(obj.value2(), exampleValueCodec(), codedOut);
     }
 
     @Override
@@ -1951,17 +1957,9 @@ public final class SkyValueRetrieverTest {
         throws SerializationException, IOException {
       var builder = new MultiLookupValueBuilder();
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          exampleValueCodec(),
-          builder,
-          MultiLookupValueBuilder::setValue1);
+          codedIn, exampleValueCodec(), builder, MultiLookupValueBuilder::setValue1);
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          exampleValueCodec(),
-          builder,
-          MultiLookupValueBuilder::setValue2);
+          codedIn, exampleValueCodec(), builder, MultiLookupValueBuilder::setValue2);
       return builder;
     }
 

@@ -54,11 +54,6 @@ public class GitRepoSpecBuilder {
   }
 
   @CanIgnoreReturnValue
-  public GitRepoSpecBuilder setTag(String tag) {
-    return setAttr("tag", tag);
-  }
-
-  @CanIgnoreReturnValue
   public GitRepoSpecBuilder setInitSubmodules(boolean initSubmodules) {
     setAttr("init_submodules", initSubmodules);
     setAttr("recursive_init_submodules", initSubmodules);

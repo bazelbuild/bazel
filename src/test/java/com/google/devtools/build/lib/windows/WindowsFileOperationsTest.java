@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.windows;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.fail;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.testutil.TestSpec;
@@ -24,7 +23,6 @@ import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.windows.util.WindowsTestUtil;
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -84,15 +82,19 @@ public class WindowsFileOperationsTest {
   }
 
   @Test
-  public void testSymlinkCreationFailsForDirectory() throws Exception {
-    testUtil.scratchDir("dir").toFile();
+  public void testSymlinkCreationForDirectory() throws Exception {
+    File targetDir = testUtil.scratchDir("dir").toFile();
+    testUtil.scratchFile("dir/file.txt", "hello");
+    testUtil.createSymlinks(ImmutableMap.of("symlink", "dir"));
+    var link = java.nio.file.Path.of(scratchRoot, "symlink");
+    assertThat(Files.isSymbolicLink(link)).isTrue();
+    assertThat(Files.readString(link.resolve("file.txt"))).isEqualTo("hello\n");
 
-    try {
-      testUtil.createSymlinks(ImmutableMap.of("symlink", "dir"));
-      fail("Expected to throw: Symlinks to a directory should fail.");
-    } catch (IOException e) {
-      assertThat(e).hasMessageThat().contains("target is a directory");
-    }
+    assertThat(WindowsFileOperations.deletePath(link.toString())).isTrue();
+    assertThat(targetDir.exists()).isTrue();
+    assertThrows(
+        FileNotFoundException.class,
+        () -> WindowsFileOperations.isSymlinkOrJunction(link.toString()));
   }
 
   @Test
@@ -211,5 +213,22 @@ public class WindowsFileOperationsTest {
     assertThat(helloFile.mkdir()).isTrue();
     assertThat(WindowsFileOperations.isSymlinkOrJunction(longPath)).isFalse();
     assertThat(WindowsFileOperations.isSymlinkOrJunction(shortPath)).isFalse();
+  }
+
+  @Test
+  public void testRelativeSymlinkCreation() throws Exception {
+    testUtil.scratchFile("dir/file.txt", "hello");
+    testUtil.createJunctions(ImmutableMap.of("junc", "dir"));
+    String links = testUtil.scratchDir("links").toString();
+
+    WindowsFileOperations.createSymlink(
+        links + "\\file", "../junc/file.txt", /* isDirectory= */ false);
+    WindowsFileOperations.createSymlink(links + "\\dir", "../junc", /* isDirectory= */ true);
+
+    assertThat(WindowsFileOperations.readSymlinkOrJunction(links + "\\file"))
+        .isEqualTo("../junc/file.txt");
+    assertThat(WindowsFileOperations.readSymlinkOrJunction(links + "\\dir")).isEqualTo("../junc");
+    assertThat(Files.readAllLines(new File(links, "file").toPath())).containsExactly("hello");
+    assertThat(new File(links, "dir").list()).asList().containsExactly("file.txt");
   }
 }

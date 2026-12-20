@@ -50,12 +50,12 @@ import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.common.options.Options;
 import com.google.testing.junit.testparameterinjector.TestParameter;
@@ -786,7 +786,7 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
    * A filesystem on which the first attempt to stat a given path blocks until {@link #unblock} is
    * called, and then optionally fails.
    */
-  private static final class BlockingFileSystem extends DelegateFileSystem {
+  private static final class BlockingFileSystem extends PathTransformingDelegateFileSystem {
     private final PathFragment blockingPath;
     @Nullable private final IOException failure;
     private final CountDownLatch blocked = new CountDownLatch(1);

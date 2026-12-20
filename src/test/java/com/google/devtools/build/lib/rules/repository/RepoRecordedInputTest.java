@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.rules.repository;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.rules.repository.RepoRecordedInput.WithValue.parse;
 import static com.google.devtools.build.lib.rules.repository.RepoRecordedInput.WithValue.splitIntoBatches;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
@@ -27,6 +28,7 @@ import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValu
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithDigest;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
+import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput.RepoCacheFriendlyPath;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -218,5 +220,49 @@ public class RepoRecordedInputTest extends BuildViewTestCase {
             inputs.subList(9, 13),
             inputs.subList(13, 15))
         .inOrder();
+  }
+
+  @Test
+  public void testParse_rejectsInvalidRepoCacheFriendlyPaths() {
+    for (String rawPath :
+        ImmutableList.of(
+            "@@//../outside.txt",
+            "@@//a/../../outside.txt",
+            "@@foo//../outside.txt",
+            "@@///outside.txt",
+            "@foo",
+            "relative/outside.txt")) {
+      assertThrows(LabelSyntaxException.class, () -> RepoCacheFriendlyPath.parse(rawPath));
+    }
+    // Recorded inputs that fail to parse are dropped from marker files and lockfiles.
+    for (String rawInput :
+        ImmutableList.of(
+            "FILE:@@//../outside.txt",
+            "FILE:@foo",
+            "DIRENTS:@@//../outside",
+            "DIRTREE:@@//../outside?/../excludes=*.tmp")) {
+      assertThat(parse(rawInput + " 00")).isEmpty();
+    }
+  }
+
+  @Test
+  public void testCreateInsideWorkspace_rejectsUplevelReferences() {
+    PathFragment path = PathFragment.create("../outside.txt");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> RepoCacheFriendlyPath.createInsideWorkspace(RepositoryName.MAIN, path));
+  }
+
+  @Test
+  public void testParse_acceptsValidWorkspaceAndOutsidePaths() {
+    assertThat(RepoRecordedInput.parse("FILE:@@//a/../b.txt"))
+        .isEqualTo(
+            new RepoRecordedInput.File(
+                RepoCacheFriendlyPath.createInsideWorkspace(
+                    RepositoryName.MAIN, PathFragment.create("b.txt"))));
+    assertThat(RepoRecordedInput.parse("FILE:/outside.txt"))
+        .isEqualTo(
+            new RepoRecordedInput.File(
+                RepoCacheFriendlyPath.createOutsideWorkspace(PathFragment.create("/outside.txt"))));
   }
 }

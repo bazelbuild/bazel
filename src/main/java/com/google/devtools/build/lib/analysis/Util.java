@@ -21,7 +21,6 @@ import com.google.devtools.build.lib.analysis.config.CommonOptions;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.compacthashset.CompactHashSet;
 import com.google.devtools.build.lib.packages.AttributeMap;
-import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
@@ -35,39 +34,6 @@ public abstract class Util {
   private Util() {}
 
   // ---------- Label and Target related methods
-
-  /**
-   * Returns the workspace-relative path of the specified target (file or rule).
-   *
-   * <p>For example, "//foo/bar:wiz" and "//foo:bar/wiz" both result in "foo/bar/wiz".
-   */
-  public static PathFragment getWorkspaceRelativePath(Target target) {
-    return getWorkspaceRelativePath(target.getLabel());
-  }
-
-  /**
-   * Returns the workspace-relative path of the specified target (file or rule).
-   *
-   * <p>For example, "//foo/bar:wiz" and "//foo:bar/wiz" both result in "foo/bar/wiz".
-   */
-  public static PathFragment getWorkspaceRelativePath(Label label) {
-    return label.getPackageFragment().getRelative(label.getName());
-  }
-
-  /**
-   * Returns the workspace-relative path of the specified target (file or rule), prepending a prefix
-   * and appending a suffix.
-   *
-   * <p>For example, "//foo/bar:wiz" and "//foo:bar/wiz" both result in "foo/bar/wiz".
-   */
-  public static PathFragment getWorkspaceRelativePath(Target target, String prefix, String suffix) {
-    return target.getLabel().getPackageFragment().getRelative(prefix + target.getName() + suffix);
-  }
-
-  /** Checks if a PathFragment contains a '-'. */
-  public static boolean containsHyphen(PathFragment path) {
-    return path.getPathString().indexOf('-') >= 0;
-  }
 
   // ---------- Implicit dependency extractor
 

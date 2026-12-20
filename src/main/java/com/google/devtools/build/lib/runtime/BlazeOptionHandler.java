@@ -41,7 +41,6 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.TargetPatterns;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
-import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.StringEncoding;
@@ -137,11 +136,10 @@ public final class BlazeOptionHandler {
     this.allOptionsClasses =
         runtime.getCommandMap().values().stream()
             .map(BlazeCommand::getClass)
-            .flatMap(
-                cmd ->
-                    BlazeCommandUtils.getOptions(
-                        cmd, runtime.getOptionsSuppliers(), runtime.getRuleClassProvider())
-                        .stream())
+            .flatMap(cmd ->
+                BlazeCommandUtils.getOptions(
+                    cmd, runtime.getBlazeModules(), runtime.getRuleClassProvider())
+                    .stream())
             .distinct()
             .collect(toImmutableList());
   }
@@ -276,13 +274,7 @@ public final class BlazeOptionHandler {
    * options that apply to all build commands.
    */
   private ListMultimap<String, RcChunkOfArgs> parseArgsAndConfigs(
-      List<String> args, ExtendedEventHandler eventHandler)
-      throws OptionsParsingException, InterruptedException, AbruptExitException {
-    Path workspaceDirectory = workspace.getWorkspace();
-    // TODO(ulfjack): The working directory is passed by the client as part of CommonCommandOptions,
-    // and we can't know it until after we've parsed the options, so use the workspace for now.
-    Path workingDirectory = workspace.getWorkspace();
-
+      List<String> args, ExtendedEventHandler eventHandler) throws OptionsParsingException {
     Function<OptionDefinition, String> commandOptionSourceFunction =
         option -> {
           if (INTERNAL_COMMAND_OPTIONS.contains(option.getOptionName())) {
@@ -346,17 +338,6 @@ public final class BlazeOptionHandler {
               "Invocation policy appended options: %s", Joiner.on(' ').join(appendedConfigs)));
       optionsParser.parse(
           PriorityCategory.COMMAND_LINE, GlobalRcUtils.INVOCATION_POLICY_SOURCE, appendedConfigs);
-    }
-
-    if (commandAnnotation.buildPhase().analyzes()) {
-      // split project files from targets in the traditional sense.
-      ProjectFileSupport.handleProjectFiles(
-          eventHandler,
-          runtime.getProjectFileProvider(),
-          workspaceDirectory.asFragment(),
-          workingDirectory,
-          optionsParser,
-          commandAnnotation.name());
     }
 
     expandConfigOptions(eventHandler, commandToRcArgs);
@@ -615,16 +596,6 @@ public final class BlazeOptionHandler {
       logger.atInfo().withCause(e).log("%s", logMessage);
       exitCode =
           processOptionsParsingException(eventHandler, e, logMessage, Code.OPTIONS_PARSE_FAILURE);
-    } catch (InterruptedException e) {
-      exitCode =
-          DetailedExitCode.of(
-              FailureDetail.newBuilder()
-                  .setInterrupted(
-                      FailureDetails.Interrupted.newBuilder()
-                          .setCode(FailureDetails.Interrupted.Code.INTERRUPTED))
-                  .build());
-    } catch (AbruptExitException e) {
-      exitCode = e.getDetailedExitCode();
     }
 
     if (!getConfigDefinitions) {
@@ -738,7 +709,7 @@ public final class BlazeOptionHandler {
     IsolatedOptionsData startupOptions =
         (IsolatedOptionsData)
             OptionsParser.getOptionsData(
-                BlazeCommandUtils.getStartupOptions(runtime.getOptionsSuppliers()));
+                BlazeCommandUtils.getStartupOptions(runtime.getBlazeModules()));
     OptionDefinition def = startupOptions.getOptionDefinitionFromName(name);
     if (def == null && eqIndex < 0 && name.startsWith("no")) {
       def = startupOptions.getOptionDefinitionFromName(name.substring(2));

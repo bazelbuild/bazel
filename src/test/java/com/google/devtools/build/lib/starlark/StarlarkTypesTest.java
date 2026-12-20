@@ -48,6 +48,9 @@ import net.starlark.java.eval.CallUtils;
 import net.starlark.java.eval.Module;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkCallable;
+import net.starlark.java.eval.StarlarkIndexable;
+import net.starlark.java.eval.StarlarkIterable;
+import net.starlark.java.eval.StarlarkMembershipTestable;
 import net.starlark.java.syntax.AssignmentStatement;
 import net.starlark.java.syntax.Identifier;
 import net.starlark.java.syntax.Program;
@@ -168,7 +171,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
         Starlark.withTypeInfo(
             result.get(key).getProgram(),
             Module.withPredeclared(getStarlarkSemantics(), predeclareds),
-            /* staticTypeChecking= */ true,
+            /* typeChecking= */ true,
             this::loadModuleUnchecked);
     // Find the statically inferred type of `VAL` in the `VAL = <...>` assignment statement which is
     // the last line of the program.
@@ -434,29 +437,6 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   }
 
   @Test
-  public void typeResolverDoesRunWithOnlyDynamicTypeCheckingFlag() throws Exception {
-    setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax",
-        "--noexperimental_starlark_static_type_checking",
-        "--experimental_starlark_dynamic_type_checking");
-    scratch.file(
-        "test/foo.bzl",
-        """
-        def f():
-            x = 1
-            x : int
-        """);
-    scratch.file(
-        "test/BUILD",
-        """
-        load(":foo.bzl", "f")
-        """);
-
-    checkLoadingPhaseError(
-        "//test:BUILD", "type annotation on 'x' may only appear at its declaration");
-  }
-
-  @Test
   public void staticTypeCheckingRunsByDefault() throws Exception {
     setBuildLanguageOptions("--experimental_starlark_type_syntax");
     scratch.file(
@@ -474,51 +454,119 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   }
 
   @Test
-  public void dynamicTypeCheckingDoesNotRunByDefault() throws Exception {
-    setBuildLanguageOptions("--experimental_starlark_type_syntax");
+  public void staticTypeChecking_externalRepo_notCheckedButExportsTypes() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
+    scratch.overwriteFile(
+        "MODULE.bazel", "bazel_dep(name='r')", "local_path_override(module_name='r', path='/r')");
+    scratch.file("/r/MODULE.bazel", "module(name='r')");
     scratch.file(
-        "test/foo.bzl",
+        "/r/test/lib.bzl",
         """
-        def f(x: int):
-            pass
-        """);
-    scratch.file(
-        "test/BUILD",
-        """
-        load(":foo.bzl", "f")
-        f("abc")
-        """);
+        type MyInt = int
+        typed_var: int = "not_an_int"
+        typed_file: File | None = None
 
+        def dep_fn(x: int) -> str:
+            bad_local: int = "also_not_an_int"
+            return "ok"
+        """);
+    scratch.file("/r/test/BUILD", "load(':lib.bzl', 'dep_fn', 'typed_file', 'typed_var')");
+    scratch.file(
+        "test/ok.bzl",
+        """
+        load("@r//test:lib.bzl", "MyInt", "dep_fn", "typed_file", "typed_var")
+
+        a: str = dep_fn(typed_var)
+        b: MyInt = typed_var
+        c: File | None = typed_file
+        """);
+    scratch.file("test/BUILD", "load(':ok.bzl', 'a', 'b', 'c')");
+    scratch.file(
+        "test_bad_call/bad.bzl",
+        """
+        load("@r//test:lib.bzl", "dep_fn")
+
+        a: str = dep_fn("wrong")
+        """);
+    scratch.file("test_bad_call/BUILD", "load(':bad.bzl', 'a')");
+    scratch.file(
+        "test_bad_var/bad.bzl",
+        """
+        load("@r//test:lib.bzl", "typed_var")
+
+        a: str = typed_var
+        """);
+    scratch.file("test_bad_var/BUILD", "load(':bad.bzl', 'a')");
+    scratch.file(
+        "test_bad_alias/bad.bzl",
+        """
+        load("@r//test:lib.bzl", "MyInt")
+
+        a: MyInt = "wrong"
+        """);
+    scratch.file("test_bad_alias/BUILD", "load(':bad.bzl', 'a')");
+
+    invalidatePackages(true);
+
+    // External repo's own static type errors do not fail loading.
+    getTarget("@@r+//test:BUILD");
+    // Main repo can load and use the external repo's exported types cleanly.
+    getTarget("//test:BUILD");
+    assertNoEvents();
+
+    // Main repo is statically checked against the external repo's exported types.
+    checkLoadingPhaseError(
+        "//test_bad_call:BUILD",
+        "in call to 'dep_fn()', parameter 'x' got value of type 'str', want 'int'");
+    checkLoadingPhaseError("//test_bad_var:BUILD", "cannot assign type 'int' to 'a' of type 'str'");
+    checkLoadingPhaseError(
+        "//test_bad_alias:BUILD", "cannot assign type 'str' to 'a' of type 'int'");
+  }
+
+  @Test
+  public void staticTypeChecking_externalRepoWithoutTypeSyntax_doesNotExportTypes()
+      throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
+    scratch.overwriteFile(
+        "MODULE.bazel", "bazel_dep(name='r')", "local_path_override(module_name='r', path='/r')");
+    scratch.file("/r/MODULE.bazel", "module(name='r')");
+    scratch.file("/r/test/lib.bzl", "x = 1");
+    scratch.file("/r/test/BUILD");
+    scratch.file(
+        "test/main.bzl",
+        """
+        load("@r//test:lib.bzl", "x")  # type Any because @r//test:lib.bzl uses no type syntax
+
+        y: str = x
+        """);
+    scratch.file("test/BUILD", "load(':main.bzl', 'y')");
+
+    invalidatePackages(true);
     getTarget("//test:BUILD");
     assertNoEvents();
   }
 
   @Test
-  public void dynamicTypeCheckingDoesRunWithDynamicTypeCheckingFlag() throws Exception {
+  public void noTypeChecking_externalRepo_doesNotResolveTypeExpressions() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_dynamic_type_checking");
-    scratch.file(
-        "test/foo.bzl",
-        """
-        def f(x: int):
-            pass
-        """);
-    scratch.file(
-        "test/BUILD",
-        """
-        load(":foo.bzl", "f")
-        f("abc")
-        """);
+        "--experimental_starlark_type_syntax", "--noexperimental_starlark_type_checking");
+    scratch.overwriteFile(
+        "MODULE.bazel", "bazel_dep(name='r')", "local_path_override(module_name='r', path='/r')");
+    scratch.file("/r/MODULE.bazel", "module(name='r')");
+    scratch.file("/r/test/lib.bzl", "x: NoSuchType = 1");
+    scratch.file("/r/test/BUILD", "load(':lib.bzl', 'x')");
 
-    reporter.removeHandler(failFastHandler);
-    getTarget("//test:BUILD");
-    assertContainsEvent("in call to f(), parameter 'x' got value of type 'str', want 'int'");
+    invalidatePackages(true);
+    getTarget("@@r+//test:BUILD");
+    assertNoEvents();
   }
 
   @Test
   public void structConstructor() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     assertThat(revealStaticType("struct(x = 1, y = 2)")).isEqualTo(Types.ANY_STRUCT);
 
@@ -535,7 +583,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void structApiImplementations_assignableToStructType() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     assertThat(revealStaticType("test_struct_api_impl.plus(test_struct_api_impl)"))
         .isNotEqualTo(Types.ANY_STRUCT);
@@ -555,7 +603,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void structApiItself_isAnyStruct() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     assertThat(revealStaticType("test_struct_api_impl.plus_or(struct())"))
         .isEqualTo(Types.ANY_STRUCT);
@@ -564,7 +612,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   private void doTypeConstructorUsableTest(String pkgName, String typeExpr, String valueExpr)
       throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     scratch.file(pkgName + "/lib/lib.bzl", "_: Any  # enable type syntax", "value = " + valueExpr);
     scratch.file(pkgName + "/lib/BUILD");
@@ -590,7 +638,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void selfReferentialValue_exportedType() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     assertThat(
             revealExportedType(
                 "self_referential_struct",
@@ -641,7 +689,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void builtinExtraTypes_usable() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     checkValid(
         """
@@ -670,7 +718,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void select_basicUsage() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     scratch.file(
         "lib/select.bzl",
@@ -725,7 +773,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void select_validBinaryOperator() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     scratch.file(
         "lib/lib.bzl",
         """
@@ -758,7 +806,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void select_invalidBinaryOperator() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     scratch.file(
         "lib/lib.bzl",
         """
@@ -825,7 +873,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
 
     @Override
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       if (operator == TokenKind.PLUS && addsTo.test(that) && thisLeft == this.thisLeft) {
         return result;
       }
@@ -843,31 +891,35 @@ public class StarlarkTypesTest extends BuildViewTestCase {
       TokenKind operator,
       StarlarkType rhsArgToSelect,
       StarlarkType expectedArgToSelect) {
+    TypeContext typeContext = getTypeContext();
     assertThat(
             StarlarkType.inferBinaryOperator(
                 SelectorValue.Type.of(lhsArgToSelec),
                 operator,
-                SelectorValue.Type.of(rhsArgToSelect)))
+                SelectorValue.Type.of(rhsArgToSelect),
+                typeContext))
         .isEqualTo(SelectorValue.Type.of(expectedArgToSelect));
     assertThat(
             StarlarkType.inferBinaryOperator(
-                SelectorValue.Type.of(lhsArgToSelec), operator, rhsArgToSelect))
+                SelectorValue.Type.of(lhsArgToSelec), operator, rhsArgToSelect, typeContext))
         .isEqualTo(SelectorValue.Type.of(expectedArgToSelect));
     assertThat(
             StarlarkType.inferBinaryOperator(
-                lhsArgToSelec, operator, SelectorValue.Type.of(rhsArgToSelect)))
+                lhsArgToSelec, operator, SelectorValue.Type.of(rhsArgToSelect), typeContext))
         .isEqualTo(SelectorValue.Type.of(expectedArgToSelect));
   }
 
   @Test
   public void select_inferBinaryOperator() throws Exception {
+    TypeContext typeContext = getTypeContext();
     // Basic cases
     assertThat(
-            SelectorValue.Type.of(Types.INT).inferBinaryOperator(TokenKind.PLUS, Types.INT, true))
+            SelectorValue.Type.of(Types.INT)
+                .inferBinaryOperator(TokenKind.PLUS, Types.INT, true, typeContext))
         .isEqualTo(SelectorValue.Type.of(Types.INT));
     assertThat(
             SelectorValue.Type.of(Types.list(Types.INT))
-                .inferBinaryOperator(TokenKind.PLUS, Types.list(Types.STR), true))
+                .inferBinaryOperator(TokenKind.PLUS, Types.list(Types.STR), true, typeContext))
         .isEqualTo(SelectorValue.Type.of(Types.list(Types.union(Types.INT, Types.STR))));
 
     // Distinct types which add to str on the left, producing int and float respectively.
@@ -886,18 +938,18 @@ public class StarlarkTypesTest extends BuildViewTestCase {
     // error, so we forbid it statically too.
     assertThat(
             SelectorValue.Type.of(Types.FLOAT)
-                .inferBinaryOperator(TokenKind.PLUS, Types.INT, false))
+                .inferBinaryOperator(TokenKind.PLUS, Types.INT, false, typeContext))
         .isNull();
     assertThat(
             SelectorValue.Type.of(Types.INT)
-                .inferBinaryOperator(TokenKind.PLUS, Types.FLOAT, false))
+                .inferBinaryOperator(TokenKind.PLUS, Types.FLOAT, false, typeContext))
         .isNull();
   }
 
   @Test
   public void schemalessProvider() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     TypeContext typeContext = getTypeContext();
 
     scratch.file(
@@ -941,7 +993,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void schemafulProvider_noInit() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     TypeContext typeContext = getTypeContext();
 
     scratch.file(
@@ -992,7 +1044,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void schemafulProvider_withInit() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     TypeContext typeContext = getTypeContext();
 
     scratch.file(
@@ -1046,7 +1098,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void defaultInfo() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     StarlarkType defaultInfoSymbolType = revealStaticType("DefaultInfo");
     assertThat(defaultInfoSymbolType.typeRepr()).isEqualTo("<Provider[DefaultInfo]>");
@@ -1067,7 +1119,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void anyProvider() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     StarlarkType anyProviderType = parseType("Provider");
 
     assertThat(Starlark.getStarlarkTypeFromJavaType(ProviderApi.class, /* objectIsAny= */ false))
@@ -1079,7 +1131,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void builtinProviders() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     StarlarkType anyProviderType = parseType("Provider");
 
     ImmutableSet<Class<?>> builtinProviderClasses =
@@ -1130,7 +1182,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void nativeRule() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     TypeContext typeContext = getTypeContext();
 
     StarlarkType genruleType = revealStaticType("native.genrule");
@@ -1145,7 +1197,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void starlarkRule() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     TypeContext typeContext = getTypeContext();
 
     StarlarkType myRuleType =
@@ -1170,7 +1222,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void subrule() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     TypeContext typeContext = getTypeContext();
 
     StarlarkType subruleType =
@@ -1195,7 +1247,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void symbolicMacro() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     TypeContext typeContext = getTypeContext();
 
     StarlarkType macroType =
@@ -1220,7 +1272,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void untypedBzlFile_doesNotExportGlobalTypes() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     scratch.file(
         "lib/untyped.bzl",
@@ -1255,7 +1307,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
   @Test
   public void untypedBzlFile_exportsProvidersAsTypeConstructors() throws Exception {
     setBuildLanguageOptions(
-        "--experimental_starlark_type_syntax", "--experimental_starlark_static_type_checking");
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
 
     scratch.file(
         "lib/provider.bzl",
@@ -1298,6 +1350,96 @@ public class StarlarkTypesTest extends BuildViewTestCase {
 
         def f(other: MyOtherInfo) -> MyInfo:
             return other
+        """);
+
+    checkInvalid(
+        "cannot assign type 'MyOtherInfo' to 'bad' of type 'MyInfo'",
+        """
+        load("//lib:provider.bzl", "MyInfo", "MyOtherInfo")
+
+        def f(other: MyOtherInfo):
+            bad: MyInfo = other
+        """);
+  }
+
+  @Test
+  public void builtinMembershipTestables() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
+
+    ImmutableSet<Class<?>> membershipTestableClasses =
+        Classpath.findClasses("com/google/devtools/build").stream()
+            .filter(c ->
+                StarlarkMembershipTestable.class.isAssignableFrom(c)
+                    || StarlarkIndexable.Threaded.class.isAssignableFrom(c))
+            .collect(toImmutableSet());
+    assertThat(membershipTestableClasses).isNotEmpty();
+    for (Class<?> cls : membershipTestableClasses) {
+      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls, false);
+      assertWithMessage("For %s (type %s)", cls, type)
+          .that(type.inferBinaryOperator(TokenKind.IN, Types.ANY, false, getTypeContext()))
+          .isEqualTo(Types.BOOL);
+      assertWithMessage("For %s (type %s)", cls, type)
+          .that(type.inferBinaryOperator(TokenKind.NOT_IN, Types.ANY, false, getTypeContext()))
+          .isEqualTo(Types.BOOL);
+    }
+  }
+
+  @Test
+  public void builtinIndexables() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
+
+    ImmutableSet<Class<?>> indexableClasses =
+        Classpath.findClasses("com/google/devtools/build").stream()
+            .filter(c ->
+                StarlarkIndexable.class.isAssignableFrom(c)
+                    || StarlarkIndexable.Threaded.class.isAssignableFrom(c))
+            .collect(toImmutableSet());
+    assertThat(indexableClasses).isNotEmpty();
+    for (Class<?> cls : indexableClasses) {
+      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls, false);
+      assertWithMessage("For %s (type %s)", cls, type)
+          .that(type.inferIndex(Types.ANY, getTypeContext()))
+          .isNotNull();
+    }
+  }
+
+  @Test
+  public void builtinIterables() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
+
+    ImmutableSet<Class<?>> iterableClasses =
+        Classpath.findClasses("com/google/devtools/build").stream()
+            .filter(StarlarkIterable.class::isAssignableFrom)
+            .collect(toImmutableSet());
+    assertThat(iterableClasses).isNotEmpty();
+    for (Class<?> cls : iterableClasses) {
+      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls, false);
+      assertLt(cls.toString(), type, Types.ITERABLE_OF_ANY);
+    }
+  }
+
+  @Test
+  public void outputGroupInfo_isIterableOfStr() throws Exception {
+    setBuildLanguageOptions(
+        "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
+
+    checkValid(
+        """
+        def f(info: OutputGroupInfo) -> str:
+            it: Iterable[str] = info
+            for name in info:
+                s: str = name
+            return ",".join(info)
+        """);
+
+    checkInvalid(
+        "cannot assign type 'OutputGroupInfo' to 'bad' of type 'Iterable[int]'",
+        """
+        def f(info: OutputGroupInfo):
+            bad: Iterable[int] = info
         """);
   }
 }

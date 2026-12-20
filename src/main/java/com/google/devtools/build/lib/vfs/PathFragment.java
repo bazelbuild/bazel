@@ -334,6 +334,26 @@ public abstract sealed class PathFragment
   }
 
   /**
+   * Returns a strict descendant of this {@link PathFragment} formed by resolving {@code other}
+   * relative to this path.
+   *
+   * <p>Internal {@code ..} segments that stay within {@code other} (e.g. {@code "a/../b"}) are
+   * normalized away before joining with {@code this}, while paths that escape above {@code this}
+   * (e.g. {@code "../b/c"}) are rejected even if they would lexically re-enter {@code this}.
+   *
+   * @throws IllegalArgumentException if {@code other} is absolute, escapes above {@code this}, or
+   *     normalizes to empty (e.g. {@code ""}, {@code "."}, {@code "a/.."})
+   */
+  public PathFragment getRelativeDescendant(String other) {
+    PathFragment relative = create(Preconditions.checkNotNull(other));
+    Preconditions.checkArgument(
+        !relative.isAbsolute() && !relative.containsUplevelReferences() && !relative.isEmpty(),
+        "Path '%s' is not a relative descendant",
+        other);
+    return getRelative(relative);
+  }
+
+  /**
    * Returns the parent directory of this {@link PathFragment}.
    *
    * <p>If this is called on an single directory for a relative path, this returns an empty relative

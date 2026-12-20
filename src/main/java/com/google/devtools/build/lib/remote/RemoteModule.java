@@ -81,7 +81,6 @@ import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
-import com.google.devtools.build.lib.runtime.BlazeService;
 import com.google.devtools.build.lib.runtime.BlockWaitingModule;
 import com.google.devtools.build.lib.runtime.BuildEventArtifactUploaderFactory;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
@@ -204,8 +203,7 @@ public final class RemoteModule extends BlazeModule {
   }
 
   @Override
-  public void globalInit(
-      OptionsParsingResult startupOptions, Iterable<BlazeService> blazeServices) {
+  public void globalInit(OptionsParsingResult startupOptions) {
     outputBase = startupOptions.getOptions(BlazeServerStartupOptions.class).getOutputBase();
     useRemoteRepoContentsCache =
         startupOptions.getOptions(RemoteStartupOptions.class).getUseRemoteRepoContentsCache();
@@ -755,8 +753,7 @@ public final class RemoteModule extends BlazeModule {
                   executorService,
                   remoteOptions,
                   authAndTlsOptions,
-                  TracingMetadataUtils.newExecHeadersInterceptor(
-                      remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteExecHeaders()),
+                  TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions),
                   loggingInterceptor,
                   downloadIdleTimeoutInterceptor,
                   remoteGrpcServiceConfig,
@@ -776,8 +773,7 @@ public final class RemoteModule extends BlazeModule {
                   executorService,
                   remoteOptions,
                   authAndTlsOptions,
-                  TracingMetadataUtils.newExecHeadersInterceptor(
-                      remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteExecHeaders()),
+                  TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions),
                   loggingInterceptor,
                   downloadIdleTimeoutInterceptor,
                   remoteGrpcServiceConfig,
@@ -799,8 +795,7 @@ public final class RemoteModule extends BlazeModule {
                 executorService,
                 remoteOptions,
                 authAndTlsOptions,
-                TracingMetadataUtils.newCacheHeadersInterceptor(
-                    remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteCacheHeaders()),
+                TracingMetadataUtils.newCacheHeadersInterceptor(remoteOptions),
                 loggingInterceptor,
                 downloadIdleTimeoutInterceptor,
                 remoteGrpcServiceConfig,
@@ -952,13 +947,23 @@ public final class RemoteModule extends BlazeModule {
                 ServerCapabilitiesRequirement.NONE);
       }
 
+      // The downloader talks to a Remote Asset API server that may be unrelated to the remote
+      // cache, so its failures get their own circuit breaker: a failing downloader must not
+      // disable remote caching for the rest of the build.
+      RemoteRetrier downloaderRetrier =
+          new RemoteRetrier(
+              remoteOptions,
+              RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER,
+              retryScheduler,
+              CircuitBreakerFactory.createCircuitBreaker(remoteOptions),
+              () -> rpcLogFile);
       remoteDownloader =
           new GrpcRemoteDownloader(
               buildRequestId,
               invocationId,
               downloaderChannel.retain(),
               Optional.ofNullable(callCredentials),
-              retrier,
+              downloaderRetrier,
               remoteCacheClient,
               digestUtil.getDigestFunction(),
               remoteOptions,

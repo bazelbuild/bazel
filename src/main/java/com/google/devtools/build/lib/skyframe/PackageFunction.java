@@ -29,7 +29,6 @@ import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.events.StoredEventHandler;
@@ -95,6 +94,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -108,6 +108,7 @@ import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Module;
+import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.Location;
@@ -589,6 +590,11 @@ public abstract class PackageFunction implements SkyFunction {
       return null;
     }
 
+    StarlarkAllowlist.checkOversizedTransitiveClosureAllowlist(packageFactory, pkgBuilder, env);
+    if (env.valuesMissing()) {
+      return null;
+    }
+
     Packageoid packageoid = pkgBuilder.finishBuild();
 
     pkgBuilder.getLocalEventHandler().replayOn(env.getListener());
@@ -632,8 +638,7 @@ public abstract class PackageFunction implements SkyFunction {
     if (packageoid instanceof Package pkg) {
       return new PackageValue(pkg);
     } else if (packageoid instanceof PackagePiece.ForBuildFile pkgPiece) {
-      return new PackagePieceValue.ForBuildFile(
-          pkgPiece, starlarkBuiltinsValue.starlarkSemantics, pkgBuilder.getMainRepoMapping());
+      return new PackagePieceValue.ForBuildFile(pkgPiece, starlarkBuiltinsValue.starlarkSemantics);
     } else {
       throw new IllegalStateException("Unexpected packageoid type: " + packageoid.getClass());
     }
@@ -1019,8 +1024,6 @@ public abstract class PackageFunction implements SkyFunction {
     RepositoryMappingValue repositoryMappingValue =
         (RepositoryMappingValue)
             env.getValue(RepositoryMappingValue.key(packageId.getRepository()));
-    RepositoryMappingValue mainRepositoryMappingValue =
-        (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(RepositoryName.MAIN));
     RootedPath buildFileRootedPath = packageLookupValue.getRootedPath(packageId);
     FileValue buildFileValue = getBuildFileValue(env, buildFileRootedPath);
     RuleVisibility defaultVisibility = PrecomputedValue.DEFAULT_VISIBILITY.get(env);
@@ -1050,7 +1053,6 @@ public abstract class PackageFunction implements SkyFunction {
     }
 
     RepositoryMapping repositoryMapping = repositoryMappingValue.repositoryMapping();
-    RepositoryMapping mainRepositoryMapping = mainRepositoryMappingValue.repositoryMapping();
     Label preludeLabel = null;
 
     // Load (optional) prelude, which determines environment.
@@ -1167,7 +1169,8 @@ public abstract class PackageFunction implements SkyFunction {
 
       // From this point on, no matter whether the function returns
       // successfully or throws an exception, there will be no more
-      // Skyframe restarts.
+      // Skyframe restarts unless a label is printed before the main
+      // repo mapping is available.
       committed = true;
 
       long startTimeNanos = BlazeClock.nanoTime();
@@ -1192,7 +1195,6 @@ public abstract class PackageFunction implements SkyFunction {
                   repositoryMappingValue.associatedModuleVersion(),
                   starlarkBuiltinsValue.starlarkSemantics,
                   repositoryMapping,
-                  mainRepositoryMapping,
                   cpuBoundSemaphore.get(),
                   /* (Nullable) */ compiled.generatorMap,
                   configSettingVisibilityPolicy,
@@ -1204,39 +1206,50 @@ public abstract class PackageFunction implements SkyFunction {
                   repositoryMappingValue.associatedModuleVersion(),
                   starlarkBuiltinsValue.starlarkSemantics,
                   repositoryMapping,
-                  mainRepositoryMapping,
                   cpuBoundSemaphore.get(),
                   /* (Nullable) */ compiled.generatorMap,
                   configSettingVisibilityPolicy,
                   globber);
+      pkgBuilder.setMainRepoMappingSupplier(LazyMainRepoMapping.supplier(env));
 
       pkgBuilder.mergePackageArgsFrom(
           PackageArgs.builder().setDefaultVisibility(defaultVisibility));
       pkgBuilder.mergePackageArgsFrom(repoPackageArgsValue.getPackageArgs());
 
       if (compiled.ok()) {
-        packageFactory.executeBuildFile(
-            pkgBuilder,
-            compiled.prog,
-            compiled.globs,
-            compiled.globsWithDirs,
-            compiled.subpackages,
-            compiled.predeclared,
-            loadedModules,
-            starlarkBuiltinsValue.starlarkSemantics);
-        // TODO: b/155396641 - Validate that transitive visibility groups are correctly declared and
-        // that this package is a member of all transitive visibility groups it declares, but
-        // probably not in this part of the code.
-        if (packagePieceId == null) {
-          try {
-            ((Package.Builder) pkgBuilder)
-                .expandAllRemainingMacros(starlarkBuiltinsValue.starlarkSemantics);
-          } catch (EvalException ex) {
-            pkgBuilder
-                .getLocalEventHandler()
-                .handle(Package.error(null, ex.getMessageWithStack(), Code.STARLARK_EVAL_ERROR));
-            pkgBuilder.setContainsErrors();
+        try {
+          packageFactory.executeBuildFile(
+              pkgBuilder,
+              compiled.prog,
+              compiled.globs,
+              compiled.globsWithDirs,
+              compiled.subpackages,
+              compiled.predeclared,
+              loadedModules,
+              starlarkBuiltinsValue.starlarkSemantics);
+          // TODO: b/155396641 - Validate that transitive visibility groups are correctly declared
+          // and that this package is a member of all transitive visibility groups it declares, but
+          // probably not in this part of the code.
+          if (packagePieceId == null) {
+            try {
+              ((Package.Builder) pkgBuilder)
+                  .expandAllRemainingMacros(starlarkBuiltinsValue.starlarkSemantics);
+            } catch (EvalException ex) {
+              pkgBuilder
+                  .getLocalEventHandler()
+                  .handle(Package.error(null, ex.getMessageWithStack(), Code.STARLARK_EVAL_ERROR));
+              pkgBuilder.setContainsErrors();
+            }
           }
+        } catch (Starlark.UncheckedEvalException e) {
+          if (!LazyMainRepoMapping.isMissingDep(e)) {
+            throw e;
+          }
+          // A label was printed before the main repo mapping was available. Restart and evaluate
+          // the BUILD file again once it is, reusing the compiled BUILD file.
+          checkState(env.valuesMissing());
+          committed = false;
+          return null;
         }
       } else {
         // Execution not attempted due to static errors.
@@ -1454,12 +1467,20 @@ public abstract class PackageFunction implements SkyFunction {
     ConfigSettingVisibilityPolicy configSettingVisibilityPolicy =
         PrecomputedValue.CONFIG_SETTING_VISIBILITY_POLICY.get(env);
 
+    Package.Declarations declarations = buildFilePiece.getDeclarations();
+    Set<Label> extraLoads = new LinkedHashSet<>();
+    for (PackagePiece piece : allPackagePieces.getPackagePieces().values()) {
+      extraLoads.addAll(piece.getDeclarations().getExtraLoads());
+    }
+    if (!extraLoads.isEmpty()) {
+      declarations = declarations.withExtraLoads(extraLoads);
+    }
+
     Package.Builder pkgBuilder =
         packageFactory.newPackageFromPackagePiecesBuilder(
             buildFilePiece.getMetadata(),
-            buildFilePiece.getDeclarations(),
+            declarations,
             nonFinalizerPackagePiecesValue.starlarkSemantics(),
-            nonFinalizerPackagePiecesValue.mainRepositoryMapping(),
             cpuBoundSemaphore.get(),
             /* generatorMap= */ null,
             configSettingVisibilityPolicy,

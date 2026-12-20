@@ -392,13 +392,11 @@ public class TestActionBuilderTest extends BuildViewTestCase {
         getTestStatusArtifacts("//javatests/timeouts:small_no_timeout");
     TestRunnerAction testAction =
         (TestRunnerAction) getGeneratingAction(Iterables.get(testStatusList, 0));
-    Integer timeout = testAction.getTestProperties().getTimeout().getTimeoutSeconds();
-    assertThat(timeout).isEqualTo(TestTimeout.SHORT.getTimeoutSeconds());
+    assertThat(testAction.getTestProperties().getTimeout()).isEqualTo(TestTimeout.SHORT);
 
     testStatusList = getTestStatusArtifacts("//javatests/timeouts:small_with_timeout");
     testAction = (TestRunnerAction) getGeneratingAction(Iterables.get(testStatusList, 0));
-    timeout = testAction.getTestProperties().getTimeout().getTimeoutSeconds();
-    assertThat(timeout).isEqualTo(TestTimeout.LONG.getTimeoutSeconds());
+    assertThat(testAction.getTestProperties().getTimeout()).isEqualTo(TestTimeout.LONG);
   }
 
   @Test

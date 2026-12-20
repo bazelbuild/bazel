@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.repository;
 
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.cmdline.RepositoryNameValidator;
 import com.google.devtools.build.lib.util.OptionsUtils;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.BoolOrEnumConverter;
@@ -564,14 +565,14 @@ public abstract class RepositoryOptions extends OptionsBase {
             "Repository overrides must be of the form 'repository-name=path'", input);
       }
       OptionsUtils.PathFragmentConverter pathConverter = new OptionsUtils.PathFragmentConverter();
-      String pathString = pathConverter.convert(pieces[1]).getPathString();
+      PathFragment path = pathConverter.convert(pieces[1]);
       try {
         if (RepositoryName.isApparent(pieces[0])) {
           RepositoryName.validateUserProvidedRepoName(pieces[0]);
         } else {
           var unused = RepositoryName.create(pieces[0]);
         }
-        return new RepositoryOverride(pieces[0], pathString);
+        return new RepositoryOverride(pieces[0], path);
       } catch (LabelSyntaxException | EvalException e) {
         throw new OptionsParsingException("Invalid repository name given to override", input, e);
       }
@@ -597,10 +598,10 @@ public abstract class RepositoryOptions extends OptionsBase {
             "Repository injections must be of the form 'repository-name=path'", input);
       }
       OptionsUtils.PathFragmentConverter pathConverter = new OptionsUtils.PathFragmentConverter();
-      String pathString = pathConverter.convert(pieces[1]).getPathString();
+      PathFragment path = pathConverter.convert(pieces[1]);
       try {
         RepositoryName.validateUserProvidedRepoName(pieces[0]);
-        return new RepositoryInjection(pieces[0], pathString);
+        return new RepositoryInjection(pieces[0], path);
       } catch (EvalException e) {
         throw new OptionsParsingException("Invalid repository name given to inject", input, e);
       }
@@ -654,29 +655,26 @@ public abstract class RepositoryOptions extends OptionsBase {
       throw new OptionsParsingException(kind + " must be of the form 'module-name=path'", input);
     }
 
-    if (!RepositoryName.VALID_MODULE_NAME.matcher(pieces[0]).matches()) {
+    String error = RepositoryNameValidator.validateModuleName(pieces[0]);
+    if (error != null) {
       throw new OptionsParsingException(
-          String.format(
-              "invalid module name '%s': valid names must 1) only contain lowercase letters"
-                  + " (a-z), digits (0-9), dots (.), hyphens (-), and underscores (_); 2) begin"
-                  + " with a lowercase letter; 3) end with a lowercase letter or digit.",
-              pieces[0]));
+          String.format("invalid module name '%s': %s", pieces[0], error));
     }
 
     OptionsUtils.PathFragmentConverter pathConverter = new OptionsUtils.PathFragmentConverter();
-    String pathString = pathConverter.convert(pieces[1]).getPathString();
-    return new ModuleNameAndPath(pieces[0], pathString);
+    PathFragment path = pathConverter.convert(pieces[1]);
+    return new ModuleNameAndPath(pieces[0], path);
   }
 
   /** A repository override, represented by a name and an absolute path to a repository. */
-  public record RepositoryOverride(String repositoryName, String path) {}
+  public record RepositoryOverride(String repositoryName, PathFragment path) {}
 
   /**
    * A repository injected into the scope of the root module, represented by a name and an absolute
    * path to a repository.
    */
-  public record RepositoryInjection(String apparentName, String path) {}
+  public record RepositoryInjection(String apparentName, PathFragment path) {}
 
   /** A module name and a local path to it, as given to --override_module or --inject_module. */
-  public record ModuleNameAndPath(String moduleName, String path) {}
+  public record ModuleNameAndPath(String moduleName, PathFragment path) {}
 }

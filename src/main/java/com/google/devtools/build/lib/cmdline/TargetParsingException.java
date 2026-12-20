@@ -20,31 +20,39 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.TargetPatterns;
 import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import javax.annotation.Nullable;
 
 /** An exception indicating a target label that cannot be parsed. */
 public class TargetParsingException extends Exception implements DetailedException {
 
   private final DetailedExitCode detailedExitCode;
+  @Nullable private final String targetPattern;
 
   public TargetParsingException(String message, TargetPatterns.Code code) {
-    super(Preconditions.checkNotNull(message));
-    this.detailedExitCode = DetailedExitCode.of(createFailureDetail(message, code));
+    this(message, /* cause= */ null, DetailedExitCode.of(createFailureDetail(message, code)), null);
   }
 
   public TargetParsingException(String message, Throwable cause, TargetPatterns.Code code) {
-    super(Preconditions.checkNotNull(message), cause);
-    this.detailedExitCode = DetailedExitCode.of(createFailureDetail(message, code));
+    this(message, cause, DetailedExitCode.of(createFailureDetail(message, code)), null);
   }
 
   public TargetParsingException(
       String message, Throwable cause, DetailedExitCode detailedExitCode) {
-    super(Preconditions.checkNotNull(message), cause);
-    this.detailedExitCode = Preconditions.checkNotNull(detailedExitCode);
+    this(message, cause, detailedExitCode, null);
   }
 
   public TargetParsingException(String message, DetailedExitCode detailedExitCode) {
-    super(Preconditions.checkNotNull(message));
+    this(message, /* cause= */ null, detailedExitCode, null);
+  }
+
+  private TargetParsingException(
+      String message,
+      @Nullable Throwable cause,
+      DetailedExitCode detailedExitCode,
+      @Nullable String targetPattern) {
+    super(Preconditions.checkNotNull(message), cause);
     this.detailedExitCode = Preconditions.checkNotNull(detailedExitCode);
+    this.targetPattern = targetPattern;
   }
 
   public TargetParsingException(InconsistentFilesystemException cause) {
@@ -59,6 +67,7 @@ public class TargetParsingException extends Exception implements DetailedExcepti
                                 .TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR))
                 .setMessage(getMessage())
                 .build());
+    this.targetPattern = null;
   }
 
   private static FailureDetail createFailureDetail(String message, TargetPatterns.Code code) {
@@ -66,6 +75,21 @@ public class TargetParsingException extends Exception implements DetailedExcepti
         .setMessage(message)
         .setTargetPatterns(TargetPatterns.newBuilder().setCode(code).build())
         .build();
+  }
+
+  /** Returns the failed target pattern associated with this exception, if known. */
+  @Nullable
+  public String getTargetPattern() {
+    return targetPattern;
+  }
+
+  /** Returns a copy of this exception annotated with the given failed target pattern. */
+  public TargetParsingException withTargetPattern(String targetPattern) {
+    Preconditions.checkNotNull(targetPattern);
+    if (targetPattern.equals(this.targetPattern)) {
+      return this;
+    }
+    return new TargetParsingException(getMessage(), getCause(), detailedExitCode, targetPattern);
   }
 
   /**

@@ -56,8 +56,7 @@ final class NestedArrayCodec extends DeferredObjectCodec<Object[]> {
       Object child = nestedArray[i];
       if (child instanceof Object[]) {
         codedOut.writeBoolNoTag(true);
-        context.putSharedValue(
-            (Object[]) child, /* distinguisher= */ null, /* codec= */ this, codedOut);
+        context.putSharedValue((Object[]) child, /* codec= */ this, codedOut);
       } else {
         codedOut.writeBoolNoTag(false);
         context.serialize(child, codedOut);
@@ -76,8 +75,7 @@ final class NestedArrayCodec extends DeferredObjectCodec<Object[]> {
     Object[] values = new Object[length];
     for (int i = 0; i < length; i++) {
       if (codedIn.readBool()) {
-        context.getSharedValue(
-            codedIn, /* distinguisher= */ null, /* codec= */ this, values, new ArrayFieldSetter(i));
+        context.getSharedValue(codedIn, /* codec= */ this, values, new ArrayFieldSetter(i));
       } else {
         context.deserialize(codedIn, values, new ArrayFieldSetter(i));
       }

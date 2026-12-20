@@ -178,18 +178,18 @@ index 0000000..b802c66
 +
 +[[package]]
 +name = "linkme"
-+version = "0.3.35"
++version = "0.3.36"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "5e3283ed2d0e50c06dd8602e0ab319bb048b6325d0bba739db64ed8205179898"
++checksum = "e83272d46373fb8decca684579ac3e7c8f3d71d4cc3aa693df8759e260ae41cf"
 +dependencies = [
 + "linkme-impl",
 +]
 +
 +[[package]]
 +name = "linkme-impl"
-+version = "0.3.35"
++version = "0.3.36"
 +source = "registry+https://github.com/rust-lang/crates.io-index"
-+checksum = "e5cec0ec4228b4853bb129c84dbf093a27e6c7a20526da046defc334a1b017f7"
++checksum = "32d59e20403c7d08fe62b4376edfe5c7fb2ef1e6b1465379686d0f21c8df444b"
 +dependencies = [
 + "proc-macro2",
 + "quote",
@@ -303,7 +303,7 @@ index 0000000..999761a
 +
 +[dependencies]
 +googletest = "0.14.4"
-+linkme = "0.3.35"
++linkme = "0.3.36"
 +paste = "1.0.15"
 +quote = "1.0.47"
 +syn = "2.0.119"

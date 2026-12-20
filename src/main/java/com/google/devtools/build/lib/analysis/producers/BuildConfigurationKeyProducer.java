@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.analysis.producers;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Verify;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
@@ -26,6 +27,8 @@ import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDeta
 import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition.TransitionException;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.rules.config.ConfigFeatureFlagOptions;
+import com.google.devtools.build.lib.rules.config.FeatureFlagValue;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.config.ParsedFlagsValue;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
@@ -37,6 +40,7 @@ import com.google.devtools.build.skyframe.state.StateMachine.ValueOrExceptionSin
 import com.google.devtools.common.options.OptionsParsingException;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.Nullable;
 
@@ -198,21 +202,20 @@ public final class BuildConfigurationKeyProducer<C>
     if (forBaseline) {
       return;
     }
-    ImmutableSet<Label> buildSettings =
-        StarlarkBuildSettingsDetailsValue.scopedBuildSettings(buildOptions.getStarlarkOptions());
-    if (buildSettings.isEmpty()) {
+    ImmutableMap<Label, Object> starlarkOptions = buildOptions.getStarlarkOptions();
+    if (starlarkOptions.isEmpty()) {
       return;
     }
     // Transitions rarely add Starlark flags, so this usually avoids a Skyframe lookup.
-    if (sourceFlagDetails.covers(buildSettings)) {
+    if (sourceFlagDetails.covers(starlarkOptions)) {
       this.flagDetails = sourceFlagDetails;
       return;
     }
     // Same key as in BuildConfigurationFunction, so the node is shared.
     CoreOptions coreOptions = buildOptions.get(CoreOptions.class);
     tasks.lookUp(
-        StarlarkBuildSettingsDetailsValue.Key.create(
-            buildSettings,
+        StarlarkBuildSettingsDetailsValue.keyForStarlarkOptions(
+            starlarkOptions,
             coreOptions == null ? ImmutableSet.of() : coreOptions.getHostFlagAliases()),
         TransitionException.class,
         this::acceptFlagDetails);
@@ -234,9 +237,7 @@ public final class BuildConfigurationKeyProducer<C>
       return DONE;
     }
     if (flagDetails == null
-        || !flagDetails.covers(
-            StarlarkBuildSettingsDetailsValue.scopedBuildSettings(
-                postPlatformProcessedOptions.getStarlarkOptions()))) {
+        || !flagDetails.covers(postPlatformProcessedOptions.getStarlarkOptions())) {
       requestFlagDetails(tasks, postPlatformProcessedOptions);
     }
     return this::possiblyApplyScopes;
@@ -310,10 +311,20 @@ public final class BuildConfigurationKeyProducer<C>
       return finishConfigurationKeyProcessing(postPlatformProcessedOptions);
     }
 
+    boolean allFeatureFlagValuesArePresent =
+        allFeatureFlagValuesArePresent(postPlatformProcessedOptions);
     // The details may cover more flags than these options set.
     boolean shouldApplyScopes =
-        postPlatformProcessedOptions.getStarlarkOptions().keySet().stream()
-            .anyMatch(flag -> flagDetails.projectScopeOf(flag) != null);
+        postPlatformProcessedOptions.getStarlarkOptions().entrySet().stream()
+            .anyMatch(entry -> {
+              Object flagValue = entry.getValue();
+              if (flagValue == FeatureFlagValue.UnknownValue.INSTANCE
+                  || (!allFeatureFlagValuesArePresent
+                      && flagValue == FeatureFlagValue.DefaultValue.INSTANCE)) {
+                return false;
+              }
+              return flagDetails.projectScopeOf(entry.getKey()) != null;
+            });
     if (!shouldApplyScopes) {
       return finishConfigurationKeyProcessing(postPlatformProcessedOptions);
     }
@@ -342,12 +353,20 @@ public final class BuildConfigurationKeyProducer<C>
     return runAfter;
   }
 
+  private static boolean allFeatureFlagValuesArePresent(BuildOptions options) {
+    ConfigFeatureFlagOptions configFeatureFlagOptions = options.get(ConfigFeatureFlagOptions.class);
+    return configFeatureFlagOptions == null
+        || configFeatureFlagOptions.getAllFeatureFlagValuesArePresent();
+  }
+
   /**
    * If a flag is considered to be out of scope, resetFlags does either of the following:
    *
    * <ul>
    *   <li>If the flag is not present in the baseline configuration, remove the flag from the {@link
-   *       BuildOptions}.
+   *       BuildOptions} (or reset a {@link FeatureFlagValue} to {@link
+   *       FeatureFlagValue.DefaultValue#INSTANCE} when feature flags have been trimmed, where
+   *       absence means trimmed rather than defaulted).
    *   <li>If the flag is present in the baseline configuration, set the flag to the baseline value.
    *       <p>This is to ensure that we do not trigger an additional ST-<hash>, which defeats the
    *       <p>purpose of scoping.
@@ -361,14 +380,30 @@ public final class BuildConfigurationKeyProducer<C>
       BuildOptions baselineConfiguration,
       @Nullable Label label) {
     boolean flagsChanged = false;
+    boolean allFeatureFlagValuesArePresent = allFeatureFlagValuesArePresent(transitionedOptions);
     BuildOptions.Builder optionsBuilder = transitionedOptions.toBuilder();
     for (Map.Entry<Label, Object> flagEntry : transitionedOptions.getStarlarkOptions().entrySet()) {
+      Object flagValue = flagEntry.getValue();
+      if (flagValue == FeatureFlagValue.UnknownValue.INSTANCE) {
+        // Preserve UnknownValue sentinels so --enforce_transitive_configs_for_config_feature_flag
+        // still reports missing transitive_configs if the flag is accessed.
+        continue;
+      }
       Label flagLabel = flagEntry.getKey();
       Scope scope = flagDetails.projectScopeOf(flagLabel);
       if (scope != null) {
-        Object flagValue = flagEntry.getValue();
         Object baselineValue = baselineConfiguration.getStarlarkOptions().get(flagLabel);
-        if (flagValue != baselineValue && !isInScope(label, scope.scopeDefinition())) {
+        if (baselineValue == null
+            && !allFeatureFlagValuesArePresent
+            && flagValue instanceof FeatureFlagValue) {
+          // In trimmed configurations (allFeatureFlagValuesArePresent == false), removing a
+          // feature flag makes it appear trimmed/unknown rather than defaulted; reset to
+          // DefaultValue.INSTANCE instead so targets listing it in transitive_configs remain valid
+          // and ConfigFeatureFlagTaggedTrimmingTransition stays idempotent.
+          baselineValue = FeatureFlagValue.DefaultValue.INSTANCE;
+        }
+        if (!Objects.equals(flagValue, baselineValue)
+            && !isInScope(label, scope.scopeDefinition())) {
           if (baselineValue == null) {
             optionsBuilder.removeStarlarkOption(flagLabel);
           } else {

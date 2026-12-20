@@ -182,7 +182,13 @@ add_to_bazelrc "test --nocache_test_results"
 add_to_bazelrc "build --incompatible_merge_genfiles_directory=true"
 
 function tear_down() {
-  bazel shutdown
+  # Tests often `cd target_skipping` in this subshell; leave it before `rm -rf`
+  # since Windows refuses to delete a process's current working directory.
+  cd "${WORKSPACE_DIR}"
+  rm -rf "${WORKSPACE_DIR}/target_skipping" \
+         "${WORKSPACE_DIR}/build_bazel_apple_support" \
+         "${WORKSPACE_DIR}/missing_toolchain" \
+         "${WORKSPACE_DIR}/MODULE.bazel"
 }
 
 function set_up_custom_toolchain() {
@@ -426,9 +432,6 @@ function test_console_log_for_builds() {
 # tests.
 function test_console_log_for_tests() {
   cd target_skipping || fail "couldn't cd into workspace"
-
-  # Get repeatable results from this test.
-  bazel clean --expunge
 
   # Skipped tests are counted in the final summary line, but not listed with the
   # default --test_summary=short.
@@ -1511,6 +1514,52 @@ EOF
   expect_log 'INFO: Found 2 targets'
   expect_log '//target_skipping:depender (.*)'
   expect_log "//target_skipping:never_compatible (.*)"
+}
+
+# Printing the attributes of an incompatible target must not fail on a select()
+# that has no matching branch in the target's configuration. The select() is
+# printed as written instead.
+function test_cquery_incompatible_target_with_unmatched_select() {
+  mkdir -p target_skipping
+  cat >> target_skipping/BUILD <<'EOF'
+config_setting(
+    name = "never_set",
+    define_values = {"never_set": "1"},
+)
+filegroup(name = "real")
+alias(
+    name = "unmatched_select",
+    actual = select({":never_set": ":real"}),
+    target_compatible_with = ["@platforms//:incompatible"],
+)
+genrule(
+    name = "unmatched_select_genrule",
+    outs = ["unmatched_select_genrule.out"],
+    cmd = select({":never_set": "touch $@"}),
+    target_compatible_with = ["@platforms//:incompatible"],
+)
+EOF
+
+  for output in build proto streamed_proto textproto jsonproto; do
+    bazel cquery --output="${output}" //target_skipping:unmatched_select \
+      &> "${TEST_log}" \
+      || fail "Bazel cquery --output=${output} failed unexpectedly."
+    expect_log "unmatched_select"
+  done
+
+  bazel cquery --output=build //target_skipping:unmatched_select \
+    &> "${TEST_log}" || fail "Bazel cquery --output=build failed unexpectedly."
+  expect_log 'actual = select({"//target_skipping:never_set": "//target_skipping:real"})'
+
+  bazel cquery --output=textproto //target_skipping:unmatched_select \
+    &> "${TEST_log}" || fail "Bazel cquery --output=textproto failed unexpectedly."
+  expect_log "selector_list"
+  expect_log 'label: "//target_skipping:never_set"'
+
+  # An output file prints the attributes of its generating rule.
+  bazel cquery --output=build //target_skipping:unmatched_select_genrule.out \
+    &> "${TEST_log}" || fail "Bazel cquery --output=build failed unexpectedly."
+  expect_log 'cmd = select({"//target_skipping:never_set": "touch $@"})'
 }
 
 # Runs a cquery and makes sure that we can properly distinguish between

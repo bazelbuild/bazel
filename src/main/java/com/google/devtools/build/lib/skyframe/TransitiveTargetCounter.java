@@ -15,22 +15,30 @@ package com.google.devtools.build.lib.skyframe;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.RuleConfiguredObjectValue;
 import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
+import com.google.devtools.build.lib.skyframe.AnalysisNodeMetricsEvent.AnalysisNodeMetrics;
 import com.google.devtools.build.lib.skyframe.TransitiveClosureCounter.Counts;
 import com.google.devtools.build.skyframe.GroupedDeps;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -56,19 +64,62 @@ import javax.annotation.Nullable;
  */
 public final class TransitiveTargetCounter {
 
+  private static final Comparator<AnalysisNodeMetrics> BY_ANALYSIS_NODES =
+      Comparator.comparingLong(AnalysisNodeMetrics::transitiveAnalysisNodeCount)
+          .thenComparingLong(AnalysisNodeMetrics::transitiveActionCount)
+          .reversed()
+          .thenComparing(AnalysisNodeMetrics::label)
+          .thenComparing(AnalysisNodeMetrics::configurationChecksum);
+
+  private static final Comparator<AnalysisNodeMetrics> BY_ACTIONS =
+      Comparator.comparingLong(AnalysisNodeMetrics::transitiveActionCount)
+          .thenComparingLong(AnalysisNodeMetrics::transitiveAnalysisNodeCount)
+          .reversed()
+          .thenComparing(AnalysisNodeMetrics::label)
+          .thenComparing(AnalysisNodeMetrics::configurationChecksum);
+
   /**
-   * Limits on the transitive analysis nodes of a top-level target, with {@link Long#MAX_VALUE} for
-   * no limit.
+   * Limits on the transitive analysis nodes and actions of a top-level target, with {@link
+   * Long#MAX_VALUE} for no limit.
    */
-  public record Limits(long maxNodes) {
-    static final Limits NONE = new Limits(Long.MAX_VALUE);
+  private record Limits(
+      long maxNodes,
+      long softMaxNodes,
+      long maxActions,
+      long softMaxActions,
+      boolean allowSoftLimitExemption) {
+    static final Limits NONE =
+        new Limits(Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE, false);
+
+    /** Returns the given limits, where a non-positive limit means no limit. */
+    static Limits of(
+        long maxNodes,
+        long softMaxNodes,
+        long maxActions,
+        long softMaxActions,
+        boolean allowSoftLimitExemption) {
+      return new Limits(
+          orNoLimit(maxNodes),
+          orNoLimit(softMaxNodes),
+          orNoLimit(maxActions),
+          orNoLimit(softMaxActions),
+          allowSoftLimitExemption);
+    }
+
+    private static long orNoLimit(long limit) {
+      return limit > 0 ? limit : Long.MAX_VALUE;
+    }
 
     /**
      * Whether any of these limits is lower than in {@code other}, so that something within {@code
      * other} may not be within these.
      */
     boolean lowerThan(Limits other) {
-      return maxNodes < other.maxNodes;
+      return maxNodes < other.maxNodes
+          || softMaxNodes < other.softMaxNodes
+          || maxActions < other.maxActions
+          || softMaxActions < other.softMaxActions
+          || (!allowSoftLimitExemption && other.allowSoftLimitExemption);
     }
   }
 
@@ -117,6 +168,12 @@ public final class TransitiveTargetCounter {
    */
   @Nullable private Limits limits = null;
 
+  /**
+   * The maximum number of top-level targets to report per metric (analysis nodes and actions) in
+   * {@link #analysisEnded}.
+   */
+  private int maxTargetsToLog = 0;
+
   /** The first limit violation found by {@link #analysisEnded}; see {@link #getLimitViolation}. */
   @Nullable private String limitViolation = null;
 
@@ -127,19 +184,42 @@ public final class TransitiveTargetCounter {
 
   /**
    * Called at the start of the analysis phase, before configurations are created, which already
-   * analyzes platforms and their constraints. If {@code countingEnabled}, the top-level targets of
-   * this build are counted and checked against {@code limits} when {@link #analysisEnded} is
-   * called. Without incremental state, the analysis graph is recorded for that, because Skyframe
-   * does not keep the edges of the graph then. With incremental state, the Skyframe graph is
-   * counted, also with {@code --discard_analysis_cache}: the top-level targets are counted before
-   * the analysis cache is discarded, and the build after one with {@code --discard_analysis_cache}
-   * re-analyzes the nodes whose configured targets were cleared.
+   * analyzes platforms and their constraints. If {@code maxTargetsToLog} or any of the limits is
+   * positive, the top-level targets of this build are counted, checked against the positive limits
+   * and the counts of the union of the top {@code maxTargetsToLog} targets by analysis nodes and by
+   * actions posted when {@link #analysisEnded} is called. Without incremental state, the analysis
+   * graph is recorded for that, because Skyframe does not keep the edges of the graph then. With
+   * incremental state, the Skyframe graph is counted, also with {@code --discard_analysis_cache}:
+   * the top-level targets are counted before the analysis cache is discarded, and the build after
+   * one with {@code --discard_analysis_cache} re-analyzes the nodes whose configured targets were
+   * cleared.
    *
    * <p>Must be followed by {@link #analysisEnded} in a {@code finally} block.
    */
   public void startAnalysis(
-      boolean countingEnabled, Limits limits, boolean tracksStateForIncrementality) {
-    this.limits = countingEnabled ? limits : null;
+      int maxTargetsToLog,
+      long maxAnalysisNodes,
+      long softMaxAnalysisNodes,
+      long maxActions,
+      long softMaxActions,
+      boolean allowSoftLimitExemption,
+      boolean tracksStateForIncrementality) {
+    boolean countingEnabled =
+        maxTargetsToLog > 0
+            || maxAnalysisNodes > 0
+            || softMaxAnalysisNodes > 0
+            || maxActions > 0
+            || softMaxActions > 0;
+    this.limits =
+        countingEnabled
+            ? Limits.of(
+                maxAnalysisNodes,
+                softMaxAnalysisNodes,
+                maxActions,
+                softMaxActions,
+                allowSoftLimitExemption)
+            : null;
+    this.maxTargetsToLog = maxTargetsToLog;
     this.limitViolation = null;
     recordingCurrentBuild = countingEnabled && !tracksStateForIncrementality;
     if (recordingCurrentBuild) {
@@ -173,8 +253,9 @@ public final class TransitiveTargetCounter {
   /**
    * Called when the analysis of the current build ends: stops the recorder's thread, counts the
    * top-level targets among {@code targetsToBuild} if counting is enabled (see {@link
-   * #startAnalysis}), keeps the first limit violation for {@link #getLimitViolation} and releases
-   * the recording. {@code targetsToBuild} is null if the analysis failed, in which case nothing is
+   * #startAnalysis}), posts their counts in an {@link AnalysisNodeMetricsEvent} on {@code
+   * eventBus}, keeps the first limit violation for {@link #getLimitViolation} and releases the
+   * recording. {@code targetsToBuild} is null if the analysis failed, in which case nothing is
    * counted. Only the first call after {@link #startAnalysis} does anything.
    *
    * <p>With Skymeld, this is called as soon as all top-level targets are analyzed, while execution
@@ -182,29 +263,50 @@ public final class TransitiveTargetCounter {
    * reported later, when the evaluation is over.
    */
   public void analysisEnded(
-      InMemoryGraph graph, @Nullable Collection<ConfiguredTarget> targetsToBuild)
+      InMemoryGraph graph, @Nullable Collection<ConfiguredTarget> targetsToBuild, EventBus eventBus)
       throws InterruptedException {
     Limits limits = this.limits;
     this.limits = null;
     try {
-      if (limits == null || targetsToBuild == null) {
+      if (targetsToBuild == null) {
+        limitViolation = null;
+        return;
+      }
+      if (limits == null) {
         return;
       }
       try (SilentCloseable c = Profiler.instance().profile("countTransitiveTargets")) {
         if (recorder != null) {
           recorder.finishRecording();
         }
-        for (CountedTarget countedTarget : count(graph, targetsToBuild, limits)) {
+        ImmutableList<CountedTarget> countedTargets = count(graph, targetsToBuild, limits);
+        if (countedTargets.isEmpty()) {
+          return;
+        }
+        List<AnalysisNodeMetrics> metrics =
+            maxTargetsToLog > 0 ? new ArrayList<>(countedTargets.size()) : null;
+        for (CountedTarget countedTarget : countedTargets) {
+          ConfiguredTarget target = countedTarget.target();
           long nodes = countedTarget.counts().nodes();
-          if (nodes <= limits.maxNodes()) {
+          if (metrics != null) {
+            metrics.add(
+                new AnalysisNodeMetrics(
+                    target.getOriginalLabel(),
+                    Strings.nullToEmpty(target.getConfigurationChecksum()),
+                    nodes,
+                    countedTarget.counts().actions()));
+          }
+          String violation = findViolation(countedTarget, limits);
+          if (violation == null) {
             markWithinLimits(countedTarget);
           } else if (limitViolation == null) {
-            limitViolation =
-                String.format(
-                    "Target %s has %d transitive analysis nodes, which exceeds the maximum allowed"
-                        + " limit of %d (--experimental_max_transitive_analysis_nodes)",
-                    countedTarget.target().getOriginalLabel(), nodes, limits.maxNodes());
+            // Violating targets are not marked, so that the next build fails again rather than
+            // silently succeeding.
+            limitViolation = violation;
           }
+        }
+        if (metrics != null) {
+          eventBus.post(new AnalysisNodeMetricsEvent(selectMetricsToLog(metrics, maxTargetsToLog)));
         }
       }
     } finally {
@@ -212,13 +314,75 @@ public final class TransitiveTargetCounter {
     }
   }
 
+  private static ImmutableList<AnalysisNodeMetrics> selectMetricsToLog(
+      List<AnalysisNodeMetrics> metrics, int maxTargetsToLog) {
+    metrics.sort(BY_ANALYSIS_NODES);
+    if (metrics.size() <= maxTargetsToLog) {
+      return ImmutableList.copyOf(metrics);
+    }
+    ImmutableSet.Builder<AnalysisNodeMetrics> selected =
+        ImmutableSet.builderWithExpectedSize((int) Math.min(metrics.size(), 2L * maxTargetsToLog));
+    selected.addAll(metrics.subList(0, maxTargetsToLog));
+    metrics.sort(BY_ACTIONS);
+    selected.addAll(metrics.subList(0, maxTargetsToLog));
+    return selected.build().asList();
+  }
+
+  /**
+   * Returns the limit that {@code countedTarget} exceeds, preferring hard limits, or null if it is
+   * within all applicable limits. Rules carrying the {@code oversized_transitive_closure} tag
+   * (validated against the allowlist during package loading) are exempt from soft limits when
+   * {@link Limits#allowSoftLimitExemption} is true.
+   */
+  @Nullable
+  private static String findViolation(CountedTarget countedTarget, Limits limits) {
+    ConfiguredTarget target = countedTarget.target();
+    Label label = target.getOriginalLabel();
+    long nodes = countedTarget.counts().nodes();
+    long actions = countedTarget.counts().actions();
+    if (nodes > limits.maxNodes()) {
+      return String.format(
+          "Target %s has %d transitive analysis nodes, which exceeds the maximum allowed"
+              + " limit of %d (--experimental_max_transitive_analysis_nodes)",
+          label, nodes, limits.maxNodes());
+    }
+    if (actions > limits.maxActions()) {
+      return String.format(
+          "Target %s has %d transitive actions, which exceeds the maximum allowed"
+              + " limit of %d (--experimental_max_transitive_actions)",
+          label, actions, limits.maxActions());
+    }
+    boolean exemptFromSoftLimits =
+        limits.allowSoftLimitExemption()
+            && target.unwrapIfMerged() instanceof RuleConfiguredTarget ruleTarget
+            && ruleTarget.hasOversizedTransitiveClosureTag();
+    if (exemptFromSoftLimits) {
+      return null;
+    }
+    if (nodes > limits.softMaxNodes()) {
+      return String.format(
+          "Target %s has %d transitive analysis nodes, which exceeds the soft maximum allowed"
+              + " limit of %d (--experimental_soft_max_transitive_analysis_nodes)",
+          label, nodes, limits.softMaxNodes());
+    }
+    if (actions > limits.softMaxActions()) {
+      return String.format(
+          "Target %s has %d transitive actions, which exceeds the soft maximum allowed"
+              + " limit of %d (--experimental_soft_max_transitive_actions)",
+          label, actions, limits.softMaxActions());
+    }
+    return null;
+  }
+
   /**
    * Returns the first limit violation that {@link #analysisEnded} found in the current build, or
-   * null if there was none (or the build was not counted).
+   * null if there was none (or the build was not counted), and clears it.
    */
   @Nullable
   public String getLimitViolation() {
-    return limitViolation;
+    String violation = limitViolation;
+    limitViolation = null;
+    return violation;
   }
 
   /** Stops recording the analysis graph, if needed, and releases the recording. */

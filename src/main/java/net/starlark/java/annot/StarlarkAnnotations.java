@@ -261,5 +261,59 @@ public final class StarlarkAnnotations {
     return callable;
   }
 
+  /**
+   * Returns the {@link StarlarkOperator} annotation for the given method, if it exists, and null
+   * otherwise.
+   *
+   * <p>If the {@link StarlarkOperator} annotation appears multiple times on the method within the
+   * class hierarchy, the one on the most-specific class or interface (per {@link #moreSpecific}) is
+   * returned.
+   *
+   * @throws IllegalArgumentException if the most-specific class or interface declaring the
+   *     annotation is not unique
+   */
+  @Nullable
+  public static StarlarkOperator getStarlarkOperator(Class<?> classObj, Method method) {
+    Class<?>[] paramTypes = method.getParameterTypes();
+    @Nullable
+    Class<?> declaringClass = findClassWithStarlarkOperator(classObj, method.getName(), paramTypes);
+    if (declaringClass == null) {
+      return null;
+    }
+    try {
+      return declaringClass
+          .getDeclaredMethod(method.getName(), paramTypes)
+          .getAnnotation(StarlarkOperator.class);
+    } catch (NoSuchMethodException e) {
+      throw new AssertionError("unreachable", e);
+    }
+  }
+
+  @Nullable
+  private static Class<?> findClassWithStarlarkOperator(
+      Class<?> classObj, String name, Class<?>[] paramTypes) {
+    try {
+      if (classObj
+          .getDeclaredMethod(name, paramTypes)
+          .isAnnotationPresent(StarlarkOperator.class)) {
+        return classObj;
+      }
+    } catch (NoSuchMethodException e) {
+      // Not declared directly on classObj; continue searching supertypes.
+    }
+    @Nullable Class<?> bestCandidate = null;
+    @Nullable Class<?> superclass = classObj.getSuperclass();
+    if (superclass != null) {
+      bestCandidate =
+          moreSpecific(findClassWithStarlarkOperator(superclass, name, paramTypes), bestCandidate);
+    }
+    for (Class<?> interfaceObj : classObj.getInterfaces()) {
+      bestCandidate =
+          moreSpecific(
+              findClassWithStarlarkOperator(interfaceObj, name, paramTypes), bestCandidate);
+    }
+    return bestCandidate;
+  }
+
   private StarlarkAnnotations() {}
 }

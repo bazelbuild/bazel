@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
@@ -47,7 +48,6 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
-import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.Attribute;
 import com.google.devtools.build.lib.packages.BuildFileName;
@@ -68,6 +68,7 @@ import com.google.devtools.build.lib.skyframe.PackageLookupValue;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -75,6 +76,7 @@ import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
+import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.vfs.util.FileSystems;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
@@ -88,6 +90,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
@@ -133,12 +136,16 @@ public final class StarlarkRepositoryContextTest {
 
   @Before
   public void setUp() throws Exception {
-    scratch = new Scratch("/");
+    setUpScratch(new Scratch("/"));
+    setUpRepoRule(false);
+  }
+
+  private void setUpScratch(Scratch scratch) throws IOException {
+    this.scratch = scratch;
     outputBase = scratch.dir("/outputBase");
     outputDirectory = scratch.dir("/outputDir");
     root = Root.fromPath(scratch.dir("/wsRoot"));
     scratch.file("/wsRoot/WORKSPACE");
-    setUpRepoRule(false);
   }
 
   private void setUpRepoRule(boolean remotable, Attribute... attributes) {
@@ -382,6 +389,36 @@ public final class StarlarkRepositoryContextTest {
         .hasCauseThat()
         .hasMessageThat()
         .isEqualTo("Cannot write outside of the repository directory for path /outputDir_1");
+  }
+
+  @Test
+  public void testCloseRetriesDeletingWorkingDirectory() throws Exception {
+    // Only Windows retries deleting the working directory.
+    assumeTrue(OS.getCurrent() == OS.WINDOWS);
+    // Windows can keep an executable locked for a moment after its process exited, so the first
+    // attempts to delete it fail.
+    PathFragment lockedFile = PathFragment.create("/outputDir/tool.exe");
+    AtomicInteger lockedDeletes = new AtomicInteger();
+    setUpScratch(
+        new Scratch(
+            new InMemoryFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public boolean delete(PathFragment path) throws IOException {
+                if (path.equals(lockedFile) && lockedDeletes.getAndDecrement() > 0) {
+                  throw new IOException(path + " (Permission denied)");
+                }
+                return super.delete(path);
+              }
+            },
+            "/"));
+    setUpRepo("test");
+    context.createFile(context.getPath("tool.exe", thread), "", true, true, thread);
+    lockedDeletes.set(3);
+
+    // The context was not marked successful, so close() deletes the working directory.
+    context.close();
+
+    assertThat(outputDirectory.exists()).isFalse();
   }
 
   @Test
@@ -1064,21 +1101,7 @@ public final class StarlarkRepositoryContextTest {
     // The repo rule modifies the file, e.g. via ctx.execute, and then reads it again (#29114).
     scratch.overwriteFile(fooPath.getPathString(), "modified");
     assertThat(context.readFile(fakeFileLabel, "yes", thread)).isEqualTo("modified\n");
-    assertThat(context.readFile(fakeFileLabel, "yes", thread)).isEqualTo("modified\n");
 
-    // A single warning is emitted for the change.
-    verify(listener)
-        .handle(
-            argThat(
-                event ->
-                    event.getKind() == EventKind.WARNING
-                        && event
-                            .getMessage()
-                            .equals(
-                                "file info or contents of @@//foo changed during the evaluation"
-                                    + " of repository @@test, which will cause it to be"
-                                    + " re-evaluated the next time Bazel is run. Report this"
-                                    + " issue to its maintainers.")));
     // The recorded digest describes the state of the file before the fetch modified it.
     assertThat(context.getRecordedInputs())
         .containsExactly(

@@ -410,6 +410,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//src/main/protobuf:failure_details_java_proto",
+        "//third_party/java/guava:annotations",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
@@ -482,7 +483,10 @@ java_library(
 
 java_library(
     name = "bzl_compile",
-    srcs = ["BzlCompileFunction.java"],
+    srcs = [
+        "BzlCompileFunction.java",
+        "StarlarkAllowlist.java",
+    ],
     deps = [
         ":bzl_compile_value",
         ":containing_package_lookup_value",
@@ -497,10 +501,10 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/packages/semantics",
         "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//src/main/java/net/starlark/java/eval",
         "//src/main/java/net/starlark/java/syntax",
+        "//src/main/protobuf:failure_details_java_proto",
         "//third_party/java/guava:cache",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:hash",
@@ -1184,7 +1188,6 @@ java_library(
     srcs = ["FileFunction.java"],
     deps = [
         ":cycle_utils",
-        ":external_files_helper",
         "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_directories",
         "//src/main/java/com/google/devtools/build/lib/io:file_symlink_cycle_exception",
@@ -1691,6 +1694,7 @@ java_library(
         "//third_party/java/caffeine",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/guava:base",
+        "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -1780,7 +1784,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/io:inconsistent_filesystem_exception",
         "//src/main/java/com/google/devtools/build/lib/io:process_package_directory_exception",
-        "//src/main/java/com/google/devtools/build/lib/pkgcache",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
@@ -2182,18 +2185,29 @@ java_library(
 )
 
 java_library(
+    name = "lazy_main_repo_mapping",
+    srcs = ["LazyMainRepoMapping.java"],
+    deps = [
+        ":repository_mapping_value",
+        "//src/main/java/com/google/devtools/build/lib/analysis:caching_analysis_environment",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/supplier",
+        "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
+        "//third_party/java/guava:base",
+    ],
+)
+
+java_library(
     name = "repository_mapping_value",
     srcs = ["RepositoryMappingValue.java"],
     deps = [
         ":sky_functions",
         "//src/main/java/com/google/devtools/build/lib/bazel/bzlmod:common",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:visible-for-serialization",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
         "//src/main/java/com/google/devtools/build/lib/util:exit_code",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
-        "//third_party/java/auto:auto_value",
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",
     ],
@@ -2308,6 +2322,7 @@ java_library(
     srcs = ["SkyframeErrorProcessor.java"],
     deps = [
         ":action_artifact_cycle_reporter",
+        ":artifact_function",
         ":artifact_nested_set_function",
         ":aspect_completion_value",
         ":aspect_creation_exception",
@@ -2358,7 +2373,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/guava:collect",
-        "//third_party/java/guava:eventbus",
     ],
 )
 
@@ -2440,6 +2454,7 @@ java_library(
         ":bzl_compile_value",
         ":starlark_builtins_value",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/packages:bzl_visibility",
@@ -2516,6 +2531,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/packages",
         "//src/main/java/com/google/devtools/build/lib/pkgcache",
+        "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/guava:annotations",
@@ -2960,17 +2976,6 @@ java_library(
 )
 
 java_library(
-    name = "action_input_collected_event",
-    srcs = ["ActionInputCollectedEvent.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/actions",
-        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
-        "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
-        "//src/main/java/com/google/devtools/build/lib/events",
-    ],
-)
-
-java_library(
     name = "node_dropping_inconsistency_receiver",
     srcs = ["NodeDroppingInconsistencyReceiver.java"],
     deps = [
@@ -3055,6 +3060,7 @@ java_library(
         ":containing_package_lookup_value",
         ":cycle_utils",
         ":detailed_exceptions",
+        ":lazy_main_repo_mapping",
         ":precomputed_value",
         ":repository_mapping_value",
         ":starlark_builtins_value",
@@ -3069,6 +3075,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/packages:bzl_visibility",
         "//src/main/java/com/google/devtools/build/lib/packages:starlark_exportable",
         "//src/main/java/com/google/devtools/build/lib/packages/semantics",
+        "//src/main/java/com/google/devtools/build/lib/supplier",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
         "//src/main/java/com/google/devtools/build/lib/vfs",
@@ -3124,6 +3131,8 @@ java_library(
     name = "eval_macro_function",
     srcs = ["EvalMacroFunction.java"],
     deps = [
+        ":bzl_compile",
+        ":lazy_main_repo_mapping",
         ":macro_instance_function",
         ":package_value",
         "//src/main/java/com/google/devtools/build/lib/clock",
@@ -3143,10 +3152,10 @@ java_library(
     name = "external_files_helper",
     srcs = ["ExternalFilesHelper.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_directories",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
-        "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/pkgcache",
@@ -3225,6 +3234,7 @@ java_library(
         "PackageFunctionWithoutGlobDeps.java",
     ],
     deps = [
+        ":bzl_compile",
         ":bzl_load_failed_exception",
         ":bzl_load_function",
         ":bzl_load_value",
@@ -3234,6 +3244,7 @@ java_library(
         ":globs_value",
         ":ignored_subdirectories_value",
         ":invalid_glob_pattern_exception",
+        ":lazy_main_repo_mapping",
         ":macro_instance_function",
         ":package_lookup_function",
         ":package_lookup_value",
@@ -3282,7 +3293,6 @@ java_library(
     deps = [
         ":action_execution_state",
         ":action_execution_value",
-        ":action_input_collected_event",
         ":action_input_map_helper",
         ":action_input_metadata_provider",
         ":action_output_metadata_store",
@@ -3363,6 +3373,7 @@ java_library(
     name = "transitive_target_counter",
     srcs = [
         "AnalysisGraphRecorder.java",
+        "AnalysisNodeMetricsEvent.java",
         "SkyframeTransitiveTargetCounter.java",
         "TransitiveClosureCounter.java",
         "TransitiveTargetCounter.java",
@@ -3376,8 +3387,10 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis:configured_target",
         "//src/main/java/com/google/devtools/build/lib/analysis:rule_configured_object_value",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/collect:object_to_int_map",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
+        "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/skyframe",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
@@ -3385,6 +3398,7 @@ java_library(
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
+        "//third_party/java/guava:eventbus",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -3510,8 +3524,8 @@ java_library(
         ":configured_target_key",
         ":configured_value_creation_exception",
         ":load_aspects_key",
-        ":precomputed_value",
         ":prerequisite_package_function",
+        ":starlark_builtins_value",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_root_cause_event",
         "//src/main/java/com/google/devtools/build/lib/analysis:dependency_kind",
@@ -3558,9 +3572,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/skyframe",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//src/main/java/com/google/devtools/common/options",
-        "//src/main/java/net/starlark/java/eval",
         "//src/main/java/net/starlark/java/syntax",
-        "//third_party/java/flogger",
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
@@ -3653,8 +3665,10 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis:configured_target",
         "//src/main/java/com/google/devtools/build/lib/analysis:target_and_configuration",
+        "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
         "//src/main/java/com/google/devtools/build/skyframe",
         "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -3682,6 +3696,7 @@ java_library(
     name = "starlark_build_settings_details_function",
     srcs = ["StarlarkBuildSettingsDetailsFunction.java"],
     deps = [
+        ":package_lookup_value",
         ":package_value",
         ":project_files_lookup_value",
         ":project_value",
@@ -3768,6 +3783,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/packages",
         "//src/main/java/com/google/devtools/build/lib/pkgcache",
+        "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//third_party/java/guava:base",
@@ -4084,7 +4100,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis:target_and_configuration",
         "//src/main/java/com/google/devtools/build/lib/analysis:target_configured_event",
         "//src/main/java/com/google/devtools/build/lib/analysis:test/analysis_failure_propagation_exception",
-        "//src/main/java/com/google/devtools/build/lib/analysis:test/coverage_artifacts_known_event",
         "//src/main/java/com/google/devtools/build/lib/analysis:toolchain_collection",
         "//src/main/java/com/google/devtools/build/lib/analysis:top_level_artifact_context",
         "//src/main/java/com/google/devtools/build/lib/analysis:transitive_dependency_state",
@@ -4151,9 +4166,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe/config:sky_functions",
         "//src/main/java/com/google/devtools/build/lib/skyframe/rewinding",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:deserialized-sky-value",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:frontier_node_version",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization:skyvalue_retriever",
-        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:client_id",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:remote_analysis_cache_manager",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:remote_analysis_cache_mode",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/analysis:remote_analysis_caching_server_state",
@@ -4266,11 +4279,11 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure",
+        "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/protobuf:memory_pressure_java_proto",
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
-        "//third_party/java/guava:eventbus",
     ],
 )
 
@@ -4316,6 +4329,7 @@ java_library(
         ":sky_functions",
         ":sky_key_stats",
         ":skyframe_core",
+        ":skyframe_incremental_build_monitor",
         ":skyframe_stats",
         ":workspace_info",
         ":workspace_info_receiver",

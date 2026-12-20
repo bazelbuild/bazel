@@ -50,7 +50,6 @@ import com.google.devtools.build.lib.skyframe.serialization.FrontierNodeVersion;
 import com.google.devtools.build.lib.skyframe.serialization.KeyValueWriter;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.skyframe.serialization.ProfileCollector;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingEventListener.UploadPhaseTimingsEvent;
 import com.google.devtools.build.lib.versioning.LongVersionGetter;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
@@ -169,6 +168,7 @@ public final class FrontierSerializer {
             fileInvalidationWriter,
             shouldDiscardMemory,
             eventBus,
+            writerDeps::recordSerializedNode,
             profileCollector,
             serializationStats,
             writerDeps.getEmitUploadedEvents(),
@@ -193,7 +193,7 @@ public final class FrontierSerializer {
                   stopwatch)));
       var phases = UploadPhases.of(serializationStats, stopwatch.elapsed());
       reporter.handle(Event.info(phases.format()));
-      eventBus.post(new UploadPhaseTimingsEvent(phases.toProto()));
+      writerDeps.recordUploadPhaseTimings(phases.toProto());
     } catch (ExecutionException e) {
       // The writeStatus future is not known to throw any ExecutionExceptions.
       Throwable cause = e.getCause();

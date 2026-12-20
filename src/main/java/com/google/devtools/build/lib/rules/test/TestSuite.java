@@ -89,9 +89,8 @@ public class TestSuite implements RuleConfiguredTargetFactory {
             .build();
 
     return new RuleConfiguredTargetBuilder(ruleContext)
-        .add(RunfilesProvider.class,
-            RunfilesProvider.withData(Runfiles.EMPTY, runfiles))
-        .add(TransitiveTestsProvider.class, new TransitiveTestsProvider())
+        .addProvider(RunfilesProvider.class, RunfilesProvider.withData(Runfiles.EMPTY, runfiles))
+        .addProvider(TransitiveTestsProvider.class, new TransitiveTestsProvider())
         .build();
   }
 

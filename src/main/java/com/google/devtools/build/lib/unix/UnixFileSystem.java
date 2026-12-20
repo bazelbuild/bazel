@@ -86,15 +86,12 @@ public class UnixFileSystem extends DiskBackedFileSystem {
 
   /** Converts from {@link NativePosixFiles.Dirent.Type} to {@link Dirent.Type}. */
   private static Dirent.Type convertDirentType(NativePosixFiles.Dirent.Type type) {
-    if (type == NativePosixFiles.Dirent.Type.FILE) {
-      return Dirent.Type.FILE;
-    } else if (type == NativePosixFiles.Dirent.Type.DIRECTORY) {
-      return Dirent.Type.DIRECTORY;
-    } else if (type == NativePosixFiles.Dirent.Type.SYMLINK) {
-      return Dirent.Type.SYMLINK;
-    } else {
-      return Dirent.Type.UNKNOWN;
-    }
+    return switch (type) {
+      case FILE -> Dirent.Type.FILE;
+      case DIRECTORY -> Dirent.Type.DIRECTORY;
+      case SYMLINK -> Dirent.Type.SYMLINK;
+      default -> Dirent.Type.UNKNOWN;
+    };
   }
 
   @Override

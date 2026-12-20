@@ -4232,7 +4232,7 @@ public final class CppCompileActionTest extends BuildViewTestCase {
     RuleContext ruleContext = createDummyRuleContext();
     CcToolchainProvider toolchain = CppHelper.getToolchain(ruleContext);
     // Standard mock toolchain has only source artifacts in compiler_files.
-    assertThat(toolchain.getGeneratedCompilerFiles()).isEmpty();
+    assertThat(toolchain.getGeneratedCompilerFiles().toList()).isEmpty();
 
     CppCompileActionBuilder builder =
         new CppCompileActionBuilder(

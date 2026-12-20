@@ -32,6 +32,7 @@ import static java.util.function.Function.identity;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.doAnswer;
@@ -3009,6 +3010,52 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
+  public void buildRemoteAction_duringInputUploads_doesNotWait() throws Exception {
+    int uploadCount = Runtime.getRuntime().availableProcessors();
+    CountDownLatch uploadsStarted = new CountDownLatch(uploadCount);
+    CountDownLatch uploadsMayFinish = new CountDownLatch(1);
+    doAnswer(invocationOnMock -> {
+          uploadsStarted.countDown();
+          uploadsMayFinish.await();
+          return null;
+        })
+        .when(cache)
+        .ensureInputsPresent(any(), any(), any(), anyBoolean());
+    ActionInput input = ActionInputHelper.fromPath("inputs/foo");
+    fakeFileCache.createScratchInput(input, "input-foo");
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn spawn =
+        newSpawn(
+            ImmutableMap.of(),
+            ImmutableSet.of(),
+            NestedSetBuilder.create(Order.STABLE_ORDER, input));
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    AtomicReference<Throwable> error = new AtomicReference<>(null);
+
+    try (ExecutorService executorService = Executors.newFixedThreadPool(uploadCount)) {
+      for (int i = 0; i < uploadCount; ++i) {
+        executorService.execute(() -> {
+          try {
+            service.uploadInputsIfNotPresent(action, /* force= */ false);
+          } catch (Throwable e) {
+            error.set(e);
+          }
+        });
+      }
+      uploadsStarted.await();
+      try {
+        // Hangs if the ongoing uploads hold all permits needed to build a remote action.
+        var _ = service.buildRemoteAction(spawn, context);
+      } finally {
+        uploadsMayFinish.countDown();
+      }
+    }
+
+    assertThat(error.get()).isNull();
+  }
+
+  @Test
   public void buildRemoteActionForRemotePersistentWorkers(@TestParameter boolean enablePathMapping)
       throws Exception {
     var input = ActionsTestUtil.createArtifact(artifactRoot, "input");
@@ -3889,7 +3936,16 @@ public class RemoteExecutionServiceTest {
   }
 
   private void assertTreeRejected(Tree tree, String expectedName) throws Exception {
-    String treeOut = "bazel-out/k8-fastbuild/bin/pkg/out.tree";
+    String treeOut = "outputs/pkg/out.tree";
+    Artifact outputDirectory =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            artifactRoot, PathFragment.create(treeOut));
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of(outputDirectory));
+    RemoteActionExecutionContext context =
+        RemoteActionExecutionContext.create(
+            spawn,
+            /* spawnExecutionContext= */ null,
+            remoteActionExecutionContext.getRequestMetadata());
     ActionResult ar =
         ActionResult.newBuilder()
             .addOutputDirectories(
@@ -3903,7 +3959,76 @@ public class RemoteExecutionServiceTest {
             IOException.class,
             () ->
                 RemoteExecutionService.parseActionResultMetadata(
-                    cache, digestUtil, remoteActionExecutionContext, ar, remotePathResolver));
+                    cache, digestUtil, context, ar, remotePathResolver));
     assertThat(e).hasMessageThat().contains("Malformed path component: " + expectedName);
+  }
+
+  @Test
+  public void downloadOutputs_undeclaredOutputs_rejected() throws Exception {
+    Spawn spawn = new SpawnBuilder("dummy").withOutput("outputs/declared.out").build();
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    ImmutableList<ActionResult> undeclaredResults =
+        ImmutableList.of(
+            ActionResult.newBuilder()
+                .addOutputFiles(OutputFile.newBuilder().setPath("outputs/undeclared"))
+                .build(),
+            ActionResult.newBuilder()
+                .addOutputDirectories(OutputDirectory.newBuilder().setPath("outputs/undeclared"))
+                .build(),
+            ActionResult.newBuilder()
+                .addOutputSymlinks(
+                    OutputSymlink.newBuilder().setPath("outputs/undeclared").setTarget("target"))
+                .build());
+
+    for (ActionResult result : undeclaredResults) {
+      RemoteActionResult remoteResult =
+          RemoteActionResult.createFromCache(CachedActionResult.remote(result));
+      IOException e =
+          assertThrows(IOException.class, () -> service.downloadOutputs(action, remoteResult));
+      assertThat(e).hasMessageThat().contains("undeclared or colliding output path");
+    }
+    assertThat(execRoot.getRelative("outputs/undeclared").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void downloadOutputs_symlinkAndDirectoryCollisions_rejected() throws Exception {
+    Path outsideDir = fs.getPath("/outside");
+    outsideDir.createDirectoryAndParents();
+    Artifact declaredDir =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            artifactRoot, PathFragment.create("outputs/dir"));
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of(declaredDir));
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    createOutputDirectories(spawn);
+
+    Directory childDir =
+        Directory.newBuilder()
+            .addSymlinks(SymlinkNode.newBuilder().setName("pwned").setTarget("/etc/passwd"))
+            .build();
+
+    // OutputDirectory and OutputSymlink with the same declared path in ActionResult.
+    RemoteActionResult topLevelCollision =
+        RemoteActionResult.createFromCache(
+            CachedActionResult.remote(
+                ActionResult.newBuilder()
+                    .addOutputDirectories(
+                        OutputDirectory.newBuilder()
+                            .setPath("outputs/dir")
+                            .setTreeDigest(
+                                cache.addContents(
+                                    remoteActionExecutionContext,
+                                    Tree.newBuilder().setRoot(childDir).build())))
+                    .addOutputSymlinks(
+                        OutputSymlink.newBuilder()
+                            .setPath("outputs/dir")
+                            .setTarget(outsideDir.getPathString()))
+                    .build()));
+    IOException e2 =
+        assertThrows(IOException.class, () -> service.downloadOutputs(action, topLevelCollision));
+    assertThat(e2).hasMessageThat().contains("undeclared or colliding output path");
+    assertThat(outsideDir.getChild("pwned").exists(Symlinks.NOFOLLOW)).isFalse();
   }
 }

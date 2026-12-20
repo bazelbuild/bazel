@@ -54,7 +54,4 @@ public interface SkycacheReaderDepsProvider extends SkycacheCommonDepsProvider {
 
   /** Returns true if there was at least one remote cache hit during this invocation. */
   boolean sawCacheHit();
-
-  /** Returns true if bailing out on the first missing fingerprint is enabled. */
-  boolean shouldBailOutOnMissingFingerprint();
 }

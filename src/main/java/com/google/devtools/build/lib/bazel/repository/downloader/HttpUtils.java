@@ -20,9 +20,11 @@ import static com.google.devtools.build.lib.util.StringEncoding.platformToIntern
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Ascii;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
+import com.google.devtools.build.lib.util.OS;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -42,14 +44,15 @@ public final class HttpUtils {
     return isHttp(uri) || isProtocol(uri, "file");
   }
 
-  static boolean isHttp(URI uri) {
-    return isProtocol(uri, "http") || isProtocol(uri, "https");
-  }
-
-  static boolean isProtocol(URI uri, String protocol) {
+  /** Returns {@code true} if {@code uri} uses the given protocol scheme (case-insensitively). */
+  public static boolean isProtocol(URI uri, String protocol) {
     // An implementation should accept uppercase letters as equivalent to lowercase in scheme names
     // (e.g., allow "HTTP" as well as "http") for the sake of robustness. Quoth RFC3986 § 3.1
-    return Ascii.equalsIgnoreCase(protocol, uri.getScheme());
+    return uri.getScheme() != null && Ascii.equalsIgnoreCase(protocol, uri.getScheme());
+  }
+
+  static boolean isHttp(URI uri) {
+    return isProtocol(uri, "http") || isProtocol(uri, "https");
   }
 
   /** Parses a URL given as an internal string into an ASCII-only {@link URI}. */
@@ -82,10 +85,17 @@ public final class HttpUtils {
 
   /** Opens a {@code file:} URL, whose path the JDK decodes as Unicode. */
   static URLConnection openFileConnection(URI url) throws IOException {
+    return openFileConnection(url, OS.getCurrent() == OS.WINDOWS);
+  }
+
+  @VisibleForTesting
+  static URLConnection openFileConnection(URI url, boolean isWindows) throws IOException {
+    if (!isLocalFileUrl(url, isWindows)) {
+      throw new IOException("Non-local file URLs are not supported: " + url);
+    }
     URLConnection connection = null;
     String path = url.getPath();
-    if (path != null
-        && (url.getHost() == null || Ascii.equalsIgnoreCase(url.getHost(), "localhost"))) {
+    if (path != null) {
       String platformPath = internalToPlatform(unicodeToInternal(path));
       if (!platformPath.equals(path)) {
         connection = new File(platformPath).toURI().toURL().openConnection();
@@ -101,6 +111,43 @@ public final class HttpUtils {
           new FileNotFoundException(platformToInternal(e.getMessage())).initCause(e);
     }
     return connection;
+  }
+
+  @VisibleForTesting
+  static boolean isLocalFileUrl(URI uri, boolean isWindows) {
+    if (!isProtocol(uri, "file")) {
+      return false;
+    }
+    // Inspect the raw authority rather than getHost(), which returns null for registry-based
+    // authorities (e.g. underscores or percent-encoded hostnames) that URL#openConnection still
+    // resolves as remote hosts. Reject IP literals (including 127.0.0.1 and [::1]) as well, since
+    // OpenJDK's file: handler only treats empty or "localhost" authorities as local.
+    String rawAuthority = uri.getRawAuthority();
+    if (rawAuthority != null
+        && !rawAuthority.isEmpty()
+        && !Ascii.equalsIgnoreCase(rawAuthority, "localhost")) {
+      return false;
+    }
+    if (isWindows) {
+      // On Windows, OpenJDK's file: handler decodes percent-escapes, maps '/' to '\', and passes
+      // the path to java.io.File. Two or more leading slashes/backslashes (e.g. file:////host/...,
+      // file:///%2fhost/..., file:///%5chost/..., or opaque file:%5c%5chost/...) resolve to a UNC
+      // or Win32 device path (\\host\..., \\?\UNC\..., \\.\UNC\...) and open a remote share.
+      // Gate this check on Windows so Unix paths such as file:///%workspace%/registry (which
+      // expands to file:////path/to/workspace/registry) remain accepted.
+      String decodedPath = uri.isOpaque() ? uri.getSchemeSpecificPart() : uri.getPath();
+      if (decodedPath != null
+          && decodedPath.length() >= 2
+          && isSlashOrBackslash(decodedPath.charAt(0))
+          && isSlashOrBackslash(decodedPath.charAt(1))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean isSlashOrBackslash(char c) {
+    return c == '/' || c == '\\';
   }
 
   static void checkUrlsArgument(Collection<URI> uris) {
@@ -130,11 +177,39 @@ public final class HttpUtils {
     } catch (URISyntaxException e) {
       throw new IllegalArgumentException(e.getMessage(), e);
     }
-    URI result = mergeUrls(location, toUri(connection));
+    URI original = toUri(connection);
+    URI result = mergeUrls(location, original);
     if (!isHttp(result)) {
       throw new IOException("Bad Location: " + newLocation);
     }
+    // A server reached over https must not be able to move the request, and any credentials sent
+    // with it, to an unencrypted connection.
+    if (isProtocol(original, "https") && !isProtocol(result, "https")) {
+      throw new UnrecoverableHttpException(
+          "Refusing to follow redirect from https to http: " + stripUserInfo(result));
+    }
     return toAsciiUri(result);
+  }
+
+  /** Returns {@code uri} as an internal string without any userinfo component. */
+  private static String stripUserInfo(URI uri) {
+    if (uri.getRawUserInfo() == null) {
+      return unicodeToInternal(uri.toString());
+    }
+    try {
+      return unicodeToInternal(
+          new URI(
+                  uri.getScheme(),
+                  /* userInfo= */ null,
+                  uri.getHost(),
+                  uri.getPort(),
+                  uri.getPath(),
+                  uri.getQuery(),
+                  uri.getFragment())
+              .toString());
+    } catch (URISyntaxException e) {
+      return uri.getScheme() + "://" + uri.getHost();
+    }
   }
 
   private static URI mergeUrls(URI preferred, URI original) throws IOException {

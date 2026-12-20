@@ -175,9 +175,9 @@ public final class Spawns {
   /** Validates that {@code mnemonic} is a valid {@code worker-key-mnemonic}. */
   public static void validateWorkerKeyMnemonic(String mnemonic) {
     checkArgument(
-        WORKER_KEY_MNEMONIC_MATCHER.matchesAllOf(mnemonic),
+        !mnemonic.isEmpty() && WORKER_KEY_MNEMONIC_MATCHER.matchesAllOf(mnemonic),
         "worker-key-mnemonic must only contain letters, digits, underscores, and/or hyphens,"
-            + " was: \"%s\"",
+            + " and have non-zero length, was: \"%s\"",
         mnemonic);
   }
 

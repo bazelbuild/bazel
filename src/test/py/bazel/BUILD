@@ -160,6 +160,7 @@ py_test(
     timeout = "long",
     srcs = ["runfiles_test.py"],
     data = glob(["testdata/runfiles_test/**"]),
+    shard_count = 4,
     tags = [
         "requires-network",
     ],
@@ -192,6 +193,7 @@ py_test(
         "//src/conditions:windows": "bazel_windows_cpp_test.py",
         "//conditions:default": "empty_test.py",
     }),
+    shard_count = 4,
     deps = select({
         "//src/conditions:windows": [":test_base"],
         "//conditions:default": ["@bazel_pip_dev_deps//absl_py"],

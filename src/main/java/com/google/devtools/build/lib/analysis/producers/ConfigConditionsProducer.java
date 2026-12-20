@@ -197,16 +197,24 @@ final class ConfigConditionsProducer
     return configLabels;
   }
 
-  private void emitErrorIfMostImportant(@Nullable DetailedExitCode newExitCode) {
+  private void emitErrorIfMostImportant(DetailedExitCode newExitCode) {
     mostImportantExitCode =
         DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
             newExitCode, mostImportantExitCode);
     if (newExitCode.equals(mostImportantExitCode)) {
+      // Keep the generic CONFIGURED_VALUE_CREATION_FAILED detail for ordinary user errors, and only
+      // forward infrastructure failures.
+      DetailedExitCode exitCode =
+          newExitCode.getExitCode().isInfrastructureFailure() ? newExitCode : null;
       sink.acceptConfigConditionsError(
           // The precise error is reported by the dependency that failed to load.
           // TODO(gregce): beautify this error: https://github.com/bazelbuild/bazel/issues/11984.
           new ConfiguredValueCreationException(
-              target, "errors encountered resolving select() keys for " + targetLabel));
+              target,
+              /* configuration= */ null,
+              "errors encountered resolving select() keys for " + targetLabel,
+              /* rootCauses= */ null,
+              exitCode));
     }
   }
 }

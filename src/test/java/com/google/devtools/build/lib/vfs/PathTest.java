@@ -36,7 +36,7 @@ public final class PathTest {
   }
 
   @AutoCodec
-  static final class SerializableMockFileSystem extends DelegateFileSystem {
+  static final class SerializableMockFileSystem extends PathTransformingDelegateFileSystem {
     private static final SerializableMockFileSystem INSTANCE = new SerializableMockFileSystem();
 
     private SerializableMockFileSystem() {

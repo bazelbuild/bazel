@@ -192,8 +192,7 @@ public final class HeaderInfoCodecTest extends BuildViewTestCase {
     @Override
     public void serialize(SerializationContext context, Wrapper wrapper, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          wrapper.headerInfo, /* distinguisher= */ null, headerInfoCodec(), codedOut);
+      context.putSharedValue(wrapper.headerInfo, headerInfoCodec(), codedOut);
     }
 
     @Override
@@ -201,8 +200,7 @@ public final class HeaderInfoCodecTest extends BuildViewTestCase {
         throws SerializationException, IOException {
       Wrapper value = new Wrapper();
       context.registerInitialValue(value);
-      context.getSharedValue(
-          codedIn, /* distinguisher= */ null, headerInfoCodec(), value, Wrapper::setHeaderInfo);
+      context.getSharedValue(codedIn, headerInfoCodec(), value, Wrapper::setHeaderInfo);
       return value;
     }
   }
