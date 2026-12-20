@@ -51,6 +51,7 @@ import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicies;
 import com.google.devtools.build.lib.pkgcache.FilteringPolicy;
 import com.google.devtools.build.lib.pkgcache.RecursivePackageProvider;
+import com.google.devtools.build.lib.pkgcache.RecursivePackageProvider.PackageBackedRecursivePackageProvider;
 import com.google.devtools.build.lib.pkgcache.TargetPatternResolverUtil;
 import com.google.devtools.build.lib.query2.engine.QueryException;
 import com.google.devtools.build.lib.server.FailureDetails.TargetPatterns;
@@ -121,6 +122,11 @@ public final class RecursivePackageProviderBackedTargetPatternResolver
     try {
       if (!isPackage(label.getPackageIdentifier())) {
         return null;
+      }
+      // Wildcard expansion discards the suggestions Package.getTarget computes on a miss.
+      // Match the exact class to preserve getTarget overrides.
+      if (recursivePackageProvider.getClass() == PackageBackedRecursivePackageProvider.class) {
+        return getPackage(label.getPackageIdentifier()).getTargetOrNull(label.getName());
       }
       return recursivePackageProvider.getTarget(eventHandler, label);
     } catch (NoSuchThingException e) {
