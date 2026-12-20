@@ -247,6 +247,7 @@ final class RemoteActionContextProvider {
             digestUtil,
             env.getBuildRequestId(),
             env.getCommandId().toString(),
+            env.getClock(),
             remoteOptions.getRemoteCacheTtl(),
             // Remote execution uploads action inputs regardless of the setting for local results.
             /* remoteUploadEnabled= */ remoteExecutor != null
