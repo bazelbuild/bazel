@@ -354,7 +354,7 @@ public class SandboxStash {
     if (cached != null && cached.getFileSystem().equals(fileSystem)) {
       return cached;
     }
-    Path stashDir = getStashBase(fileSystem.getPath(this.sandboxBase.getPathString()));
+    Path stashDir = getStashBase(fileSystem.getPath(this.sandboxBase.asFragment()));
     try {
       stashDir.createDirectory();
       if (!maybeClearExistingStash(stashDir)) {
