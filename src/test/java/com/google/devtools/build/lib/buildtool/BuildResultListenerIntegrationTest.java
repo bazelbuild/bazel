@@ -315,6 +315,7 @@ public class BuildResultListenerIntegrationTest extends BazelIntegrationTestCase
 
   private static class InterruptModule extends BlazeModule {
     private Class<?> eventToInterruptOn = null;
+    private boolean buildInterrupted = false;
     private final List<ExecutionPhaseCompleteEvent> executionPhaseCompleteEvents =
         new ArrayList<>();
 
@@ -324,7 +325,17 @@ public class BuildResultListenerIntegrationTest extends BazelIntegrationTestCase
 
     void clear() {
       this.eventToInterruptOn = null;
+      this.buildInterrupted = false;
       this.executionPhaseCompleteEvents.clear();
+    }
+
+    @Override
+    public void buildComplete(BuildResult result) {
+      buildInterrupted = result.wasInterrupted();
+    }
+
+    boolean wasBuildInterrupted() {
+      return buildInterrupted;
     }
 
     List<ExecutionPhaseCompleteEvent> getExecutionPhaseCompleteEvents() {
@@ -394,6 +405,7 @@ public class BuildResultListenerIntegrationTest extends BazelIntegrationTestCase
 
     buildTarget("//foo:foo");
 
+    assertThat(interruptModule.wasBuildInterrupted()).isFalse();
     assertThat(interruptModule.getExecutionPhaseCompleteEvents()).hasSize(1);
     assertThat(interruptModule.getExecutionPhaseCompleteEvents().get(0).getTimeInMs())
         .isGreaterThan(0L);
@@ -419,6 +431,7 @@ public class BuildResultListenerIntegrationTest extends BazelIntegrationTestCase
 
     CommandResult result = buildTarget("//foo:foo");
     assertThat(result.getExitCode()).isEqualTo(ExitCode.INTERRUPTED);
+    assertThat(interruptModule.wasBuildInterrupted()).isTrue();
 
     BuildResultListener listener = getBuildResultListener();
     long analysisDuration = listener.getAnalysisPhaseTimeInMillis();
@@ -449,6 +462,7 @@ public class BuildResultListenerIntegrationTest extends BazelIntegrationTestCase
 
     CommandResult result = buildTarget("//foo:foo");
     assertThat(result.getExitCode()).isEqualTo(ExitCode.INTERRUPTED);
+    assertThat(interruptModule.wasBuildInterrupted()).isTrue();
 
     BuildResultListener listener = getBuildResultListener();
     long analysisDuration = listener.getAnalysisPhaseTimeInMillis();
@@ -487,6 +501,7 @@ public class BuildResultListenerIntegrationTest extends BazelIntegrationTestCase
 
     CommandResult result = buildTarget("//foo:target1", "//foo:target2");
     assertThat(result.getExitCode()).isEqualTo(ExitCode.INTERRUPTED);
+    assertThat(interruptModule.wasBuildInterrupted()).isTrue();
 
     BuildResultListener listener = getBuildResultListener();
     long analysisDuration = listener.getAnalysisPhaseTimeInMillis();
@@ -524,6 +539,7 @@ public class BuildResultListenerIntegrationTest extends BazelIntegrationTestCase
 
     CommandResult result = buildTarget("//foo:foo");
     assertThat(result.getExitCode()).isEqualTo(ExitCode.INTERRUPTED);
+    assertThat(interruptModule.wasBuildInterrupted()).isTrue();
 
     BuildResultListener listener = getBuildResultListener();
     long analysisDuration = listener.getAnalysisPhaseTimeInMillis();

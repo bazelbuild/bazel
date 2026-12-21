@@ -1169,6 +1169,7 @@ public class BuildTool {
         String message = "build interrupted";
         detailedExitCode = InterruptedFailureDetails.detailedExitCode(message);
         env.getReporter().handle(Event.error(message));
+        result.setInterrupted();
         env.getEventBus().post(new BuildInterruptedEvent());
       } else {
         result.setCatastrophe();

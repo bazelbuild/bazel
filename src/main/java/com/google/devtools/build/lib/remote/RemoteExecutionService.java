@@ -82,8 +82,6 @@ import com.google.devtools.build.lib.actions.VirtualActionInput;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.platform.PlatformUtils;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildInterruptedEvent;
 import com.google.devtools.build.lib.concurrent.CancellableTask;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
@@ -2325,18 +2323,13 @@ public class RemoteExecutionService {
     return serverLogs;
   }
 
-  @Subscribe
-  public void onBuildInterrupted(BuildInterruptedEvent event) {
+  void onBuildInterrupted() {
     buildInterrupted.set(true);
   }
 
-  @Subscribe
-  public void onBuildComplete(BuildCompleteEvent event) {
-    if (event.getResult().getSuccess()) {
-      // If build succeeded, clear knownMissingCasDigests in case there are missing digests from
-      // other targets from previous builds which are not relevant anymore.
-      knownMissingCasDigests.clear();
-    }
+  @VisibleForTesting
+  boolean isBuildInterrupted() {
+    return buildInterrupted.get();
   }
 
   @Subscribe
