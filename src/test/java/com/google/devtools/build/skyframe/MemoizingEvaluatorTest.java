@@ -73,6 +73,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
@@ -2956,6 +2957,81 @@ public abstract class MemoizingEvaluatorTest {
     assertThat(inconsistencyReceiver).isEmpty();
     assertThat(tester.evaluator.getValues()).doesNotContainKey(top);
     assertThatEvaluationResult(result).hasReverseDepsInGraphThat(dep).isEmpty();
+  }
+
+  @Test
+  public void nextBuildUpdatesReaderOfIntermediateRewoundValue() throws Exception {
+    var committed = checkRepeatedRewind(/* cachedDep= */ false, /* valueChanges= */ true);
+    assertThat(committed).containsExactly(skyKey("first"), skyKey("top"));
+  }
+
+  @Test
+  public void identicalColdRewindRebuildsDirectReaderOnly() throws Exception {
+    var committed = checkRepeatedRewind(/* cachedDep= */ false, /* valueChanges= */ false);
+    assertThat(committed).containsExactly(skyKey("first"));
+  }
+
+  @Test
+  public void identicalWarmRewindKeepsDirectReaderCached() throws Exception {
+    var committed = checkRepeatedRewind(/* cachedDep= */ true, /* valueChanges= */ false);
+    assertThat(committed).isEmpty();
+  }
+
+  private Set<SkyKey> checkRepeatedRewind(boolean cachedDep, boolean valueChanges)
+      throws Exception {
+    assume().that(resetSupported()).isTrue();
+    assume().that(incrementalitySupported()).isTrue();
+    recordInconsistencies();
+
+    SkyKey dep = nonHermeticKey("dep");
+    SkyKey first = skyKey("first");
+    SkyKey second = skyKey("second");
+    var calls = new AtomicInteger();
+    var original = new StringValue("original");
+    var intermediate = valueChanges ? new StringValue("intermediate") : original;
+    tester
+        .getOrCreate(dep)
+        .setBuilder((key, env) -> calls.incrementAndGet() == 2 ? intermediate : original);
+
+    Set<SkyKey> rewound = ConcurrentHashMap.newKeySet();
+    SkyFunction readAfterRewind =
+        (key, env) -> {
+          // Regenerate dep a second time only after first has committed the intermediate value.
+          if (key.equals(second) && env.getValue(first) == null) {
+            return null;
+          }
+          SkyValue value = env.getValue(dep);
+          if (value != null && rewound.add(key)) {
+            var graph = Reset.newRewindGraphFor(key);
+            graph.putEdge(key, dep);
+            return Reset.of(graph);
+          }
+          return value;
+        };
+    tester.getOrCreate(first).setBuilder(readAfterRewind);
+    tester.getOrCreate(second).setBuilder(readAfterRewind);
+
+    SkyKey top = skyKey("top");
+    tester.getOrCreate(top).addDependency(first).setComputedValue(COPY);
+    if (cachedDep) {
+      tester.eval(/* keepGoing= */ false, dep);
+    }
+
+    tester.getEvaluator().syncRewoundNodes();
+    var initial = tester.eval(/* keepGoing= */ false, top, second);
+    assertThatEvaluationResult(initial).hasEntryThat(top).isEqualTo(intermediate);
+    assertThatEvaluationResult(initial).hasEntryThat(second).isEqualTo(original);
+    assertThat(calls.get()).isEqualTo(3);
+
+    var sameBuild = tester.eval(/* keepGoing= */ false, top);
+    assertThatEvaluationResult(sameBuild).hasEntryThat(top).isEqualTo(intermediate);
+
+    tester.progressReceiver.clear();
+    tester.getEvaluator().syncRewoundNodes();
+    var nextBuild = tester.eval(/* keepGoing= */ false, top);
+    assertThatEvaluationResult(nextBuild).hasEntryThat(top).isEqualTo(original);
+    assertThat(calls.get()).isEqualTo(3);
+    return tester.progressReceiver.committed;
   }
 
   /** Basic test of rewinding. */

@@ -329,6 +329,9 @@ public class SequencedSkyframeExecutor extends SkyframeExecutor {
         }
       }
     }
+    // Evaluations within one command share action execution state. Wait until the next
+    // command before asking completed actions to reevaluate.
+    memoizingEvaluator.syncRewoundNodes();
     super.sync(
         eventHandler,
         packageLocator,

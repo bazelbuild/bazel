@@ -178,11 +178,22 @@ public abstract class InvalidatingNodeVisitor<GraphT extends QueryableGraph> {
     }
 
     void update(Iterable<SkyKey> diff) {
-      Iterables.addAll(
-          pendingValues, Iterables.transform(diff, skyKey -> Pair.of(skyKey, defaultUpdateType)));
+      for (SkyKey key : diff) {
+        if (defaultUpdateType == InvalidationType.CHANGED
+            && key.functionName().getHermeticity() == FunctionHermeticity.HERMETIC) {
+          throw new IllegalStateException(
+              "Nodes with hermetic functions cannot be marked 'changed': "
+                  + "%s function:%s hermeticity:%s"
+                      .formatted(key, key.functionName(), key.functionName().getHermeticity()));
+        }
+        enqueue(key);
+      }
     }
 
-    @VisibleForTesting
+    final void enqueue(SkyKey key) {
+      pendingValues.add(Pair.of(key, defaultUpdateType));
+    }
+
     boolean isEmpty() {
       return pendingValues.isEmpty();
     }
@@ -196,6 +207,12 @@ public abstract class InvalidatingNodeVisitor<GraphT extends QueryableGraph> {
   static final class DirtyingInvalidationState extends InvalidationState {
     public DirtyingInvalidationState() {
       super(InvalidationType.CHANGED);
+    }
+
+    void revisitParentsOf(InMemoryNodeEntry regenerated) {
+      // Even a hermetic parent may have read the previous value at the same graph version.
+      // Force a fresh evaluation. Its own parents can still be change pruned.
+      regenerated.getReverseDepsForDoneEntry().forEach(this::enqueue);
     }
   }
 
@@ -458,12 +475,6 @@ public abstract class InvalidatingNodeVisitor<GraphT extends QueryableGraph> {
       ArrayList<SkyKey> keysToGet = new ArrayList<>(keys.size());
       for (SkyKey key : keys) {
         if (setToCheck.add(key)) {
-          if (isChanged && key.functionName().getHermeticity() == FunctionHermeticity.HERMETIC) {
-            throw new IllegalStateException(
-                "Nodes with hermetic functions cannot be marked 'changed': "
-                    + "%s function:%s hermeticity:%s"
-                        .formatted(key, key.functionName(), key.functionName().getHermeticity()));
-          }
           keysToGet.add(key);
         }
       }
