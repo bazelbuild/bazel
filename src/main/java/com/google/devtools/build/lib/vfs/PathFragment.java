@@ -302,6 +302,26 @@ public abstract sealed class PathFragment
     return makePathFragment(newPath, getDriveStrLength());
   }
 
+  /**
+   * Returns a strict descendant of this {@link PathFragment} formed by resolving {@code other}
+   * relative to this path.
+   *
+   * <p>Internal {@code ..} segments that stay within {@code other} (e.g. {@code "a/../b"}) are
+   * normalized away before joining with {@code this}, while paths that traverse above {@code this}
+   * (e.g. {@code "../b/c"}) are rejected even if they would lexically re-enter {@code this}.
+   *
+   * @throws IllegalArgumentException if {@code other} is absolute, traverses above {@code this}, or
+   *     normalizes to empty (e.g. {@code ""}, {@code "."}, {@code "a/.."})
+   */
+  public PathFragment getRelativeDescendant(String other) {
+    PathFragment relative = create(Preconditions.checkNotNull(other));
+    Preconditions.checkArgument(
+        !relative.isAbsolute() && !relative.containsUplevelReferences() && !relative.isEmpty(),
+        "Path '%s' is not a relative descendant",
+        other);
+    return getRelative(relative);
+  }
+
   public static boolean isNormalizedRelativePath(String path) {
     int driveStrLength = OS.getDriveStrLength(path);
     int normalizationLevel = OS.needsToNormalize(path);
