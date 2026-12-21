@@ -114,17 +114,18 @@ public final class ArtifactTest {
   }
 
   @Test
-  public void testEquivalenceRelation() {
-    PathFragment aPath = PathFragment.create("src/a");
-    PathFragment bPath = PathFragment.create("src/b");
-    assertThat(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, aPath))
-        .isEqualTo(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, aPath));
-    assertThat(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, bPath))
-        .isEqualTo(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, bPath));
-    assertThat(
-            ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, aPath)
-                .equals(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, bPath)))
-        .isFalse();
+  public void equalityWithCollidingExecPathHashes() {
+    var factory = new ArtifactFactory(execDir.getParentDirectory(), "blaze-out");
+    PathFragment a = PathFragment.create("src/Aa");
+    PathFragment b = PathFragment.create("src/BB");
+    Artifact first = factory.getDerivedArtifact(a, rootDir, ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    Artifact second = factory.getDerivedArtifact(b, rootDir, ActionsTestUtil.NULL_ARTIFACT_OWNER);
+
+    assertThat(first.hashCode()).isEqualTo(second.hashCode());
+    new EqualsTester()
+        .addEqualityGroup(first, ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, a))
+        .addEqualityGroup(second, ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, b))
+        .testEquals();
   }
 
   @Test
