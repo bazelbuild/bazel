@@ -304,6 +304,18 @@ public class RemoteOutputChecker implements OutputChecker {
     };
   }
 
+  /**
+   * Returns false if no child of the tree can satisfy {@link #shouldDownloadOutput}.
+   *
+   * <p>Check current requests each time since Skymeld can add them between target completions.
+   */
+  boolean mayDownloadTreeChildren(PathFragment tree) {
+    return outputsMode == RemoteOutputsMode.ALL
+        || !patternsToDownload.isEmpty()
+        || pathsToDownload.contains(tree)
+        || pathsToDownload.hasDescendant(tree);
+  }
+
   private boolean matchesPattern(PathFragment execPath) {
     for (var pattern : patternsToDownload) {
       if (pattern.test(execPath.toString())) {
