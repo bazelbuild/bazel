@@ -63,11 +63,39 @@ public final class HttpUtils {
     if (newLocation == null) {
       throw new IOException("Remote redirect missing Location.");
     }
-    URL result = mergeUrls(URI.create(newLocation), connection.getURL());
+    URL original = connection.getURL();
+    URL result = mergeUrls(URI.create(newLocation), original);
     if (!isHttp(result)) {
       throw new IOException("Bad Location: " + newLocation);
     }
+    // A server reached over https must not be able to move the request, and any credentials sent
+    // with it, to an unencrypted connection.
+    if (isProtocol(original, "https") && !isProtocol(result, "https")) {
+      throw new UnrecoverableHttpException(
+          "Refusing to follow redirect from https to http: " + stripUserInfo(result));
+    }
     return result;
+  }
+
+  /** Returns {@code url} as a string without any userinfo component. */
+  private static String stripUserInfo(URL url) {
+    if (url.getUserInfo() == null) {
+      return url.toExternalForm();
+    }
+    try {
+      URI uri = url.toURI();
+      return new URI(
+              uri.getScheme(),
+              /* userInfo= */ null,
+              uri.getHost(),
+              uri.getPort(),
+              uri.getPath(),
+              uri.getQuery(),
+              uri.getFragment())
+          .toString();
+    } catch (URISyntaxException e) {
+      return url.getProtocol() + "://" + url.getHost();
+    }
   }
 
   private static URL mergeUrls(URI preferred, URL original) throws IOException {
