@@ -712,6 +712,40 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
   }
 
   @Test
+  public void testLoggingDoesNotWaitForThreadHoldingContextMonitor() throws Exception {
+    Spawn spawn =
+        spawnWithInputs(
+            "input",
+            NestedSetBuilder.<ActionInput>stableOrder()
+                .add(createFileArtifact("file1", new ArrayList<>()))
+                .add(createFileArtifact("file2", new ArrayList<>()))
+                .build());
+    SpawnLogContext context = createSpawnLogContext();
+
+    // Holding the context's monitor stands in for a thread that is descheduled while handing an
+    // entry to the log, which happens often on an overloaded machine. Every thread that logs a
+    // spawn hands over entries, so none of them may wait for another one to finish doing so.
+    ExecutorService executor = Executors.newCachedThreadPool();
+    try {
+      synchronized (context) {
+        executor.submit(() -> logSpawn(context, spawn, fs)).get(60, SECONDS);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+
+    ImmutableList<ExecLogEntry> entries = closeAndReadCompactLog(context);
+    assertWellFormed(entries, /* expectedSpawns= */ 1, ImmutableList.of());
+    assertThat(reconstructLog())
+        .containsExactly(
+            defaultSpawnExecBuilder()
+                .addInputs(fileWithContents("file1"))
+                .addInputs(fileWithContents("file2"))
+                .addInputs(fileWithContents("input"))
+                .build());
+  }
+
+  @Test
   public void testEntryIsComputedAgainAfterFailureInAnotherThread() throws Exception {
     Artifact failingFile = ActionsTestUtil.createArtifact(rootDir, "failing_file");
     writeFile(failingFile, "abc");

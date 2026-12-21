@@ -53,8 +53,6 @@ import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.util.StringEncoding;
-import com.google.devtools.build.lib.util.io.AsynchronousMessageOutputStream;
-import com.google.devtools.build.lib.util.io.MessageOutputStream;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -65,7 +63,6 @@ import com.google.devtools.build.lib.vfs.XattrProvider;
 import com.google.errorprone.annotations.CheckReturnValue;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -80,7 +77,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
-import javax.annotation.concurrent.GuardedBy;
 
 /** A {@link SpawnLogContext} implementation that produces a log in compact format. */
 public class CompactSpawnLogContext extends SpawnLogContext {
@@ -186,7 +182,7 @@ public class CompactSpawnLogContext extends SpawnLogContext {
   // Each key is either a NestedSet.Node or the String path of a file, directory, symlink or
   // runfiles tree.
   // Only entries that are likely to be referenced by future entries are stored.
-  // The ID is only stored after the entry has been handed to the output stream, so that an ID
+  // The ID is only stored after the entry has been handed to the writer, so that an ID
   // obtained from this map always identifies an entry that precedes every entry written afterwards.
   // The map holds an entry for every file, directory, symlink, runfiles tree and shared nested set
   // mentioned in the build, which is millions of entries for a large build, and is looked up by
@@ -206,14 +202,8 @@ public class CompactSpawnLogContext extends SpawnLogContext {
   // Returned by entryIds for a key that it doesn't contain.
   private static final int ABSENT = -1;
 
-  // The next available entry ID.
-  // Guarded by the lock that is held while an entry with an ID is handed to the output stream, so
-  // that IDs are consecutive in the order in which entries appear in the log.
-  @GuardedBy("this")
-  private int nextEntryId = 1;
-
-  // Output stream to write to.
-  private final MessageOutputStream<ExecLogEntry> outputStream;
+  // Assigns entry IDs and writes entries to the log.
+  private final CompactExecLogWriter writer;
 
   public CompactSpawnLogContext(
       BufferedOutputStream out,
@@ -234,17 +224,12 @@ public class CompactSpawnLogContext extends SpawnLogContext {
     this.xattrProvider = xattrProvider;
     this.invocationId = invocationId;
     this.reporter = reporter;
-    this.outputStream = getOutputStream(out, displayName);
+    // Compression and I/O occur in a separate thread, which avoids blocking execution.
+    this.writer =
+        new CompactExecLogWriter(
+            displayName, new ZstdOutputStreamNoFinalizer(out, RecyclingBufferPool.INSTANCE));
 
     logInvocation();
-  }
-
-  private static MessageOutputStream<ExecLogEntry> getOutputStream(OutputStream out, String name)
-      throws IOException {
-    // Use an AsynchronousMessageOutputStream so that compression and I/O occur in a separate
-    // thread. This ensures concurrent writes don't tear and avoids blocking execution.
-    return new AsynchronousMessageOutputStream<>(
-        name, new ZstdOutputStreamNoFinalizer(out, RecyclingBufferPool.INSTANCE));
   }
 
   private void logInvocation() throws IOException, InterruptedException {
@@ -760,16 +745,15 @@ public class CompactSpawnLogContext extends SpawnLogContext {
   /**
    * Ensures an entry is written to the log without an ID.
    *
-   * <p>No lock is required: every entry referenced by the entry was handed to the output stream
-   * before its ID was returned to the supplier, and the output stream preserves the order of
-   * writes.
+   * <p>Every entry referenced by the entry was handed to the writer before its ID was returned to
+   * the supplier, and the writer writes the entry after all of them.
    *
    * @param supplier called to compute the entry; may cause other entries to be logged
    */
   private void logEntryWithoutId(ExecLogEntrySupplier supplier)
       throws IOException, InterruptedException {
     try (SilentCloseable c = Profiler.instance().profile(SPAWN_LOG, "logEntryWithoutId")) {
-      outputStream.write(supplier.get().build());
+      writer.writeWithoutId(supplier.get().build());
     }
   }
 
@@ -870,14 +854,10 @@ public class CompactSpawnLogContext extends SpawnLogContext {
   /**
    * Assigns the next ID to a fully computed entry and writes it to the log.
    *
-   * <p>This is the only part of logging an entry that is mutually exclusive between threads, and it
-   * must not do more than is required to keep IDs consecutive in the order in which entries appear
-   * in the log.
+   * <p>Doesn't wait for other threads, see {@link CompactExecLogWriter}.
    */
-  private synchronized int writeEntryWithNewId(ExecLogEntry.Builder entry) throws IOException {
-    int id = nextEntryId++;
-    outputStream.write(entry.setId(id).build());
-    return id;
+  private int writeEntryWithNewId(ExecLogEntry.Builder entry) {
+    return writer.writeWithNewId(entry.build());
   }
 
   @Override
@@ -888,6 +868,6 @@ public class CompactSpawnLogContext extends SpawnLogContext {
               "The compact execution log is incomplete because some outputs could not be read."
                   + " Refer to the server log file for details."));
     }
-    outputStream.close();
+    writer.close();
   }
 }
