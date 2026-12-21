@@ -946,6 +946,17 @@ public final class LoadingPhaseRunnerTest {
   }
 
   @Test
+  public void repeatedPatternIncludesNewPackage() throws Exception {
+    tester.addFile("base/BUILD", "filegroup(name = 'first')");
+    assertThat(assertNoErrors(tester.load("//base/...")).getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//base:first"));
+
+    tester.addFile("base/sub/BUILD", "filegroup(name = 'second')");
+    assertThat(assertNoErrors(tester.load("//base/...")).getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//base:first", "//base/sub:second"));
+  }
+
+  @Test
   public void testRepeatedSameLoad() throws Exception {
     tester.addFile("base/BUILD", "filegroup(name = 'hello', srcs = ['foo.txt'])");
     TargetPatternPhaseValue firstResult = assertNoErrors(tester.load("//base:hello"));
