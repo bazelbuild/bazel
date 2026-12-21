@@ -911,6 +911,7 @@ java_library(
     srcs = ["BuildSummaryStatsModule.java"],
     deps = [
         ":blaze_command_cluster",
+        ":instrumentation_output",
         ":spawn_stats",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions/cache",
@@ -926,6 +927,7 @@ java_library(
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:eventbus",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 

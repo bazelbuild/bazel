@@ -199,6 +199,7 @@ public class CommandEnvironment {
   @Nullable private volatile Consumer<Map<String, String>> makeEnvironmentListener;
   @Nullable private volatile BuildMetrics buildMetrics;
   @Nullable private volatile CommandLineEvent.CanonicalCommandLineEvent canonicalCommandLineEvent;
+  @Nullable private InstrumentationOutput profile;
 
   /**
    * Gets the {@link RemoteAnalysisCachingEventListener} for this invocation.
@@ -1244,5 +1245,18 @@ public class CommandEnvironment {
   @Nullable
   public CommandLineEvent.CanonicalCommandLineEvent getCanonicalCommandLineEvent() {
     return canonicalCommandLineEvent;
+  }
+
+  public void setProfile(@Nullable InstrumentationOutput profile) {
+    this.profile = profile;
+  }
+
+  /**
+   * Returns the {@link InstrumentationOutput} for the JSON trace profile started for this command,
+   * or {@code null} if profiling is disabled or failed to initialize.
+   */
+  @Nullable
+  public InstrumentationOutput getProfile() {
+    return profile;
   }
 }

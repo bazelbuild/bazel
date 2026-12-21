@@ -37,7 +37,6 @@ import com.google.devtools.build.lib.bugreport.Crash;
 import com.google.devtools.build.lib.bugreport.CrashContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildtool.buildevent.MainRepoMappingComputationStartingEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.ProfilerStartedEvent;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.events.Event;
@@ -458,7 +457,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
     // TODO(ulfjack): Move the profiler initialization as early in the startup sequence as possible.
     // Profiler setup and shutdown must always happen in pairs. Shutdown is currently performed in
     // the afterCommand call in the finally block below.
-    ProfilerStartedEvent profilerStartedEvent =
+    InstrumentationOutput profile =
         runtime.initProfiler(
             tracerEnabled,
             storedEventHandler,
@@ -467,7 +466,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
             env,
             execStartTimeNanos,
             waitTimeInMs);
-    storedEventHandler.post(profilerStartedEvent);
+    env.setProfile(profile);
 
     BlazeCommandResult result =
         createDetailedCommandResult(
@@ -877,8 +876,8 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
         // emitted or BlazeModule#completeCommand() is called. So we still need to try to stop the
         // profiler here.
         Profiler.instance().stop();
-        if (profilerStartedEvent.getProfile() instanceof LocalInstrumentationOutput profile) {
-          profile.makeConvenienceLink();
+        if (profile instanceof LocalInstrumentationOutput localProfile) {
+          localProfile.makeConvenienceLink();
         }
       } catch (IOException e) {
         env.getReporter()
