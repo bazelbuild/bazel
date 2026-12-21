@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
+import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.skyframe.TargetPatternPhaseKeyTest.Flag.BUILD_TESTS_ONLY;
 import static com.google.devtools.build.lib.skyframe.TargetPatternPhaseKeyTest.Flag.COMPILE_ONE_DEPENDENCY;
 import static com.google.devtools.build.lib.skyframe.TargetPatternPhaseKeyTest.Flag.DETERMINE_TESTS;
@@ -25,6 +26,7 @@ import com.google.common.testing.NullPointerTester;
 import com.google.devtools.build.lib.pkgcache.LoadingOptions;
 import com.google.devtools.build.lib.pkgcache.TestFilter;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue.TargetPatternPhaseKey;
+import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.Options;
 import javax.annotation.Nullable;
@@ -40,6 +42,25 @@ public final class TargetPatternPhaseKeyTest {
     BUILD_TESTS_ONLY,
     DETERMINE_TESTS,
     KEEP_GOING
+  }
+
+  @Test
+  public void hashCodePreservesSerializedKey() throws Exception {
+    var options = Options.parse(LoadingOptions.class, "--test_size_filters=small").getOptions();
+    var key =
+        of(
+            ImmutableList.of("//pkg:a", "//pkg:b"),
+            PathFragment.EMPTY_FRAGMENT,
+            ImmutableList.of(),
+            /* includeManualTests= */ false,
+            /* expandTestSuites= */ true,
+            TestFilter.forOptions(options),
+            DETERMINE_TESTS);
+    var codecs = new ObjectCodecs();
+    var bytes = codecs.serialize(key);
+
+    new EqualsTester().addEqualityGroup(key, codecs.deserialize(bytes)).testEquals();
+    assertThat(codecs.serialize(key)).isEqualTo(bytes);
   }
 
   @Test
