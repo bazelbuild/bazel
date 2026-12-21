@@ -248,6 +248,18 @@ java_test(
 )
 
 java_test(
+    name = "ParallelWatchRegistrarTest",
+    srcs = ["ParallelWatchRegistrarTest.java"],
+    tags = ["no_windows"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/skyframe:local_diff_awareness",
+        "//third_party/java/junit",
+        "//third_party/java/mockito",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "LocalDiffAwarenessTest",
     timeout = "short",
     srcs = ["LocalDiffAwarenessTest.java"],
