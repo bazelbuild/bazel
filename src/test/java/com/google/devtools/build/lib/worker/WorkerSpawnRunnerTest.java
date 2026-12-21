@@ -24,7 +24,10 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -146,6 +149,120 @@ public class WorkerSpawnRunnerTest {
     verify(resourceHandle).close();
     verify(resourceHandle, times(0)).invalidateAndClose(any());
     verify(context).lockOutputFiles(eq(0), eq("out"), ArgumentMatchers.isNull());
+  }
+
+  private WorkResponse execInWorker(WorkerSpawnRunner runner, WorkerKey key) throws Exception {
+    return runner.execInWorker(
+        spawn,
+        key,
+        context,
+        new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+        SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+        ImmutableList.of(),
+        inputFileCache,
+        spawnMetrics);
+  }
+
+  /**
+   * Returns a sandboxed worker that serves one request and then fails to prepare, like a Windows
+   * worker that holds a file of its earlier request open. It reports itself dead once invalidated.
+   */
+  private Worker createWorkerWithStaleSandbox(ResourceManager.ResourceHandle handle)
+      throws Exception {
+    Worker staleWorker = mock(Worker.class);
+    when(staleWorker.isSandboxed()).thenReturn(true);
+    doCallRealMethod().when(staleWorker).markExecutionPrepared();
+    when(staleWorker.hasPreparedExecution()).thenCallRealMethod();
+    when(staleWorker.getLogFile()).thenReturn(fs.getPath("/stale-worker.log"));
+    when(staleWorker.getExitValue()).thenReturn(Optional.empty());
+    doNothing()
+        .doThrow(new IOException("jrt-fs.jar (Permission denied)"))
+        .when(staleWorker)
+        .prepareExecution(any(), any(), any(), any());
+    when(staleWorker.getResponse(anyInt()))
+        .thenReturn(WorkResponse.newBuilder().setExitCode(0).setOutput("stale").build());
+    when(handle.getWorker()).thenReturn(staleWorker);
+    doAnswer(
+            invocation -> {
+              when(staleWorker.getExitValue()).thenReturn(Optional.of(1));
+              return null;
+            })
+        .when(handle)
+        .invalidateAndClose(any());
+    return staleWorker;
+  }
+
+  @Test
+  public void testExecInWorker_reusedSandboxedWorkerFailsToPrepare_runsInAnotherWorker()
+      throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key = createWorkerKey(fs, "mnem", false);
+    ResourceManager.ResourceHandle staleHandle = mock(ResourceManager.ResourceHandle.class);
+    Worker staleWorker = createWorkerWithStaleSandbox(staleHandle);
+    when(resourceManager.acquireResources(any(), any(), any()))
+        .thenReturn(staleHandle, staleHandle, resourceHandle);
+    when(worker.isSandboxed()).thenReturn(true);
+    when(worker.getResponse(anyInt()))
+        .thenReturn(WorkResponse.newBuilder().setExitCode(0).setOutput("out").build());
+
+    assertThat(execInWorker(runner, key).getOutput()).isEqualTo("stale");
+    WorkResponse response = execInWorker(runner, key);
+
+    assertThat(response.getOutput()).isEqualTo("out");
+    verify(staleHandle).invalidateAndClose(any());
+    verify(staleWorker, times(1)).putRequest(any());
+    verify(resourceHandle).close();
+    verify(resourceHandle, never()).invalidateAndClose(any());
+    // The replaced worker must not take the output lock, which would cancel a remote branch.
+    verify(context, never()).lockOutputFiles(eq(1), any(), any());
+  }
+
+  @Test
+  public void testExecInWorker_replacementWorkerFailsToPrepare_fails() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key = createWorkerKey(fs, "mnem", false);
+    ResourceManager.ResourceHandle staleHandle = mock(ResourceManager.ResourceHandle.class);
+    createWorkerWithStaleSandbox(staleHandle);
+    ResourceManager.ResourceHandle otherStaleHandle = mock(ResourceManager.ResourceHandle.class);
+    createWorkerWithStaleSandbox(otherStaleHandle);
+    when(resourceManager.acquireResources(any(), any(), any()))
+        .thenReturn(staleHandle, otherStaleHandle, staleHandle, otherStaleHandle, resourceHandle);
+    execInWorker(runner, key);
+    execInWorker(runner, key);
+
+    UserExecException e = assertThrows(UserExecException.class, () -> execInWorker(runner, key));
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains("IOException while preparing the execution environment of a worker");
+    // Only one worker is replaced per action, so a failure that isn't caused by the sandbox of a
+    // worker doesn't kill every idle worker.
+    verify(resourceManager, times(4)).acquireResources(any(), any(), any());
+    verify(staleHandle).invalidateAndClose(any());
+    verify(otherStaleHandle).invalidateAndClose(e);
+    // The action fails like any other prepare failure, taking the output lock as its worker died.
+    verify(context).lockOutputFiles(eq(1), any(), any());
+  }
+
+  @Test
+  public void testExecInWorker_newSandboxedWorkerFailsToPrepare_fails() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key = createWorkerKey(fs, "mnem", false);
+    when(worker.isSandboxed()).thenReturn(true);
+    when(worker.getExitValue()).thenReturn(Optional.empty());
+    when(worker.getLogFile()).thenReturn(fs.getPath("/worker.log"));
+    when(worker.hasPreparedExecution()).thenCallRealMethod();
+    doThrow(new IOException("Permission denied"))
+        .when(worker)
+        .prepareExecution(any(), any(), any(), any());
+
+    UserExecException e = assertThrows(UserExecException.class, () -> execInWorker(runner, key));
+
+    assertThat(e)
+        .hasMessageThat()
+        .contains("IOException while preparing the execution environment of a worker");
+    verify(resourceManager, times(1)).acquireResources(any(), any(), any());
+    verify(resourceHandle).invalidateAndClose(e);
   }
 
   @Test
