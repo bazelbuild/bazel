@@ -38,6 +38,7 @@ import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.TargetUtils;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
@@ -159,7 +160,7 @@ public class RuleTransitionApplier
                     preRuleTransitionKey.getConfigurationKey().getOptions(),
                     targetAndConfigurationData.getToolchainTaggedTrimmingTransition()));
       } catch (ExecGroupCollection.InvalidExecGroupException e) {
-        emitErrorMessage(e.getMessage());
+        emitError(e);
         return runAfter;
       }
     }
@@ -288,22 +289,22 @@ public class RuleTransitionApplier
 
   @Override
   public void acceptTransitionError(TransitionException e) {
-    emitErrorMessage(e.getMessage());
+    emitError(e);
   }
 
   @Override
   public void acceptOptionsParsingError(OptionsParsingException e) {
-    emitErrorMessage(e.getMessage());
+    emitError(e);
   }
 
   @Override
   public void acceptPlatformMappingError(PlatformMappingException e) {
-    emitErrorMessage(e.getMessage());
+    emitError(e);
   }
 
   @Override
   public void acceptPlatformFlagsError(InvalidPlatformException e) {
-    emitErrorMessage(e.getMessage());
+    emitError(e);
   }
 
   @Override
@@ -313,7 +314,7 @@ public class RuleTransitionApplier
 
   @Override
   public void acceptPlatformInfoError(InvalidPlatformException error) {
-    emitErrorMessage(error.getMessage());
+    emitError(error);
   }
 
   private StateMachine processTransitionedKey(Tasks tasks) {
@@ -372,26 +373,29 @@ public class RuleTransitionApplier
 
     @Override
     public void acceptTransitionError(TransitionException e) {
-      emitErrorMessage(e.getMessage());
+      emitError(e);
     }
 
     @Override
     public void acceptOptionsParsingError(OptionsParsingException e) {
-      emitErrorMessage(e.getMessage());
+      emitError(e);
     }
 
     @Override
     public void acceptPlatformMappingError(PlatformMappingException e) {
-      emitErrorMessage(e.getMessage());
+      emitError(e);
     }
 
     @Override
     public void acceptPlatformFlagsError(InvalidPlatformException e) {
-      emitErrorMessage(e.getMessage());
+      emitError(e);
     }
   }
 
-  private void emitErrorMessage(String message) {
-    sink.acceptErrorMessage(message, TargetUtils.getLocationMaybe(target), /* exitCode= */ null);
+  private void emitError(Throwable error) {
+    sink.acceptErrorMessage(
+        error.getMessage(),
+        TargetUtils.getLocationMaybe(target),
+        DetailedException.findInfrastructureDetailedExitCode(error));
   }
 }

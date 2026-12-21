@@ -2488,6 +2488,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       if (e instanceof DetailedException detailedException) {
         throw new InvalidConfigurationException(detailedException.getDetailedExitCode(), e);
       }
+      DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
+      if (infraExitCode != null) {
+        throw new InvalidConfigurationException(infraExitCode, e);
+      }
       // If we get here, e is non-null and not a DetailedException, so wrap it and throw.
       throw new InvalidConfigurationException(Code.PLATFORM_MAPPING_EVALUATION_FAILURE, e);
     } else if (!error.getCycleInfo().isEmpty()) {

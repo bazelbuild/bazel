@@ -61,7 +61,6 @@ import com.google.devtools.build.lib.analysis.producers.PrerequisiteParameters;
 import com.google.devtools.build.lib.analysis.producers.UnloadedToolchainContextsInputs;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
-import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition.TransitionException;
 import com.google.devtools.build.lib.causes.AnalysisFailedCause;
 import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -81,8 +80,6 @@ import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.ReportedException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.UnreportedException;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
-import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
-import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
@@ -92,7 +89,6 @@ import com.google.devtools.build.lib.util.OrderedSetMultimap;
 import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunction.LookupEnvironment;
 import com.google.devtools.build.skyframe.state.Driver;
-import com.google.devtools.common.options.OptionsParsingException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -760,15 +756,11 @@ public final class DependencyResolver {
         var ctgValue = state.targetAndConfiguration;
         switch (error.kind()) {
           case DEPENDENCY_TRANSITION:
-            {
-              TransitionException e = error.dependencyTransition();
-              throw new ConfiguredValueCreationException(ctgValue.getTarget(), e.getMessage());
-            }
+            throw newConfiguredValueCreationException(
+                ctgValue.getTarget(), error.dependencyTransition(), state);
           case DEPENDENCY_OPTIONS_PARSING:
-            {
-              OptionsParsingException e = error.dependencyOptionsParsing();
-              throw new ConfiguredValueCreationException(ctgValue.getTarget(), e.getMessage());
-            }
+            throw newConfiguredValueCreationException(
+                ctgValue.getTarget(), error.dependencyOptionsParsing(), state);
           case MATERIALIZER:
             {
               MaterializerException e = error.materializer();
@@ -788,13 +780,11 @@ public final class DependencyResolver {
           case ASPECT_CREATION:
             throw error.aspectCreation();
           case PLATFORM_MAPPING:
-            PlatformMappingException platformMappingException = error.platformMapping();
-            throw new ConfiguredValueCreationException(
-                ctgValue.getTarget(), platformMappingException.getMessage());
+            throw newConfiguredValueCreationException(
+                ctgValue.getTarget(), error.platformMapping(), state);
           case INVALID_PLATFORM:
-            InvalidPlatformException invalidPlatformException = error.invalidPlatform();
-            throw new ConfiguredValueCreationException(
-                ctgValue.getTarget(), invalidPlatformException.getMessage());
+            throw newConfiguredValueCreationException(
+                ctgValue.getTarget(), error.invalidPlatform(), state);
           case TRANSITION_CREATION:
             TransitionCreationException transitionCreationException = error.transitionCreation();
             throw new ConfiguredValueCreationException(
@@ -866,6 +856,26 @@ public final class DependencyResolver {
                 toolchainTaggedTrimmingTransition.requiresOptionFragments()),
             listener);
     return BuildConfigurationKey.create(toolchainOptions);
+  }
+
+  private static ConfiguredValueCreationException newConfiguredValueCreationException(
+      Target target, Exception cause, State state) {
+    // Keep the generic CONFIGURED_VALUE_CREATION_FAILED detail for ordinary user errors, and only
+    // forward infrastructure failures (including any already recorded in transitive root causes).
+    DetailedExitCode detailedExitCode = DetailedException.findInfrastructureDetailedExitCode(cause);
+    if (detailedExitCode == null && !state.transitiveRootCauses().isEmpty()) {
+      DetailedExitCode rootCauseExitCode =
+          getPrioritizedDetailedExitCode(state.transitiveRootCauses().build());
+      if (rootCauseExitCode != null && rootCauseExitCode.getExitCode().isInfrastructureFailure()) {
+        detailedExitCode = rootCauseExitCode;
+      }
+    }
+    return new ConfiguredValueCreationException(
+        target,
+        /* configuration= */ null,
+        cause.getMessage(),
+        /* rootCauses= */ null,
+        detailedExitCode);
   }
 
   private static DependencyEvaluationException handleDependencyRootCauseError(

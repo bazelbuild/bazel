@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.analysis.platform.PlatformValue;
 import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper.ValidationException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.RuleConfiguredTargetValue;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
@@ -126,7 +127,11 @@ public final class DependencyContextProducerWithCompatibilityCheck
     sink.acceptDependencyContextError(
         DependencyContextError.of(
             new ConfiguredValueCreationException(
-                targetAndConfiguration.getTarget(), error.getMessage())));
+                targetAndConfiguration.getTarget(),
+                /* configuration= */ null,
+                error.getMessage(),
+                /* rootCauses= */ null,
+                DetailedException.findInfrastructureDetailedExitCode(error))));
   }
 
   private StateMachine computeConfigConditions(Tasks tasks) {

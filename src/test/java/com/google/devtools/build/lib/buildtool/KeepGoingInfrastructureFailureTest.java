@@ -23,11 +23,16 @@ import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.runtime.BlazeCommandDispatcher;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.commands.BuildCommand;
+import com.google.devtools.build.lib.runtime.commands.CanonicalizeCommand;
 import com.google.devtools.build.lib.server.FailureDetails.Analysis;
+import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration;
+import com.google.devtools.build.lib.server.FailureDetails.Command;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
+import com.google.devtools.build.lib.util.io.OutErr;
+import com.google.devtools.build.lib.util.io.RecordingOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -70,7 +75,7 @@ public final class KeepGoingInfrastructureFailureTest extends BuildIntegrationTe
   @Override
   protected void setupOptions() throws Exception {
     super.setupOptions();
-    getRuntime().overrideCommands(ImmutableList.of(new BuildCommand()));
+    getRuntime().overrideCommands(ImmutableList.of(new BuildCommand(), new CanonicalizeCommand()));
     dispatcher = new BlazeCommandDispatcher(getRuntime());
   }
 
@@ -82,6 +87,19 @@ public final class KeepGoingInfrastructureFailureTest extends BuildIntegrationTe
             .add(targets)
             .build();
     return dispatcher.exec(args, /* clientDescription= */ "test", outErr);
+  }
+
+  private BlazeCommandResult runCanonicalizeFlagsCommand(
+      OutErr commandOutErr, String... flagsToCanonicalize) throws Exception {
+    ImmutableList<String> args =
+        ImmutableList.<String>builder()
+            .add("canonicalize-flags")
+            .addAll(runtimeWrapper.getOptions())
+            .add("--for_command=build")
+            .add("--")
+            .add(flagsToCanonicalize)
+            .build();
+    return dispatcher.exec(args, /* clientDescription= */ "test", commandOutErr);
   }
 
   private void configureSkymeld(boolean skymeld) {
@@ -344,6 +362,565 @@ public final class KeepGoingInfrastructureFailureTest extends BuildIntegrationTe
     BlazeCommandResult commandResult = runBuildCommand("//a:a");
 
     assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void attrTransitionBuildSettingIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    writeAttrTransitionPackage("a", "//flag:f", "\"//flag:f\": \"val\"");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void attrTransitionPlatformIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path platBuild = write("plat/BUILD", "platform(name = 'p')");
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    writeAttrTransitionPackage(
+        "a",
+        "//command_line_option:platforms",
+        "\"//command_line_option:platforms\": [\"//plat:p\"]");
+    stubIoError(platBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void ruleTransitionBuildSettingIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    writeRuleTransitionPackage("a", "//flag:f", "\"//flag:f\": \"val\"");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void ruleTransitionPlatformIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path platBuild = write("plat/BUILD", "platform(name = 'p')");
+    writeRuleTransitionPackage(
+        "a",
+        "//command_line_option:platforms",
+        "\"//command_line_option:platforms\": [\"//plat:p\"]");
+    stubIoError(platBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void attrTransitionUserErrorAndInfraError_keepGoing_preservesOtherIoException(
+      @TestParameter boolean skymeld) throws Exception {
+    configureMode(skymeld, /* keepGoing= */ true);
+    Path platBuild = write("plat/BUILD", "platform(name = 'p')");
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    write(
+        "a/defs.bzl",
+        """
+        _missing_flag_t = transition(
+            implementation = lambda settings, attr: {"//missing:f": "val"},
+            inputs = [],
+            outputs = ["//missing:f"],
+        )
+        _bad_plat_t = transition(
+            implementation = lambda settings, attr: {
+                "//command_line_option:platforms": ["//plat:p"],
+            },
+            inputs = [],
+            outputs = ["//command_line_option:platforms"],
+        )
+        my_rule = rule(
+            implementation = lambda ctx: [],
+            attrs = {
+                "dep1": attr.label(cfg = _missing_flag_t),
+                "dep2": attr.label(cfg = _bad_plat_t),
+            },
+        )
+        """);
+    write(
+        "a/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+        my_rule(name = "a", dep1 = "//dep:dep", dep2 = "//dep:dep")
+        """);
+    stubIoError(platBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void attrTransitionUserErrorAndSiblingInfraError_keepGoing_preservesOtherIoException(
+      @TestParameter boolean skymeld) throws Exception {
+    configureMode(skymeld, /* keepGoing= */ true);
+    Path badPkgBuild = write("bad_pkg/BUILD", "filegroup(name = 'bad')");
+    write("mid/BUILD", "filegroup(name = 'mid', srcs = ['//bad_pkg:bad'])");
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    write(
+        "a/defs.bzl",
+        """
+        _missing_flag_t = transition(
+            implementation = lambda settings, attr: {"//missing:f": "val"},
+            inputs = [],
+            outputs = ["//missing:f"],
+        )
+        my_rule = rule(
+            implementation = lambda ctx: [],
+            attrs = {
+                "dep1": attr.label(cfg = _missing_flag_t),
+                "dep2": attr.label(),
+            },
+        )
+        """);
+    write(
+        "a/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+        my_rule(name = "a", dep1 = "//dep:dep", dep2 = "//mid:mid")
+        """);
+    stubIoError(badPkgBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void attrTransitionMultipleBuildSettings_missingAndIo_keepGoing_preservesOtherIoException(
+      @TestParameter boolean skymeld) throws Exception {
+    configureMode(skymeld, /* keepGoing= */ true);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    write(
+        "a/defs.bzl",
+        """
+        _t = transition(
+            implementation = lambda settings, attr: {
+                "//a_missing:f": "val",
+                "//flag:f": "val",
+                "//z_missing:f": "val",
+            },
+            inputs = [],
+            outputs = ["//a_missing:f", "//flag:f", "//z_missing:f"],
+        )
+        my_rule = rule(
+            implementation = lambda ctx: [],
+            attrs = {"dep": attr.label(cfg = _t)},
+        )
+        """);
+    write("a/BUILD", "load(':defs.bzl', 'my_rule')", "my_rule(name = 'a', dep = '//dep:dep')");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void attrTransitionMissingPlatform_noKeepGoing_keepsConfiguredValueCreationFailed(
+      @TestParameter boolean skymeld) throws Exception {
+    configureMode(skymeld, /* keepGoing= */ false);
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    writeAttrTransitionPackage(
+        "a",
+        "//command_line_option:platforms",
+        "\"//command_line_option:platforms\": [\"//missing:p\"]");
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    DetailedExitCode exitCode = commandResult.getDetailedExitCode();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.PARSING_FAILURE);
+    assertThat(exitCode.getFailureDetail().getAnalysis().getCode())
+        .isEqualTo(Analysis.Code.CONFIGURED_VALUE_CREATION_FAILED);
+  }
+
+  @Test
+  public void attrTransitionMissingBuildSetting_noKeepGoing_keepsConfiguredValueCreationFailed(
+      @TestParameter boolean skymeld) throws Exception {
+    configureMode(skymeld, /* keepGoing= */ false);
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    writeAttrTransitionPackage("a", "//missing:f", "\"//missing:f\": \"val\"");
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    DetailedExitCode exitCode = commandResult.getDetailedExitCode();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.PARSING_FAILURE);
+    assertThat(exitCode.getFailureDetail().getAnalysis().getCode())
+        .isEqualTo(Analysis.Code.CONFIGURED_VALUE_CREATION_FAILED);
+  }
+
+  @Test
+  public void cliStarlarkFlagIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    write("a/BUILD", "filegroup(name = 'a')");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("--//flag:f=val", "//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void cliStarlarkFlagMissing_keepsStarlarkOptionsParseFailure(
+      @TestParameter boolean skymeld) throws Exception {
+    configureMode(skymeld, /* keepGoing= */ false);
+    write("a/BUILD", "filegroup(name = 'a')");
+
+    BlazeCommandResult commandResult = runBuildCommand("--//missing:f=val", "//a:a");
+
+    DetailedExitCode exitCode = commandResult.getDetailedExitCode();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.COMMAND_LINE_ERROR);
+    assertThat(exitCode.getFailureDetail().getCommand().getCode())
+        .isEqualTo(Command.Code.STARLARK_OPTIONS_PARSE_FAILURE);
+  }
+
+  @Test
+  public void topLevelPlatformFlagIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    write("plat/BUILD", "platform(name = 'p', flags = ['--//flag:f=val'])");
+    write("a/BUILD", "filegroup(name = 'a')");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("--platforms=//plat:p", "//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void topLevelPlatformFlagMissing_keepsPlatformMappingEvaluationFailure(
+      @TestParameter boolean skymeld) throws Exception {
+    configureMode(skymeld, /* keepGoing= */ false);
+    write("plat/BUILD", "platform(name = 'p', flags = ['--//missing:f=val'])");
+    write("a/BUILD", "filegroup(name = 'a')");
+
+    BlazeCommandResult commandResult = runBuildCommand("--platforms=//plat:p", "//a:a");
+
+    DetailedExitCode exitCode = commandResult.getDetailedExitCode();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.COMMAND_LINE_ERROR);
+    assertThat(exitCode.getFailureDetail().getBuildConfiguration().getCode())
+        .isEqualTo(BuildConfiguration.Code.PLATFORM_MAPPING_EVALUATION_FAILURE);
+  }
+
+  @Test
+  public void attrTransitionPlatformFlagIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    write("plat/BUILD", "platform(name = 'p', flags = ['--//flag:f=val'])");
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    writeAttrTransitionPackage(
+        "a",
+        "//command_line_option:platforms",
+        "\"//command_line_option:platforms\": [\"//plat:p\"]");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void ruleTransitionPlatformFlagIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    write("plat/BUILD", "platform(name = 'p', flags = ['--//flag:f=val'])");
+    writeRuleTransitionPackage(
+        "a",
+        "//command_line_option:platforms",
+        "\"//command_line_option:platforms\": [\"//plat:p\"]");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void platformNonFlagVisibilityPackageIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path visBuild = write("vis/BUILD", "package_group(name = 'grp', packages = ['//plat/...'])");
+    var _ = writeStringFlag("flag", "internal", /* isFlag= */ false, "//vis:grp");
+    write("plat/BUILD", "platform(name = 'p', flags = ['--//flag:internal=val'])");
+    write("a/BUILD", "filegroup(name = 'a')");
+    stubIoError(visBuild);
+
+    BlazeCommandResult commandResult = runBuildCommand("--platforms=//plat:p", "//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void platformNonFlagVisibilityMissingPackage_keepsNotVisibleError(
+      @TestParameter boolean skymeld) throws Exception {
+    configureMode(skymeld, /* keepGoing= */ false);
+    var _ = writeStringFlag("flag", "internal", /* isFlag= */ false, "//missing_vis:grp");
+    write("plat/BUILD", "platform(name = 'p', flags = ['--//flag:internal=val'])");
+    write("a/BUILD", "filegroup(name = 'a')");
+
+    BlazeCommandResult commandResult = runBuildCommand("--platforms=//plat:p", "//a:a");
+
+    DetailedExitCode exitCode = commandResult.getDetailedExitCode();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.COMMAND_LINE_ERROR);
+    assertThat(exitCode.getFailureDetail().getMessage()).contains("not visible");
+  }
+
+  @Test
+  public void platformMappingStarlarkFlagIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    write("plat/BUILD", "platform(name = 'p')");
+    write(
+        "mappings",
+        """
+        platforms:
+          //plat:p
+            --//flag:f=val
+        """);
+    write("a/BUILD", "filegroup(name = 'a')");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult =
+        runBuildCommand("--platform_mappings=mappings", "--platforms=//plat:p", "//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void attrTransitionPlatformMappingStarlarkFlagIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    write("base_plat/BUILD", "platform(name = 'p', flags = ['--compilation_mode=fastbuild'])");
+    write("mapped_plat/BUILD", "platform(name = 'p')");
+    write(
+        "mappings",
+        """
+        platforms:
+          //mapped_plat:p
+            --//flag:f=val
+        """);
+    write("dep/BUILD", "filegroup(name = 'dep')");
+    writeAttrTransitionPackage(
+        "a",
+        "//command_line_option:platforms",
+        "\"//command_line_option:platforms\": [\"//mapped_plat:p\"]");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult =
+        runBuildCommand("--platform_mappings=mappings", "--platforms=//base_plat:p", "//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void projectSclStarlarkFlagIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    writeProjectSclDefinition("a/project_proto.scl", /* alsoWriteBuildFile= */ false);
+    write(
+        "a/PROJECT.scl",
+        """
+        load("//a:project_proto.scl", "buildable_unit_pb2", "project_pb2")
+        project = project_pb2.Project.create(
+            buildable_units = [
+                buildable_unit_pb2.BuildableUnit.create(
+                    name = "cfg",
+                    flags = ["--//flag:f=val"],
+                ),
+            ],
+        )
+        """);
+    write("a/BUILD", "filegroup(name = 'a')");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult =
+        runBuildCommand("--enforce_project_configs", "--scl_config=cfg", "//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void projectSclConfigExpandingToStarlarkFlagIoException_preservesOtherIoException(
+      @TestParameter boolean skymeld, @TestParameter boolean keepGoing) throws Exception {
+    configureMode(skymeld, keepGoing);
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    writeProjectSclDefinition("a/project_proto.scl", /* alsoWriteBuildFile= */ false);
+    write(
+        "a/PROJECT.scl",
+        """
+        load("//a:project_proto.scl", "buildable_unit_pb2", "project_pb2")
+        project = project_pb2.Project.create(
+            buildable_units = [
+                buildable_unit_pb2.BuildableUnit.create(
+                    name = "cfg",
+                    flags = ["--config=badflag"],
+                ),
+            ],
+        )
+        """);
+    write("a/BUILD", "filegroup(name = 'a')");
+    stubIoError(flagBuild);
+
+    BlazeCommandResult commandResult =
+        runBuildCommand(
+            "--rc_source=client",
+            "--default_override=0:build:badflag=--//flag:f=val",
+            "--enforce_project_configs",
+            "--scl_config=cfg",
+            "//a:a");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void projectSclStarlarkFlagMissing_keepsInvalidBuildOptions(@TestParameter boolean skymeld)
+      throws Exception {
+    configureMode(skymeld, /* keepGoing= */ false);
+    writeProjectSclDefinition("a/project_proto.scl", /* alsoWriteBuildFile= */ false);
+    write(
+        "a/PROJECT.scl",
+        """
+        load("//a:project_proto.scl", "buildable_unit_pb2", "project_pb2")
+        project = project_pb2.Project.create(
+            buildable_units = [
+                buildable_unit_pb2.BuildableUnit.create(
+                    name = "cfg",
+                    flags = ["--//missing:f=val"],
+                ),
+            ],
+        )
+        """);
+    write("a/BUILD", "filegroup(name = 'a')");
+
+    BlazeCommandResult commandResult =
+        runBuildCommand("--enforce_project_configs", "--scl_config=cfg", "//a:a");
+
+    DetailedExitCode exitCode = commandResult.getDetailedExitCode();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.COMMAND_LINE_ERROR);
+    assertThat(exitCode.getFailureDetail().getBuildConfiguration().getCode())
+        .isEqualTo(BuildConfiguration.Code.INVALID_BUILD_OPTIONS);
+    assertThat(exitCode.getFailureDetail().getMessage()).contains("unrecognized Starlark flag");
+  }
+
+  @Test
+  public void canonicalizeFlagsStarlarkFlagIoException_preservesOtherIoException()
+      throws Exception {
+    Path flagBuild = writeStringFlag("flag", "f", /* isFlag= */ true, "//visibility:public");
+    stubIoError(flagBuild);
+
+    RecordingOutErr recordedOutErr = new RecordingOutErr();
+    BlazeCommandResult commandResult =
+        runCanonicalizeFlagsCommand(recordedOutErr, "--//flag:f=val");
+
+    assertOtherIoException(commandResult.getDetailedExitCode());
+    assertThat(recordedOutErr.errAsLatin1()).contains("Error loading option //flag:f:");
+  }
+
+  @Test
+  public void canonicalizeFlagsStarlarkFlagMissing_keepsStarlarkOptionsParseFailure()
+      throws Exception {
+    BlazeCommandResult commandResult = runCanonicalizeFlagsCommand(outErr, "--//missing:f=val");
+
+    DetailedExitCode exitCode = commandResult.getDetailedExitCode();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.COMMAND_LINE_ERROR);
+    assertThat(exitCode.getFailureDetail().getCommand().getCode())
+        .isEqualTo(Command.Code.STARLARK_OPTIONS_PARSE_FAILURE);
+  }
+
+  private void configureMode(boolean skymeld, boolean keepGoing) {
+    configureSkymeld(skymeld);
+    addOptions(keepGoing ? "--keep_going" : "--nokeep_going");
+  }
+
+  private void stubIoError(Path path) {
+    getStubbableFileSystem().stubInputStreamError(path, new IOException("Input/output error"));
+  }
+
+  private Path writeStringFlag(String pkg, String name, boolean isFlag, String visibility)
+      throws IOException {
+    write(
+        pkg + "/defs.bzl",
+        """
+        string_setting = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = %s),
+        )
+        """
+            .formatted(isFlag ? "True" : "False"));
+    return write(
+        pkg + "/BUILD",
+        """
+        load(":defs.bzl", "string_setting")
+        string_setting(
+            name = "%s",
+            build_setting_default = "default",
+            visibility = ["%s"],
+        )
+        """
+            .formatted(name, visibility));
+  }
+
+  private void writeAttrTransitionPackage(String pkg, String outputKey, String returnEntry)
+      throws IOException {
+    write(
+        pkg + "/defs.bzl",
+        """
+        _t = transition(
+            implementation = lambda settings, attr: {%s},
+            inputs = [],
+            outputs = ["%s"],
+        )
+        my_rule = rule(
+            implementation = lambda ctx: [],
+            attrs = {"dep": attr.label(cfg = _t)},
+        )
+        """
+            .formatted(returnEntry, outputKey));
+    write(pkg + "/BUILD", "load(':defs.bzl', 'my_rule')", "my_rule(name = 'a', dep = '//dep:dep')");
+  }
+
+  private void writeRuleTransitionPackage(String pkg, String outputKey, String returnEntry)
+      throws IOException {
+    write(
+        pkg + "/defs.bzl",
+        """
+        _t = transition(
+            implementation = lambda settings, attr: {%s},
+            inputs = [],
+            outputs = ["%s"],
+        )
+        my_rule = rule(
+            implementation = lambda ctx: [],
+            cfg = _t,
+        )
+        """
+            .formatted(returnEntry, outputKey));
+    write(pkg + "/BUILD", "load(':defs.bzl', 'my_rule')", "my_rule(name = 'a')");
   }
 
   private static final class StubbableUnixFileSystem extends UnixFileSystem {

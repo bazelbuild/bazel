@@ -90,6 +90,7 @@ import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration.Co
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteAnalysisCaching;
 import com.google.devtools.build.lib.skyframe.BuildResultListener;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
 import com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeBuildView.BuildDriverKeyTestContext;
@@ -1218,14 +1219,17 @@ public class BuildTool {
                   .build());
       reportExceptionError(e);
     } catch (OptionsParsingException e) {
+      DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
       detailedExitCode =
-          DetailedExitCode.of(
-              FailureDetail.newBuilder()
-                  .setMessage(Strings.nullToEmpty(e.getMessage()))
-                  .setCommand(
-                      FailureDetails.Command.newBuilder()
-                          .setCode(FailureDetails.Command.Code.OPTIONS_PARSE_FAILURE))
-                  .build());
+          infraExitCode != null
+              ? infraExitCode
+              : DetailedExitCode.of(
+                  FailureDetail.newBuilder()
+                      .setMessage(Strings.nullToEmpty(e.getMessage()))
+                      .setCommand(
+                          FailureDetails.Command.newBuilder()
+                              .setCode(FailureDetails.Command.Code.OPTIONS_PARSE_FAILURE))
+                      .build());
       reportExceptionError(e);
     }
     // Don't add a `catch (Throwable throwable)` or similar here. The purpose of this method is to

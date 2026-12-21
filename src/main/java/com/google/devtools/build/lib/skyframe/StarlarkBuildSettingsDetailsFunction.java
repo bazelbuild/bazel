@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.Type;
+import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -395,16 +396,30 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
         if (env.valuesMissing()) {
           return null;
         }
+        NoSuchPackageException packageError = null;
+        boolean hasMissing = false;
         for (PackageIdentifier packageKey : buildSettingPackageKeys) {
           try {
             SkyValue skyValue = newlyLoaded.getOrThrow(packageKey, NoSuchPackageException.class);
             if (skyValue == null) {
-              return null;
+              hasMissing = true;
+              continue;
             }
             buildSettingPackages.put(packageKey, (PackageValue) skyValue);
           } catch (NoSuchPackageException e) {
-            throw new TransitionException(e);
+            if (packageError == null
+                || DetailedExitCodeComparator.INSTANCE.compare(
+                        e.getDetailedExitCode(), packageError.getDetailedExitCode())
+                    > 0) {
+              packageError = e;
+            }
           }
+        }
+        if (packageError != null) {
+          throw new TransitionException(packageError);
+        }
+        if (hasMissing) {
+          return null;
         }
         for (PackageIdentifier packageKey : existingFeatureFlagPackageKeys) {
           try {
