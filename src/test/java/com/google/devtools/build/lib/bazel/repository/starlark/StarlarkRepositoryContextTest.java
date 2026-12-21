@@ -93,7 +93,6 @@ import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.Location;
 import net.starlark.java.syntax.ParserInput;
 import org.junit.Before;
-import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
@@ -104,7 +103,7 @@ import org.mockito.Mockito;
 @RunWith(JUnit4.class)
 public final class StarlarkRepositoryContextTest {
 
-  @Rule public final TemporaryFolder tempFolder = new TemporaryFolder();
+  @org.junit.Rule public final TemporaryFolder tempFolder = new TemporaryFolder();
 
   private Scratch scratch;
   private Path outputBase;
@@ -794,7 +793,7 @@ public final class StarlarkRepositoryContextTest {
         .contains("Cannot write outside of the repository directory");
     assertThat(outsideDir.getRelative("file.txt").exists()).isFalse();
 
-    StarlarkPath patchFile = context.getPath("my.patch", thread);
+    StarlarkPath patchFile = context.getPath("my.patch");
     context.createFile(patchFile, "--- foo\n+++ foo\n" + ONE_LINE_PATCH, false, true, thread);
     RepositoryFunctionException patchEx =
         assertThrows(

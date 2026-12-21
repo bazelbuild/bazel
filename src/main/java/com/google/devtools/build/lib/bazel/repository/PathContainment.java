@@ -54,7 +54,7 @@ public final class PathContainment {
    * @throws IOException if filesystem metadata or symlink targets cannot be read
    */
   public static boolean isWithinRoot(Path root, Path target, boolean checkLeaf) throws IOException {
-    if (!target.startsWith(root)) {
+    if (!startsWithCaseSensitive(target, root)) {
       return false;
     }
     if (!root.exists(Symlinks.NOFOLLOW)) {
@@ -125,9 +125,9 @@ public final class PathContainment {
       }
       Path absTarget = root.getFileSystem().getPath(rawTarget);
       Path prefix =
-          absTarget.startsWith(canonicalRoot)
+          startsWithCaseSensitive(absTarget, canonicalRoot)
               ? canonicalRoot
-              : (absTarget.startsWith(root) ? root : null);
+              : (startsWithCaseSensitive(absTarget, root) ? root : null);
       if (prefix == null) {
         return null;
       }
@@ -138,5 +138,24 @@ public final class PathContainment {
       remaining.addFirst(segment);
     }
     return base;
+  }
+
+  private static boolean startsWithCaseSensitive(Path path, Path prefix) {
+    if (!path.startsWith(prefix)) {
+      return false;
+    }
+    String pathStr = path.getPathString();
+    String prefixStr = prefix.getPathString();
+    // On release-8.9.1, WindowsOsPathPolicy makes Path#startsWith case-insensitive (unlike Bazel
+    // 9+). Keep drive-letter matching case-insensitive on Windows, while comparing all remaining
+    // segments case-sensitively so case-mismatched paths cannot match.
+    int start =
+        File.separatorChar == '\\'
+                && prefixStr.length() >= 3
+                && prefixStr.charAt(1) == ':'
+                && prefixStr.charAt(2) == '/'
+            ? 1
+            : 0;
+    return pathStr.regionMatches(start, prefixStr, start, prefixStr.length() - start);
   }
 }

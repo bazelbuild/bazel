@@ -1037,12 +1037,12 @@ public final class PatchUtilTest {
   @Test
   public void testPatchRejectsCaseMismatchedAbsoluteSymlink() throws Exception {
     // A case-sensitive file system that, like case-sensitive volumes on macOS, still reports that it
-    // may be case-insensitive. A case-only match of the root must not be trusted.
+    // is not case-sensitive. A case-only match of the root must not be trusted.
     FileSystem caseSensitiveFs =
         new InMemoryFileSystem(DigestHashFunction.SHA256) {
           @Override
-          public boolean mayBeCaseOrNormalizationInsensitive() {
-            return true;
+          public boolean isFilePathCaseSensitive() {
+            return false;
           }
         };
     Path repoDir = caseSensitiveFs.getPath("/root/repo");
