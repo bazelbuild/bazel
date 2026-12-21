@@ -14,7 +14,6 @@
 package com.google.devtools.build.lib.remote.merkletree;
 
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
-import static com.google.devtools.build.lib.remote.util.DigestUtil.DIGEST_COMPARATOR;
 import static java.util.Comparator.comparing;
 
 import build.bazel.remote.execution.v2.Digest;
@@ -93,39 +92,17 @@ public sealed interface MerkleTree {
    * uploaded, it's crucial to keep the memory footprint of this class as low as possible.
    */
   final class Uploadable implements MerkleTree {
-    private static final Comparator<FileArtifactValue> FILE_ARTIFACT_VALUE_COMPARATOR =
+    // Unsigned byte order preserves the order of the lowercase hex hashes in allDigests().
+    static final Comparator<FileArtifactValue> BLOB_KEY_COMPARATOR =
         comparing(FileArtifactValue::getDigest, UnsignedBytes.lexicographicalComparator())
             .thenComparingLong(FileArtifactValue::getSize);
-    static final Comparator<Object> DIGEST_AND_METADATA_COMPARATOR =
-        (o1, o2) ->
-            switch (o1) {
-              case Digest digest1 ->
-                  DIGEST_COMPARATOR.compare(
-                      digest1,
-                      switch (o2) {
-                        case Digest digest2 -> digest2;
-                        case FileArtifactValue metadata2 -> adaptToDigest(metadata2);
-                        default -> throw new IllegalStateException("Unexpected blob type: " + o2);
-                      });
-              case FileArtifactValue metadata1 ->
-                  switch (o2) {
-                    case FileArtifactValue metadata2 ->
-                        FILE_ARTIFACT_VALUE_COMPARATOR.compare(metadata1, metadata2);
-                    case Digest digest2 ->
-                        DIGEST_COMPARATOR.compare(adaptToDigest(metadata1), digest2);
-                    default -> throw new IllegalStateException("Unexpected blob type: " + o2);
-                  };
-              default -> throw new IllegalStateException("Unexpected blob type: " + o1);
-            };
-    private final RootOnly.BlobsUploaded root;
-    private final ImmutableSortedMap<
-            /* Digest | FileArtifactValue */ Object, /* byte[] | ActionInput */ Object>
-        blobs;
 
-    Uploadable(
-        RootOnly.BlobsUploaded root,
-        SortedMap</* Digest | FileArtifactValue */ Object, /* byte[] | ActionInput */ Object>
-            blobs) {
+    private final RootOnly.BlobsUploaded root;
+    // Each upload reads from a byte[], a DeterministicWriter, or an ActionInput. Key all
+    // three by binary hash and size so comparisons can use existing file metadata directly.
+    private final ImmutableSortedMap<FileArtifactValue, Object> blobs;
+
+    Uploadable(RootOnly.BlobsUploaded root, SortedMap<FileArtifactValue, Object> blobs) {
       this.root = root;
       // A sorted map requires less memory than a regular hash map as it only stores two flat sorted
       // arrays. Access performance is not critical since it's only used to find missing blobs,
@@ -149,13 +126,13 @@ public sealed interface MerkleTree {
     }
 
     public Collection<Digest> allDigests() {
-      return Collections2.transform(blobs.keySet(), MerkleTree.Uploadable::adaptToDigest);
+      return Collections2.transform(blobs.keySet(), MerkleTree.Uploadable::toDigest);
     }
 
     @VisibleForTesting
     public Map<Digest, Object> blobs() {
       return blobs.entrySet().stream()
-          .collect(toImmutableMap(e -> adaptToDigest(e.getKey()), Map.Entry::getValue));
+          .collect(toImmutableMap(e -> toDigest(e.getKey()), Map.Entry::getValue));
     }
 
     @Override
@@ -172,7 +149,8 @@ public sealed interface MerkleTree {
         RemoteActionExecutionContext context,
         Digest digest,
         boolean force) {
-      return switch (blobs.get(digest)) {
+      var blob = blobs.get(blobKey(digest));
+      return switch (blob) {
         case byte[] data -> Optional.of(uploader.uploadBlob(context, digest, data, force));
         case DeterministicWriter deterministicWriter ->
             Optional.of(
@@ -186,17 +164,17 @@ public sealed interface MerkleTree {
                     actionInput.getExecPath(),
                     force));
         case null -> Optional.empty();
-        default -> throw new IllegalStateException("Unexpected blob type: " + blobs.get(digest));
+        default -> throw new IllegalStateException("Unexpected blob type: " + blob);
       };
     }
 
-    private static Digest adaptToDigest(Object key) {
-      return switch (key) {
-        case Digest digest -> digest;
-        case FileArtifactValue metadata ->
-            DigestUtil.buildDigest(metadata.getDigest(), metadata.getSize());
-        default -> throw new IllegalStateException("Unexpected blob type: " + key);
-      };
+    private static Digest toDigest(FileArtifactValue key) {
+      return DigestUtil.buildDigest(key.getDigest(), key.getSize());
+    }
+
+    static FileArtifactValue blobKey(Digest digest) {
+      return FileArtifactValue.createForVirtualActionInput(
+          DigestUtil.toBinaryDigest(digest), digest.getSizeBytes());
     }
   }
 }
