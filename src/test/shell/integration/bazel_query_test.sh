@@ -1299,6 +1299,29 @@ EOF
   expect_log "\"//foo:c.sh\"$"
 }
 
+function test_query_factored_graph_compares_both_neighbor_sets() {
+  mkdir -p foo
+  touch foo/x foo/y foo/z
+  cat > foo/BUILD <<'EOF'
+filegroup(name = "p", srcs = [":a", ":b", ":c", ":d"])
+filegroup(name = "q", srcs = [":a", ":b", ":d"])
+filegroup(name = "r", srcs = [":c"])
+
+filegroup(name = "a", srcs = ["x", "y"])
+filegroup(name = "b", srcs = ["y", "x"])
+filegroup(name = "c", srcs = ["x", "y"])
+filegroup(name = "d", srcs = ["x", "z"])
+EOF
+  bazel query --output=graph --graph:factored --order_output=full --noimplicit_deps \
+      'deps(//foo:p + //foo:q + //foo:r)' > "$TEST_log"
+
+  # Each of a, b, c and d has two parents and two children. Only a and b
+  # share both sets, despite declaring their srcs in opposite order.
+  expect_log_once '^  "//foo:a\\n//foo:b"$'
+  expect_log_once '^  "//foo:c"$'
+  expect_log_once '^  "//foo:d"$'
+}
+
 function test_query_factored_graph_with_cycles_output() {
   mkdir -p foo
   cat > foo/BUILD <<'EOF'
