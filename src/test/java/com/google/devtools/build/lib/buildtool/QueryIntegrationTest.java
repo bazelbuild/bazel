@@ -1115,6 +1115,23 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
   }
 
   @Test
+  public void queryLimitsFilesystemCheckerThreads() throws Exception {
+    var workers = ConcurrentHashMap.<Thread>newKeySet();
+    // With the default limit, multiple workers would check these BUILD files.
+    for (int i = 0; i < 100; i++) {
+      Path build = write("pkgs/p" + i + "/BUILD", "filegroup(name = 'lib')");
+      fs.watchedPaths.put(build.asFragment(), () -> workers.add(Thread.currentThread()));
+    }
+    assertSuccessfulExitCode(getQueryResult("//pkgs/..."));
+
+    // getQueryResult skips BlazeRuntime.afterCommand, which normally clears the syscall cache.
+    syscallCache.clear();
+    workers.clear();
+    assertSuccessfulExitCode(getQueryResult("//pkgs/...", "--experimental_fsvc_threads=1"));
+    assertThat(workers).hasSize(1);
+  }
+
+  @Test
   public void skyQueryStatExtensionPackage() throws Exception {
     write("foo/BUILD", "load('//foo/bar:bar.bzl', 'sym')");
     write("foo/bar/bar.bzl", "sym = 0");

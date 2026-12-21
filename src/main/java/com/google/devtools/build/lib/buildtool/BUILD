@@ -13,7 +13,10 @@ filegroup(
 
 java_library(
     name = "build_request_options",
-    srcs = ["BuildRequestOptions.java"],
+    srcs = [
+        "BuildRequestOptions.java",
+        "FsvcThreadsOption.java",
+    ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/analysis/config:core_option_converters",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
@@ -171,6 +174,7 @@ java_library(
             "CommandPrecompleteEvent.java",
             "ConfigSymlink.java",
             "ExecutionProgressReceiver.java",
+            "FsvcThreadsOption.java",
             "OutputDirectoryLinksUtils.java",
             "SymlinkForest.java",
         ],
