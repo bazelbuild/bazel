@@ -572,7 +572,21 @@ public class ModuleFileGlobals {
         String byWhat,
         ImmutableList<StarlarkThread.CallStackEntry> stack)
         throws EvalException {
-      usageBuilder.addImport(localRepoName, exportedName, byWhat, stack);
+      addImport(localRepoName, exportedName, exportedName, byWhat, stack);
+    }
+
+    /**
+     * Adds an import whose exported name was expanded from {@code template}, which may contain
+     * {@code {name}} and {@code {version}} placeholders.
+     */
+    void addImport(
+        String localRepoName,
+        String exportedName,
+        String template,
+        String byWhat,
+        ImmutableList<StarlarkThread.CallStackEntry> stack)
+        throws EvalException {
+      usageBuilder.addImport(localRepoName, exportedName, template, byWhat, stack);
       proxyBuilder.addImport(localRepoName, exportedName);
     }
 
@@ -679,11 +693,11 @@ public class ModuleFileGlobals {
     String moduleVersion = context.getModuleBuilder().getVersion().normalized();
     for (Map.Entry<String, String> entry :
         Dict.cast(kwargs, String.class, String.class, "kwargs").entrySet()) {
+      String template = entry.getValue();
+      String exportedName =
+          ModuleExtensionUsage.expandRepoName(template, moduleName, moduleVersion);
       extensionProxy.addImport(
-          entry.getKey(),
-          entry.getValue().replace("{name}", moduleName).replace("{version}", moduleVersion),
-          "by a use_repo() call",
-          stack);
+          entry.getKey(), exportedName, template, "by a use_repo() call", stack);
     }
   }
 
