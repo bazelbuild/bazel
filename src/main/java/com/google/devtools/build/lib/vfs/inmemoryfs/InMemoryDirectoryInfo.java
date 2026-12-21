@@ -14,9 +14,11 @@
 package com.google.devtools.build.lib.vfs.inmemoryfs;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.clock.Clock;
-import java.util.Collection;
+import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem.DirectoryEntry;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 
@@ -28,17 +30,44 @@ import javax.annotation.Nullable;
  */
 final class InMemoryDirectoryInfo extends InMemoryContentInfo {
 
-  private final Map<String, InMemoryContentInfo> directoryContent;
+  // getSize() can be called on a FileStatus outside the filesystem monitor.
+  private volatile Map<String, DirectoryEntry> directoryContent;
 
-  InMemoryDirectoryInfo(Clock clock) {
-    this(clock, /* expectedChildCount= */ 0);
+  @Nullable private final Mount mount;
+
+  // One creation time for the entire tree, including files opened long after installation.
+  record Mount(Clock clock, long timeNanos, InMemoryFileSystem.FileFactory files) {
+    InMemoryContentInfo materialize(FileSystemSnapshot child) {
+      return switch (child) {
+        case FileSystemSnapshot.Directory dir -> new InMemoryDirectoryInfo(dir, this);
+        case FileSystemSnapshot.Symlink link ->
+            new InMemoryLinkInfo(clock, link.target(), timeNanos);
+        case FileSystemSnapshot.RegularFile file -> files.create(file, clock, timeNanos);
+      };
+    }
   }
 
-  /** Creates a directory info that is presized for the expected number of children. */
-  InMemoryDirectoryInfo(Clock clock, int expectedChildCount) {
+  InMemoryDirectoryInfo(Clock clock) {
     super(clock);
-    this.directoryContent = HashMap.newHashMap(expectedChildCount);
+    directoryContent = HashMap.newHashMap(0);
+    mount = null;
     setExecutable(true);
+  }
+
+  InMemoryDirectoryInfo(FileSystemSnapshot.Directory tree, Mount mount) {
+    super(mount.clock(), 0755, mount.timeNanos());
+    this.directoryContent = ImmutableMap.copyOf(tree.children());
+    this.mount = mount;
+  }
+
+  // Listing, sizing or probing a directory needn't copy its contents. After the first
+  // materialization or mutation, each slot owns just the descriptor or inode it needs.
+  private Map<String, DirectoryEntry> mutableChildren() {
+    if (directoryContent instanceof ImmutableMap) {
+      // Looking up an inode must not change the order of a subsequent directory listing.
+      directoryContent = new LinkedHashMap<>(directoryContent);
+    }
+    return directoryContent;
   }
 
   /**
@@ -48,7 +77,7 @@ final class InMemoryDirectoryInfo extends InMemoryContentInfo {
   void addChild(String name, InMemoryContentInfo inode) {
     Preconditions.checkNotNull(name);
     Preconditions.checkNotNull(inode);
-    if (directoryContent.put(name, inode) != null) {
+    if (mutableChildren().put(name, inode) != null) {
       throw new IllegalArgumentException("File already exists: " + name);
     }
     markModificationTime();
@@ -60,20 +89,26 @@ final class InMemoryDirectoryInfo extends InMemoryContentInfo {
    */
   @Nullable
   InMemoryContentInfo getChild(String name) {
-    return directoryContent.get(name);
+    DirectoryEntry entry = directoryContent.get(name);
+    if (entry instanceof FileSystemSnapshot stored) {
+      var inode = Preconditions.checkNotNull(mount).materialize(stored);
+      mutableChildren().put(name, inode);
+      return inode;
+    }
+    return (InMemoryContentInfo) entry; // May be null.
   }
 
   /** Removes a previously existing child from the directory specified by this object. */
   void removeChild(String name) {
-    if (directoryContent.remove(name) == null) {
+    if (mutableChildren().remove(name) == null) {
       throw new IllegalArgumentException(name + " is not a member of this directory");
     }
     markModificationTime();
   }
 
   /** Returns the contents of this directory. */
-  Collection<String> getAllChildren() {
-    return directoryContent.keySet();
+  Map<String, DirectoryEntry> getAllChildren() {
+    return directoryContent;
   }
 
   @Override

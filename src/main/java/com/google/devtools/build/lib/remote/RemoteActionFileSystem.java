@@ -975,6 +975,12 @@ public class RemoteActionFileSystem extends FileSystem {
       super(clock);
     }
 
+    RemoteInMemoryFileInfo(
+        Clock clock, int permissions, long creationTimeNanos, FileArtifactValue metadata) {
+      super(clock, permissions, creationTimeNanos);
+      this.metadata = metadata;
+    }
+
     private void set(FileArtifactValue metadata) {
       this.metadata = metadata;
     }

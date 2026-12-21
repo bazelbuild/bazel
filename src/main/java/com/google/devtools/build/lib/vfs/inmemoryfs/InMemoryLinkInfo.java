@@ -30,7 +30,11 @@ final class InMemoryLinkInfo extends InMemoryContentInfo {
   private final PathFragment normalizedLinkContent;
 
   InMemoryLinkInfo(Clock clock, PathFragment linkContent) {
-    super(clock);
+    this(clock, linkContent, clock.currentTimeMillis() * 1_000_000);
+  }
+
+  InMemoryLinkInfo(Clock clock, PathFragment linkContent, long timeNanos) {
+    super(clock, 0644, timeNanos);
     this.linkContent = linkContent;
     this.normalizedLinkContent = linkContent;
   }
