@@ -26,6 +26,8 @@ import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.packages.AttributeTransitionData;
 import com.google.devtools.build.lib.skyframe.BzlLoadFailedException;
 import com.google.devtools.build.lib.skyframe.BzlLoadValue;
+import com.google.devtools.build.lib.skyframe.DetailedException;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -39,18 +41,44 @@ public final class StarlarkExecTransitionLoader {
 
   /** Thrown when the Starlark transition failed to load. */
   public static class StarlarkExecTransitionLoadingException extends Exception {
+    @Nullable private final DetailedExitCode detailedExitCode;
+
     public StarlarkExecTransitionLoadingException(String context, String ref, String message) {
-      this(
+      this(context, ref, message, /* detailedExitCode= */ null);
+    }
+
+    public StarlarkExecTransitionLoadingException(
+        String context, String ref, String message, @Nullable DetailedExitCode detailedExitCode) {
+      super(
           String.format(
               "Bad Starlark transition reference from %s: %s. %s.", context, ref, message));
+      this.detailedExitCode = detailedExitCode;
     }
 
     public StarlarkExecTransitionLoadingException(String message) {
       super(message);
+      this.detailedExitCode = null;
     }
 
-    public StarlarkExecTransitionLoadingException(Throwable cause) {
+    public StarlarkExecTransitionLoadingException(Exception cause) {
       super(cause);
+      this.detailedExitCode = DetailedException.getDetailedExitCode(cause);
+    }
+
+    @Nullable
+    public DetailedExitCode getDetailedExitCode() {
+      return detailedExitCode;
+    }
+
+    /**
+     * Returns the underlying {@link DetailedExitCode} if it represents an infrastructure failure,
+     * or {@code null} so callers preserve their default user-error codes.
+     */
+    @Nullable
+    public DetailedExitCode getInfrastructureDetailedExitCode() {
+      return detailedExitCode != null && detailedExitCode.getExitCode().isInfrastructureFailure()
+          ? detailedExitCode
+          : null;
     }
   }
 
@@ -103,7 +131,8 @@ public final class StarlarkExecTransitionLoader {
                   ? BzlLoadValue.keyForBuiltins(parsedRef.bzlFile())
                   : BzlLoadValue.keyForBuild(parsedRef.bzlFile()));
     } catch (BzlLoadFailedException e) {
-      throw new StarlarkExecTransitionLoadingException(flagName, userRef, e.getMessage());
+      throw new StarlarkExecTransitionLoadingException(
+          flagName, userRef, e.getMessage(), e.getDetailedExitCode());
     }
     if (bzlValue == null) {
       return null;

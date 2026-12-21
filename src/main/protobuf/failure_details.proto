@@ -1390,7 +1390,7 @@ message StarlarkLoading {
     EVAL_ERROR = 4 [(metadata) = { exit_code: 1 }];
     CONTAINING_PACKAGE_NOT_FOUND = 5 [(metadata) = { exit_code: 1 }];
     PACKAGE_NOT_FOUND = 6 [(metadata) = { exit_code: 1 }];
-    IO_ERROR = 7 [(metadata) = { exit_code: 1 }];
+    IO_ERROR = 7 [(metadata) = { exit_code: 36 }];
     LABEL_CROSSES_PACKAGE_BOUNDARY = 8 [(metadata) = { exit_code: 1 }];
     BUILTINS_ERROR = 9 [(metadata) = { exit_code: 1 }];
     VISIBILITY_ERROR = 10 [(metadata) = { exit_code: 1 }];

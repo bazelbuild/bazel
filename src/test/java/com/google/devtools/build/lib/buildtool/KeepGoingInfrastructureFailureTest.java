@@ -19,25 +19,57 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.actions.BuildFailedException;
+import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
+import com.google.devtools.build.lib.analysis.config.BuildOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
+import com.google.devtools.build.lib.analysis.configuredtargets.AbstractConfiguredTarget;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
+import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.Order;
+import com.google.devtools.build.lib.packages.AspectDescriptor;
+import com.google.devtools.build.lib.packages.AspectParameters;
+import com.google.devtools.build.lib.packages.Info;
+import com.google.devtools.build.lib.packages.Package;
+import com.google.devtools.build.lib.packages.Provider;
+import com.google.devtools.build.lib.packages.StarlarkAspectClass;
 import com.google.devtools.build.lib.runtime.BlazeCommandDispatcher;
 import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.commands.BuildCommand;
 import com.google.devtools.build.lib.runtime.commands.CanonicalizeCommand;
+import com.google.devtools.build.lib.runtime.commands.InfoCommand;
 import com.google.devtools.build.lib.server.FailureDetails.Analysis;
 import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration;
 import com.google.devtools.build.lib.server.FailureDetails.Command;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
+import com.google.devtools.build.lib.server.FailureDetails.StarlarkLoading;
+import com.google.devtools.build.lib.skyframe.AspectCreationException;
+import com.google.devtools.build.lib.skyframe.AspectKeyCreator;
+import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
+import com.google.devtools.build.lib.skyframe.BzlLoadValue;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
+import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
+import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.util.io.RecordingOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.skyframe.EvaluationResult;
+import com.google.devtools.build.skyframe.IntVersion;
+import com.google.devtools.build.skyframe.NodeEntry;
+import com.google.devtools.build.skyframe.NodeEntry.DependencyState;
+import com.google.devtools.build.skyframe.QueryableGraph.Reason;
+import com.google.devtools.build.skyframe.SkyValue;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
@@ -55,6 +87,26 @@ import org.junit.runner.RunWith;
  */
 @RunWith(TestParameterInjector.class)
 public final class KeepGoingInfrastructureFailureTest extends BuildIntegrationTestCase {
+
+  private static final String SIMPLE_ASPECT_BZL =
+      """
+      def _impl(target, ctx):
+          return []
+
+      my_aspect = aspect(implementation = _impl)
+      """;
+
+  private static final String SIMPLE_EXEC_TRANSITION_BZL =
+      """
+      def _impl(settings, attr):
+          return {"//command_line_option:is exec configuration": True}
+
+      my_transition = transition(
+          implementation = _impl,
+          inputs = [],
+          outputs = ["//command_line_option:is exec configuration"],
+      )
+      """;
 
   @Override
   protected boolean realFileSystem() {
@@ -75,18 +127,28 @@ public final class KeepGoingInfrastructureFailureTest extends BuildIntegrationTe
   @Override
   protected void setupOptions() throws Exception {
     super.setupOptions();
-    getRuntime().overrideCommands(ImmutableList.of(new BuildCommand(), new CanonicalizeCommand()));
+    getRuntime()
+        .overrideCommands(
+            ImmutableList.of(new BuildCommand(), new CanonicalizeCommand(), new InfoCommand()));
     dispatcher = new BlazeCommandDispatcher(getRuntime());
   }
 
-  private BlazeCommandResult runBuildCommand(String... targets) throws Exception {
+  private BlazeCommandResult runCommand(String command, String... commandArgs) throws Exception {
     ImmutableList<String> args =
         ImmutableList.<String>builder()
-            .add("build")
+            .add(command)
             .addAll(runtimeWrapper.getOptions())
-            .add(targets)
+            .add(commandArgs)
             .build();
     return dispatcher.exec(args, /* clientDescription= */ "test", outErr);
+  }
+
+  private BlazeCommandResult runBuildCommand(String... targets) throws Exception {
+    return runCommand("build", targets);
+  }
+
+  private BlazeCommandResult runInfoCommand(String... keys) throws Exception {
+    return runCommand("info", keys);
   }
 
   private BlazeCommandResult runCanonicalizeFlagsCommand(
@@ -115,6 +177,21 @@ public final class KeepGoingInfrastructureFailureTest extends BuildIntegrationTe
     assertThat(exitCode.getFailureDetail().getPackageLoading().getCode())
         .isEqualTo(PackageLoading.Code.OTHER_IO_EXCEPTION);
     assertThat(exitCode.getFailureDetail().getMessage()).contains("Input/output error");
+  }
+
+  private void assertStarlarkLoadingIoError(DetailedExitCode exitCode) {
+    assertThat(exitCode).isNotNull();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(exitCode.getFailureDetail().getStarlarkLoading().getCode())
+        .isEqualTo(StarlarkLoading.Code.IO_ERROR);
+    assertThat(exitCode.getFailureDetail().getMessage()).contains("Input/output error");
+  }
+
+  private void assertInvalidConfiguration(DetailedExitCode exitCode) {
+    assertThat(exitCode).isNotNull();
+    assertThat(exitCode.getExitCode()).isEqualTo(ExitCode.COMMAND_LINE_ERROR);
+    assertThat(exitCode.getFailureDetail().getBuildConfiguration().getCode())
+        .isEqualTo(BuildConfiguration.Code.INVALID_CONFIGURATION);
   }
 
   @Test
@@ -324,14 +401,7 @@ public final class KeepGoingInfrastructureFailureTest extends BuildIntegrationTe
     configureSkymeld(skymeld);
     addOptions("--keep_going", "--aspects=//asp:defs.bzl%my_aspect");
     Path aspBuild = write("asp/BUILD");
-    write(
-        "asp/defs.bzl",
-        """
-        def _impl(target, ctx):
-            return []
-
-        my_aspect = aspect(implementation = _impl)
-        """);
+    write("asp/defs.bzl", SIMPLE_ASPECT_BZL);
     write("a/BUILD", "filegroup(name = 'a')");
     getStubbableFileSystem().stubStatError(aspBuild, new IOException("Input/output error"));
 
@@ -348,20 +418,379 @@ public final class KeepGoingInfrastructureFailureTest extends BuildIntegrationTe
     configureSkymeld(skymeld);
     addOptions("--nokeep_going", "--aspects=//asp:defs.bzl%my_aspect");
     Path aspBuild = write("asp/BUILD");
-    write(
-        "asp/defs.bzl",
-        """
-        def _impl(target, ctx):
-            return []
-
-        my_aspect = aspect(implementation = _impl)
-        """);
+    write("asp/defs.bzl", SIMPLE_ASPECT_BZL);
     write("a/BUILD", "filegroup(name = 'a')");
     getStubbableFileSystem().stubStatError(aspBuild, new IOException("Input/output error"));
 
     BlazeCommandResult commandResult = runBuildCommand("//a:a");
 
     assertOtherIoException(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void topLevelAspectStarlarkIoException_keepGoing_preservesStarlarkLoadingIoError(
+      @TestParameter boolean skymeld, @TestParameter boolean statError) throws Exception {
+    configureSkymeld(skymeld);
+    addOptions("--keep_going", "--aspects=//asp:defs.bzl%my_aspect");
+    write("asp/BUILD");
+    Path aspBzl = write("asp/defs.bzl", SIMPLE_ASPECT_BZL);
+    write("a/BUILD", "filegroup(name = 'a')");
+    if (statError) {
+      getStubbableFileSystem().stubStatError(aspBzl, new IOException("Input/output error"));
+    } else {
+      getStubbableFileSystem().stubInputStreamError(aspBzl, new IOException("Input/output error"));
+    }
+
+    BuildFailedException thrown =
+        assertThrows(BuildFailedException.class, () -> buildTarget("//a:a"));
+
+    assertStarlarkLoadingIoError(thrown.getDetailedExitCode());
+    assertStarlarkLoadingIoError(getResult().getDetailedExitCode());
+  }
+
+  @Test
+  public void topLevelAspectStarlarkIoException_noKeepGoing_preservesStarlarkLoadingIoError(
+      @TestParameter boolean skymeld, @TestParameter boolean statError) throws Exception {
+    configureSkymeld(skymeld);
+    addOptions("--nokeep_going", "--aspects=//asp:defs.bzl%my_aspect");
+    write("asp/BUILD");
+    Path aspBzl = write("asp/defs.bzl", SIMPLE_ASPECT_BZL);
+    write("a/BUILD", "filegroup(name = 'a')");
+    if (statError) {
+      getStubbableFileSystem().stubStatError(aspBzl, new IOException("Input/output error"));
+    } else {
+      getStubbableFileSystem().stubInputStreamError(aspBzl, new IOException("Input/output error"));
+    }
+
+    BlazeCommandResult commandResult = runBuildCommand("//a:a");
+
+    assertStarlarkLoadingIoError(commandResult.getDetailedExitCode());
+  }
+
+  @Test
+  public void execConfigBzlReadIoError_preservesStarlarkLoadingIoError(
+      @TestParameter boolean keepGoing, @TestParameter boolean skymeld) throws Exception {
+    configureSkymeld(skymeld);
+    addOptions(
+        keepGoing ? "--keep_going" : "--nokeep_going",
+        "--experimental_exec_config=//exec:defs.bzl%my_transition");
+    write("exec/BUILD");
+    Path execBzl = write("exec/defs.bzl", SIMPLE_EXEC_TRANSITION_BZL);
+    write("a/BUILD", "filegroup(name = 'a')");
+    getStubbableFileSystem().stubInputStreamError(execBzl, new IOException("Input/output error"));
+
+    BlazeCommandResult result = runBuildCommand("//a:a");
+
+    assertStarlarkLoadingIoError(result.getDetailedExitCode());
+  }
+
+  @Test
+  public void execConfigTransitiveBzlReadIoError_preservesStarlarkLoadingIoError(
+      @TestParameter boolean keepGoing) throws Exception {
+    addOptions(
+        keepGoing ? "--keep_going" : "--nokeep_going",
+        "--experimental_exec_config=//exec:defs.bzl%my_transition");
+    write("exec/BUILD");
+    Path helperBzl = write("exec/helper.bzl", "IS_EXEC = True");
+    write(
+        "exec/defs.bzl",
+        """
+        load(":helper.bzl", "IS_EXEC")
+
+        def _impl(settings, attr):
+            return {"//command_line_option:is exec configuration": IS_EXEC}
+
+        my_transition = transition(
+            implementation = _impl,
+            inputs = [],
+            outputs = ["//command_line_option:is exec configuration"],
+        )
+        """);
+    write("a/BUILD", "filegroup(name = 'a')");
+    getStubbableFileSystem().stubInputStreamError(helperBzl, new IOException("Input/output error"));
+
+    BlazeCommandResult result = runBuildCommand("//a:a");
+
+    assertStarlarkLoadingIoError(result.getDetailedExitCode());
+  }
+
+  @Test
+  public void execConfigBzlStatIoError_preservesStarlarkLoadingIoError(
+      @TestParameter boolean keepGoing) throws Exception {
+    addOptions(
+        keepGoing ? "--keep_going" : "--nokeep_going",
+        "--experimental_exec_config=//exec:defs.bzl%my_transition");
+    write("exec/BUILD");
+    Path execBzl = write("exec/defs.bzl", SIMPLE_EXEC_TRANSITION_BZL);
+    write("a/BUILD", "filegroup(name = 'a')");
+    getStubbableFileSystem().stubStatError(execBzl, new IOException("Input/output error"));
+
+    BlazeCommandResult result = runBuildCommand("//a:a");
+
+    assertStarlarkLoadingIoError(result.getDetailedExitCode());
+  }
+
+  @Test
+  public void execConfigPackageBuildStatIoError_preservesOtherIoException(
+      @TestParameter boolean keepGoing) throws Exception {
+    addOptions(
+        keepGoing ? "--keep_going" : "--nokeep_going",
+        "--experimental_exec_config=//exec:defs.bzl%my_transition");
+    Path execBuild = write("exec/BUILD");
+    write("exec/defs.bzl", SIMPLE_EXEC_TRANSITION_BZL);
+    write("a/BUILD", "filegroup(name = 'a')");
+    getStubbableFileSystem().stubStatError(execBuild, new IOException("Input/output error"));
+
+    BlazeCommandResult result = runBuildCommand("//a:a");
+
+    assertOtherIoException(result.getDetailedExitCode());
+  }
+
+  @Test
+  public void execConfigBzlPermissionDenied_remainsInvalidConfiguration() throws Exception {
+    addOptions("--experimental_exec_config=//exec:defs.bzl%my_transition");
+    write("exec/BUILD");
+    Path execBzl = write("exec/defs.bzl", SIMPLE_EXEC_TRANSITION_BZL);
+    write("a/BUILD", "filegroup(name = 'a')");
+    getStubbableFileSystem()
+        .stubInputStreamError(
+            execBzl, new FileAccessException("exec/defs.bzl (Permission denied)"));
+
+    BlazeCommandResult result = runBuildCommand("//a:a");
+
+    assertInvalidConfiguration(result.getDetailedExitCode());
+  }
+
+  @Test
+  public void execConfigMissingBzl_remainsInvalidConfiguration() throws Exception {
+    addOptions("--experimental_exec_config=//exec:missing.bzl%my_transition");
+    write("exec/BUILD");
+    write("a/BUILD", "filegroup(name = 'a')");
+
+    BlazeCommandResult result = runBuildCommand("//a:a");
+
+    assertInvalidConfiguration(result.getDetailedExitCode());
+  }
+
+  @Test
+  public void infoWithExecConfigBzlReadIoError_preservesStarlarkLoadingIoError() throws Exception {
+    addOptions("--experimental_exec_config=//exec:defs.bzl%my_transition");
+    write("exec/BUILD");
+    Path execBzl = write("exec/defs.bzl", SIMPLE_EXEC_TRANSITION_BZL);
+    getStubbableFileSystem().stubInputStreamError(execBzl, new IOException("Input/output error"));
+
+    BlazeCommandResult result = runInfoCommand(getRuntime().getProductName() + "-bin");
+
+    assertStarlarkLoadingIoError(result.getDetailedExitCode());
+  }
+
+  @Test
+  public void infoWithExecConfigMissingBzl_remainsInvalidConfiguration() throws Exception {
+    addOptions("--experimental_exec_config=//exec:missing.bzl%my_transition");
+    write("exec/BUILD");
+
+    BlazeCommandResult result = runInfoCommand(getRuntime().getProductName() + "-bin");
+
+    assertInvalidConfiguration(result.getDetailedExitCode());
+  }
+
+  @Test
+  public void dependencyResolverExecConfigBzlReadIoError_preservesStarlarkLoadingIoError()
+      throws Exception {
+    write("bad_exec/BUILD");
+    Path badExecBzl = write("bad_exec/defs.bzl", SIMPLE_EXEC_TRANSITION_BZL);
+    ConfiguredTargetKey ctKey =
+        createConfiguredTargetKeyWithExecConfig("//bad_exec:defs.bzl%my_transition");
+    getStubbableFileSystem()
+        .stubInputStreamError(badExecBzl, new IOException("Input/output error"));
+
+    EvaluationResult<SkyValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), ctKey, /* keepGoing= */ false, events.reporter());
+
+    assertThat(result.hasError()).isTrue();
+    Exception exception = result.getError(ctKey).getException();
+    assertThat(exception).isInstanceOf(ConfiguredValueCreationException.class);
+    assertStarlarkLoadingIoError(
+        ((ConfiguredValueCreationException) exception).getDetailedExitCode());
+  }
+
+  @Test
+  public void dependencyResolverExecConfigMissingBzl_remainsConfiguredValueCreationFailed()
+      throws Exception {
+    write("bad_exec/BUILD");
+    ConfiguredTargetKey ctKey =
+        createConfiguredTargetKeyWithExecConfig("//bad_exec:missing.bzl%my_transition");
+
+    EvaluationResult<SkyValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), ctKey, /* keepGoing= */ false, events.reporter());
+
+    assertThat(result.hasError()).isTrue();
+    Exception exception = result.getError(ctKey).getException();
+    assertThat(exception).isInstanceOf(ConfiguredValueCreationException.class);
+    DetailedExitCode detailedExitCode =
+        ((ConfiguredValueCreationException) exception).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.BUILD_FAILURE);
+    assertThat(detailedExitCode.getFailureDetail().getAnalysis().getCode())
+        .isEqualTo(Analysis.Code.CONFIGURED_VALUE_CREATION_FAILED);
+  }
+
+  @Test
+  public void aspectFunctionBzlIoError_preservesStarlarkLoadingIoError(
+      @TestParameter boolean statError) throws Exception {
+    write("pkg/BUILD", "filegroup(name = 'base')");
+    write("asp/BUILD");
+    Path aspBzl = write("asp/defs.bzl", SIMPLE_ASPECT_BZL);
+
+    buildTarget("//pkg:base");
+    ConfiguredTarget baseTarget =
+        getResult().getActualTargets().stream()
+            .filter(t -> t.getLabel().equals(Label.parseCanonicalUnchecked("//pkg:base")))
+            .findFirst()
+            .orElseThrow();
+    ConfiguredTargetKey baseKey =
+        ConfiguredTargetKey.builder()
+            .setLabel(baseTarget.getLabel())
+            .setConfigurationKey(baseTarget.getConfigurationKey())
+            .build();
+    AspectKey aspectKey =
+        AspectKeyCreator.createAspectKey(
+            AspectDescriptor.of(
+                new StarlarkAspectClass(
+                    BzlLoadValue.keyForBuild(Label.parseCanonicalUnchecked("//asp:defs.bzl")),
+                    "my_aspect"),
+                AspectParameters.EMPTY),
+            baseKey);
+
+    if (statError) {
+      getStubbableFileSystem().stubStatError(aspBzl, new IOException("Input/output error"));
+    } else {
+      getStubbableFileSystem().stubInputStreamError(aspBzl, new IOException("Input/output error"));
+    }
+
+    EvaluationResult<SkyValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), aspectKey, /* keepGoing= */ false, events.reporter());
+
+    assertThat(result.hasError()).isTrue();
+    Exception exception = result.getError(aspectKey).getException();
+    assertThat(exception).isInstanceOf(AspectCreationException.class);
+    assertStarlarkLoadingIoError(((AspectCreationException) exception).getDetailedExitCode());
+  }
+
+  @Test
+  public void aspectFunctionExecConfigBzlReadIoError_preservesStarlarkLoadingIoError()
+      throws Exception {
+    write("bad_exec/BUILD");
+    Path badExecBzl = write("bad_exec/defs.bzl", SIMPLE_EXEC_TRANSITION_BZL);
+    AspectKey aspectKey =
+        createAspectKeyWithInjectedBaseTarget("//bad_exec:defs.bzl%my_transition");
+    getStubbableFileSystem()
+        .stubInputStreamError(badExecBzl, new IOException("Input/output error"));
+
+    EvaluationResult<SkyValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), aspectKey, /* keepGoing= */ false, events.reporter());
+
+    assertThat(result.hasError()).isTrue();
+    Exception exception = result.getError(aspectKey).getException();
+    assertThat(exception).isInstanceOf(AspectCreationException.class);
+    assertStarlarkLoadingIoError(((AspectCreationException) exception).getDetailedExitCode());
+  }
+
+  @Test
+  public void aspectFunctionExecConfigMissingBzl_remainsAspectCreationFailed() throws Exception {
+    write("bad_exec/BUILD");
+    AspectKey aspectKey =
+        createAspectKeyWithInjectedBaseTarget("//bad_exec:missing.bzl%my_transition");
+
+    EvaluationResult<SkyValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), aspectKey, /* keepGoing= */ false, events.reporter());
+
+    assertThat(result.hasError()).isTrue();
+    Exception exception = result.getError(aspectKey).getException();
+    assertThat(exception).isInstanceOf(AspectCreationException.class);
+    DetailedExitCode detailedExitCode = ((AspectCreationException) exception).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.BUILD_FAILURE);
+    assertThat(detailedExitCode.getFailureDetail().getAnalysis().getCode())
+        .isEqualTo(Analysis.Code.ASPECT_CREATION_FAILED);
+  }
+
+  private ConfiguredTargetKey createConfiguredTargetKeyWithExecConfig(String execConfigRef)
+      throws Exception {
+    write("pkg/BUILD", "filegroup(name = 'base')");
+    buildTarget("//pkg:base");
+    ConfiguredTarget baseTarget =
+        getResult().getActualTargets().stream()
+            .filter(t -> t.getLabel().equals(Label.parseCanonicalUnchecked("//pkg:base")))
+            .findFirst()
+            .orElseThrow();
+    BuildOptions optionsWithCustomExecConfig =
+        baseTarget.getConfigurationKey().getOptions().clone();
+    optionsWithCustomExecConfig.get(CoreOptions.class).setStarlarkExecConfig(execConfigRef);
+    return ConfiguredTargetKey.builder()
+        .setLabel(baseTarget.getLabel())
+        .setConfigurationKey(BuildConfigurationKey.create(optionsWithCustomExecConfig))
+        .build();
+  }
+
+  private AspectKey createAspectKeyWithInjectedBaseTarget(String execConfigRef) throws Exception {
+    write("asp/BUILD");
+    write("asp/defs.bzl", SIMPLE_ASPECT_BZL);
+    ConfiguredTargetKey baseKey = createConfiguredTargetKeyWithExecConfig(execConfigRef);
+    // Inject a pre-populated base configured target so AspectFunction loads the exec transition
+    // itself rather than failing on ConfiguredTargetFunction first (as with a remote cache hit).
+    ConfiguredTarget stubBase =
+        new AbstractConfiguredTarget(baseKey, NestedSetBuilder.emptySet(Order.STABLE_ORDER)) {
+          @Override
+          public boolean isCreatedInSymbolicMacro() {
+            return false;
+          }
+
+          @Override
+          protected Info rawGetStarlarkProvider(Provider.Key providerKey) {
+            return null;
+          }
+
+          @Override
+          protected Object rawGetStarlarkProvider(String providerKey) {
+            return null;
+          }
+        };
+    ConfiguredTargetValue stubBaseValue =
+        new ConfiguredTargetValue() {
+          @Override
+          public ConfiguredTarget getConfiguredTarget() {
+            return stubBase;
+          }
+
+          @Override
+          public void clear(boolean clearEverything) {}
+
+          @Override
+          public NestedSet<Package.Metadata> getTransitivePackages() {
+            return NestedSetBuilder.emptySet(Order.STABLE_ORDER);
+          }
+        };
+    NodeEntry entry =
+        getSkyframeExecutor()
+            .getEvaluator()
+            .getInMemoryGraph()
+            .createIfAbsentBatch(/* requestor= */ null, Reason.OTHER, ImmutableList.of(baseKey))
+            .get(baseKey);
+    assertThat(entry.addReverseDepAndCheckIfDone(/* reverseDep= */ null))
+        .isEqualTo(DependencyState.NEEDS_SCHEDULING);
+    entry.markRebuilding();
+    entry.setValue(stubBaseValue, IntVersion.of(0), /* maxTransitiveSourceVersion= */ null);
+    return AspectKeyCreator.createAspectKey(
+        AspectDescriptor.of(
+            new StarlarkAspectClass(
+                BzlLoadValue.keyForBuild(Label.parseCanonicalUnchecked("//asp:defs.bzl")),
+                "my_aspect"),
+            AspectParameters.EMPTY),
+        baseKey);
   }
 
   @Test

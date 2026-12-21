@@ -618,7 +618,7 @@ public final class DependencyResolver {
                 configurationId(targetAndConfiguration.getConfiguration()),
                 e.getMessage(),
                 /* rootCauses= */ null,
-                /* detailedExitCode= */ null));
+                e.getInfrastructureDetailedExitCode()));
       }
       case ExecGroupCollection.InvalidExecGroupException e -> {
         listener.handle(Event.error(target.getLocation(), e.getMessage()));
