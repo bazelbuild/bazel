@@ -31,7 +31,11 @@ import net.starlark.java.annot.StarlarkMethod;
 /** Configuration fragment for Android rules that is specific to Bazel. */
 @Immutable
 @StarlarkBuiltin(name = "bazel_android", category = DocCategory.CONFIGURATION_FRAGMENT)
-@RequiresOptions(options = {BazelAndroidConfiguration.Options.class})
+@RequiresOptions(
+    options = {
+      BazelAndroidConfiguration.Options.class,
+      AndroidConfiguration.Options.class,
+    })
 @CheckReturnValue
 public class BazelAndroidConfiguration extends Fragment {
 
@@ -56,10 +60,18 @@ public class BazelAndroidConfiguration extends Fragment {
   }
 
   private final boolean mergeAndroidManifestPermissions;
+  private final boolean disableAndroidFragment;
 
   public BazelAndroidConfiguration(BuildOptions buildOptions) {
     Options options = buildOptions.get(BazelAndroidConfiguration.Options.class);
     this.mergeAndroidManifestPermissions = options.getMergeAndroidManifestPermissions();
+    this.disableAndroidFragment =
+        buildOptions.get(AndroidConfiguration.Options.class).getDisableAndroidFragment();
+  }
+
+  @Override
+  public boolean shouldInclude() {
+    return !disableAndroidFragment;
   }
 
   @StarlarkMethod(
