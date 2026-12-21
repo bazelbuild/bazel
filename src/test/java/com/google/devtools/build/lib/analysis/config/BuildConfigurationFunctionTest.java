@@ -734,12 +734,126 @@ public final class BuildConfigurationFunctionTest extends BuildViewTestCase {
 
     ConfiguredTarget d3 = (ConfiguredTarget) getMyInfoFromTarget(t1).getValue("d3");
     assertThat(getMnemonic(d3)).contains(d3Path);
-    if (limitOutputDirToPlatforms.isEmpty()
-        || limitOutputDirToPlatforms.contains("//platforms:p3")) {
-      assertThat(getMnemonic(d3)).doesNotContain("-ST-");
-    } else {
-      assertThat(getMnemonic(d3)).contains("-ST-");
-    }
+    // Neither p3 nor p3_cpu identifies the platform, as other packages can have a p3, and p3 isn't
+    // the baseline platform, so the platform is in the hash.
+    assertThat(getMnemonic(d3)).contains("-ST-");
+  }
+
+  private void writeSameNamedPlatforms() throws Exception {
+    writeAllowlistFile();
+    scratch.file(
+        "a/BUILD",
+        """
+        constraint_setting(name = "flavor")
+        constraint_value(name = "red", constraint_setting = ":flavor")
+        constraint_value(name = "blue", constraint_setting = ":flavor")
+        platform(name = "linux_x86_64", constraint_values = [":red"])
+        """);
+    scratch.file(
+        "b/BUILD",
+        """
+        platform(name = "linux_x86_64", constraint_values = ["//a:blue"])
+        """);
+    scratch.file(
+        "test/rules.bzl",
+        """
+        load("//myinfo:myinfo.bzl", "MyInfo")
+
+        def _a_impl(settings, attr):
+            return {"//command_line_option:platforms": ["//a:linux_x86_64"]}
+
+        a_transition = transition(
+            implementation = _a_impl,
+            inputs = [],
+            outputs = ["//command_line_option:platforms"],
+        )
+
+        def _b_impl(settings, attr):
+            return {"//command_line_option:platforms": ["//b:linux_x86_64"]}
+
+        b_transition = transition(
+            implementation = _b_impl,
+            inputs = [],
+            outputs = ["//command_line_option:platforms"],
+        )
+
+        def _impl(ctx):
+            return MyInfo(
+                on_a = ctx.attr.on_a[0] if ctx.attr.on_a else None,
+                on_b = ctx.attr.on_b[0] if ctx.attr.on_b else None,
+                on_exec = ctx.attr.on_exec,
+            )
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "on_a": attr.label(cfg = a_transition),
+                "on_b": attr.label(cfg = b_transition),
+                "on_exec": attr.label(cfg = "exec"),
+            },
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:rules.bzl", "my_rule")
+
+        my_rule(name = "top", on_a = ":dep", on_b = ":dep")
+        my_rule(name = "exec_on_a", exec_compatible_with = ["//a:red"], on_exec = ":dep")
+        my_rule(name = "exec_on_b", exec_compatible_with = ["//a:blue"], on_exec = ":dep")
+        my_rule(name = "dep")
+        """);
+  }
+
+  private String getMnemonicOf(ConfiguredTarget target, String attr) throws Exception {
+    return getMnemonic((ConfiguredTarget) getMyInfoFromTarget(target).getValue(attr));
+  }
+
+  @Test
+  public void sameNamedPlatformsInLegacyHeuristic_getDistinctOutputDirectories() throws Exception {
+    writeSameNamedPlatforms();
+    useConfiguration(
+        "--compilation_mode=fastbuild",
+        "--experimental_use_platforms_in_output_dir_legacy_heuristic");
+
+    ConfiguredTarget top = getConfiguredTarget("//test:top");
+    String onA = getMnemonicOf(top, "on_a");
+    String onB = getMnemonicOf(top, "on_b");
+
+    assertThat(onA).startsWith("linux_x86_64-fastbuild-ST-");
+    assertThat(onB).startsWith("linux_x86_64-fastbuild-ST-");
+    assertThat(onA).isNotEqualTo(onB);
+  }
+
+  @Test
+  public void baselinePlatformInLegacyHeuristic_keepsItsBareOutputDirectory() throws Exception {
+    writeSameNamedPlatforms();
+    useConfiguration(
+        "--compilation_mode=fastbuild",
+        "--platforms=//a:linux_x86_64",
+        "--experimental_use_platforms_in_output_dir_legacy_heuristic");
+
+    ConfiguredTarget top = getConfiguredTarget("//test:top");
+
+    assertThat(getMnemonic(top)).isEqualTo("linux_x86_64-fastbuild");
+    assertThat(getMnemonicOf(top, "on_a")).isEqualTo("linux_x86_64-fastbuild");
+    assertThat(getMnemonicOf(top, "on_b")).startsWith("linux_x86_64-fastbuild-ST-");
+  }
+
+  @Test
+  public void sameNamedExecPlatformsInLegacyHeuristic_getDistinctOutputDirectories()
+      throws Exception {
+    writeSameNamedPlatforms();
+    useConfiguration(
+        "--experimental_use_platforms_in_output_dir_legacy_heuristic",
+        "--host_platform=//a:linux_x86_64",
+        "--extra_execution_platforms=//a:linux_x86_64,//b:linux_x86_64");
+
+    String onA = getMnemonicOf(getConfiguredTarget("//test:exec_on_a"), "on_exec");
+    String onB = getMnemonicOf(getConfiguredTarget("//test:exec_on_b"), "on_exec");
+
+    assertThat(onA).isEqualTo("linux_x86_64-opt-exec");
+    assertThat(onB).startsWith("linux_x86_64-opt-exec-ST-");
   }
 
   @Test

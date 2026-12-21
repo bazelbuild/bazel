@@ -634,7 +634,13 @@ public final class ConfigStringSetTest extends BuildViewTestCase {
             flags = ["--//flag:foo=v2", "--//flag:foo=v1", "--//flag:foo=v3", "--//flag:foo=v2"],
         )
         """);
-    useConfiguration("--platforms=//pkg:platform_1");
+    // The output directory names each platform by an override, which identifies it, so that only
+    // flags that don't come from the platform could add an ST-hash.
+    useConfiguration(
+        "--platforms=//pkg:platform_1",
+        "--override_platform_cpu_name=//pkg:platform_1=platform_1",
+        "--override_platform_cpu_name=//pkg:platform_2=platform_2",
+        "--override_platform_cpu_name=//pkg:platform_3=platform_3");
 
     ConfiguredTarget t1 = getConfiguredTarget("//pkg:t1");
 
@@ -727,7 +733,11 @@ public final class ConfigStringSetTest extends BuildViewTestCase {
             flags = ["--//flag:foo=v3,v2,v1,v2"],
         )
         """);
-    useConfiguration("--platforms=" + TestConstants.PLATFORM_LABEL);
+    // The output directory names my_platform by an override, which identifies it, so that only
+    // flags that don't come from the platform could add an ST-hash.
+    useConfiguration(
+        "--platforms=" + TestConstants.PLATFORM_LABEL,
+        "--override_platform_cpu_name=//pkg:my_platform=my_platform");
 
     ConfiguredTarget t1 = getConfiguredTarget("//pkg:t1");
     var baselineStarlarkOptions = targetConfig.getOptions().getStarlarkOptions();

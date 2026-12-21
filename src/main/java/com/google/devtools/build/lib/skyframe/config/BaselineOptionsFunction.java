@@ -117,6 +117,16 @@ public final class BaselineOptionsFunction implements SkyFunction {
     if (remappedForNewPlatformOptions == null) {
       return null;
     }
+
+    // Keep the baseline's own platform. When the output directory names newPlatform ambiguously,
+    // as the legacy heuristic does with the name of its label, the platform must still be in the
+    // ST-hash of configurations whose platform isn't the baseline's: //a:linux and //b:linux would
+    // otherwise share blaze-out/linux-.../. OutputPathMnemonicComputer leaves the platform out of
+    // the hash when the name does identify it.
+    remappedForNewPlatformOptions = remappedForNewPlatformOptions.clone();
+    remappedForNewPlatformOptions
+        .get(PlatformOptions.class)
+        .setPlatforms(mappedBaselineOptions.get(PlatformOptions.class).getPlatforms());
     return BaselineOptionsValue.create(remappedForNewPlatformOptions);
   }
 
