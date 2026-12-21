@@ -166,6 +166,7 @@ public final class StarlarkTransitionCache {
    * @param fromOptions source options before the transition
    * @param transition the transition itself
    * @param details information from packages about Starlark build settings needed by transition
+   * @param sourceFlagDetails details that cover the Starlark flags of {@code fromOptions}
    * @param eventHandler handler for errors evaluating the transition.
    * @return transition output
    */
@@ -173,8 +174,11 @@ public final class StarlarkTransitionCache {
       BuildOptions fromOptions,
       ConfigurationTransition transition,
       StarlarkBuildSettingsDetailsValue details,
+      StarlarkBuildSettingsDetailsValue sourceFlagDetails,
       ExtendedEventHandler eventHandler)
       throws TransitionException, InterruptedException {
+    // sourceFlagDetails isn't part of the key since all details that cover the flags of
+    // fromOptions agree on their scopes.
     Key cacheKey = new Key(transition, fromOptions, details);
     Value cachedResult = cache.getIfPresent(cacheKey);
     if (cachedResult != null) {
@@ -210,6 +214,7 @@ public final class StarlarkTransitionCache {
                       options,
                       flagsAliases,
                       details,
+                      sourceFlagDetails,
                       handlerWithErrorStatus));
     } finally {
       handlerWithErrorStatus.replayOn(eventHandler);
@@ -228,6 +233,7 @@ public final class StarlarkTransitionCache {
       BuildOptions fromOptions,
       ImmutableMap<String, Label> flagsAliases,
       StarlarkBuildSettingsDetailsValue details,
+      StarlarkBuildSettingsDetailsValue sourceFlagDetails,
       StoredEventHandler handlerWithErrorStatus)
       throws TransitionException, InterruptedException {
     BuildOptions adjustedOptions =
@@ -247,7 +253,9 @@ public final class StarlarkTransitionCache {
     if (handlerWithErrorStatus.hasErrors()) {
       throw new TransitionException("Errors encountered while applying Starlark transition");
     }
-    return StarlarkTransition.validate(transition, details, flagsAliases, result);
+    result = StarlarkTransition.validate(transition, details, flagsAliases, result);
+    return StarlarkTransition.resetPlatformScopedSettings(
+        transition, details, sourceFlagDetails, flagsAliases, fromOptions, result);
   }
 
   public void clear() {
