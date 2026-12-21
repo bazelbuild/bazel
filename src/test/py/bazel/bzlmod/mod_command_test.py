@@ -1383,6 +1383,58 @@ class ModCommandTest(test_base.TestBase):
       )
     self.assertNoFixupWarning()
 
+  def testModTidyWithRepoNamePlaceholders(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'module(name = "root", version = "1.2+build")',
+            'ext = use_extension("//:extension.bzl", "ext")',
+            'use_repo(ext, tool = "{name}_tool", existing = "root_other")',
+            (
+                'ext_dev = use_extension("//:extension.bzl", "ext",'
+                ' dev_dependency = True)'
+            ),
+        ],
+    )
+    self.writeMappingExtension(
+        repos=['root_1.2_lib', 'root_tool', 'root_other'],
+        direct_deps={'lib': '{name}_{version}_lib', 'other': '{name}_other'},
+        direct_dev_deps={'tool': '{name}_tool'},
+    )
+
+    # Populate the lockfile before asking tidy to move tool and add lib.
+    _, _, stderr = self.RunBazel(['mod', 'deps', '--lockfile_mode=update'])
+    self.assertIn('root_1.2_lib', '\n'.join(stderr))
+    self.RunBazel(['mod', 'tidy'])
+    with open('MODULE.bazel', 'r') as module_file:
+      contents = module_file.read()
+    self.assertIn('lib = "{name}_{version}_lib"', contents)
+    self.assertIn('existing = "root_other"', contents)
+    self.assertNotIn('other = "{name}_other"', contents)
+    self.assertIn('use_repo(ext_dev, tool = "{name}_tool")', contents)
+    self.assertNoFixupWarning()
+
+  def testModTidyRemovesImportWithPlaceholder(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'module(name = "root", version = "1.0")',
+            'ext = use_extension("//:extension.bzl", "ext")',
+            'use_repo(ext, stale = "{name}_stale", lib = "{name}_lib")',
+        ],
+    )
+    self.writeMappingExtension(
+        repos=['root_lib', 'root_stale'],
+        direct_deps=['root_lib'],
+        direct_dev_deps=[],
+    )
+    self.RunBazel(['mod', 'tidy'])
+    with open('MODULE.bazel', 'r') as module_file:
+      contents = module_file.read()
+    self.assertNotIn('stale', contents)
+    self.assertIn('lib = "{name}_lib"', contents)
+    self.assertNoFixupWarning()
+
   def testModTidyRemapsLocalNameBoundToOtherRepo(self):
     # my_dep currently refers to old_dep, which the extension now reports as an
     # indirect dependency, while my_dep is expected to refer to new_dep. The

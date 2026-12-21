@@ -190,6 +190,7 @@ public class ModuleThreadContext extends StarlarkThreadContext {
     private final boolean isolate;
     private final ArrayList<ModuleExtensionUsage.Proxy.Builder> proxyBuilders;
     private final HashBiMap<String, String> imports;
+    private final Map<String, String> importTemplates = new HashMap<>();
     private final Map<String, RepoOverride> repoOverrides;
     private final ImmutableList.Builder<Tag> tags;
 
@@ -225,6 +226,7 @@ public class ModuleThreadContext extends StarlarkThreadContext {
     void addImport(
         String localRepoName,
         String exportedName,
+        String template,
         String byWhat,
         ImmutableList<StarlarkThread.CallStackEntry> stack)
         throws EvalException {
@@ -238,6 +240,9 @@ public class ModuleThreadContext extends StarlarkThreadContext {
             exportedName, extensionName, context.repoNameUsages.get(collisionRepoName).location());
       }
       imports.put(localRepoName, exportedName);
+      if (!template.equals(exportedName)) {
+        importTemplates.put(exportedName, template);
+      }
     }
 
     public void addRepoOverride(
@@ -272,7 +277,8 @@ public class ModuleThreadContext extends StarlarkThreadContext {
               .setExtensionBzlFile(extensionBzlFile)
               .setExtensionName(extensionName)
               .setProxies(proxies)
-              .setTags(tags.build());
+              .setTags(tags.build())
+              .setImportTemplates(ImmutableMap.copyOf(importTemplates));
       if (isolate) {
         ModuleExtensionUsage.Proxy onlyProxy = Iterables.getOnlyElement(proxies);
         if (onlyProxy.getProxyName().isEmpty()) {

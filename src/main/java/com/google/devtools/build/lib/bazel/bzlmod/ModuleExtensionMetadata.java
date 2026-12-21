@@ -221,7 +221,10 @@ public abstract class ModuleExtensionMetadata implements StarlarkValue {
         }
 
         try {
-          RepositoryName.validateUserProvidedRepoName(extensionName);
+          // Validate the template even when the root module doesn't use this extension.
+          // The actual expansion is checked when computing the root module's imports.
+          RepositoryName.validateUserProvidedRepoName(
+              ModuleExtensionUsage.expandRepoName(extensionName, "x", "1"));
         } catch (EvalException e) {
           throw Starlark.errorf(
               "in %s: invalid extension name '%s': %s", paramName, extensionName, e.getMessage());
