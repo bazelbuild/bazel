@@ -99,6 +99,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -181,6 +182,7 @@ public final class MerkleTreeComputer {
   // @GuardedBy("MerkleTreeComputer.class") for writes, reads use double-checked locking.
   @Nullable private static volatile Scrubber lastScrubber;
 
+  private final Executor subtreeExecutor;
   private final DigestUtil digestUtil;
   @Nullable private final MerkleTreeUploader merkleTreeUploader;
   private final String buildRequestId;
@@ -196,6 +198,17 @@ public final class MerkleTreeComputer {
       @Nullable MerkleTreeUploader remoteExecutionCache,
       String buildRequestId,
       String commandId) {
+    this(digestUtil, remoteExecutionCache, buildRequestId, commandId, MERKLE_TREE_BUILD_POOL);
+  }
+
+  @VisibleForTesting
+  MerkleTreeComputer(
+      DigestUtil digestUtil,
+      @Nullable MerkleTreeUploader remoteExecutionCache,
+      String buildRequestId,
+      String commandId,
+      Executor subtreeExecutor) {
+    this.subtreeExecutor = subtreeExecutor;
     this.digestUtil = digestUtil;
     this.merkleTreeUploader = remoteExecutionCache;
     this.buildRequestId = buildRequestId;
@@ -240,7 +253,16 @@ public final class MerkleTreeComputer {
      * <p>This is only needed in exceptional cases, such as when the remote cache has lost entries
      * while the Bazel server is running.
      */
-    KEEP_AND_REUPLOAD,
+    KEEP_AND_REUPLOAD;
+
+    private boolean canReuse(@Nullable MerkleTree.RootOnly root) {
+      return switch (this) {
+        case DISCARD -> root != null;
+        case KEEP -> root instanceof MerkleTree.RootOnly.BlobsUploaded;
+        // The CAS can evict a blob between its upload and publication of this root.
+        case KEEP_AND_REUPLOAD -> false;
+      };
+    }
   }
 
   /**
@@ -1114,9 +1136,7 @@ public final class MerkleTreeComputer {
       persistentCache.invalidate(cacheKey);
     } else {
       var cachedRoot = persistentCache.getIfPresent(cacheKey);
-      if (cachedRoot != null
-          && (blobPolicy == BlobPolicy.DISCARD
-              || cachedRoot instanceof MerkleTree.RootOnly.BlobsUploaded)) {
+      if (blobPolicy.canReuse(cachedRoot)) {
         return immediateFuture(cachedRoot);
       }
     }
@@ -1138,9 +1158,7 @@ public final class MerkleTreeComputer {
           // A concurrent computation may have completed and populated the persistent cache after
           // this one had already passed the check above. Recheck it to avoid unnecessary work.
           var cachedRoot = persistentCache.getIfPresent(cacheKey);
-          if (cachedRoot != null
-              && (blobPolicy == BlobPolicy.DISCARD
-                  || cachedRoot instanceof MerkleTree.RootOnly.BlobsUploaded)) {
+          if (blobPolicy.canReuse(cachedRoot)) {
             return immediateFuture(cachedRoot);
           }
           ListenableFuture<MerkleTree> merkleTreeFuture;
@@ -1200,7 +1218,7 @@ public final class MerkleTreeComputer {
                   : directExecutor());
         };
     Supplier<ListenableFuture<MerkleTree.RootOnly>> buildMerkleTreeTaskSupplier =
-        () -> Futures.submitAsync(buildMerkleTreeTask, MERKLE_TREE_BUILD_POOL);
+        () -> Futures.submitAsync(buildMerkleTreeTask, subtreeExecutor);
     // The sequence number is claimed before the computation is registered, so every computation
     // that is already ongoing at this point has a lower one.
     var attributes =
