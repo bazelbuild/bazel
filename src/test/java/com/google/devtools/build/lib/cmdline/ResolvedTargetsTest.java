@@ -17,6 +17,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.base.Predicates;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -37,7 +38,8 @@ public class ResolvedTargetsTest {
     ResolvedTargets<String> expected =
         builderWith(targets).filter(Predicates.not(Predicates.in(toRemove))).build();
 
-    ResolvedTargets<String> actual = builderWith(targets).filterOut(toRemove).build();
+    ResolvedTargets<String> actual =
+        builderWith(targets).filterOut(ImmutableSet.copyOf(toRemove)).build();
 
     assertThat(actual.getTargets()).containsExactlyElementsIn(expected.getTargets()).inOrder();
     assertThat(actual.getFilteredTargets())
@@ -57,7 +59,7 @@ public class ResolvedTargetsTest {
 
     ResolvedTargets<String> result =
         builderWith(ImmutableList.of("a", "b", "c", "d"))
-            .filterOut(ImmutableList.of("d", "a", "c"))
+            .filterOut(ImmutableSet.of("d", "a", "c"))
             .build();
     assertThat(result.getTargets()).containsExactly("b");
     assertThat(result.getFilteredTargets()).containsExactly("a", "c", "d").inOrder();
@@ -69,7 +71,7 @@ public class ResolvedTargetsTest {
     assertFiltersOutLikeFilter(ImmutableList.of("a", "b"), ImmutableList.of("x", "b", "y"));
 
     ResolvedTargets<String> result =
-        builderWith(ImmutableList.of("a", "b")).filterOut(ImmutableList.of("x")).build();
+        builderWith(ImmutableList.of("a", "b")).filterOut(ImmutableSet.of("x")).build();
     assertThat(result.getFilteredTargets()).isEmpty();
   }
 
@@ -87,8 +89,8 @@ public class ResolvedTargetsTest {
   public void filterOut_afterAnEarlierRemoval_keepsTheEarlierOnes() {
     ResolvedTargets<String> result =
         builderWith(ImmutableList.of("a", "b", "c"))
-            .filterOut(ImmutableList.of("c"))
-            .filterOut(ImmutableList.of("a"))
+            .filterOut(ImmutableSet.of("c"))
+            .filterOut(ImmutableSet.of("a"))
             .build();
 
     assertThat(result.getTargets()).containsExactly("b");
