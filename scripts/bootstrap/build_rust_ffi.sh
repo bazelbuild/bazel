@@ -222,6 +222,10 @@ if [[ "${PLATFORM}" == "windows" ]]; then
   artifact="${TMPDIR_RS}/target/release/rust_ffi_umbrella.dll"
 else
   rustflags+=(-C relocation-model=pic)
+  # Let the C compiler driver add its runtime library (libgcc or compiler-rt),
+  # which libbootstrap_cc.a may need and -nodefaultlibs would drop. See the
+  # comment on -Cdefault-linker-libraries in bootstrap.sh.
+  rustflags+=(-C default-linker-libraries)
   if [[ -n "${RUSTC_SYSROOT}" ]]; then
     rustflags+=(--sysroot "${RUSTC_SYSROOT}")
   fi

@@ -64,6 +64,14 @@ if [ -n "${_BOOTSTRAP_CARGO}" ]; then
   _BOOTSTRAP_CARGO_ARGS=("--repo_env=RULES_RS_HOST_CARGO=${_BOOTSTRAP_CARGO}")
 fi
 
+# rustc links Rust shared libraries and binaries with -nodefaultlibs on most
+# targets, which also drops the host C compiler's runtime library (libgcc or
+# compiler-rt) that the C dependencies built by the host toolchain may need,
+# e.g. the outline atomics helpers GCC calls by default on aarch64 Linux.
+# Those objects are pulled from the copies of the archives that rules_rust
+# places after Rust's own compiler_builtins, so such a symbol is left undefined
+# in librust_ffi.so and the server fails to start. -Cdefault-linker-libraries
+# lets the compiler driver add its default libraries after them.
 # TODO: remove `--repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0` once all dependencies are
 #  mirrored. See https://github.com/bazelbuild/bazel/pull/19549 for more context.
 _BAZEL_ARGS="--spawn_strategy=standalone \
@@ -78,6 +86,7 @@ _BAZEL_ARGS="--spawn_strategy=standalone \
       --extra_toolchains=//scripts/bootstrap:all \
       --extra_toolchains=@local_config_rust//:all \
       --@rules_rust//rust/settings:use_hermetic_macos_sdkroot=false \
+      --@rules_rust//rust/settings:extra_rustc_flag=-Cdefault-linker-libraries \
       --experimental_override_name_platform_in_output_dir=//:default_host_platform=d \
       --extra_toolchains=@rules_python//python/runtime_env_toolchains:all \
       --enable_bzlmod \
