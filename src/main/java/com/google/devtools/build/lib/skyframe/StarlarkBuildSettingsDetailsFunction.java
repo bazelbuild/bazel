@@ -155,6 +155,16 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
                       setting -> setting,
                       setting -> getActual(buildSettingPackages, setting).getAssociatedRule()));
       ImmutableSet<Rule> actualRules = ImmutableSet.copyOf(rawSettingToActualRule.values());
+      for (Rule rule : actualRules) {
+        if (RawAttributeMapper.of(rule).isAttributeValueExplicitlySpecified("on_leave_scope")
+            && getScopeAttribute(rule).equals(Scope.ScopeType.PLATFORM)) {
+          throw new TransitionException(
+              String.format(
+                  "Can't load flag --%s: \"on_leave_scope\" can't be set on a flag with scope"
+                      + " \"platform\".",
+                  rule.getLabel().getCanonicalForm()));
+        }
+      }
 
       Map<Label, Rule> featureFlagToActualRule = new HashMap<>();
       for (Label featureFlag : key.featureFlags()) {
