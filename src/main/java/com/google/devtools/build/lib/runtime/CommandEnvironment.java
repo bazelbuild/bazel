@@ -190,6 +190,8 @@ public class CommandEnvironment {
   // occurrences of the same flag.
   private ImmutableList<OptionAndRawValue> invocationPolicyFlags = ImmutableList.of();
 
+  @Nullable private volatile OptionsParsingResult updatedOptions;
+
   @Nullable // Optionally set in `beforeCommand` phase.
   private LongVersionGetter versionGetter;
   private boolean useFakeStampData = false;
@@ -558,6 +560,25 @@ public class CommandEnvironment {
 
   public ImmutableList<OptionAndRawValue> getInvocationPolicyFlags() {
     return invocationPolicyFlags;
+  }
+
+  /**
+   * Records the updated command options after {@code PROJECT.scl} flags are applied in {@code
+   * BuildTool}. Unlike {@link #getOptions()}, this is only set when {@code PROJECT.scl} flags are
+   * applied and remains {@code null} otherwise.
+   */
+  public void setUpdatedOptions(OptionsParsingResult updatedOptions) {
+    this.updatedOptions = checkNotNull(updatedOptions);
+  }
+
+  /**
+   * Returns the updated options recorded by {@link #setUpdatedOptions} when {@code PROJECT.scl}
+   * flags are applied in {@code BuildTool}, or {@code null} if {@link #getOptions()} was not
+   * updated.
+   */
+  @Nullable
+  public OptionsParsingResult getUpdatedOptions() {
+    return updatedOptions;
   }
 
   /**

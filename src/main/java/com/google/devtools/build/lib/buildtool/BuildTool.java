@@ -57,7 +57,6 @@ import com.google.devtools.build.lib.buildtool.buildevent.BuildInterruptedEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.NoExecutionEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.ReleaseReplaceableBuildEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.UpdateOptionsEvent;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.events.Event;
@@ -366,7 +365,7 @@ public class BuildTool {
                 /* replaceable= */ false);
         env.setCanonicalCommandLineEvent(canonicalCommandLineEvent);
         env.getEventBus().post(canonicalCommandLineEvent);
-        env.getEventBus().post(new UpdateOptionsEvent(optionsParser));
+        env.setUpdatedOptions(optionsParser);
         maybeSetStopOnFirstFailure(optionsParser, result);
       } else {
         // No PROJECT.scl flag updates. Release the original CanonicalCommandLineEvent for posting.

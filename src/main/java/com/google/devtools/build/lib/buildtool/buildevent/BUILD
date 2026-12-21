@@ -35,7 +35,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util:exit_code",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:output_service",
-        "//src/main/java/com/google/devtools/common/options",
         "//src/main/protobuf:command_server_java_proto",
         "//third_party/java/auto:auto_value",
         "//third_party/java/guava:annotations",
