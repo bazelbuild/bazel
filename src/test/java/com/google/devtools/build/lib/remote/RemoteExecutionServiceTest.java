@@ -1424,12 +1424,18 @@ public class RemoteExecutionServiceTest {
 
   @Test
   public void downloadOutputs_symlinksInDirectory_success() throws Exception {
+    Directory subDir = Directory.newBuilder().addSymlinks(symlink("nested", "../rel")).build();
     Tree tree =
         Tree.newBuilder()
             .setRoot(
                 Directory.newBuilder()
+                    .addDirectories(
+                        DirectoryNode.newBuilder()
+                            .setName("sub")
+                            .setDigest(digestUtil.compute(subDir)))
                     .addSymlinks(SymlinkNode.newBuilder().setName("rel").setTarget("foo"))
                     .addSymlinks(SymlinkNode.newBuilder().setName("abs").setTarget("/bar")))
+            .addChildren(subDir)
             .build();
     Digest treeDigest = cache.addContents(remoteActionExecutionContext, tree.toByteArray());
     ActionResult.Builder builder = ActionResult.newBuilder();
@@ -1453,6 +1459,9 @@ public class RemoteExecutionServiceTest {
     Path absPath = execRoot.getRelative("outputs/dir/abs");
     assertThat(absPath.isSymbolicLink()).isTrue();
     assertThat(absPath.readSymbolicLink()).isEqualTo(PathFragment.create("/bar"));
+    Path nestedPath = execRoot.getRelative("outputs/dir/sub/nested");
+    assertThat(nestedPath.isSymbolicLink()).isTrue();
+    assertThat(nestedPath.readSymbolicLink()).isEqualTo(PathFragment.create("../rel"));
     assertThat(context.isLockOutputFilesCalled()).isTrue();
   }
 
@@ -2279,6 +2288,44 @@ public class RemoteExecutionServiceTest {
         assertThrows(IOException.class, () -> service.downloadOutputs(action, result));
 
     assertThat(error).hasMessageThat().containsMatch("mandatory output .+ was not created");
+  }
+
+  @Test
+  public void downloadOutputs_missingMandatoryOutput_resetsOutputs() throws Exception {
+    Path outsideDir = fs.getPath("/outside");
+    outsideDir.getChild("keep").createDirectoryAndParents();
+    ActionResult.Builder builder = ActionResult.newBuilder();
+    builder
+        .addOutputFileSymlinksBuilder()
+        .setPath("outputs/link")
+        .setTarget(outsideDir.getPathString());
+    builder
+        .addOutputDirectorySymlinksBuilder()
+        .setPath("outputs/dir")
+        .setTarget(outsideDir.getPathString());
+    RemoteActionResult result =
+        RemoteActionResult.createFromCache(CachedActionResult.remote(builder.build()));
+    Spawn spawn =
+        newSpawn(
+            ImmutableMap.of(),
+            ImmutableSet.of(
+                ActionsTestUtil.createArtifact(artifactRoot, execRoot.getRelative("outputs/link")),
+                ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+                    artifactRoot, PathFragment.create("outputs/dir")),
+                ActionsTestUtil.createArtifact(
+                    artifactRoot, execRoot.getRelative("outputs/missing"))));
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    createOutputDirectories(spawn);
+
+    IOException e = assertThrows(IOException.class, () -> service.downloadOutputs(action, result));
+
+    assertThat(e).hasMessageThat().containsMatch("mandatory output .+ was not created");
+    // A local fallback must not be able to write through the symlinks.
+    assertThat(execRoot.getRelative("outputs/link").exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(execRoot.getRelative("outputs/dir").isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(execRoot.getRelative("outputs/dir").getDirectoryEntries()).isEmpty();
+    assertThat(outsideDir.getDirectoryEntries()).containsExactly(outsideDir.getChild("keep"));
   }
 
   @Test
@@ -4030,5 +4077,43 @@ public class RemoteExecutionServiceTest {
         assertThrows(IOException.class, () -> service.downloadOutputs(action, topLevelCollision));
     assertThat(e2).hasMessageThat().contains("undeclared or colliding output path");
     assertThat(outsideDir.getChild("pwned").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void downloadOutputs_symlinkInTreeThroughSymlink_rejected() throws Exception {
+    Path outsideDir = fs.getPath("/outside");
+    outsideDir.createDirectoryAndParents();
+    // A valid Tree never contains a symlink and a directory with the same name.
+    Directory subDir = Directory.newBuilder().addSymlinks(symlink("pwned", "/payload")).build();
+    Tree tree =
+        Tree.newBuilder()
+            .setRoot(
+                Directory.newBuilder()
+                    .addDirectories(
+                        DirectoryNode.newBuilder()
+                            .setName("sub")
+                            .setDigest(digestUtil.compute(subDir)))
+                    .addSymlinks(symlink("sub", outsideDir.getPathString())))
+            .addChildren(subDir)
+            .build();
+    RemoteActionResult result =
+        RemoteActionResult.createFromCache(
+            CachedActionResult.remote(
+                ActionResult.newBuilder()
+                    .addOutputDirectories(
+                        OutputDirectory.newBuilder()
+                            .setPath("outputs/dir")
+                            .setTreeDigest(cache.addContents(remoteActionExecutionContext, tree)))
+                    .build()));
+    Spawn spawn = newSpawnFromResult(result);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    createOutputDirectories(spawn);
+
+    IOException e = assertThrows(IOException.class, () -> service.downloadOutputs(action, result));
+
+    assertThat(e).hasMessageThat().contains("outputs/dir/sub");
+    assertThat(outsideDir.getDirectoryEntries()).isEmpty();
+    assertThat(execRoot.getRelative("outputs/dir").getDirectoryEntries()).isEmpty();
   }
 }
