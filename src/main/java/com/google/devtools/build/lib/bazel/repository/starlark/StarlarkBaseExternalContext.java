@@ -31,6 +31,7 @@ import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.bazel.debug.WorkspaceRuleEvent;
 import com.google.devtools.build.lib.bazel.repository.DecompressorDescriptor;
 import com.google.devtools.build.lib.bazel.repository.DecompressorValue;
+import com.google.devtools.build.lib.bazel.repository.PathContainment;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache.KeyType;
 import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
@@ -63,6 +64,7 @@ import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.util.OsUtils;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.RootedPath;
@@ -314,12 +316,31 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
 
   protected void checkInOutputDirectory(String operation, StarlarkPath path)
       throws RepositoryFunctionException {
-    if (!path.getPath().getPathString().startsWith(workingDirectory.getPathString())) {
+    checkInOutputDirectory(operation, path, /* checkLeaf= */ false);
+  }
+
+  protected void checkInOutputDirectory(String operation, StarlarkPath path, boolean checkLeaf)
+      throws RepositoryFunctionException {
+    try {
+      if (!PathContainment.isWithinRoot(workingDirectory, path.getPath(), checkLeaf)) {
+        throw outsideOutputDirectoryException(operation, path);
+      }
+    } catch (FileSymlinkLoopException e) {
       throw new RepositoryFunctionException(
           Starlark.errorf(
-              "Cannot %s outside of the repository directory for path %s", operation, path),
+              "Cannot %s due to symlink loop for path %s: %s", operation, path, e.getMessage()),
           Transience.PERSISTENT);
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(e, Transience.TRANSIENT);
     }
+  }
+
+  private static RepositoryFunctionException outsideOutputDirectoryException(
+      String operation, StarlarkPath path) {
+    return new RepositoryFunctionException(
+        Starlark.errorf(
+            "Cannot %s outside of the repository directory for path %s", operation, path),
+        Transience.PERSISTENT);
   }
 
   /**
@@ -825,8 +846,11 @@ When <code>sha256</code> or <code>integrity</code> is user specified, setting an
     env.getListener().post(w);
 
     try {
-      checkInOutputDirectory("write", outputPath);
+      checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
       makeDirectories(outputPath.getPath());
+      if (outputPath.getPath().isSymbolicLink()) {
+        outputPath.getPath().delete();
+      }
     } catch (IOException e) {
       Phaser downloadPhaser = new Phaser();
       download =
@@ -1086,7 +1110,7 @@ Strip the given number of leading components from file paths on extraction. Only
             thread.getCallerLocation());
 
     StarlarkPath outputPath = getPath(output);
-    checkInOutputDirectory("write", outputPath);
+    checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
     createDirectory(outputPath.getPath());
 
     Path downloadedPath;
@@ -1320,7 +1344,7 @@ Strip the given number of leading components from file paths on extraction. Only
     maybeWatch(archivePath, ShouldWatch.fromString(watchArchive));
 
     StarlarkPath outputPath = getPath(output);
-    checkInOutputDirectory("write", outputPath);
+    checkInOutputDirectory("write", outputPath, /* checkLeaf= */ true);
 
     Map<String, String> renameFilesMap =
         Dict.cast(renameFiles, String.class, String.class, "rename_files");

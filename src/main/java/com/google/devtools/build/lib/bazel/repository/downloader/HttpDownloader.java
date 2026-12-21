@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Semaphore;
 
 /**
@@ -96,10 +97,15 @@ public class HttpDownloader implements Downloader {
     for (URL url : urls) {
       semaphore.acquire();
 
-      try (HttpStream payload = multiplexer.connect(url, checksum, headers, credentials, type);
-          OutputStream out = destination.getOutputStream()) {
+      try (HttpStream payload = multiplexer.connect(url, checksum, headers, credentials, type)) {
         try {
-          ByteStreams.copy(payload, out);
+          stageAndRename(
+              destination,
+              tempDestination -> {
+                try (OutputStream out = tempDestination.getOutputStream()) {
+                  ByteStreams.copy(payload, out);
+                }
+              });
         } catch (SocketTimeoutException e) {
           // SocketTimeoutExceptions are InterruptedIOExceptions; however they do not signify
           // an external interruption, but simply a failed download due to some server timing
@@ -140,6 +146,37 @@ public class HttpDownloader implements Downloader {
       }
 
       throw exception;
+    }
+  }
+
+  /** Functional interface for writing a download stream to a staged temporary path. */
+  @FunctionalInterface
+  public interface StagedDownloadWriter {
+    void writeTo(Path tempDestination) throws IOException, InterruptedException;
+  }
+
+  /**
+   * Stages a download in a sibling temporary file and atomically renames it to {@code destination}
+   * on completion, cleaning up the temporary file in all cases.
+   */
+  public static void stageAndRename(Path destination, StagedDownloadWriter writer)
+      throws IOException, InterruptedException {
+    Path parent = destination.getParentDirectory();
+    if (parent != null) {
+      parent.createDirectoryAndParents();
+    }
+    Path tempDestination =
+        (parent != null ? parent : destination.getFileSystem().getPath("/"))
+            .getChild(".bazel-download-" + UUID.randomUUID() + ".tmp");
+    try {
+      writer.writeTo(tempDestination);
+      tempDestination.renameTo(destination);
+    } finally {
+      try {
+        tempDestination.delete();
+      } catch (IOException ignored) {
+        // Best-effort cleanup of the staging file.
+      }
     }
   }
 
