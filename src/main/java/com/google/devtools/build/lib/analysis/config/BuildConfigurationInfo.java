@@ -17,6 +17,7 @@ import com.google.auto.value.AutoValue;
 import com.google.devtools.build.lib.actions.BuildConfigurationEvent;
 import com.google.devtools.build.lib.actions.CommandLineLimits;
 import com.google.devtools.build.lib.analysis.config.CoreOptions.OutputPathsMode;
+import com.google.devtools.build.lib.cmdline.Label;
 import javax.annotation.Nullable;
 
 /**
@@ -48,6 +49,13 @@ public interface BuildConfigurationInfo {
   @Nullable
   BuildConfigurationEvent toBuildEvent();
 
+  /**
+   * Returns the platform that the output directory of this configuration is named after, or null if
+   * it isn't named after a single platform.
+   */
+  @Nullable
+  Label getPlatformInOutputDirectoryName();
+
   /** Returns true if this is a tool-related configuration. */
   boolean isToolConfiguration();
 
@@ -68,6 +76,12 @@ public interface BuildConfigurationInfo {
         boolean isToolConfiguration) {
       return new AutoValue_BuildConfigurationInfo_AutoBuildConfigurationInfo(
           mnemonic, checksum, buildConfigurationEvent, isToolConfiguration);
+    }
+
+    @Override
+    @Nullable
+    public final Label getPlatformInOutputDirectoryName() {
+      return null;
     }
 
     @Override
