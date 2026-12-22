@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.buildeventservice;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.common.truth.TruthJUnit.assume;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static com.google.devtools.build.lib.buildeventservice.BuildEventServiceModule.RUNS_PER_TEST_LIMIT;
@@ -28,6 +29,10 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
 import com.google.common.eventbus.Subscribe;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.ListeningExecutorService;
+import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.BuildFailedException;
@@ -42,6 +47,7 @@ import com.google.devtools.build.lib.buildeventservice.BazelBuildEventServiceMod
 import com.google.devtools.build.lib.buildeventservice.BuildEventServiceModule.BuildEventFileType;
 import com.google.devtools.build.lib.buildeventservice.BuildEventServiceModule.BuildEventOutputStreamFactory;
 import com.google.devtools.build.lib.buildeventstream.AnnounceBuildEventTransportsEvent;
+import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile;
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader;
 import com.google.devtools.build.lib.buildeventstream.BuildEventServiceUploadCompleteEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Aborted;
@@ -57,6 +63,8 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Bui
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BzlMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BzlMetrics.BzlFileMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventTransport;
+import com.google.devtools.build.lib.buildeventstream.LocalFilesArtifactUploader;
+import com.google.devtools.build.lib.buildeventstream.PathConverter;
 import com.google.devtools.build.lib.buildeventstream.transports.BinaryFormatFileTransport;
 import com.google.devtools.build.lib.buildeventstream.transports.JsonFormatFileTransport;
 import com.google.devtools.build.lib.buildeventstream.transports.TextFormatFileTransport;
@@ -67,10 +75,14 @@ import com.google.devtools.build.lib.network.ConnectivityStatusProvider;
 import com.google.devtools.build.lib.network.NoOpConnectivityModule;
 import com.google.devtools.build.lib.packages.metrics.PackageMetricsModule;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
+import com.google.devtools.build.lib.runtime.BlazeCommandDispatcher;
+import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
+import com.google.devtools.build.lib.runtime.BuildSummaryStatsModule;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.NoSpawnCacheModule;
+import com.google.devtools.build.lib.runtime.ServerBuilder;
 import com.google.devtools.build.lib.runtime.proto.CommandLineOuterClass.CommandLineSection;
 import com.google.devtools.build.lib.runtime.proto.CommandLineOuterClass.Option;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -82,8 +94,10 @@ import com.google.devtools.build.lib.testutil.SpawnController.ExecResult;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.ExitCode;
+import com.google.devtools.build.lib.util.io.RecordingOutErr;
 import com.google.devtools.build.skyframe.NotifyingHelper;
 import com.google.devtools.common.options.Options;
+import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.protobuf.MessageLite;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -114,6 +128,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -164,6 +180,7 @@ public final class BazelBuildEventServiceModuleTest extends BuildIntegrationTest
             })
         .addBlazeModule(new NoSpawnCacheModule())
         .addBlazeModule(new CredentialModule())
+        .addBlazeModule(new BuildSummaryStatsModule())
         .addBlazeModule(new PackageMetricsModule())
         .addBlazeModule(new ControllableActionStrategyModule(spawnController, "standalone"))
         .addBlazeModule(
@@ -667,6 +684,87 @@ public final class BazelBuildEventServiceModuleTest extends BuildIntegrationTest
         Pattern.compile(
             "The background upload of the Build Event Protocol for the previous invocation.*"
                 + " failed due to a network timeout\\."));
+  }
+
+  @Test
+  public void testBeforeSecondCommand_profileUploadedBeforeItIsOverwritten(
+      @TestParameter({"FULLY_ASYNC", "NOWAIT_FOR_UPLOAD_COMPLETE"}) String uploadMode)
+      throws Exception {
+    Path profile = tmpFolder.getRoot().toPath().resolve("profile.json");
+    AtomicBoolean firstCommandDone = new AtomicBoolean();
+    CountDownLatch startUploads = new CountDownLatch(1);
+    List<byte[]> uploadedProfiles = Collections.synchronizedList(new ArrayList<>());
+    ListeningExecutorService uploadExecutor =
+        MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor());
+
+    class ProfileUploader extends LocalFilesArtifactUploader {
+      @Override
+      public ListenableFuture<PathConverter> upload(
+          Map<com.google.devtools.build.lib.vfs.Path, LocalFile> files) {
+        if (files.keySet().stream().noneMatch(p -> p.getBaseName().equals("profile.json"))) {
+          return super.upload(files);
+        }
+        ListenableFuture<Void> upload =
+            uploadExecutor.submit(
+                () -> {
+                  startUploads.await();
+                  uploadedProfiles.add(Files.readAllBytes(profile));
+                  return null;
+                });
+        return Futures.transformAsync(
+            upload, unused -> super.upload(files), MoreExecutors.directExecutor());
+      }
+
+      @Override
+      public boolean mayBeSlow() {
+        return true;
+      }
+    }
+
+    connectivityModule =
+        new NoOpConnectivityModule() {
+          @Override
+          public void serverInit(OptionsParsingResult startupOptions, ServerBuilder builder) {
+            builder.addBuildEventArtifactUploaderFactory(env -> new ProfileUploader(), "delayed");
+          }
+
+          @Override
+          public ConnectivityStatus getStatus(String service) {
+            // The second command checks the connectivity before it waits for the uploads of the
+            // first one, so this is the latest point at which they can start.
+            if (firstCommandDone.get()) {
+              startUploads.countDown();
+            }
+            return super.getStatus(service);
+          }
+        };
+    reinitializeAndPreserveOptions();
+    BlazeCommandDispatcher dispatcher = new BlazeCommandDispatcher(getRuntime());
+    ImmutableList<String> build =
+        ImmutableList.<String>builder()
+            .add("build")
+            .addAll(runtimeWrapper.getOptions())
+            .add(
+                "--bes_backend=inprocess",
+                "--bes_upload_mode=" + uploadMode,
+                "--experimental_build_event_upload_strategy=delayed",
+                "--profile=" + profile)
+            .build();
+    RecordingOutErr outErr = new RecordingOutErr();
+
+    try {
+      BlazeCommandResult result = dispatcher.exec(build, "test", outErr);
+      assertWithMessage(outErr.errAsLatin1()).that(result.isSuccess()).isTrue();
+      byte[] firstProfile = Files.readAllBytes(profile);
+      firstCommandDone.set(true);
+      result = dispatcher.exec(build, "test", outErr);
+      assertWithMessage(outErr.errAsLatin1()).that(result.isSuccess()).isTrue();
+
+      assertThat(uploadedProfiles.getFirst()).isEqualTo(firstProfile);
+    } finally {
+      startUploads.countDown();
+      uploadExecutor.shutdown();
+    }
   }
 
   @Test

@@ -208,6 +208,17 @@ public abstract class BlazeModule {
       BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {}
 
   /**
+   * Called before the given command opens any of the files it writes, such as {@code --profile},
+   * and thus before {@link #beforeCommand}.
+   *
+   * <p>The command may write to the same paths as the previous one, so a module that still reads
+   * files of the previous command in the background must finish or cancel that here.
+   *
+   * @param env the command that is about to be executed
+   */
+  public void finishPreviousCommand(CommandEnvironment env) {}
+
+  /**
    * Called to notify modules that the given command is about to be executed. This allows capturing
    * the {@link com.google.common.eventbus.EventBus}, {@link Command}, or {@link
    * OptionsParsingResult}.
