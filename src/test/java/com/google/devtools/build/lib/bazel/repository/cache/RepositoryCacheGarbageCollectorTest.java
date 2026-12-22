@@ -481,6 +481,35 @@ public final class RepositoryCacheGarbageCollectorTest {
   }
 
   @Test
+  public void scanInterrupted_leftoverTrashIsDeleted() throws Exception {
+    Path entry = completeEntry(KB, Duration.ofDays(10));
+    Path leftover = root.getRelative(DownloadCache.TRASH_PATH + "/leftover");
+    leftover.createDirectoryAndParents();
+    FileSystemUtils.writeContent(leftover.getChild("file"), new byte[1]);
+    fs.onReaddir.put(
+        entry.getParentDirectory().asFragment(), calls -> Thread.currentThread().interrupt());
+
+    assertThrows(InterruptedException.class, () -> runGc(0, Duration.ofDays(7)));
+
+    assertThat(trashEntries()).isEmpty();
+    assertThat(entry.getChild(DownloadCache.DEFAULT_CACHE_FILENAME).exists()).isTrue();
+  }
+
+  @Test
+  public void trashIsSymlink_targetIsKept() throws Exception {
+    assume().that(OS.getCurrent()).isNotEqualTo(OS.WINDOWS);
+    Path entry = completeEntry(KB, Duration.ofDays(10));
+    Path outside = TestUtils.createUniqueTmpDir(fs);
+    FileSystemUtils.writeContent(outside.getChild("file"), new byte[1]);
+    root.getChild(DownloadCache.TRASH_PATH).createSymbolicLink(outside);
+
+    runGc(0, Duration.ofDays(7));
+
+    assertThat(outside.getChild("file").exists()).isTrue();
+    assertThat(entry.getChild(DownloadCache.DEFAULT_CACHE_FILENAME).exists()).isTrue();
+  }
+
+  @Test
   public void trashDeletionFails_otherTrashIsDeleted() throws Exception {
     Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
     var failingFs =

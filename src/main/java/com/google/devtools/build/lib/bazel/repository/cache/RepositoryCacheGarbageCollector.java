@@ -45,12 +45,12 @@ import javax.annotation.Nullable;
  * <p>Every {@code <key type>/<hash>} directory is one entry, which is either kept or removed as a
  * whole. The mtime of its {@code file} is the time of its last use. An entry is removed by renaming
  * it into {@link DownloadCache#TRASH_PATH} while holding an exclusive lock on its {@code
- * <hash>.lock} file, which processes hold in shared mode while they read or write the entry, and
- * the trash is deleted afterwards. Entries that are in use are skipped, so the others are collected
- * even while other servers are busy. Entries that can't be read or whose lock file can't be opened,
- * e.g. ones created by another user in a cache shared by several users, are skipped as well. But if
- * a lock file is opened and can't be locked, e.g. on a filesystem without locking support, the run
- * fails.
+ * <hash>.lock} file, which processes hold in shared mode while they read or write the entry. The
+ * trash is deleted at the end of a run and, in case an earlier run was interrupted, at the start.
+ * Entries that are in use are skipped, so the others are collected even while other servers are
+ * busy. Entries that can't be read or whose lock file can't be opened, e.g. ones created by another
+ * user in a cache shared by several users, are skipped as well. But if a lock file is opened and
+ * can't be locked, e.g. on a filesystem without locking support, the run fails.
  *
  * <p>The lock file of an entry is only deleted together with the entry, while it is held, see
  * {@link FileSystemLock#deleteLockFile}. On Windows, where a file that is deleted while open keeps
@@ -144,6 +144,17 @@ final class RepositoryCacheGarbageCollector {
           "Repository cache garbage collection skipped, %s isn't writable", root);
       return;
     }
+    Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
+    trashDir.createDirectoryAndParents();
+    if (!trashDir.isDirectory(Symlinks.NOFOLLOW)) {
+      // Everything in the trash is deleted, so never follow a link to a directory elsewhere.
+      logger.atWarning().log(
+          "Repository cache garbage collection skipped, %s isn't a directory", trashDir);
+      return;
+    }
+    // Frees the space of an interrupted run right away, even if this one is interrupted as well
+    // before it is done with the entries.
+    deleteTrash(trashDir);
     long now = root.getLastModifiedTimeNanos();
     long ageCutoff = maxAge.isPositive() ? now - maxAge.toNanos() : Long.MIN_VALUE;
     long graceCutoff = now - GRACE_PERIOD.toNanos();
@@ -176,8 +187,6 @@ final class RepositoryCacheGarbageCollector {
     }
     kept.addAll(candidates.subList(evicted, candidates.size()));
 
-    Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
-    trashDir.createDirectoryAndParents();
     int inUse = 0;
     for (Entry victim : victims) {
       if (Thread.interrupted()) {
@@ -218,6 +227,14 @@ final class RepositoryCacheGarbageCollector {
     if (deleteLockFiles) {
       deleteOrphanLockFiles(graceCutoff);
     }
+    deleteTrash(trashDir);
+  }
+
+  /**
+   * Deletes everything in the trash. Nothing uses an entry once it has been renamed into the trash,
+   * so this needs no locks.
+   */
+  private static void deleteTrash(Path trashDir) throws IOException, InterruptedException {
     // Another server collecting garbage at the same time may delete the same trash entries.
     for (Path trashEntry : trashDir.getDirectoryEntries()) {
       if (Thread.interrupted()) {
