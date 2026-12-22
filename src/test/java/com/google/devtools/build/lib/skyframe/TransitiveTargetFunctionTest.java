@@ -69,7 +69,7 @@ public final class TransitiveTargetFunctionTest extends BuildViewTestCase {
 
     // We should get error message from package a, but package b is properly loaded.
     assertContainsEvent("invalid character: '@'");
-    assertThat(value.getTransitiveTargets().toList()).contains(Label.parseCanonical("//b:cc"));
+    assertThat(value.getErrorLoadingTarget()).isNull();
     assertThat(value.encounteredLoadingError()).isTrue();
     assertThat(value).isInstanceOf(UnsuccessfulTransitiveTargetValue.class);
   }

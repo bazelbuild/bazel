@@ -1313,6 +1313,48 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
     assertThat(stats.last.evaluated()).containsEntry(TransitiveTargetKey.NAME, 1);
   }
 
+  @Test
+  public void newEdgeWithinClosure_doesNotRecomputeDependentClosures() throws Exception {
+    write(
+        "a/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "a", deps = ["//b", "//d"])
+        """);
+    write(
+        "b/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "b", deps = ["//c"])
+        """);
+    write(
+        "c/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "c")
+        """);
+    write(
+        "d/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "d")
+        """);
+    runQuery("deps(//a)");
+
+    var stats = new EvaluationStatsCollector();
+    getRuntimeWrapper().registerSubscriber(stats);
+    write(
+        "c/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "c", deps = ["//d"])
+        """);
+    runQuery("deps(//a)");
+
+    assertThat(stats.last.built()).containsEntry(SkyFunctions.PACKAGE, 1);
+    assertThat(stats.last.evaluated()).containsEntry(TransitiveTargetKey.NAME, 1);
+  }
+
   private QueryOutput getQueryResult(String queryString, String... flags) throws Exception {
     Collections.addAll(options, flags);
     setupOptions();
