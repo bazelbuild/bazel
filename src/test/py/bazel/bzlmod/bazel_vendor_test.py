@@ -73,6 +73,10 @@ class BazelVendorTest(test_base.TestBase):
         'tools_mock/tools/build_defs/repo/local.bzl',
     )
     self.CopyFile(
+        self.Rlocation('io_bazel/tools/build_defs/repo/overlay.bzl'),
+        'tools_mock/tools/build_defs/repo/overlay.bzl',
+    )
+    self.CopyFile(
         self.Rlocation('io_bazel/tools/build_defs/repo/utils.bzl'),
         'tools_mock/tools/build_defs/repo/utils.bzl',
     )

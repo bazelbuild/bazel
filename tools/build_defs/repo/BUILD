@@ -24,6 +24,7 @@ filegroup(
         "cache.bzl",
         "http.bzl",
         "local.bzl",
+        "overlay.bzl",
         "utils.bzl",
     ],
     visibility = ["//src/test/py/bazel:__pkg__"],

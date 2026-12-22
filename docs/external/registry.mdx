@@ -89,7 +89,9 @@ field, which defaults to `archive`.
         the source archive
     *   `overlay_dir`: A string, a directory inside the extracted source whose
         contents are copied onto the source root before registry overlays and
-        patches are applied.
+        patches are applied. The overlay may contain regular files and
+        directories only. Its original directory is removed from the
+        materialized repository.
     *   `overlay`: A JSON object containing overlay files to layer on top of the
         extracted archive. The patch files are located under the
         `/modules/$MODULE/$VERSION/overlay` directory. The keys are the
