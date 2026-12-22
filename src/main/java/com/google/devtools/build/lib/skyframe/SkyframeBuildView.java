@@ -468,6 +468,7 @@ public final class SkyframeBuildView {
       ImmutableMap<Label, Target> labelToTargetMap,
       ImmutableList<ConfiguredTargetKey> ctKeys,
       ImmutableList<TopLevelAspectsKey> topLevelAspectsKeys,
+      @Nullable ImmutableSet<Label> testsToRun,
       TopLevelArtifactContext topLevelArtifactContextForConflictPruning,
       EventBus eventBus,
       BugReporter bugReporter,
@@ -587,6 +588,7 @@ public final class SkyframeBuildView {
             skyframeExecutor.filterActionConflictsForConfiguredTargetsAndAspects(
                 eventHandler,
                 Iterables.concat(ctKeys, aspectKeys),
+                getTestedKeys(ctKeys, testsToRun, evaluationResult::get),
                 actionConflicts,
                 topLevelArtifactContextForConflictPruning);
       } finally {
@@ -949,6 +951,7 @@ public final class SkyframeBuildView {
                   mainEvaluationResult.getWalkableGraph(),
                   ctKeys,
                   topLevelAspectsKeys,
+                  testsToRun,
                   topLevelArtifactContext,
                   eventBus,
                   keepGoing,
@@ -1063,6 +1066,7 @@ public final class SkyframeBuildView {
       WalkableGraph graph,
       List<ConfiguredTargetKey> ctKeys,
       ImmutableList<TopLevelAspectsKey> topLevelAspectsKeys,
+      @Nullable ImmutableSet<Label> testsToRun,
       TopLevelArtifactContext topLevelArtifactContextForConflictPruning,
       EventBus eventBus,
       boolean keepGoing,
@@ -1090,6 +1094,9 @@ public final class SkyframeBuildView {
             skyframeExecutor.filterActionConflictsForConfiguredTargetsAndAspects(
                 eventHandler,
                 effectiveTopLevelKeysForConflictReporting,
+                // This is a graph lookup instead of an EvaluationResult lookup because Skymeld's
+                // EvaluationResult does not contain ConfiguredTargetKey.
+                getTestedKeys(ctKeys, testsToRun, graph::getValue),
                 errorProcessingResult.actionConflicts(),
                 topLevelArtifactContextForConflictPruning);
       } finally {
@@ -1107,6 +1114,41 @@ public final class SkyframeBuildView {
     } finally {
       skyframeExecutor.resetActionConflictsStoredInSkyframe();
     }
+  }
+
+  /**
+   * Returns the keys of the analyzed targets whose tests the command runs.
+   *
+   * <p>As in the execution phase, the label of the configured target decides, which for an alias is
+   * the label of the actual target.
+   */
+  private static ImmutableSet<ActionLookupKey> getTestedKeys(
+      List<ConfiguredTargetKey> ctKeys,
+      @Nullable ImmutableSet<Label> testsToRun,
+      ValueLookup lookup)
+      throws InterruptedException {
+    if (testsToRun == null) {
+      return ImmutableSet.of();
+    }
+    ImmutableSet.Builder<ActionLookupKey> testedKeys = ImmutableSet.builder();
+    for (ConfiguredTargetKey ctKey : ctKeys) {
+      var value = (ConfiguredTargetValue) lookup.getValue(ctKey);
+      // The value is null if the analysis failed, and it's possible that the ConfiguredTarget has
+      // been cleared.
+      if (value != null
+          && value.getConfiguredTarget() != null
+          && testsToRun.contains(value.getConfiguredTarget().getLabel())) {
+        testedKeys.add(ctKey);
+      }
+    }
+    return testedKeys.build();
+  }
+
+  /** Looks up the value of a key, which is null if there is none. */
+  @FunctionalInterface
+  private interface ValueLookup {
+    @Nullable
+    SkyValue getValue(SkyKey key) throws InterruptedException;
   }
 
   /**

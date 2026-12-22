@@ -635,4 +635,243 @@ EOF
       || fail "expected build to succeed"
 }
 
+# Writes a package whose targets have the output groups `default` and `other`.
+# The default outputs of targets with `broken = True` can't be built.
+function write_output_groups_package() {
+  add_platforms "MODULE.bazel"
+  local -r pkg=$1
+  mkdir -p $pkg || fail "mkdir -p $pkg failed"
+  cat > $pkg/defs.bzl <<'EOF'
+def _outputs(ctx):
+    default = ctx.actions.declare_file(ctx.label.name + ".default")
+    if ctx.attr.broken:
+        ctx.actions.run_shell(outputs = [default], command = "exit 1")
+    else:
+        ctx.actions.write(default, "")
+    other = ctx.actions.declare_file(ctx.label.name + ".other")
+    ctx.actions.write(other, "")
+    groups = {"other": depset([other])}
+    if getattr(ctx.attr, "invalid", False):
+        validation = ctx.actions.declare_file(ctx.label.name + ".validation")
+        ctx.actions.run_shell(outputs = [validation], command = "echo invalid target; exit 1")
+        groups["_validation"] = depset([validation])
+    return depset([default]), OutputGroupInfo(**groups)
+
+def _my_rule_impl(ctx):
+    files, output_groups = _outputs(ctx)
+    return [DefaultInfo(files = files), output_groups]
+
+def _my_test_impl(ctx):
+    if ctx.target_platform_has_constraint(ctx.attr._windows_constraint[platform_common.ConstraintValueInfo]):
+        bin = ctx.actions.declare_file(ctx.label.name + ".bat")
+        ctx.actions.write(bin, "@REM hi", is_executable = True)
+    else:
+        bin = ctx.actions.declare_file(ctx.label.name + ".sh")
+        ctx.actions.write(bin, "", is_executable = True)
+    files, output_groups = _outputs(ctx)
+    return [DefaultInfo(executable = bin, files = files), output_groups]
+
+def _my_aspect_impl(target, ctx):
+    default = ctx.actions.declare_file(target.label.name + ".aspect_default")
+    ctx.actions.run_shell(outputs = [default], command = "exit 1")
+    other = ctx.actions.declare_file(target.label.name + ".aspect_other")
+    ctx.actions.write(other, "")
+    return [OutputGroupInfo(default = depset([default]), other = depset([other]))]
+
+my_aspect = aspect(implementation = _my_aspect_impl)
+
+my_rule = rule(
+    implementation = _my_rule_impl,
+    attrs = {
+        "broken": attr.bool(),
+        "invalid": attr.bool(),
+    },
+)
+
+my_test = rule(
+    implementation = _my_test_impl,
+    test = True,
+    attrs = {
+        "broken": attr.bool(),
+        "_windows_constraint": attr.label(
+            default = "@platforms//os:windows",
+        ),
+    },
+)
+EOF
+  cat > $pkg/BUILD <<'EOF'
+load(":defs.bzl", "my_rule", "my_test")
+
+my_rule(
+    name = "not_a_test",
+    broken = True,
+)
+
+my_rule(name = "library")
+
+my_rule(
+    name = "invalid",
+    invalid = True,
+    tags = ["manual"],
+)
+
+my_test(name = "tested")
+
+my_test(
+    name = "exclusive",
+    tags = [
+        "exclusive",
+        "manual",
+    ],
+)
+
+# Without the tag, //pkg:all would also run the manual test in the suite.
+test_suite(
+    name = "suite",
+    tags = ["manual"],
+    tests = [":exclusive"],
+)
+
+my_test(
+    name = "filtered_out",
+    broken = True,
+    tags = ["filtered_out"],
+)
+EOF
+}
+
+function run_default_output_group_built_for_tested_targets_only() {
+  # Whatever --output_groups says, a target whose tests run also builds its
+  # default outputs. Other targets of the same command don't.
+  local -r pkg=$1
+  local -r skymeld=$2
+  write_output_groups_package $pkg
+
+  bazel test \
+      --experimental_merged_skyframe_analysis_execution=$skymeld \
+      --output_groups=other \
+      --test_tag_filters=-filtered_out \
+      //$pkg:all &> $TEST_log || fail "expected test to pass"
+  expect_log "^Executed 1 out of 1 test: 1 test passes."
+  assert_exists "${PRODUCT_NAME}-bin/$pkg/not_a_test.other"
+  assert_exists "${PRODUCT_NAME}-bin/$pkg/filtered_out.other"
+  assert_exists "${PRODUCT_NAME}-bin/$pkg/tested.other"
+  assert_exists "${PRODUCT_NAME}-bin/$pkg/tested.default"
+
+  bazel test \
+      --experimental_merged_skyframe_analysis_execution=$skymeld \
+      --output_groups=other \
+      //$pkg:filtered_out &> $TEST_log && fail "expected build to fail"
+  expect_log "//$pkg:filtered_out[[:space:]]\+FAILED TO BUILD"
+}
+
+function test_default_output_group_built_for_tested_targets_only_skymeld() {
+  run_default_output_group_built_for_tested_targets_only "$FUNCNAME" true
+}
+
+function test_default_output_group_built_for_tested_targets_only_no_skymeld() {
+  run_default_output_group_built_for_tested_targets_only "$FUNCNAME" false
+}
+
+function test_default_output_group_not_built_for_untested_targets_by_kind_of_test() {
+  local -r pkg=$FUNCNAME
+  write_output_groups_package $pkg
+
+  # The command, the test target pattern and the test that it runs.
+  local row command pattern tested skymeld
+  for row in "test exclusive exclusive" "test suite exclusive" "coverage tested tested"; do
+    read -r command pattern tested <<< "$row"
+    for skymeld in true false; do
+      rm -f ${PRODUCT_NAME}-bin/$pkg/*.default
+      bazel $command \
+          --experimental_merged_skyframe_analysis_execution=$skymeld \
+          --output_groups=other \
+          //$pkg:$pattern //$pkg:not_a_test &> $TEST_log \
+          || fail "expected success of '$row' with skymeld=$skymeld"
+      expect_log "^Executed [01] out of 1 test: 1 test passes."
+      assert_exists "${PRODUCT_NAME}-bin/$pkg/$tested.default"
+      assert_exists "${PRODUCT_NAME}-bin/$pkg/not_a_test.other"
+    done
+  done
+}
+
+function test_default_output_group_of_aspect_not_built_for_tested_target() {
+  local -r pkg=$FUNCNAME
+  write_output_groups_package $pkg
+
+  local skymeld
+  for skymeld in true false; do
+    # The default outputs of the aspect can't be built. No test needs them.
+    bazel test \
+        --experimental_merged_skyframe_analysis_execution=$skymeld \
+        --aspects=//$pkg:defs.bzl%my_aspect \
+        --output_groups=other \
+        //$pkg:tested &> $TEST_log || fail "expected success with skymeld=$skymeld"
+    assert_exists "${PRODUCT_NAME}-bin/$pkg/tested.default"
+    assert_exists "${PRODUCT_NAME}-bin/$pkg/tested.aspect_other"
+  done
+}
+
+function test_output_groups_with_build_tests_only() {
+  local -r pkg=$FUNCNAME
+  write_output_groups_package $pkg
+
+  local skymeld
+  for skymeld in true false; do
+    bazel test \
+        --experimental_merged_skyframe_analysis_execution=$skymeld \
+        --build_tests_only \
+        --output_groups=other \
+        --test_tag_filters=-filtered_out \
+        //$pkg:all &> $TEST_log || fail "expected success with skymeld=$skymeld"
+    assert_exists "${PRODUCT_NAME}-bin/$pkg/tested.default"
+    [[ ! -e "${PRODUCT_NAME}-bin/$pkg/not_a_test.other" ]] \
+        || fail "not_a_test was built with skymeld=$skymeld"
+  done
+}
+
+function test_validation_failure_of_untested_target_with_output_groups() {
+  local -r pkg=$FUNCNAME
+  write_output_groups_package $pkg
+
+  local skymeld
+  for skymeld in true false; do
+    bazel test \
+        --experimental_merged_skyframe_analysis_execution=$skymeld \
+        --keep_going \
+        --output_groups=other \
+        //$pkg:tested //$pkg:invalid &> $TEST_log \
+        && fail "expected the validation to fail with skymeld=$skymeld"
+    expect_log "invalid target"
+    expect_log "//$pkg:tested[[:space:]].*PASSED"
+  done
+}
+
+function test_reported_output_groups_of_tested_and_untested_targets() {
+  local -r pkg=$FUNCNAME
+  write_output_groups_package $pkg
+
+  local skymeld
+  for skymeld in true false; do
+    bazel test \
+        --experimental_merged_skyframe_analysis_execution=$skymeld \
+        --build_event_json_file=bep.json \
+        --output_groups=other \
+        --show_result=10 \
+        //$pkg:tested //$pkg:library &> $TEST_log \
+        || fail "expected success with skymeld=$skymeld"
+    expect_log "/$pkg/tested.default$"
+    expect_log "/$pkg/tested.other$"
+    expect_log "/$pkg/library.other$"
+    expect_not_log "/$pkg/library.default"
+
+    grep "^{\"id\":{\"targetCompleted\":{\"label\":\"//$pkg:tested\"" bep.json > $TEST_log
+    expect_log '"name":"default"'
+    expect_log '"name":"other"'
+    grep "^{\"id\":{\"targetCompleted\":{\"label\":\"//$pkg:library\"" bep.json > $TEST_log
+    expect_not_log '"name":"default"'
+    expect_log '"name":"other"'
+  done
+}
+
 run_suite "test tests"

@@ -157,6 +157,29 @@ public final class TopLevelArtifactHelper {
           + OutputGroupInfo.INTERNAL_SUFFIX;
 
   /**
+   * Returns the context that applies to a target whose tests are run by a command with the given
+   * context.
+   *
+   * <p>Running a test requires the {@code default} output group of its target, whatever {@code
+   * --output_groups} says. Requesting it with the target ensures that a failure to build it is
+   * reported for that target.
+   */
+  public static TopLevelArtifactContext contextForTestedTarget(TopLevelArtifactContext context) {
+    if (context.outputGroups().contains(OutputGroupInfo.DEFAULT)) {
+      return context;
+    }
+    return new TopLevelArtifactContext(
+        context.runTestsExclusively(),
+        ImmutableSortedSet.<String>naturalOrder()
+            .addAll(context.outputGroups())
+            .add(OutputGroupInfo.DEFAULT)
+            .build(),
+        context.failOnUnknownOutputGroups(),
+        context.forRunCommand(),
+        context.forcedActionMnemonics());
+  }
+
+  /**
    * Returns the set of all top-level output artifacts.
    *
    * <p>In contrast with {@link AnalysisResult#getArtifactsToBuild}, which only returns artifacts to
@@ -176,19 +199,29 @@ public final class TopLevelArtifactHelper {
       for (ProviderCollection provider :
           Iterables.concat(
               analysisResult.getTargetsToBuild(), analysisResult.getAspectsMap().values())) {
-        for (ArtifactsInOutputGroup group :
-            getAllArtifactsToBuild(provider, ctx).getAllArtifactsByOutputGroup().values()) {
-          memoizedAddAll(group.getArtifacts(), artifacts, visited);
-        }
+        addArtifactsToBuild(provider, ctx, artifacts, visited);
       }
 
       if (analysisResult.getTargetsToTest() != null) {
+        TopLevelArtifactContext testedCtx = contextForTestedTarget(ctx);
         for (ConfiguredTarget testTarget : analysisResult.getTargetsToTest()) {
+          addArtifactsToBuild(testTarget, testedCtx, artifacts, visited);
           artifacts.addAll(TestProvider.getTestStatusArtifacts(testTarget));
         }
       }
 
       return artifacts.build();
+    }
+  }
+
+  private static void addArtifactsToBuild(
+      ProviderCollection provider,
+      TopLevelArtifactContext context,
+      ImmutableSet.Builder<Artifact> artifacts,
+      Set<NestedSet.Node> visited) {
+    for (ArtifactsInOutputGroup group :
+        getAllArtifactsToBuild(provider, context).getAllArtifactsByOutputGroup().values()) {
+      memoizedAddAll(group.getArtifacts(), artifacts, visited);
     }
   }
 

@@ -129,12 +129,14 @@ public class RemoteOutputChecker implements OutputChecker {
   }
 
   // Skymeld-only.
-  public void afterTestAnalyzedEvent(ConfiguredTarget configuredTarget) {
+  public void afterTestAnalyzedEvent(
+      ConfiguredTarget configuredTarget,
+      Supplier<TopLevelArtifactContext> topLevelArtifactContextSupplier) {
     if (outputsMode == RemoteOutputsMode.ALL) {
       // For ALL, there's no need to keep track of toplevel targets - we download everything.
       return;
     }
-    addTargetUnderTest(configuredTarget);
+    addTargetUnderTest(configuredTarget, topLevelArtifactContextSupplier);
   }
 
   // Skymeld-only.
@@ -173,7 +175,7 @@ public class RemoteOutputChecker implements OutputChecker {
     var targetsToTest = analysisResult.getTargetsToTest();
     if (targetsToTest != null) {
       for (var target : targetsToTest) {
-        addTargetUnderTest(target);
+        addTargetUnderTest(target, analysisResult::getTopLevelContext);
       }
       maybeAddCoverageArtifacts(analysisResult.getArtifactsToBuild());
     }
@@ -240,7 +242,14 @@ public class RemoteOutputChecker implements OutputChecker {
     }
   }
 
-  private void addTargetUnderTest(ProviderCollection target) {
+  private void addTargetUnderTest(
+      ConfiguredTarget target, Supplier<TopLevelArtifactContext> topLevelArtifactContextSupplier) {
+    // Only has an effect for an alias of the test. Its outputs are downloaded like those of any
+    // other toplevel target, including the output group that is only built because of the test.
+    addTopLevelTarget(
+        target,
+        target,
+        () -> TopLevelArtifactHelper.contextForTestedTarget(topLevelArtifactContextSupplier.get()));
     TestProvider testProvider = checkNotNull(target.getProvider(TestProvider.class));
     if (outputsMode != RemoteOutputsMode.MINIMAL
         && (commandMode == CommandMode.TEST || commandMode == CommandMode.COVERAGE)) {
