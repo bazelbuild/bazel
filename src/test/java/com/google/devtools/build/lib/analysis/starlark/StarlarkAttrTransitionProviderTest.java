@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.analysis.OutputGroupInfo;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.OutputPathMnemonicComputer;
 import com.google.devtools.build.lib.analysis.config.transitions.ConfigurationTransition;
@@ -4432,5 +4433,65 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
                 .getStarlarkOptions()
                 .get(inputOnlySetting))
         .isEqualTo("not_the_default");
+  }
+
+  @Test
+  public void targetsWithDictsInDifferentOrder_eachGetTheirOwnOrder() throws Exception {
+    scratch.file(
+        "rules/defs.bzl",
+        """
+        def _impl(settings, attr):
+            return {
+                "//command_line_option:copt": ["-D%s=%s" % item for item in attr.defines.items()],
+            }
+
+        leaf = rule(implementation = lambda ctx: [])
+
+        sets_copts_of_dep = rule(
+            implementation = lambda ctx: [],
+            attrs = {
+                "defines": attr.string_dict(),
+                "dep": attr.label(cfg = transition(
+                    implementation = _impl,
+                    inputs = [],
+                    outputs = ["//command_line_option:copt"],
+                )),
+            },
+        )
+        """);
+    scratch.file(
+        "rules/BUILD",
+        """
+        load(":defs.bzl", "leaf")
+
+        leaf(name = "leaf", visibility = ["//visibility:public"])
+        """);
+    // The dicts are the only difference that the transition can see.
+    scratch.file(
+        "a/BUILD",
+        """
+        load("//rules:defs.bzl", "sets_copts_of_dep")
+
+        sets_copts_of_dep(name = "x", dep = "//rules:leaf", defines = {"A": "1", "B": "2"})
+        """);
+    scratch.file(
+        "b/BUILD",
+        """
+        load("//rules:defs.bzl", "sets_copts_of_dep")
+
+        sets_copts_of_dep(name = "x", dep = "//rules:leaf", defines = {"B": "2", "A": "1"})
+        """);
+
+    assertThat(getOptionsOfLeaf("//a:x").get(CppOptions.class).getCoptList())
+        .containsExactly("-DA=1", "-DB=2")
+        .inOrder();
+    assertThat(getOptionsOfLeaf("//b:x").get(CppOptions.class).getCoptList())
+        .containsExactly("-DB=2", "-DA=1")
+        .inOrder();
+  }
+
+  private BuildOptions getOptionsOfLeaf(String target) throws Exception {
+    return getConfiguration(getDirectPrerequisite(getConfiguredTarget(target), "//rules:leaf"))
+        .getOptions();
   }
 }
