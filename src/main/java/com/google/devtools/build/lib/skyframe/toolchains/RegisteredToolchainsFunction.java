@@ -17,11 +17,13 @@ package com.google.devtools.build.lib.skyframe.toolchains;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.common.collect.HashBasedTable;
+import com.google.common.collect.HashMultimap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSetMultimap;
 import com.google.common.collect.ImmutableTable;
+import com.google.common.collect.SetMultimap;
 import com.google.common.collect.Table;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
@@ -34,11 +36,11 @@ import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
 import com.google.devtools.build.lib.analysis.platform.PlatformProviderUtils;
 import com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.NonconfigurableAttributeMapper;
+import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.rules.platform.ToolchainRule;
@@ -55,6 +57,7 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.util.Collection;
+import java.util.Map;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
@@ -63,6 +66,10 @@ import javax.annotation.Nullable;
  * a given target configuration.
  */
 public class RegisteredToolchainsFunction implements SkyFunction {
+
+  private static final String TOOLCHAIN_TYPE_RULE_NAME = "toolchain_type";
+  private static final String ALIAS_RULE_NAME = "alias";
+  private static final String ALIAS_ACTUAL_ATTR = "actual";
 
   @Nullable
   @Override
@@ -150,14 +157,14 @@ public class RegisteredToolchainsFunction implements SkyFunction {
   @Nullable
   private static ImmutableList<Label> filterToolchainTypes(
       Environment env, ImmutableList<Label> labels, Label requestedType)
-      throws InterruptedException {
+      throws InterruptedException, RegisteredToolchainsFunctionException {
     SkyframeLookupResult packages =
         env.getValuesAndExceptions(
             labels.stream().map(Label::getPackageIdentifier).collect(toImmutableSet()));
 
     ImmutableMap.Builder<Label, Label> declaredTypes = ImmutableMap.builder();
     for (Label label : labels) {
-      Target target = getTarget(packages, label);
+      Target target = getTarget(packages, label, label);
       if (target instanceof Rule rule
           && !rule.getRuleClassObject().isStarlark()
           && rule.getRuleClass().equals(ToolchainRule.RULE_NAME)) {
@@ -174,39 +181,82 @@ public class RegisteredToolchainsFunction implements SkyFunction {
       return null;
     }
 
-    ImmutableMap<Label, Label> types = declaredTypes.buildOrThrow();
-    ImmutableSet<PackageIdentifier> typePackages =
-        types.values().stream().map(Label::getPackageIdentifier).collect(toImmutableSet());
-    SkyframeLookupResult typeValues = env.getValuesAndExceptions(typePackages);
+    ImmutableMap<Label, Label> resolvedTypes =
+        resolveToolchainTypes(env, declaredTypes.buildOrThrow());
+    if (resolvedTypes == null) {
+      return null;
+    }
 
     ImmutableList.Builder<Label> result = ImmutableList.builder();
     for (Label label : labels) {
-      Label declaredType = types.get(label);
-      // A native toolchain_type always identifies itself. Aliases and other rules still need
-      // configuration, since they can resolve to the requested type through a select().
-      if (declaredType != null) {
-        Target typeTarget = getTarget(typeValues, declaredType);
-        if (typeTarget instanceof Rule rule
-            && !rule.getRuleClassObject().isStarlark()
-            && rule.getRuleClass().equals("toolchain_type")) {
+      Label resolvedType = resolvedTypes.get(label);
+      if (resolvedType == null || resolvedType.equals(requestedType)) {
+        result.add(label);
+      }
+    }
+    return result.build();
+  }
+
+  /**
+   * Maps each toolchain in {@code declaredTypes} to the native {@code toolchain_type} target that
+   * its declared type names in every configuration, either directly or through native {@code alias}
+   * targets without a {@code select()}.
+   *
+   * <p>All other toolchains are missing from the result: they need configured target analysis,
+   * which resolves a {@code select()} and reports cycles and missing or invalid targets.
+   */
+  @Nullable
+  private static ImmutableMap<Label, Label> resolveToolchainTypes(
+      Environment env, ImmutableMap<Label, Label> declaredTypes)
+      throws InterruptedException, RegisteredToolchainsFunctionException {
+    ImmutableMap.Builder<Label, Label> result = ImmutableMap.builder();
+    // Follows one link of every alias chain per round, from each toolchain to its current target.
+    SetMultimap<Label, Label> visited = HashMultimap.create();
+    ImmutableMap<Label, Label> pending = declaredTypes;
+    while (!pending.isEmpty()) {
+      SkyframeLookupResult packages =
+          env.getValuesAndExceptions(
+              pending.values().stream().map(Label::getPackageIdentifier).collect(toImmutableSet()));
+      ImmutableMap.Builder<Label, Label> next = ImmutableMap.builder();
+      for (Map.Entry<Label, Label> entry : pending.entrySet()) {
+        if (!(getTarget(packages, entry.getValue(), entry.getKey()) instanceof Rule rule)
+            || rule.getRuleClassObject().isStarlark()) {
           continue;
         }
+        if (rule.getRuleClass().equals(TOOLCHAIN_TYPE_RULE_NAME)) {
+          result.put(entry.getKey(), rule.getLabel());
+        } else if (rule.getRuleClass().equals(ALIAS_RULE_NAME)) {
+          RawAttributeMapper attributes = RawAttributeMapper.of(rule);
+          if (attributes.isConfigurable(ALIAS_ACTUAL_ATTR)) {
+            continue;
+          }
+          Label actual = attributes.get(ALIAS_ACTUAL_ATTR, BuildType.LABEL);
+          if (actual != null && visited.put(entry.getKey(), actual)) {
+            next.put(entry.getKey(), actual);
+          }
+        }
       }
-      result.add(label);
+      if (env.valuesMissing()) {
+        return null;
+      }
+      pending = next.buildOrThrow();
     }
-    return env.valuesMissing() ? null : result.build();
+    return result.buildOrThrow();
   }
 
   @Nullable
-  private static Target getTarget(SkyframeLookupResult packages, Label label) {
+  private static Target getTarget(SkyframeLookupResult packages, Label label, Label toolchain)
+      throws RegisteredToolchainsFunctionException {
     try {
       PackageValue value =
           (PackageValue)
               packages.getOrThrow(label.getPackageIdentifier(), NoSuchPackageException.class);
       return value == null ? null : value.getPackage().getTargetOrNull(label.getName());
     } catch (NoSuchPackageException e) {
-      // Let configured target analysis report the invalid declaration with its usual context.
-      return null;
+      // With --nokeep_going, configured target analysis no longer runs after this error, so nothing
+      // else would name the toolchain.
+      throw new RegisteredToolchainsFunctionException(
+          new InvalidToolchainLabelException(toolchain, e), Transience.PERSISTENT);
     }
   }
 
@@ -293,6 +343,10 @@ public class RegisteredToolchainsFunction implements SkyFunction {
     }
 
     public InvalidToolchainLabelException(Label invalidLabel, ConfiguredValueCreationException e) {
+      super(formatMessage(invalidLabel.getCanonicalForm(), e.getMessage()), e);
+    }
+
+    public InvalidToolchainLabelException(Label invalidLabel, NoSuchPackageException e) {
       super(formatMessage(invalidLabel.getCanonicalForm(), e.getMessage()), e);
     }
 
