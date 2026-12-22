@@ -593,7 +593,7 @@ void PrepareDirectories(StartupOptions* startup_options) {
 // Prepares the environment to be suitable to start a JVM.
 // Changes made to the environment in this function *will not* be part
 // of '--client_env'.
-map<string, EnvVarValue> PrepareEnvironmentForJvm() {
+map<string, EnvVarValue> PrepareEnvironmentForJvm(bool batch) {
   map<string, EnvVarValue> result;
 
   // Make sure all existing environment variables appear as part of the
@@ -656,6 +656,16 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
   if (want_locale != nullptr) {
     result["LC_ALL"] = EnvVarValue(EnvVarAction::SET, want_locale);
   }
+
+  // glibc gives each new thread its own malloc arena, up to 8 per CPU, and an
+  // arena keeps the memory freed in it. With the hundreds of threads of a
+  // server, that adds up over its lifetime. A batch mode server exits after its
+  // command, and "bazel --batch run" passes on its environment.
+  if (!batch && !blaze::ExistsEnv("MALLOC_ARENA_MAX") &&
+      blaze::GetEnv("GLIBC_TUNABLES").find("glibc.malloc.arena_max") ==
+          string::npos) {
+    result["MALLOC_ARENA_MAX"] = EnvVarValue(EnvVarAction::SET, "4");
+  }
 #endif
 
   return result;
@@ -712,7 +722,7 @@ void RunServerMode(const string& install_md5,
                 startup_options.io_nice_level);
 
   {
-    WithEnvVars env_obj(PrepareEnvironmentForJvm());
+    WithEnvVars env_obj(PrepareEnvironmentForJvm(/*batch=*/false));
 #ifdef __linux__
     bool run_in_user_cgroup = startup_options.run_in_user_cgroup;
 #else
