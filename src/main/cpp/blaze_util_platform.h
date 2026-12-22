@@ -250,11 +250,11 @@ void ReleaseLock(LockHandle lock_handle);
 bool VerifyServerProcess(int pid, const blaze_util::Path& output_base);
 
 // Parses the content of /proc/[pid]/stat (passed as statline) to extract the
-// start time (field 22) and optionally the process state (field 3). Returns
-// true on success and writes the start time to 'start_time' and state to
-// 'state'. Returns false on failure.
+// start time (field 22) and optionally the state of the main thread (field 3)
+// and the number of threads (field 20). Returns true on success and writes the
+// values to 'start_time', 'state' and 'num_threads'. Returns false on failure.
 bool ParseProcStat(absl::string_view statline, std::string* start_time,
-                   char* state = nullptr);
+                   char* state = nullptr, int* num_threads = nullptr);
 
 // Parses the content of /proc/[pid]/stat (passed as statline) to generate a
 // diagnostic message explaining why process `pid` has not terminated.

@@ -56,6 +56,7 @@ cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//src/main/cpp:blaze_util",
+        "//src/main/cpp/util:filesystem",
         "@abseil-cpp//absl/strings",
         "@com_google_googletest//:gtest_main",
     ],
