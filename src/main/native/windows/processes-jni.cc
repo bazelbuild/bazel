@@ -74,8 +74,7 @@ class JavaByteArray {
 
 class NativeOutputStream {
  public:
-  NativeOutputStream()
-      : handle_(INVALID_HANDLE_VALUE), error_(L""), closed_(false) {}
+  NativeOutputStream() : handle_(INVALID_HANDLE_VALUE), closed_(false) {}
 
   void Close() {
     closed_.store(true);
@@ -170,13 +169,15 @@ class NativeOutputStream {
 
  private:
   HANDLE handle_;
-  std::wstring error_;
+  // Java may ask for the available bytes while another thread reads. A thread
+  // asks for the error right after its call failed, so each has its own.
+  inline static thread_local std::wstring error_;
   std::atomic<bool> closed_;
 };
 
 class NativeProcess {
  public:
-  NativeProcess() : stdout_(), stderr_(), error_(L"") {}
+  NativeProcess() : stdout_(), stderr_() {}
 
   ~NativeProcess() {
     stdout_.Close();
@@ -383,7 +384,12 @@ class NativeProcess {
 
   // Returns the exit code of the process if it has already exited. If the
   // process is still running, returns STILL_ACTIVE (= 259).
-  int GetExitCode() { return proc_.GetExitCode(&error_); }
+  int GetExitCode() {
+    // Java takes any error for one of this call, and success doesn't clear that
+    // of an earlier one, such as a failed Terminate().
+    error_ = L"";
+    return proc_.GetExitCode(&error_);
+  }
 
   DWORD GetPid() const { return proc_.GetPid(); }
 
@@ -431,7 +437,10 @@ class NativeProcess {
   bazel::windows::AutoHandle stdin_;
   NativeOutputStream stdout_;
   NativeOutputStream stderr_;
-  std::wstring error_;
+  // One thread waits for the process while another one writes to it, terminates
+  // it or asks for its exit code. A thread asks for the error right after its
+  // call failed, so each has its own.
+  inline static thread_local std::wstring error_;
   bazel::windows::WaitableProcess proc_;
 };
 
