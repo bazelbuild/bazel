@@ -15,6 +15,8 @@
 package com.google.devtools.build.lib.bazel.repository.starlark;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -56,18 +58,26 @@ import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor.ExecutionR
 import com.google.devtools.build.lib.skyframe.BazelSkyframeExecutorConstants;
 import com.google.devtools.build.lib.skyframe.PackageLookupValue;
 import com.google.devtools.build.lib.testutil.Scratch;
+import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
+import com.google.devtools.build.lib.vfs.util.FileSystems;
 import com.google.devtools.build.skyframe.SkyFunction;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
@@ -84,6 +94,7 @@ import net.starlark.java.syntax.Location;
 import net.starlark.java.syntax.ParserInput;
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 import org.mockito.Mockito;
@@ -92,11 +103,14 @@ import org.mockito.Mockito;
 @RunWith(JUnit4.class)
 public final class StarlarkRepositoryContextTest {
 
+  @org.junit.Rule public final TemporaryFolder tempFolder = new TemporaryFolder();
+
   private Scratch scratch;
   private Path outputBase;
   private Path outputDirectory;
   private Root root;
   private Path workspaceFile;
+  private DownloadManager downloader;
   private StarlarkRepositoryContext context;
   private Label fakeFileLabel;
   private static final StarlarkThread thread =
@@ -150,24 +164,8 @@ public final class StarlarkRepositoryContextTest {
       @Nullable RepositoryRemoteExecutor repoRemoteExecutor,
       Attribute... attributes)
       throws Exception {
-    Package.Builder packageBuilder =
-        Package.newExternalPackageBuilder(
-            PackageSettings.DEFAULTS,
-            WorkspaceFileValue.key(RootedPath.toRootedPath(root, workspaceFile)),
-            "runfiles",
-            RepositoryMapping.ALWAYS_FALLBACK,
-            starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT),
-            starlarkSemantics.getBool(
-                BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
-            PackageOverheadEstimator.NOOP_ESTIMATOR);
     ExtendedEventHandler listener = Mockito.mock(ExtendedEventHandler.class);
-    Rule rule =
-        WorkspaceFactoryHelper.createAndAddRepositoryRule(
-            packageBuilder,
-            buildRuleClass(attributes),
-            kwargs,
-            DUMMY_STACK);
-    DownloadManager downloader = Mockito.mock(DownloadManager.class);
+    downloader = Mockito.mock(DownloadManager.class);
     SkyFunction.Environment environment = Mockito.mock(SkyFunction.Environment.class);
     when(environment.getListener()).thenReturn(listener);
     fakeFileLabel = Label.parseCanonical("//:foo");
@@ -175,33 +173,77 @@ public final class StarlarkRepositoryContextTest {
         .thenReturn(PackageLookupValue.success(root, BuildFileName.BUILD));
     when(environment.getValue(argThat(key -> key instanceof FileValue.Key)))
         .thenReturn(Mockito.mock(FileValue.class));
+    context =
+        createContext(
+            kwargs,
+            ignoredSubdirectories,
+            repoEnvVariables,
+            clientEnvVariables,
+            starlarkSemantics,
+            repoRemoteExecutor,
+            root,
+            workspaceFile,
+            outputBase,
+            outputDirectory,
+            environment,
+            downloader,
+            attributes);
+  }
+
+  private StarlarkRepositoryContext createContext(
+      Map<String, Object> kwargs,
+      IgnoredSubdirectories ignoredSubdirectories,
+      ImmutableMap<String, String> repoEnvVariables,
+      ImmutableMap<String, String> clientEnvVariables,
+      StarlarkSemantics starlarkSemantics,
+      @Nullable RepositoryRemoteExecutor repoRemoteExecutor,
+      Root wsRoot,
+      Path wsFile,
+      Path repoOutputBase,
+      Path repoOutputDir,
+      SkyFunction.Environment env,
+      DownloadManager downloadManager,
+      Attribute... attributes)
+      throws Exception {
+    Package.Builder packageBuilder =
+        Package.newExternalPackageBuilder(
+            PackageSettings.DEFAULTS,
+            WorkspaceFileValue.key(RootedPath.toRootedPath(wsRoot, wsFile)),
+            "runfiles",
+            RepositoryMapping.ALWAYS_FALLBACK,
+            starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT),
+            starlarkSemantics.getBool(
+                BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
+            PackageOverheadEstimator.NOOP_ESTIMATOR);
+    Rule rule =
+        WorkspaceFactoryHelper.createAndAddRepositoryRule(
+            packageBuilder, buildRuleClass(attributes), kwargs, DUMMY_STACK);
     PathPackageLocator packageLocator =
         new PathPackageLocator(
-            outputDirectory,
-            ImmutableList.of(root),
+            repoOutputDir,
+            ImmutableList.of(wsRoot),
             BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY);
     BlazeDirectories directories =
         new BlazeDirectories(
-            new ServerDirectories(root.asPath(), outputBase, root.asPath()),
-            root.asPath(),
+            new ServerDirectories(wsRoot.asPath(), repoOutputBase, wsRoot.asPath()),
+            wsRoot.asPath(),
             /* defaultSystemJavabase= */ null,
             AnalysisMock.get().getProductName());
-    context =
-        new StarlarkRepositoryContext(
-            rule,
-            packageLocator,
-            outputDirectory,
-            ignoredSubdirectories,
-            environment,
-            repoEnvVariables,
-            clientEnvVariables,
-            downloader,
-            1.0,
-            /* processWrapper= */ null,
-            starlarkSemantics,
-            repoRemoteExecutor,
-            SyscallCache.NO_CACHE,
-            directories);
+    return new StarlarkRepositoryContext(
+        rule,
+        packageLocator,
+        repoOutputDir,
+        ignoredSubdirectories,
+        env,
+        repoEnvVariables,
+        clientEnvVariables,
+        downloadManager,
+        1.0,
+        /* processWrapper= */ null,
+        starlarkSemantics,
+        repoRemoteExecutor,
+        SyscallCache.NO_CACHE,
+        directories);
   }
 
   private void setUpContextForRule(String name) throws Exception {
@@ -635,5 +677,215 @@ public final class StarlarkRepositoryContextTest {
             context.getRecordedInputs().stream()
                 .filter(inputAndValue -> inputAndValue.input() instanceof RepoRecordedInput.File))
         .isEmpty();
+  }
+
+  private Object download(String output) throws Exception {
+    return download(context, output);
+  }
+
+  private Object download(StarlarkRepositoryContext ctx, String output) throws Exception {
+    return ctx.download(
+        "https://localhost/" + output,
+        output,
+        /* sha256= */ "",
+        /* executable= */ false,
+        /* allowFail= */ false,
+        /* canonicalId= */ "",
+        /* authUnchecked= */ Dict.empty(),
+        /* headersUnchecked= */ Dict.empty(),
+        /* integrity= */ "",
+        /* block= */ true,
+        thread);
+  }
+
+  @Test
+  public void testDownloadRejectsExternalSymlinks() throws Exception {
+    setUpContextForRule("test");
+    Path outsideFile = scratch.file("/outside/target.txt", "original");
+    Path outsideDir = scratch.dir("/outside_dir");
+    scratch.dir("/outputDir/sub");
+
+    // 1. Leaf symlink to an existing external file.
+    outputDirectory.getRelative("leaf_abs").createSymbolicLink(outsideFile.asFragment());
+    // 2. Dangling relative symlink pointing outside outputDirectory.
+    outputDirectory
+        .getRelative("dangling_rel")
+        .createSymbolicLink(PathFragment.create("../outside/new_file.txt"));
+    // 3. Symlinked parent directory pointing outside outputDirectory.
+    outputDirectory.getRelative(".tmp_remote_patches").createSymbolicLink(outsideDir.asFragment());
+    // 4. Chained symlink where intermediate points outside and second points back inside.
+    outsideDir.getRelative("back").createSymbolicLink(PathFragment.create("/outputDir/sub"));
+    // 5. Rooted NT/UNC-style symlink targets (such as preserved \??\UNC, Volume GUID, GLOBALROOT).
+    outputDirectory
+        .getRelative("nt_unc")
+        .createSymbolicLink(PathFragment.create("//127.0.0.1/c$/outside"));
+    outputDirectory
+        .getRelative("nt_volume")
+        .createSymbolicLink(
+            PathFragment.create("/??/Volume{00000000-0000-0000-0000-000000000000}/outside"));
+    outputDirectory
+        .getRelative("nt_globalroot")
+        .createSymbolicLink(PathFragment.create("/??/GLOBALROOT/outside"));
+
+    for (String output :
+        ImmutableList.of(
+            "leaf_abs",
+            "dangling_rel",
+            ".tmp_remote_patches/data",
+            ".tmp_remote_patches/back/data",
+            "nt_unc/data",
+            "nt_volume/data",
+            "nt_globalroot/data")) {
+      RepositoryFunctionException ex =
+          assertThrows(RepositoryFunctionException.class, () -> download(output));
+      assertThat(ex)
+          .hasCauseThat()
+          .hasMessageThat()
+          .contains("Cannot write outside of the repository directory");
+    }
+  }
+
+  @Test
+  public void testDownloadUnlinksInternalLeafSymlinkAndAllowsInternalDirSymlink() throws Exception {
+    setUpContextForRule("test");
+    scratch.dir("/outputDir/real_dir");
+    outputDirectory.getRelative("dir_link").createSymbolicLink(PathFragment.create("real_dir"));
+    Path internalTarget = scratch.file("/outputDir/real_dir/target.txt", "keep");
+    Path downloadedFile = scratch.file("/outputDir/real_dir/downloaded", "downloaded");
+    Path leafLink = outputDirectory.getRelative("dir_link/data");
+    leafLink.createSymbolicLink(PathFragment.create("target.txt"));
+
+    when(downloader.startDownload(
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(boolean.class)))
+        .thenReturn(CompletableFuture.completedFuture(downloadedFile));
+    when(downloader.finalizeDownload(any())).thenReturn(downloadedFile);
+
+    var unused = download("dir_link/data");
+
+    assertThat(leafLink.isSymbolicLink()).isFalse();
+    testOutputFile(internalTarget, "keep\n");
+  }
+
+  @Test
+  public void testWriteOperationsRejectExternalParentSymlink() throws Exception {
+    setUpContextForRule("test");
+    Path outsideDir = scratch.dir("/outside_write_dir");
+    outputDirectory.getRelative("outside_dir").createSymbolicLink(outsideDir.asFragment());
+
+    RepositoryFunctionException createFileEx =
+        assertThrows(
+            RepositoryFunctionException.class,
+            () -> context.createFile("outside_dir/file.txt", "bad", false, false, thread));
+    assertThat(createFileEx)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("Cannot write outside of the repository directory");
+    assertThat(outsideDir.getRelative("file.txt").exists()).isFalse();
+
+    StarlarkPath patchFile = context.getPath("my.patch");
+    context.createFile(patchFile, "--- foo\n+++ foo\n" + ONE_LINE_PATCH, false, true, thread);
+    RepositoryFunctionException patchEx =
+        assertThrows(
+            RepositoryFunctionException.class,
+            () -> context.patch(patchFile, StarlarkInt.of(0), "outside_dir", "auto", thread));
+    assertThat(patchEx)
+        .hasCauseThat()
+        .hasMessageThat()
+        .contains("Cannot write outside of the repository directory");
+  }
+
+  @Test
+  public void testRenameAllowsInternalSymlinkEntry() throws Exception {
+    setUpContextForRule("test");
+    scratch.dir("/outputDir/sub");
+    Path link = outputDirectory.getRelative("sub/link");
+    link.createSymbolicLink(PathFragment.create("../outside_target"));
+
+    context.rename("sub/link", "moved_link", thread);
+
+    assertThat(outputDirectory.getRelative("moved_link").isSymbolicLink()).isTrue();
+  }
+
+  @Test
+  public void testDownloadRejectsUnnormalizedSymlinkTraversalOnRealFs() throws Exception {
+    FileSystem realFs = FileSystems.getNativeFileSystem();
+    Path testRoot =
+        realFs.getPath(tempFolder.newFolder("realfs").getCanonicalFile().getAbsolutePath());
+    Path realWsRoot = testRoot.getChild("ws");
+    realWsRoot.createDirectoryAndParents();
+    Path realWorkspaceFile = realWsRoot.getChild("WORKSPACE");
+    FileSystemUtils.createEmptyFile(realWorkspaceFile);
+    Path realOutputBase = testRoot.getChild("outputBase");
+    realOutputBase.createDirectoryAndParents();
+    Path realOutputDir = testRoot.getChild("repo");
+    realOutputDir.createDirectoryAndParents();
+    Path outsideSubdir = testRoot.getRelative("outside/subdir");
+    outsideSubdir.createDirectoryAndParents();
+
+    // Build raw unnormalized symlinks on disk (InMemoryFileSystem normalizes PathFragment targets):
+    // 1) Relative: outside_dir -> ../outside/subdir, rel_link -> outside_dir/..
+    // 2) Absolute (POSIX): abs_link -> <repo>/outside_dir/.. (Win32 CreateSymbolicLinkW
+    //    lexically normalizes ".." in non-extended absolute targets at creation time)
+    // 3) Missing prefix: missing_link -> nonexistent/../../outside
+    java.nio.file.Path repoNio = java.nio.file.Path.of(realOutputDir.getPathString());
+    Files.createSymbolicLink(
+        repoNio.resolve("outside_dir"), java.nio.file.Path.of("../outside/subdir"));
+    Files.createSymbolicLink(repoNio.resolve("rel_link"), java.nio.file.Path.of("outside_dir/.."));
+    Files.createSymbolicLink(
+        repoNio.resolve("missing_link"), java.nio.file.Path.of("nonexistent/../../outside"));
+    ImmutableList.Builder<String> linkNames =
+        ImmutableList.<String>builder().add("outside_dir", "rel_link", "missing_link");
+    ImmutableList.Builder<String> outputs =
+        ImmutableList.<String>builder().add("rel_link/data", "missing_link/data");
+    if (OS.getCurrent() != OS.WINDOWS) {
+      Files.createSymbolicLink(
+          repoNio.resolve("abs_link"),
+          java.nio.file.Path.of(realOutputDir.getPathString(), "outside_dir/.."));
+      linkNames.add("abs_link");
+      outputs.add("abs_link/data");
+    }
+    for (String linkName : linkNames.build()) {
+      assertWithMessage("Expected symlink on realFs for %s", linkName)
+          .that(realOutputDir.getChild(linkName).isSymbolicLink())
+          .isTrue();
+    }
+
+    ExtendedEventHandler realListener = Mockito.mock(ExtendedEventHandler.class);
+    SkyFunction.Environment realEnv = Mockito.mock(SkyFunction.Environment.class);
+    when(realEnv.getListener()).thenReturn(realListener);
+    StarlarkRepositoryContext realContext =
+        createContext(
+            ImmutableMap.of("name", "realfs_test"),
+            IgnoredSubdirectories.EMPTY,
+            ImmutableMap.of(),
+            ImmutableMap.of(),
+            StarlarkSemantics.DEFAULT,
+            /* repoRemoteExecutor= */ null,
+            Root.fromPath(realWsRoot),
+            realWorkspaceFile,
+            realOutputBase,
+            realOutputDir,
+            realEnv,
+            Mockito.mock(DownloadManager.class));
+
+    for (String output : outputs.build()) {
+      RepositoryFunctionException ex =
+          assertThrows(RepositoryFunctionException.class, () -> download(realContext, output));
+      assertThat(ex)
+          .hasCauseThat()
+          .hasMessageThat()
+          .contains("Cannot write outside of the repository directory");
+    }
   }
 }

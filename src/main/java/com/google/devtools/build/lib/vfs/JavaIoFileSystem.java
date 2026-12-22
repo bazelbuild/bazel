@@ -299,11 +299,16 @@ public class JavaIoFileSystem extends AbstractFileSystemWithCustomStat {
 
   @Override
   public PathFragment readSymbolicLink(PathFragment path) throws IOException {
+    return PathFragment.create(readSymbolicLinkRaw(path));
+  }
+
+  @Override
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
     java.nio.file.Path nioPath = getNioPath(path);
     long startTime = Profiler.nanoTimeMaybe();
     try {
       String link = Files.readSymbolicLink(nioPath).toString();
-      return PathFragment.create(StringEncoding.platformToInternal(link));
+      return StringEncoding.platformToInternal(link);
     } catch (java.nio.file.NotLinkException e) {
       throw new NotASymlinkException(path, e);
     } catch (java.nio.file.NoSuchFileException e) {
