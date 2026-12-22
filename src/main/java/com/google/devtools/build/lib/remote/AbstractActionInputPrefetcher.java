@@ -57,6 +57,7 @@ import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.util.AsyncTaskCache;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -64,6 +65,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import io.reactivex.rxjava3.core.Completable;
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -71,6 +73,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -909,13 +912,34 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
                 // exist yet.
                 checkNotNull(linkPath.getParentDirectory()).createDirectoryAndParents();
               }
-              // Delete the link path if it already exists. This is the case for tree artifacts,
-              // whose root directory is created before the action runs.
-              linkPath.delete();
-              linkPath.createSymbolicLink(symlink.targetPath());
+              replaceSymlink(linkPath, symlink.targetPath());
               return Completable.complete();
             }),
         forceRefetch(linkPath));
+  }
+
+  private static void replaceSymlink(Path linkPath, PathFragment targetPath) throws IOException {
+    if (OS.getCurrent() == OS.WINDOWS) {
+      // Windows cannot atomically replace all link types, such as directory junctions.
+      linkPath.delete();
+      linkPath.createSymbolicLink(targetPath);
+      return;
+    }
+
+    // A temporary sibling keeps relative targets valid and the rename on the same filesystem.
+    Path parentDir = checkNotNull(linkPath.getParentDirectory());
+    Path tmpPath = parentDir.getChild(".bazel-symlink-" + UUID.randomUUID());
+    tmpPath.createSymbolicLink(targetPath);
+    try {
+      // Bazel can create an empty placeholder directory for a tree artifact before it runs.
+      if (linkPath.isDirectory(Symlinks.NOFOLLOW)) {
+        linkPath.delete();
+      }
+      tmpPath.renameTo(linkPath);
+    } catch (IOException | RuntimeException e) {
+      deletePartialDownload(tmpPath);
+      throw e;
+    }
   }
 
   /**
