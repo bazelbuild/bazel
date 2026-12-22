@@ -615,6 +615,68 @@ function test_build_event_protocol() {
   expect_log_n 'reason: SKIPPED\>' 3
   expect_log 'Target //target_skipping:fail_on_foo2 build was skipped\.'
   expect_log 'Target //target_skipping:pass_on_foo1_bar2 build was skipped\.'
+
+  # Validate that the event says why each target was skipped.
+  local -r not_satisfied='<-- target platform (//target_skipping:foo1_bar1_platform) didn.*t satisfy constraint'
+  expect_log "//target_skipping:fail_on_foo2 (.*)   ${not_satisfied} //target_skipping:foo2"
+  expect_log "//target_skipping:pass_on_foo1_bar2 (.*)   ${not_satisfied} //target_skipping:bar2"
+}
+
+# Validates that the event of a skipped target has the whole dependency chain if
+# the target is only incompatible because of another one, and all constraints
+# that the platform doesn't satisfy.
+function test_build_event_protocol_explains_incompatibility() {
+  cat >> target_skipping/BUILD <<'EOF'
+genrule(
+    name = "uses_foo3_target",
+    srcs = [":some_foo3_target"],
+    outs = ["uses_foo3_target.txt"],
+    cmd = "touch $@",
+)
+
+alias(
+    name = "also_some_foo3_target",
+    actual = ":some_foo3_target",
+)
+
+filegroup(
+    name = "needs_foo2_and_bar2",
+    target_compatible_with = [
+        ":foo2",
+        ":bar2",
+    ],
+)
+EOF
+
+  cd target_skipping || fail "couldn't cd into workspace"
+
+  # Unlike :all, :all-targets includes the output file of the genrule.
+  bazel build \
+    --show_result=10 \
+    --host_platform=@//target_skipping:foo1_bar1_platform \
+    --build_event_text_file=$TEST_log \
+    --platforms=@//target_skipping:foo1_bar1_platform \
+    //target_skipping:all-targets || fail "Bazel failed unexpectedly."
+
+  local target
+  for target in uses_foo3_target uses_foo3_target.txt also_some_foo3_target \
+      needs_foo2_and_bar2; do
+    expect_log_once "Target //target_skipping:${target} build was skipped\."
+  done
+
+  # The text format puts a description on one line, with escaped newlines.
+  local -r skipped='build was skipped\.\\nDependency chain:\\n   '
+  local -r config='([0-9a-f]*)'
+  local -r not_satisfied='<-- target platform (//target_skipping:foo1_bar1_platform) didn.*t satisfy'
+  local -r foo3_target="//target_skipping:some_foo3_target ${config}   ${not_satisfied} constraint //target_skipping:foo3\""
+  # An incompatible dependency.
+  expect_log "Target //target_skipping:uses_foo3_target ${skipped} //target_skipping:uses_foo3_target ${config}\\\\n    ${foo3_target}"
+  # An output file, which is skipped because of the rule that generates it.
+  expect_log "Target //target_skipping:uses_foo3_target.txt ${skipped} //target_skipping:uses_foo3_target.txt ${config}\\\\n    //target_skipping:uses_foo3_target ${config}\\\\n    ${foo3_target}"
+  # An alias.
+  expect_log "Target //target_skipping:also_some_foo3_target ${skipped} //target_skipping:also_some_foo3_target ${config}\\\\n    ${foo3_target}"
+  # Several constraints.
+  expect_log "Target //target_skipping:needs_foo2_and_bar2 ${skipped} //target_skipping:needs_foo2_and_bar2 ${config}   ${not_satisfied} constraints \[//target_skipping:bar2, //target_skipping:foo2\]\""
 }
 
 # Validates that incompatibilities are transitive. I.e. targets that depend on

@@ -39,6 +39,7 @@ import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
+import com.google.devtools.build.lib.analysis.constraints.TopLevelConstraintSemantics;
 import com.google.devtools.build.lib.buildeventstream.AbortedEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Aborted.AbortReason;
@@ -252,7 +253,9 @@ public final class AnalysisPhaseRunner {
               new AbortedEvent(
                   BuildEventIdUtil.targetCompleted(label, configurationId(config)),
                   AbortReason.SKIPPED,
-                  String.format("Target %s build was skipped.", label),
+                  String.format(
+                      "Target %s build was skipped.%s",
+                      label, TopLevelConstraintSemantics.explainIncompatibility(target)),
                   label));
     }
   }
