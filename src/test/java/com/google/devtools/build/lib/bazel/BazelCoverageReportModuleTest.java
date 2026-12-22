@@ -15,8 +15,11 @@
 package com.google.devtools.build.lib.bazel;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
+import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportActionsWrapper;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
@@ -27,7 +30,11 @@ import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.Local
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileType;
 import com.google.devtools.build.lib.buildeventstream.BuildToolLogs.LogFileEntry;
 import com.google.devtools.build.lib.buildtool.BuildResult;
+import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.skyframe.CoverageReportValue;
+import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
+import com.google.devtools.build.skyframe.MemoizingEvaluator;
+import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsProvider;
 import org.junit.Test;
@@ -85,36 +92,63 @@ public final class BazelCoverageReportModuleTest extends BuildViewTestCase {
             CoverageReportValue.COVERAGE_REPORT_KEY);
   }
 
-  @Test
-  public void buildComplete_withCoverageReportArtifacts_addsLocalFiles() throws Exception {
-    ConfiguredTarget testTarget = setUpCoverageTarget();
-    BazelCoverageReportModule module = new BazelCoverageReportModule();
-
-    CoverageReportActionsWrapper wrapper = createWrapper(module, createOptions(), testTarget);
-    assertThat(wrapper).isNotNull();
-
+  /** Ends a build in which only the actions of the given reports succeeded. */
+  private static ImmutableList<LogFileEntry> buildComplete(
+      BazelCoverageReportModule module, CoverageReportActionsWrapper wrapper, Artifact... built)
+      throws Exception {
+    MemoizingEvaluator evaluator = mock(MemoizingEvaluator.class);
+    for (Artifact report : built) {
+      when(evaluator.getExistingValue(Artifact.key(report))).thenReturn(mock(SkyValue.class));
+    }
+    SkyframeExecutor skyframeExecutor = mock(SkyframeExecutor.class);
+    when(skyframeExecutor.getEvaluator()).thenReturn(evaluator);
+    CommandEnvironment env = mock(CommandEnvironment.class);
+    when(env.getSkyframeExecutor()).thenReturn(skyframeExecutor);
     BuildResult result = new BuildResult(/* startTimeMillis= */ 0);
     result.setCoverageReportArtifacts(
         new CoverageReportArtifacts(
             wrapper.getBaselineReportArtifact(), wrapper.getCoverageReportArtifact()));
-    module.buildComplete(result);
 
-    assertThat(result.getBuildToolLogCollection().getLocalFiles())
+    module.beforeCommand(env);
+    module.buildComplete(result);
+    module.afterCommand();
+
+    return ImmutableList.copyOf(result.getBuildToolLogCollection().getLocalFiles());
+  }
+
+  private static LogFileEntry logFileEntry(String name, Artifact report) {
+    return new LogFileEntry(
+        name,
+        new LocalFile(
+            report.getPath(),
+            LocalFileType.LOG,
+            LocalFileCompression.NONE,
+            /* artifactMetadata= */ null));
+  }
+
+  @Test
+  public void buildComplete_withCoverageReportArtifacts_addsLocalFiles() throws Exception {
+    ConfiguredTarget testTarget = setUpCoverageTarget();
+    BazelCoverageReportModule module = new BazelCoverageReportModule();
+    CoverageReportActionsWrapper wrapper = createWrapper(module, createOptions(), testTarget);
+    Artifact coverageReport = wrapper.getCoverageReportArtifact();
+    Artifact baselineReport = wrapper.getBaselineReportArtifact();
+
+    assertThat(buildComplete(module, wrapper, coverageReport, baselineReport))
         .containsExactly(
-            new LogFileEntry(
-                "coverage_report.lcov",
-                new LocalFile(
-                    wrapper.getCoverageReportArtifact().getPath(),
-                    LocalFileType.LOG,
-                    LocalFileCompression.NONE,
-                    /* artifactMetadata= */ null)),
-            new LogFileEntry(
-                "baseline_report.lcov",
-                new LocalFile(
-                    wrapper.getBaselineReportArtifact().getPath(),
-                    LocalFileType.LOG,
-                    LocalFileCompression.NONE,
-                    /* artifactMetadata= */ null)));
+            logFileEntry("coverage_report.lcov", coverageReport),
+            logFileEntry("baseline_report.lcov", baselineReport));
+  }
+
+  @Test
+  public void buildComplete_reportNotBuilt_addsNoLocalFile() throws Exception {
+    ConfiguredTarget testTarget = setUpCoverageTarget();
+    BazelCoverageReportModule module = new BazelCoverageReportModule();
+    CoverageReportActionsWrapper wrapper = createWrapper(module, createOptions(), testTarget);
+    Artifact baselineReport = wrapper.getBaselineReportArtifact();
+
+    assertThat(buildComplete(module, wrapper, baselineReport))
+        .containsExactly(logFileEntry("baseline_report.lcov", baselineReport));
   }
 
   @Test

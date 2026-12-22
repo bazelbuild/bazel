@@ -21,6 +21,9 @@ import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.runtime.BlazeModule;
+import com.google.devtools.build.lib.runtime.CommandEnvironment;
+import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
+import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
@@ -62,9 +65,16 @@ public class BazelCoverageReportModule extends BlazeModule {
     }
   }
 
+  @Nullable private SkyframeExecutor skyframeExecutor;
+
   @Override
   public ImmutableList<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
     return commandName.equals("build") ? ImmutableList.of(Options.class) : ImmutableList.of();
+  }
+
+  @Override
+  public void beforeCommand(CommandEnvironment env) {
+    skyframeExecutor = env.getSkyframeExecutor();
   }
 
   @Override
@@ -73,10 +83,33 @@ public class BazelCoverageReportModule extends BlazeModule {
     if (artifacts == null) {
       return;
     }
-    result
-        .getBuildToolLogCollection()
-        .addLocalFile("coverage_report.lcov", artifacts.coverageReport().getPath())
-        .addLocalFile("baseline_report.lcov", artifacts.baselineReport().getPath());
+    addReportIfBuilt(result, "coverage_report.lcov", artifacts.coverageReport());
+    addReportIfBuilt(result, "baseline_report.lcov", artifacts.baselineReport());
+  }
+
+  /**
+   * Adds the report to the build tool logs if this build has it.
+   *
+   * <p>If a test or its coverage couldn't be built, the action that merges them doesn't run. Its
+   * output is then missing or left over from an earlier build.
+   */
+  private void addReportIfBuilt(BuildResult result, String name, Artifact report) {
+    SkyValue reportValue;
+    try {
+      // The evaluator is fetched only now because a command can replace it before it builds.
+      reportValue = skyframeExecutor.getEvaluator().getExistingValue(Artifact.key(report));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return;
+    }
+    if (reportValue != null) {
+      result.getBuildToolLogCollection().addLocalFile(name, report.getPath());
+    }
+  }
+
+  @Override
+  public void afterCommand() {
+    skyframeExecutor = null;
   }
 
   @Override
