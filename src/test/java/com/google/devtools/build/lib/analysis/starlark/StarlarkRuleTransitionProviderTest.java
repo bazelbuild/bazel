@@ -2770,6 +2770,47 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
         .inOrder();
   }
 
+  @Test
+  public void packagesSharingTransitionFunction_eachSetTheirOwnLabel() throws Exception {
+    scratch.file(
+        "shared/defs.bzl",
+        """
+        def set_platform(settings, attr):
+            return {"//command_line_option:platforms": ":platform"}
+        """);
+    scratch.file("shared/BUILD");
+    for (String pkg : ImmutableList.of("a", "b")) {
+      scratch.file(
+          pkg + "/defs.bzl",
+          """
+          load("//shared:defs.bzl", "set_platform")
+
+          my_rule = rule(
+              implementation = lambda ctx: [],
+              cfg = transition(
+                  implementation = set_platform,
+                  inputs = [],
+                  outputs = ["//command_line_option:platforms"],
+              ),
+          )
+          """);
+      scratch.file(
+          pkg + "/BUILD",
+          """
+          load(":defs.bzl", "my_rule")
+
+          my_rule(name = "x")
+
+          platform(name = "platform")
+          """);
+    }
+
+    assertThat(getOptions("//a:x").get(PlatformOptions.class).getPlatforms())
+        .containsExactly(Label.parseCanonical("//a:platform"));
+    assertThat(getOptions("//b:x").get(PlatformOptions.class).getPlatforms())
+        .containsExactly(Label.parseCanonical("//b:platform"));
+  }
+
   private BuildOptions getOptions(String target) throws Exception {
     return getConfiguration(getConfiguredTarget(target)).getOptions();
   }

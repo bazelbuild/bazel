@@ -4490,6 +4490,51 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
         .inOrder();
   }
 
+  @Test
+  public void analysisTestTransitionsWithEqualSettings_eachSetTheirOwnLabel() throws Exception {
+    scratch.file(
+        "rules/defs.bzl",
+        """
+        leaf = rule(implementation = lambda ctx: [])
+        """);
+    scratch.file(
+        "rules/BUILD",
+        """
+        load(":defs.bzl", "leaf")
+
+        leaf(name = "leaf", visibility = ["//visibility:public"])
+        """);
+    for (String pkg : ImmutableList.of("a", "b")) {
+      scratch.file(
+          pkg + "/defs.bzl",
+          """
+          my_test = rule(
+              implementation = lambda ctx: [AnalysisTestResultInfo(success = True, message = "")],
+              analysis_test = True,
+              attrs = {
+                  "dep": attr.label(cfg = analysis_test_transition(
+                      settings = {"//command_line_option:platforms": ":platform"},
+                  )),
+              },
+          )
+          """);
+      scratch.file(
+          pkg + "/BUILD",
+          """
+          load(":defs.bzl", "my_test")
+
+          my_test(name = "x_test", dep = "//rules:leaf")
+
+          platform(name = "platform")
+          """);
+    }
+
+    assertThat(getOptionsOfLeaf("//a:x_test").get(PlatformOptions.class).getPlatforms())
+        .containsExactly(Label.parseCanonical("//a:platform"));
+    assertThat(getOptionsOfLeaf("//b:x_test").get(PlatformOptions.class).getPlatforms())
+        .containsExactly(Label.parseCanonical("//b:platform"));
+  }
+
   private BuildOptions getOptionsOfLeaf(String target) throws Exception {
     return getConfiguration(getDirectPrerequisite(getConfiguredTarget(target), "//rules:leaf"))
         .getOptions();
