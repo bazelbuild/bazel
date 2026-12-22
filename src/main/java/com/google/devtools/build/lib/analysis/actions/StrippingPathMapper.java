@@ -189,6 +189,9 @@ public final class StrippingPathMapper implements PathMapper {
   @Override
   public int computeExecPathLengthDiff(DerivedArtifact artifact) {
     PathFragment execPath = artifact.getExecPath();
+    if (!isOutputPath(execPath, outputRoot)) {
+      return 0;
+    }
     int configIndex = getConfigSegmentIndex(execPath);
     return execPath.getSegment(configIndex).length() - FIXED_CONFIG_SEGMENT.length();
   }
@@ -267,13 +270,10 @@ public final class StrippingPathMapper implements PathMapper {
   }
 
   private boolean isSupported(ActionInput artifact) {
-    if (artifact instanceof DerivedArtifact) {
-      return true;
-    }
-    if (artifact instanceof BasicActionInput || artifact instanceof VirtualActionInput) {
-      return isOutputPath(artifact, outputRoot);
-    }
-    return false;
+    return (artifact instanceof DerivedArtifact
+            || artifact instanceof BasicActionInput
+            || artifact instanceof VirtualActionInput)
+        && isOutputPath(artifact, outputRoot);
   }
 
   private static final class CustomStarlarkArgsIterator implements Iterator<String> {
@@ -367,7 +367,16 @@ public final class StrippingPathMapper implements PathMapper {
 
   /** Private utility method: Is this a strippable path? */
   private static boolean isOutputPath(PathFragment pathFragment, PathFragment outputRoot) {
-    return pathFragment.startsWith(outputRoot);
+    if (!pathFragment.startsWith(outputRoot)) {
+      return false;
+    }
+    // Files directly below the output root, such as the workspace status files, don't have a
+    // configuration segment and are thus not strippable.
+    int configStart = outputRoot.getPathString().length() + 1;
+    if (isArchivedTreeArtifactPath(pathFragment)) {
+      configStart += ARCHIVED_TREE_ARTIFACTS_SEGMENT.length() + 1;
+    }
+    return pathFragment.getPathString().indexOf('/', configStart) >= 0;
   }
 
   /**
